@@ -2096,6 +2096,7 @@ impl Session {
                 self.jobs.spawn = false;
                 self.coalesce_request = None;
                 self.color_restrict = None;
+                self.on_each_ink = false;
                 self.filter_mask_layer = None;
                 self.live_commit = None;
                 if let Some(job) = self.jobs.pending.take() {
@@ -2169,7 +2170,7 @@ impl Session {
                 return Err(EngineError::Other("Close Liquify before converting this document.".into()));
             }
         }
-        if let Some(inks) = crate::channel_cmds::ink_fan_out(self, id, &params) {
+        if let Some(inks) = crate::channel_cmds::ink_fan_out(self, id, &params)? {
             return self.dispatch_on_each_ink(id, params, &inks);
         }
         for before in &hooks.before_command {
@@ -2372,18 +2373,24 @@ impl Session {
         let provenance =
             self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
-        let key =
-            params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
+        let own_key = params.get("coalesce").and_then(Value::as_str);
+        let key = own_key.map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
         let mut last = Value::Null;
         // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
         }
+        self.on_each_ink = true;
         let result = self.run_on_inks(id, &params, inks, &key, &mut last);
+        self.on_each_ink = false;
         match result {
             Ok(()) => {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
-                    st.channel_view.all_inks = true;
+                    // A call that names every ink itself leaves the panel's target as it was.
+                    st.channel_view.all_inks = checkpoint.channel_view.all_inks;
+                }
+                if id == crate::channel_cmds::EVERY_INK_COMMAND {
+                    self.journal_as_every_ink(journal_mark, own_key.is_some());
                 }
                 if crate::channel_cmds::INK_FILTERS.contains(&id) {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
@@ -2407,6 +2414,19 @@ impl Session {
                     let _ = crate::actions_cmds::ActionsExt::actions_mut(self).list.set_automation(idx, automation);
                 }
                 Err(e)
+            }
+        }
+    }
+
+    /// Journal the plates of one Brush stroke (the entries from `mark` on) as the one stroke on every ink they are, so
+    /// an action or a droplet runs it as such: a single plate of it is a stroke on one ink, which a hidden ink refuses
+    /// (#28468). The generated history key goes, since each run makes its own; a key the caller gave stays.
+    fn journal_as_every_ink(&mut self, mark: usize, keep_key: bool) {
+        self.journal.truncate(mark.saturating_add(1));
+        if let Some(step) = self.journal.get_mut(mark).and_then(|(_, params)| params.as_object_mut()) {
+            step.insert("target".into(), json!(crate::channel_cmds::EVERY_INK));
+            if !keep_key {
+                step.remove("coalesce");
             }
         }
     }

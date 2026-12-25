@@ -197,7 +197,7 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if let Some(message) = several_layers_alert(app, tool).or_else(|| named_group_alert(app, tool, hidden)) {
         return Some(message);
     }
-    if tool == Tool::Brush && photocraft_engine::hidden_target::hidden_alpha_target(&app.session) {
+    if tool == Tool::Brush && photocraft_engine::hidden_target::hidden_channel_target(&app.session) {
         return Some(tl!("Could not use the brush tool because the target channel is hidden.").to_owned());
     }
     // Checked before `tool_name`, which names the Eraser for a pixel layer's alerts only.
@@ -474,7 +474,7 @@ fn eraser_hidden_layer(app: &PhotocraftApp) -> bool {
 
 /// The Eraser's alerts on a hidden alpha channel, a group's mask and a smart filter mask.
 fn eraser_channel_or_mask_alert(app: &PhotocraftApp) -> Option<String> {
-    if photocraft_engine::hidden_target::hidden_alpha_target(&app.session) {
+    if photocraft_engine::hidden_target::hidden_channel_target(&app.session) {
         return Some(tl!(photocraft_engine::hidden_target::ERASER_ALPHA_HIDDEN).to_owned());
     }
     eraser_group_or_filter_mask_refusal(app).map(|template| crate::i18n::fmt(tl!(template), &[("tool", tl!("eraser"))]))

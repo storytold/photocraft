@@ -537,29 +537,44 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
         && params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64) == Some(first as u64)
 }
 
+/// The `target` of a Brush stroke on every ink of a Multichannel document, whatever the Channels panel targets: what a
+/// stroke on all of them is recorded with (#28468).
+pub(crate) const EVERY_INK: &str = "allInks";
+/// The command that takes [`EVERY_INK`].
+pub(crate) const EVERY_INK_COMMAND: &str = "paint.stroke";
+
 /// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
 /// document is targeted (#19850): the engine's real target there is all of them, as it is every
-/// colour channel while the composite is targeted in RGB. `None` for any other target, for a
+/// colour channel while the composite is targeted in RGB. A Brush stroke can also name them itself
+/// ([`EVERY_INK`]), which fails in a document without inks. `None` for any other target, for a
 /// call that names a different one, and for commands that don't paint on the plates (see
 /// [`fans_out_over_inks`]).
-pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
-    let st = s.active()?;
-    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(s, id, params) {
-        return None;
+pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Result<Option<Vec<usize>>> {
+    let Some(st) = s.active() else { return Ok(None) };
+    let named = id == EVERY_INK_COMMAND && params.get("target").and_then(Value::as_str) == Some(EVERY_INK);
+    let multichannel = st.doc.mode == ColorMode::Multichannel;
+    let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| multichannel && c.spot.is_some()).map(|(i, _)| i).collect();
+    if named && inks.is_empty() {
+        return Err(EngineError::Other(format!("`target` \"{EVERY_INK}\" needs a Multichannel document")));
     }
-    if params.get("list").and_then(Value::as_bool) == Some(true) {
-        return None;
+    if !fans_out_over_inks(s, id, params) {
+        return Ok(None);
+    }
+    if named {
+        return Ok(Some(inks));
+    }
+    if !st.channel_view.all_inks || !multichannel || params.get("list").and_then(Value::as_bool) == Some(true) {
+        return Ok(None);
     }
     // No target, or the one the panel and canvas send for the first ink.
-    let ChannelTarget::Alpha(first) = st.channel_view.target else { return None };
+    let ChannelTarget::Alpha(first) = st.channel_view.target else { return Ok(None) };
     match params.get("target") {
         None | Some(Value::Null) => {}
         // Nothing sends that for a filter, so a filter that names the first ink means it alone.
         Some(t) if !INK_FILTERS.contains(&id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
-        Some(_) => return None,
+        Some(_) => return Ok(None),
     }
-    let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
-    (inks.len() > 1).then_some(inks)
+    Ok((inks.len() > 1).then_some(inks))
 }
 
 /// The alpha channel a stroke with `params` paints besides the colour channels (#28560): the one targeted

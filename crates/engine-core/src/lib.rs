@@ -350,6 +350,9 @@ pub struct Session {
     pub quick_mask_options: state::QuickMaskOptions,
     /// Colour channel the running command may change (a single colour channel is targeted).
     color_restrict: Option<state::Restriction>,
+    /// The running command is one of the runs over every targeted ink (`dispatch_on_each_ink`): a hidden
+    /// ink is painted with the others (#28468).
+    on_each_ink: bool,
     /// Smart object whose filter mask the running command edits (`"target":"filterMask"`): each
     /// edit re-renders it, in the same history step.
     filter_mask_layer: Option<LayerId>,

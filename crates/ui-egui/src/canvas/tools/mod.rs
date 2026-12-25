@@ -479,7 +479,10 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool, alt: bool) -> Option<&'static 
         t if t.is_brushlike() || matches!(t, Tool::Gradient | Tool::PaintBucket | Tool::OutlineFill | Tool::MagicEraser) => "paint.stroke",
         _ => return None,
     };
+    // `paint.stroke` stands in for every painting tool here, but a hidden spot channel or ink refuses only the Brush and
+    // the Eraser (#28468), whose alert `brush_refusal` gives.
     photocraft_engine::hidden_target::refusal(&app.session, cmd, &serde_json::json!({}))
+        .filter(|why| *why != photocraft_engine::hidden_target::BRUSH_CHANNEL_HIDDEN)
 }
 
 /// The press-time refusals: a hidden target layer, and for the tools with an alert in `brush_refusal` a locked layer or

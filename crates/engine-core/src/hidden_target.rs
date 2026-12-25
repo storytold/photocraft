@@ -3,7 +3,8 @@
 //! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too, except to
 //! Dodge and Burn without Alt on a pixel layer's pixels (#33248, #33523), and to the Eraser on a group's mask or a
 //! smart object's filter mask (#28515). An alpha channel or Quick Mask target has no layer. An Eraser stroke checks an
-//! ordinary alpha channel's own visibility instead.
+//! ordinary alpha channel's own visibility instead, and a Brush or Eraser stroke or a Fill that of a spot channel
+//! or an ink (#28468).
 //!
 //! The filters, Fill, Stroke, Cut and Clear are refused too, and greyed in the menus (#10476, #27088).
 //! For them only the layer's own eye counts: the reference application still runs them on a layer that
@@ -35,7 +36,11 @@ pub const PATCH_HIDDEN: &str = "Could not use the patch tool because the target 
 /// The Background Eraser's layer alert (#18095).
 pub const BACKGROUND_ERASER_HIDDEN: &str = "Could not use the background eraser because the target layer is hidden.";
 
-/// The Eraser cannot edit an ordinary alpha channel with its eye turned off (#17707).
+/// The Brush and Fill cannot edit a spot channel or an ink with its eye turned off (#28468).
+pub const BRUSH_CHANNEL_HIDDEN: &str = "Could not use the brush tool because the target channel is hidden.";
+pub const FILL_CHANNEL_HIDDEN: &str = "Could not fill because the target channel is hidden.";
+
+/// The Eraser cannot edit an alpha channel (#17707), a spot channel or an ink (#28468) with its eye turned off.
 pub const ERASER_ALPHA_HIDDEN: &str = "Could not use the eraser because the target channel is hidden.";
 
 /// The gradient's alerts for a pixel layer's mask it can't draw into (#18637): the layer is hidden, or it has Lock All
@@ -189,23 +194,61 @@ fn eraser_ignores_hidden_parents(layer: &photocraft_doc::Layer, target: Target) 
     layer.visible && matches!((&layer.content, target), (LayerContent::Group(_), Target::Mask) | (LayerContent::Smart(_), Target::FilterMask))
 }
 
-/// Whether the current target is an ordinary alpha channel whose own eye is off.
+/// Whether the current target is one alpha channel, spot channel or ink whose own eye is off.
 /// The canvas uses this separately from the general hidden-layer probe, which is shared by painting tools.
-pub fn hidden_alpha_target(s: &Session) -> bool {
+pub fn hidden_channel_target(s: &Session) -> bool {
     let Some(st) = s.active() else { return false };
     let ChannelTarget::Alpha(index) = st.channel_view.target else { return false };
-    hidden_alpha(st, index)
+    hidden_alpha(st, index) || hidden_spot(st, index)
 }
 
 fn hidden_alpha(st: &DocState, index: usize) -> bool {
     st.doc.channels.get(index).is_some_and(|channel| channel.spot.is_none() && !st.channel_view.alpha_shown(index))
 }
 
-/// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
-/// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
+/// Whether `index` is a spot channel or an ink whose own eye is off. With every ink of a Multichannel
+/// document targeted, its first ink stands for all of them, and they are written whatever their eyes say.
+fn hidden_spot(st: &DocState, index: usize) -> bool {
+    let every_ink = st.channel_view.all_inks && st.doc.mode == photocraft_doc::ColorMode::Multichannel && st.channel_view.target == ChannelTarget::Alpha(index);
+    !every_ink && st.doc.channels.get(index).is_some_and(|channel| channel.spot.is_some() && !st.channel_view.alpha_shown(index))
+}
+
+/// Whether `params` make a `paint.stroke` or `paint.pencil` an Eraser stroke, not a Brush in Clear mode.
+fn erases(params: &Value) -> bool {
+    params.get("erase").and_then(Value::as_bool) == Some(true)
+        && !params.get("mode").and_then(Value::as_str).is_some_and(|mode| mode.eq_ignore_ascii_case("clear"))
+}
+
+/// Why a Brush or Eraser stroke or a Fill must not write the hidden spot channel or ink it targets (#28468), or an
+/// Eraser stroke the hidden ordinary alpha channel (#17707). The other tools were not measured there and keep painting.
+fn hidden_channel_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let fill = id == "edit.fill" || crate::channel_cmds::FILL_KEY_IDS.contains(&id);
+    // One command over every ink is not a stroke on a single hidden one.
+    if s.on_each_ink || !(fill || matches!(id, "paint.stroke" | "paint.pencil")) {
+        return None;
+    }
+    let params = crate::channel_cmds::inject_target(s, id, params.clone());
+    let Target::Alpha(index) = target_of(&params) else { return None };
+    let st = s.active()?;
+    if !hidden_spot(st, index) {
+        return (!fill && erases(&params) && hidden_alpha(st, index)).then_some(ERASER_ALPHA_HIDDEN);
+    }
+    match id {
+        _ if fill => Some(FILL_CHANNEL_HIDDEN),
+        _ if erases(&params) => Some(ERASER_ALPHA_HIDDEN),
+        "paint.stroke" => Some(BRUSH_CHANNEL_HIDDEN),
+        _ => None,
+    }
+}
+
+/// Why command `id` with `params` must not run: a hidden layer, a hidden channel a Brush or Eraser
+/// stroke or a Fill targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if id == "path.stroke" {
         return path_stroke_hidden(s, params);
+    }
+    if let Some(why) = hidden_channel_refusal(s, id, params) {
+        return Some(why);
     }
     let edit = is_edit(id, params);
     if !edit && !GATED.contains(&id) {
@@ -231,16 +274,12 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return Some(why);
     }
     let target = target_of(&params);
-    let eraser = matches!(id, "paint.stroke" | "paint.pencil")
-        && params.get("erase").and_then(Value::as_bool) == Some(true)
-        && !params.get("mode").and_then(Value::as_str).is_some_and(|mode| mode.eq_ignore_ascii_case("clear"));
+    let eraser = matches!(id, "paint.stroke" | "paint.pencil") && erases(&params);
     // The painting tools and Move follow a channel target as before; the commands #10476 gates
     // (filters, Fill, Stroke, Cut, Clear) only when they act on the target in their params (#10476 review).
+    // An alpha channel's or a spot channel's own eye is `hidden_channel_refusal`'s.
     let on_channel = if edit { acts_on_channel(id, &params) } else { crate::channel_cmds::is_channel_target(&params) };
     if on_channel {
-        if let Target::Alpha(index) = target {
-            return (eraser && hidden_alpha(st, index)).then_some(ERASER_ALPHA_HIDDEN);
-        }
         return None;
     }
     if id == "layer.translate" && matches!(crate::commands::explicit_layer(s, &params), Ok(None)) && st.selected_layers().len() > 1 {

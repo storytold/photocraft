@@ -178,6 +178,7 @@ mod paint_in_fx_mode;
 mod paint_in_fx_view_cmds;
 mod paint_in_fx_visibility_cmds;
 mod paint_in_gradient_fill_cmds;
+mod paint_in_hidden_ink_target;
 mod paint_in_hidden_target;
 mod paint_in_history_brush_default_source;
 mod paint_in_history_cmds;

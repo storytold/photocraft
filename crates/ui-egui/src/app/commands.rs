@@ -647,28 +647,7 @@ impl PhotocraftApp {
                 }
                 self.tell_side_results(id, reply);
             }
-            Err(error) => {
-                let e = error.to_string();
-                if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
-                    crate::dialogs::alerts::alert(self, e.clone());
-                }
-                let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
-                if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
-                    crate::dialogs::alerts::alert(self, tl!("Quick Mask requires channels, and Bitmap documents have none."));
-                }
-                self.ui.status = refusal_status(&e);
-                self.ui.status_error = true;
-                // The reference application refuses a locked type layer (#14499) and a missing
-                // replacement file (#14500) with an alert; the alert names no layer or file.
-                let alert = [photocraft_engine::DATA_SET_LAYER_LOCKED, photocraft_engine::DATA_SET_FILE_MISSING]
-                    .into_iter()
-                    .find(|a| e == *a || e.strip_prefix(a).is_some_and(|rest| rest.starts_with(" (")));
-                if id == "image.applyDataSet"
-                    && let Some(alert) = alert
-                {
-                    let _ = crate::dialogs::alerts::alert(self, tl!(alert));
-                }
-            }
+            Err(error) => self.report_refusal(id, error),
         }
         if suppress_events {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
@@ -693,6 +672,34 @@ impl PhotocraftApp {
             self.ui.selected_path_saved = false;
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
+        }
+    }
+
+    /// Tells why command `id` failed: in the status bar, and as an alert where the reference application shows one.
+    fn report_refusal(&mut self, id: &str, error: &EngineError) {
+        let e = error.to_string();
+        if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
+            crate::dialogs::alerts::alert(self, e.clone());
+        }
+        let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
+        if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
+            crate::dialogs::alerts::alert(self, tl!("Quick Mask requires channels, and Bitmap documents have none."));
+        }
+        // Fill on a hidden spot channel or ink (#28468), from the dialog, its keys or the task bar.
+        if e == photocraft_engine::hidden_target::FILL_CHANNEL_HIDDEN {
+            let _ = crate::dialogs::alerts::alert(self, tl!("Could not fill because the target channel is hidden."));
+        }
+        self.ui.status = refusal_status(&e);
+        self.ui.status_error = true;
+        // The reference application refuses a locked type layer (#14499) and a missing
+        // replacement file (#14500) with an alert; the alert names no layer or file.
+        let alert = [photocraft_engine::DATA_SET_LAYER_LOCKED, photocraft_engine::DATA_SET_FILE_MISSING]
+            .into_iter()
+            .find(|a| e == *a || e.strip_prefix(a).is_some_and(|rest| rest.starts_with(" (")));
+        if id == "image.applyDataSet"
+            && let Some(alert) = alert
+        {
+            let _ = crate::dialogs::alerts::alert(self, tl!(alert));
         }
     }
 

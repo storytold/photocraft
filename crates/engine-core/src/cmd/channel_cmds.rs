@@ -235,7 +235,6 @@ pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
-pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::remove_fills_pixels;
 pub use targeting::restrict_to_color;
@@ -243,6 +242,7 @@ pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
 pub use targeting::uses_multichannel_shortcuts;
+pub(crate) use targeting::{EVERY_INK, EVERY_INK_COMMAND, ink_fan_out};
 pub use targeting::{
     FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
 };
