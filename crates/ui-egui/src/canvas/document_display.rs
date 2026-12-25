@@ -58,6 +58,10 @@ mod line_border_color_tests;
 mod zoom_fit_margin_tests;
 
 #[cfg(test)]
+#[path = "zoom_fit_transform_box_tests.rs"]
+mod zoom_fit_transform_box_tests;
+
+#[cfg(test)]
 #[path = "zoom_minimum_limits_tests.rs"]
 mod zoom_minimum_limits_tests;
 
@@ -347,6 +351,11 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
     target
 }
 
+/// The room Fit on Screen leaves on each side when it shows a transform box too, in screen pixels: the box's handles
+/// stand half outside it. Measured in the reference application, as is the document pixel around the box (#27773).
+const FIT_MARGIN_BOX_PX: f32 = 18.0;
+const FIT_BOX_OUTSET: f64 = 1.0;
+
 /// The greatest zoom of a fit the app places a view with.
 const PLACED_FIT_CEILING: f64 = 1.0;
 
@@ -354,6 +363,12 @@ const PLACED_FIT_CEILING: f64 = 1.0;
 /// which stops at 100 %, and not the user's command, which enlarges a small document to fill the view.
 fn places_fit(pending: &[ViewRequest]) -> bool {
     pending.iter().rev().find(|request| request.command() == ViewCommands::FitOnScreen).is_some_and(|request| matches!(request, ViewRequest::Place(_)))
+}
+
+/// Whether the last Fit on Screen `pending` asks for is the user's command (a menu row, a shortcut, an action step), and
+/// not the app placing the view or opening a document, which fit the document alone.
+fn user_fit(pending: &[ViewRequest]) -> bool {
+    pending.iter().rev().find(|request| request.command() == ViewCommands::FitOnScreen).is_some_and(|request| matches!(request, ViewRequest::Command(_)))
 }
 
 /// Queues the view commands routed to canvas `id` (a shortcut's) after the ones the app asked of `view`, and says whether
@@ -365,6 +380,36 @@ pub(super) fn queue_routed_commands(ctx: &egui::Context, id: egui::Id, view: &mu
         any = true;
     }
     any
+}
+
+/// `target` for a pass that runs the Fit on Screen the user asked of `view` on `host`: with a transform box there, the
+/// fit shows the box along with the document, so handles outside a small canvas come into view. A view the app places
+/// itself or opens a document in (a new document's fit) fits the document alone.
+fn with_transform_box(app: &mut PhotocraftApp, host: CanvasHost, view: &View, pixels_per_point: f32, target: ViewTarget) -> ViewTarget {
+    if !user_fit(&view.pending) {
+        return target;
+    }
+    fit_transform_box(app, host, pixels_per_point, target).unwrap_or(target)
+}
+
+/// `target` with the transform box on `host`'s canvas as what Fit on Screen shows too. `None` without a box there, and
+/// with one inside the document, which is in view with the document alone. A document's other views (New Window for
+/// Document) draw the Move tool's controls, but never an open Free Transform's box.
+pub(super) fn fit_transform_box(app: &mut PhotocraftApp, host: CanvasHost, pixels_per_point: f32, target: ViewTarget) -> Option<ViewTarget> {
+    if app.ui.transform.is_some() && !host.is_primary(app) {
+        return None;
+    }
+    let shown = super::transform_controls::shown_box(app, host.idx)?;
+    let document = target.fitted_bounds();
+    if document.union(shown) == document {
+        return None;
+    }
+    Some(target.fit_area(shown.inflate(FIT_BOX_OUTSET, FIT_BOX_OUTSET)).fit_margin(fit_box_margin(pixels_per_point)))
+}
+
+/// The room Fit on Screen leaves on each side when it shows a transform box, in points.
+pub(super) fn fit_box_margin(pixels_per_point: f32) -> f64 {
+    f64::from(FIT_MARGIN_BOX_PX / pixels_per_point)
 }
 
 /// The bounds Fit Layers shows in `doc`, whose active layer is `active` and selection `selected`: the selected layers'
@@ -524,13 +569,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     }
     let snap = super::snap_ui::snap(app, idx);
     let mut target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
-    // A shortcut's Fit on Screen in the pass of a placed fit comes after it, so the user's fit decides the ceiling.
-    if !measuring && places_fit(&view.pending) {
+    // What a shortcut's Fit on Screen shows (a transform box too) and how far it enlarges are decided before the pass, so
+    // the app has to know of it by then. In the pass of a placed fit it comes after that one. While the Hand tool's
+    // overview is on, the canvas takes no view commands, so what is routed to it is left there.
+    if !measuring && (places_fit(&view.pending) || tools::birds_eye_view(app, idx).is_none()) {
         queue_routed_commands(ctx, id, view);
     }
     if places_fit(&view.pending) {
         target = target.fit_ceiling(PLACED_FIT_CEILING);
     }
+    let target = with_transform_box(app, host, view, ppp, target);
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
