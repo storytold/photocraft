@@ -499,8 +499,8 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
             row.import_paths.append(&mut row.paths);
         }
     }
-    // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list.
-    // The Menus tab reads the menu rows, which keep them, so a slot hidden earlier can be shown again.
+    // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list,
+    // as [`pass`] leaves them out of the Menus tab.
     rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
     // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
     crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
@@ -864,7 +864,9 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     // The session this pass belongs to: the question and the Save dialog it opens can be answered
     // after this draft is gone and another `open` made a new one.
     let session_id = session.id;
-    let rows = crate::menus::base_rows(app);
+    let mut rows = crate::menus::base_rows(app);
+    // A recent file's id names its place in the list, not the file, so it is no item to hide or colour (#27031).
+    rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
     let panel_rows = panel_menu_rows(app, ui.ctx());
     let mut apply_to_all = app.prefs_rt.apply_to_all_commands;
     let options = options(apply_to_all, &session.keymap);

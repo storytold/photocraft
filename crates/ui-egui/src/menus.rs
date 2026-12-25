@@ -310,7 +310,7 @@ mod open_recent_tests {
         let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
         assert!(!keymap.catalog().iter().any(|def| def.command.id.starts_with("file.openRecent.")));
         assert!(keymap.catalog().iter().any(|def| def.command.id == "file.open"));
-        // The Menus tab reads the menu rows, which keep the slots, so one hidden earlier can be shown again.
+        // The rows the live menus are made from keep the slots.
         assert!(crate::menus::base_rows(&app).iter().any(|r| r.command.id == "file.openRecent.0"));
 
         // Clear Recent Files empties the list.
