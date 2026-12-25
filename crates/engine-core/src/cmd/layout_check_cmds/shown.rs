@@ -1,11 +1,29 @@
 //! Which letters of a text show: not those under an opaque layer, masked, or clipped away.
 
 use photocraft_color::blend::BlendMode;
-use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_doc::{BlendRange, Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
 use super::Text;
+
+/// How much of each pixel of `text` its own Blend If range ("This Layer") lets through, times its
+/// coverage; `None` without such a range. Read before the letters change colour.
+fn passed(doc: &Document, text: &Text, rect: Rect) -> Option<Vec<f32>> {
+    let mut layer = text.seen.layer.clone();
+    if layer.blend_if.ranges.iter().all(|[this, _]| this.is_full()) {
+        return None;
+    }
+    layer.blend_if.ranges.iter_mut().for_each(|[_, under]| *under = BlendRange::FULL);
+    (layer.visible, layer.clipped, layer.opacity, layer.fill_opacity) = (true, false, 1.0, 1.0);
+    layer.blend = BlendMode::Normal;
+    layer.effects = Default::default();
+    layer.mask = None;
+    layer.vector_mask = None;
+    let mut alone = doc.clone();
+    alone.layers = vec![layer].into();
+    Some(photocraft_compose::render(&alone, rect).px.iter().map(|p| p[3]).collect())
+}
 
 /// `doc` with the letters of `text` over `rect` all black or all white, without its effects
 /// and the layers clipped to it.
@@ -17,6 +35,10 @@ fn filled(doc: &Document, text: &Text, rect: Rect, value: f32) -> Option<Documen
     for pixel in samples.chunks_exact_mut(format.channels()) {
         pixel.iter_mut().take(colors).for_each(|v| *v = value);
     }
+    let passed = passed(doc, text, rect).filter(|_| format.alpha);
+    for (pixel, alpha) in samples.chunks_exact_mut(format.channels()).zip(passed.iter().flatten()) {
+        pixel[colors] = *alpha;
+    }
     let mut surface = Surface::new(format);
     surface.write_region(rect, &samples);
     let mut doc = doc.clone();
@@ -25,6 +47,7 @@ fn filled(doc: &Document, text: &Text, rect: Rect, value: f32) -> Option<Documen
     layer.blend = BlendMode::Normal;
     layer.fill_opacity = 1.0;
     layer.effects = Default::default();
+    layer.blend_if.ranges.iter_mut().for_each(|[this, _]| *this = BlendRange::FULL);
     if let LayerContent::Text(t) = &mut layer.content {
         t.cache = Some(surface);
     }

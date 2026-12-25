@@ -369,7 +369,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let Some(surface) = &t.cache else {
             if seen.asked {
-                for kind in ["layout.text-outside", "layout.text-overlap", "color.contrast"] {
+                let margin = (options.margin > 0).then_some("layout.margin");
+                for kind in ["layout.text-outside", "layout.text-overlap", "color.contrast"].into_iter().chain(margin) {
                     out.skip(kind, layer, "the file has no picture of this text; editing the layer draws it");
                 }
             }
@@ -394,6 +395,12 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // An automation session may not read the profile file Color Settings names: the mode's default stands in.
     let default_profile = s.authorize.is_some() && s.color().untagged_reads_file(doc);
     let profile = if default_profile { crate::color_cmds::composite_profile(doc) } else { s.color().composite_profile(doc) };
+    if default_profile {
+        for text in texts.iter().filter(|t| t.seen.asked && !t.decorative) {
+            let reason = "measured in the mode's default profile: automation can't read the profile file that Color Settings names";
+            out.skip("color.contrast", text.seen.layer, reason);
+        }
+    }
     contrast::check(doc, &profile, &texts, options.min_contrast, &mut out)?;
 
     out.findings.sort_by_key(|(severity, _)| *severity);

@@ -1,3 +1,4 @@
+use photocraft_doc::{BlendRange, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -234,8 +235,61 @@ fn an_automation_session_reads_no_profile_file() {
     let srgb = ratio(&mut s);
     s.color_mut().settings.working_rgb = file.to_string_lossy().into_owned();
     assert_ne!(ratio(&mut s), srgb);
+    assert_eq!(check(&mut s, json!({}))["unchecked"], json!([]));
     s.authorize = Some(|_, _| Ok(()));
     assert_eq!(ratio(&mut s), srgb);
+    // And the report says so.
+    let report = check(&mut s, json!({}));
+    assert!(report["unchecked"][0]["reason"].as_str().unwrap().contains("default profile"), "{report}");
+}
+
+#[test]
+fn text_without_a_picture_lists_every_check_it_misses() {
+    let mut s = session(300, 100);
+    let line = text(&mut s, "Line", "Harvest", [20, 60], 20, "#000000");
+    s.edit("Drop picture", |doc, _| {
+        if let LayerContent::Text(t) = &mut doc.layer_mut(LayerId(line)).unwrap().content {
+            t.cache = None;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let missed = |report: Value| report["unchecked"].as_array().unwrap().iter().map(|u| u["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let always = ["layout.text-outside", "layout.text-overlap", "color.contrast"];
+    assert_eq!(missed(check(&mut s, json!({}))), always);
+    assert_eq!(missed(check(&mut s, json!({"margin": 10}))), [&always[..], &["layout.margin"]].concat());
+}
+
+/// Shows the pixels of `layer` whose own value is `from` to `to`.
+fn show_range(s: &mut Session, layer: u64, from: u8, to: u8) {
+    s.edit("Blend If", |doc, _| {
+        let this = BlendRange { black: [from; 2], white: [to; 2] };
+        doc.layer_mut(LayerId(layer)).unwrap().blend_if.set(0, [this, BlendRange::FULL]);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn blend_if_is_judged_by_the_letters_own_colour() {
+    let mut s = session(600, 200);
+    text(&mut s, "Lower", "Harvest supper", [40, 100], 40, "#606060");
+    let upper = text(&mut s, "Upper", "Saturday at six", [60, 110], 40, "#606060");
+    let overlaps = |s: &mut Session| kinds(&check(s, json!({}))).contains(&("layout.text-overlap", "Upper"));
+    show_range(&mut s, upper, 50, 200);
+    assert!(overlaps(&mut s));
+    // The range hides these letters.
+    show_range(&mut s, upper, 150, 200);
+    assert!(!overlaps(&mut s));
+
+    let mut s = session(300, 100);
+    let line = text(&mut s, "Line", "Harvest", [20, 60], 40, "#ffffff");
+    show_range(&mut s, line, 50, 255);
+    let report = check(&mut s, json!({}));
+    assert_eq!(kinds(&report), [("color.contrast", "Line")], "{report}");
+    assert_eq!(report["findings"][0]["ratio"], 1.0);
+    show_range(&mut s, line, 0, 50);
+    assert_eq!(check(&mut s, json!({}))["findings"], json!([]));
 }
 
 #[test]
