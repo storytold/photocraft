@@ -428,9 +428,6 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         BezierTool::Convert => {
             // The tool's targets, and the Work Path behind them.
             let mut paths = targeted(app);
-            if app.ui.tool == Tool::ConvertPoint {
-                add_selected_shapes(app, &mut paths);
-            }
             if !paths.iter().any(|(r, _)| *r == PathRef::Work) {
                 paths.extend(app.session.active().and_then(|st| st.doc.work_path.clone()).map(|p| (PathRef::Work, p)));
             }
@@ -585,7 +582,8 @@ pub(crate) fn writable(app: &PhotocraftApp, target: &PathRef) -> bool {
 
 /// The Pen draft (as `candidates` builds it), then the active paths, then (not measured, so as today,
 /// #12762, #12705) every shown, unlocked shape layer inside a group, front first. A top-level shape
-/// layer is a target only as the active layer.
+/// layer is a target only as the active layer, and with Convert Point as any selected layer (#33381)
+/// unless a saved path or the Work Path is selected in the Paths panel (not measured, so as today).
 fn targeted(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let Some(st) = app.session.active() else {
         return Vec::new();
@@ -593,34 +591,20 @@ fn targeted(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     // The draft's destination is private to `vector_ui`, so it is not filtered here.
     let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
     let mut out: Vec<(PathRef, Path)> = pen.into_iter().chain(active_paths(app)).collect();
+    let path_row = app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some();
+    let selected = if app.ui.tool == Tool::ConvertPoint && !path_row { st.selected_layers() } else { &[] };
     let layers = st.doc.walk();
-    let grouped = layers.iter().rev().filter(|(at, depth, _)| *depth > 0 && st.doc.shown_at(at)).filter_map(|(_, _, l)| match &l.content {
-        photocraft_doc::LayerContent::Shape(sh) => Some((PathRef::Layer(l.id.0), sh.path.clone())),
-        _ => None,
-    });
-    for (r, path) in grouped {
+    let more =
+        layers.iter().rev().filter(|(at, depth, l)| (*depth > 0 || selected.contains(&l.id)) && st.doc.shown_at(at)).filter_map(|(_, _, l)| match &l.content {
+            photocraft_doc::LayerContent::Shape(sh) => Some((PathRef::Layer(l.id.0), sh.path.clone())),
+            _ => None,
+        });
+    for (r, path) in more {
         if writable(app, &r) && !out.iter().any(|(have, _)| *have == r) {
             out.push((r, path));
         }
     }
     out
-}
-
-/// Adds the paths of the selected shape layers, front first, that `paths` does not have yet: Convert Point edits each
-/// of them, not only the active layer's (#33381). A path selected in the Paths panel stays the target alone.
-fn add_selected_shapes(app: &PhotocraftApp, paths: &mut Vec<(PathRef, Path)>) {
-    if app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some() {
-        return;
-    }
-    let Some(st) = app.session.active() else { return };
-    for id in st.selected_layers().iter().rev() {
-        let r = PathRef::Layer(id.0);
-        if let Some(LayerContent::Shape(sh)) = st.doc.layer(*id).map(|l| &l.content)
-            && !paths.iter().any(|(have, _)| *have == r)
-        {
-            paths.push((r, sh.path.clone()));
-        }
-    }
 }
 
 #[cfg(test)]

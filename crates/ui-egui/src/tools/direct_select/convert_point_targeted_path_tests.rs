@@ -1,5 +1,5 @@
 //! #12735: the Convert Point tool converts anchors on the targeted path only: the path selected in
-//! the Paths panel or those of the selected shape layers. A shape layer that is not selected is left alone.
+//! the Paths panel or those of the selected shape layers (#33381). Another shape layer is left alone.
 
 use egui::Modifiers;
 use serde_json::{Value, json};
@@ -58,25 +58,6 @@ fn a_drag_from_the_corner_of_the_active_shape_converts_it() {
     assert_eq!(active(&app), Some(shape));
 }
 
-/// #33381: with several shape layers selected each of them converts, whichever is active, and they stay selected.
-#[test]
-fn drags_from_the_corners_of_two_selected_shapes_convert_both_and_leave_a_third_alone() {
-    let (mut app, upper) = setup(Tool::ConvertPoint);
-    let mut rect = |y: i32| app.run("shape.create", json!({"kind": "rect", "rect": [450, y, 200, 100]})).unwrap()["layer"].as_u64().unwrap();
-    let (lower, other) = (rect(300), rect(450));
-    app.run("layer.select", json!({"layers": [upper, lower]})).unwrap();
-    let selected = |app: &PhotocraftApp| app.session.active().unwrap().selected_layers().to_vec();
-    let (before, n) = (selected(&app), steps(&app));
-    assert_eq!(before.len(), 2);
-    drag(&mut app, CORNER, PULLED, Modifiers::NONE);
-    drag(&mut app, [650.0, 400.0], [690.0, 430.0], Modifiers::NONE);
-    assert!(near(&corner(&mut app, upper)["out"], PULLED));
-    let path = shape_path(&mut app, lower);
-    assert!(path["subpaths"][0]["knots"].as_array().unwrap().iter().any(|k| near(&k["out"], [690.0, 430.0])), "{path}");
-    assert_eq!((selected(&app), steps(&app)), (before, n + 2));
-    changes_nothing(&mut app, other, |app| drag(app, [650.0, 550.0], [690.0, 580.0], Modifiers::NONE));
-}
-
 #[test]
 fn with_a_saved_path_selected_a_press_on_the_corner_of_a_shape_that_is_not_active_does_nothing() {
     let (mut app, shape) = setup(Tool::ConvertPoint);
@@ -107,6 +88,30 @@ fn a_shape_inside_a_group_that_is_not_active_keeps_todays_behaviour() {
     drag(&mut app, CORNER, PULLED, Modifiers::NONE);
     assert!(near(&corner(&mut app, shape)["out"], [490.0, 70.0]));
     assert_eq!(steps(&app), n + 1);
+}
+
+/// #33381: a drag converts the corner of either selected shape, the active one or not, and both stay selected.
+#[test]
+fn drags_from_the_corners_of_two_selected_shapes_convert_both() {
+    let (mut app, upper) = setup(Tool::ConvertPoint);
+    let mut rect = |y: i32| app.run("shape.create", json!({"kind": "rect", "rect": [450, y, 200, 100]})).unwrap()["layer"].as_u64().unwrap();
+    let (lower, other) = (rect(300), rect(450));
+    app.run("layer.select", json!({"layers": [upper, lower]})).unwrap();
+    let selected = |app: &PhotocraftApp| app.session.active().unwrap().selected_layers().to_vec();
+    let (before, n) = (selected(&app), steps(&app));
+    assert_eq!(before.len(), 2);
+    drag(&mut app, CORNER, PULLED, Modifiers::NONE);
+    drag(&mut app, [650.0, 400.0], [690.0, 430.0], Modifiers::NONE);
+    assert!(near(&corner(&mut app, upper)["out"], PULLED));
+    let path = shape_path(&mut app, lower);
+    assert!(path["subpaths"][0]["knots"].as_array().unwrap().iter().any(|k| near(&k["out"], [690.0, 430.0])), "{path}");
+    assert_eq!((selected(&app), steps(&app)), (before, n + 2));
+    changes_nothing(&mut app, other, |app| drag(app, [650.0, 550.0], [690.0, 580.0], Modifiers::NONE));
+
+    // With a saved path selected in the Paths panel the selected shape that is not active is no target.
+    select_saved_path(&mut app);
+    let (idle, at) = if active(&app) == Some(upper) { (lower, [450.0, 300.0]) } else { (upper, [650.0, 250.0]) };
+    changes_nothing(&mut app, idle, |app| drag(app, at, [at[0] + 40.0, at[1] - 30.0], Modifiers::NONE));
 }
 
 #[test]
