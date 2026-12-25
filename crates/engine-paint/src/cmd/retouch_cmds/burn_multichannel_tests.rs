@@ -20,16 +20,21 @@ fn burn_darkens_and_dodge_lightens_every_ink() {
         let before = tones(&s.active().unwrap().doc);
         assert!(before.len() == 3 && before.iter().all(|v| (0.05..0.95).contains(v)), "{before:?}");
 
-        // A soft drag, so dabs overlap. The canvas names the first ink while every ink is targeted; a script names none.
+        // A soft drag, so dabs overlap.
         let p: Value = json!({"points": [[8.0, 12.0], [16.0, 12.0]], "size": 10, "hardness": 0.3, "exposure": 50});
-        let mut canvas = p.clone();
-        canvas["target"] = json!({"channel": 0});
-        let live = LiveDab::begin(&s, cmd, &canvas).unwrap().into_commit(&s).unwrap().surface;
+        s.execute(cmd, p.clone()).unwrap();
+        let after = tones(&s.active().unwrap().doc);
+        assert!(before.iter().zip(&after).all(|(b, a)| if burn { a < b } else { a > b }), "{cmd}: {before:?} -> {after:?}");
+
+        // One targeted ink has a live stroke; it shows what the release commits.
+        s.execute("channel.target", json!({"channel": {"alpha": 1}})).unwrap();
+        let live = LiveDab::begin(&s, cmd, &p).unwrap().into_commit(&s).unwrap().surface;
         s.execute(cmd, p).unwrap();
         let doc = &s.active().unwrap().doc;
-        let after = tones(doc);
-        assert!(before.iter().zip(&after).all(|(b, a)| if burn { a < b } else { a > b }), "{cmd}: {before:?} -> {after:?}");
+        let one = tones(doc);
+        assert!(if burn { one[1] < after[1] } else { one[1] > after[1] }, "{cmd}: {after:?} -> {one:?}");
+        assert_eq!((one[0], one[2]), (after[0], after[2]), "{cmd}: the other inks stay");
         let area = doc.bounds();
-        assert_eq!(live.read_region(area), doc.channels[0].surface.read_region(area), "{cmd}: the live stroke of the first ink is the commit");
+        assert_eq!(live.read_region(area), doc.channels[1].surface.read_region(area), "{cmd}: the live stroke is the commit");
     }
 }
