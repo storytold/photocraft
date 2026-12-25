@@ -14,9 +14,9 @@
 
 use craft::behavior::canvas::{CanvasView, ZoomScheme};
 use craft::behavior::kurbo::Size;
+use craft::ui::canvas::CanvasSpace;
 
-use super::document_windows::view_of;
-use super::scroll_all_windows::{Source, each_other_view, source_key};
+use super::scroll_all_windows::{Source, each_other_view};
 use crate::PhotocraftApp;
 
 #[cfg(test)]
@@ -27,22 +27,37 @@ mod zoom_all_windows_tests;
 #[path = "zoom_all_windows_factor_tests.rs"]
 mod zoom_all_windows_factor_tests;
 
-/// Zooms every shown view except `source` by the factor the click zooms `source` itself, about its own centre. `next`
-/// is the view the click gives `source`. `eased_from` is the zoom the click stepped from when a zoom eased in the
-/// click's pass (the canvas's target, which holds a view command of that same pass); then the click steps from that
-/// target, and the factor is measured from it, so the command's zoom stays in its own view. Without an ease the click
-/// steps from the view the app still has, from before the pass. Does nothing unless the Zoom tool's Zoom All Windows
-/// option is on.
-pub fn follow(app: &mut PhotocraftApp, source: Source, eased_from: Option<f64>, next: CanvasView) {
+/// The zoom a click of the Zoom tool steps from, as the tool picks it: the zoom its press found, or the canvas's
+/// target at the release once a zoom eased during the press. A view command runs in the canvas before the tool, so the
+/// view the app still holds from before the pass can lack a zoom the click already starts from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClickOrigin {
+    pressed_at: f64,
+    eased: bool,
+}
+
+impl ClickOrigin {
+    /// The origin of a press that began in the pass showing `space`.
+    pub(crate) fn press(space: &CanvasSpace) -> Self {
+        Self { pressed_at: space.target().zoom, eased: false }
+    }
+
+    /// Notes a pass of the press, its first and last included, and returns the zoom a click released in it steps from.
+    pub(crate) fn pass(&mut self, space: &CanvasSpace) -> f64 {
+        self.eased |= space.easing();
+        if self.eased { space.target().zoom } else { self.pressed_at }
+    }
+}
+
+/// Zooms every shown view except `source` by the factor the click zooms `source` itself, about its own centre. `from`
+/// is the zoom the click stepped from ([`ClickOrigin`]) and `next` the view it gives `source`. Does nothing unless the
+/// Zoom tool's Zoom All Windows option is on.
+pub fn follow(app: &mut PhotocraftApp, source: Source, from: f64, next: CanvasView) {
     if !app.ui.tool_options.zoom_all_windows {
         return;
     }
     super::document_windows::keep_sizes_for_this_zoom(app);
-    let Some(before) = source_key(app, source).and_then(|key| view_of(app, key)) else { return };
-    let factor = match eased_from {
-        Some(from) if from.is_finite() && from > 0.0 => next.zoom / from,
-        _ => next.zoom * f64::from(app.ctx().pixels_per_point()) / f64::from(before.zoom),
-    };
+    let factor = next.zoom / from;
     let animated_zoom = app.session.prefs().general.animated_zoom;
     // A view not drawn yet has no `doc_size`, so the size comes from the document.
     let sizes: Vec<[u32; 2]> = app.session.documents().iter().map(|d| [d.doc.size.width, d.doc.size.height]).collect();

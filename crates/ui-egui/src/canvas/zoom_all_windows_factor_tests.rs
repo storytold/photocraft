@@ -34,6 +34,9 @@ fn window(zooms: [f32; 3], animated: bool, ppp: f32) -> Window {
     });
     window.run_steps(6);
     let ctx = window.ctx.clone();
+    // The harness, and a machine with reduced motion, ease nothing: Animated Zoom needs the usual motion here.
+    ctx.all_styles_mut(|style| style.animation_time = egui::Style::default().animation_time);
+    craft::ui::testing::style::report_os_reduced_motion(&ctx, false);
     crate::menus::invoke(window.state_mut(), &ctx, "window.arrange.threeUpVertical", json!({})).unwrap();
     window.run_steps(6);
     for (view, zoom) in window.state_mut().ui.views.iter_mut().zip(zooms) {
@@ -133,18 +136,38 @@ fn view_at(app: &PhotocraftApp, area: egui::Rect, zoom: f64) -> craft::behavior:
 #[test]
 fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
     let (mut app, area) = docked_and_new_window();
-    let next = view_at(&app, area, 1.0 / 3.0);
-    super::follow(&mut app, super::Source::Window(3), None, next);
+    let (from, next) = (view_at(&app, area, 0.25).zoom, view_at(&app, area, 1.0 / 3.0));
+    super::follow(&mut app, super::Source::Window(3), from, next);
     assert!((app.ui.views[0].zoom - 8.0 / 9.0).abs() < 1e-3, "x 4/3: {}", app.ui.views[0].zoom);
 }
 
+/// Runs one pass with Zoom In queued on the clicked view and the primary button's `events` in it: straight into the
+/// pass's input, as the harness gives each event it is sent a pass of its own.
+fn pass_with_zoom_in(window: &mut Window, pos: egui::Pos2, events: &[bool]) {
+    window.state_mut().ui.views[CLICKED].request(craft::ui::canvas::ViewCommands::ZoomIn);
+    let button = |&pressed: &bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    window.input_mut().events.extend(events.iter().map(button));
+    window.step();
+    window.run_steps(30);
+}
+
 #[test]
-fn a_click_that_steps_from_an_eased_zoom_zooms_the_other_views_by_its_own_step() {
-    // Zoom In and the click share a pass with Animated Zoom on: the canvas has eased to the command's 33.3 % and the click
-    // steps on from there to 50 %, while the app still holds the clicked view at 25 %. The other views follow the click's
-    // step, x 3/2, not the 25 % to 50 % that the command and the click made together.
-    let (mut app, area) = docked_and_new_window();
-    let (from, next) = (view_at(&app, area, 1.0 / 3.0).zoom, view_at(&app, area, 0.5));
-    super::follow(&mut app, super::Source::Window(3), Some(from), next);
-    assert!((app.ui.views[0].zoom - 1.0).abs() < 1e-3, "x 3/2: {}", app.ui.views[0].zoom);
+fn a_zoom_command_in_the_pass_of_a_click_stays_in_its_own_view() {
+    for (animated, press_before) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut window = window([0.5, 2.0 / 3.0, 0.25], animated, 1.0);
+        let pos = ToolHost::shown_space(&window.ctx, CanvasHost::main(CLICKED).canvas_id()).expect("the active tile is shown").view.rect.center();
+        window.hover_at(pos);
+        window.run_steps(2);
+        if press_before {
+            window.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            window.run_steps(2);
+            pass_with_zoom_in(&mut window, pos, &[false]);
+        } else {
+            pass_with_zoom_in(&mut window, pos, &[true, false]);
+        }
+        // Zoom In takes the clicked view from 25 % to 33.3 % and the click goes on from there to 50 %, x 3/2. Only a click
+        // pressed before a command that does not ease steps from the 25 % it was pressed at, x 4/3.
+        let (clicked, factor) = if press_before && !animated { (1.0 / 3.0, 4.0 / 3.0) } else { (0.5, 1.5) };
+        assert_zooms(&window, [0.5 * factor, 2.0 / 3.0 * factor, clicked], &format!("animated {animated}, pressed before {press_before}"));
+    }
 }
