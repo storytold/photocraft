@@ -1337,6 +1337,8 @@ mod transform_drag_start_tests;
 #[cfg(test)]
 mod artboard_from_group_label_tests;
 #[cfg(test)]
+mod free_transform_artboard_origin_tests;
+#[cfg(test)]
 mod free_transform_fill_layer_alert_tests;
 #[cfg(test)]
 mod free_transform_near_click_tests;
