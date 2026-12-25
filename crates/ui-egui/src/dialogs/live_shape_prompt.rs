@@ -3,7 +3,7 @@
 //! (the default) and No, and a "Don't show again" box kept with the other dialog preferences. Yes
 //! runs the command the click or drag would have run; No changes nothing. The Delete Anchor Point
 //! tool asks it before `path.deleteAnchor`; Direct Selection's anchor, handle and segment drags
-//! and nudges, and Free Transform Points' commit (#16902), ask the same question before their
+//! and nudges, its menu's Add and Delete Anchor Point rows (#33497), and Free Transform Points' commit (#16902), ask the same question before their
 //! command, sharing its answer preference (`PREF`).
 //! Applying a Free Transform box that distorts the shape asks it too (#25350); there No cancels the transform.
 
@@ -215,6 +215,9 @@ fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
         return Ok(());
     }
     let r = PathRef::Layer(ask.layer);
+    if ask.command == "path.addAnchor" {
+        return crate::canvas_tool_menu::add_anchor(app, r, ask.params);
+    }
     if ask.command != "path.deleteAnchor" {
         // The edit's Yes runs the gesture's own command as the drag's release would have: one
         // History step, and its anchor selection bound to the revision the answer made.

@@ -376,6 +376,52 @@ fn shape_and_locked_pixel_layers_keep_the_existing_whole_path_menu() {
     }
 }
 
+/// #33497: the outline of the active shape layer heads the menu with the point row as a saved path does, behind
+/// the live-shape question; inside the shape there is no such row.
+#[test]
+fn the_active_shape_offers_add_and_delete_after_the_live_shape_question() {
+    use crate::dialogs::live_shape_prompt::LiveShapeAsk;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [450, 100, 200, 150]})).unwrap()["layer"].as_u64().unwrap();
+    app.ui.tool = Tool::DirectSelection;
+    let knots = |app: &PhotocraftApp| crate::direct_select::path_of(app, &crate::direct_select::PathRef::Layer(id)).unwrap().subpaths[0].knots.clone();
+    let mut h = harness(app);
+    let click_row = |h: &mut H, at: [f32; 2], row: &str| {
+        let p = screen_of(h.state(), at);
+        right_click(h, p, Modifiers::NONE);
+        rows(h, row, true, false);
+        menu_row(h, row).unwrap().click();
+        h.run_steps(2);
+    };
+
+    let p = screen_of(h.state(), [500.0, 200.0]);
+    right_click(&mut h, p, Modifiers::NONE);
+    assert!(menu_row(&h, "Free Transform Path").is_some(), "the menu opens inside the shape");
+    assert!(menu_row(&h, "Add Anchor Point").is_none() && menu_row(&h, "Delete Anchor Point").is_none());
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+
+    let before = steps(h.state());
+    click_row(&mut h, [550.0, 100.0], "Add Anchor Point");
+    let question = crate::dialogs::alerts::prompt_tagged::<LiveShapeAsk>(h.state()).expect("a live shape asks first");
+    assert_eq!((knots(h.state()).len(), steps(h.state())), (4, before), "nothing changes before the answer");
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, question).unwrap();
+    h.run_steps(2);
+    let edited = knots(h.state());
+    assert_eq!((edited.len(), steps(h.state())), (5, before + 1));
+    let [[0, added]] = h.state().ui.direct_selection.anchors[..] else { panic!("the new anchor is selected") };
+    let at = edited[added].anchor;
+    assert!((at.x - 550.0).abs() < 3.0 && at.y == 100.0, "at the clicked point: {at:?}");
+
+    // A regular path now: a corner beside the selected anchor goes at once.
+    click_row(&mut h, [650.0, 250.0], "Delete Anchor Point");
+    let left = knots(h.state());
+    assert_eq!((left.len(), steps(h.state())), (4, before + 2));
+    assert!(!left.iter().any(|k| (k.anchor.x, k.anchor.y) == (650.0, 250.0)));
+}
+
 #[test]
 fn an_edit_after_opening_disables_the_point_entry_and_a_stale_choice_changes_nothing() {
     let mut h = open(app(8, &[[300.0, 300.0]]), [300.0, 300.0]);
