@@ -6,7 +6,7 @@ use super::{Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Resu
 /// (a Photoshop action plays it without complaint).
 const ALREADY_THERE: &str = "the layer is already at the front or back";
 
-/// Is layer `id` already as far as Arrange can take it in direction `dir` (up when positive)? True
+/// Is layer `id` already as far as Bring to Front (`dir` positive) or Send to Back can take it? True
 /// at the top or bottom of its stack, or just above the Background, which stays at the bottom. The
 /// Background itself is not: arranging it is refused outright.
 pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
@@ -28,6 +28,56 @@ pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
     if dir > 0 { idx.saturating_add(1) >= len } else { idx <= floor }
 }
 
+/// Is layer `id` already as far as Bring Forward (`dir` positive) or Send Backward can take it? Not
+/// asked of the Background, which is refused outright.
+pub(crate) fn one_row_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
+    doc.path_of(id).is_some() && !doc.is_background(id) && one_row_slot(doc, id, dir).is_none()
+}
+
+/// Where Bring Forward or Send Backward puts layer `id`, one visible row of the Layers panel on: the
+/// path of the group it lands in (empty for the document) and its index there, both once the layer
+/// is taken out. It enters an open group or artboard at the near end and leaves its own from the
+/// last row. A closed group is one row, and so is one that can't take the layer: a frame, which
+/// holds only its image, any group for an artboard, or one that would nest too deep. `None` at the
+/// ends of the document, above the Background and at the ends of a frame.
+fn one_row_slot(doc: &Document, id: LayerId, dir: i32) -> Option<(photocraft_doc::LayerPath, usize)> {
+    let path = doc.path_of(id)?;
+    let layer = doc.layer_at(&path)?;
+    let (&idx, parent) = path.split_last()?;
+    let up = dir > 0;
+    let next = if up { idx.checked_add(1)? } else { idx.wrapping_sub(1) };
+    let mut beside = parent.to_vec();
+    beside.push(next);
+    let Some(row) = doc.layer_at(&beside) else {
+        let (&group, out) = parent.split_last()?;
+        let in_frame = (1..path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).any(|g| g.frame.is_some());
+        return (!in_frame).then(|| (out.to_vec(), group.saturating_add(usize::from(up))));
+    };
+    if doc.is_background(row.id) {
+        return None;
+    }
+    let fits = beside.len().saturating_add(crate::layer_place::subtree_depth(layer)) <= photocraft_doc::MAX_GROUP_DEPTH;
+    match &row.content {
+        LayerContent::Group(g) if g.expanded && row.frame.is_none() && layer.artboard().is_none() && fits => {
+            // Taking the layer out moves the group above it down by one.
+            beside.pop();
+            beside.push(if up { idx } else { next });
+            Some((beside, if up { 0 } else { g.children.len() }))
+        }
+        _ => Some((parent.to_vec(), next)),
+    }
+}
+
+/// Bring Forward (`dir` positive) or Send Backward of layer `id`: see [`one_row_slot`].
+fn move_one_row(doc: &mut Document, id: LayerId, dir: i32) -> Result<()> {
+    let (group, idx) = one_row_slot(doc, id, dir).ok_or_else(|| EngineError::Other("layer can't move further".into()))?;
+    let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    let list = if group.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(&group).and_then(Layer::children_mut) };
+    let list = list.ok_or(EngineError::NoLayer(id))?;
+    list.insert(idx.min(list.len()), layer);
+    Ok(())
+}
+
 pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edited = s.edit(label, |doc, _| {
@@ -36,27 +86,25 @@ pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Re
         if bg == Some(id) {
             return Err(EngineError::Other("the Background layer can't be moved".into()));
         }
-        let steps = match delta {
-            i32::MAX => 10_000,
-            i32::MIN => -10_000,
-            d => d,
-        };
-        let dir = steps.signum();
+        let dir = delta.signum();
         let before = crate::clip_group::Before::read(doc, &[id]);
-        let mut moved = false;
-        for _ in 0..steps.abs() {
-            if !doc.shift(id, dir) {
-                break;
+        if matches!(delta, i32::MAX | i32::MIN) {
+            let mut moved = false;
+            for _ in 0..10_000 {
+                if !doc.shift(id, dir) {
+                    break;
+                }
+                if crate::background_cmds::keep_background_at_bottom(bg, doc).is_err() {
+                    doc.shift(id, -dir);
+                    break;
+                }
+                moved = true;
             }
-            if crate::background_cmds::keep_background_at_bottom(bg, doc).is_err() {
-                doc.shift(id, -dir);
-                break;
+            if !moved {
+                return Err(EngineError::Other(ALREADY_THERE.into()));
             }
-            moved = true;
-        }
-        if !moved {
-            let end = matches!(delta, i32::MAX | i32::MIN);
-            return Err(EngineError::Other(if end { ALREADY_THERE } else { "layer can't move further" }.into()));
+        } else {
+            move_one_row(doc, id, dir)?;
         }
         crate::clip_group::settle(doc, &[id], &before, false);
         Ok(())

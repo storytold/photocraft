@@ -1525,19 +1525,27 @@ fn arrange_that_cannot_move_is_a_noop_in_playback() {
     assert_eq!(s.active().unwrap().history.past_len(), before + 2, "the no-op adds no history step");
 
     // The predicate identifies no movement for every layer: top level, above the Background,
-    // and inside a group.
+    // inside a group, and a frame with its image, which stays in it. The frame is opened, so
+    // that nothing entering it rests on it being a frame and not on it being closed.
     let a = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].clone();
     s.execute("layer.select", json!({"layer": a})).unwrap();
     s.execute("layer.groupLayers", json!({})).unwrap();
     s.execute("layer.new.layer", json!({"name": "B"})).unwrap();
-    let cmds = [("layer.arrange.bringForward", 1), ("layer.arrange.bringToFront", 1), ("layer.arrange.sendBackward", -1), ("layer.arrange.sendToBack", -1)];
+    let shape = s.execute("shape.create", json!({"kind": "rectangle", "rect": [1, 1, 4, 4], "fill": "#123456"})).unwrap()["layer"].clone();
+    let frame = s.execute("layer.new.frame", json!({"x": 0, "y": 0, "width": 6, "height": 6, "layer": shape})).unwrap()["layer"].clone();
+    s.execute("layer.setExpanded", json!({"layer": frame, "expanded": true})).unwrap();
+    let frame = photocraft_doc::LayerId(frame.as_u64().unwrap());
+    let framed = |s: &crate::Session| s.active().unwrap().doc.layer(frame).unwrap().children().unwrap().iter().map(|l| l.id).collect::<Vec<_>>();
+    let image = framed(&s);
+    let cmds = ["layer.arrange.bringForward", "layer.arrange.bringToFront", "layer.arrange.sendBackward", "layer.arrange.sendToBack"];
     let ids: Vec<_> = s.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     let bg = crate::background_cmds::background_id(&s.active().unwrap().doc);
     for id in ids.into_iter().filter(|id| Some(*id) != bg) {
-        for (cmd, dir) in cmds {
-            let at_end = super::super::ops::arrange_at_end(&s.active().unwrap().doc, id, dir);
+        for cmd in cmds {
+            let at_end = noop_step(&s, cmd, &json!({"layer": id.0}));
             let history = s.active().unwrap().history.past_len();
             let ran = s.execute(cmd, json!({"layer": id.0}));
+            assert_eq!(framed(&s), image, "{cmd} on {id:?}: nothing leaves or enters the frame");
             if at_end {
                 if matches!(cmd, "layer.arrange.bringToFront" | "layer.arrange.sendToBack") {
                     assert_eq!(ran.unwrap(), json!({"moved": false}), "{cmd} on {id:?}");
