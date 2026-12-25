@@ -921,7 +921,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
-        FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some(*threshold)),
+        FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some((*threshold, ctx))),
         FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve),
         FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
@@ -2000,6 +2000,8 @@ mod custom_zero_matrix_tests;
 mod deinterlace_duplication_tests;
 #[cfg(test)]
 mod dust_and_scratches_feather_tests;
+#[cfg(test)]
+mod dust_and_scratches_whole_pixel_tests;
 #[cfg(test)]
 mod extrude_grid_tests;
 #[cfg(test)]
