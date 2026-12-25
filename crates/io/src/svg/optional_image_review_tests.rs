@@ -237,7 +237,11 @@ fn unused_hidden_and_unselected_href_failures_do_not_acquire_warnings() {
                 let imported = import_svg_bounded_images("unused.svg", &bytes, MAX_RASTER_PIXELS).unwrap();
                 assert!(omission_warnings(&imported).is_empty());
                 let (pixels, warnings) = rasterize_bounded_with_warnings(&bytes, 1., MAX_RASTER_PIXELS).unwrap();
-                assert!(warnings.is_empty(), "{content}: {warnings:?}");
+                // The link that replaces the damaged data is one to a file; inside embedded SVG data it stays unseen.
+                let linked = content.contains("'application-ignored'") && source_text == text;
+                let expected: &[&str] =
+                    if linked { &["SVG: 1 linked picture was not loaded, because linked files are not read: application-ignored"] } else { &[] };
+                assert_eq!(warnings, expected, "{content}");
                 assert_eq!(pixels.get(1, 1), [1., 0., 0., 1.]);
                 assert_eq!(rasterize_bounded(&bytes, 1., MAX_RASTER_PIXELS).unwrap().get(1, 1), [1., 0., 0., 1.]);
                 assert_eq!(rasterize(&bytes, 1.).unwrap().get(1, 1), [1., 0., 0., 1.]);
