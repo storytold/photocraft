@@ -92,6 +92,11 @@ def _covers(read, path):
     return read == ROOT_READ or path == read or path.startswith(read + '/')
 
 
+def _literal_path(literal):
+    """Match UTF-8 paths in source and metadata to Git's filesystem-decoded names."""
+    return os.fsdecode(literal.encode('utf-8', 'surrogateescape'))
+
+
 def member_reads(packages, root, files):
     """{package: the repository paths it reads outside its own directory}: its declared
     `[package.metadata.craft] reads` (from `cargo metadata`), and the literal paths its tracked Rust
@@ -108,7 +113,7 @@ def member_reads(packages, root, files):
     out = {p['name']: set() for p in packages}
     for p in packages:
         craft = (p.get('metadata') or {}).get('craft') or {}
-        out[p['name']].update(_norm(r.strip('/')) for r in craft.get('reads', []) if isinstance(r, str))
+        out[p['name']].update(_norm(_literal_path(r).strip('/')) for r in craft.get('reads', []) if isinstance(r, str))
         if craft.get('reads-every-member') is True:
             out[p['name']].add(ROOT_READ)
     for f in files:
@@ -124,11 +129,11 @@ def member_reads(packages, root, files):
         except OSError:
             continue
         here = posixpath.dirname(f)
-        candidates = [_norm(posixpath.join(here, a or b)) for _, a, b in INCLUDE.findall(text)]
+        candidates = [_norm(posixpath.join(here, _literal_path(a or b))) for _, a, b in INCLUDE.findall(text)]
         # A method chain may put `.join("../..")` on the line after `env!("CARGO_MANIFEST_DIR")`.
         for line in re.sub(r'\n[ \t]*\.', '.', text).splitlines():
             for lit in CLIMB.findall(line):
-                lit = lit.lstrip('/')
+                lit = _literal_path(lit).lstrip('/')
                 # `..` steps alone name a directory only when joined onto the package's directory;
                 # elsewhere they are data, such as hostile paths fed to a sanitizer.
                 if not NAMED.search(lit):
@@ -304,7 +309,7 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     changed = changed_files(args[0])
-    meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1'], check=True, capture_output=True, text=True).stdout)
+    meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1'], check=True, capture_output=True).stdout)
     packages, root = meta['packages'], meta['workspace_root']
     files = subprocess.run(['git', 'ls-files', '-z'], check=True, capture_output=True, cwd=root).stdout
     # A read of a file the pull request deletes or moves still counts: the reader's test fails

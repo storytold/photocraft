@@ -4,6 +4,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('gpu_select', Path(__file__).with_name('ci-windows-gpu-tests.py'))
 select = importlib.util.module_from_spec(spec)
@@ -210,6 +211,25 @@ class RuntimeReads(unittest.TestCase):
         self.assertNotIn('photocraft-engine', skip)
         self.assertNotIn('photocraft-cli', skip)
         self.assertIn('photocraft-automation', skip)
+
+    def test_utf8_source_reads_match_git_paths_on_an_ascii_filesystem(self):
+        def ascii_decode(path):
+            return path.decode('ascii', 'surrogateescape') if isinstance(path, bytes) else path
+
+        with tempfile.TemporaryDirectory() as root:
+            src = 'crates/engine/src/lib.rs'
+            path = Path(root) / src
+            path.parent.mkdir(parents=True)
+            path.write_text('include_str!("./../../../docs/café.md");\n'
+                            'let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/été.md");',
+                            encoding='utf-8')
+            packages = [dict(p, manifest_path=p['manifest_path'].replace(ROOT, root)) for p in self.PACKAGES]
+            packages[-2] = dict(packages[-2], metadata={'craft': {'reads': ['docs/démo.md']}})
+            with mock.patch.object(select.os, 'fsdecode', ascii_decode):
+                docs = select._git_paths('docs/café.md\0docs/été.md\0docs/démo.md\0'.encode('utf-8'))
+                reads = select.member_reads(packages, root, [src, *docs])
+            for doc in docs:
+                self.assertNotIn('photocraft-engine', select.linux_to_skip([doc], packages, root, reads))
 
     def test_a_tree_walk_runs_only_the_walkers_own_tests(self):
         packages, root, reads = self.tree({
