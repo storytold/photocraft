@@ -85,6 +85,47 @@ fn a_soft_selection_mixes_the_colour_in() {
     }
 }
 
+/// A translucent colour goes over what was there, with a selection of everything as without one.
+#[test]
+fn a_translucent_colour_goes_over_the_old_pixels() {
+    let without_alpha = |surface: &mut Surface| *surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    let kinds: [fn(&mut Surface); 2] = [|_| (), without_alpha];
+    for prepare in kinds {
+        for selected in [false, true] {
+            let mut s = session_with("rgb", 32, prepare);
+            s.tools.background = [0.0, 0.0, 1.0, 0.5];
+            let before = background(&s);
+            if selected {
+                s.execute("select.all", json!({})).unwrap();
+            }
+            offset(&mut s, 6, 0);
+            let after = background(&s);
+            for (x, y) in pixels().filter(|(x, _)| *x < 6) {
+                let (old, got) = (before.rgba(x, y), after.rgba(x, y));
+                assert!((0..3).all(|c| (got[c] - (old[c] + BLUE[c]) / 2.0).abs() < 1e-4), "selected {selected}, ({x}, {y}): {got:?} over {old:?}");
+            }
+        }
+    }
+}
+
+/// A selection that goes past the canvas gives the Background no pixels there.
+#[test]
+fn nothing_is_filled_past_the_canvas() {
+    let without_alpha = |surface: &mut Surface| *surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    let mut s = session_with("rgb", 8, without_alpha);
+    let bounds = background(&s).content_bounds();
+    s.edit("select", |doc, _| {
+        let mut selection = Surface::new(PixelFormat::GRAY8);
+        selection.fill_rect(Rect::new(-300, -10, 60, 30), &[1.0]);
+        doc.selection = Some(selection);
+        Ok(())
+    })
+    .unwrap();
+    offset(&mut s, 400, 0);
+    let after = background(&s);
+    assert_eq!((after.content_bounds(), after.rgba(3, 3)), (bounds, BLUE));
+}
+
 /// The colour is converted as Clear converts it, in every mode the Background can have.
 #[test]
 fn other_modes_get_the_colour_that_clear_gives() {

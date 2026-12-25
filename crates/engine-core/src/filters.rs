@@ -623,7 +623,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // A lock of the transparency does not keep a layer from the clear pixels Offset leaves (#31292).
             let uncovered = uncovered_by_offset(&fp, frame);
             let before = (locks.transparency && (uncovered.is_empty() || is_background)).then(|| surf.clone());
-            let unselected = (is_background && selection.is_some() && !uncovered.is_empty()).then(|| surf.clone());
+            let mixes = selection.is_some() || background[3] < 1.0;
+            let old = (is_background && mixes && !uncovered.is_empty()).then(|| surf.clone());
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer
             // pixel far off the canvas widens the frame but not what it reads.
@@ -633,10 +634,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             }
             if is_background {
                 // A Background can't hold clear pixels: they take the background colour (#31290), mixed with the old pixels
-                // where the selection is soft.
-                for area in uncovered.into_iter().flat_map(tiles_of) {
+                // where the selection is soft or the colour is translucent. A selection can go past the canvas, where the
+                // filter changes nothing.
+                let extent = algo::separable::edge_extent(doc_bounds, content);
+                for area in uncovered.into_iter().map(|area| area.intersect(&extent)).flat_map(tiles_of) {
                     ctx.check()?;
-                    if let Some(old) = &unselected {
+                    if let Some(old) = &old {
                         surf.try_write_region(area, &old.try_read_region(area)?)?;
                     }
                     crate::pixels::try_fill_surface(surf, area, background, selection.as_ref(), true)?;
