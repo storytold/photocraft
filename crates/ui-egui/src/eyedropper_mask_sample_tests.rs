@@ -130,12 +130,23 @@ fn vector_alpha_quick_mask_and_temporary_samples_keep_their_source() {
     app.run("channel.new", json!({"name": "Alpha"})).unwrap();
     app.run("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
-    assert_eq!(app.session.tools.foreground, red_gray, "an alpha target does not pick the raster mask");
+    assert_eq!(app.session.tools.foreground, gray(0.0), "a new alpha channel is black, unlike the white raster mask");
 
+    // Quick Mask gives white inside the selection and black outside in every Sample mode (#32957).
     app.run("channel.target.layerMask", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 1, "y": 1, "width": 2, "height": 2})).unwrap();
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    for mode in ["all", "current"] {
+        set_source(&mut app, mode);
+        for (at, want) in [(1.5, 1.0), (4.5, 0.0)] {
+            click(&mut app, at, at, Modifiers::NONE);
+            assert_eq!(app.session.tools.foreground, gray(want), "Quick Mask, {mode} at {at}");
+        }
+    }
+    app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    app.run("channel.target.composite", json!({})).unwrap();
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
-    assert_eq!(app.session.tools.foreground, red_gray, "Quick Mask does not pick the raster mask");
+    assert_eq!(app.session.tools.foreground, RED, "the image again after leaving Quick Mask");
 }
 
 /// A smart filter's mask keeps its image-based sample even when the same layer has a raster mask.

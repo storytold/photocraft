@@ -151,15 +151,13 @@ fn inactive_pick_from(
     let source = SampleLayers::parse(source.id())?;
     let view = &st.channel_view;
     let shown_mask = view.shown_layer_mask(&st.doc);
-    let plane = if view.target == ChannelTarget::Composite
-        && let Some(channel) = &st.doc.quick_mask
-    {
-        Some(&channel.surface)
+    let plane = if view.target == ChannelTarget::Composite && st.doc.quick_mask.is_some() {
+        targeted_channel(st)
     } else if mask_source && let Some((mask, _)) = shown_mask {
         Some(&mask.surface)
     } else {
         match view.target {
-            ChannelTarget::Alpha(i) => st.doc.channels.get(i).map(|channel| &channel.surface),
+            ChannelTarget::Alpha(_) => targeted_channel(st),
             ChannelTarget::LayerMask if mask_source => st.doc.layer(st.active_layer?).and_then(|layer| layer.mask.as_ref()).map(|mask| &mask.surface),
             _ => None,
         }
@@ -215,6 +213,10 @@ pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: Sam
 pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, eyedropper: bool) -> Option<[f32; 3]> {
     if let Some(target) = inactive_source(app) {
         return scoped_pick(app, target, at, size, source).map(|(rgb, _)| rgb);
+    } else if let Some(st) = app.session.active()
+        && let Some(surface) = targeted_channel(st)
+    {
+        return sample_gray_plane(surface, st.doc.bounds(), at, size.pixels());
     }
     if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
         return sample_gray_plane(surface, canvas, at, size.pixels());
@@ -332,6 +334,17 @@ fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&p
     }
     let mask = st.doc.layer(st.active_layer?)?.mask.as_ref()?;
     Some((&mask.surface, st.doc.bounds()))
+}
+
+/// The plane of the Quick Mask or the alpha channel that is the target instead of the layer, as in `paint_target`.
+/// Every pick on the image reads it, in every Sample mode (#32957).
+fn targeted_channel(st: &DocState) -> Option<&photocraft_raster::Surface> {
+    match st.channel_view.target {
+        ChannelTarget::Composite => st.doc.quick_mask.as_ref(),
+        ChannelTarget::Alpha(i) => st.doc.channels.get(i),
+        _ => None,
+    }
+    .map(|channel| &channel.surface)
 }
 
 /// Read the stored grayscale plane, including its sparse default value.
