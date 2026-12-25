@@ -320,7 +320,7 @@ pub(crate) fn take_font_size_alert(ctx: &egui::Context) -> Option<String> {
 }
 
 /// "A value between {low} and {high} is required. Closest value inserted." for `range`, its ends plain numbers.
-fn value_message(env: &craft::ui::runtime::env::Env, range: &std::ops::RangeInclusive<f64>) -> String {
+pub(crate) fn value_message(env: &craft::ui::runtime::env::Env, range: &std::ops::RangeInclusive<f64>) -> String {
     let end = |n: f64| env.units().number_ungrouped(n, 0..=3);
     let (low, high) = (end(*range.start()), end(*range.end()));
     env.words::<craft::ui::text::TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string()
@@ -474,7 +474,8 @@ pub(crate) fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId,
     let outcome = match action {
         "load" => {
             let (ctx, asked) = (ctx.clone(), opens(ctx));
-            app.pick_file_bytes_filtered(&["xml"], move |app, name, bytes| {
+            let start = crate::file_dialog::last_used_dir(&app.ui.recent_files);
+            app.pick_file_bytes_titled(&["xml"], start, Some(tl!("Load Contact Sheet Settings")), None, None, move |app, name, bytes| {
                 if opens(&ctx) == asked {
                     load(app, &ctx, id, &name, &bytes);
                 }
@@ -483,7 +484,7 @@ pub(crate) fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId,
         }
         "save" => {
             let Some(text) = settings_text(app, id) else { return };
-            app.pick_save(settings_file::FILE_NAME, move |app, path| {
+            app.pick_save_titled(settings_file::FILE_NAME, tl!("Save Contact Sheet Settings").to_string(), move |app, path| {
                 let write = app.services.write.as_mut().ok_or("no writer configured")?;
                 write(&path, text.as_bytes())?;
                 Ok(json!({"path": path}))
@@ -611,6 +612,10 @@ mod contact_sheet_ok_validation_tests;
 #[cfg(test)]
 #[path = "contact_sheet_sticky_tests.rs"]
 mod contact_sheet_sticky_tests;
+
+#[cfg(test)]
+#[path = "contact_sheet_picker_titles_tests.rs"]
+mod contact_sheet_picker_titles_tests;
 
 #[cfg(test)]
 #[path = "contact_sheet_ranges_tests.rs"]

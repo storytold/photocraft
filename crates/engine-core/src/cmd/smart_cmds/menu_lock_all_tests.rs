@@ -3,8 +3,8 @@
 //! Lock All on the selected smart object, and automation refuses them with the reason and
 //! changes nothing. Export Contents, Embed All Linked, Convert to Linked, Update All
 //! Modified Content and Stack Mode keep their enabled state. The partial locks (pixels,
-//! position, artboard), and Convert to Smart Object, Relink and Replace with Lock All,
-//! were not measured and keep today's behaviour.
+//! position, artboard) were not measured and keep today's behaviour. Convert to Smart Object,
+//! Relink to File and Replace Contents grey out with Lock All as well (#26177).
 
 use super::*;
 
@@ -107,6 +107,12 @@ fn the_lock_on_the_targeted_smart_object_counts_not_the_active_layer() {
 #[test]
 fn export_embed_convert_update_and_stack_mode_keep_their_enabled_state() {
     let (mut s, id) = smart_session();
+    // Export Contents wants an embedded smart object (#27007).
+    for locked in [true, false] {
+        s.execute("layer.lockLayers", json!({"all": locked})).unwrap();
+        assert_eq!(layer(&s, id).locks.all, locked);
+        assert!(s.is_enabled("layer.smartObjects.exportContents"), "Export Contents enabled, Lock All {locked}");
+    }
     // Embed All Linked needs a linked smart object; make this one linked.
     s.edit("link", |doc, _| {
         let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("a smart object") };
@@ -115,7 +121,6 @@ fn export_embed_convert_update_and_stack_mode_keep_their_enabled_state() {
     })
     .unwrap();
     let kept = [
-        "layer.smartObjects.exportContents",
         "layer.smartObjects.embedAllLinked",
         "layer.smartObjects.convertToLinked",
         "layer.smartObjects.updateAllModifiedContent",
@@ -167,16 +172,146 @@ fn partial_locks_keep_todays_behaviour() {
     }
 }
 
-/// Convert to Smart Object, Relink and Replace with Lock All were not measured: the lock
-/// leaves their enabled state as it is.
+fn green_png(name: &str) -> String {
+    let px: Vec<u8> = (0..8 * 8).flat_map(|_| [0u8, 200, 0]).collect();
+    let img = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgb, px).unwrap();
+    let bytes = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let path = std::env::temp_dir().join(format!("pc-lock-all-{name}-{}.png", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+const REPLACE: &str = "layer.smartObjects.replaceContents";
+const RELINK: &str = "layer.smartObjects.relinkToFile";
+const TO_SMART: &str = "layer.smartObjects.convertToSmartObject";
+
+/// Measured in the reference application (#26177): Replace Contents and Relink to File grey out
+/// with Lock All on the smart object, and run anyway they refuse and change nothing.
 #[test]
-fn convert_to_smart_relink_and_replace_keep_todays_behaviour() {
+fn replace_contents_and_relink_are_greyed_and_refused_with_lock_all() {
     let (mut s, id) = smart_session();
-    let cmds = ["layer.smartObjects.convertToSmartObject", "layer.smartObjects.relinkToFile", "layer.smartObjects.replaceContents"];
-    let before: Vec<bool> = cmds.iter().map(|cmd| s.is_enabled(cmd)).collect();
+    let png = green_png("replace");
+    for cmd in [REPLACE, RELINK] {
+        assert!(s.is_enabled(cmd), "{cmd} enabled without the lock");
+    }
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
-    assert!(layer(&s, id).locks.all, "the fixture is fully locked");
-    for (cmd, was) in cmds.iter().zip(before) {
-        assert_eq!(s.is_enabled(cmd), was, "{cmd} keeps its enabled state");
+    for cmd in [REPLACE, RELINK] {
+        refused(&mut s, cmd, json!({"path": png}), "locked");
+        refused(&mut s, cmd, json!({"path": png, "layer": id.0}), "locked");
+    }
+    // The pixel-level entry points the file pickers use refuse too.
+    let before = s.active().unwrap().doc.clone();
+    assert!(replace_contents_bytes(&mut s, id, "green.png", std::fs::read(&png).unwrap()).is_err());
+    assert!(s.active().unwrap().doc == before, "nothing changed");
+    s.execute("layer.lockLayers", json!({"all": false})).unwrap();
+    s.execute(REPLACE, json!({"path": png})).unwrap();
+}
+
+/// A locked copy is not rewritten through an unlocked instance that shares its contents.
+#[test]
+fn replace_contents_through_an_unlocked_instance_refuses_when_a_sharing_copy_is_locked() {
+    let (mut s, id) = smart_session();
+    let copy = LayerId(s.execute("layer.duplicate", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap(); // the active copy
+    select(&mut s, &[id]);
+    assert!(layer(&s, copy).locks.all && !layer(&s, id).locks.all, "only the copy is locked");
+    refused(&mut s, REPLACE, json!({"path": green_png("shared"), "layer": id.0}), "locked");
+}
+
+/// Convert to Smart Object (and Convert for Smart Filters, which wraps the same pixels) refuse a
+/// Lock All layer: the reference reports the command as not available.
+#[test]
+fn convert_to_smart_object_is_greyed_and_refused_for_a_lock_all_layer() {
+    for cmd in [TO_SMART, "filter.convertForSmartFilters"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        paint_active(&mut s);
+        let id = s.active().unwrap().active_layer.unwrap();
+        assert!(s.is_enabled(cmd), "{cmd} enabled without the lock");
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        refused(&mut s, cmd, json!({}), "locked");
+        refused(&mut s, cmd, json!({"layer": id.0}), "locked");
+        assert!(matches!(&layer(&s, id).content, LayerContent::Raster(_)), "{cmd}: still pixels");
+    }
+}
+
+/// With several layers selected, one locked layer refuses the whole conversion.
+#[test]
+fn convert_to_smart_object_refuses_a_selection_with_a_locked_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let low = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let high = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": low.0})).unwrap();
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    select(&mut s, &[low, high]);
+    refused(&mut s, TO_SMART, json!({}), "locked");
+}
+
+/// A Lock All group locks the smart object inside it: the items refuse it as if the object itself
+/// were locked, also Replace Contents through an unlocked instance outside the group that shares
+/// its contents.
+#[test]
+fn a_lock_all_group_locks_the_smart_object_inside_it() {
+    let (mut s, id) = smart_session();
+    let outside = LayerId(s.execute("layer.duplicate", json!({})).unwrap()["layer"].as_u64().unwrap());
+    select(&mut s, &[id]);
+    let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    select(&mut s, &[group]);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    select(&mut s, &[id]);
+    assert!(!layer(&s, id).locks.all && !layer(&s, outside).locks.all, "only the group is locked");
+    for cmd in GREYED {
+        refused(&mut s, cmd, json!({}), "locked");
+    }
+    refused(&mut s, REPLACE, json!({"path": green_png("group")}), "locked");
+    select(&mut s, &[outside]);
+    refused(&mut s, REPLACE, json!({"path": green_png("group-shared"), "layer": outside.0}), "locked");
+}
+
+/// Convert to Smart Object (and for Smart Filters) naming its layer wraps that layer only, so a
+/// locked layer elsewhere in the selection doesn't refuse it; the menu still reads the selection.
+#[test]
+fn a_named_conversion_ignores_a_locked_layer_elsewhere_in_the_selection() {
+    for cmd in [TO_SMART, "filter.convertForSmartFilters"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let locked = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let free = s.active().unwrap().active_layer.unwrap();
+        paint_active(&mut s);
+        select(&mut s, &[locked, free]);
+        if cmd == TO_SMART {
+            assert!(!s.is_enabled(cmd), "{cmd}: the menu reads the whole selection");
+        }
+        let id = LayerId(s.execute(cmd, json!({"layer": free.0})).unwrap()["layer"].as_u64().unwrap());
+        assert!(matches!(&layer(&s, id).content, LayerContent::Smart(_)), "{cmd}: the named layer is wrapped");
+        assert!(matches!(&layer(&s, locked).content, LayerContent::Raster(_)), "{cmd}: the locked layer is left alone");
+    }
+}
+
+/// Replace Contents and Relink to File asked about a named smart object answer for that one: an
+/// unlocked object is enabled while a locked one is active, as the named call runs, and a named
+/// locked object is greyed whatever is active.
+#[test]
+fn a_named_replace_query_judges_the_named_smart_object() {
+    let (mut s, locked) = smart_session();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s);
+    let free = LayerId(s.execute(TO_SMART, json!({})).unwrap()["layer"].as_u64().unwrap());
+    select(&mut s, &[locked]);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    for cmd in [REPLACE, RELINK] {
+        assert!(!s.is_enabled(cmd), "{cmd}: the active locked object is greyed");
+        assert!(s.is_enabled_with(cmd, &json!({"layer": free.0})), "{cmd}: the named unlocked object is enabled");
+        assert_eq!(s.disabled_reason_with(cmd, &json!({"layer": free.0})), None, "{cmd}");
+        select(&mut s, &[free]);
+        assert!(!s.is_enabled_with(cmd, &json!({"layer": locked.0})), "{cmd}: the named locked object is greyed");
+        select(&mut s, &[locked]);
     }
 }

@@ -148,6 +148,9 @@ impl Tile {
     }
 
     fn filled(format: &PixelFormat, pixel: &[u8]) -> Self {
+        Tile::from_vec(Tile::filled_bytes(format, pixel))
+    }
+    fn filled_bytes(format: &PixelFormat, pixel: &[u8]) -> Vec<u8> {
         let row_len = TILE_SIZE as usize * format.bytes_per_pixel();
         let mut data = scratch::take_exact(row_len * TILE_SIZE as usize, 0u8);
         if pixel.iter().any(|&b| b != 0) {
@@ -161,7 +164,7 @@ impl Tile {
                 out.copy_from_slice(&row);
             }
         }
-        Tile::from_vec(data)
+        data
     }
     fn from_vec(data: Vec<u8>) -> Self {
         Tile { cell: spill::Cell::new(data) }
@@ -383,6 +386,20 @@ pub struct Surface {
     format: PixelFormat,
     default_pixel: Box<[u8]>,
     tiles: BTreeMap<TileCoord, Arc<Tile>>,
+    /// Set by [`Surface::shifted`]: these pixels are another surface's moved by whole pixels
+    /// (see [`Surface::shifted_from`]).
+    shift: Option<Shift>,
+}
+
+/// What [`Surface::shifted`] made a surface from: the pixels of generation `from` moved by
+/// (`dx`, `dy`). It describes the pixels of generation `own` only: a write clears the
+/// generation, so it no longer applies.
+#[derive(Clone, Copy, Debug)]
+struct Shift {
+    own: u64,
+    from: u64,
+    dx: i32,
+    dy: i32,
 }
 
 // `generation` names the current pixels: a read assigns the number once, and every write goes through `&mut`
@@ -399,6 +416,7 @@ impl Clone for Surface {
             format: self.format,
             default_pixel: self.default_pixel.clone(),
             tiles: self.tiles.clone(),
+            shift: self.shift,
         }
     }
 }
@@ -710,6 +728,20 @@ impl Surface {
         }
     }
 
+    /// The pixels this surface is a moved copy of: `(generation, dx, dy)` such that these pixels
+    /// are those of generation `generation` moved by (`dx`, `dy`), through any chain of
+    /// [`Surface::shifted`] calls. A surface not made that way, or written since, gives its own
+    /// generation and (0, 0). So two surfaces with the same `generation` here hold the same
+    /// pixels, one moved by the difference of their offsets from the other, without reading a
+    /// pixel (a Move drag's effect maps move with the layer, #22295).
+    pub fn shifted_from(&self) -> (u64, i32, i32) {
+        let own = self.generation();
+        match self.shift {
+            Some(s) if s.own == own => (s.from, s.dx, s.dy),
+            _ => (own, 0, 0),
+        }
+    }
+
     fn note_mutation(&mut self) {
         *self.generation.get_mut() = 0;
         self.known_solid_selection = None;
@@ -794,6 +826,7 @@ impl Surface {
             format,
             default_pixel: vec![0u8; format.bytes_per_pixel()].into_boxed_slice(),
             tiles: BTreeMap::new(),
+            shift: None,
         }
     }
 
@@ -965,6 +998,15 @@ impl Surface {
         self.scan_bounds(|t| t.content_bounds(&self.default_pixel))
     }
 
+    /// Whether any pixel differs from the default pixel, as `!content_bounds().is_empty()` says too, but this stops
+    /// at the first one instead of looking for the edges. The two differ only for a pixel in the last column or row
+    /// of the coordinate range (x or y equal to `i32::MAX`), which the half-open bounds cannot hold: there this
+    /// answers `true` and `content_bounds` may be empty.
+    pub fn has_content(&self) -> bool {
+        let blank = self.default_pixel.repeat(TILE_SIZE as usize);
+        !blank.is_empty() && self.tiles.values().any(|t| t.bytes().chunks_exact(blank.len()).any(|row| row != blank))
+    }
+
     /// Bounds of the pixels that are not clear. When the default pixel is clear (it has alpha 0), a
     /// clear pixel is empty whatever its stored colour, so this can be tighter than
     /// `content_bounds`. Otherwise it equals `content_bounds`.
@@ -980,7 +1022,7 @@ impl Surface {
     /// Whether the default pixel is clear: the surface has alpha and the default's alpha bytes are all zero.
     /// Then [`Surface::covered_bounds`] holds every pixel that is not clear; otherwise the default is content
     /// everywhere and it falls back to [`Surface::content_bounds`].
-    fn default_is_clear(&self) -> bool {
+    pub fn default_is_clear(&self) -> bool {
         let sample_bytes = self.format.sample.bytes();
         self.format.alpha
             && self.default_pixel.len().checked_sub(sample_bytes).and_then(|i| self.default_pixel.get(i..)).is_some_and(|a| a.iter().all(|&b| b == 0))
@@ -1045,6 +1087,19 @@ impl Surface {
         let dp = self.default_pixel.as_ref();
         let bpp = dp.len();
         self.tiles.retain(|_, t| t.bytes().chunks_exact(bpp).any(|px| px != dp));
+    }
+
+    /// Drop the tiles that intersect `r` and are entirely the default pixel, like [`Surface::prune`]
+    /// but without reading the tiles outside `r` (a spilled tile is reloaded when it is read).
+    pub fn prune_in(&mut self, r: Rect) {
+        self.note_mutation();
+        let dp = self.default_pixel.as_ref();
+        let bpp = dp.len();
+        for c in r.tiles() {
+            if self.tiles.get(&c).is_some_and(|t| !t.bytes().chunks_exact(bpp).any(|px| px != dp)) {
+                self.tiles.remove(&c);
+            }
+        }
     }
 
     /// A [`PruneCursor`] for [`Surface::prune_batch`], which drops the same tiles as [`Surface::prune`]
@@ -1184,8 +1239,10 @@ impl Surface {
         self.read_samples_into(r, out);
     }
 
-    /// Copy samples into a zero-initialized buffer sized for `r`.
-    fn read_samples_into(&self, r: Rect, out: &mut [f32]) {
+    /// [`Surface::read_region`] into `out`, which holds `r`'s samples (width × height × channels),
+    /// all zero to start with: missing tiles of a zero default pixel are left as they are.
+    /// Allocates nothing that grows with `r`.
+    pub fn read_samples_into(&self, r: Rect, out: &mut [f32]) {
         let n = self.channels();
         let w = r.width() as usize;
         let mut stack = [0.0; 8];
@@ -1441,6 +1498,14 @@ impl Surface {
         Tile::try_filled(&self.format, &self.default_pixel)
     }
 
+    /// A new tile whose bytes, the default pixel at first, `fill` writes before the tile exists: it
+    /// can't move to the scratch disk, or share its storage, while it is being filled.
+    pub fn filled_tile(&self, fill: impl FnOnce(&mut [u8])) -> Arc<Tile> {
+        let mut data = Tile::filled_bytes(&self.format, &self.default_pixel);
+        fill(&mut data);
+        Arc::new(Tile::from_vec(data))
+    }
+
     /// A tile of this surface's format filled with `px` (normalised channel values). Sharing one
     /// across many coordinates fills them without copying (tiles are copy-on-write).
     pub fn solid_tile(&self, px: &[f32]) -> Arc<Tile> {
@@ -1637,6 +1702,27 @@ impl Surface {
         out
     }
 
+    /// [`Surface::translated`], recording that the copy holds exactly these pixels moved, so
+    /// [`Surface::shifted_from`] tells it without reading a pixel. `content` scans the surface
+    /// for a rect that holds every pixel that isn't the default one (a caller that crops uses
+    /// `translated`); it runs here so a scratch read failure during the scan is caught too.
+    /// Nothing is recorded when the copy may not be these pixels moved: a move past the
+    /// coordinate range (`translated` clips there), or a source tile that read as placeholder
+    /// zeros, during the scan or the copy, because its scratch copy was unreadable.
+    pub fn shifted(&self, dx: i32, dy: i32, content: impl FnOnce(&Surface) -> Rect) -> Surface {
+        let (from, ox, oy) = self.shifted_from();
+        let errors = spill::read_error_generation();
+        let content = content(self);
+        let in_range = content.is_empty()
+            || [content.x0.checked_add(dx), content.x1.checked_add(dx), content.y0.checked_add(dy), content.y1.checked_add(dy)].iter().all(Option::is_some);
+        let mut out = self.translated(dx, dy, content);
+        let faithful = in_range && spill::check_since(errors).is_ok() && self.scratch_health().is_ok();
+        // Numbered now, so the record describes these pixels until a write.
+        let own = out.generation();
+        out.shift = ox.checked_add(dx).zip(oy.checked_add(dy)).filter(|_| faithful).map(|(dx, dy)| Shift { own, from, dx, dy });
+        out
+    }
+
     /// The surface moved by whole pixels: its encoded samples copied tile to tile (no float
     /// round trip, no intermediate buffer); moves by whole tiles share the tiles themselves, and
     /// a target tile read entirely from tiles of one single pixel value shares one such tile (the
@@ -1651,6 +1737,7 @@ impl Surface {
             format: self.format,
             default_pixel: self.default_pixel.clone(),
             tiles: BTreeMap::new(),
+            shift: None,
         };
         let sources = || self.tiles.iter().filter(move |(c, _)| !c.rect().intersect(&content).is_empty());
         if dx % TILE_SIZE == 0 && dy % TILE_SIZE == 0 {

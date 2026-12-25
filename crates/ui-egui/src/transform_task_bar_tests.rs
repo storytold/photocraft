@@ -185,7 +185,27 @@ fn transform_task_bar_done_and_cancel_match_the_keys() {
     }
 }
 
-/// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, from its start edge.
+/// The selection bar must not open a second stage with the transform bar's id on the closing click (#26590).
+#[test]
+fn closing_free_transform_hands_the_bar_back_to_the_selection() {
+    for label in ["Cancel", "Done"] {
+        let mut h = harness();
+        h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_label("Deselect").is_some());
+        let before = history(&h);
+        begin(&mut h);
+        h.run_steps(4);
+        assert!(h.query_by_label("Deselect").is_none());
+        click(&mut h, label);
+        assert!(h.state().ui.transform.is_none(), "{label}");
+        assert_eq!(history(&h), before, "{label} on an untouched box");
+        assert!(h.query_by_label("Deselect").is_some(), "{label} restores the selection bar");
+        assert!(matches!(h.state().ui.task_bar_track.context, crate::state::TaskBarContext::Selection { .. }));
+    }
+}
+
+/// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, centred on it.
 #[test]
 fn transform_task_bar_tracks_the_rotated_quad() {
     let mut h = open_box();
@@ -199,8 +219,7 @@ fn transform_task_bar_tracks_the_rotated_quad() {
         let anchor = Rect::from_points(&quad);
         let [x0, y0, x1, y1] = crate::transform_task_bar::shown_rect(app, &h.ctx).unwrap();
         let shown = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-        // The bar starts a little before the box's start edge instead of centring on it (#16756).
-        assert!(shown.left() < anchor.left() && anchor.left() - shown.left() < shown.right() - anchor.right(), "{shown:?} below {anchor:?}");
+        assert!((shown.center().x - anchor.center().x).abs() <= 1.0, "{shown:?} below {anchor:?}");
         assert!((shown.top() - anchor.bottom() - SECTION_GAP.with(Cell::get)).abs() <= 1.0, "{shown:?} below {anchor:?}");
         assert_eq!(bar(&mut h)["visible"], true);
     }

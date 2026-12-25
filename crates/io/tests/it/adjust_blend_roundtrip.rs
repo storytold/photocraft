@@ -163,12 +163,26 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             | Adjustment::GradientMap { .. }
             | Adjustment::SelectiveColor { .. }
             | Adjustment::Unsupported { .. } => {}
+            // Not written to PSD yet: `clarity_dehaze_export_warns` below.
+            Adjustment::ClarityDehaze { .. } => {}
+            // No PSD encoding yet (#1748): `grain_warns_on_psd_save`.
+            Adjustment::Grain { .. } => {}
             // No measured PSD layout yet (#1755): a PSD save warns, see
             // `raw_develop_layers_are_reported_not_written_to_psd`.
             Adjustment::RawDevelop { .. } => {}
         }
     }
     all
+}
+
+/// Clarity and Dehaze has no known PSD block yet (#22746): the export says that the layer's
+/// settings are not written, rather than losing them without a word.
+#[test]
+fn clarity_dehaze_export_warns() {
+    let mut d = Document::new("clarity", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    d.layers.push(Layer::new("Haze 1", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 30.0, dehaze: 10.0 })));
+    let (_, warnings, _) = export_import(&d);
+    assert!(warnings.iter().any(|w| w.contains("Haze 1") && w.contains("Clarity and dehaze adjustment is not yet written to PSD")), "{warnings:?}");
 }
 
 /// A RAW Develop layer has no PSD encoding yet (#1755): the save says so instead of dropping it silently.
@@ -294,6 +308,17 @@ fn color_lookup_tetrahedral_warns_on_psd_save() {
         };
         assert!(!t, "PSD reopens as trilinear");
     }
+}
+
+/// Grain has no PSD encoding yet (#1748): a PSD save says the layer's grain is not written.
+#[test]
+fn grain_warns_on_psd_save() {
+    let mut d = Document::new("grain", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let fmt = d.pixel_format();
+    d.layers.push(raster("Background", fmt, d.bounds(), 1, false));
+    d.layers.push(Layer::new("Grain 1", LayerContent::Adjustment(Adjustment::default_grain())));
+    let (_, warnings, _) = export_import(&d);
+    assert!(warnings.iter().any(|w| w.contains("\"Grain 1\"") && w.contains("Grain") && w.contains("not yet written to PSD")), "{warnings:?}");
 }
 
 /// Pixel inputs shared by the blend-mode sweep. Cloning these layers shares their immutable
