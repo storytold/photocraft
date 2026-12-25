@@ -208,6 +208,19 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     {
         return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
     }
+    // The hyphenation limits under their model names get the range check `type.setStyle` gives the panel
+    // spelling: a negative or huge zone or word size would reach layout and the saved document.
+    for (model, panel) in [
+        ("hyphenate_word_size", "hyphenateWordSize"),
+        ("hyphenate_after_first", "hyphenateAfterFirst"),
+        ("hyphenate_before_last", "hyphenateBeforeLast"),
+        ("hyphenate_limit", "hyphenateLimit"),
+        ("hyphenation_zone", "hyphenationZone"),
+    ] {
+        if let Some(x) = obj.get(model) {
+            check_size_tracking(&serde_json::json!({ panel: x })).map_err(|m| bad(cmd, m))?;
+        }
+    }
     for (k, x) in obj {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
         // model values when they parse as such, else as panel values ("#ff0000", "center").

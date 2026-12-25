@@ -294,12 +294,17 @@ pub enum Txt2Error {
     /// A text style's fill-colour dictionary is too large to copy into each style run; writing the
     /// runs without it would lose the requested colour.
     FillColourDropped,
+    /// A paragraph run of the block is too large to copy once for each paragraph whose hyphenation
+    /// settings differ inside it; one paragraph's settings written over the whole run would be read
+    /// back for the others.
+    ParagraphRunTooLarge,
 }
 
 impl std::fmt::Display for Txt2Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::FillColourDropped => f.write_str("a text style's fill colour is too large to rewrite, so its style cannot be restyled"),
+            Self::ParagraphRunTooLarge => f.write_str("a paragraph run is too large to split where the hyphenation settings change"),
         }
     }
 }
@@ -784,9 +789,10 @@ fn txt2_hyphenation(p: &ParagraphStyle) -> [(&'static str, E); 7] {
 /// `import::apply_txt2_hyphenation`) to `layer`'s hyphenation settings. The reference reads them
 /// from here when a file has the block. A run that already says them is left as it is; a key its
 /// properties lack is no evidence of an edit, but for capitalized words, which are nowhere else in
-/// the file. A run its paragraphs differ inside is split there, unless its copies would be too
-/// large.
-fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) {
+/// the file. A run its paragraphs differ inside is split there; its copies are compacted when they
+/// would be too large, and the settings are refused ([`Txt2Error::ParagraphRunTooLarge`]) when
+/// they still are, rather than one paragraph's settings written over the others.
+fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) -> Result<(), Txt2Error> {
     // Each paragraph run's end in UTF-16 units of the engine text (its last `\r` belongs to the last run).
     let mut ends: Vec<(i64, [(&'static str, E); 7])> = Vec::new();
     let (mut byte, mut at) = (0usize, 0i64);
@@ -796,7 +802,7 @@ fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) {
         byte = end;
         ends.push((at, txt2_hyphenation(&r.style)));
     }
-    let Some(E::Array(runs)) = model.get_mut("5").and_then(|r| r.get_mut("0")) else { return };
+    let Some(E::Array(runs)) = model.get_mut("5").and_then(|r| r.get_mut("0")) else { return Ok(()) };
     let default = txt2_hyphenation(&ParagraphStyle::default());
     let same = |a: &E, b: &E| match (a.as_f64(), b.as_f64()) {
         (Some(a), Some(b)) => (a - b).abs() <= 1e-3,
@@ -825,15 +831,19 @@ fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) {
                 break;
             }
         }
-        if pieces.len() > 1 && !copies_fit_plus(&run, pieces.len(), 16, 64) {
-            pieces.truncate(1);
-            if let Some(p) = pieces.first_mut() {
-                p.0 = end;
-            }
-        }
+        // Each piece is a copy of the run: a run too large to copy that often is compacted (only
+        // data no real file holds at that size is left out), else it cannot be split.
+        let compacted;
+        let template = if pieces.len() > 1 && !copies_fit_plus(&run, pieces.len(), 16, 64) {
+            let fits = compact(&run, &["0", "0", "5"]).filter(|c| copies_fit_plus(c, pieces.len(), 16, 64));
+            compacted = fits.ok_or(Txt2Error::ParagraphRunTooLarge)?;
+            &compacted
+        } else {
+            &run
+        };
         let mut from = start;
         for (to, want) in pieces {
-            let mut piece = run.clone();
+            let mut piece = template.clone();
             if to - from != len {
                 piece.set("1", E::Int(to - from));
             }
@@ -852,6 +862,7 @@ fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) {
         start = end;
     }
     *runs = out;
+    Ok(())
 }
 
 /// Sets `keys` in the properties of the `Txt2` paragraph run `run` (`/0 /0 /5`), making the
@@ -938,8 +949,37 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
 /// is kept, and a block whose content comes out unchanged is returned byte for byte (#2374:
 /// Photoshop refused files whose `Txt2` an unedited save had stripped).
 pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<u8> {
-    // A refused restyle keeps the file's block as it was.
-    build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| previous.map(<[u8]>::to_vec).unwrap_or_default())
+    // A refused restyle keeps the file's block, with the hyphenation settings brought up to date.
+    build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| keep_txt2(objects, previous))
+}
+
+/// The block `previous` for a save that could not rewrite it ([`build_txt2_at`] refused): as it
+/// was, but with the hyphenation settings of `objects` (#29151). The layers' own type data is
+/// written anew, and a block still holding the settings from before an edit would be read over
+/// it. An object whose text is no longer its layer's is left as it is: the import ignores it too.
+pub fn keep_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<u8> {
+    let Some(previous) = previous else { return Vec::new() };
+    refresh_txt2_hyphenation(objects, previous).unwrap_or_else(|| previous.to_vec())
+}
+
+/// [`keep_txt2`]'s block, or `None` when it would be `previous` itself, or a setting cannot be
+/// written ([`Txt2Error::ParagraphRunTooLarge`]).
+fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> Option<Vec<u8>> {
+    let mut block = parse_txt2(previous)?;
+    let before = block.clone();
+    let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { return None };
+    for (index, layer) in objects {
+        let Some(model) = usize::try_from(*index).ok().and_then(|i| slots.get_mut(i)).and_then(|o| o.get_mut("0")) else { continue };
+        let text = model.get("0").and_then(E::as_str).unwrap_or_default();
+        if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") == layer.text {
+            set_txt2_hyphenation(model, layer).ok()?;
+        }
+    }
+    match block {
+        _ if block == before => None,
+        E::Dict(items) => Some(ed::write_bare(&items)),
+        _ => None,
+    }
 }
 
 /// [`build_txt2`] for a document of `dpi` (the style runs of new and edited objects carry sizes
@@ -1102,7 +1142,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 .collect()
         });
         model.set("0", E::String(text));
-        set_txt2_hyphenation(&mut model, layer);
+        set_txt2_hyphenation(&mut model, layer)?;
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
@@ -1694,8 +1734,8 @@ fn dynamic_items(old: &Descriptor, d: DynamicText, same_layout: bool) -> Vec<(Id
 
 #[cfg(test)]
 mod copy_budget_tests {
-    use super::{CharStyle, E, TextLayer, td_restyled, txt2_style_runs};
-    use photocraft_doc::text::TextRun;
+    use super::{CharStyle, E, ParagraphStyle, TextLayer, td_restyled, txt2_style_runs};
+    use photocraft_doc::text::{ParagraphRun, TextRun};
 
     /// A style edit on a layer whose template holds an oversized value still writes the layer's
     /// style (from the compacted template), rather than giving up and keeping the old runs.
@@ -1732,6 +1772,26 @@ mod copy_budget_tests {
         let runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
         let layer = TextLayer { text, runs, ..Default::default() };
         assert_eq!(txt2_style_runs(&layer, &base, &mut Vec::new(), 72.0, false), Err(super::Txt2Error::FillColourDropped));
+    }
+
+    /// A paragraph run holding an oversized value, split for paragraphs whose settings differ, is
+    /// copied compacted: every paragraph keeps its own settings, none takes another's.
+    #[test]
+    fn an_oversized_paragraph_run_still_takes_each_paragraphs_settings() {
+        let props = E::Dict(vec![("9".into(), E::Bool(false)), ("99".into(), E::String("x".repeat(1 << 20)))]);
+        let data = E::Dict(vec![("0".into(), E::String(String::new())), ("5".into(), props)]);
+        let run = E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), data)])), ("1".into(), E::Int(200))]);
+        let mut model = E::Dict(vec![("5".into(), E::Dict(vec![("0".into(), E::Array(vec![run]))]))]);
+        // 100 paragraphs alternating Hyphenate: 100 copies of 1 MiB are past the budget.
+        let paragraphs = (0..100).map(|i| ParagraphRun { len: 2, style: ParagraphStyle { hyphenate: i % 2 == 0, ..Default::default() } }).collect();
+        let layer = TextLayer { text: "a\n".repeat(100), paragraphs, ..Default::default() };
+        super::set_txt2_hyphenation(&mut model, &layer).expect("the run is compacted");
+        let Some(E::Array(runs)) = model.path(&["5", "0"]) else { panic!("paragraph runs") };
+        assert_eq!(runs.len(), 100);
+        for (i, r) in runs.iter().enumerate() {
+            assert_eq!(r.path(&["0", "0", "5", "9"]).and_then(E::as_bool), Some(i % 2 == 0), "paragraph {i}");
+            assert!(r.path(&["0", "0", "5", "99"]).is_none());
+        }
     }
 
     /// The legacy `TextObjects` copy: an oversized fill-colour dictionary is not compacted away, so

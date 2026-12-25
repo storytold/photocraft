@@ -133,7 +133,7 @@ fn has_rules(lang: ProofLang) -> bool {
 /// (#29151): only letters count, and a word in capitals is a capitalized one.
 pub(super) fn points<'a>(content: &str, start: usize, ps: &ParagraphStyle, language: impl Fn(usize) -> Option<&'a str>) -> Vec<usize> {
     let limits = Limits {
-        min_word: ps.hyphenate_word_size as usize + 1,
+        min_word: (ps.hyphenate_word_size as usize).saturating_add(1),
         after_first: ps.hyphenate_after_first as usize,
         before_last: ps.hyphenate_before_last as usize,
         capitalized: ps.hyphenate_capitalized,
@@ -157,9 +157,15 @@ pub(super) fn points<'a>(content: &str, start: usize, ps: &ParagraphStyle, langu
             }
             if has_rules(lang) {
                 let at: Vec<usize> = content[part..b].char_indices().map(|(c, _)| c).collect();
+                // A fragment that continues a capitalized word's letters (a run in another
+                // language ends just before it) gets no point inside that word either: the fragment
+                // alone starts in lower case, so its own check would let them through.
+                let capital_run =
+                    !ps.hyphenate_capitalized && content[ws..part].chars().rev().take_while(|c| c.is_alphabetic()).last().is_some_and(char::is_uppercase);
+                let capital_end = if capital_run { content[part..b].find(|c: char| !c.is_alphabetic()).unwrap_or(b - part) } else { 0 };
                 // A point that would add letters before its hyphen can't be drawn.
                 let breaks = hyphen_opportunities_including_all_caps(&content[part..b], &limits, lang).into_iter().filter(|o| o.suffix.is_empty());
-                out.extend(breaks.filter_map(|o| at.get(o.at).copied()).map(|c| start + part + c));
+                out.extend(breaks.filter_map(|o| at.get(o.at).copied()).filter(|c| *c >= capital_end).map(|c| start + part + c));
             }
             part = b;
         }
@@ -196,6 +202,23 @@ mod tests {
         }
         let mixed = points("hyphenation", 0, |at| [None, Some("en-US")][at / 3 % 2]);
         assert_eq!(mixed, whole);
+    }
+
+    /// With capitalized words off, a capitalized word gets no points even where a run in another
+    /// language splits it: the lower-case part is checked with the word's first letter, not its own.
+    #[test]
+    fn a_capitalized_word_split_by_language_gets_no_points() {
+        let off = photocraft_doc::text::ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+        let on = photocraft_doc::text::ParagraphStyle::default();
+        let german_first = |at: usize| Some(if at == 0 { "de-DE" } else { "en-US" });
+        if super::points("ainternational", 0, &off, german_first).is_empty() {
+            eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+            return;
+        }
+        assert!(!super::points("Ainternational", 0, &on, german_first).is_empty());
+        assert!(super::points("Ainternational", 0, &off, german_first).is_empty());
+        // A word after it in the same box is not held back.
+        assert!(!super::points("Ainternational international", 0, &off, german_first).is_empty());
     }
 
     /// Words in a language craft-proof has no hyphenation rules for (it would use the English

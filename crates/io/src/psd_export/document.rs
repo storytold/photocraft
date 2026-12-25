@@ -218,11 +218,11 @@ fn export_supported_document(
     // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
     // Txt2-only features (#10308).
     // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
-    // was, and the export says so.
+    // was, with the hyphenation settings brought up to date, and the export says so.
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
         photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi).unwrap_or_else(|e| {
             ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
-            previous.clone().unwrap_or_default()
+            photocraft_text::psd::keep_txt2(&text_layers, previous.as_deref())
         })
     });
     // Only add a names-only block to layered PSD/PSB saves with Maximize Compatibility on.

@@ -161,3 +161,26 @@ fn psd_keeps_each_paragraphs_limits() {
     assert_eq!(edited[0].1.get("13").and_then(E::as_i64), Some(1));
     assert_eq!(edited[0].1.get("8").and_then(E::as_f64), Some(1.75));
 }
+
+/// A save that cannot rewrite the file's shared text block keeps it, with the hyphenation settings
+/// the layers have now: the layers' own type data is new, and the block's old settings would be
+/// read over it.
+#[test]
+fn a_kept_text_block_follows_the_hyphenation_edit() {
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    let mut layer = boxed("One\nTwo", 20.0, 100.0, off.clone());
+    layer.paragraphs = vec![ParagraphRun { len: 4, style: off.clone() }, ParagraphRun { len: 3, style: off.clone() }];
+    let block = crate::psd::build_txt2(&[(0, &layer)], None);
+    let keys = |block: &[u8]| txt2_paragraphs(block).iter().map(|p| (p.1.get("9").and_then(E::as_bool), p.1.get("13").and_then(E::as_i64))).collect::<Vec<_>>();
+    assert_eq!(keys(&block), [(Some(false), Some(0)), (Some(false), Some(0))]);
+
+    layer.paragraphs[1].style.hyphenate = true;
+    layer.paragraphs[1].style.hyphenate_limit = 3;
+    let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&block));
+    assert_eq!(keys(&kept), [(Some(false), Some(0)), (Some(true), Some(3))]);
+    assert_eq!(crate::psd::keep_txt2(&[(0, &layer)], None), Vec::<u8>::new());
+
+    // Text the block no longer has is left as it is (the import ignores that object).
+    layer.text = "One\nTwo three".into();
+    assert_eq!(crate::psd::keep_txt2(&[(0, &layer)], Some(&block)), block);
+}
