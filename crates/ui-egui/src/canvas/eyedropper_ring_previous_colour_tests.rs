@@ -73,17 +73,20 @@ fn an_alt_press_keeps_the_background_from_before_the_press() {
     assert_eq!(app.session.tools.foreground, [0.0, 0.0, 1.0, 1.0], "the foreground stays");
 }
 
+/// #32940: Alt counts as it was at the press. Alt held or let go during the drag changes neither the swatch nor the ring's
+/// lower half.
 #[test]
-fn the_lower_half_follows_the_swatch_when_alt_changes_during_a_drag() {
-    let mut app = app(Tool::Eyedropper);
-    app.run("tools.setColors", json!({"background": [0.0, 1.0, 1.0, 1.0]})).unwrap();
-    press(&mut app, ON_RED, Modifiers::ALT);
-    drag(&mut app, ON_GREEN, NONE);
-    assert_eq!(app.session.tools.foreground, [0.0, 1.0, 0.0, 1.0], "without Alt the drag picks the foreground");
-    assert_halves(&mut app, ON_GREEN, GREEN, BLUE, "Alt let go");
-    drag(&mut app, ON_RED, Modifiers::ALT);
-    assert_halves(&mut app, ON_RED, RED, CYAN, "Alt held again");
-    release(&mut app, ON_RED, Modifiers::ALT);
+fn a_drag_keeps_to_the_swatch_of_its_press_when_alt_changes() {
+    for (at_press, later, lower, picked) in [(NONE, Modifiers::ALT, BLUE, (GREEN, CYAN)), (Modifiers::ALT, NONE, CYAN, (BLUE, GREEN))] {
+        let mut app = app(Tool::Eyedropper);
+        app.run("tools.setColors", json!({"background": [0.0, 1.0, 1.0, 1.0]})).unwrap();
+        press(&mut app, ON_RED, at_press);
+        drag(&mut app, ON_GREEN, later);
+        assert_halves(&mut app, ON_GREEN, GREEN, lower, "Alt changed");
+        release(&mut app, ON_GREEN, later);
+        let swatch = |c: [f32; 4]| Color32::from(egui::Rgba::from_rgb(c[0], c[1], c[2]));
+        assert_eq!((swatch(app.session.tools.foreground), swatch(app.session.tools.background)), picked, "Alt at the press: {}", at_press.alt);
+    }
 }
 
 #[test]
