@@ -706,7 +706,8 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 
 /// The foreground and background as the chips draw them. In a Bitmap or 8-bit Grayscale document each is drawn as
 /// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129); the stored colours keep their RGB
-/// values. Other modes, and Grayscale at 16 and 32 bit, draw the colours as they are (#17605, #27767).
+/// values. In a Duotone document each is drawn as its grey prints in the document's inks (#28507). Other modes, and
+/// Grayscale at 16 and 32 bit, draw the colours as they are (#17605, #27767).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
 /// An RGB 32-bit document holds linear light, so its composite draws the colours encoded to sRGB (#27759);
@@ -749,10 +750,25 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
         let encode = |v: f32| if v > 1.0 { v } else { photocraft_color::convert::linear_to_srgb(v) };
         return colors.map(|[r, g, b, a]| [encode(r), encode(g), encode(b), a]);
     }
-    if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
-        return colors;
+    match app.session.active().map(|st| &st.doc) {
+        Some(doc) if doc.mode == ColorMode::Bitmap => colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c)),
+        Some(doc) if doc.mode == ColorMode::Duotone => colors.map(|c| ink_equivalent(&app.session, doc, c).unwrap_or(c)),
+        _ => colors,
     }
-    colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
+}
+
+/// A tool colour (stored as sRGB) as a Duotone document prints it (#28507): the whole 8-bit level it has in the
+/// document's gray profile, through the document's inks, as Image › Mode › RGB Color turns that level into a colour.
+/// `None` without inks or when the conversion fails.
+fn ink_equivalent(session: &photocraft_engine::Session, doc: &photocraft_doc::Document, c: [f32; 4]) -> Option<[f32; 4]> {
+    let duotone = doc.duotone.as_ref().filter(|d| !d.inks.is_empty())?;
+    let srgb = Arc::new(craft::cms::Builtin::Srgb.profile().clone());
+    let opts = craft::cms::TransformOptions { intent: craft::cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let mut gray = [0.0f32; 16];
+    craft::cms::cached(&srgb, &session.color().document_profile(doc), opts).ok()?.eval(&[c[0], c[1], c[2]], &mut gray).ok()?;
+    let level = gray[0].is_finite().then(|| (gray[0].clamp(0.0, 1.0) * 255.0).round() / 255.0)?;
+    let [r, g, b] = duotone.render(level);
+    Some([r, g, b, c[3]])
 }
 
 /// What a one-channel or mask target shows for a tool colour (#17567, #27758): the flat 8-bit grey level a brush
@@ -850,6 +866,10 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
 #[cfg(test)]
 #[path = "../toolbar_bitmap_swatch_tests.rs"]
 mod toolbar_bitmap_swatch_tests;
+
+#[cfg(test)]
+#[path = "../toolbar_duotone_swatch_tests.rs"]
+mod toolbar_duotone_swatch_tests;
 
 #[cfg(test)]
 #[path = "../toolbar_mask_swatch_grey_level_tests.rs"]
