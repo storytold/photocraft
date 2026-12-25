@@ -10,7 +10,8 @@ use super::shortcut_capture_tests::harness;
 fn recent_files_are_no_rows_of_the_menus_tab_and_take_no_marks() {
     let mut h = harness();
     let app = h.state_mut();
-    *app.ui.recent_files = vec!["/tmp/a.png".into(), "/dir/b.psd".into()];
+    app.push_recent("/dir/b.psd");
+    app.push_recent("/tmp/a.png");
     let marks = json!({"hide": ["file.openRecent.0", "edit.fade"], "color": {"file.openRecent.1": "red", "file.clearRecent": "blue"}});
     app.run("edit.menus", marks).unwrap();
 
@@ -23,6 +24,7 @@ fn recent_files_are_no_rows_of_the_menus_tab_and_take_no_marks() {
     app.prefs_rt.menus_tree.expanded = ["File", "File > Open Recent"].map(String::from).into();
     crate::prefs_ui::open_shortcuts(app, 1);
     h.run_steps(2);
+    assert!(crate::menus::menu_rows(h.state()).iter().any(|r| r.label == "1 b.psd"), "File › Open Recent still lists the files");
     assert!(h.query_all_by_label("Clear Recent File List").next().is_some(), "Open Recent is open in the tree");
     for file in ["a.png", "b.psd"] {
         // The numbered label is the menu's; the Home screen shows the bare name.
