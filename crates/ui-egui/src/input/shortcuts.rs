@@ -437,6 +437,7 @@ pub(crate) fn around_document_window<R>(
     canvas: impl FnOnce(&mut PhotocraftApp) -> R,
 ) -> R {
     crate::type_tool::note_editor_keyboard(ctx, false);
+    crate::type_tool::note_text_edit_open(ctx, app.ui.text_edit.is_some() && !app.dialog_open());
     if ctx.viewport_id() == egui::ViewportId::ROOT || crate::screen_picker::busy(app) {
         return canvas(app);
     }
