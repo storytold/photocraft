@@ -275,6 +275,9 @@ pub fn run(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, St
 }
 
 pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> photocraft_engine::Result<Value> {
+    if app.session.job_conflict_reason(id).is_some() {
+        settle_healing(app);
+    }
     // Only the person's desktop Batch may park on a failed input and wait for the question:
     // this frame loop answers it. The run's origin disarms it: `engine.execute` and action
     // playback set `programmatic_playback`, a control-channel menu click `control_invoked`,
@@ -780,6 +783,9 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let history = crate::panels::history::mark(app);
     // A background job is journaled as it ends, after `run` returned: remember its values here (#29517, #27720).
     let journal_from = app.session.journal.len();
+    if pressed(ctx) {
+        settle_healing(app);
+    }
     let ended = app.session.poll_jobs();
     crate::filter_dialog::remember_runs(app, journal_from);
     let any_ended = !ended.is_empty();
@@ -921,7 +927,55 @@ const QUIET_JOBS: &[&str] = &[
     "image.applyImage",
     "image.calculations",
     "layer.layerStyle.createLayer",
+    "paint.healingBrush",
+    "paint.spotHealing",
 ];
+
+/// The healing stroke still being computed for the active document. The stroke stays drawn on the
+/// canvas and no window covers it; the next thing the user does waits for it ([`settle_healing`]).
+pub(crate) fn healing_job(app: &PhotocraftApp) -> Option<JobId> {
+    app.session.active_job().filter(|job| is_healing(&job.command)).map(|job| job.id)
+}
+
+fn is_healing(command: &str) -> bool {
+    matches!(command, "paint.healingBrush" | "paint.spotHealing")
+}
+
+/// Waits for the healing stroke still being computed. People heal many spots in quick succession:
+/// a job that refused the next stroke, as other jobs do, would lose it.
+fn settle_healing(app: &mut PhotocraftApp) {
+    if let Some(job) = healing_job(app) {
+        // Its end, also a failure, reaches `on_event` with the next poll.
+        let _ = app.session.wait_job(job);
+    }
+}
+
+/// The healed pixels replace the stroke drawn while they were computed.
+fn healing_ended(app: &mut PhotocraftApp, e: &JobEvent) {
+    if !is_healing(&e.command) {
+        return;
+    }
+    app.trail = None;
+    app.live_stroke = None;
+    if let JobOutcome::Done(result) = &e.outcome
+        && e.command == "paint.healingBrush"
+    {
+        crate::retouch_ui::remember_clone_offset(app, result);
+    }
+}
+
+/// Whether the user pressed something this frame that may act on the document. Escape cancels the job instead.
+fn pressed(ctx: &egui::Context) -> bool {
+    use egui::Event;
+    ctx.input(|i| {
+        i.events.iter().any(|e| match e {
+            Event::PointerButton { pressed, .. } => *pressed,
+            Event::Key { key, pressed, .. } => *pressed && *key != egui::Key::Escape,
+            Event::Copy | Event::Cut | Event::Paste(_) => true,
+            _ => false,
+        })
+    })
+}
 
 /// Whether `e` is a job that reports what it finished when stopped (Batch, RAW Develop's Save Images) ending with that
 /// report after a cancel: a stop the user asked for, not a finished operation.
@@ -1006,6 +1060,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::caf_ui::on_job_event(app, &e);
     crate::filter_dialog::on_diffuse_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
+    healing_ended(app, &e);
     if ended_elsewhere(app, &e) {
         return;
     }
@@ -1334,10 +1389,10 @@ pub fn save_progress(app: &PhotocraftApp, doc: DocId) -> Option<String> {
 
 /// The job the status bar's trailing group shows, and its progress: the job's label, the fraction and a cancel
 /// button, "Saving" for a save. A print's cancel is shown refused: the system print queue owns it. `None` when no job
-/// runs.
+/// runs, and for a healing stroke: a press waits for it ([`settle_healing`]), so a Cancel button could not stop it. Escape does.
 pub(crate) fn status_job(app: &PhotocraftApp) -> Option<(JobId, crate::panels::status_bar::Progress)> {
     let j = job_in_view(app)?;
-    if j.command == "file.automate.batch" {
+    if j.command == "file.automate.batch" || is_healing(&j.command) {
         return None;
     }
     let saving = app.jobs.saves.iter().any(|s| s.job == j.id);
@@ -1433,7 +1488,12 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // A save shows its progress in the tab and the status bar; so does a place, which
             // leaves the view free to zoom and pan while the file is decoded.
             let place = place_uses_status_bar(&j.command, crate::panels::status_bar::shown(app) && job_in_view(app).is_some_and(|shown| shown.id == j.id));
-            if j.command == "file.automate.batch" || j.elapsed_ms < DIALOG_DELAY_MS || place || app.jobs.saves.iter().any(|s| s.job == j.id) {
+            if j.command == "file.automate.batch"
+                || j.elapsed_ms < DIALOG_DELAY_MS
+                || place
+                || is_healing(&j.command)
+                || app.jobs.saves.iter().any(|s| s.job == j.id)
+            {
                 return;
             }
             j

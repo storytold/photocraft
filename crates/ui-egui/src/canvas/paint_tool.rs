@@ -788,7 +788,10 @@ impl CanvasTool for PaintTool<'_> {
                 stroke.history_params = Some(json!({"pasteboardState": false}));
             }
             crate::panels::region_versions::finish_stroke(app, stroke);
-            app.trail = None;
+            // Healing still being computed keeps its trail until it lands.
+            if crate::jobs_ui::healing_job(app).is_none() {
+                app.trail = None;
+            }
             crate::selection_brush_preview::clear(app);
         });
     }
