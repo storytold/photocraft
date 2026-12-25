@@ -1084,7 +1084,8 @@ fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     }
     // The reference lays the square dabs of a 1 px tip a pixel apart, however small Spacing is
     // (#31954): closer ones would darken the second row of a line between two pixel rows.
-    nominal_step_len(brush, p, step).max(if crate::render::one_pixel_tip(brush) { 1.0 } else { 0.5 })
+    let square = crate::render::one_pixel_tip(brush) && tilt_height(brush, p) == 1.0;
+    nominal_step_len(brush, p, step).max(if square { 1.0 } else { 0.5 })
 }
 
 fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {

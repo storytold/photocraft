@@ -133,7 +133,8 @@ const SUBPIXEL: [f32; 4] = [-0.375, -0.125, 0.125, 0.375];
 /// any hardness such a dab is a 1 x 1 px square, shared out by area over the pixels it overlaps,
 /// so on a pixel's centre it fills that pixel and leaves the others alone. The set size decides,
 /// not the dab's: larger tips that pressure or a control thins out keep their round tip, and so
-/// does Brush Projection (not measured).
+/// do Brush Projection and a tip that Tilt Scale stretches (not measured; the callers check the
+/// stretch, which is the dab's own).
 pub(crate) fn one_pixel_tip(b: &BrushSettings) -> bool {
     let projected = b.shape_dynamics.enabled && b.shape_dynamics.brush_projection;
     b.size <= 1.0 && !b.aliased && !projected && matches!(&*b.tip, TipShape::Round)
@@ -740,7 +741,7 @@ impl BrushContext {
         // sampling only the pixel centre made a tiny dab's total coverage swing with its sub-pixel
         // position, and thin lines beaded.
         let small = mips.is_none() && !aliased && rm < SMALL_TIP_RADIUS;
-        let unit = small && !dual && proj.is_none() && one_pixel_tip(b);
+        let unit = small && !dual && proj.is_none() && d.height_factor() == 1.0 && one_pixel_tip(b);
         // Only ordinary hard ellipses use the geometric edge. Small tips retain their measured
         // supersampling, and sampled, aliased, projected and dual tips keep their own coverage.
         let hard_ellipse = !dual && hardness >= 1.0 && ro != 1.0 && mips.is_none() && !aliased && !small && proj.is_none();

@@ -1,6 +1,6 @@
 //! A 1 px computed tip paints a 1 x 1 px square, shared out by area (#31954). The expected alphas
 //! are 255 minus the values measured in the reference, black on white in a 16-bit document.
-use crate::{BrushSettings, StrokePoint, render_stroke};
+use crate::{BrushSettings, Control, StrokePoint, render_stroke};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
 
@@ -67,4 +67,20 @@ fn a_larger_tip_thinned_to_a_pixel_by_pressure_keeps_its_round_dab() {
     };
     assert!(thin(1.0) > 0.99);
     assert!(thin(13.0) < 0.8, "{}", thin(13.0));
+}
+
+#[test]
+fn a_leaning_pen_still_stretches_a_one_pixel_tip() {
+    // Tilt Scale on a 1 px tip was not measured, so it keeps stretching the round dab.
+    let mut b = brush(1.0, 1.0);
+    b.shape_dynamics.enabled = true;
+    b.shape_dynamics.size.control = Control::PenTilt;
+    b.shape_dynamics.tilt_scale = 2.0;
+    let above = |tilt_x: f32| {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+        render_stroke(&mut s, &b, &[StrokePoint { tilt_x, ..StrokePoint::new(10.5, 10.5, 1.0) }], None, false, 1.0);
+        s.rgba(10, 9)[3]
+    };
+    assert_eq!(above(0.0), 0.0);
+    assert!(above(90.0) > 0.1, "{}", above(90.0));
 }
