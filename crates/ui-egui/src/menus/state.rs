@@ -429,7 +429,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if id == "view.patternPreview" && !app.ui.view.pattern_preview && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
         return false;
     }
-    // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
+    // Rulers, Snap, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551,
+    // #32394).
     if crate::view_cmds::needs_document(id) && id != crate::canvas::compare_split::COMMAND {
         return app.session.active().is_some();
     }
@@ -507,7 +508,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         i if proof_preset(i).is_some() => app.session.active().is_some(),
         // "Custom…" is the full Proof Setup dialog.
         "view.proofSetup.custom" => app.session.active().is_some(),
-        "view.rulers" | "view.snap" | "view.lockGuides" => true,
+        "view.rulers" | "view.lockGuides" => true,
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
         "select.all" if app.ui.text_edit.is_some() => true,
