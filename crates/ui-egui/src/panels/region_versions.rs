@@ -591,7 +591,7 @@ pub(crate) fn show_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: fn(&
 
 /// The dock's document group includes the status bar, but its memoized tabs and canvas do not.
 pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
-    let status = (app.ui.panels.status_bar && !super::status_bar::uses_shell_slot(app)).then(|| status_bar(app));
+    let status = (super::status_bar::shown(app) && !super::status_bar::uses_shell_slot(app)).then(|| status_bar(app));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (canvas(app), status).hash(&mut hasher);
     hasher.finish()

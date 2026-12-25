@@ -191,7 +191,7 @@ impl<'a> PcEyedropper<'a> {
         });
         // The document window's scroll bars show in Standard Screen Mode (`document_display`); they lie outside the
         // image area, so a drag over them scrolls.
-        let bars = scope.with_app(|app| !app.ui.view.hides_chrome());
+        let bars = scope.with_app(|app| app.ui.view.shows_scrollbars());
         // The sampling ring is the colour preview while held, separate from the pointer: the Other Cursors preference
         // changes only the pointer (#22062).
         let native = std::rc::Rc::new(std::cell::Cell::new(None));
