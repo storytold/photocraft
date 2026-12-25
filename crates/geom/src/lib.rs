@@ -224,10 +224,23 @@ impl Affine {
         let (s, c) = radians.sin_cos();
         Affine { m: [c, s, -s, c, 0.0, 0.0] }
     }
-    /// `self * other`: apply `other` first, then `self`.
+    /// Applies `self` first and `other` second. With column vectors, this is
+    /// the matrix product `other * self`, equivalent to `other.mul(self)`.
+    ///
+    /// ```
+    /// use photocraft_geom::{Affine, Point};
+    ///
+    /// let shift = Affine::translate(10.0, 0.0);
+    /// let zoom = Affine::scale(2.0);
+    /// let p = Point::new(1.0, 0.0);
+    /// assert_eq!(shift.then(&zoom).apply(p), Point::new(22.0, 0.0));
+    /// assert_eq!(shift.mul(&zoom).apply(p), Point::new(12.0, 0.0));
+    /// ```
     pub fn then(&self, other: &Affine) -> Affine {
         other.mul(self)
     }
+    /// Returns the matrix product `self * o`, applying `o` first and `self` second.
+    /// Use [`then`](Self::then) to list transforms in application order.
     pub fn mul(&self, o: &Affine) -> Affine {
         let [a, b, c, d, e, f] = self.m;
         let [oa, ob, oc, od, oe, of] = o.m;
