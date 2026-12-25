@@ -67,6 +67,17 @@ fn max_line(out: &mut [f32], radius: usize, get: impl Fn(usize) -> f32) {
     }
 }
 
+fn transparent(pixel: &[f32]) -> bool {
+    pixel.len() == 5 && pixel[4] <= 0.0
+}
+
+/// Read the source ink before either pass. A vertical pass must still carry the
+/// horizontal maximum of visible neighbours across a transparent pixel.
+fn ink_at(src: &[f32], index: usize, ch: usize, c: usize) -> f32 {
+    let pixel = &src[index * ch..][..ch];
+    if transparent(pixel) { 0.0 } else { pixel[c] }
+}
+
 /// A channel's square dilation, transposed so each vertical scan writes a contiguous row.
 fn dilate_channel(src: &[f32], w: usize, h: usize, ch: usize, c: usize, r: usize) -> Vec<f32> {
     if r <= 2 {
@@ -74,7 +85,7 @@ fn dilate_channel(src: &[f32], w: usize, h: usize, ch: usize, c: usize, r: usize
     }
     let mut tmp = vec![0.0f32; w * h];
     par_rows(&mut tmp, w, 1, |y, row| {
-        max_line(row, r, |x| src.get((y * w + x) * ch + c).copied().unwrap_or(0.0));
+        max_line(row, r, |x| ink_at(src, y * w + x, ch, c));
     });
     let mut out = vec![0.0f32; w * h];
     par_rows(&mut out, h, 1, |x, column| {
@@ -84,7 +95,6 @@ fn dilate_channel(src: &[f32], w: usize, h: usize, ch: usize, c: usize, r: usize
 }
 
 fn dilate_channel_direct(src: &[f32], w: usize, h: usize, ch: usize, c: usize, r: usize) -> Vec<f32> {
-    let get = |buf: &[f32], x: usize, y: usize| buf[(y * w + x) * ch + c];
     // Horizontal pass.
     let mut tmp = vec![0.0f32; w * h];
     par_rows(&mut tmp, w, 1, |y, row| {
@@ -93,7 +103,7 @@ fn dilate_channel_direct(src: &[f32], w: usize, h: usize, ch: usize, c: usize, r
             let hi = (x + r).min(w - 1);
             let mut m = 0.0f32;
             for xx in lo..=hi {
-                m = m.max(get(src, xx, y));
+                m = m.max(ink_at(src, y * w + xx, ch, c));
             }
             *o = m;
         }
@@ -115,8 +125,8 @@ fn dilate_channel_direct(src: &[f32], w: usize, h: usize, ch: usize, c: usize, r
 }
 
 /// Trap an interleaved CMYK(+alpha) buffer in place. `width` is the trap in px (>=1). Inks 0..4 are
-/// spread; any alpha channel (`ch > 4`) is untouched. A pixel keeps its original ink where it has
-/// no ink at all (paper), so only internal colour edges gain a trap band.
+/// spread, leaving extra channels untouched. Fully transparent CMYKA pixels neither contribute
+/// nor receive ink. Paper also stays untouched, so only internal colour edges gain a trap band.
 pub fn trap(px: &mut [f32], w: usize, h: usize, ch: usize, width: usize) {
     if width == 0 || w == 0 || h == 0 || ch < 4 || w.checked_mul(h).and_then(|n| n.checked_mul(ch)) != Some(px.len()) {
         return;
@@ -128,7 +138,7 @@ pub fn trap(px: &mut [f32], w: usize, h: usize, ch: usize, width: usize) {
             let i = if width <= 2 { y * w + x } else { x * h + y };
             // Printed where any ink is present.
             let inked = (0..inks).any(|c| pixel[c] > 1e-4);
-            if !inked {
+            if !inked || transparent(pixel) {
                 continue;
             }
             for c in 0..inks {
@@ -185,6 +195,35 @@ mod tests {
         for i in 0..w * h {
             if before[i * ch] == 0.0 {
                 assert_eq!(px[i * ch], 0.0, "paper pixel {i} gained cyan");
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_ink_neither_spreads_nor_receives_a_trap() {
+        let cyan = [1.0, 0.0, 0.0, 0.0, 1.0];
+        let hidden = [0.0, 1.0, 0.0, 0.0, 0.0];
+        let original = [cyan, hidden, cyan, hidden, cyan];
+        for radius in [1, 3] {
+            for (w, h) in [(5, 1), (1, 5)] {
+                let mut pixels = original;
+                trap(pixels.as_flattened_mut(), w, h, 5, radius);
+                assert_eq!(pixels, original);
+
+                // A partly visible magenta edge still traps in both directions.
+                pixels[1][4] = 0.25;
+                trap(pixels.as_flattened_mut(), w, h, 5, radius);
+                assert_eq!(pixels[0], [1.0, 1.0, 0.0, 0.0, 1.0]);
+                assert_eq!(pixels[1], [1.0, 1.0, 0.0, 0.0, 0.25]);
+                assert_eq!(pixels[3], hidden);
+            }
+            // An extra plate in a wider buffer need not be an alpha channel.
+            for ch in [4, 8] {
+                let mut pixels = vec![0.0; ch * 2];
+                pixels[0] = 1.0;
+                pixels[ch + 1] = 1.0;
+                trap(&mut pixels, 2, 1, ch, radius);
+                assert_eq!((pixels[1], pixels[ch]), (1.0, 1.0));
             }
         }
     }
