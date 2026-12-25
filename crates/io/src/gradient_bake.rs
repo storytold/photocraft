@@ -252,11 +252,17 @@ pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpo
 /// is opaque, so translucent render opacity no longer matches it (a writer would save that
 /// opacity under the kept method, and the next read would bake it differently).
 pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
+    is_baked_from(src, stops, opacity) && colour_alpha_round_trips(src)
+}
+
+/// Whether `stops` (and `opacity`) are `src` baked, whether or not a save could keep the record
+/// ([`interpolation_matches`] also asks that the stop colours' alpha survive a PSD round trip). For a caller that changes
+/// the colours and bakes them again, which needs the rendered stops to follow the record, not the file format.
+pub fn is_baked_from(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
     src.stops.len() >= 2
         && interpolation_method(src).is_some()
         && same_stops(&bake_interpolation(src), stops)
         && opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity)
-        && colour_alpha_round_trips(src)
 }
 
 /// Whether the alpha of `src`'s stop colours survives a save under the kept record: without opacity stops of its own,

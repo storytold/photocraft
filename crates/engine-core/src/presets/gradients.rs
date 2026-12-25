@@ -1215,7 +1215,18 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    let stops = crate::gradient_fill_cmds::DocTones::of(s).stops(g.doc_stops(s.tools.foreground, s.tools.background));
+    // The colours take the document's tones before the transparency stops are merged in, so a fade changes the
+    // opacity only, not the colour ramp.
+    let (colors, opacity) = g.fill_stops(s.tools.foreground, s.tools.background);
+    let colors = crate::gradient_fill_cmds::DocTones::of(s).stops(colors);
+    let rgba: Stops = colors
+        .into_iter()
+        .map(|(t, c)| {
+            let [r, g, b] = c.to_rgb();
+            (t, [r, g, b, c.alpha])
+        })
+        .collect();
+    let stops: Vec<(f32, Color)> = apply_opacity(rgba, &opacity).into_iter().map(|(t, c)| (t, Color::rgba(c[0], c[1], c[2], c[3]))).collect();
     let angle = crate::gradient_fill_cmds::angle_param(CMD, p, 90.0)?;
     let scale = crate::gradient_fill_cmds::clamp_scale(p.get("scale").and_then(Value::as_f64).unwrap_or(100.0) as f32 / 100.0);
     let style = crate::layer_style::gradient_style(p.get("style").and_then(Value::as_str).unwrap_or("linear"));

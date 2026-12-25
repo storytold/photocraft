@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
 use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_engine::color_cmds::{ColorExt as _, ColorSettings};
 use photocraft_geom::Rect;
 use serde_json::Value;
 
@@ -76,9 +77,12 @@ fn preview_params(target: &PickTarget, picked: &PickedColor, opening: Option<&Pi
 }
 
 /// `doc` with `params` applied through the real command, so the preview is exactly what OK
-/// commits. `Err` when the command refuses (the canvas then keeps showing the document).
-pub(crate) fn preview_document(doc: &Document, command: &str, params: Value) -> Result<Document, String> {
+/// commits. The throwaway session runs with the app's Color Settings (`settings`), as the real
+/// session does, since the command's colour conversion depends on them. `Err` when the command
+/// refuses (the canvas then keeps showing the document).
+pub(crate) fn preview_document(doc: &Document, settings: &ColorSettings, command: &str, params: Value) -> Result<Document, String> {
     let mut s = photocraft_engine::Session::new();
+    s.color_mut().settings = settings.clone();
     s.add_document(doc.clone(), None);
     s.execute(command, params).map_err(|e| e.to_string())?;
     let shown = s.active().ok_or("the preview has no document")?.doc.as_ref().clone();
@@ -165,7 +169,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let doc = st.doc.clone();
     #[cfg(test)]
     tests::BUILDS.with(|b| b.set(b.get() + 1));
-    let shown = match preview_document(&doc, command, params) {
+    let shown = match preview_document(&doc, &app.session.color().settings, command, params) {
         Ok(shown) => Arc::new(shown),
         Err(_) => {
             // OK reports the refusal; the preview quietly shows the document as it is.

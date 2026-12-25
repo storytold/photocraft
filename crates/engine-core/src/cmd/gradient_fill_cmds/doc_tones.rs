@@ -38,9 +38,17 @@ impl DocTones {
         self.stops_except(stops, &[])
     }
 
-    /// [`Self::stops`], with the colours in `kept` ([`shown`]) as they are.
-    fn stops_except(&self, stops: Vec<(f32, Color)>, kept: &[[u8; 3]]) -> Vec<(f32, Color)> {
-        stops.into_iter().map(|(t, c)| (t, if kept.contains(&shown(&c)) { c } else { self.color(c) })).collect()
+    /// [`Self::stops`], with a colour the layer already has (`kept`, matched by [`shown`]) taking that colour's exact
+    /// tone and keeping its own alpha, so moving or fading the stop still works.
+    fn stops_except(&self, stops: Vec<(f32, Color)>, kept: &[Color]) -> Vec<(f32, Color)> {
+        let tone = |c: Color| match kept.iter().find(|k| shown(k) == shown(&c)) {
+            Some(k) => {
+                let [r, g, b] = k.to_rgb();
+                Color::rgba(r, g, b, c.alpha)
+            }
+            None => self.color(c),
+        };
+        stops.into_iter().map(|(t, c)| (t, tone(c))).collect()
     }
 
     /// A gradient fill with its colours converted; one that keeps its own stops ([`source_view`]) has those converted
@@ -49,13 +57,15 @@ impl DocTones {
         self.fill_except(f, &[])
     }
 
-    fn fill_except(&self, mut f: Fill, kept: &[[u8; 3]]) -> Fill {
+    fn fill_except(&self, mut f: Fill, kept: &[Color]) -> Fill {
         if self.0.is_none() {
             return f;
         }
         if let Fill::Gradient { stops, opacity_stops, interpolation, .. } = &mut f {
             if let Some(src) = interpolation {
-                let baked = gradient_bake::interpolation_matches(src, stops, opacity_stops);
+                // Whether a save could keep the record is not the question: colour alpha that cannot round-trip
+                // through PSD opacity stops still renders as the baked source.
+                let baked = gradient_bake::is_baked_from(src, stops, opacity_stops);
                 src.stops = self.stops_except(std::mem::take(&mut src.stops), kept);
                 if baked {
                     *stops = gradient_bake::bake_interpolation(src);
@@ -69,15 +79,20 @@ impl DocTones {
 
     /// [`Self::fill`] for `new`, an edit of `old`. The colours `old` has stay as they are: moving a stop, fading it or
     /// recolouring another one keeps its tone, also in a file whose stops were converted differently, and one colour
-    /// has one tone in the whole gradient. An edit that comes out as
+    /// has one tone in the whole gradient: a stop set to a colour `old` has takes that colour's exact tone, not the
+    /// parsed 8-bit value, and keeps its own alpha. An edit that comes out as
     /// `old`, such as setting the colours it was made with again, is `old` itself.
     pub fn edited(&self, new: Fill, old: &Fill) -> Fill {
-        let colors = |f: &Fill| match source_view(f) {
-            Fill::Gradient { stops, .. } => stops.iter().map(|(_, c)| shown(c)).collect(),
-            _ => Vec::new(),
+        let colors = |f: &Fill| -> Vec<Color> {
+            match source_view(f) {
+                Fill::Gradient { stops, .. } => stops.iter().map(|(_, c)| *c).collect(),
+                _ => Vec::new(),
+            }
         };
         let kept = colors(old);
-        if self.0.is_none() || colors(&new).iter().all(|c| kept.contains(c)) {
+        // Every new colour is one the layer has, with the tone it has: nothing to convert or restore.
+        let has_tone = |c: &Color| kept.iter().any(|k| k.to_rgb() == c.to_rgb());
+        if self.0.is_none() || colors(&new).iter().all(has_tone) {
             return new;
         }
         let new = self.fill_except(new, &kept);
