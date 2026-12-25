@@ -45,3 +45,33 @@ fn a_new_layer_starts_afresh_and_an_existing_one_goes_on() {
     testing::click(&mut app, FIRST, Modifiers::SHIFT);
     assert!(line(&app, THIRD, FIRST), "the next line starts at that dab");
 }
+
+#[test]
+fn a_press_that_adds_its_own_layer_judges_the_layer_it_was_on() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 120, "height": 120, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let pixels = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 10, "y": 60, "text": "Hi", "size": 12})).unwrap();
+    let old_type = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.select", json!({"layer": pixels.0})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 8, "hardness": 1.0}})).unwrap();
+    app.session.tools.brush.smoothing.amount = 0.0;
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    testing::shown(&mut app);
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    app.run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": true}})).unwrap();
+    let preview = |app: &PhotocraftApp| crate::stroke_constraint::line_preview_start(app, Tool::Brush, true);
+
+    app.run("layer.select", json!({"layer": old_type.0})).unwrap();
+    assert!(preview(&app).is_some(), "a type layer that was already there keeps the start point");
+    testing::click(&mut app, SECOND, Modifiers::SHIFT);
+    assert!(line(&app, FIRST, SECOND), "so does the press on it, though it paints a layer it has just added");
+
+    app.run("type.create", json!({"x": 10, "y": 90, "text": "Yo", "size": 12})).unwrap();
+    assert!(preview(&app).is_none(), "no preview on a type layer added after the stroke");
+    testing::click(&mut app, THIRD, Modifiers::SHIFT);
+    assert!(line(&app, THIRD, THIRD), "the dab at the click");
+    assert!(!line(&app, SECOND, THIRD), "and no line on the press either");
+}

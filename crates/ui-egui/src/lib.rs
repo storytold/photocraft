@@ -452,6 +452,9 @@ pub struct PhotocraftApp {
     last_stroke_end: Option<(DocId, [f64; 3])>,
     /// An id taken when `last_stroke_end` was recorded: ids only grow, so a layer with a higher one was added since (#32202).
     layers_since_stroke: Option<photocraft_doc::LayerId>,
+    /// The layer the last Brush press added with Create new layer when brushing, and the layer that was active at that
+    /// press (#32202).
+    brush_added_layer: Option<(photocraft_doc::LayerId, photocraft_doc::LayerId)>,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
