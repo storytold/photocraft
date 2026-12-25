@@ -310,6 +310,60 @@ fn salvaging_refuses_an_intact_tile_of_another_size() {
     assert!(matches!(&result, Err(FormatError::Corrupt(why)) if why.contains("expected")), "{result:?}");
 }
 
+/// One tile can't have two sizes: that is a wrong manifest, also when the tile itself is damaged.
+#[test]
+fn salvaging_refuses_a_damaged_tile_of_two_sizes() {
+    let mut doc = photocraft_doc::Document::new("Work", photocraft_geom::Size::new(300, 20), ColorMode::Rgb, SampleType::U8);
+    let mut layer = photocraft_doc::Layer::raster("Sky", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(5, 5, &[0.25, 0.0, 1.0, 1.0]);
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.write_pixel(5, 5, &[0.5]);
+    layer.mask = Some(mask);
+    doc.layers.push(layer);
+    let bytes = with_manifest(&save_to_bytes(&doc, &SaveOptions::default()).unwrap(), |m| {
+        let layer = &mut m["document"]["layers"][0];
+        layer["mask"]["surface"]["tiles"][0]["hash"] = layer["content"]["surface"]["tiles"][0]["hash"].clone();
+    });
+    let result = salvage(&rebuild(&bytes, |n, d| (!n.starts_with("tiles/")).then_some(d)));
+    assert!(matches!(&result, Err(FormatError::Corrupt(why)) if why.contains("different sizes")), "{result:?}");
+}
+
+/// The recorded Color Table indices stay unless their own layer is damaged.
+#[test]
+fn color_indices_are_dropped_only_with_their_own_layer() {
+    let mut doc = photocraft_doc::Document::new("Work", photocraft_geom::Size::new(20, 20), ColorMode::Rgb, SampleType::U8);
+    for (name, value) in [("Indexed", 0.25), ("Other", 0.75)] {
+        let mut layer = photocraft_doc::Layer::raster(name, doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(5, 5, &[value, 0.0, 1.0, 1.0]);
+        doc.layers.push(layer);
+    }
+    // Indices are saved only beside a Color Table.
+    doc.color_table = Some(photocraft_doc::ColorTable { colors: vec![[0, 0, 0]; 4], transparent: None });
+    let canvas = photocraft_geom::Rect::new(0, 0, 20, 20);
+    let indexed = &doc.layers[0];
+    doc.color_indices = photocraft_doc::ColorIndices::new(indexed.id, indexed.surface().unwrap(), canvas, &[3; 400]);
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.write_pixel(5, 5, &[0.5]);
+    doc.layers[0].mask = Some(mask);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&entry_bytes(&bytes, "manifest.json")).unwrap();
+    let layers = &manifest["document"]["layers"];
+    for (surface, part, kept) in [
+        (&layers[1]["content"]["surface"], "layer \"Other\"", true),
+        (&layers[0]["mask"]["surface"], "the mask of layer \"Indexed\"", true),
+        (&layers[0]["content"]["surface"], "layer \"Indexed\"", false),
+    ] {
+        let hash = surface["tiles"][0]["hash"].as_str().unwrap();
+        let (doc, damage) = salvage(&rebuild(&bytes, |n, d| (!n.contains(hash)).then_some(d))).unwrap();
+        assert_eq!(damage, [Damage { part: part.into(), tiles: 1 }]);
+        assert_eq!(doc.color_indices.is_some(), kept, "{part}");
+        if let Some(indices) = &doc.color_indices {
+            let known = indices.known(doc.layers[0].id, doc.layers[0].surface().unwrap(), canvas);
+            assert_eq!(known, Some(vec![3; 400]), "they still hold for the layer");
+        }
+    }
+}
+
 /// A damaged area of a Smart Filter mask is reported as the mask's, not as the layer's pixels.
 #[test]
 fn a_damaged_smart_filter_mask_is_named() {
