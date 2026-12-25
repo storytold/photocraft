@@ -61,21 +61,15 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
             (rest, y) = (below, y_end);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        if super::par::multithreaded() {
             use rayon::prelude::*;
             bands.into_par_iter().for_each(fill_band);
+            return;
         }
-        #[cfg(target_arch = "wasm32")]
         bands.into_iter().for_each(fill_band);
     };
     let tile = |c: TileCoord| (c, out.filled_tile(|dst| fill(dst, c.rect().intersect(&area))));
-    #[cfg(not(target_arch = "wasm32"))]
-    let tiles: Vec<(TileCoord, Arc<Tile>)> = {
-        use rayon::prelude::*;
-        area.tiles().collect::<Vec<_>>().into_par_iter().map(tile).collect()
-    };
-    #[cfg(target_arch = "wasm32")]
-    let tiles: Vec<(TileCoord, Arc<Tile>)> = area.tiles().map(tile).collect();
+    let tiles: Vec<(TileCoord, Arc<Tile>)> = super::par::map(&area.tiles().collect::<Vec<_>>(), |c| tile(*c));
     out.put_tiles(tiles);
     out
 }
@@ -90,14 +84,8 @@ pub fn downsample_average(s: &Surface, k: u32, size: Size) -> Surface {
     let k = k.min(1 << 10) as i32;
     let small = reduced_bounds(s, k);
     let average = |r: Rect| average_cells(s, k, size, r);
-    let tiles = small.tiles().map(|c| c.rect().intersect(&small));
-    #[cfg(not(target_arch = "wasm32"))]
-    let tiles: Vec<_> = {
-        use rayon::prelude::*;
-        tiles.collect::<Vec<_>>().into_par_iter().filter_map(average).collect()
-    };
-    #[cfg(target_arch = "wasm32")]
-    let tiles: Vec<_> = tiles.filter_map(average).collect();
+    let tiles: Vec<Rect> = small.tiles().map(|c| c.rect().intersect(&small)).collect();
+    let tiles: Vec<_> = super::par::map(&tiles, |r| average(*r)).into_iter().flatten().collect();
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
     out.write_regions_par(&tiles.iter().map(|(r, px)| (*r, px.as_slice())).collect::<Vec<_>>());
     out

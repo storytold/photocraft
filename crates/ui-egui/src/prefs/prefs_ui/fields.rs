@@ -650,6 +650,14 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "performance.multithreadedCompositing", |r| {
+        r.label("Multithreaded compositing")
+            .help("Combines the layers on several processor cores at once, which is usually faster. Switch it off if images look wrong. Applies at once.")
+    });
+    // The web build composites on one thread anyway.
+    if cfg!(target_arch = "wasm32") {
+        tweak(&mut rules, "performance.multithreadedCompositing", |r| r.hidden());
+    }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
         r.label("Foreground Composite Caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
     });
@@ -1024,7 +1032,15 @@ fn performance_page(rules: &mut BTreeMap<String, SettingRule>) {
     {
         tweak(rules, &format!("performance.{key}"), |r| r.label(label));
     }
-    for key in ["lowResolutionPreviews", "lowLatencyDrawing", "linuxDisplayServer", "gpuMemoryMb", "effectCacheMb", "foregroundCompositeCaching"] {
+    for key in [
+        "lowResolutionPreviews",
+        "lowLatencyDrawing",
+        "linuxDisplayServer",
+        "gpuMemoryMb",
+        "effectCacheMb",
+        "multithreadedCompositing",
+        "foregroundCompositeCaching",
+    ] {
         tweak(rules, &format!("performance.{key}"), |r| r.untitled_group(OTHERS));
     }
     // Each row the window draws from its rule gets its [`PERFORMANCE_HELP`] tip.
