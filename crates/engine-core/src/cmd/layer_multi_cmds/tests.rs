@@ -1659,8 +1659,8 @@ fn hiding_a_masked_adjustment_damages_only_its_mask() {
         s.execute("layer.setProps", json!({"layer": c.0, "opacity": 0.37})).unwrap();
         let reveal = Rect::new(520, 330, 560, 370);
         s.execute("select.rect", json!({"x": reveal.x0, "y": reveal.y0, "width": 40, "height": 40})).unwrap();
-        // Invert is refused in RGB 32-bit, so there the adjustment is a Posterize.
-        let adj = adjustment(&mut s, if depth == 32 { "posterize" } else { "invert" });
+        // Invert is refused in RGB 32-bit, so there the adjustment is a Levels.
+        let adj = adjustment(&mut s, if depth == 32 { "levels" } else { "invert" });
         assert!(doc(&s).layer(adj).unwrap().mask.is_some());
         if depth == 32 {
             let r = bounded_step(&mut s, "layer.setProps", json!({"layer": adj.0, "visible": false}));
