@@ -48,6 +48,26 @@ pub(super) fn anchors(path: &Path) -> Vec<[f64; 2]> {
     path.subpaths.iter().flat_map(|sp| sp.knots.iter().map(|k| [k.anchor.x, k.anchor.y])).collect()
 }
 
+/// #33092: the arrow keys move the anchor a click selected and the one a click just added; the presses are one step.
+#[test]
+fn arrow_keys_nudge_a_clicked_and_a_just_added_anchor_in_one_step() {
+    for (at, knot) in [([300.0, 300.0], 1), ([200.0, 300.0], 1)] {
+        let mut app = app();
+        testing::click(&mut app, at, Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[0, knot]], "{at:?}");
+        let (start, n) = (anchors(&path1(&app)), steps(&app));
+        testing::key(&mut app, egui::Key::ArrowRight, Modifiers::NONE);
+        testing::key(&mut app, egui::Key::ArrowDown, Modifiers::SHIFT);
+        let mut moved = start.clone();
+        moved[knot] = [start[knot][0] + 1.0, start[knot][1] + 10.0];
+        assert_eq!(anchors(&path1(&app)), moved, "{at:?}");
+        let st = app.session.active().unwrap();
+        assert_eq!((st.history.past_len(), st.history.undo_label()), (n + 1, Some("Nudge Path")), "{at:?}");
+        assert!(app.session.undo());
+        assert_eq!(anchors(&path1(&app)), start, "{at:?}: one Undo takes the run back");
+    }
+}
+
 #[test]
 fn delete_on_a_selected_anchor_removes_it_and_its_segments_not_the_layer() {
     for key in [egui::Key::Delete, egui::Key::Backspace] {
