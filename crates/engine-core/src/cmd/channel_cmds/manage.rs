@@ -185,6 +185,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "the destination document must have the same size"));
             }
             let prev = s.active_index();
+            let used = s.use_order();
             s.set_active(di);
             let r = s.edit("Duplicate Channel", |doc, _| {
                 admit_channel(doc)?;
@@ -198,6 +199,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(i) = prev {
                 s.set_active(i);
             }
+            s.restore_use_order(used);
             Ok(json!({ "channel": r?, "document": di }))
         }
     }

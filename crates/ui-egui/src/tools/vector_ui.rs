@@ -494,6 +494,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             let active = app.session.active_index();
             let saved_ui = app.ui.clone();
             let draft = app.ui.pen.take();
+            let used = app.session.use_order();
             app.session.set_active(index);
             app.ui.pen = draft;
             // This source matches the immutable owner; normal commit validation still applies.
@@ -501,6 +502,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             if let Some(active) = active {
                 app.session.set_active(active);
             }
+            app.session.restore_use_order(used);
             let failed = app.ui.pen.take();
             let message = app.ui.status.clone();
             // The temporary source commit ran sync_views on that document. Rebind its runtime

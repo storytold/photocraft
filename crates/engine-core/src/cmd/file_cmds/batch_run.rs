@@ -1847,6 +1847,8 @@ impl Session {
 struct OpenedBatch {
     originals: Vec<(u64, String, String)>,
     previous: Option<u64>,
+    /// `previous` when another run was only visiting it as this one started: it stays uncounted at the end.
+    previous_visited: Option<u64>,
     planned: Option<Vec<String>>,
     format: String,
     policy: BatchPolicy,
@@ -1874,6 +1876,7 @@ impl OpenedBatch {
             return Err(EngineError::NoDocument);
         }
         let previous = s.active().map(|state| state.doc.id.0);
+        let previous_visited = s.visited_active().map(|id| id.0);
         let virtual_inputs: Vec<BatchInput> = originals.iter().map(|(_, _, path)| BatchInput { path: path.clone(), rel_dir: String::new() }).collect();
         let planned = if output.is_empty() {
             None
@@ -1900,6 +1903,7 @@ impl OpenedBatch {
         Ok(Self {
             originals,
             previous,
+            previous_visited,
             planned,
             format: format.to_owned(),
             policy: policy.clone(),
@@ -1922,8 +1926,16 @@ impl OpenedBatch {
         None
     }
 
-    /// Executes one original document. A later call starts at the next identity.
+    /// Executes one original document. A later call starts at the next identity. The documents the
+    /// turn activates do not count as used; what the user activates between turns does.
     fn advance(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<std::result::Result<(), (String, String)>> {
+        let used = s.use_order();
+        let turn = self.turn(s, steps);
+        s.keep_use_order(used);
+        turn
+    }
+
+    fn turn(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<std::result::Result<(), (String, String)>> {
         let index = self.done;
         let (id, name, path) = self.originals.get(index)?;
         self.done += 1;
@@ -2040,6 +2052,9 @@ impl OpenedBatch {
         )
         .err()
         .map(|error| error.to_string());
+        // The tab from before the run comes back first, so that closing it goes to the document used before
+        // it, not to one the run visited. A closed starting tab gives way to the last used one.
+        s.return_from_visits(self.previous.map(photocraft_doc::DocId), self.previous_visited.map(photocraft_doc::DocId));
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
         for (id, revision) in &self.closed {
@@ -2058,11 +2073,6 @@ impl OpenedBatch {
             if let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == *id) {
                 s.close_and_release(position);
             }
-        }
-        if let Some(id) = self.previous
-            && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == id)
-        {
-            s.set_active(position);
         }
         let log_failure = log_validation_failure.or_else(|| error_log_failure(self.policy.error_log.as_deref(), &self.errors));
         let skipped = self.originals.iter().skip(self.done).map(|(_, name, _)| name.clone()).collect();

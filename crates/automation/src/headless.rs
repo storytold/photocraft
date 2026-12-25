@@ -183,12 +183,17 @@ impl Headless {
     fn on_doc<T>(&mut self, index: Option<usize>, body: impl FnOnce(&mut Self) -> Result<T, AutomationError>) -> Result<T, AutomationError> {
         let i = self.doc_index(index)?;
         let previously_active = self.session.active_index();
+        // A call on another document is a visit, not a use of it.
+        let used = (previously_active != Some(i)).then(|| self.session.use_order());
         if previously_active != Some(i) && !self.session.set_active(i) {
             return Err(AutomationError::BadRequest(format!("no document at index {i}")));
         }
         let result = body(self);
         if let Some(active) = previously_active.filter(|&active| self.session.active_index() != Some(active)) {
             self.session.set_active(active);
+        }
+        if let Some(used) = used {
+            self.session.restore_use_order(used);
         }
         result
     }

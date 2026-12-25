@@ -1077,6 +1077,7 @@ fn land_copies(
         }
         Ok(())
     };
+    let used = s.use_order();
     s.set_active(dest);
     let brings_board = copies.layers.iter().any(|l| l.artboard().is_some());
     let edited = s.edit(label, |doc, active| {
@@ -1137,6 +1138,7 @@ fn land_copies(
     if edited.is_err() {
         let back = if activate { None } else { s.documents().iter().position(|d| Some(d.doc.id) == was) };
         s.set_active(back.unwrap_or(src));
+        s.restore_use_order(used.clone());
         restore_kept(s)?;
     }
     let (new, grown) = edited?;
@@ -1150,6 +1152,7 @@ fn land_copies(
     // shows the destination. Found by id, so it still holds if the tabs move before a copy lands.
     if !activate && let Some(i) = s.documents().iter().position(|d| Some(d.doc.id) == was) {
         s.set_active(i);
+        s.restore_use_order(used);
         restore_kept(s)?;
     }
     Ok(json!({"document": dest, "layers": new.iter().map(|l| l.0).collect::<Vec<_>>(), "offset": [dx.saturating_add(grown.0), dy.saturating_add(grown.1)]}))

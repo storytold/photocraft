@@ -2508,6 +2508,7 @@ impl Session {
             }
         }
         let prev_active = self.active;
+        let used = self.use_order();
         let target = match doc {
             // A job past its commit has done its work outside the session (a save wrote its
             // file); a closed document doesn't undo that, so its result still applies, to no
@@ -2589,6 +2590,10 @@ impl Session {
         if target.is_some() && self.active == target {
             self.active = prev_active.filter(|i| *i < self.docs.len()).or(self.active);
             self.note_active_change();
+        }
+        // The visit to the job's document is not the user's own use of it.
+        if target.is_some() {
+            self.restore_use_order(used);
         }
         r
     }

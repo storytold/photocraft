@@ -360,9 +360,14 @@ pub(super) fn replace_raw_document(
         r.document.resolution_dpi = st.doc.resolution_dpi;
     }
     let opening = s.document_opening_order().iter().position(|id| *id == doc_id);
+    let old_instance = s.instance_of(doc_id);
     s.close(index);
     let (opened, _) = s.open_document(r.document, path);
     let replacement = s.documents().get(opened).ok_or(photocraft_engine::EngineError::NoDocument)?.doc.id;
+    // An order of use taken before, by a re-develop job that visited the raw, gives the replacement the old one's place.
+    if let Some(old) = old_instance {
+        s.note_replaced(old, replacement);
+    }
     // It stands in for the document it replaces, in the opening order as in the tabs.
     if let Some(opening) = opening {
         s.move_in_opening_order(replacement, opening);
@@ -538,12 +543,14 @@ pub(super) fn sample_pixels(surf: &photocraft_raster::Surface, max_side: usize) 
 
 fn mark_unmodified(app: &mut PhotocraftApp, index: usize) {
     let active = app.session.active_index();
+    let used = app.session.use_order();
     app.session.set_active(index);
     if let Some(st) = app.session.active_mut() {
         st.saved_revision = st.revision;
     }
     if let Some(i) = active {
         app.session.set_active(i);
+        app.session.restore_use_order(used);
     }
     app.sync_views();
 }
@@ -558,11 +565,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         // the document still opens in the workflow's colour space and depth.
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
+            let used = app.session.use_order();
             if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
                 crate::notices::error(app, format!("{}: {err}", pending.raw.name));
             }
             if let Some(i) = active {
                 app.session.set_active(i);
+                app.session.restore_use_order(used);
             }
             if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
                 mark_unmodified(app, index);

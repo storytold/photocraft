@@ -176,8 +176,8 @@ pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
-pub use session::move_item;
 use session::restore_target;
+pub use session::{DocInstance, UseOrder, move_item};
 pub(crate) use session::{carry_visibility, visibility_changes};
 pub use state::LiveCommit;
 
@@ -237,6 +237,22 @@ pub struct Session {
     pub(crate) batch_raw_open: Option<prefs::RawDefaults>,
     /// Admitted document identities in opening order, independent of visual-tab reordering.
     open_document_order: Vec<photocraft_doc::DocId>,
+    /// Documents in the order they were last active, most recent last: closing the active one goes
+    /// back along it.
+    used_order: Vec<photocraft_doc::DocId>,
+    /// The opening each open document id belongs to: an id that was closed and opened again is a new opening.
+    document_instances: std::collections::HashMap<photocraft_doc::DocId, DocInstance>,
+    /// The number the next opening takes ([`Self::document_instances`]).
+    next_document_instance: u64,
+    /// Openings that were closed to put a document under a new id, with the opening that took their place.
+    /// An order of use taken before gives the replacement the old document's place.
+    replaced_documents: Vec<(DocInstance, DocInstance)>,
+    /// The document the last close closed and the one it picked as a stop-gap (a neighbouring tab of a floating window
+    /// or pane), with the order of use as it was before the pick: [`Session::discard_provisional_use`] takes the pick
+    /// back out of the order.
+    provisional_use: Option<(photocraft_doc::DocId, photocraft_doc::DocId, Vec<photocraft_doc::DocId>)>,
+    /// Documents whose close keeps the neighbouring-tab choice: the shell's floating windows and arranged panes.
+    neighbour_close_documents: Vec<photocraft_doc::DocId>,
     active: Option<usize>,
     /// Monotonic counter, bumped whenever a different document becomes active (including a
     /// switch away and back inside one pass). UI work that must not cross documents (control
