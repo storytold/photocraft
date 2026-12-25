@@ -2021,7 +2021,8 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let current = s.color().proof(id).setup;
     let profile = match s.color().resolve(&name, Some(&doc), Some(ColorMode::Cmyk)) {
         Ok(profile) => profile,
-        Err(_) if current.name == name && current.kind == crate::proof_sim::ProofKind::Profile => current.profile,
+        // A Color Blindness or Legacy Macintosh RGB proof keeps the setup's profile too; the plates name Working CMYK.
+        Err(_) if current.name == name => current.profile,
         Err(e) => return Err(e),
     };
     let intent = intent_param(p)?;

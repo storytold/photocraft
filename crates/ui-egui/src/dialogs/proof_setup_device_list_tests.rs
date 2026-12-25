@@ -138,7 +138,7 @@ fn a_setup_on_a_profile_the_groups_leave_out_opens_on_it_and_ok_keeps_it() {
     assert_eq!(app.session.color().proof(doc).setup.name, "lab-d50");
 
     // Another spelling of a listed entry opens on that entry, without a second one.
-    for (given, listed_as) in [("workingGray", "working-gray"), ("SRGB", "srgb")] {
+    for (given, listed_as) in [("workingGray", "working-gray"), ("SRGB", "srgb"), ("working", "working-cmyk"), ("default", "working-cmyk")] {
         app.run(PROOF, json!({"profile": given})).unwrap();
         assert_eq!(options(&profile_row(&mut app)).len(), listed, "{given}");
         let (id, profile) = open(&mut app);
@@ -226,4 +226,44 @@ fn ok_after_another_document_became_active_is_refused_and_changes_neither() {
     assert_eq!(app.session.active().unwrap().doc.id, opening);
     crate::dialogs::confirm(&mut app, &ctx, id).expect("OK on the opening document");
     assert_eq!(app.session.color().proof(opening).setup.name, "lab-d50");
+}
+
+#[test]
+fn a_reopened_dialog_keeps_its_opening_document() {
+    let mut app = app("rgb");
+    let ctx = app.ctx().clone();
+    let (_, _) = open(&mut app);
+    // Opening it again replaces the first; the first's cancellation is drained afterwards.
+    let (id, _) = open(&mut app);
+    crate::dialogs::take_results(&mut app, &ctx);
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb"})).unwrap();
+    let other = app.session.active().unwrap().doc.id;
+    let other_before = app.session.color().proof(other).setup.name;
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "OK on another document is refused");
+    assert_eq!(app.session.color().proof(other).setup.name, other_before, "the other document's setup is untouched");
+}
+
+#[test]
+fn a_simulated_proof_on_a_profile_file_that_is_gone_still_takes_ok() {
+    let mut app = app("rgb");
+    let doc = app.session.active().unwrap().doc.id;
+    let dir = std::env::temp_dir().join(format!("photocraft-proof-gone-kind-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Gone Press.icc");
+    std::fs::write(&file, Builtin::CoatedCmyk.profile().to_bytes().as_slice()).unwrap();
+    let path = file.to_str().unwrap().to_owned();
+    app.run(PROOF, json!({"profile": path})).unwrap();
+    let proofed = app.session.color().proof(doc).setup.profile.description.clone();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    for kind in ["colorBlindnessProtanopia", "legacyMacintoshRgb"] {
+        app.run(&format!("{PROOF}.{kind}"), json!({})).unwrap();
+        let (id, profile) = open(&mut app);
+        assert_eq!(profile, path, "{kind}: the dialog opens on the setup's file");
+        let ctx = app.ctx().clone();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap_or_else(|e| panic!("{kind}: OK keeps the setup: {e}"));
+        let setup = app.session.color().proof(doc).setup;
+        assert_eq!(setup.profile.description, proofed, "{kind}: the profile stays");
+        assert_eq!(setup.kind, photocraft_engine::proof_sim::ProofKind::Profile, "{kind}: OK proofs to the profile again");
+    }
 }

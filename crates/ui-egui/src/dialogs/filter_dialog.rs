@@ -1923,7 +1923,8 @@ fn proof_setup_profile(app: &PhotocraftApp) -> Option<String> {
     let st = app.session.active()?;
     let name = app.session.color().proof(st.doc.id).setup.name;
     Some(match name.as_str() {
-        "workingCmyk" => "working-cmyk".to_owned(),
+        // `working` and `default` are Working CMYK here: the command resolves them for a CMYK proof.
+        "workingCmyk" | "working" | "default" => "working-cmyk".to_owned(),
         "workingGray" => "working-gray".to_owned(),
         other => craft::cms::Builtin::from_id(other).map_or(name.clone(), |b| b.id().to_owned()),
     })

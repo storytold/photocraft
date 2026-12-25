@@ -389,7 +389,10 @@ pub(crate) mod params {
             if key == image_processor_ui::COMMAND {
                 app.forget_image_processor_source_folder(id);
             }
-            app.framework.captured.remove(&key);
+            // A dialog opened again under the same key replaced this one and holds its own capture (#27936).
+            if !hosted(app).into_iter().any(|open| key_of(app, open).as_deref() == Some(key.as_str())) {
+                app.framework.captured.remove(&key);
+            }
         }
         answer_held(app);
         answer_requests(app, ctx);
