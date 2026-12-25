@@ -1013,6 +1013,7 @@ slice.promote
 slice.delete
 slice.combine
 slice.divide
+slice.arrange
 slice.list
 layer.newLayerBasedSlice
 view.lockSlices
