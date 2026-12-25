@@ -112,6 +112,7 @@ fn styled_ancestor(doc: &Document, target: LayerId) -> bool {
 fn keeps_gray(adj: &Adjustment) -> bool {
     match adj {
         Adjustment::BrightnessContrast { .. }
+        | Adjustment::Light { .. }
         | Adjustment::Levels { .. }
         | Adjustment::Curves { .. }
         | Adjustment::Exposure { .. }
@@ -266,7 +267,7 @@ pub(crate) fn targets_channel(app: &PhotocraftApp, idx: usize, kind: &str, param
     }
     let Some(st) = app.session.documents().get(idx) else { return false };
     st.channel_view.target != photocraft_engine::channel_cmds::ChannelTarget::Composite
-        || st.doc.quick_mask.is_some()
+        || st.channel_view.quick_mask_takes_composite(&st.doc)
         || !app.with_mask_target(&format!("image.adjustments.{kind}"), Value::Null).is_null()
 }
 

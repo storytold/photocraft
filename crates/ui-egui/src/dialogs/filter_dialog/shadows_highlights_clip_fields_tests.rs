@@ -15,7 +15,7 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-const CLIPS: [(&str, &str); 2] = [("Black Clip", "blackClip"), ("White Clip", "whiteClip")];
+const CLIPS: [(&str, &str); 2] = [("Black clip", "blackClip"), ("White clip", "whiteClip")];
 
 /// A document with a few grey levels, so the clips have values to pick.
 fn app() -> Box<PhotocraftApp> {
@@ -42,8 +42,13 @@ fn open_in(app: Box<PhotocraftApp>, command: &str) -> (H, DialogId) {
     (h, id)
 }
 
+/// Opens Shadows/Highlights in its expanded form, the one that shows the clip rows (#26567).
 fn open() -> (H, DialogId) {
-    open_in(app(), SHADOWS_HIGHLIGHTS)
+    let (mut h, id) = open_in(app(), SHADOWS_HIGHLIGHTS);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, crate::dialogs::shadows_highlights_dialog::SHOW_MORE, json!(true)).unwrap();
+    h.run_steps(4);
+    (h, id)
 }
 
 fn val(h: &H, id: DialogId, key: &str) -> f64 {
@@ -151,8 +156,8 @@ fn arrows_step_a_thousandth_and_shift_a_hundredth() {
 #[test]
 fn alt_reset_puts_both_clips_back_to_a_hundredth() {
     let (mut h, id) = open();
-    type_field(&mut h, "Black Clip", "3.5");
-    type_field(&mut h, "White Clip", "0.125");
+    type_field(&mut h, "Black clip", "3.5");
+    type_field(&mut h, "White clip", "0.125");
     assert!(!close(val(&h, id, "blackClip"), 0.01) && !close(val(&h, id, "whiteClip"), 0.01));
 
     h.event(Event::ModifiersChanged(Modifiers::ALT));
