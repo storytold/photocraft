@@ -23,7 +23,7 @@ use craft::font_manager::picker::FontPicker;
 use craft::text::ui::character::{CharacterChange, CharacterWords};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
-use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
+use craft::ui::canvas_controls::{TaskBar, TaskBarCx, TaskBarHang};
 use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::Divider;
@@ -127,6 +127,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let mut place = app.ui.panels.task_bar;
     let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place))
         .side(Side::Below, Align::Start)
+        // Clear of the presses just outside the box that turn it (#33075), about as far down as the reference
+        // application's bar.
+        .hang_gap(TaskBarHang::ClearOfHandles)
         .leading_more_action(label(tl!("More Properties")))
         .show(ui, area, |ui, cx| {
             contents(app, ui, cx, layer);

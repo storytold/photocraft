@@ -1165,6 +1165,51 @@ fn a_drag_just_outside_the_typed_text_moves_it() {
     assert_affine(text(h.state(), id).transform, after.transform);
 }
 
+/// #33075: beside a paragraph box the same drag turns the box about its centre instead, also a box already turned.
+/// Typing goes on at the caret and Cancel takes the turns back.
+#[test]
+fn a_drag_just_outside_a_paragraph_box_turns_it() {
+    let (app, id) = transform_app(true, false, Affine::translate(400.0, 350.0));
+    let mut h = harness(1.0, app);
+    let original = text(h.state(), id);
+    let caret = h.state().ui.text_edit.as_ref().unwrap().caret;
+    let zoom = f64::from(h.state().point_zoom());
+    let count = history_len(&h);
+    // From beside the right side, then from diagonally off a corner of the turned box; an eighth of a turn each.
+    for corner in [false, true] {
+        let f = frame_of(h.state_mut()).unwrap();
+        let q = f.quad;
+        let centre = [(q[0][0] + q[2][0]) / 2.0, (q[0][1] + q[2][1]) / 2.0];
+        let edge = if corner { q[2] } else { [(q[1][0] + q[2][0]) / 2.0, (q[1][1] + q[2][1]) / 2.0] };
+        let d = [edge[0] - centre[0], edge[1] - centre[1]];
+        let out = 1.0 + 20.0 / zoom / d[0].hypot(d[1]);
+        let (x, y) = (d[0] * out, d[1] * out);
+        let (sin, cos) = std::f64::consts::FRAC_PI_4.sin_cos();
+        let from = frame_point(h.state(), [centre[0] + x, centre[1] + y]);
+        let to = frame_point(h.state(), [centre[0] + x * cos - y * sin, centre[1] + x * sin + y * cos]);
+        transform_drag(&mut h, from, to, Modifiers::NONE, false);
+        for (now, was) in frame_of(h.state_mut()).unwrap().quad.iter().zip(q) {
+            let (x, y) = (was[0] - centre[0], was[1] - centre[1]);
+            let want = [centre[0] + x * cos - y * sin, centre[1] + x * sin + y * cos];
+            assert!((now[0] - want[0]).hypot(now[1] - want[1]) < 0.5, "corner {corner}: {now:?}, turned about the centre is {want:?}");
+        }
+    }
+    // Beside a side of the turned box, inside its upright bounds, the press is not the editor's.
+    let q = frame_of(h.state_mut()).unwrap().quad;
+    let before = text(h.state(), id).transform;
+    transform_drag(&mut h, frame_point(h.state(), q[0]) + egui::vec2(0.0, -20.0), frame_point(h.state(), q[1]), Modifiers::NONE, false);
+    assert_ne!(text(h.state(), id).transform, before, "a turned box turns on");
+    assert_eq!(h.state().ui.text_edit.as_ref().map(|e| (e.layer, e.caret)), Some((id.0, caret)), "still typing at the caret");
+    assert_eq!((text(h.state(), id).text, text(h.state(), id).shape), (original.text.clone(), original.shape.clone()));
+    h.run_steps(1);
+    h.event(egui::Event::Text("X".into()));
+    h.run_steps(1);
+    assert_eq!(text(h.state(), id).text.chars().nth(caret), Some('X'), "typing goes on");
+    assert_eq!(history_len(&h), count + 1, "one step for the whole edit");
+    super::cancel(h.state_mut());
+    assert_eq!(text(h.state(), id).transform, original.transform, "Cancel takes the turns back");
+}
+
 /// #11829: zoomed in, a drag from just outside the text by a part of a pixel moves it by whole document pixels, as
 /// the Move tool does, so the glyphs rasterize as before.
 #[test]
