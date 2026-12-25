@@ -9,8 +9,8 @@ use super::{
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma,
-    sponge_rgb, sponge_single_channel, tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain,
+    sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -380,7 +380,18 @@ fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool) -> Tone
     }
 }
 
-/// Dodge or Burn of a 32-bit colour with the curve the other bit depths use, except that light above
+/// How far a held Highlights Dodge with Protect Tones may take a colour: up to white, but no channel
+/// below its original or what one dab at 100 % Exposure leaves of it. A colour whose largest channel
+/// is white is scaled back on every pass, which would otherwise take the other two towards 0 (#12680).
+fn held_highlights_dodge() -> ToneLimit {
+    Box::new(|c| {
+        let full = dodge_burn(c, 1.0, ToneRange::Highlights, false, true);
+        std::array::from_fn(|i| if full[i] < c[i] { full[i] } else { 1.0 })
+    })
+}
+
+/// Dodge or Burn of a 32-bit colour with [`tone_curve`], moving luma for Protect Tones: the
+/// reference's Protect Tones curves for Dodge (#12680) weren't measured in 32 bits. Light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
 /// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't
 /// positive (a negative channel outweighs it) can't be scaled by luma, so it takes the per-channel
@@ -396,7 +407,7 @@ fn dodge_burn_float(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect: 
         }
         return dodge_burn(c, e, range, burn, false);
     }
-    dodge_burn(c, e, range, burn, protect)
+    if protect { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, false) }
 }
 
 /// [`sponge`] for a float colour: one with a channel above white keeps it above white (the gamut
@@ -438,7 +449,7 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 /// turned into its per-dab effect, for the commit and the live preview alike.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DabTool {
-    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool, alt_swap: bool },
+    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool, rgb_colour: bool, alt_swap: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
     Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode, cmyk: DocCmyk },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
@@ -517,6 +528,11 @@ impl DabTool {
                     // reference's single-channel curve. An alpha channel, the Quick Mask and a
                     // filter mask weren't measured.
                     single: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask),
+                    // The layer's colour in an RGB document, every colour channel targeted: the
+                    // only target Dodge's Protect Tones curves were measured on (#12680).
+                    rgb_colour: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels)
+                        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb)
+                        && crate::color_channels::target(s, p).ok().flatten().is_none_or(|c| c.len() == ColorMode::Rgb.color_channels()),
                     // A stroke the other tool swapped to with ⌥ held (#12676).
                     alt_swap: flag(p, "altSwap", false),
                 };
@@ -577,17 +593,23 @@ impl DabTool {
     /// brush's Airbrush build-up, which only the Dodge and Burn tone paths take (#12682, #12665):
     /// with it on, the dabs a pointer held still keeps laying are not bound by the stroke's coverage
     /// cap. Burn's stop at what one dab at 100 % Exposure does, the limit the reference's held Burn
-    /// reaches; Dodge's limit wasn't measured, so its build-up keeps the tone curve's own.
+    /// reaches; Dodge's limit wasn't measured, so its build-up keeps the tone curve's own, except
+    /// that Highlights with Protect Tones on RGB colour stops darkening
+    /// ([`held_highlights_dodge`]).
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         let limit = match *self {
             Self::Tone { burn: true, range, protect, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect)),
+            Self::Tone { burn: false, range: ToneRange::Highlights, protect: true, rgb_colour: true, .. } if airbrush && fmt.sample != SampleType::F32 => {
+                Some(held_highlights_dodge())
+            }
             _ => None,
         };
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
             // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
-            // single-channel targets weren't measured and keep the RGB curve.
+            // single-channel targets weren't measured there and keep the RGB curve (with Protect
+            // Tones, the one that moves luma).
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
@@ -620,6 +642,11 @@ impl DabTool {
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
                 tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+            }
+            // Dodge's Protect Tones curves weren't measured in other colour modes, on masks and
+            // channels or on single colour channels (#12680): those keep moving luma.
+            Self::Tone { burn: false, range, exposure, protect: true, rgb_colour: false, .. } => {
+                tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn_by_luma(c, exposure, range, false))
             }
             Self::Tone { burn, range, exposure, protect, .. } => {
                 tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn(c, exposure, range, burn, protect))

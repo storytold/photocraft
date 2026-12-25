@@ -1,10 +1,12 @@
 //! Dodge in an 8-bit Grayscale document and on a layer mask uses the reference's single-channel
-//! curve (#12689); RGB documents and the cases the reference wasn't measured in keep the RGB
-//! curve. The helpers live in `burn_grayscale_tests`.
+//! curve (#12689); RGB documents have their own (#12680), and the cases the reference wasn't
+//! measured in keep the RGB curve (with Protect Tones, the one that moves luma). The helpers live
+//! in `burn_grayscale_tests`.
 
 use super::burn_grayscale_tests::{
     GREYS, assert_near, click_each, curve_is_monotone_and_bounded, doc, keeps_rgb_curve_where_not_measured, live_matches_commit, masked,
 };
+use photocraft_algo::retouch::{ToneRange, dodge_burn_by_luma};
 use serde_json::json;
 
 /// Measured in the reference: one default Dodge click in an 8-bit Grayscale document.
@@ -39,15 +41,46 @@ fn dodge_on_an_adjustment_layers_white_mask_keeps_it_white() {
 }
 
 #[test]
-fn dodge_keeps_rgb_results() {
-    // Pinned from main d5582062a0: neutral greys and a colour in an 8-bit RGB document.
+fn dodge_in_rgb_does_not_take_the_grayscale_curve() {
+    // Measured in the reference (#12680): greys 32, 128 and 224 in an 8-bit RGB document.
     let got = click_each(&mut doc("rgb", 8), "paint.dodge", &json!({}));
-    assert_near(&got, &[46.0, 140.0, 161.0, 198.0, 209.0, 228.0], 0.0, "Dodge, RGB greys");
+    assert_near(&[got[0], got[2], got[5]], &[34.0, 145.0, 230.0], 2.0, "Dodge, RGB greys");
 }
 
 #[test]
 fn dodge_keeps_the_rgb_curve_where_the_reference_was_not_measured() {
     keeps_rgb_curve_where_not_measured("paint.dodge", false);
+}
+
+/// #12680 measured RGB colour only: CMYK and Lab documents and a single colour channel of an RGB
+/// one keep the result of moving luma.
+#[test]
+fn dodge_in_cmyk_lab_and_on_one_colour_channel_keeps_moving_luma() {
+    for (mode, target) in [("cmyk", None), ("lab", None), ("rgb", Some(json!({"color": 0})))] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 60, "height": 60, "mode": mode})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#c82828"})).unwrap();
+        let layer = |s: &crate::Session| {
+            let d = s.active().unwrap();
+            d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone()
+        };
+        let mut surf = layer(&s);
+        let from = surf.rgba(30, 30);
+        let toned = dodge_burn_by_luma([from[0], from[1], from[2]], 0.5, ToneRange::Midtones, false);
+        // Stored and read back, as the command's result is.
+        let encoded = photocraft_raster::from_rgba(&surf.format(), [toned[0], toned[1], toned[2], from[3]]);
+        surf.write_region(photocraft_geom::Rect::new(30, 30, 31, 31), &encoded);
+        let toned = surf.rgba(30, 30);
+        let mut p = json!({"points": [[30, 30]], "size": 40, "hardness": 100});
+        let mut want = toned;
+        if let Some(target) = target {
+            p["target"] = target;
+            want = [toned[0], from[1], from[2], from[3]];
+        }
+        s.execute("paint.dodge", p).unwrap();
+        let got = layer(&s).rgba(30, 30);
+        assert_near(&got.map(|v| v * 255.0), &want.map(|v| v * 255.0), 1.0, mode);
+    }
 }
 
 #[test]
