@@ -645,6 +645,14 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(id);
         Ok(id)
     })?;
+    // Without a transparency of its own the drag still draws the preset.
+    if p.get("gradient").is_some_and(Value::is_string) || p.get("stops").is_none() {
+        let named = json!({"gradient": p.get("gradient")});
+        let preset = preset_param(s, &named, CREATE)?;
+        // The tool's gradient keeps the row it was selected from; a named preset has none.
+        let row = if p.get("gradient").is_some_and(Value::is_string) { None } else { crate::presets::gradients::tool_row(s, &preset) };
+        crate::presets::gradients::note_given(s, id, &preset, row);
+    }
     Ok(json!({ "layer": id.0 }))
 }
 
