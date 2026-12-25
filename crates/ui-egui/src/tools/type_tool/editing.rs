@@ -849,7 +849,7 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     let Some(ed) = mask else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || DEFAULT_TYPE_STYLES.contains(&id) {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || keeps_edit_open(id, params) {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -859,8 +859,12 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     }
 }
 
-/// Type › Save and Load Default Type Styles: a text edit stays open through them.
-const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.saveDefaultTypeStyles", "type.loadDefaultTypeStyles"];
+/// Type › Save and Load Default Type Styles record no step, so a text edit stays open through them. A load that
+/// replaces styles of the document does record steps (#28285).
+fn keeps_edit_open(id: &str, params: &serde_json::Value) -> bool {
+    let replaces = |key: &str| params.get(key).and_then(serde_json::Value::as_str) == Some("replace");
+    id == "type.saveDefaultTypeStyles" || (id == "type.loadDefaultTypeStyles" && !replaces("paragraph") && !replaces("character"))
+}
 
 /// Commands that don't change the document: the engine's queries (`type.info`, `command.list`,
 /// every `.list`, `.get` and `.info` reader and the few others named here) and the colour commands

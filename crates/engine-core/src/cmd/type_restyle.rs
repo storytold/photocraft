@@ -1,0 +1,129 @@
+//! Re-resolves the text of a document against changed character and paragraph styles. The style commands
+//! (`type.characterStyle.*`, `type.paragraphStyle.*`) and Load Default Type Styles share it.
+
+use photocraft_doc::text::{CharStyle, ParagraphRun, ParagraphStyle, TextRun};
+use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
+
+use crate::type_cmds::refresh_at;
+
+const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
+
+/// What to do to the targeted text while re-resolving against new styles.
+#[derive(Clone, Copy, Default)]
+pub struct Op {
+    /// Set the character style of the range (`Some(None)` = "None").
+    pub set_char: Option<Option<u32>>,
+    /// Set the paragraph style of paragraphs touching the range (`Some(None)` = Basic).
+    pub set_para: Option<Option<u32>>,
+    /// Drop character overrides in the range.
+    pub clear_char: bool,
+    /// Drop paragraph overrides of paragraphs touching the range.
+    pub clear_para: bool,
+}
+
+/// Re-resolves every run and paragraph of `t` against `new` (keeping overrides made against
+/// `old`), applying `op` to bytes `a..b`. Returns whether anything changed.
+fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> bool {
+    let before = (t.runs.clone(), t.paragraphs.clone());
+    let text = t.text.clone();
+    let (a, b) = range.unwrap_or((0, text.len()));
+    let whole = range.is_none();
+    // Paragraphs.
+    let old_paras = t.paragraph_runs();
+    let starts: Vec<usize> = old_paras
+        .iter()
+        .scan(0, |acc, r| {
+            let s = *acc;
+            *acc += r.len;
+            Some(s)
+        })
+        .collect();
+    let para_at = |off: usize| old_paras[starts.iter().rposition(|&s| s <= off).unwrap_or(0)].style.clone();
+    let mut paras: Vec<(std::ops::Range<usize>, ParagraphStyle, Option<u32>)> = Vec::new(); // range, new style, old ref
+    for pr in photocraft_text::layout::split_paragraphs(&text) {
+        let old_p = para_at(pr.start);
+        let touches = whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || pr.end == text.len()));
+        let new_ref = match op.set_para {
+            Some(r) if touches => r,
+            _ => old_p.style_sheet,
+        };
+        let np = if op.clear_para && touches { new.resolve_para(new_ref) } else { new.restyle_para(old, &old_p, new_ref) };
+        paras.push((pr, np, old_p.style_sheet));
+    }
+    // Character runs, split at paragraph boundaries and the range edges.
+    let mut cuts: Vec<usize> = paras.iter().map(|p| p.0.start).collect();
+    cuts.extend([a, b, text.len()]);
+    let mut runs: Vec<(usize, CharStyle)> = Vec::new();
+    let mut at = 0;
+    for r in t.char_runs() {
+        let (rs, re) = (at, at + r.len);
+        at = re;
+        let mut edges: Vec<usize> = cuts.iter().copied().filter(|&c| c > rs && c < re).collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let mut s0 = rs;
+        for e in edges.into_iter().chain(std::iter::once(re)) {
+            if e <= s0 && rs != re {
+                continue;
+            }
+            let pi = paras.iter().rposition(|p| p.0.start <= s0).unwrap_or(0);
+            let (old_pref, new_pref) = (paras[pi].2, paras[pi].1.style_sheet);
+            let inside = whole || (s0 >= a && e <= b && a < b);
+            let chr = match op.set_char {
+                Some(c) if inside => c,
+                _ => r.style.style_sheet,
+            };
+            let st = if op.clear_char && inside {
+                new.resolve_char(new_pref, chr, FAMILY)
+            } else {
+                new.restyle_char(old, &r.style, old_pref, new_pref, chr, FAMILY)
+            };
+            match runs.last_mut() {
+                Some(last) if last.1 == st => last.0 += e - s0,
+                _ => runs.push((e - s0, st)),
+            }
+            s0 = e;
+        }
+    }
+    let mut pruns: Vec<(usize, ParagraphStyle)> = Vec::new();
+    for (r, st, _) in paras {
+        match pruns.last_mut() {
+            Some(last) if last.1 == st => last.0 += r.len(),
+            _ => pruns.push((r.len(), st)),
+        }
+    }
+    if runs.is_empty() {
+        let first = t.char_runs().into_iter().next().map(|r| r.style).unwrap_or_default();
+        runs.push((0, new.restyle_char(old, &first, None, pruns.first().and_then(|p| p.1.style_sheet), op.set_char.unwrap_or(first.style_sheet), FAMILY)));
+    }
+    t.runs = runs.into_iter().map(|(len, style)| TextRun { len, style }).collect();
+    t.paragraphs = pruns.into_iter().map(|(len, style)| ParagraphRun { len, style }).collect();
+    t.sync_summary();
+    (t.runs.clone(), t.paragraphs.clone()) != before
+}
+
+/// Replaces the styles of `doc` with `new` and re-renders every type layer that looks different then, applying `op` to
+/// `target`. Returns how many layers changed. Shared by history-backed commands and isolated preview documents.
+pub fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op: Op) -> usize {
+    let old = doc.text_styles.clone();
+    doc.text_styles = new.clone();
+    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+    let ids: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
+    let mut changed = 0;
+    for id in ids {
+        let tgt = target.iter().find(|(t, _)| *t == id);
+        let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) else { continue };
+        let did = match tgt {
+            Some((_, r)) => restyle(t, &old, new, *r, op),
+            None => restyle(t, &old, new, Some((0, 0)), Op::default()),
+        };
+        if did {
+            refresh_at(dpi, format, t);
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// A type layer and an optional byte range in it.
+pub type Target = (LayerId, Option<(usize, usize)>);

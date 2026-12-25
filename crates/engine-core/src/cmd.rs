@@ -207,6 +207,7 @@ mod type_indexed_mode_tests;
 pub mod type_match_font_cmds;
 #[cfg(test)]
 mod type_match_font_dialog_tests;
+pub mod type_restyle;
 #[cfg(test)]
 mod type_size_step_tests;
 pub mod type_spell_cmds;

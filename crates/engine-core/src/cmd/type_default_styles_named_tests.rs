@@ -116,13 +116,13 @@ fn load_keeps_a_style_whose_name_the_document_has_and_says_so() {
     new_doc(&mut s);
     add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
     set_styles(&mut s, vec![char_def(1, "Big", 20.0)], Vec::new());
-    let r = s.execute(LOAD, json!({})).unwrap();
+    let r = s.execute(LOAD, json!({"character": "skip", "paragraph": "skip"})).unwrap();
     assert_eq!(r["loaded"], true, "the paragraph style is new: {r}");
     assert_eq!(r["skipped"], json!({"character": ["Big"], "paragraph": []}));
     assert_eq!(doc(&s).text_styles.character, [char_def(1, "Big", 20.0)]);
     // Again: nothing is new, and the document is not touched.
     let revision = s.active().unwrap().revision;
-    let r = s.execute(LOAD, json!({})).unwrap();
+    let r = s.execute(LOAD, json!({"character": "skip", "paragraph": "skip"})).unwrap();
     assert_eq!((&r["loaded"], &r["reason"]), (&json!(false), &json!("allNamesExist")), "{r}");
     assert_eq!(s.active().unwrap().revision, revision);
 }
@@ -217,7 +217,7 @@ fn only_the_styles_the_load_added_go_into_the_stored_states() {
     new_doc(&mut s);
     add_type(&mut s, json!({"text": "Abc", "x": 50, "y": 100}));
     set_styles(&mut s, vec![char_def(1, "Big", 20.0)], Vec::new());
-    let r = s.execute(LOAD, json!({})).unwrap();
+    let r = s.execute(LOAD, json!({"character": "skip"})).unwrap();
     assert_eq!(r["skipped"], json!({"character": ["Big"], "paragraph": []}), "{r}");
     assert!(s.undo(), "the state before the document's own style");
     let styles = &doc(&s).text_styles;

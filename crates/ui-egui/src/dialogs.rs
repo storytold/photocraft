@@ -620,6 +620,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::analysis::note_alerts::answer,
     crate::analysis::no_data_points_answer,
     convert_layers_prompt::answer,
+    type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
     delete_group_alert::answer,
@@ -1198,6 +1199,7 @@ mod tests;
 #[cfg(test)]
 mod text_field_right_click_menu_tests;
 pub mod tiff_options_ui;
+pub(crate) mod type_styles_clash_prompt;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;

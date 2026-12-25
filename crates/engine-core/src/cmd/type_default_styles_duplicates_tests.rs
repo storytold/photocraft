@@ -1,0 +1,95 @@
+//! #28285: Load Default Type Styles and saved styles whose names the document already has.
+
+use photocraft_doc::text_styles::{BASIC_PARAGRAPH, CharacterStyleDef, NO_CHARACTER_STYLE, ParagraphStyleDef};
+use photocraft_doc::{LayerContent, LayerId, TextStyles};
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const LOAD: &str = "type.loadDefaultTypeStyles";
+
+fn char_def(id: u32, name: &str, size: f32) -> CharacterStyleDef {
+    CharacterStyleDef { id, name: name.into(), attrs: json!({"size_pt": size}).as_object().unwrap().clone() }
+}
+
+fn para_def(id: u32, name: &str, indent: f32) -> ParagraphStyleDef {
+    let para_attrs = json!({"start_indent_pt": indent}).as_object().unwrap().clone();
+    ParagraphStyleDef { id, name: name.into(), para_attrs, ..Default::default() }
+}
+
+/// The saved set has "Big", "New", "Head" and "Fresh"; the document has "Big" and "Head", which its text uses.
+fn session() -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let layer = LayerId(s.execute("type.create", json!({"text": "Abc", "x": 10, "y": 60})).unwrap()["layer"].as_u64().unwrap());
+    s.default_type_styles = TextStyles {
+        // The two implicit names never count.
+        character: vec![char_def(1, "Big", 48.0), char_def(2, "New", 30.0), char_def(3, NO_CHARACTER_STYLE, 9.0)],
+        paragraph: vec![para_def(1, "Head", 30.0), para_def(2, "Fresh", 5.0), para_def(3, BASIC_PARAGRAPH, 9.0)],
+        ..Default::default()
+    };
+    s.edit("styles", |doc, _| {
+        doc.text_styles.character = vec![char_def(5, "Big", 20.0), char_def(6, NO_CHARACTER_STYLE, 7.0)];
+        doc.text_styles.paragraph = vec![para_def(8, "Head", 10.0), para_def(9, BASIC_PARAGRAPH, 7.0)];
+        let LayerContent::Text(t) = &mut doc.layer_mut(layer).unwrap().content else { panic!("type") };
+        for run in &mut t.runs {
+            (run.style.style_sheet, run.style.size_pt) = (Some(5), 20.0);
+        }
+        for run in &mut t.paragraphs {
+            (run.style.style_sheet, run.style.start_indent_pt) = (Some(8), 10.0);
+        }
+        Ok(())
+    })
+    .unwrap();
+    (s, layer)
+}
+
+/// The size and the indent the text shows.
+fn look(s: &Session, layer: LayerId) -> (f32, f32) {
+    let LayerContent::Text(t) = &s.active().unwrap().doc.layer(layer).unwrap().content else { panic!("type") };
+    (t.char_runs()[0].style.size_pt, t.paragraph_runs()[0].style.start_indent_pt)
+}
+
+fn has(s: &Session, name: &str) -> bool {
+    let styles = &s.active().unwrap().doc.text_styles;
+    styles.character.iter().any(|d| d.name == name) || styles.paragraph.iter().any(|d| d.name == name)
+}
+
+fn past(s: &Session) -> usize {
+    s.active().unwrap().history.past_len()
+}
+
+#[test]
+fn each_kind_follows_its_own_answer() {
+    // paragraph, character; then the look, the history states added, and whether "Fresh" and "New" came in.
+    for (paragraph, character, expected, states, fresh, new) in [
+        ("replace", "replace", (48.0, 30.0), 2, true, true),
+        ("cancel", "replace", (48.0, 10.0), 1, false, true),
+        ("replace", "cancel", (20.0, 30.0), 1, true, false),
+        ("skip", "skip", (20.0, 10.0), 0, true, true),
+    ] {
+        let what = format!("{paragraph}, {character}");
+        let (mut s, layer) = session();
+        let before = past(&s);
+        let r = s.execute(LOAD, json!({"paragraph": paragraph, "character": character})).unwrap();
+        assert_eq!(look(&s, layer), expected, "{what}: {r}");
+        assert_eq!((past(&s) - before, has(&s, "Fresh"), has(&s, "New")), (states, fresh, new), "{what}: {r}");
+        for _ in 0..states {
+            assert!(s.undo());
+        }
+        assert_eq!(look(&s, layer), (20.0, 10.0), "{what}: Undo brings the old attributes back");
+    }
+}
+
+#[test]
+fn a_missing_answer_refuses_the_whole_load() {
+    let (mut s, _) = session();
+    let doc = s.active().unwrap().doc.clone();
+    for p in [json!({}), json!({"paragraph": "replace"}), json!({"paragraph": "replace", "character": "keep"})] {
+        let refused = s.execute(LOAD, p.clone());
+        assert!(refused.is_err(), "{p}: {refused:?}");
+        assert_eq!(s.active().unwrap().doc, doc, "{p}");
+    }
+    let error = s.execute(LOAD, Value::Null).unwrap_err().to_string();
+    assert!(error.contains("paragraph styles to load: 1 whose") && error.contains("character styles to load: 1 whose"), "{error}");
+}

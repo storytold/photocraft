@@ -72,6 +72,9 @@ impl PhotocraftApp {
         if let Some(result) = crate::dialogs::convert_layers_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
+        if let Some(result) = crate::dialogs::type_styles_clash_prompt::intercept(self, id, &params) {
+            return result.map_err(EngineError::Other);
+        }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
@@ -1018,13 +1021,15 @@ fn loaded_type_styles_status(reply: &Value) -> String {
     match reply["reason"].as_str() {
         Some("noTypeLayer") => return tl!("No type styles were loaded: the document has no type layer").into(),
         Some("allNamesExist") => return tl!("No type styles were loaded: the document already has styles with these names").into(),
+        Some("cancelled") => return tl!("No type styles were loaded").into(),
         Some(_) => return tl!("No type styles were loaded: there are no saved default type styles").into(),
         None => {}
     }
     let lang = crate::i18n::current();
-    let added = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
-    let kept: usize = reply["skipped"].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum());
-    let mut status = crate::i18n::trn(lang, added, "{n} type style loaded", "{n} type styles loaded");
+    let added: u64 = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
+    let names = |key: &str| -> usize { reply[key].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum()) };
+    let kept = names("skipped");
+    let mut status = crate::i18n::trn(lang, added + names("replaced") as u64, "{n} type style loaded", "{n} type styles loaded");
     if kept > 0 {
         status.push_str(". ");
         status.push_str(&crate::i18n::trn(lang, kept as u64, "{n} was kept as the document has it", "{n} were kept as the document has them"));
