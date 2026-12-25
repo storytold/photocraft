@@ -299,6 +299,14 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 ));
             }
             match crate::channel_cmds::read_target_surface(history_doc.as_ref(), id, p) {
+                // A spot channel stores ink and any other channel the grey it shows, so Channel Options turns the samples
+                // over when it switches one into the other: a source of the other kind would fill the opposite level.
+                Ok(_) if crate::channel_cmds::is_spot_target(&st.doc, p) != crate::channel_cmds::is_spot_target(history_doc.as_ref(), p) => {
+                    return Err(EngineError::Other(
+                        "Fill with History needs a source in which the channel was the same kind (spot or not): a spot channel stores its ink the other way round; set a matching source in the History panel"
+                            .into(),
+                    ));
+                }
                 Ok(src) => Source::Surface(src),
                 // A pixel layer the source state lacks (a new, duplicated or flattened layer) counts as transparent
                 // there, as in the reference application; the Background (after Flatten Image) takes white, not the
@@ -488,7 +496,7 @@ fn ink_fill(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel
         // A history state's channel holds density already.
         Source::Surface(_) if blend.mode == BlendMode::Normal => blend_into(surf, area, src, sel, blend),
         Source::Surface(ink) => {
-            let tone = crate::channel_cmds::turned_over(ink);
+            let tone = crate::channel_cmds::turned_over_within(ink, area)?;
             fill_tone(surf, area, &Source::Surface(&tone), sel, blend)
         }
         _ => fill_tone(surf, area, src, sel, blend),

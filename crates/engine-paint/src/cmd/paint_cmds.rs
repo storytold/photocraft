@@ -228,7 +228,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
             let ink = crate::channel_cmds::is_spot_target(doc, p);
             let (stored, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
             // An ink channel stores ink: the fill goes over its tone (#28466).
-            let mut tone = ink.then(|| crate::channel_cmds::InkTone::of(stored));
+            let mut tone = ink.then(|| crate::channel_cmds::InkTone::of(stored)).transpose()?;
             let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             let pre = table.as_ref().map(|_| surf.clone());
             let ok = if all && region.is_none() {
@@ -443,8 +443,10 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
             let area = doc.bounds();
             let ink = crate::channel_cmds::is_spot_target(doc, tp);
             let (stored, lock) = crate::channel_cmds::target_surface(doc, target, tp)?;
-            // Over the tone of an ink channel, as the Paint Bucket (#28466).
-            let mut tone = ink.then(|| crate::channel_cmds::InkTone::of(stored));
+            // Over the tone of an ink channel, as the Paint Bucket (#28466). The regions paint inside their boxes only, so
+            // only the tiles under them are turned over.
+            let reach = fill_region.iter().chain(&stroke_region).fold(Rect::EMPTY, |r, region| r.union(&region.bbox)).intersect(&area);
+            let mut tone = ink.then(|| crate::channel_cmds::InkTone::within(stored, reach)).transpose()?;
             let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             if let Some(r) = &fill_region {
                 bucket_fill_region_inks(surf, r, paint_opacity, paint_sel.as_ref(), lock, |_, _| c, inks, mode);
@@ -454,7 +456,7 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
             }
             surf.prune();
             if let Some(tone) = tone {
-                tone.store(stored, area)?;
+                tone.store(stored, reach)?;
             }
             Ok(target.filter(|_| new_layer))
         })

@@ -173,7 +173,7 @@ pub use targeting::target_of;
 pub use targeting::target_surface;
 pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
-pub use targeting::{InkTone, invert_region, is_multichannel_ink, is_spot_target, multichannel_grey, turned_over};
+pub use targeting::{InkTone, invert_region, is_multichannel_ink, is_spot_target, multichannel_grey, turned_over_within};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, filters_target_a_channel, mask_target_enabled, routed, targeted_channel,

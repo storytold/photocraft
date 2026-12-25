@@ -161,3 +161,101 @@ fn a_32_bit_sample_a_stroke_leaves_alone_keeps_its_bits() {
     assert_eq!(tone(&s), 0.0);
     assert_eq!(s.active().unwrap().doc.channels[0].surface.pixel(2, 12)[0].to_bits(), ink.to_bits());
 }
+
+/// An ink channel that cannot be turned into tone refuses the edit, and the live stroke refuses to start, instead of
+/// aborting on the new tiles; the document is as it was.
+#[test]
+fn an_ink_channel_that_cannot_be_turned_to_tone_refuses_the_stroke() {
+    for (cmd, p) in [
+        ("paint.stroke", click("#000000", json!({}))),
+        ("paint.pencil", click("#000000", json!({}))),
+        ("paint.bucket", json!({"x": 12, "y": 12, "color": "#000000"})),
+    ] {
+        let mut s = session("multichannel", 8, 128);
+        let doc = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.past_len();
+        crate::allocation::fail_next_for_test();
+        let result = s.execute(cmd, p.clone());
+        let _ = crate::allocation::capacity::<u8>(0, "reset the failpoint");
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("painting an ink channel"), "{cmd}: {err}");
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc), "{cmd}");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{cmd}");
+    }
+    let s = session("multichannel", 8, 128);
+    crate::allocation::fail_next_for_test();
+    let live = LiveStroke::begin(&s, &click("#000000", json!({})));
+    let _ = crate::allocation::capacity::<u8>(0, "reset the failpoint");
+    assert!(live.is_err_and(|e| e.to_string().contains("painting an ink channel")));
+}
+
+/// Outline Fill turns only the tiles under its outline into tone: a fill across two tiles of a channel that differs
+/// from tile to tile paints both, and the tiles beside it keep their ink.
+#[test]
+fn an_outline_fill_across_tiles_paints_them_and_spares_the_rest() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 600, "height": 300, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    let target = s.execute("channel.newSpot", json!({"name": "Ink", "color": "#ff0000", "solidity": 50})).unwrap()["channel"].as_u64().unwrap();
+    s.execute("channel.target", json!({"channel": {"alpha": target}})).unwrap();
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    for (i, tx) in [0, 256, 512].into_iter().enumerate() {
+        doc.channels[target as usize].surface.fill_rect(photocraft_geom::Rect::new(tx, 0, tx + 256, 256), &[0.2 + 0.2 * i as f32]);
+    }
+    let outside = doc.channels[target as usize].surface.pixel(520, 100)[0];
+    s.execute("paint.outlineFill", json!({"points": [[200, 50], [300, 50], [300, 150], [200, 150]], "color": "#000000"})).unwrap();
+    let ink = |x, y| s.active().unwrap().doc.channels[target as usize].surface.pixel(x, y)[0];
+    assert_eq!((ink(210, 60), ink(290, 140)), (1.0, 1.0), "black is full ink on both tiles");
+    assert_eq!(ink(520, 100), outside);
+    assert!((ink(100, 100) - 0.2).abs() < 0.01 && (ink(400, 200) - 0.4).abs() < 0.01, "the pixels around it are as they were");
+}
+
+/// The Pencil's working-Gray conversion is for the inks of a Multichannel document: its Quick Mask keeps the colour
+/// it had before, so a non-grey colour writes what the Quick Mask of an RGB document does.
+#[test]
+fn a_pencil_on_the_quick_mask_of_a_multichannel_document_does_not_take_the_ink_grey() {
+    let level = |mode: &str| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 24, "height": 24, "mode": if mode == "multichannel" { "rgb" } else { mode }, "depth": 8})).unwrap();
+        if mode == "multichannel" {
+            s.execute("image.mode.multichannel", json!({})).unwrap();
+        }
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        s.execute("paint.pencil", click("#c83c3c", json!({"target": "quickMask"}))).unwrap();
+        s.active().unwrap().doc.quick_mask.as_ref().unwrap().surface.sample_channel(12, 12, 0)
+    };
+    assert_eq!(level("multichannel"), level("rgb"), "as the Quick Mask of an RGB document, not the managed grey of a CMYK one ({})", level("cmyk"));
+}
+
+/// Fill from History reads a channel of an earlier state in the polarity of that state: when Channel Options has since
+/// turned the alpha channel into a spot channel (which stores its samples the other way round) the fill is refused,
+/// instead of painting the opposite level, and the channel stays as it was.
+#[test]
+fn fill_from_history_refuses_a_state_in_which_the_channel_was_not_a_spot_channel() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    s.execute("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    s.execute("edit.fill", json!({"contents": "white"})).unwrap();
+    let state = s.active().unwrap().history.past_len();
+    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": "spot", "color": "#ff0000"})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let err = s.execute("edit.fill", json!({"contents": "history", "state": state})).unwrap_err().to_string();
+    assert!(err.contains("the channel was the same kind"), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+    // A state in which it was a spot channel too still fills.
+    let state = s.active().unwrap().history.past_len();
+    s.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "history", "state": state})).unwrap();
+}
+
+/// Define Brush Preset from a spot channel reads its ink as the tip's density: where black painted full ink the tip
+/// is solid, as the channel shows it alone.
+#[test]
+fn define_brush_from_a_spot_channel_takes_ink_as_density() {
+    let mut s = session("rgb", 8, 255);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 24, "height": 24})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+    s.execute("brush.defineFromSelection", json!({"name": "Ink tip"})).unwrap();
+    let super::TipShape::Sampled(tip) = &*s.tools.brush.tip else { panic!("expected a sampled tip") };
+    assert!(tip.get(4, 4) > 0.9, "a solid ink makes a solid tip: {}", tip.get(4, 4));
+}

@@ -336,7 +336,11 @@ fn pencil_gray_on_target(s: &Session, p: &Value) -> Option<TargetColor> {
         ColorMode::Rgb if st.doc.depth == SampleType::U8 => Some(TargetColor::new(mask_rgb_gray)),
         ColorMode::Rgb => Some(TargetColor::new(mask_rgb_gray_deep)),
         ColorMode::Grayscale => pencil_managed_mask_gray(s, &st.doc),
-        ColorMode::Cmyk | ColorMode::Lab | ColorMode::Multichannel if st.doc.depth != SampleType::F32 => pencil_managed_mask_gray(s, &st.doc),
+        ColorMode::Cmyk | ColorMode::Lab if st.doc.depth != SampleType::F32 => pencil_managed_mask_gray(s, &st.doc),
+        // Only an ink: a Quick Mask or alpha channel of a Multichannel document keeps its colour.
+        ColorMode::Multichannel if st.doc.depth != SampleType::F32 && crate::channel_cmds::is_multichannel_ink(&st.doc, p) => {
+            pencil_managed_mask_gray(s, &st.doc)
+        }
         _ => None,
     }
 }
@@ -578,7 +582,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let (stored, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, stored);
             // An ink channel stores ink: the stroke goes over its tone (#28466).
-            let mut tone = ink.then(|| InkTone::of(stored));
+            let mut tone = ink.then(|| InkTone::of(stored)).transpose()?;
             let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             let mut brush = brush;
             if threshold {
@@ -1241,7 +1245,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
                 }
             }
             let coverage = photocraft_algo::selection::mask_to_surface(&cov, bounds);
-            let mut tone = ink.then(|| InkTone::of(stored));
+            let mut tone = ink.then(|| InkTone::within(stored, bounds)).transpose()?;
             let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             let pre = table.as_ref().map(|_| surf.clone());
             crate::pixel_fill::blend_color_mask(surf, bounds, color, picked, &coverage, mode, opacity, lock)?;
@@ -1377,7 +1381,7 @@ impl LiveStroke {
         let mode = doc.mode;
         let ink = crate::channel_cmds::is_spot_target(&doc, p);
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
-        let mut tone = ink.then(|| InkTone::of(surf));
+        let mut tone = ink.then(|| InkTone::of(surf)).transpose()?;
         let surf = tone.as_mut().map_or(surf, |t| &mut t.painted);
         let clip = paintable_area(canvas, surf);
         if bitmap_eraser {
@@ -2319,6 +2323,9 @@ fn read_brush_densities(
         },
         _ => None,
     };
+    // A spot channel or ink stores ink (#28466): its value is the density, where any other plane stores the grey it
+    // shows and its darkness is the density.
+    let ink_plane = matches!(source_tip, TipSource::Plane(ch) if ch.spot.is_some());
     let color_channel = match source_tip {
         TipSource::Color(k) => Some(k),
         _ => None,
@@ -2363,7 +2370,8 @@ fn read_brush_densities(
                     if !grey[i * gc].is_finite() {
                         return Err(BrushSampleStop::Error(bad(cmd, "brush source contains a non-finite channel value")));
                     }
-                    if visit(i, ((1.0 - grey[i * gc]) * selected).clamp(0.0, 1.0)).is_break() {
+                    let density = if ink_plane { grey[i * gc] } else { 1.0 - grey[i * gc] };
+                    if visit(i, (density * selected).clamp(0.0, 1.0)).is_break() {
                         return Err(BrushSampleStop::Done);
                     }
                 }

@@ -108,9 +108,21 @@ pub struct InkTone {
 }
 
 impl InkTone {
-    pub fn of(ink: &Surface) -> Self {
-        let before = turned_over(ink);
-        Self { ink: ink.clone(), painted: before.clone(), before }
+    /// The tone of the whole channel, for a tool that can read any of it. Every distinct stored tile is turned over
+    /// into a new one, so a failed allocation refuses the edit instead of aborting.
+    pub fn of(ink: &Surface) -> Result<Self> {
+        Self::turned(ink, None)
+    }
+
+    /// The tone of the tiles of `area` only, for a tool that reads and writes nothing outside it: the cost follows the
+    /// area, not the channel. [`store`](Self::store) must then be given `area` or a part of it.
+    pub fn within(ink: &Surface, area: Rect) -> Result<Self> {
+        Self::turned(ink, Some(area))
+    }
+
+    fn turned(ink: &Surface, area: Option<Rect>) -> Result<Self> {
+        let before = turned_tiles(ink, area)?;
+        Ok(Self { ink: ink.clone(), painted: before.clone(), before })
     }
 
     /// Writes the painted tone over `area` into `to`, a copy of the channel, as ink. Only tiles the tool wrote are
@@ -141,7 +153,7 @@ impl InkTone {
                 }
                 to.try_write_region(r, &out)?;
             } else if let Some(now) = now {
-                to.put_tiles([(c, turned.of(to, now))]);
+                to.put_tiles([(c, turned.of(to, now)?)]);
             } else {
                 // The tool dropped the tile: it is blank paper, which the channel doesn't store.
                 to.take_tiles(c.rect());
@@ -151,16 +163,24 @@ impl InkTone {
     }
 }
 
-/// `s` with every sample turned over (ink to tone and back), what its missing tiles read as included.
-pub fn turned_over(s: &Surface) -> Surface {
+/// `s` with the samples of its tiles that reach `area` turned over (ink to tone and back), what its missing tiles read as
+/// included. The other tiles are left out, so they read as blank paper: the caller reads nothing outside `area`. A failed
+/// allocation is an error.
+pub fn turned_over_within(s: &Surface, area: Rect) -> Result<Surface> {
+    turned_tiles(s, Some(area))
+}
+
+/// [`turned_over_within`] of every stored tile when `area` is `None`.
+fn turned_tiles(s: &Surface, area: Option<Rect>) -> Result<Surface> {
+    crate::allocation::checkpoint("painting an ink channel")?;
     let blank: Vec<f32> = s.default_pixel().into_iter().map(|v| 1.0 - v).collect();
     let mut out = Surface::with_default(s.format(), &blank);
     let mut turned = TurnedTiles::default();
-    for (c, tile) in s.tiles() {
-        let tile = turned.of(&out, tile);
+    for (c, tile) in s.tiles().filter(|(c, _)| area.is_none_or(|a| !c.rect().intersect(&a).is_empty())) {
+        let tile = turned.of(&out, tile)?;
         out.put_tiles([(*c, tile)]);
     }
-    out
+    Ok(out)
 }
 
 /// Tiles turned over once each: coordinates that share a tile keep sharing it. The sources outlive the map, so an
@@ -169,8 +189,8 @@ pub fn turned_over(s: &Surface) -> Surface {
 struct TurnedTiles(std::collections::HashMap<*const photocraft_raster::Tile, std::sync::Arc<photocraft_raster::Tile>>);
 
 impl TurnedTiles {
-    /// `tile` turned over, for a surface of the format of `like`.
-    fn of(&mut self, like: &Surface, tile: &std::sync::Arc<photocraft_raster::Tile>) -> std::sync::Arc<photocraft_raster::Tile> {
+    /// `tile` turned over, for a surface of the format of `like`; an error when the new tile can't be allocated.
+    fn of(&mut self, like: &Surface, tile: &std::sync::Arc<photocraft_raster::Tile>) -> Result<std::sync::Arc<photocraft_raster::Tile>> {
         let float = like.format().sample == photocraft_color::SampleType::F32;
         let turn = |out: &mut [u8]| {
             let from = tile.bytes();
@@ -185,7 +205,13 @@ impl TurnedTiles {
                 }
             }
         };
-        self.0.entry(std::sync::Arc::as_ptr(tile)).or_insert_with(|| like.filled_tile(turn)).clone()
+        let key = std::sync::Arc::as_ptr(tile);
+        if let Some(done) = self.0.get(&key) {
+            return Ok(done.clone());
+        }
+        let done = like.try_filled_tile(turn)?;
+        self.0.insert(key, done.clone());
+        Ok(done)
     }
 }
 
