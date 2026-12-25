@@ -1086,7 +1086,8 @@ fn builder(
             .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
-            .alert_title(tl!("PhotoCraft"));
+            // Trace Contour's range alert goes under the filter's name, as in the reference application (#32272).
+            .alert_title(if key == "filter.stylize.traceContour" { tl!("Trace Contour") } else { tl!("PhotoCraft") });
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
