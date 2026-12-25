@@ -777,8 +777,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         // still hold the adjustments over it, which the group's composite now applies itself.
         // So does one that a layer over it now blends with: it is composited in its place (#27067).
         let moving = LayerId(t.layer);
-        let uncovered = super::has_uncovered_over(&st.doc, moving);
-        let blends = c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || uncovered;
+        let in_place = super::in_place::needed(&st.doc, moving);
+        let blends = c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, moving) || in_place;
         if blends && !pv.bare {
             let session = pv.session;
             pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
@@ -788,18 +788,18 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
             // Nothing composites the layer any more: its texels carry the adjustments over it again.
             pv.bare = false;
             bare = Some(c.frame());
-        } else if pv.bare && pv.in_place_texels != uncovered {
-            // Composited already, but a layer over it began (or ceased) to blend with it: the groups around
+        } else if pv.bare && pv.in_place_texels != in_place {
+            // Composited already, but it began (or ceased) to need its place in the stack: the groups around
             // it are in its texels only where the in-place composite does not put them back.
             bare = Some(c.frame());
         }
-        pv.in_place_texels = uncovered;
+        pv.in_place_texels = in_place;
     }
-    // The selected pixels of a layer are composited only under a layer that blends with them.
+    // The selected pixels of a layer are composited only in its place in the stack.
     let moving = LayerId(t.layer);
     let lifts = t.layers.is_empty() && pv.clip.is_none() && pv.content_aware.is_none() && !follow.hidden.contains(&moving);
     if let Some(a) = pv.above.as_ref().filter(|_| lifts)
-        && pv.bare != super::has_uncovered_over(&st.doc, moving)
+        && pv.bare != super::in_place::needed(&st.doc, moving)
     {
         pv.bare = !pv.bare;
         if super::preview::adjusts(&st.doc, moving)
@@ -890,7 +890,7 @@ fn reread_texels(
     // Letters outside a text box stay in the texels, which keep the area they are drawn over.
     // Smart objects stay without their smart filters. Those that go back into their place in the stack have
     // no groups around them in their texels.
-    let flat = super::preview::Flat::box_phase(bare_now).in_place(super::has_uncovered_over(&doc, id));
+    let flat = super::preview::Flat::box_phase(bare_now).in_place(super::in_place::needed(&doc, id));
     // Warp, and a warp held under a box mode, can draw texels of their own, made as Warp made them; the box's are
     // then kept for leaving it, and the other way around in a box mode.
     let stored_warp = pv.other_texels.as_ref().is_some_and(|o| o.stored_warp);

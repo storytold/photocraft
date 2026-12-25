@@ -8,9 +8,9 @@
 //! base's pixels, and a moving base carries the layers clipped to it, which stay in place and show
 //! through it where it now is.
 //!
-//! Like the styled preview, the composite is drawn over the canvas with Normal blending: the
-//! moving layer's blend mode shows against the layers under it only after the commit.
-//! Likewise a moving clipped layer is drawn over its base, which stays in the document under the
+//! The composite is drawn over the canvas with Normal blending. A group whose blend modes meet
+//! what is under the moving layer ([`blends`]) is composited in its place in the document instead
+//! (#27073, [`super::in_place`]). A moving clipped layer is drawn over its base, which stays in the document under the
 //! box, rather than inside it: exact where the base is opaque, while where the base is partly
 //! transparent the base and what is under it show through a little more than after the commit.
 
@@ -162,6 +162,25 @@ fn members(doc: &Document, id: LayerId) -> Option<Members> {
     }
     let clipped: Vec<_> = siblings.get(k + 1..)?.iter().take_while(|l| l.clipped).map(|l| l.id).collect();
     (!clipped.is_empty()).then_some(Members::Base(clipped))
+}
+
+/// Whether a blend mode in the clipping group of the layer `id` of `doc` meets pixels this preview's own
+/// composite does not have. For a moving clipped layer that is any mode in the group: its own meets the
+/// base, the base's the layers under the group, and a layer's clipped above it meets the moving pixels.
+/// For a moving base it is its own mode, or one of the layers clipped to it when they blend one by one.
+/// Normal and Dissolve don't mix with what is under them.
+pub(super) fn blends(doc: &Document, id: LayerId) -> bool {
+    let mixes = |l: &Layer| l.visible && !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough | BlendMode::Dissolve);
+    let any = |ids: &[LayerId]| ids.iter().filter_map(|l| doc.layer(*l)).any(mixes);
+    let Some(moving) = doc.layer(id) else { return false };
+    match members(doc, id) {
+        Some(Members::Clipped(base)) => {
+            let Some(Members::Base(clipped)) = members(doc, base) else { return false };
+            any(&[base]) || any(&clipped)
+        }
+        Some(Members::Base(clipped)) => mixes(moving) || (!moving.advanced.blend_clipped && any(&clipped)),
+        None => false,
+    }
 }
 
 /// The members of the layer `id`'s clipping group in `doc` and how they look.

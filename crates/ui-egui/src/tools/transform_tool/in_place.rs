@@ -6,14 +6,15 @@
 //! no single picture: flattened, it previews isolated. A layer in a masked group with effects
 //! (#27058) changes the shape those effects are built from. Content-Aware Scale's result keeps the
 //! layer's blend mode, masks, style and the layers over it. And a layer under one that blends with it
-//! (#27067) would hide that one, drawn over the document. For those the document itself is
+//! (#27067) would hide that one, drawn over the document. In a clipping group a blend mode meets the
+//! base, or the layers under the group (#27073). For those the document itself is
 //! composited with the content moved, by the compositor that draws the canvas, and drawn over the
 //! canvas through the framework's styled preview, which keeps it until the box or the document
 //! changes and lowers its resolution to stay within the time a drag allows.
 //!
 //! The composite is drawn over the document under the box with Normal blending. Where that
-//! document is partly transparent, a change of its colours alone (an adjustment in the group) can't
-//! be drawn that way and shows after the commit only. The scaled pixels are the preview's 8-bit
+//! document is partly transparent, a change of its colours alone (an adjustment in the group, a layer
+//! clipped to a see-through base) shows a little more solid than after the commit ([`over_under`]). The scaled pixels are the preview's 8-bit
 //! texels, so 32-bit values over 1.0 meet the layers under them as 1.0 until the commit; so are the
 //! pixels of a layer under one that blends with it.
 
@@ -212,12 +213,12 @@ impl<'a> InPlaceSource<'a> {
         let vacated = pv.vacated.as_ref().map_or(0, |v| v.changes);
         (st.revision, pv.session, vacated, photocraft_engine::transform_cmds::budget()).hash(&mut hasher);
         let mut unfiltered = pv.unfiltered.as_slice();
-        let uncovered = super::has_uncovered_over(&st.doc, id);
+        let in_place = needed(&st.doc, id);
         // A held warp and the selected part of a layer are not moved by the box's map alone, and a Smart Object's box
-        // shows it without its Smart Filters. Under a layer that blends with it, the moving texels are composited.
+        // shows it without its Smart Filters. Where it needs its place in the stack, the moving texels are composited.
         let filtered = matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
         let in_styled_group =
-            map.is_some() && !uncovered && pv.moves_whole() && pv.held.is_none() && !filtered && crate::transform_fx::in_styled_masked_group(&st.doc, id);
+            map.is_some() && !in_place && pv.moves_whole() && pv.held.is_none() && !filtered && crate::transform_fx::in_styled_masked_group(&st.doc, id);
         let (change, everywhere) = if let Some(live) = &pv.content_aware {
             if scaled_pixels_draw_alone(&st.doc, id) {
                 return None;
@@ -231,7 +232,7 @@ impl<'a> InPlaceSource<'a> {
             || !(blends_through(layer, st.doc.mode) || in_styled_group)
             || pv.clip.as_ref().is_some_and(super::clip::ClipPreview::grouped)
         {
-            if !uncovered {
+            if !in_place {
                 return None;
             }
             unfiltered = &[];
@@ -464,6 +465,12 @@ fn box_map(t: &FreeTransform) -> Option<([f64; 4], [[f64; 2]; 4])> {
     }
     let map = t.doc_map()?;
     Some((rect, corners(rect).map(|[x, y]| map.apply(Point::new(x, y))).map(|p| [p.x, p.y])))
+}
+
+/// Whether the moving pixels of layer `id` have to be composited in the layer's place: under a layer that
+/// blends with them (#27067), or in a clipping group that blends (#27073).
+pub(super) fn needed(doc: &Document, id: LayerId) -> bool {
+    super::has_uncovered_over(doc, id) || super::clip::blends(doc, id)
 }
 
 /// The whole step a document can be reduced by for a composite of `scale` work pixels per document pixel.

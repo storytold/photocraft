@@ -1337,13 +1337,13 @@ fn frame_in_box(t: &FreeTransform, frame: Rect) -> Option<[[f64; 2]; 4]> {
 
 /// The unlinked masks of flattened layer `id` and the masks of the groups around it, which the box's texels leave to
 /// its composite and an ordinary Warp's texels carry ([`keep_placed_masks_in_warp`]). A pixel layer's stay in place in
-/// both. The groups' stay out under a layer that blends with this one: Warp's texels then go back into the live
+/// both. The groups' stay out where the layer needs its place in the stack: Warp's texels then go back into the live
 /// document ([`super::in_place`]), whose groups have them.
 pub(super) fn warp_masks(doc: &Document, id: LayerId) -> Vec<crate::transform_fx::PlacedMask> {
     use crate::transform_fx::PlacedMask;
     let Some(layer) = doc.layer(id).filter(|l| !matches!(l.content, LayerContent::Raster(_))) else { return Vec::new() };
     let mut masks: Vec<_> = PlacedMask::all(layer, doc.bounds()).into_iter().collect();
-    if !super::has_uncovered_over(doc, id) {
+    if !super::in_place::needed(doc, id) {
         masks.extend(PlacedMask::around(doc, id));
     }
     masks

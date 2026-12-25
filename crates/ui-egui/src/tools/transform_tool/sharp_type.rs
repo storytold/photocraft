@@ -192,7 +192,7 @@ fn wanted(app: &PhotocraftApp, max_side: usize) -> Option<Want> {
     if k < 2.0 || k <= density {
         return None;
     }
-    let in_place = super::has_uncovered_over(&st.doc, id);
+    let in_place = super::in_place::needed(&st.doc, id);
     Some(Want { id, scale: k, area, live: st.doc.clone(), revision: st.revision, moving: pv.doc.clone(), bare: pv.bare, in_place })
 }
 

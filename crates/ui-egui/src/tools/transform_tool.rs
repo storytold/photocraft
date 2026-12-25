@@ -171,8 +171,8 @@ pub struct OpenPreview {
     /// composited only for its unlinked mask (#4560) or a group's (#27058) is `styled` with texels that
     /// still hold the adjustments over it.
     bare: bool,
-    /// The moving texels were read for the in-place composite ([`preview::Flat::in_place`]): a layer
-    /// over the moving one blends with it. Read again when that changes ([`follow_edits`]).
+    /// The moving texels were read for the in-place composite ([`preview::Flat::in_place`]): the
+    /// layer needs its place in the stack ([`in_place::needed`]). Read again when that changes ([`follow_edits`]).
     in_place_texels: bool,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
