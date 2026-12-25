@@ -6,7 +6,7 @@
 //! Knots are addressed as `[subpath, knot]`. Every edit validates its indices and returns an
 //! error message instead of panicking.
 
-use craft_draw::geometry::curvature::{curvature_handles, joins_corners};
+use craft_draw::geometry::curvature::{curvature_handles, keeps_handles};
 use photocraft_doc::{Knot, Path, PathOp, Subpath};
 use photocraft_geom::Point;
 
@@ -162,8 +162,8 @@ pub fn duplicate_subpaths(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) 
 
 /// The Curvature Pen's anchor drag: moves the anchors like [`move_anchors`], then recomputes the
 /// handles in the subpaths it touched with [`curvature_knots`], so the curve keeps flowing smoothly
-/// through all its anchors, as Photoshop does. A segment between two corners keeps its handles
-/// (moved with them), and so does a corner at an open path's end when its neighbour is one too.
+/// through all its anchors, as Photoshop does. The corners' handles that [`keeps_handles`]
+/// names stay (moved with them).
 pub fn move_anchors_curvature(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 2]) -> Result<(), String> {
     move_anchors(path, anchors, d)?;
     let mut subs: Vec<usize> = anchors.iter().map(|a| a[0]).collect();
@@ -175,7 +175,7 @@ pub fn move_anchors_curvature(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 
         let corners: Vec<bool> = sp.knots.iter().map(|k| !k.smooth).collect();
         let fresh = curvature_knots(&pts, &corners, sp.closed);
         for (i, (k, f)) in sp.knots.iter_mut().zip(fresh).enumerate() {
-            let (into, out) = joins_corners(pts.len(), &corners, sp.closed, i);
+            let (into, out) = keeps_handles(pts.len(), &corners, sp.closed, i);
             if !into {
                 k.in_ctrl = Point::new(f[1][0], f[1][1]);
             }
@@ -189,19 +189,22 @@ pub fn move_anchors_curvature(path: &mut Path, anchors: &[[usize; 2]], d: [f64; 
 
 /// The Curvature Pen's double-click on an anchor: a corner becomes smooth and a smooth knot a
 /// corner, which splits the curve there. The subpath then reflows as [`move_anchors_curvature`]
-/// does. A segment that now joins two corners becomes straight.
+/// does. A segment that now joins two corners becomes straight; an open path's end keeps its handles.
 pub fn toggle_curvature_point(path: &mut Path, [s, k]: [usize; 2]) -> Result<(), String> {
     let knot = knot_mut(path, [s, k])?;
     *knot = if knot.smooth { Knot::corner(knot.anchor.x, knot.anchor.y) } else { Knot { smooth: true, ..*knot } };
     let sp = path.subpaths.get_mut(s).ok_or_else(|| format!("no subpath {s}"))?;
-    let corners: Vec<bool> = sp.knots.iter().map(|k| !k.smooth).collect();
-    let n = corners.len();
-    let (into, out) = joins_corners(n, &corners, sp.closed, k);
-    if let Some(before) = sp.knots.get_mut((k + n - 1) % n).filter(|_| into) {
-        before.out_ctrl = before.anchor;
-    }
-    if let Some(after) = sp.knots.get_mut((k + 1) % n).filter(|_| out) {
-        after.in_ctrl = after.anchor;
+    let n = sp.knots.len();
+    if n >= 3 && sp.knots.get(k).is_some_and(|k| !k.smooth) {
+        let inner = |i: usize| sp.closed || (i > 0 && i + 1 < n);
+        let (before, after) = ((k + n - 1) % n, (k + 1) % n);
+        let (before_inner, after_inner) = (inner(before), inner(after));
+        if let Some(b) = sp.knots.get_mut(before).filter(|b| before_inner && !b.smooth) {
+            b.out_ctrl = b.anchor;
+        }
+        if let Some(a) = sp.knots.get_mut(after).filter(|a| after_inner && !a.smooth) {
+            a.in_ctrl = a.anchor;
+        }
     }
     move_anchors_curvature(path, &[[s, k]], [0.0, 0.0])
 }
@@ -591,9 +594,14 @@ mod tests {
 
     #[test]
     fn a_curvature_drag_keeps_corner_handles_and_rejects_bad_indices() {
+        // An open path's ends, and both anchors of a path of two, keep handles set by hand (#12699).
         let mut p = curve();
-        move_anchors_curvature(&mut p, &[[0, 1]], [0.0, 10.0]).unwrap();
-        assert_eq!((at(&p, 0, 0), at(&p, 0, 2)), (at(&curve(), 0, 0), at(&curve(), 0, 2)), "the corners kept their handles");
+        p.subpaths[0].knots[0].out_ctrl = Point::new(5.0, 20.0);
+        p.subpaths.push(p.subpaths[0].clone());
+        p.subpaths[1].knots.truncate(2);
+        let ends = (at(&p, 0, 0), at(&p, 0, 2), at(&p, 1, 0));
+        move_anchors_curvature(&mut p, &[[0, 1], [1, 1]], [0.0, 10.0]).unwrap();
+        assert_eq!((at(&p, 0, 0), at(&p, 0, 2), at(&p, 1, 0)), ends, "the corners kept their handles");
         assert_eq!(at(&p, 0, 1).anchor, Point::new(50.0, 10.0));
         let before = curve();
         let mut q = curve();
