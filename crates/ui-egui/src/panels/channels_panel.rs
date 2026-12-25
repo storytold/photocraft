@@ -709,6 +709,10 @@ mod channels_quick_mask_options_label_tests;
 mod channels_quick_mask_delete_key_tests;
 
 #[cfg(test)]
+#[path = "channels_quick_mask_menu_delete_tests.rs"]
+mod channels_quick_mask_menu_delete_tests;
+
+#[cfg(test)]
 #[path = "channels_quick_mask_shortcut_tests.rs"]
 mod channels_quick_mask_shortcut_tests;
 
