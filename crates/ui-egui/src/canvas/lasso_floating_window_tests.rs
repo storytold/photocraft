@@ -247,7 +247,7 @@ fn an_open_click_outline_hides_the_ants_only_in_its_own_window() {
         let app = h.state();
         let (owner, other) = (CanvasHost::primary(app, 2), CanvasHost::primary(app, 0));
         assert!(owner.window.is_some() && owner.window != other.window, "{tool:?}: the documents float in their own windows");
-        assert_eq!(ants_shown(app, owner.idx, owner.window), None, "{tool:?}: the outline's canvas hides the selection it replaces");
-        assert!(ants_shown(app, other.idx, other.window).is_some(), "{tool:?}: another document's window keeps its ants");
+        assert_eq!(ants_shown(app, owner), None, "{tool:?}: the outline's canvas hides the selection it replaces");
+        assert!(ants_shown(app, other).is_some(), "{tool:?}: another document's window keeps its ants");
     }
 }

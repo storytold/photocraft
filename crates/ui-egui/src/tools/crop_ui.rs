@@ -19,11 +19,14 @@ pub(crate) mod bar;
 #[cfg(test)]
 mod bitmap_straighten_tests;
 
-/// The crop host kept at `app.canvas_tools.crop`: the framework tool and nothing else.
+/// The crop host kept at `app.canvas_tools.crop`: the framework tool and the hand-over of the key focus.
 #[derive(Default)]
 pub(crate) struct CropHost {
     /// The Crop tool, with the pending frame and its history.
     pub(crate) tool: CropTool,
+    /// A ratio, a size or Selection was chosen with the pointer: the canvas takes the key focus from the control it left
+    /// it on, so the next Enter applies the crop instead of opening the list again (#27078).
+    pub(crate) canvas_focus_pending: bool,
 }
 
 /// What one pass of the Crop tool needs from the app, taken before the app is lent to the tool host.
@@ -134,6 +137,7 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp) {
     if app.ui.tool == Tool::Crop {
         return;
     }
+    app.canvas_tools.crop.canvas_focus_pending = false;
     let Some(document) = document(app) else { return };
     let keeps_pending = app.stylus.tool_before_eraser == Some(Tool::Crop);
     let (settings, units) = (settings(app), units(app));
@@ -170,12 +174,36 @@ pub(crate) fn reset(app: &mut PhotocraftApp) {
     handle_event(app, event);
 }
 
-/// Fits the frame to the options after the ratio or W × H × Resolution changed; `editing` while a ratio field is scrubbed.
-pub(crate) fn refit(app: &mut PhotocraftApp, editing: bool) {
+/// Fits the frame to the options after the ratio or W × H × Resolution changed from `before`'s; `editing` while a ratio
+/// field is scrubbed. The fit makes even an untouched frame a pending crop, so any other change (an overlay, the same
+/// ratio again) leaves the frame alone.
+pub(crate) fn refit(app: &mut PhotocraftApp, before: &CropSettings, editing: bool) {
+    let now = &app.ui.tool_options.crop;
+    if now.ratio == before.ratio && now.ratio_fields == before.ratio_fields && now.size == before.size {
+        return;
+    }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.refit(&settings, &document, &units, editing);
     handle_event(app, event);
+}
+
+/// Escape cancelled a scrub of a ratio field over the selection's frame: the tool counts the ratio and size just put back
+/// as the stored ones again, which do not shape that frame.
+fn cancel_refit(app: &mut PhotocraftApp) {
+    let Some(document) = document(app) else { return };
+    let settings = settings(app);
+    app.canvas_tools.crop.tool.cancel_refit(&settings, &document);
+}
+
+/// The options as the controls show them: no ratio or size while Selection is the chosen entry, so choosing the stored
+/// one again is a change that [`refit`] fits the frame to.
+pub(crate) fn shown_options(app: &PhotocraftApp) -> CropSettings {
+    let mut shown = app.ui.tool_options.crop.clone();
+    if app.canvas_tools.crop.tool.shows_selection_entry(&shown) {
+        shown.clear();
+    }
+    shown
 }
 
 /// The Straighten button.
@@ -398,6 +426,15 @@ pub(crate) fn content_aware_fill_greyed(app: &PhotocraftApp) -> bool {
 /// Show Cropped Area is off with the Crop tool showing a frame: nothing outside it shows.
 pub(crate) fn hides_canvas_edge(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && frame(app).is_some() && !app.ui.tool_options.crop.shield.shows_cropped_area()
+}
+
+/// The selection's marching ants are hidden, as in the reference application: the untouched frame of the selection shows
+/// in their place, and a pending crop hides them until it ends. Classic Mode keeps them, and so does a document the frame
+/// was not made for (the first pass after a switch).
+pub(crate) fn hides_ants(app: &PhotocraftApp) -> bool {
+    let session = app.canvas_tools.crop.tool.session();
+    let own = session.frame_document().is_some_and(|key| app.session.active().is_some_and(|st| key == CropDocKey::new(st.doc.id.0)));
+    own && moves_view(app) && !session.dismissed() && (session.pending() || session.from_selection())
 }
 
 /// The gestures move and turn the image rather than the frame (default mode with the Crop tool).

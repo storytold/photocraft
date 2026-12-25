@@ -97,6 +97,8 @@ mod crop_mode_tests;
 #[cfg(test)]
 mod crop_ratio_field_range_tests;
 #[cfg(test)]
+mod crop_selection_frame_tests;
+#[cfg(test)]
 mod crop_size_field_range_tests;
 #[cfg(test)]
 mod crop_ui_fill_multi_layer_tests;
