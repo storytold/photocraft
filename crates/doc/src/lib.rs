@@ -1646,20 +1646,28 @@ impl Document {
     }
 
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then
-    /// "Layer 1 copy 2", "Layer 1 copy 3"… A name that already ends in "copy" (or "copy N") is
-    /// numbered from its root rather than growing another "copy".
+    /// "Layer 1 copy 2", "Layer 1 copy 3"… A name that already ends in "copy" is numbered from its
+    /// root rather than growing another "copy", and one that ends in "copy N" counts on from N, also
+    /// when a lower number is free (#32914).
     pub fn copy_name(&self, name: &str) -> String {
-        let root = match name.rsplit_once(" copy") {
-            Some((root, rest)) if rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => root,
-            _ => name,
+        let (root, number) = match name.rsplit_once(" copy") {
+            Some((root, "")) => (root, None),
+            Some((root, rest)) => match rest.strip_prefix(' ') {
+                Some(n) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (root, n.parse::<u64>().ok()),
+                _ => (name, None),
+            },
+            None => (name, None),
         };
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
         let first = format!("{root} copy");
-        if !names.contains(first.as_str()) {
+        // A number too large to count on from starts over at "copy".
+        let next = number.and_then(|n| n.checked_add(1)).filter(|n| n.checked_add(names.len() as u64).is_some());
+        if next.is_none() && !names.contains(first.as_str()) {
             return first;
         }
         // At most `names.len() + 1` candidates are needed, so the search always succeeds.
-        (2..=names.len() + 2).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str())).unwrap_or(first)
+        let from = next.unwrap_or(2);
+        (from..=from.saturating_add(names.len() as u64)).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str())).unwrap_or(first)
     }
 
     /// Top-most layer id, useful as the default active layer.
