@@ -104,6 +104,7 @@ fn background_eraser_draws_live_and_commits_what_it_showed() {
         assert!(strokes_live(Tool::BackgroundEraser));
         app.ui.tool_options.bg_sampling = sampling.into();
         let (shown, params) = live_drag(&mut app, "paint.backgroundEraser", false);
+        assert_eq!(params["sampling"], json!(sampling));
         // The release turned the Background into a normal layer, as the command does.
         let st = app.session.active().unwrap();
         assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Layer 0");
