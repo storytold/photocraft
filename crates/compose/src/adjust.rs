@@ -28,12 +28,12 @@ pub use channels::{
     stored_channels, threshold_white,
 };
 use channels::{apply_lab, gray_from_srgb_lightness, legacy_brightness_contrast, legacy_brightness_contrast_hdr};
-use color::gradient;
 pub use color::{
     BalanceCurve, VIBRANCE_BOOST, VIBRANCE_GREY, bayer4, black_white_gray, color_balance_channel, colorize_saturation, hdr_saturation_factor, hsl_to_rgb,
     hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
     selective_color_weights, vibrance_lin, vibrance_px,
 };
+use color::{gradient, gradient_dither, gradient_dither_amp, gradient3};
 pub use grain::{GrainParams, grain_px};
 #[cfg(test)]
 use tone::LUT_SIZE;
@@ -307,6 +307,10 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
         Adjustment::GradientMap { stops, reverse, dither, .. } => {
             let (w, x0, y0) = (buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);
             let gray_lightness = mode == ColorMode::Grayscale && depth != Some(SampleType::F32);
+            let mapped = |t: f32| {
+                let o = gradient(stops, t);
+                if gray_lightness { gray_from_srgb_lightness(o) } else { o }
+            };
             for (i, p) in buf.px.iter_mut().enumerate() {
                 if p[3] <= 0.0 {
                     continue;
@@ -318,14 +322,29 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 if *reverse {
                     t = 1.0 - t;
                 }
-                let mut o = gradient(stops, t);
-                if gray_lightness {
-                    o = gray_from_srgb_lightness(o);
-                }
-                if *dither {
-                    let d = bayer4(x0 + (i % w) as i32, y0 + (i / w) as i32) / 255.0;
-                    o = o.map(|v| (v + d).clamp(0.0, 1.0));
-                }
+                let o = if *dither {
+                    let (px, py) = (x0 + (i % w) as i32, y0 + (i / w) as i32);
+                    // The slope-scaled noise is the 8-bit fix for banding (#14700): 16- and 32-bit
+                    // documents keep the ordered dither they had, and so does a buffer of unknown
+                    // depth (`None`). The 8-bit Gradient Map command passes `Some(U8)` (engine
+                    // `pixels.rs`), so it writes what its adjustment-layer preview shows. An 8-bit
+                    // Grayscale document, not measured, keeps the ordered dither too.
+                    let (o, d) = if depth == Some(SampleType::U8) && !gray_lightness {
+                        let (a, _b) = gradient_dither(px, py);
+                        let eps = 1.0 / 255.0;
+                        let (t_lo, t_hi) = ((t - eps).max(0.0), (t + eps).min(1.0));
+                        // One walk of the stops gives the colour and both slope samples.
+                        let [c_lo, o, c_hi] = gradient3(stops, [t_lo, t, t_hi]);
+                        let span = (t_hi - t_lo).max(1e-6);
+                        let slope = (0..3).fold(0.0f32, |m, ch| m.max((c_hi[ch] - c_lo[ch]).abs() / span));
+                        (o, a * gradient_dither_amp(slope) / 255.0)
+                    } else {
+                        (mapped(t), bayer4(px, py) / 255.0)
+                    };
+                    o.map(|v| (v + d).clamp(0.0, 1.0))
+                } else {
+                    mapped(t)
+                };
                 p[..3].copy_from_slice(&o);
             }
         }
@@ -558,6 +577,8 @@ mod lookup_tests {
 mod brightness_contrast_layer_legacy_pivot_tests;
 #[cfg(test)]
 mod curves_channel_composite_tests;
+#[cfg(test)]
+mod gradient_map_dither_tests;
 #[cfg(test)]
 mod gradient_map_grayscale_tests;
 #[cfg(test)]
