@@ -8,6 +8,7 @@ use photocraft_engine::paint::{BrushSettings, Control, Dynamic, Pose, ShapeDynam
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::bg_eraser_popup::{OFF, PEN_PRESSURE, set_size_control};
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
@@ -68,12 +69,15 @@ fn picking_another_tool_first_preserves_its_inheritance_and_still_initializes_br
 
 #[test]
 fn tools_first_picked_after_the_brush_preset_do_not_inherit_its_pressure_size() {
-    for tool in ["patternStamp", "blur", "mixerBrush"] {
+    // The Pattern Stamp has its own link of the size to pen pressure (#29324), without the preset's other values.
+    let mut own = BrushSettings::default();
+    set_size_control(&mut own, PEN_PRESSURE);
+    for (tool, dynamics) in [("patternStamp", own.shape_dynamics), ("blur", ShapeDynamics::default()), ("mixerBrush", ShapeDynamics::default())] {
         for mut app in [app(), stored(json!({"selectedTool": "Brush"}))] {
             invoke(&mut app, "tools.select.brush", json!({}));
             assert_defaults(&app.session.tools.brush);
             invoke(&mut app, &format!("tools.select.{tool}"), json!({}));
-            assert_eq!(app.session.tools.brush.shape_dynamics, ShapeDynamics::default(), "{tool}");
+            assert_eq!(app.session.tools.brush.shape_dynamics, dynamics, "{tool}");
             invoke(&mut app, "tools.select.brush", json!({}));
             assert_defaults(&app.session.tools.brush);
         }
@@ -85,9 +89,12 @@ fn a_brush_with_edited_dynamics_still_passes_them_on() {
     let mut app = app();
     invoke(&mut app, "tools.select.brush", json!({}));
     app.run("tools.setBrush", json!({"brush": {"shapeDynamics": {"tiltScale": 1.5}}})).unwrap();
-    let edited = app.session.tools.brush.shape_dynamics.clone();
+    // Except for the size, which does not follow the pen with Blur (#29324).
+    let mut edited = (*app.session.tools.brush).clone();
+    set_size_control(&mut edited, OFF);
     invoke(&mut app, "tools.select.blur", json!({}));
-    assert_eq!(app.session.tools.brush.shape_dynamics, edited);
+    assert_eq!(app.session.tools.brush.shape_dynamics, edited.shape_dynamics);
+    assert_eq!(edited.shape_dynamics.tilt_scale, 1.5);
 }
 
 #[test]

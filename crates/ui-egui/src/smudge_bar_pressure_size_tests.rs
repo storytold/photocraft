@@ -134,6 +134,8 @@ fn smudged(brush: &BrushSettings, pressure: f32) -> (Vec<f32>, Vec<f32>) {
 fn actual_smudge_pixels_follow_pressure_on_and_keep_the_existing_result_off() {
     let mut h = bar(Tool::Smudge);
     h.state_mut().run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 1.0, "spacing": 0.25, "smoothing": {"enabled": false}}})).unwrap();
+    // Smudge starts with its Flow on pen pressure (#29324), which would show in the pixels too.
+    h.state_mut().run("tools.setBrush", json!({"brush": {"transfer": {"enabled": false}}})).unwrap();
     h.run_steps(2);
     let off = h.state().session.tools.brush.clone();
     let (before, off_low) = smudged(&off, 0.25);
