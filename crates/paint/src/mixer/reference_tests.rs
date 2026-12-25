@@ -58,10 +58,12 @@ fn reference(
     if asum > 1e-6 && wet > 0.0 {
         let ca = asum / wsum.max(1e-6);
         let canvas: Vec<f32> = (0..n).map(|c| if c < nc { acc[c] / asum } else { 1.0 }).collect();
-        // The dab paints with what was picked up before it (#33481).
+        // The dab paints with what was picked up before it, the first dab of a stroke with its own (#33481).
         let carried = pickup.clone().unwrap_or_else(|| canvas.clone());
-        next = Some(carried.iter().zip(&canvas).map(|(p, c)| p + (c - p) * (pickup_step(wet, mix) * ca)).collect::<Vec<f32>>());
-        pickup = Some(carried);
+        let moved: Vec<f32> = carried.iter().zip(&canvas).map(|(p, c)| p + (c - p) * (pickup_step(wet, mix) * ca)).collect();
+        let first = state.last_dab.is_none_or(|(index, ..)| fp.index <= index);
+        pickup = Some(if first { moved.clone() } else { carried });
+        next = Some(moved);
     }
     // The load's strength and its weight in the colour: the same while nothing is picked up (#11944), the colour
     // weight of the wet-mix model once something is (#11942).
@@ -221,7 +223,7 @@ fn dry_and_wet_transitions_match_frozen_kernel() {
                                 }
                                 let mut expected_state = state.clone();
                                 for (i, (base_wet, dab_wet, mix)) in
-                                    [(0.7, 1.0, 0.0), (0.0, 1.0, 0.7), (0.7, 0.0, 0.7), (0.7, 1.0, 0.7)].into_iter().enumerate()
+                                    [(0.7, 1.0, 0.0), (0.0, 1.0, 0.7), (0.7, 0.0, 0.7), (0.7, 1.0, 0.7), (0.1, 1.0, 1.0)].into_iter().enumerate()
                                 {
                                     let mut dab = Dab::round(Point::new(20.0 + i as f64, 20.0), 8.0, 1.0);
                                     dab.wet = dab_wet;

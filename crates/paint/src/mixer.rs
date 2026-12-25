@@ -5,9 +5,9 @@
 //! Wet ([`pickup_step`]), so a wetter brush carries paint further. The dab lays down paint of strength
 //! `amount × (1 − mix·wet) + mix·wet` (at `flow`), coloured by the reservoir `R` and the canvas paint:
 //! the load's share depends on Mix alone once the brush is wet ([`load_share`]), and below
-//! [`FULL_DRAG_WET`] part of the canvas paint stays where it is instead of being dragged
-//! ([`drag_share`]). All three are fitted to the reference application's strokes across colour stripes
-//! in every blend combination (#11942, #33481). Below 100 % Load the reservoir lasts for a
+//! [`FULL_DRAG_WET`] a well-mixing brush leaves part of the canvas paint where it is instead of
+//! dragging it ([`drag_share`]). All three are fitted to the reference application's strokes across
+//! colour stripes in the nine wet blend combinations and the default (#11942, #33481). Below 100 % Load the reservoir lasts for a
 //! length of stroke (390 px at Load 1 %, 570 px at 5 %, measured; a power law between and above),
 //! not a number of dabs: it paints at full strength that far, then the amount steps down to
 //! [`DRY_STEP`] and fades with the distance travelled ([`DRY_FADE_PX`]), so low Load strokes dry
@@ -243,10 +243,11 @@ pub(crate) fn pickup_weight(w: f32) -> f32 {
 }
 
 /// The share of the way the pickup moves towards the canvas colour under a dab at `wet` and `mix`: quick at a low Wet
-/// and a high Mix, slow at a high Wet, whose stroke therefore carries the paint further.
+/// and a high Mix, slow at a high Wet, whose stroke therefore carries the paint further. Below [`FULL_MIX_WET`] it
+/// fades to nothing with Wet, as a dry brush picks nothing up.
 #[inline]
 pub(crate) fn pickup_step(wet: f32, mix: f32) -> f32 {
-    (PICKUP_BASE + PICKUP_MIX * mix - PICKUP_WET * wet).exp().min(1.0)
+    (wet / FULL_MIX_WET).clamp(0.0, 1.0) * (PICKUP_BASE + PICKUP_MIX * mix - PICKUP_WET * wet).exp().min(1.0)
 }
 
 /// The full load's share of the colour of a dab over canvas paint; the canvas paint has the rest. It depends on Mix
@@ -259,7 +260,7 @@ pub(crate) fn load_share(wet: f32, mix: f32) -> f32 {
 }
 
 /// How much of the canvas paint in a dab is the paint the brush carries; the rest is the paint already under each
-/// pixel. A barely wet, fully mixing brush leaves the canvas almost as it is (Wet 10 / Mix 100), a wet one drags
+/// pixel. That held-back rest grows with Mix and is nothing at Mix 0: a barely wet, fully mixing brush leaves the canvas almost as it is (Wet 10 / Mix 100), a wet one drags
 /// everything along (#33481).
 #[inline]
 pub(crate) fn drag_share(wet: f32, mix: f32) -> f32 {
@@ -352,6 +353,7 @@ pub fn apply_mixer_dab_region(
     amount = if left > 0.0 { amount * supply_left(load, after) / left } else { 0.0 };
     // What the dab lays down is what the brush picked up before it; what it picks up now colours the
     // next dab, so paint is dragged along the stroke and does not bleed back over an edge (#33481).
+    // The first dab of a stroke has none before it and takes its share of the canvas at once.
     let mut pickup: Option<Vec<f32>> = state.pickup.map(native);
     let mut next = None;
     let mut paint = vec![0.0f32; n];
@@ -383,13 +385,18 @@ pub fn apply_mixer_dab_region(
             let canvas: Vec<f32> = (0..n).map(|c| if c < nc { acc[c] / asum } else { 1.0 }).collect();
             let step = pickup_step(wet, mix) * ca;
             let carried = pickup.get_or_insert_with(|| canvas.clone());
-            next = Some(carried.iter().zip(&canvas).map(|(p, c)| p + (c - p) * step).collect::<Vec<f32>>());
+            let moved: Vec<f32> = carried.iter().zip(&canvas).map(|(p, c)| p + (c - p) * step).collect();
+            if state.last_dab.is_none_or(|(index, ..)| fp.index <= index) {
+                pickup = Some(moved);
+            } else {
+                next = Some(moved);
+            }
         }
     }
     // Nothing picked up (a transparent canvas under a clean pickup) leaves the load at full
     // strength, as a dry dab: an empty layer does not thin the paint (#11944). The strength (how much
-    // paint the dab lays down) and the weight in the colour are apart: a wet dab lays down as much
-    // paint as a dry one, mostly of the canvas colour (#11942).
+    // paint the dab lays down) and the weight in the colour are apart: with a full load a wet dab
+    // lays down as much paint as a dry one, mostly of the canvas colour (#11942).
     let (load_strength, wr) = match (&res, &pickup) {
         (None, _) => (0.0, 0.0),
         (Some(_), None) => (amount, amount),
