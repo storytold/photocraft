@@ -68,6 +68,36 @@ enum GesturePick {
 /// A document (its id) and the canvas that shows it.
 type ShownOn = (u64, CanvasHost);
 
+/// Whether `a` and `b` are the same canvas of the same document: the document, window and view. The document's index
+/// is no part of it, as closing an earlier document moves it.
+fn same_canvas(a: ShownOn, b: ShownOn) -> bool {
+    a.0 == b.0 && a.1.window == b.1.window && a.1.view == b.1.view
+}
+
+/// Ends the Hand's glide and forgets its canvas once that canvas (the view that took the last press) is off screen, so
+/// the glide does not go on when it is shown again. `main_hidden`: the main document area shows no canvas at all.
+fn retire_hand_glide(app: &PhotocraftApp, tools: &mut CanvasTools, main_hidden: bool) {
+    let gone = tools.hand_on.is_some_and(|(doc, on)| {
+        (on.window.is_none() && main_hidden) || !crate::canvas::document_area::canvas_view_is_shown(app, photocraft_doc::DocId(doc), on.window, on.view)
+    });
+    if gone {
+        tools.hand.stop_glide();
+        tools.hand_on = None;
+    }
+}
+
+/// [`retire_hand_glide`] for the pass's app work, which runs also when no canvas does: the Home screen or a Batch
+/// preview in place of the documents, or only a floating document open.
+pub(crate) fn each_pass_retire_hand_glide(app: &mut PhotocraftApp) {
+    if app.canvas_tools.hand_on.is_none() {
+        return;
+    }
+    let main_hidden = app.home_screen_up() || crate::jobs_ui::batch_preview_key(app).is_some();
+    let mut tools = std::mem::take(&mut app.canvas_tools);
+    retire_hand_glide(app, &mut tools, main_hidden);
+    app.canvas_tools = tools;
+}
+
 /// Every canvas family's state between passes. `run` takes it out of the app for a pass (`std::mem::take`), so a family
 /// reads its own state through the tool it is given, and readers outside a pass read the fields through the app.
 // PLAN: each family module's `tool(scope, state, host)` / `drain(app, state, response)` path and state type follow cw.P1's
@@ -514,7 +544,7 @@ struct Preflight<'a, 'x> {
 impl CanvasTool for Preflight<'_, '_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         // The Hand's pass only steps its glide, which belongs to the canvas that was flicked.
-        if self.hand.as_ref().is_some_and(|(pressed, here)| pressed.is_some_and(|on| on != *here)) {
+        if self.hand.as_ref().is_some_and(|(pressed, here)| pressed.is_some_and(|on| !same_canvas(on, *here))) {
             return;
         }
         self.inner.each_pass(cx);
@@ -1042,10 +1072,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         tools.outline_fill.retain_canvas(|doc, window| crate::canvas::document_area::canvas_is_shown(app, doc, window));
     }
     // A glide ends once its canvas is off screen, so it does not go on when its tab is shown again.
-    if tools.hand_on.is_some_and(|(doc, on)| !crate::canvas::document_area::canvas_is_shown(app, photocraft_doc::DocId(doc), on.window)) {
-        tools.hand.stop_glide();
-        tools.hand_on = None;
-    }
+    retire_hand_glide(app, &mut tools, false);
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
     let dialog_picks = app.session.active_index() == Some(host.idx) && crate::dialogs::canvas_input::armed(app).is_some();
