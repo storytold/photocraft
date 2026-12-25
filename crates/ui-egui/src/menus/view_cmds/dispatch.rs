@@ -843,6 +843,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             o.extras = on;
             if was && !on {
                 app.ui.document_show.extras_turned_off();
+            } else if !on {
+                // Set off while off already: it hides an outline shown since, as it did when that turned Extras on.
+                app.ui.document_show.hide_selections_over_extras();
             }
             Ok(json!(on))
         }

@@ -131,11 +131,18 @@ impl DocumentShow {
     /// View › Extras was turned off: it hides the grid and the selection outline of every document, also those shown
     /// while it was off before.
     pub(crate) fn extras_turned_off(&mut self) {
+        self.hide_selections_over_extras();
         self.grid_over_extras = false;
-        self.selection_over_extras = false;
         self.defaults.grid_over_extras = false;
         for show in self.values.values_mut() {
             show.grid_over_extras = false;
+        }
+    }
+
+    /// Hides every selection outline shown while View › Extras is off.
+    pub(crate) fn hide_selections_over_extras(&mut self) {
+        self.selection_over_extras = false;
+        for show in self.values.values_mut() {
             show.selection_over_extras = false;
         }
     }
