@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::shortcut_dispatch::tests::{app_harness, tap};
+use crate::shortcut_dispatch::{set_dry_run, take_log};
 
 const CTRL_SHIFT: Modifiers = Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE };
 
@@ -35,12 +36,16 @@ fn ctrl_shift_backspace_and_delete_change_nothing_while_text_is_edited() {
             tap(&mut h, key, CTRL_SHIFT);
             assert!(state(h.state()) == before, "{key:?} at {anchor}..{caret}");
         }
-        // The Delete chord as egui-winit reports it on Windows.
+        // The Delete chord as egui-winit reports it on Windows. A Cut with Shift held would run Ctrl+Shift+X's command.
         if cfg!(target_os = "windows") {
             h.event(egui::Event::ModifiersChanged(CTRL_SHIFT));
             h.event(egui::Event::Cut);
             h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+            set_dry_run(&ctx, true);
             h.run_steps(3);
+            let ran = take_log(&ctx);
+            set_dry_run(&ctx, false);
+            assert!(ran.is_empty(), "Cut at {anchor}..{caret}: {ran:?}");
             assert!(state(h.state()) == before, "Cut at {anchor}..{caret}");
         }
         let edit = h.state().ui.text_edit.as_ref().expect("still editing");
