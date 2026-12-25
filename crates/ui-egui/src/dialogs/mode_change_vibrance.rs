@@ -33,7 +33,7 @@ pub(crate) fn ask(app: &mut PhotocraftApp, command: &str) -> Option<Result<Dialo
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(change) = answer.take_tag::<ModeChange>() else { return false };
     let params = match answer.choice {
-        PromptChoice::Proceed => json!({}),
+        PromptChoice::Proceed => json!({"flatten": false}),
         PromptChoice::Alternate => json!({"flatten": true}),
         _ => return true,
     };
@@ -134,6 +134,24 @@ mod tests {
         assert_eq!(active.doc.mode, ColorMode::Grayscale);
         assert!(active.doc.layer(adjustment).is_none());
         assert_eq!(active.history.past_len(), before + 1);
+
+        // OK keeps the layers below the discarded one (#28452).
+        let (mut third, grouped) = document("Third");
+        third.remove(grouped);
+        third.layers.pop();
+        third.layers.push(Layer::raster("Pixels", photocraft_doc::PixelFormat::RGBA8));
+        let kept: Vec<_> = third.layers.iter().map(|layer| layer.id).collect();
+        third.layers.push(Layer::new(
+            "Vibrance",
+            LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 25.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+        ));
+        h.state_mut().session.add_document(third, None);
+        choose_mode(&mut h, "image.mode.bits32");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        let doc = &h.state().session.active().unwrap().doc;
+        assert_eq!(doc.depth, SampleType::F32);
+        assert_eq!(doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), kept);
 
         assert!(h.state_mut().session.set_active(other));
         let before = h.state().session.active().unwrap().history.past_len();
