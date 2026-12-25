@@ -8,6 +8,8 @@ use crate::PhotocraftApp;
 
 fn app(doc: bool) -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    // Enter takes the best match (#26540).
+    app.session.edit_prefs(|prefs| prefs.search.quick_select = true);
     if doc {
         app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
         app.sync_views();

@@ -2031,6 +2031,23 @@ impl Default for HistoryOptions {
     }
 }
 
+/// Edit › Search's own Preferences page (#26540).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SearchOptions {
+    /// Location coach marks: holding the pointer over a result points at the tool or menu in the window. Saved for
+    /// the callouts of #26896.
+    pub location_coach_marks: bool,
+    /// Quick select: Enter in the search field takes the best match instead of showing all results.
+    pub quick_select: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self { location_coach_marks: true, quick_select: false }
+    }
+}
+
 /// Edit › Menus: hidden items and item colours, by command id, and hidden or coloured submenus,
 /// by submenu id ([`MenuCustomization::submenu_id`], "Edit > Paste Special", #14338).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2390,6 +2407,8 @@ pub struct Preferences {
     pub integrations: Integrations,
     /// History panel › History Options… (`history.options`).
     pub history_options: HistoryOptions,
+    /// Edit › Search › Preferences.
+    pub search: SearchOptions,
     /// Edit › Keyboard Shortcuts: command id → shortcut (`Cmd+Shift+N` notation); an empty
     /// string removes the default shortcut.
     pub shortcuts: BTreeMap<String, String>,

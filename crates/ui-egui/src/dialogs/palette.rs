@@ -2,15 +2,17 @@
 //! window's end edge (#26535).
 
 use craft::behavior::IconId;
-use craft::ui::buttons::IconButton;
+use craft::ui::buttons::{Button, IconButton};
+use craft::ui::choice::Switch;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Pad, PaneEdge, Props as _, RowAlign, ShellPane, Show as _, ShowContainer as _};
-use craft::ui::display::Text;
+use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
-use craft::ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState as SearchState};
+use craft::ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState as SearchState, PaletteView, SeeAll};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::shell::ShellRegion;
 use craft::ui::style::TypeRole;
 use egui::Rect;
@@ -42,6 +44,9 @@ pub struct PaletteState {
     /// The panel was open in the last frame.
     #[serde(skip)]
     was_open: bool,
+    /// The panel shows its Preferences page (#26540).
+    #[serde(skip)]
+    preferences: bool,
 }
 
 /// The most commands and tools a query lists (#26536).
@@ -98,7 +103,9 @@ pub(crate) fn toggle(app: &mut PhotocraftApp) {
 /// What the panel shows of the app besides the document, for its replay (`region_versions::search_panel`).
 pub(crate) fn shown(app: &PhotocraftApp) -> impl std::hash::Hash + '_ {
     let state = &app.ui.palette;
-    (state.search.query.as_str(), state.search.selected, state.search.results_hidden, state.recents.iter().map(|c| c.id.as_str()).collect::<Vec<_>>())
+    let search = (state.search.query.as_str(), state.search.selected, state.search.results_hidden, state.search.view);
+    let settings = &app.session.prefs().search;
+    (search, state.preferences, settings.location_coach_marks, settings.quick_select, state.recents.iter().map(|c| c.id.as_str()).collect::<Vec<_>>())
 }
 
 /// Shows the panel at the end edge of `ui`'s room, at its full height, while it is open; returns the room it leaves. It
@@ -150,6 +157,8 @@ struct Panel<'a> {
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let (mut close, mut settings) = (false, false);
+    let preferences = app.ui.palette.preferences;
+    let title = if preferences { tl!("Preferences") } else { tl!("Search") };
     Stack::new()
         .fill()
         .pad(Pad::Regular)
@@ -162,18 +171,26 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 })
                 .footer_beside()
                 .show(ui, |ui, _| {
-                    Text::new(tl!("Search")).role(TypeRole::Title).show(ui);
+                    Text::new(title).role(TypeRole::Title).show(ui);
                 });
         })
         .footer(|ui, _| {
             Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
                 let label = tl!("Search settings");
-                settings |= IconButton::new(IconId::new("settings")).label(label).tooltip(label).show(ui).clicked();
+                settings |= IconButton::new(IconId::new("settings")).label(label).tooltip(label).id(settings_id()).show(ui).clicked();
             });
         })
         .footer_rule()
         .show(ui, |ui, _| {
-            Text::new(tl!("Find tools, help, and more")).role(TypeRole::BodyStrong).show(ui);
+            if preferences {
+                preferences_page(app, ui);
+                return;
+            }
+            if app.ui.palette.search.view == PaletteView::Suggestions {
+                Text::new(tl!("Find tools, help, and more")).role(TypeRole::BodyStrong).show(ui);
+            }
+            // The first row is the one Enter takes: the results view, or with Quick select the best match.
+            let see_all = if app.session.prefs().search.quick_select { SeeAll::Last } else { SeeAll::First };
             // An empty query lists nothing, so the menus are read only for a search.
             let listed = if app.ui.palette.search.query.trim().is_empty() { Vec::new() } else { entries(app, &ctx) };
             let env = Env::of(ui);
@@ -184,6 +201,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             CommandPalette::new(tl!("Search"), &listed, &index, Bind::bound(open))
                 .face(PaletteFace::Docked)
                 .compact_rows(SUGGESTIONS)
+                .see_all(see_all)
                 .placeholder(tl!("Search PhotoCraft"))
                 .state(Bind::bound(search))
                 .recents(Bind::bound(recents))
@@ -198,10 +216,52 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.status_error = true;
     }
     if settings {
-        // The settings page is an item of its own (#26540, #26896).
-        app.ui.status = tl!("Search settings are not available yet").to_owned();
-        app.ui.status_error = true;
+        app.ui.palette.preferences = true;
     }
+}
+
+/// The settings button, which gets the keyboard back from the page it opened.
+fn settings_id() -> egui::Id {
+    egui::Id::new("photocraft.search.settings")
+}
+
+/// The page the settings button opens: the two switches, each with what it does, and Done, which goes back to the view
+/// before. A switch is saved with the preferences as it changes.
+fn preferences_page(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let saved = app.session.prefs().search.clone();
+    let switches = [
+        (
+            "search.locationCoachMarks",
+            saved.location_coach_marks,
+            tl!("Location coach marks"),
+            tl!("Hold the pointer over a tool or feature to reveal its location in the app."),
+        ),
+        (
+            "search.quickSelect",
+            saved.quick_select,
+            tl!("Quick select"),
+            tl!("Press Enter to select the top tool or feature when typing in the search field. When turned off, pressing Enter shows all results."),
+        ),
+    ];
+    for (path, mut on, label, help) in switches {
+        let changed = Switch::new(Bind::bound(&mut on)).label(label).description(help).id_salt(path).show(ui).changed();
+        Text::new(help).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        if path == "search.locationCoachMarks" {
+            // The callouts are an item of their own (#26896).
+            Text::new(tl!("PhotoCraft does not show locations yet.")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        }
+        if changed && let Err(e) = app.session.execute("prefs.set", json!({"path": path, "value": on})) {
+            app.ui.status = e.to_string();
+            app.ui.status_error = true;
+        }
+    }
+    Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
+        if Button::new(tl!("Done")).variant(Variant::PRIMARY).show(ui).clicked() {
+            app.ui.palette.preferences = false;
+            // Done goes with the page; the settings button that opened it stays.
+            focus::request(ui.ctx(), FocusTarget::Id(settings_id()));
+        }
+    });
 }
 
 /// Records `id` as the most recently run command. The palette records its own picks; this covers commands run from
@@ -259,6 +319,10 @@ mod palette_screen_mode_tests;
 #[cfg(test)]
 #[path = "search_escape_tests.rs"]
 mod search_escape_tests;
+
+#[cfg(test)]
+#[path = "search_quick_select_tests.rs"]
+mod search_quick_select_tests;
 
 #[cfg(test)]
 #[path = "search_query_kept_tests.rs"]

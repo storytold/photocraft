@@ -15,6 +15,8 @@ fn search(query: &str) -> App {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut session = photocraft_engine::Session::new();
         session.edit_prefs(|prefs| prefs.general.automatically_check_updates = false);
+        // Enter takes the best match (#26540).
+        session.edit_prefs(|prefs| prefs.search.quick_select = true);
         session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
         PhotocraftApp::with_context(cc.egui_ctx.clone(), session, Default::default())
     });
