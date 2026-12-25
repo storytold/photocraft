@@ -109,8 +109,8 @@ pub struct DocState {
     /// (view state: the document is unchanged until `select.drop`).
     pub floating: Option<float_cmds::Floating>,
     /// Color Sampler points (`view.colorSamplers.*`, #1046): numbered sample positions in document
-    /// pixel coordinates. Per-document view state, discarded when the document closes.
-    /// Sampler commands record changes to this list in History.
+    /// pixel coordinates. Sampler commands record changes to this list in History; the session
+    /// writes it into the document (`Session::sync_mask_overlays`), so a save keeps it (#11742).
     pub color_samplers: Vec<[f64; 2]>,
     /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
     /// colour and opacity, for all its layer masks. Not history: undo leaves it.
@@ -250,7 +250,7 @@ impl DocState {
         self.history.pixel_bytes(&self.inputs.doc).saturating_add(self.history.extra_bytes(&self.inputs.doc, &snaps))
     }
 
-    pub fn new(doc: Document, path: Option<String>) -> Self {
+    pub fn new(mut doc: Document, path: Option<String>) -> Self {
         let active_layer = doc.top_layer();
         let mut history = History::default();
         let target = LayerTarget { active: active_layer, selected: active_layer.into_iter().collect() };
@@ -262,6 +262,10 @@ impl DocState {
         };
         let mask_overlay = doc.mask_overlay.unwrap_or_default();
         let mask_overlay_own = doc.mask_overlay.is_some();
+        // A document made from another one can be smaller than the canvas its points came from.
+        let points = std::mem::take(&mut doc.color_samplers);
+        doc.set_color_samplers(points);
+        let color_samplers = doc.color_samplers.clone();
         let doc = Arc::new(doc);
         // Photoshop's first snapshot: the document as opened, named after it, so the History
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
@@ -298,7 +302,7 @@ impl DocState {
             show_only: None,
             undo_show_only: Vec::new(),
             floating: None,
-            color_samplers: Vec::new(),
+            color_samplers,
             mask_overlay,
             mask_overlay_own,
             snapshots: vec![first],

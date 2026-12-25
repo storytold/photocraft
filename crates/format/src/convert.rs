@@ -327,6 +327,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         quick_mask: d.quick_mask.as_ref().map(|c| channel_m(c, sink, false)),
         quick_mask_unselected: d.quick_mask_unselected,
         mask_overlay: d.mask_overlay,
+        color_samplers: d.color_samplers.clone(),
         patterns: d
             .patterns
             .iter()
@@ -845,6 +846,7 @@ impl Loader<'_> {
             quick_mask_unselected: m.quick_mask_unselected,
             // An opacity outside 0..1 is damage: the session's value applies instead.
             mask_overlay: m.mask_overlay.filter(|o| (0.0..=1.0).contains(&o.opacity)),
+            color_samplers: Vec::new(),
             patterns,
             color_table: m.color_table.clone(),
             color_indices: None,
@@ -861,6 +863,7 @@ impl Loader<'_> {
             slices,
             from_artboard: Vec::new(),
         };
+        doc.set_color_samplers(m.color_samplers.iter().copied());
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,
         // are dropped (Color Table then maps by nearest colour) rather than failing the open.

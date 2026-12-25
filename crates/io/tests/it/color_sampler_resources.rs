@@ -1,0 +1,76 @@
+//! Color Sampler points in PSD, TIFF, JPEG and PCRAFT files (#11742).
+
+use craft_psd::ImageResource;
+use craft_psd::color_samplers::{COLOR_SAMPLERS, COLOR_SAMPLERS_OLD, to_bytes, to_legacy_bytes};
+use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{Document, Layer};
+use photocraft_geom::Size;
+use photocraft_io::{ExportOptions, XmpEmbed, export, import};
+
+const POINTS: [[f64; 2]; 3] = [[90.5, 70.5], [0.5, 0.5], [119.75, 84.25]];
+
+fn doc(mode: ColorMode) -> Document {
+    let mut d = Document::with_background("samplers", Size::new(120, 90), mode, SampleType::U8, Color::WHITE);
+    d.color_samplers = POINTS.to_vec();
+    d
+}
+
+fn reopened(d: &Document, ext: &str, opts: &ExportOptions) -> Vec<[f64; 2]> {
+    let name = format!("s.{ext}");
+    import(&name, &export(d, &name, opts).unwrap().bytes).unwrap().document.color_samplers
+}
+
+#[test]
+fn points_come_back_from_every_format_that_keeps_them() {
+    let all = ExportOptions::default();
+    let mut layered = doc(ColorMode::Rgb);
+    layered.layers.push(Layer::raster("Layer 1", PixelFormat::RGBA8));
+    for ext in ["psd", "psb", "tif", "jpg", "pcraft"] {
+        assert_eq!(reopened(&doc(ColorMode::Rgb), ext, &all), POINTS, "{ext}");
+        assert_eq!(reopened(&layered, ext, &all), POINTS, "{ext}, layered");
+    }
+    assert_eq!(reopened(&layered, "tif", &ExportOptions { tiff_layers: false, ..Default::default() }), POINTS, "flat TIFF");
+    assert!(reopened(&doc(ColorMode::Rgb), "png", &all).is_empty());
+    assert!(reopened(&doc(ColorMode::Rgb), "jpg", &ExportOptions { xmp: XmpEmbed::None, ..Default::default() }).is_empty(), "without metadata");
+}
+
+/// What a PSD holding `resources` opens with, and the warnings.
+fn opened(resources: Vec<(u16, Vec<u8>)>) -> (Document, Vec<String>) {
+    let mut d = doc(ColorMode::Rgb);
+    d.color_samplers.clear();
+    let bytes = export(&d, "s.psd", &ExportOptions::default()).unwrap().bytes;
+    let mut f = craft_psd::PsdFile::from_bytes(&bytes).unwrap();
+    assert!(f.resources.iter().all(|r| ![COLOR_SAMPLERS, COLOR_SAMPLERS_OLD].contains(&r.id)), "no points, no records");
+    f.resources.extend(resources.into_iter().map(|(id, data)| ImageResource::new(id, data)));
+    let r = import("s.psd", &f.to_bytes().unwrap()).unwrap();
+    (r.document, r.warnings)
+}
+
+#[test]
+fn the_newer_record_wins_and_the_legacy_one_is_enough() {
+    let (old, new) = (to_legacy_bytes(&POINTS[..1]), to_bytes(&POINTS[1..2]));
+    let points = |r| opened(r).0.color_samplers;
+    assert_eq!(points(vec![(COLOR_SAMPLERS_OLD, old.clone()), (COLOR_SAMPLERS, new)]), POINTS[1..2]);
+    assert_eq!(points(vec![(COLOR_SAMPLERS_OLD, old.clone())]), POINTS[..1]);
+    assert_eq!(points(vec![(COLOR_SAMPLERS, vec![0, 0, 0, 3, 0]), (COLOR_SAMPLERS_OLD, old.clone())]), POINTS[..1], "a damaged 1073");
+    assert!(points(vec![(COLOR_SAMPLERS_OLD, old), (COLOR_SAMPLERS, to_bytes(&[]))]).is_empty(), "an empty 1073");
+    // Off the canvas, or past the most a document holds: dropped.
+    assert_eq!(points(vec![(COLOR_SAMPLERS, to_bytes(&[[120.0, 5.0], [-1.0, 5.0], [5.0, 5.0]]))]), [[5.0, 5.0]]);
+    assert_eq!(points(vec![(COLOR_SAMPLERS, to_bytes(&[[5.0, 5.0]; 12]))]).len(), photocraft_doc::MAX_COLOR_SAMPLERS);
+}
+
+/// Damaged records open without points and with a warning; a PSD save writes them back until the document has points.
+#[test]
+fn a_damaged_record_warns_and_is_kept_until_replaced() {
+    let bad = vec![0, 0, 0, 3, 255, 255, 255, 255, 1];
+    let (mut d, warnings) = opened(vec![(COLOR_SAMPLERS, bad.clone())]);
+    assert!(d.color_samplers.is_empty());
+    assert!(warnings.iter().any(|w| w.contains("color sampler")), "{warnings:?}");
+    let records = |d: &Document| {
+        let f = craft_psd::PsdFile::from_bytes(&export(d, "s.psd", &ExportOptions::default()).unwrap().bytes).unwrap();
+        f.resources.into_iter().filter(|r| r.id == COLOR_SAMPLERS).map(|r| r.data).collect::<Vec<_>>()
+    };
+    assert_eq!(records(&d), [bad]);
+    d.color_samplers = POINTS.to_vec();
+    assert_eq!(records(&d), [to_bytes(&POINTS)]);
+}

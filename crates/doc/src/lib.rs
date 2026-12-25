@@ -1130,6 +1130,9 @@ pub struct GrayBeforeLinear {
     pub own: Arc<Vec<u8>>,
 }
 
+/// The most Color Sampler points a document holds.
+pub const MAX_COLOR_SAMPLERS: usize = 10;
+
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Document {
     pub id: DocId,
@@ -1173,6 +1176,10 @@ pub struct Document {
     /// save; `None`: a file without them, which opens with the value last confirmed. The session
     /// keeps the live value outside history (`DocState::mask_overlay`).
     pub mask_overlay: Option<MaskOverlay>,
+    /// Color Sampler points `[x, y]` in document pixels, numbered from 1 in this order, as the file had
+    /// them or as the session last gave them. The session keeps the live ones and their history steps
+    /// (`DocState::color_samplers`).
+    pub color_samplers: Vec<[f64; 2]>,
     /// Patterns stored with the document (PSD `Patt`/`Pat2`/`Pat3`): those its layers use, plus
     /// any imported with it.
     pub patterns: Vec<Pattern>,
@@ -1274,6 +1281,7 @@ impl Document {
             quick_mask: None,
             quick_mask_unselected: false,
             mask_overlay: None,
+            color_samplers: Vec::new(),
             patterns: Vec::new(),
             color_table: None,
             color_indices: None,
@@ -1290,6 +1298,12 @@ impl Document {
             file_encoding: FileEncoding::default(),
             from_artboard: Vec::new(),
         }
+    }
+
+    /// Takes the Color Sampler points of a file: those on the canvas, at most [`MAX_COLOR_SAMPLERS`].
+    pub fn set_color_samplers(&mut self, points: impl IntoIterator<Item = [f64; 2]>) {
+        let (w, h) = (f64::from(self.size.width), f64::from(self.size.height));
+        self.color_samplers = points.into_iter().filter(|[x, y]| (0.0..w).contains(x) && (0.0..h).contains(y)).take(MAX_COLOR_SAMPLERS).collect();
     }
 
     /// New document with a filled "Background" layer (like File → New).

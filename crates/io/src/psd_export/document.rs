@@ -290,6 +290,7 @@ fn export_supported_document(
         resources.push(ImageResource::new(crate::annotations_map::MEASUREMENT_SCALE, data));
     }
     resources.extend(crate::annotations_map::fresh_count_resource(doc, &mut ex.warnings));
+    resources.extend(crate::color_samplers::resources(doc));
     resources.extend(regenerated.into_iter().filter_map(|(id, data)| Some(ImageResource::new(id, data?))));
     resources.push(version_info_resource(real_merged));
 

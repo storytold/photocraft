@@ -134,6 +134,7 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let bytes = read_file(&path)?;
     let fresh = import_opened(s, &file_name(&path), &bytes)?;
+    let samplers = s.active().map(|st| st.color_samplers.clone()).unwrap_or_default();
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
         *doc = fresh;
@@ -144,6 +145,9 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
         Ok(())
     })?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    // The file's Color Sampler points come back with it, in the same step.
+    st.color_samplers = st.doc.color_samplers.clone();
+    st.note_moved_samplers(&samplers);
     st.saved_revision = st.revision;
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }

@@ -79,6 +79,10 @@ pub(crate) fn keep_imported_resource(doc: &Document, id: u16, data: &[u8]) -> bo
     if !crate::annotations_map::keep_resource(doc, id) {
         return false;
     }
+    // Color Sampler records nobody could read: only while the document has no points of its own.
+    if crate::color_samplers::IDS.contains(&id) && !doc.color_samplers.is_empty() {
+        return false;
+    }
     // Guides v2 and guide GUIDs: only while they still describe the document's guides.
     if !crate::guides_map::keep_resource(doc, id, data) {
         return false;

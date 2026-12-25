@@ -42,6 +42,7 @@ pub mod asl_map;
 pub mod blocks;
 pub mod camera_raw_xmp;
 mod channel_map;
+mod color_samplers;
 pub mod comps_map;
 pub mod doc_path;
 pub mod effects_map;
