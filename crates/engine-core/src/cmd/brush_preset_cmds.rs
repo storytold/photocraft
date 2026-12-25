@@ -269,10 +269,16 @@ pub(crate) fn rename_at(s: &mut Session, i: usize, new: &str, cmd: &str) -> Resu
     if !same_name && index_of(&s.tools.presets, new).is_some() {
         return Err(bad(cmd, format!("a brush preset named `{new}` already exists")));
     }
-    let pr = std::sync::Arc::make_mut(&mut *s.tools.presets).get_mut(i).ok_or_else(|| bad(cmd, "no such preset"))?;
+    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    let pr = lib.get(i).ok_or_else(|| bad(cmd, "no such preset"))?;
     if pr.name != new {
+        let unique = nth_index(lib, &pr.name, 1).is_none();
+        let pr = &mut lib[i];
         let old = std::mem::replace(&mut pr.name, new.to_string());
         pr.builtin = false;
+        if unique {
+            s.tools.follow_rename(&old, new);
+        }
         s.tools.rename_preset_refs(&old, new);
         s.brush_presets_changed();
     }

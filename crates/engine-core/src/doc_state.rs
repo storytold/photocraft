@@ -554,7 +554,7 @@ pub struct ToolState {
     /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
     pub tool_presets: Vec<(String, String, usize)>,
     /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
-    /// preset, as `tool_presets`, and the shell takes the result over.
+    /// preset, as `tool_presets`, and the shell takes the result over. A rename adds the preset when it is not here.
     pub followed_presets: Vec<FollowedPreset>,
     /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
     /// command and gives it to the Pattern Stamp if that is the active tool (#28230). A later pick of a preset without
@@ -717,6 +717,23 @@ impl ToolState {
         if self.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(old)) {
             self.current_preset = Some(new.to_string());
             self.brush_changed();
+        }
+    }
+
+    /// The only preset called `old` is now called `new`: the shell learns the new name whether it followed the preset
+    /// or not, because a view may have it selected. [`preserve_selection`](crate::brush_preset_cmds::preserve_selection)
+    /// follows the presets that share a name.
+    pub(crate) fn follow_rename(&mut self, old: &str, new: &str) {
+        let mut known = false;
+        for followed in &mut self.followed_presets {
+            if let Some((name, _)) = followed.now.as_mut().filter(|(name, _)| name.eq_ignore_ascii_case(old)) {
+                *name = new.to_owned();
+                known = true;
+            }
+            known |= followed.noted.0 == old;
+        }
+        if !known {
+            self.followed_presets.push(FollowedPreset { noted: (old.to_owned(), 0), now: Some((new.to_owned(), 0)) });
         }
     }
 

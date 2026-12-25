@@ -268,6 +268,22 @@ fn delete_after_a_library_edit_deletes_the_selected_presets() {
     }
 }
 
+/// A preset selected without being loaded is in no recent row, and still stays selected under its new name.
+#[test]
+fn a_preset_renamed_outside_the_panel_stays_selected() {
+    for (id, params) in [
+        ("brush.presets.rename", json!({"name": "Pencil", "newName": "Graphite"})),
+        ("edit.presets.presetManager", json!({"kind": "brushes", "action": "rename", "name": "Pencil", "newName": "Graphite"})),
+    ] {
+        let mut h = app(PresetView::List);
+        click(&mut h, "Ink", Modifiers::NONE);
+        click(&mut h, "Pencil", Modifiers::COMMAND);
+        h.state_mut().run(id, params).expect("the rename runs");
+        h.run_steps(4);
+        assert_eq!(selected(&h), ["Ink", "Graphite"], "{id}");
+    }
+}
+
 #[test]
 fn a_drag_of_several_selected_presets_moves_them_all_in_order() {
     let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("Chalk", "Kit"), ("Pencil", "Kit"), ("Twin", "Kit"), ("Twin", "Dry"), ("Rake", "Dry")]);

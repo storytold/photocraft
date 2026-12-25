@@ -611,18 +611,10 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
     {
         brush_tool_for_pick(app, name);
     }
-    // A renamed preset has a new key, which the panel's selection must be told (#27161). One that shares its name is
-    // followed by `brush_picker::note_recent` instead.
-    let renamed = (id == "brush.presets.rename")
-        .then(|| params["name"].as_str().filter(|name| nth_index(app.session.tools.presets.as_slice(), name, 1).is_none()).map(str::to_owned))
-        .flatten();
     match app.run(id, params) {
         Ok(reply) => {
             if id == "brush.presets.move" {
                 announce_move(app, &reply);
-            }
-            if let Some((old, new)) = renamed.zip(reply["name"].as_str()) {
-                follow_selection(app.ctx(), &[FollowedPreset { noted: (old, 0), now: Some((new.to_owned(), 0)) }]);
             }
             Ok(())
         }
