@@ -4,12 +4,13 @@ use super::*;
 
 fn session(depth: u32) -> Session {
     let mut s = crate::session();
-    // Invert layers are refused in RGB 32-bit, so a 32-bit document gets its Invert by converting an 8-bit one.
-    let initial_depth = if depth == 32 { 8 } else { depth };
-    s.execute("file.new", json!({"width": 8, "height": 8, "depth": initial_depth})).unwrap();
-    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth})).unwrap();
+    // RGB 32-bit refuses Invert layers, and converting to it discards them (#28454), so the
+    // 32-bit document inverts with a Levels layer whose output levels are swapped.
     if depth == 32 {
-        s.execute("image.mode.bits32", json!({})).unwrap();
+        s.execute("layer.newAdjustmentLayer.levels", json!({"outBlack": 255, "outWhite": 0})).unwrap();
+    } else {
+        s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     }
     s
 }
