@@ -1,8 +1,10 @@
 //! ⌘F command palette: the framework's `CommandPalette` over every menu command and tool.
 
+use craft::behavior::IconId;
 use craft::ui::contract::Bind;
 use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft::ui::patterns::panels::{CommandPalette, PaletteState as SearchState};
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Env;
 
@@ -25,15 +27,24 @@ pub struct PaletteState {
     active_generation: u64,
 }
 
-/// Every command the palette lists: the menu commands with their paths and English names, and one entry per tool's
-/// select command.
+/// The most commands and tools a query lists (#26536).
+const SUGGESTIONS: usize = 4;
+
+/// Every command the palette lists: the menu commands with a menu icon, their paths and English names, and one entry
+/// per tool's select command with the tool's icon and no menu name.
 pub(crate) fn entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
-    let mut entries: Vec<HelpEntry> = crate::menus::help_entries(app, ctx).into_iter().map(shell_command).collect();
-    entries.extend(
-        Tool::ALL.iter().map(|&tool| {
-            HelpEntry::new(CommandRef::new(crate::tool_shortcuts::id(tool)), tl!(tool.label())).with_english(tool.label()).with_path([tl!("Tool")])
-        }),
-    );
+    let mut entries: Vec<HelpEntry> = crate::menus::help_entries(app, ctx)
+        .into_iter()
+        .map(|entry| shell_command(entry).with_icon(IconSpec::svg(IconId::new("menu"))).with_action(tl!("Open")))
+        .collect();
+    entries.extend(Tool::ALL.iter().map(|&tool| {
+        HelpEntry::new(CommandRef::new(crate::tool_shortcuts::id(tool)), tl!(tool.label()))
+            .with_english(tool.label())
+            .with_path([tl!("Tool")])
+            .with_home("")
+            .with_icon(IconSpec::svg(crate::icons::tool_icon(tool)))
+            .with_action(tl!("Select"))
+    }));
     entries
 }
 
@@ -74,7 +85,11 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         *active_generation = generation;
         *search = SearchState::default();
     }
-    CommandPalette::new(tl!("Command Palette"), &listed, &index, Bind::bound(open)).state(Bind::bound(search)).recents(Bind::bound(recents)).show(ui);
+    CommandPalette::new(tl!("Command Palette"), &listed, &index, Bind::bound(open))
+        .state(Bind::bound(search))
+        .recents(Bind::bound(recents))
+        .compact_rows(SUGGESTIONS)
+        .show(ui);
 }
 
 /// Records `id` as the most recently run command. The palette records its own picks; this covers commands run from
@@ -132,3 +147,7 @@ mod palette_screen_mode_tests;
 #[cfg(test)]
 #[path = "search_query_kept_tests.rs"]
 mod search_query_kept_tests;
+
+#[cfg(test)]
+#[path = "search_suggestion_rows_tests.rs"]
+mod search_suggestion_rows_tests;
