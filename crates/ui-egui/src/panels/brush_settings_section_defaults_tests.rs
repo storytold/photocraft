@@ -150,6 +150,19 @@ fn a_tool_first_picked_after_the_brush_takes_over_a_picked_pattern() {
             assert!(!after.texture.enabled);
             assert_eq!(first_pick(&mut app, tool), after.texture, "{tool:?}, from the library: {from_the_library}");
         }
+        // The first pattern of the library, picked on that Brush with Texture off, is not the one a reset gives: it is
+        // taken over.
+        let mut never_reset = app(Tool::Eraser);
+        never_reset.ui.tool_brushes.clear();
+        first_pick(&mut never_reset, Tool::Brush);
+        let before = (*never_reset.session.tools.brush).clone();
+        let mut after = before.clone();
+        let picked = &never_reset.session.patterns.items[0];
+        (after.texture.pattern, after.texture.pattern_id) =
+            (Pattern::Tile(photocraft_engine::pattern_cmds::library_brush_tile(&never_reset.session, picked)), Some(picked.id.clone()));
+        crate::brush_panel::commit(&mut never_reset, &before, &after);
+        assert!(!after.texture.enabled);
+        assert_eq!(first_pick(&mut never_reset, tool), after.texture, "{tool:?}, the first library pattern picked on a Brush never reset");
         // The app started with another tool's brush, so the Brush gets its own on its first use.
         let mut app = app(Tool::Eraser);
         app.ui.tool_brushes.clear();

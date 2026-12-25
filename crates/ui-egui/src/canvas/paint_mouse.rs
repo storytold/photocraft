@@ -133,9 +133,10 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
             let mut current = current;
             if outgoing_tool == Tool::Brush {
                 let mut start = fresh_brush(Tool::Brush, &current);
-                // Reset Tool gives the texture the first pattern of the library. Another one was picked since.
+                // Reset Tool gives the texture the first pattern of the library. Another one was picked since,
+                // or none was given: a library pattern picked on a Brush that was never reset is a change.
                 let texture = &current.texture;
-                if app.session.patterns.items.first().is_some_and(|first| texture.pattern_id.as_ref() == Some(&first.id)) {
+                if texture.pattern_id.is_some() && texture.pattern_id == app.ui.brush_reset_pattern {
                     (start.texture.pattern, start.texture.pattern_id) = (texture.pattern.clone(), texture.pattern_id.clone());
                 }
                 if current.scattering == start.scattering {
@@ -197,6 +198,11 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
 
 /// Save the outgoing tool's brush and give ownership of the session brush to the selected tool.
 pub(crate) fn finish_brush_switch(app: &mut PhotocraftApp, tool: Tool, outgoing: BrushSettings) {
+    // The pattern Reset Tool gave the Brush only counts while the Brush still has it: once its texture names another
+    // pattern (or none), a later pick of the same library pattern is the user's own.
+    if app.ui.brush_tool == Tool::Brush && outgoing.texture.pattern_id != app.ui.brush_reset_pattern {
+        app.ui.brush_reset_pattern = None;
+    }
     save_brush(app, app.ui.brush_tool, outgoing);
     // The picked preset belongs to the outgoing tool's brush: keep it with that tool, and take the
     // incoming tool's own (none for a brush not picked from a preset), so Update Brush can't

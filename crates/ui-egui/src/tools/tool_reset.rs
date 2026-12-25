@@ -125,15 +125,18 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         reset_session_brush(app);
         // The Brush's texture starts with the first pattern of the library (#27447); an empty library leaves the
         // generated one.
-        if tool == Tool::Brush
-            && let Some(first) = app.session.patterns.items.first()
-        {
-            let tile = photocraft_engine::pattern_cmds::library_brush_tile(&app.session, first);
-            let id = first.id.clone();
-            let texture = &mut app.session.tools.brush.texture;
-            texture.pattern = photocraft_engine::paint::Pattern::Tile(tile);
-            texture.pattern_id = Some(id);
-            app.session.tools.brush_changed();
+        // The reset is noted, so a first library pattern picked later on a never-reset Brush is not taken for it.
+        if tool == Tool::Brush {
+            app.ui.brush_reset_pattern = None;
+            if let Some(first) = app.session.patterns.items.first() {
+                let tile = photocraft_engine::pattern_cmds::library_brush_tile(&app.session, first);
+                let id = first.id.clone();
+                let texture = &mut app.session.tools.brush.texture;
+                texture.pattern = photocraft_engine::paint::Pattern::Tile(tile);
+                texture.pattern_id = Some(id.clone());
+                app.ui.brush_reset_pattern = Some(id);
+                app.session.tools.brush_changed();
+            }
         }
         if size.is_some() || opacity.is_some() {
             let brush = &mut app.session.tools.brush;
@@ -164,6 +167,8 @@ fn reset_all(app: &mut PhotocraftApp) {
         app.session.prefs.remember(|p| p.group_tools = json!([]));
     }
     reset_session_brush(app);
+    // Reset All Tools keeps the generated pattern, so no library pattern is the one a reset gave.
+    app.ui.brush_reset_pattern = None;
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
     let (live, current) = (app.ui.brush_tool, (*app.session.tools.brush).clone());
