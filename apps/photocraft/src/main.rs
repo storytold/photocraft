@@ -975,6 +975,11 @@ fn main() -> eframe::Result {
             app.services.cursor_pos = cursor::service(cc);
             // The physical primary button: it ends a floating document window's OS move by its title bar (#16415).
             app.services.primary_down = cursor::primary_down_service();
+            // Ctrl (Cmd on macOS) held in that move reverses Enable Floating Document Window Docking (#26018).
+            app.services.command_down = Some(Box::new(|| {
+                use craft::window::system::{SystemWindows, WindowSystem as _};
+                SystemWindows.command_held()
+            }));
             // The custom title bar's undecorated window must stay borderless, or its caption and
             // border offset the content and the pointer on some Windows systems (#2246).
             app.services.window_frame = window_frame::service(cc, integrated_frame);

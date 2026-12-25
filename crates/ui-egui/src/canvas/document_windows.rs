@@ -909,7 +909,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // document.
     let mut closed_documents: Vec<(u64, bool, DocId)> = Vec::new();
     let mut docked = Vec::new();
-    let dock_target = app.dock_drop_rect;
+    let dock_target = dock_target(app);
+    // Whether a window held over the main window's tabs would dock if it were let go now.
+    let mut would_dock = false;
     // Which view each window shows and which container shows it this pass, so the window of the active view can be
     // found afterwards, and whether a window asked for the keyboard as the app was opening it (#16891).
     let mut shown_by_window: Vec<(ViewKey, egui::Id)> = Vec::with_capacity(windows.len());
@@ -976,7 +978,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         };
         let mut view = start.clone();
         let mut fit_or_fill = asked_fit_or_fill(&start);
-        let mut dock = false;
+        let mut title_drag = None;
         let mut bar_rect = None;
         let mut clicked = false;
         let mut sampling_press = false;
@@ -1010,7 +1012,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 if bar.close {
                     cx.request_close();
                 }
-                dock |= dropped_on_main(ui, id, bar.rect, dock_target);
+                let drag = dragged_over_main(ui, id, bar.rect, dock_target).map(|drag| (drag, ui.input(|i| i.modifiers.command)));
+                // A second run of the body in one pass hears no events: the drop the first run saw stays.
+                title_drag = drag.or(title_drag);
                 bar_rect = Some(bar.rect);
             }
             // A press in this window ends a Properties › Transform field's hold on Enter (#18645).
@@ -1157,8 +1161,11 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if zoom_landed {
             ui.ctx().data_mut(|d| d.remove::<Option<f32>>(keep_size_key(id)));
         }
-        dock |= os_move_dropped(app, ui.ctx(), id, output.response.id, bar_rect, dock_target);
-        if dock {
+        let os_drag = os_move_over_main(app, ui.ctx(), id, output.response.id, bar_rect, dock_target).map(|drag| (drag, command_held(app, ui.ctx())));
+        let docking: Vec<TabsDrag> =
+            [title_drag, os_drag].into_iter().flatten().filter(|(_, command)| drags_dock(app, *command)).map(|(drag, _)| drag).collect();
+        would_dock |= docking.contains(&TabsDrag::Held);
+        if docking.contains(&TabsDrag::Dropped) {
             docked.push((id, key));
             continue;
         }
@@ -1289,10 +1296,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     // A window whose title bar was dropped on the main window's tabs goes back into them, its document in front.
     for (id, key) in docked {
-        close_window(app, id);
+        would_dock = false;
+        dock_last(app, id);
         activate_view(app, key);
         // The OS window closes in the next pass, the first that no longer shows it; nothing else may ask for one.
         ui.ctx().request_repaint();
+    }
+    if would_dock {
+        mark_dock_area(app, ui);
     }
 }
 
@@ -1434,64 +1445,140 @@ fn window_tabs(app: &PhotocraftApp, id: u64) -> Option<(Vec<DocumentTab<DocTab>>
     Some((tabs, selected))
 }
 
+/// A drag of a floating window by its title bar with the pointer over the main window's tabs, as of this pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabsDrag {
+    /// The button is still down.
+    Held,
+    /// The button went up here.
+    Dropped,
+}
+
+/// Whether a floating window dragged over the main window's tabs docks into them: Preferences › Workspace › Enable
+/// Floating Document Window Docking, which holding Ctrl (Cmd on macOS, `command`) reverses for the drag (#26018).
+fn drags_dock(app: &PhotocraftApp, command: bool) -> bool {
+    app.session.prefs().workspace.enable_floating_document_window_docking != command
+}
+
+/// The main window's tab strip as a place to dock a floating window, in its points. None while a dialog is open: the
+/// window stays floating, shows no frame, and the document order cannot change under a dialog that holds a tab's
+/// position (Apply Image's Source) or refuses `document.move` (the live-shape question).
+fn dock_target(app: &PhotocraftApp) -> Option<Rect> {
+    if app.dialog_open() { None } else { app.dock_drop_rect }
+}
+
+/// Whether Ctrl (Cmd on macOS) is down during an OS move, in which the app sees no key events: read from the OS
+/// (`Services::command_down`), else the last the app's input told.
+fn command_held(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    app.services.command_down.as_ref().and_then(|down| down()).unwrap_or_else(|| ctx.input(|i| i.modifiers.command))
+}
+
+/// Docks the floating window `id` into the main window's tabs, its documents behind the ones there: the tabs follow the
+/// document order, so they move to its end (#26018). A document with another view in the tabs keeps its place: its views
+/// stay side by side, and moving it would move a tab that was not dropped.
+fn dock_last(app: &mut PhotocraftApp, id: u64) {
+    let windows = &app.ui.document_windows;
+    let mut views = windows.floating.iter().find(|(group, _)| group.id == id).map(|(group, _)| group.documents.clone()).unwrap_or_default();
+    views.retain(|key| !windows.docked.iter().any(|group| group.documents.iter().any(|docked| docked.doc == key.doc)));
+    close_window(app, id);
+    let last = app.session.documents().len().saturating_sub(1);
+    for key in views {
+        if let Some(from) = super::tabs::document_index(app, key.doc)
+            && from != last
+            && let Err(error) = app.run("document.move", serde_json::json!({"document": from, "to": last}))
+        {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
+    }
+}
+
+/// Outlines the main window's document area, its tabs included, while a floating window held over the tabs would dock
+/// into them (#26018).
+fn mark_dock_area(app: &PhotocraftApp, ui: &egui::Ui) {
+    let Some(tabs) = app.dock_drop_rect else { return };
+    let area = app.document_arrange_area.map_or(tabs, |documents| tabs.union(documents));
+    let stroke = egui::Stroke::new(Env::of(ui).tokens.stroke.thick, crate::theme::Tokens::get(ui.ctx()).accent);
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("floating document dock area"));
+    ui.ctx().layer_painter(layer).rect_stroke(area, 0.0, stroke, egui::StrokeKind::Inside);
+}
+
 /// Whether an OS move of the floating window `window` (the container `container`) by its title bar (`bar`, in the
-/// window's points) ended this pass with the pointer on the bar over `target`, the main window's tab strip in its
-/// points. Where the platform answers the window's hit test (Windows, the app-drawn frame), the OS runs the move and
-/// the app sees neither the press nor the release: the window moving from one pass to the next starts it, the
-/// physical primary button going up (`Services::primary_down`) ends it, and the OS pointer (`Services::cursor_pos`)
+/// window's points) has the pointer on the bar over `target`, the main window's tab strip in its points, and whether it
+/// ended there this pass. Where the platform answers the window's hit test (Windows, the app-drawn frame), the OS runs
+/// the move and the app sees neither the press nor the release: the window moving from one pass to the next starts it,
+/// the physical primary button going up (`Services::primary_down`) ends it, and the OS pointer (`Services::cursor_pos`)
 /// says where (#16415).
-fn os_move_dropped(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, container: egui::Id, bar: Option<Rect>, target: Option<Rect>) -> bool {
+fn os_move_over_main(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    window: u64,
+    container: egui::Id,
+    bar: Option<Rect>,
+    target: Option<Rect>,
+) -> Option<TabsDrag> {
     let host = WindowHost::of(ctx);
-    let Some(facts) = host.viewport_of(container).and_then(|viewport| host.facts(viewport)) else { return false };
+    let facts = host.viewport_of(container).and_then(|viewport| host.facts(viewport))?;
     let (last_key, moving_key) = (egui::Id::unique(("floating document place", window)), egui::Id::unique(("floating document moving", window)));
     let previous = ctx.data(|d| d.get_temp::<Rect>(last_key));
     ctx.data_mut(|d| d.insert_temp(last_key, facts.inner));
     // A move keeps the size; a resize or a wrap to the zoom is no move.
     let moved = previous.is_some_and(|before| before.min != facts.inner.min && (before.size() - facts.inner.size()).length() < 0.5);
-    let Some(primary_down) = app.services.primary_down.as_ref() else { return false };
-    let down = primary_down();
+    let down = app.services.primary_down.as_ref()?();
     // The OS may run the whole move between two of the app's passes (Windows draws no frame of the app while it
     // moves a window), so a move first seen with the button up ends at once.
     let moving = ctx.data(|d| d.get_temp::<bool>(moving_key).unwrap_or(false)) || moved;
-    if down || !moving {
-        ctx.data_mut(|d| d.insert_temp(moving_key, moving));
-        // Nothing wakes the app when the OS move ends: look again soon while it lasts.
-        if moving {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
-        return false;
+    if !moving {
+        ctx.data_mut(|d| d.insert_temp(moving_key, false));
+        return None;
     }
-    ctx.data_mut(|d| d.remove_temp::<bool>(moving_key));
-    let (Some(bar), Some(target), Some(main)) = (bar, target, host.facts(egui::ViewportId::ROOT)) else { return false };
-    let Some(pointer) = app.services.cursor_pos.as_mut().and_then(|cursor| cursor(ctx)) else { return false };
+    if down {
+        ctx.data_mut(|d| d.insert_temp(moving_key, true));
+        // Nothing wakes the app when the OS move ends, or when Ctrl goes down or up in it: look again soon while it lasts.
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    } else {
+        ctx.data_mut(|d| d.remove_temp::<bool>(moving_key));
+    }
+    let (bar, target, main) = (bar?, target?, host.facts(egui::ViewportId::ROOT)?);
+    let pointer = app.services.cursor_pos.as_mut().and_then(|cursor| cursor(ctx))?;
     // The pointer is in the main window's points; the release on the bar is where the move held the window.
     let on_bar = bar.translate(facts.inner.min.to_vec2()).expand(2.0).contains(main.inner.min + pointer.to_vec2());
-    on_bar && target.contains(pointer)
+    (on_bar && target.contains(pointer)).then_some(if down { TabsDrag::Held } else { TabsDrag::Dropped })
 }
 
-/// Whether this pass ends a move of the floating window `window` by its title bar (`bar`, in the window's points) with
-/// the pointer over `target`, the main window's tab strip in its points (`PhotocraftApp::dock_drop_rect`): the press on
-/// the bar notes where the window was, and the release, which the runtime adds once the OS move ends, docks when the
-/// window moved and the pointer is over the strip (#16415). A click on the bar, which moves nothing, docks nothing.
-fn dropped_on_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>) -> bool {
+/// Whether a move of the floating window `window` by its title bar (`bar`, in the window's points) has the pointer over
+/// `target`, the main window's tab strip in its points (`PhotocraftApp::dock_drop_rect`), and whether it ends there this
+/// pass: the press on the bar notes where the window was, and the release, which the runtime adds once the OS move ends,
+/// drops the window when it moved and the pointer is over the strip (#16415). A click on the bar, which moves nothing,
+/// drops nothing.
+fn dragged_over_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>) -> Option<TabsDrag> {
     let ctx = ui.ctx();
     let host = WindowHost::of(ctx);
-    let Some(facts) = host.facts(ctx.viewport_id()) else { return false };
+    let facts = host.facts(ctx.viewport_id())?;
     let key = egui::Id::unique(("floating document press", window));
-    let (pressed, released, pos) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.interact_pos()));
+    let (pressed, released, down, pos) =
+        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.primary_down(), i.pointer.interact_pos()));
     if pressed && pos.is_some_and(|p| bar.contains(p)) {
         ctx.data_mut(|d| d.insert_temp(key, facts.inner.min));
-        return false;
+        return None;
     }
-    if !released {
-        return false;
-    }
-    let Some(start) = ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(key)) else { return false };
-    let (Some(target), Some(main), Some(pos)) = (target, host.facts(egui::ViewportId::ROOT), pos) else { return false };
-    if start == facts.inner.min {
-        return false;
-    }
-    target.translate(main.inner.min.to_vec2()).contains(facts.inner.min + pos.to_vec2())
+    let (start, drag) = if released {
+        (ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(key))?, TabsDrag::Dropped)
+    } else if down {
+        let start = ctx.data(|d| d.get_temp::<egui::Pos2>(key))?;
+        // On macOS the OS runs the move and sends the app no pointer or key events, and a window move runs no pass:
+        // ask the main window, whose pass paints the frame, to look again soon for as long as the press lasts. (Where
+        // the framework adds the release on the first pass after the move starts, an extra pass would only end it sooner.)
+        if cfg!(target_os = "macos") {
+            ctx.request_repaint_after_for(std::time::Duration::from_millis(50), egui::ViewportId::ROOT);
+        }
+        (start, TabsDrag::Held)
+    } else {
+        return None;
+    };
+    let (target, main, pos) = (target?, host.facts(egui::ViewportId::ROOT)?, pos?);
+    let over = target.translate(main.inner.min.to_vec2()).contains(facts.inner.min + pos.to_vec2());
+    (start != facts.inner.min && over).then_some(drag)
 }
 
 /// Grows the floating window `window` by its tab row when the row appears and shrinks it by the row when the row goes,
@@ -2009,3 +2096,7 @@ mod new_tab_joins_floating_window_tests;
 #[cfg(test)]
 #[path = "screen_mode_return_active_document_tests.rs"]
 mod screen_mode_return_active_document_tests;
+
+#[cfg(test)]
+#[path = "floating_dock_option_tests.rs"]
+mod floating_dock_option_tests;

@@ -1068,10 +1068,14 @@ const TOOLS_HELP: [(&str, &str); 22] = [
 ];
 
 /// English hover text of the Workspace rows the window draws.
-const WORKSPACE_HELP: [(&str, &str); 6] = [
+const WORKSPACE_HELP: [(&str, &str); 7] = [
     ("autoCollapseIconPanels", "Closes expanded icon panels when you click outside them."),
     ("autoShowHiddenPanels", "Reveals hidden panels when the pointer reaches their edge of the workspace."),
     ("openDocumentsAsTabs", "Opens documents in tabs instead of separate floating windows."),
+    (
+        "enableFloatingDocumentWindowDocking",
+        "A floating document window dropped on the document tabs becomes a tab; hold Ctrl (Cmd on Mac) while dragging for the opposite.",
+    ),
     ("largeTabs", "Increases the size of document tabs."),
     ("enableNarrowOptionsBar", "Uses compact options bar controls to leave more room in the workspace."),
     ("rememberWorkspaceChanges", "Saves changes to the workspace layout so they can be restored at the next launch."),

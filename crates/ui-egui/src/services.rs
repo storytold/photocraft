@@ -585,6 +585,10 @@ pub type SaveWindowFn = Box<dyn FnMut(&mut dyn eframe::Storage, bool)>;
 /// the button going up ends the move (#16415).
 pub type PrimaryDownFn = Box<dyn Fn() -> bool + Send + Sync>;
 
+/// Whether the command key (Ctrl, Cmd on macOS) is down now, read from the OS, or `None` where the OS does not tell. A
+/// move of a floating document window runs in the OS, which gives the app no key events until it ends (#26018).
+pub type CommandDownFn = Box<dyn Fn() -> Option<bool> + Send + Sync>;
+
 /// Physical right mouse button or stylus barrel button down (Windows; read for brush resize).
 pub type RightButtonDownFn = Box<dyn Fn() -> bool + Send + Sync>;
 /// What the pen's barrel button did since the last frame (Windows; see `pen_barrel`).
@@ -788,6 +792,8 @@ pub struct Services {
     pub pen_barrel: Option<PenBarrelFn>,
     /// Physical primary mouse button currently down (Windows): ends an OS move of a floating document window.
     pub primary_down: Option<PrimaryDownFn>,
+    /// The command key (Ctrl, Cmd on macOS) currently down: reverses whether an OS move of a floating document window docks it.
+    pub command_down: Option<CommandDownFn>,
     /// Which end of the pen is in use, where the platform reports it outside the stylus feed
     /// (Windows: the feed carries no pen samples there). Read for the eraser-end tool switch.
     pub pen_end: Option<PenEndFn>,
