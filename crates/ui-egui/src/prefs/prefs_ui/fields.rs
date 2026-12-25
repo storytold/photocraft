@@ -866,14 +866,16 @@ fn transparency_gamut_page(rules: &mut BTreeMap<String, SettingRule>) {
 /// Preferences › Units & Rulers (#26003): the reference application's four groups and labels, which
 /// `dialogs::PageColumns` sets in two columns. The rows the app draws carry their hover text in `custom_rows.rs`.
 fn units_rulers_page(rules: &mut BTreeMap<String, SettingRule>) {
-    use super::custom_rows::{COLUMN_WIDTH, COLUMN_WIDTH_UNIT, GUTTER, GUTTER_UNIT, POINT_SIZE, PRINT_RESOLUTION, SCREEN_RESOLUTION};
+    use super::custom_rows::{
+        COLUMN_WIDTH, COLUMN_WIDTH_UNIT, GUTTER, GUTTER_UNIT, POINT_SIZE, PRINT_RESOLUTION, PRINT_RESOLUTION_UNIT, SCREEN_RESOLUTION, SCREEN_RESOLUTION_UNIT,
+    };
     const RESOLUTIONS: &str = "New Document Preset Resolutions";
     tweak(rules, "unitsAndRulers.rulers", |r| r.label("Rulers:").group("Units"));
     tweak(rules, "unitsAndRulers.typeUnits", |r| r.label("Type:").help("Units to use for type").group("Units"));
     tweak(rules, COLUMN_WIDTH, |r| r.label("Width:").group("Column Size").custom());
     tweak(rules, GUTTER, |r| r.label("Gutter:").group("Column Size").custom());
-    // Each number's row draws its unit beside it (#26005).
-    for unit in [COLUMN_WIDTH_UNIT, GUTTER_UNIT] {
+    // Each number's row draws its unit beside it (#26005, #26007).
+    for unit in [COLUMN_WIDTH_UNIT, GUTTER_UNIT, PRINT_RESOLUTION_UNIT, SCREEN_RESOLUTION_UNIT] {
         tweak(rules, unit, |r| r.hidden());
     }
     tweak(rules, PRINT_RESOLUTION, |r| r.label("Print Resolution:").group(RESOLUTIONS).custom());

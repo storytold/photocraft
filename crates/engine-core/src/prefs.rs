@@ -99,6 +99,20 @@ impl ColumnUnit {
         }
     }
 }
+choice!(
+    /// Units & Rulers › New Document Preset Resolutions: the unit a preset resolution's number is in (#26007).
+    PresetResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch
+);
+
+impl PresetResolutionUnit {
+    /// `value` of this unit in pixels per inch.
+    pub fn to_ppi(self, value: f64) -> f64 {
+        match self {
+            Self::PixelsPerInch => value,
+            Self::PixelsPerCentimeter => value * 2.54,
+        }
+    }
+}
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(
     /// General › Image Interpolation: the reference application's six methods in its order (#25919). Preserve Details
@@ -1444,10 +1458,17 @@ pub struct UnitsAndRulers {
     pub column_width_unit: ColumnUnit,
     /// The unit Preferences shows Column Size › Gutter in; the gutter itself stays in points.
     pub gutter_unit: ColumnUnit,
+    /// New Document Preset Resolutions › Print Resolution, a number in `print_resolution_unit`.
     #[serde(deserialize_with = "preset_resolution")]
     pub print_resolution: f64,
+    /// New Document Preset Resolutions › Screen Resolution, a number in `screen_resolution_unit`.
     #[serde(deserialize_with = "preset_resolution")]
     pub screen_resolution: f64,
+    /// The unit of `print_resolution`. A new unit keeps the number, so 300 pixels/inch become 300 pixels/centimeter.
+    pub print_resolution_unit: PresetResolutionUnit,
+    /// The unit of `screen_resolution`, for the New Document presets only: View › Print Size and View › Actual Size
+    /// read the number as pixels/inch.
+    pub screen_resolution_unit: PresetResolutionUnit,
     pub point_size: PointSize,
     /// View › Rulers as last set: written when the user toggles the rulers and applied at
     /// launch, so new and opened documents show them as Photoshop does. Set from the View
@@ -1493,6 +1514,8 @@ impl Default for UnitsAndRulers {
             gutter_unit: ColumnUnit::Points,
             print_resolution: 300.0,
             screen_resolution: 72.0,
+            print_resolution_unit: PresetResolutionUnit::PixelsPerInch,
+            screen_resolution_unit: PresetResolutionUnit::PixelsPerInch,
             point_size: PointSize::PostScript,
             show_rulers: false,
         }

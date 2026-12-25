@@ -1190,6 +1190,8 @@ pub(crate) mod move_background_prompt;
 #[cfg(test)]
 mod new_brush_sampled_name_tests;
 pub mod new_doc_ui;
+#[cfg(test)]
+mod new_document_resolution_units_tests;
 pub mod new_group_ui;
 pub mod new_guide_ui;
 pub mod new_layer_ui;

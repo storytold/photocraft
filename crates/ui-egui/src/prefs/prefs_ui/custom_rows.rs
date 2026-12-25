@@ -81,6 +81,8 @@ pub(super) const COLUMN_WIDTH_UNIT: &str = "unitsAndRulers.columnWidthUnit";
 pub(super) const GUTTER_UNIT: &str = "unitsAndRulers.gutterUnit";
 pub(super) const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
 pub(super) const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
+pub(super) const PRINT_RESOLUTION_UNIT: &str = "unitsAndRulers.printResolutionUnit";
+pub(super) const SCREEN_RESOLUTION_UNIT: &str = "unitsAndRulers.screenResolutionUnit";
 pub(super) const POINT_SIZE: &str = "unitsAndRulers.pointSize";
 const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
@@ -254,7 +256,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
             COLUMN_WIDTH | GUTTER => column_size_row(ui, draft, key),
-            PRINT_RESOLUTION | SCREEN_RESOLUTION => units_rulers_number_row(ui, draft, key),
+            PRINT_RESOLUTION | SCREEN_RESOLUTION => preset_resolution_row(ui, draft, key),
             POINT_SIZE => point_size_rows(ui, draft),
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
             CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
@@ -905,18 +907,42 @@ fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
+/// New Document Preset Resolutions › Print or Screen Resolution: the number and the unit it is in (#26007). A new unit
+/// keeps the number.
+fn preset_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
+    use prefs::PresetResolutionUnit;
     let Some(range) = prefs::range(key) else { return };
     let defaults = prefs::UnitsAndRulers::default();
-    let (label, default, tip) = match key {
-        PRINT_RESOLUTION => (tl!("Print Resolution"), defaults.print_resolution, tl!("Set the resolution for new document presets destined for print")),
-        _ => (tl!("Screen Resolution"), defaults.screen_resolution, tl!("Set the resolution for new document presets destined for the screen")),
+    let (unit_key, label, unit_label, default, tip) = match key {
+        PRINT_RESOLUTION => (
+            PRINT_RESOLUTION_UNIT,
+            tl!("Print Resolution"),
+            tl!("Print Resolution Unit"),
+            defaults.print_resolution,
+            tl!("Set the resolution for new document presets destined for print"),
+        ),
+        _ => (
+            SCREEN_RESOLUTION_UNIT,
+            tl!("Screen Resolution"),
+            tl!("Screen Resolution Unit"),
+            defaults.screen_resolution,
+            tl!("Set the resolution for new document presets destined for the screen"),
+        ),
     };
     let stored = draft.get(key).unwrap_or(default);
-    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3, Some(tip)) {
-        let value = if value == 0.0 { 0.0 } else { value };
-        draft.set(key, &value);
-    }
+    let unit: PresetResolutionUnit = draft.get(unit_key).unwrap_or_default();
+    let entries =
+        [Entry::new(PresetResolutionUnit::PixelsPerInch, tl!("Pixels/Inch")), Entry::new(PresetResolutionUnit::PixelsPerCentimeter, tl!("Pixels/Centimeter"))];
+    Row::new().show(ui, |ui, _| {
+        if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3, Some(tip)) {
+            let value = if value == 0.0 { 0.0 } else { value };
+            draft.set(key, &value);
+        }
+        let picked = Select::new(unit_label, Bind::given(unit), &entries).sizing(Sizing::Content).tooltip(tip).show(ui);
+        if let Some(next) = picked.events.committed() {
+            draft.set(unit_key, next);
+        }
+    });
 }
 
 /// Column Size › Width or Gutter: the number in the field's own unit and the unit beside it (#26005). The stored value
