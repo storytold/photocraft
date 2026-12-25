@@ -1862,6 +1862,12 @@ impl StrokeRenderer {
         {
             src[..4].copy_from_slice(&inks);
         }
+        // Likewise a colour picked as Lab in a Lab target, which sRGB would clip (#28551).
+        if fmt.mode == ColorMode::Lab
+            && let Some(lab) = b.picked_lab_samples([b.color[0], b.color[1], b.color[2]])
+        {
+            src[..3].copy_from_slice(&lab);
+        }
         // One targeted component takes its level as it is stored (#28557).
         if let Some(level) = b.stored_level(b.color) {
             src[..nc].fill(level);
