@@ -1699,6 +1699,36 @@ fn legacy_file_with_both_object_lists_repairs_the_stale_one() {
     assert_eq!(before.path(&["1", "1"]).and_then(E::as_array).and_then(|s| s.first()), slots.first(), "the numbered object changes not at all");
 }
 
+/// #29151: capitalized words kept whole are only in the paragraph runs of a numbered object. A file
+/// whose block has only the older Photoshop's objects has none, so the save gives the object it
+/// writes for the layer the paragraph runs, and the setting is read back.
+#[test]
+fn capitalized_words_off_are_kept_in_a_block_with_only_the_older_objects() {
+    use crate::engine_data::Value as E;
+    use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
+    let prev = photoshop_era_txt2(&["AVA", "Two"]);
+    let mut layers = [styled("AVA", CharStyle::default()), styled("Two", CharStyle::default())];
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    layers[1].paragraphs = vec![ParagraphRun { len: 3, style: off }];
+    // The unedited layers keep the file's bytes: nothing needs the numbered objects.
+    assert_eq!(crate::psd::build_txt2(&[(0, &layers[0])], Some(&prev)), prev);
+
+    let block = crate::psd::build_txt2(&[(0, &layers[0]), (1, &layers[1])], Some(&prev));
+    let out = crate::psd::parse_txt2(&block).unwrap();
+    let flag = |slot: usize| {
+        let runs = out.path(&["1", "1"]).and_then(E::as_array).and_then(|s| s.get(slot)).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array);
+        runs.map(|runs| runs.iter().map(|r| r.path(&["0", "0", "5", "15"]).and_then(E::as_bool)).collect::<Vec<_>>())
+    };
+    assert_eq!(flag(1), Some(vec![Some(false)]), "the layer that turned them off");
+    assert!(flag(0).is_none_or(|f| f.iter().all(|v| *v != Some(false))), "the other layer is not touched");
+
+    let tysh = crate::psd::set_text_index(&crate::psd::build_tysh(&layers[1], 72.0, None).unwrap(), 1).unwrap();
+    let mut opened = styled("Two", CharStyle::default());
+    opened.paragraphs = vec![ParagraphRun { len: 3, style: ParagraphStyle::default() }];
+    crate::psd::apply_txt2(&mut opened, &tysh, &out);
+    assert!(!opened.paragraph_runs()[0].style.hyphenate_capitalized, "the setting is read back");
+}
+
 /// #23443: a block holding only the older Photoshop's objects (no numbered `/1 /1` list) is
 /// written back byte for byte by an unedited save: it isn't given a numbered stub per layer.
 #[test]

@@ -109,3 +109,37 @@ fn the_switch_of_a_document_from_before_the_limits_stays() {
     assert!(!style.hyphenate);
     assert_eq!((style.hyphenate_word_size, style.hyphenation_zone, style.hyphenate_capitalized), (9, 12.5, false));
 }
+
+/// A release from before the limits rebuilt a layer's type data on a text edit but left the file's
+/// shared text block, with its own text, as it was. Capitalized words are only in that block, so
+/// the layer takes them from it when all its paragraphs agree.
+#[test]
+fn the_capitalized_words_setting_survives_a_text_edit_of_an_older_release() {
+    let file = through_psd(&document());
+    let wanted = limits(text_of(&file));
+    assert!(!wanted[0].1.hyphenate_capitalized);
+
+    let mut edited = file.clone();
+    let LayerContent::Text(t) = &mut edited.layers[0].content else { unreachable!() };
+    t.text.push('s');
+    t.runs.last_mut().unwrap().len += 1;
+    t.paragraphs.last_mut().unwrap().len += 1;
+    t.psd_raw = photocraft_text::psd::build_tysh(t, 72.0, None).map(std::sync::Arc::new);
+    let want = limits(text_of(&edited));
+
+    let old = photocraft_format::load_from_bytes(&saved_before_the_limits(&edited)).unwrap();
+    assert_eq!(limits(text_of(&old)), want);
+    assert_eq!(limits(text_of(&through_psd(&old))), want, "an unedited export keeps them");
+}
+
+/// A layer with no paragraphs (the default one) gets the limits of its kept data as well.
+#[test]
+fn a_layer_without_paragraphs_takes_the_limits_of_its_kept_data() {
+    let mut file = through_psd(&document());
+    let wanted = limits(text_of(&file));
+    let LayerContent::Text(t) = &mut file.layers[0].content else { unreachable!() };
+    t.paragraphs.clear();
+    let old = photocraft_format::load_from_bytes(&saved_before_the_limits(&file)).unwrap();
+    let style = &text_of(&old).paragraph_runs()[0].style;
+    assert_eq!(*style, ParagraphStyle { hyphenate: false, ..wanted[0].1.clone() });
+}

@@ -150,6 +150,9 @@ pub(super) fn points<'a>(content: &str, start: usize, ps: &ParagraphStyle, langu
         // another run (an opening parenthesis) doesn't decide the language of the letters.
         // Tags that name the same language (none and `en-US`) don't split the word.
         let mut part = ws;
+        // Whether the letters just before `part` (the alphabetic run it continues) start in capitals,
+        // followed along the word so no fragment looks back over the letters before it.
+        let mut run_capital: Option<bool> = None;
         for b in content[ws..i].char_indices().skip(1).map(|(b, _)| ws + b).chain(std::iter::once(i)) {
             let lang = ProofLang::from_tag(language(start + part));
             if b < i && ProofLang::from_tag(language(start + b)) == lang {
@@ -160,12 +163,14 @@ pub(super) fn points<'a>(content: &str, start: usize, ps: &ParagraphStyle, langu
                 // A fragment that continues a capitalized word's letters (a run in another
                 // language ends just before it) gets no point inside that word either: the fragment
                 // alone starts in lower case, so its own check would let them through.
-                let capital_run =
-                    !ps.hyphenate_capitalized && content[ws..part].chars().rev().take_while(|c| c.is_alphabetic()).last().is_some_and(char::is_uppercase);
+                let capital_run = !ps.hyphenate_capitalized && run_capital == Some(true);
                 let capital_end = if capital_run { content[part..b].find(|c: char| !c.is_alphabetic()).unwrap_or(b - part) } else { 0 };
                 // A point that would add letters before its hyphen can't be drawn.
                 let breaks = hyphen_opportunities_including_all_caps(&content[part..b], &limits, lang).into_iter().filter(|o| o.suffix.is_empty());
                 out.extend(breaks.filter_map(|o| at.get(o.at).copied()).filter(|c| *c >= capital_end).map(|c| start + part + c));
+            }
+            for c in content[part..b].chars() {
+                run_capital = if c.is_alphabetic() { run_capital.or(Some(c.is_uppercase())) } else { None };
             }
             part = b;
         }

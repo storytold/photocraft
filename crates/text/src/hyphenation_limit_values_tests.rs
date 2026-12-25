@@ -184,3 +184,67 @@ fn a_kept_text_block_follows_the_hyphenation_edit() {
     layer.text = "One\nTwo three".into();
     assert_eq!(crate::psd::keep_txt2(&[(0, &layer)], Some(&block)), block);
 }
+
+/// A layer whose paragraph run is too large to split cannot take its settings, which leaves every
+/// other layer's edit in the kept block, and its own old settings out of it (they would be read over
+/// the layer's new ones). The count tells the export to say so.
+#[test]
+fn a_layer_the_kept_block_cannot_take_does_not_stop_the_others() {
+    let text = "a\n".repeat(599) + "a";
+    let mut big = boxed(&text, 20.0, 100.0, ParagraphStyle::default());
+    let mut small = boxed("One", 20.0, 100.0, ParagraphStyle::default());
+    let block = crate::psd::build_txt2(&[(0, &big), (1, &small)], None);
+    // One run over all of the first layer's paragraphs, its properties too large to copy for each.
+    let mut file = crate::psd::parse_txt2(&block).unwrap();
+    let Some(E::Array(objects)) = file.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("text objects") };
+    let Some(E::Array(runs)) = objects[0].get_mut("0").and_then(|m| m.get_mut("5")).and_then(|p| p.get_mut("0")) else { panic!("paragraph runs") };
+    let mut run = runs[0].clone();
+    run.set("1", E::Int(runs.iter().filter_map(|r| r.get("1").and_then(E::as_i64)).sum()));
+    let Some(props) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|s| s.get_mut("5")) else { panic!("properties") };
+    for i in 0..130 {
+        props.set(&format!("{}", 100 + i), E::String("x".repeat(1000)));
+    }
+    *runs = vec![run];
+    let E::Dict(items) = &file else { panic!("a dictionary") };
+    let file = crate::engine_data::write_bare(items);
+
+    big.paragraphs = (0..600)
+        .map(|i| ParagraphRun { len: 2.min(text.len() - i * 2), style: ParagraphStyle { hyphenate_limit: 1 + (i as u32 % 2), ..Default::default() } })
+        .collect();
+    small.paragraphs[0].style.hyphenate_limit = 4;
+    let (kept, refused) = crate::psd::keep_txt2_counting(&[(0, &big), (1, &small)], Some(&file));
+    assert_eq!(refused, 1);
+    let paragraphs = |block: &[u8], slot: usize| {
+        let txt2 = crate::psd::parse_txt2(block).unwrap();
+        let object = &txt2.path(&["1", "1"]).and_then(E::as_array).unwrap()[slot];
+        object
+            .path(&["0", "5", "0"])
+            .and_then(E::as_array)
+            .unwrap()
+            .iter()
+            .map(|r| r.path(&["0", "0", "5"]).cloned().unwrap_or_else(E::dict))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paragraphs(&kept, 1)[0].get("13").and_then(E::as_i64), Some(4), "the other layer's edit is in the block");
+    let first = &paragraphs(&kept, 0)[0];
+    assert!(["9", "10", "11", "12", "13", "14", "15"].iter().all(|k| first.get(k).is_none()), "the refused layer's old settings are gone");
+    assert!(first.get("100").is_some(), "and nothing else of its run");
+    assert_eq!(crate::psd::keep_txt2(&[(0, &big), (1, &small)], Some(&file)), kept);
+}
+
+/// The import reads a limited number of paragraph runs, and capitalized words are only in them: a
+/// layer with more paragraphs than that gets fewer runs, and settings that differ between more
+/// pieces than the import reads are refused rather than lost past its limit.
+#[test]
+fn the_paragraph_runs_written_stay_within_what_the_import_reads() {
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    let text = "a\n".repeat(70_000);
+    let layer = boxed(&text, 20.0, 100.0, off.clone());
+    let runs = txt2_paragraphs(&crate::psd::build_txt2(&[(0, &layer)], None));
+    assert!(runs.len() <= 65_536, "the most the import reads");
+    assert!(runs.iter().all(|r| r.1.get("15").and_then(E::as_bool) == Some(false)), "every paragraph keeps the setting");
+
+    let mut mixed = layer.clone();
+    mixed.paragraphs = (0..70_000).map(|i| ParagraphRun { len: 2, style: ParagraphStyle { hyphenate_limit: 1 + i % 2, ..off.clone() } }).collect();
+    assert!(crate::psd::build_txt2_at(&[(0, &mixed)], None, 72.0).is_err());
+}

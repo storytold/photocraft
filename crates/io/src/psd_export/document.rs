@@ -222,7 +222,13 @@ fn export_supported_document(
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
         photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi).unwrap_or_else(|e| {
             ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
-            photocraft_text::psd::keep_txt2(&text_layers, previous.as_deref())
+            let (block, refused) = photocraft_text::psd::keep_txt2_counting(&text_layers, previous.as_deref());
+            if refused > 0 {
+                ex.warnings.push(format!(
+                    "the hyphenation settings of {refused} type layer(s) were not written to the file's text block: the paragraph runs are too large or too many to split"
+                ));
+            }
+            block
         })
     });
     // Only add a names-only block to layered PSD/PSB saves with Maximize Compatibility on.

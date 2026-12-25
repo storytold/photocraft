@@ -24,13 +24,15 @@ pub(crate) fn parse_txt2(data: &[u8]) -> Option<E> {
 }
 
 /// Gives `layer` the limits its `psd_raw` and `txt2` hold, as far as they still describe its
-/// text. The Hyphenate switch the layer has stays.
+/// text. The Hyphenate switch the layer has stays. A layer without paragraphs (the default
+/// paragraph) is given them when a limit is not the default.
 pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>) {
     let Some(raw) = layer.psd_raw.clone() else { return };
-    if layer.paragraphs.is_empty() {
-        return;
-    }
     let Some(tysh) = parse_tysh(&raw) else { return };
+    let was_empty = layer.paragraphs.is_empty();
+    if was_empty {
+        layer.paragraphs = layer.paragraph_runs();
+    }
     if let Some(D::RawData(data)) = tysh.text.get("EngineData")
         && let Ok(engine) = ed::parse(data)
     {
@@ -41,9 +43,20 @@ pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>) {
         engine_limits(layer, &engine, txt);
     }
     if let Some(txt2) = txt2
-        && let Some((text, runs)) = txt2_paragraph_runs(layer, &tysh, txt2)
+        && let Some((text, runs)) = txt2_paragraph_runs(&tysh, txt2)
     {
-        txt2_limits(layer, text, runs);
+        let own_text = |t: &str| t.strip_suffix('\r').unwrap_or(t).replace('\r', "\n") == layer.text;
+        if own_text(text) {
+            txt2_limits(layer, text, runs);
+        } else {
+            // A text edit of a release from before the limits left the file's own text in this
+            // block, so its paragraphs cannot be matched to the layer's. Capitalized words are in
+            // no other place: when every paragraph says the same, the whole layer takes it.
+            txt2_capitalized(layer, runs);
+        }
+    }
+    if was_empty && layer.paragraphs.iter().all(|r| r.style == ParagraphStyle::default()) {
+        layer.paragraphs.clear();
     }
 }
 
@@ -156,18 +169,29 @@ fn engine_limits(layer: &mut TextLayer, engine: &E, txt: Option<String>) {
 }
 
 /// The text and paragraph runs (`/5 /0`) of the numbered `Txt2` object that `tysh`'s `TextIndex`
-/// names, when its text is the layer's.
-fn txt2_paragraph_runs<'a>(layer: &TextLayer, tysh: &craft_psd::text::envelope::TySh, txt2: &'a E) -> Option<(&'a str, &'a [E])> {
+/// names.
+fn txt2_paragraph_runs<'a>(tysh: &craft_psd::text::envelope::TySh, txt2: &'a E) -> Option<(&'a str, &'a [E])> {
     let index = match tysh.text.get("TextIndex") {
         Some(D::Integer(i)) => usize::try_from(*i).ok()?,
         _ => return None,
     };
     let model = txt2.path(&["1", "1"]).and_then(E::as_array)?.get(index)?.get("0")?;
-    let text = model.get("0").and_then(E::as_str)?;
-    if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") != layer.text {
-        return None;
+    Some((model.get("0").and_then(E::as_str)?, model.path(&["5", "0"]).and_then(E::as_array)?))
+}
+
+/// Capitalized words (`/15`, on when a run lacks it) of the `Txt2` paragraph runs `runs` for the
+/// whole layer, when every run says the same.
+fn txt2_capitalized(layer: &mut TextLayer, runs: &[E]) {
+    if runs.len() > MAX_RUNS {
+        return;
     }
-    Some((text, model.path(&["5", "0"]).and_then(E::as_array)?))
+    let flags: Vec<bool> = runs.iter().map(|r| r.path(&["0", "0", "5", "15"]).and_then(E::as_bool).unwrap_or(true)).collect();
+    let Some(&first) = flags.first() else { return };
+    if flags.iter().any(|f| *f != first) {
+        return;
+    }
+    let segs = [(layer.text.len().max(1), Some(&first))];
+    layer.paragraphs = overlay(std::mem::take(&mut layer.paragraphs), &segs, |style, on| style.hyphenate_capitalized = *on);
 }
 
 /// The limits (`/10` to `/15`) of the `Txt2` paragraph runs `runs` over the layer's paragraphs; a
