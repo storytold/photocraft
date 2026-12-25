@@ -598,7 +598,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let opens = FLYOUTS_OPEN;
     // The rail takes its current tool as the last one used in its group. A shown tool that isn't the selected one is no
     // choice of the user's, so what the rail reports as last used is dropped then.
-    let shows_selected = current == app.ui.tool;
+    // While the comparison stands on the Hand, that is its own pick, not the user's: the keyboard path remembers the tool it
+    // gives back (`tool_memory::selected`).
+    let shows_selected = current == app.ui.tool && !crate::canvas::compare_split::on(app);
     let (show_more, ..) = shown(app);
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);

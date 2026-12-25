@@ -391,7 +391,26 @@ fn what_reaches_past_the_canvas_does_not_show_in_the_added_area() {
     };
     let outside = Rect::new(82, 20, 98, 40);
     let across = Rect::new(30, 20, 98, 40);
+    // A shape's stored pixels end at the canvas, so what runs past it is in its path alone; a type layer's reach past it.
+    let shape = || {
+        let mut shape = photocraft_doc::ShapeLayer {
+            path: photocraft_vector::shapes::rect(40.0, 10.0, 60.0, 30.0),
+            fill: Some(Fill::Solid(Color::rgba(0.0, 1.0, 0.0, 1.0))),
+            ..Default::default()
+        };
+        crate::vector_cmds::refresh_shape(&Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8), &mut shape);
+        Layer::new("Shape", LayerContent::Shape(shape))
+    };
+    let text = |at: Rect| {
+        let mut surface = Surface::new(PixelFormat::RGBA8);
+        surface.fill_rect(at, &GREEN);
+        Layer::new("Type", LayerContent::Text(photocraft_doc::TextLayer { cache: Some(surface), ..Default::default() }))
+    };
     let cases = [
+        ("a shape across the edge", shape()),
+        ("a shape with a shadow", Layer { effects: shadow.clone(), ..shape() }),
+        ("type across the edge", text(across)),
+        ("type with a shadow", Layer { effects: shadow.clone(), ..text(Rect::new(30, 20, 78, 40)) }),
         ("a shadow from outside", Layer { effects: shadow.clone(), ..raster(outside) }),
         ("pixels across the edge", raster(across)),
         ("a vector mask", Layer { vector_mask: path(), ..raster(across) }),

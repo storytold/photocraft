@@ -224,16 +224,22 @@ fn keep_as_opened(doc: &mut Document) {
     });
 }
 
-/// Whether a fill, or the pixels or effects of a pixel layer, can show outside `canvas`.
+/// Whether a fill, or the pixels or effects of a pixel, shape, type or smart object layer, can show outside `canvas`.
+/// A shape's stored pixels end at the canvas, so its path with the stroke says where it reaches; a type or smart object
+/// layer's stored pixels do.
 fn reaches_past(l: &Layer, canvas: Rect) -> bool {
+    let beyond = |r: Rect| r.intersect(&canvas) != r;
     match &l.content {
         LayerContent::Fill(_) => true,
         LayerContent::Raster(surf) => {
-            let pixels = photocraft_compose::bounds::content_bounds(surf);
             photocraft_compose::effects::has_effects(l)
                 || !surf.format().alpha
                 || surf.default_pixel().last().is_some_and(|a| *a > 0.0)
-                || pixels.intersect(&canvas) != pixels
+                || beyond(photocraft_compose::bounds::content_bounds(surf))
+        }
+        LayerContent::Shape(shape) => photocraft_compose::effects::has_effects(l) || photocraft_compose::shape_bounds(shape).is_some_and(beyond),
+        LayerContent::Text(_) | LayerContent::Smart(_) => {
+            photocraft_compose::effects::has_effects(l) || l.surface().is_some_and(|surf| beyond(photocraft_compose::bounds::content_bounds(surf)))
         }
         _ => false,
     }

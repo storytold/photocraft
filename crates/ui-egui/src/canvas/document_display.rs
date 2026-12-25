@@ -563,8 +563,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
+        let scroll_bar = scroll_bar_thickness(app, ui);
         if primary && app.session.active_index() == Some(idx) {
-            let canvas = super::compare_split::CompareCanvas { rect: body.rect, view: &space.view, output, label: &label, grid: checker.is_some() };
+            let canvas = super::compare_split::CompareCanvas { rect: body.rect, view: &space.view, output, label: &label, grid: checker.is_some(), scroll_bar };
             let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
             super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
         }

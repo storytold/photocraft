@@ -266,6 +266,68 @@ fn it_waits_for_an_open_edit() {
 }
 
 #[test]
+fn quick_mask_options_stay_shut_while_it_is_on() {
+    let mut h = harness();
+    h.state_mut().run("select.all", json!({})).unwrap();
+    h.state_mut().run("select.editInQuickMaskMode", json!({})).unwrap();
+    h.run_steps(2);
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    assert!(on(h.state()), "it starts in Quick Mask");
+    // OK of the dialog runs `channel.options`, which is held back: what was set in it would be gone.
+    for channel in [json!("quickMask"), json!(0)] {
+        assert!(crate::channel_options_ui::open(h.state_mut(), &channel).is_none());
+    }
+    assert!(crate::channel_options_ui::open_new_channel(h.state_mut()).is_err());
+    assert!(crate::channel_options_ui::open_new_spot(h.state_mut()).is_none());
+    assert!(!h.state().dialog_open() && h.state().ui.status_error, "no dialog opens, and the status line says why");
+    invoke(&mut h, COMMAND, json!({"on": false})).unwrap();
+    assert!(crate::channel_options_ui::open(h.state_mut(), &json!("quickMask")).is_some(), "it opens again once the comparison is off");
+}
+
+#[test]
+fn the_line_at_the_right_edge_stays_clear_of_the_scroll_bar_and_can_be_dragged_back() {
+    let mut h = harness();
+    invoke(&mut h, COMMAND, json!({"position": 1.0})).unwrap();
+    let canvas = canvas(&h);
+    let bar = h
+        .query_all_by_role(Role::ScrollBar)
+        .map(|node| node.rect())
+        .filter(|rect| rect.height() > rect.width() && rect.right() >= canvas.right() - 1.0)
+        .map(|rect| rect.left())
+        .fold(canvas.right(), f32::min);
+    assert!(bar < canvas.right() - 1.0, "the vertical scroll bar lies inside the canvas's right edge");
+    // The line's band ends where the bar begins, so a press there is the line's and not the bar's.
+    let from = Pos2::new(bar - 4.0, canvas.bottom() - 80.0);
+    pointer(&mut h, from);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal, "the line is there to grab");
+    drag(&mut h, from, from - vec2(200.0, 0.0));
+    assert!(position(&h) < 1.0 - 100.0 / f64::from(canvas.width()), "dragged back from the right edge: {}", position(&h));
+}
+
+#[test]
+fn the_opened_image_of_a_duotone_document_is_drawn_through_its_inks_as_the_current_one_is() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
+    app.run("image.mode.grayscale", json!({})).unwrap();
+    let ink = json!({"name": "Red", "color": "#ff0000", "curve": [[0, 0], [100, 100]]});
+    app.run("image.mode.duotone", json!({"type": "monotone", "inks": [ink]})).unwrap();
+    let duotone = Arc::new(photocraft_doc::Document::clone(&app.session.active().unwrap().doc));
+    let [red, green, ..] = photocraft_compose::flatten(&duotone).px[0];
+    assert!((red - green).abs() < 0.01, "stored, the document is plain grey");
+
+    let ctx = h.ctx.clone();
+    let shown = crate::canvas::compare_split::displayed(&ctx, duotone.clone());
+    let [red, green, ..] = photocraft_compose::flatten(&shown).px[0];
+    assert!(red > green + 0.1, "drawn through the red ink, as the canvas draws the current image: {red} {green}");
+    assert!(Arc::ptr_eq(&shown, &crate::canvas::compare_split::displayed(&ctx, duotone)), "kept for the next pass");
+
+    let plain = Arc::new(photocraft_doc::Document::clone(&h.state().session.documents()[0].doc));
+    assert!(Arc::ptr_eq(&plain, &crate::canvas::compare_split::displayed(&ctx, plain.clone())), "another mode is drawn as it is");
+}
+
+#[test]
 fn picking_hand_again_does_not_bring_it_back() {
     let mut h = compared();
     for tool in [Tool::Eraser, Tool::Hand] {

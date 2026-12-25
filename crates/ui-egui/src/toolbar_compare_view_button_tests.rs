@@ -248,3 +248,22 @@ fn a_toolbar_preset_leaves_the_flag_as_it_is() {
     let out = to.run("edit.toolbar", json!({"loadPreset": {"data": preset}})).unwrap();
     assert_eq!((stored(&to), &out[FLAG]), (false, &json!(false)));
 }
+
+#[test]
+fn a_comparison_leaves_the_tool_the_hand_slot_remembers_alone() {
+    use crate::Tool;
+    let mut h = app_harness(app());
+    // Rotate View stands in the Hand's slot; the Brush is in hand.
+    crate::tool_memory::select(h.state_mut(), Tool::RotateView);
+    h.run_steps(4);
+    crate::tool_memory::select(h.state_mut(), Tool::Brush);
+    h.run_steps(4);
+    assert!(h.state().ui.group_tools.contains(&Tool::RotateView), "the slot remembers Rotate View");
+    click(&mut h);
+    assert!(on(h.state()) && h.state().ui.tool == Tool::Hand, "the comparison stands on the Hand");
+    h.run_steps(4);
+    click(&mut h);
+    assert!(!on(h.state()) && h.state().ui.tool == Tool::Brush, "the Brush comes back");
+    let slot = &h.state().ui.group_tools;
+    assert!(slot.contains(&Tool::RotateView) && !slot.contains(&Tool::Hand), "the slot still holds Rotate View: {slot:?}");
+}
