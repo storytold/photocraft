@@ -387,6 +387,7 @@ impl eframe::App for PhotocraftApp {
             crate::menus::clipboard_text_may_be_newer(self);
         }
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
+        crate::canvas::paint_tool::note_editing(ctx);
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
         shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
