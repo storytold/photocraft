@@ -57,6 +57,7 @@ fn the_extras_key_hides_the_marks_of_the_open_edit() {
     h.state_mut().run("type.create", json!({"text": "One Two", "x": 50, "y": 100, "size": 48})).unwrap();
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     let extras = h.state().ui.view.extras;
+    let layer = LayerId(h.state().ui.text_edit.as_ref().expect("the edit is open").layer);
     let command = Modifiers::CTRL | Modifiers::COMMAND;
     let selection = |h: &H| h.state().ui.text_edit.as_ref().map(|edit| (edit.anchor, edit.caret));
 
@@ -79,6 +80,17 @@ fn the_extras_key_hides_the_marks_of_the_open_edit() {
 
     press(&mut h, command, Key::H);
     assert_eq!(marks(&mut h), (false, false), "with a bare caret the line goes");
+    let text = |h: &H| h.state().session.active().and_then(|st| st.doc.layer(layer)).map(|l| format!("{:?}", l.content));
+    let typed = text(&h);
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_ne!(text(&h), typed, "Undo took the typing back");
+    assert_eq!(marks(&mut h), (false, true), "a text change by Undo shows the line");
+    press(&mut h, command, Key::H);
+    assert_eq!(marks(&mut h), (false, false), "hidden again");
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.redo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(marks(&mut h), (false, true), "a text change by Redo shows the line");
     crate::type_tool::commit(h.state_mut());
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     select(&mut h, 0, 4);

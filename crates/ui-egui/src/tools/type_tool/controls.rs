@@ -111,6 +111,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if ed.mask {
         type_mask_tint(app, ui, canvas, id, output);
     }
+    super::edit_marks::sync(app, id);
     if !transform_shown {
         outline(app, ui, canvas, id);
     }
