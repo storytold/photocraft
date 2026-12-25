@@ -628,6 +628,24 @@ fn a_gradient_keeps_its_layout_when_the_canvas_grows() {
     }
 }
 
+/// A gradient of a CMYK document mixes the inks of its stops, in "before" as in the opened image.
+#[test]
+fn a_cmyk_gradient_keeps_its_ink_mix_when_the_canvas_grows() {
+    let ink = |c: [f32; 4]| Color { mode: ColorMode::Cmyk, c, alpha: 1.0 };
+    let stops = vec![(0.0, ink([1.0, 0.0, 0.0, 0.0])), (1.0, ink([0.0, 0.0, 1.0, 0.0]))];
+    let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Cmyk, SampleType::U8);
+    doc.layers.push(Layer::new("Gradient", LayerContent::Fill(Fill::gradient(stops, 0.0, 1.0, GradientStyle::Linear, false))));
+    let opened = photocraft_compose::flatten(&doc);
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"}));
+    let was = photocraft_compose::flatten(&before(&s));
+    for x in 0..80 {
+        let (from, to) = (opened.px[30 * 80 + x], was.px[30 * 100 + x]);
+        assert!(from.iter().zip(to).all(|(a, b)| (a - b).abs() < 0.01), "column {x} is {to:?}, opened as {from:?}");
+    }
+}
+
 /// A file's own pixels of a fill layer stay in "before" while the canvas does not grow, as in the current image.
 #[test]
 fn a_smaller_canvas_keeps_the_stored_pixels_of_a_fill() {

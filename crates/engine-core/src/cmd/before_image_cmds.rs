@@ -170,13 +170,15 @@ impl BeforeImage {
             steps.push(&node.step);
             from = node.parent;
         }
+        // A tile that failed in an earlier attempt is no new failure, and what is made from its zeros looks healthy.
+        let source = held.as_ref().filter(|p| p.at.0 == from.0).map_or(&self.opened, |p| &p.doc);
+        if let Err(error) = source.scratch_health() {
+            self.release();
+            return Err(EngineError::Other(error));
+        }
         let (mut doc, background) = match held {
             Some(p) if p.at.0 == from.0 => {
                 if steps.is_empty() {
-                    if let Err(error) = p.doc.scratch_health() {
-                        self.release();
-                        return Err(EngineError::Other(error));
-                    }
                     return Ok(p.doc);
                 }
                 ((*p.doc).clone(), p.background)
@@ -296,8 +298,8 @@ fn fill_needs_pixels(l: &Layer) -> bool {
 }
 
 /// Replaces the fill by its pixels inside `canvas`, laid out as the compositor lays it out for the layer with its masks,
-/// which the layer keeps. It is drawn in bands, after the memory check for the pixels it makes. Past the render limit it
-/// stays a fill.
+/// which the layer keeps. It is drawn in bands, after the memory check for the pixels it makes, so no size of canvas
+/// leaves it a fill whose layout a canvas change would move.
 fn rasterize_fill(
     l: &mut Layer,
     canvas: Rect,
@@ -306,7 +308,7 @@ fn rasterize_fill(
     space: photocraft_compose::pattern::PatternSpace,
 ) -> Result<()> {
     let pixels = u64::from(canvas.width()) * u64::from(canvas.height());
-    if pixels == 0 || pixels > photocraft_compose::MAX_RENDER_PIXELS {
+    if pixels == 0 {
         return Ok(());
     }
     let LayerContent::Fill(fill) = &l.content else { return Ok(()) };
@@ -316,11 +318,27 @@ fn rasterize_fill(
     crate::memory_gate::ensure("show the opened image", pixels.saturating_mul(channels * 4).saturating_add(band.saturating_mul(16 + channels * 4)))?;
     let mut px = Surface::new(fmt);
     let mut values: Vec<f32> = Vec::new();
-    photocraft_compose::render_fill_content_bands(l, fill, canvas, patterns, space, &mut |rows, buf| {
-        values.clear();
-        values.extend(buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)));
-        px.write_region(rows, &values);
-    });
+    if fmt.mode == ColorMode::Cmyk && !matches!(fill, Fill::Pattern { .. }) {
+        // The compositor mixes the inks of the stops, not their RGB colours.
+        let frame = photocraft_compose::fill_frame(l, canvas);
+        let height = photocraft_compose::band_rows_for(canvas.width(), 0);
+        let mut y = canvas.y0;
+        while y < canvas.y1 {
+            let rows = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(height).min(canvas.y1));
+            if let Some(inks) = photocraft_compose::gradient_fill::render_cmyk_fill(fill, rows, frame, fmt.sample) {
+                let inks = if inks.format() == fmt { inks } else { inks.convert(fmt) };
+                inks.read_region_into(rows, &mut values);
+                px.write_region(rows, &values);
+            }
+            y = rows.y1;
+        }
+    } else {
+        photocraft_compose::render_fill_content_bands(l, fill, canvas, patterns, space, &mut |rows, buf| {
+            values.clear();
+            values.extend(buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)));
+            px.write_region(rows, &values);
+        });
+    }
     px.prune();
     l.content = LayerContent::Raster(px);
     l.fill_cache = None;
