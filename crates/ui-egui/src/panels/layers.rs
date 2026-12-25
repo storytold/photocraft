@@ -504,3 +504,7 @@ mod rename_show_panel_tests;
 #[cfg(test)]
 #[path = "layers_remove_wait_paint_tests.rs"]
 mod remove_wait_paint_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_collapsed_group_tests.rs"]
+mod rename_collapsed_group_tests;

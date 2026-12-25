@@ -754,6 +754,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             }
             crate::panel_docking::show_over_hidden(app, "layers").map_err(EngineError::Other)?;
             app.layers_rename = Some(id);
+            // The name field needs the layer's row: its closed groups open and the row scrolls into view (#28448).
+            app.pending_reveal = Some((id, craft::layers::ui::panel::Groups::Open));
             Ok(Value::Null)
         })()),
         // With the work path selected in the Paths panel, Clear deletes it, not the layer's pixels (#29600).
