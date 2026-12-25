@@ -34,6 +34,7 @@ mod display;
 pub(crate) mod document_area;
 pub(crate) mod document_display;
 pub(crate) mod document_windows;
+pub(crate) mod drag_picture;
 mod eyedropper_tool;
 pub(crate) mod filter_preview;
 pub mod gpu_canvas;
