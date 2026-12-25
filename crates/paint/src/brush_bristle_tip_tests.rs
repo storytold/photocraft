@@ -64,6 +64,10 @@ fn the_bristle_settings_change_the_stroke_as_measured() {
     let end = |m: &CoverageMap| (0..800).rev().find(|&x| (0..400).any(|y| m.get(x, y) > 0.1)).unwrap_or(0);
     let soft = line(&brush(BristleTip { stiffness: 0.01, ..FLAT }, 80.0), None);
     assert!(end(&soft) + 10 < end(&base) && ink(&soft) > ink(&base), "{} {}", end(&soft), end(&base));
+    // The hairlines of the largest tip are lines, not rows of dots.
+    let large = line(&brush(FLAT, MAX_BRISTLE_SIZE), None);
+    let inks: Vec<f32> = (300..500).map(|x| (0..400).map(|y| large.get(x, y)).sum()).collect();
+    assert!(inks.iter().all(|i| *i > 0.5 * inks[0]) && inks[0] > 5.0, "{inks:?}");
     // Wide spacing prints the tip apart.
     let prints = line(&BrushSettings { spacing: 1.0, ..brush(FLAT, 80.0) }, None);
     let gaps = (150..650).filter(|&x| (0..400).all(|y| prints.get(x, y) == 0.0)).count();

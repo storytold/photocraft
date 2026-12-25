@@ -2281,7 +2281,7 @@ fn other_tips_keep_the_stored_transfer_check_with_pressure_for_opacity() {
 /// #28359: a bristle tip is set by command, takes the closest value of one out of range, and is no dual tip.
 #[test]
 fn a_bristle_tip_is_set_by_command_within_its_ranges() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("tools.setBrush", json!({"size": 1000, "tip": {"bristle": {"shape": "flatFan", "density": 0.2, "length": 9}}})).unwrap();
     s.execute("tools.setBrush", json!({"tip": {"bristle": {"density": -1}}})).unwrap();
     let tip = *s.tools.brush.tip.bristles().expect("a bristle tip");

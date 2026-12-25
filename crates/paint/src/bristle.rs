@@ -106,6 +106,8 @@ const PLACE_SEED: u64 = 0x6272_6973_746C_6531;
 const NO_PEN_PRESSURE: f32 = 0.8;
 /// The thinnest bristle's radius in document pixels, so a hairline stays visible (and passes the Pencil's threshold).
 const MIN_RADIUS_PX: f32 = 0.6;
+/// Up to this Spacing the bristles draw lines rather than prints.
+const LINE_SPACING: f32 = 0.05;
 const PRINT_SIDES: (f32, f32) = (32.0, 512.0);
 
 /// The bristles of a tip. Its Size, Angle and Spacing are the brush's own.
@@ -170,14 +172,27 @@ impl BristleTip {
         tile
     }
 
+    /// The radius of one bristle's dot, in document pixels, for a brush `size` pixels wide.
+    fn dot_radius(self, size: f32) -> f32 {
+        let brush_radius = size / 2.0;
+        // The bristles of a pointed brush lie closer together and close the stroke.
+        let min = if self.shape.is_point() { 1.4 * MIN_RADIUS_PX } else { MIN_RADIUS_PX };
+        (0.06 * self.thickness * brush_radius).max(min) + 0.02 * (1.0 - self.stiffness).powi(2) * brush_radius
+    }
+
+    /// The step between dabs, for a `spacing` in brush sizes that gives `step` pixels: at a small Spacing each bristle
+    /// draws a line, so the dots of a large, thin tip overlap (a mouse shrinks those of a point, too).
+    pub(crate) fn line_step(self, step: f64, size: f32, spacing: f32) -> f64 {
+        if spacing <= LINE_SPACING { step.min(f64::from(1.6 * self.clamped().dot_radius(size))) } else { step }
+    }
+
     fn draw(self, size: f32) -> GrayTile {
         let reach = self.shape.reach();
         let side = (2.0 * size * reach).ceil().clamp(PRINT_SIDES.0, PRINT_SIDES.1);
         // Texels per brush radius, and per document pixel.
         let unit = side / (2.0 * reach);
         let texel = unit / (size / 2.0);
-        let soft = (1.0 - self.stiffness).powi(2);
-        let radius = (0.06 * self.thickness * unit).max(MIN_RADIUS_PX * texel) + 0.02 * soft * unit;
+        let radius = self.dot_radius(size) * texel;
         let n = side as usize;
         let mut v = vec![0.0f32; n * n];
         let count = (self.density * 100.0).round().max(1.0) as u32;
