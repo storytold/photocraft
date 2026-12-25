@@ -213,8 +213,6 @@ pub struct JobsUi {
     pub opens: Vec<OpenTab>,
     /// Source bytes of a pathless raw background open, kept until its job ends (#12415).
     pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
-    /// The files being opened, by path, each as it was before it was read (see `camera_raw_ui::note_file`).
-    pub(crate) read_files: Vec<(String, Option<photocraft_io::FileIdentity>)>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
     pub(crate) batches: Vec<OpenBatch>,
     /// Batch file opens refused at the background job limit, in the order given: started as
@@ -390,9 +388,6 @@ pub fn start_open(
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
     app.sync_document_snap();
     app.sync_document_show();
-    if let Some(path) = &path {
-        crate::camera_raw_ui::note_file(app, path);
-    }
     // A pathless open (drop, paste) of a raw has nothing to read again: keep its bytes until the job
     // ends so Camera Raw can re-develop it (#12415). Any other file holds no second copy.
     let kept = match (&source, &path) {
@@ -1209,6 +1204,7 @@ pub(crate) fn after_open(
         crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
         notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
     } else {
+        app.session.take_opened_file(document);
         notices::io_warnings(app, &opened, warnings);
         // A raw that opened without the dialog is developed by its sidecar / Camera Raw Defaults.
         if let Some(index) = app.session.active_index() {

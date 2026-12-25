@@ -1066,15 +1066,16 @@ fn an_unselected_edit_of_a_raw_without_a_file_refuses_open() {
     assert_eq!(kept(&shoot.app, 1).map(|s| s.exposure), Some(0.5), "the edit stays");
 }
 
-/// A marked raw whose file could not be looked at when it joined the dialog is not moved once there is one.
+/// A marked raw whose file could not be looked at when it joined the dialog is not moved once there is one, and its edit
+/// is not written beside that one: it stays in the dialog.
 #[test]
 fn a_file_not_seen_when_it_was_opened_is_not_moved() {
     let (mut shoot, asked) = shoot_with_trash("unseen", "nef", &[2], &[], None);
     shoot.app.raw_shelf[2].raw.file = None;
     let reply = shoot.done();
-    assert!(reply.as_ref().is_ok_and(|r| r["done"] == true), "{reply:?}");
-    assert!(calls(&asked).is_empty());
-    assert!(std::path::Path::new(&shoot.raws[2]).exists());
+    assert!(reply.as_ref().is_err_and(|refused| refused.contains("IMG_0002.nef")), "{reply:?}");
+    assert!(calls(&asked).is_empty() && shoot.app.raw.is_some());
+    assert!(std::path::Path::new(&shoot.raws[2]).exists() && !std::path::Path::new(&sidecar_path(&shoot.raws[2])).exists());
 }
 
 /// Owner decision: a DNG is not modified, and an edit of one that can't be saved refuses Open and Done, with no delete
@@ -1189,8 +1190,8 @@ fn a_photo_without_an_identity_is_never_given_to_the_trash() {
     shoot.app.raw_shelf[2].raw.file = None;
     std::fs::remove_file(&shoot.raws[2]).unwrap();
     let reply = shoot.done();
-    assert!(reply.as_ref().is_ok_and(|r| r["done"] == true), "{reply:?}");
-    assert!(calls(&asked).is_empty());
+    assert!(reply.as_ref().is_err_and(|refused| refused.contains("IMG_0002.nef")), "{reply:?}");
+    assert!(calls(&asked).is_empty() && shoot.app.raw.is_some(), "its edit stays in the dialog");
 }
 
 /// A link is not moved. Skipped where the system refuses to make one.
@@ -2330,6 +2331,17 @@ fn an_unmarked_demosaic_choice_is_not_lost() {
     }
 }
 
+/// Under "ignore sidecars" Open takes a demosaic choice, which no sidecar keeps, so Done advises it.
+#[test]
+fn done_advises_open_for_a_demosaic_choice_with_sidecars_ignored() {
+    let mut shoot = Shoot::new("demosaic-ignored", "nef", &[Seed::Nothing]);
+    shoot.app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true}})).unwrap();
+    menu(&mut shoot.app, &shoot.ctx, "filter.cameraRaw", &json!({"ui": {"demosaic": "bilinear"}})).unwrap().unwrap();
+    let refused = shoot.done().unwrap_err();
+    assert!(refused.contains("Choose Open"), "{refused}");
+    assert!(open_now(&mut shoot).is_ok() && shoot.app.raw.is_none());
+}
+
 /// The demosaic choice of a raw that opens needs no sidecar: its document is developed with it.
 #[test]
 fn a_demosaic_choice_of_a_dng_opens() {
@@ -2353,6 +2365,22 @@ fn beside_an_unsaved_dng(tag: &str, seed: Seed) -> Shoot {
     shoot.ui(json!({"set": {"exposure": 1.0}}));
     shoot.ui(json!({"set": {"show": 0}}));
     shoot
+}
+
+/// The user's value is in the file already, in another program's digits (`20`, not `+20`): the file is not written, and
+/// the next value the user chooses is not refused as a change of the other program's.
+#[test]
+fn a_value_another_program_gave_in_other_digits_can_be_changed_again() {
+    let mut shoot = beside_an_unsaved_dng("held-digits", Seed::Foreign);
+    let path = sidecar_path(&shoot.raws[0]);
+    shoot.ui(json!({"set": {"contrast": 20.0}}));
+    let theirs = FOREIGN.replace("crs:Exposure2012", "crs:Contrast2012=\"20\" crs:HasSettings=\"True\" crs:Exposure2012");
+    std::fs::write(&path, &theirs).unwrap();
+    assert!(shoot.done().is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs, "it holds the value");
+    shoot.ui(json!({"set": {"contrast": 30.0}}));
+    assert!(shoot.done().is_err());
+    assert_eq!(shoot.settings_on_disk(0).map(|s| s.contrast), Some(30.0), "{}", shoot.app.ui.status);
 }
 
 /// The user's value is in the file already, put there by another program: going back from it is written.

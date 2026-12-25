@@ -296,6 +296,12 @@ pub fn sync_file(file: &std::fs::File) -> io::Result<()> {
     }
 }
 
+/// Flush the entries of `dir` to stable storage, so that a file or folder just created in it survives a power loss.
+/// A file system that can't flush directories counts as done, and on Unix a folder that can't be opened for reading.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    dir_synced(RealFs.sync_dir(dir))
+}
+
 /// `full`, or `fsync()` when `full` failed only because the file system can't do a full flush.
 pub fn or_plain_fsync(full: io::Result<()>, fsync: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     match full {

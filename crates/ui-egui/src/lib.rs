@@ -693,6 +693,9 @@ pub struct PhotocraftApp {
     pub(crate) raw_shelf: Vec<camera_raw_ui::HeldRaw>,
     /// Which of those raws hold their default develop, and what the others kept of theirs.
     pub(crate) raw_pixels: camera_raw_ui::resident::Pixels,
+    /// What a Done could not keep, while its dialog closes to come back without the photos already moved: the status
+    /// line says it again once the dialog is back, whatever sidecar the raw it shows has.
+    pub(crate) raw_done_status: Option<String>,
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,

@@ -68,6 +68,7 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         sidecar_unread: None,
         unconfirmed: None,
         file: None,
+        content: None,
         trash: false,
         original_from_sidecar: false,
     };
