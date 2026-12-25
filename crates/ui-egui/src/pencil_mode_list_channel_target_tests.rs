@@ -19,7 +19,7 @@ const FLOAT_KEEPS: [&str; 9] = ["Normal", "Dissolve", "Darken", "Multiply", "Lig
 type Case<'a> = (&'a str, u32, Vec<Value>, &'a dyn Fn(&str) -> bool);
 
 /// A pixel layer with a mask above the Background, and an alpha channel; the composite is targeted.
-fn pencil_document(mode: &str, depth: u32) -> Box<PhotocraftApp> {
+pub(super) fn pencil_document(mode: &str, depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": depth})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -31,11 +31,19 @@ fn pencil_document(mode: &str, depth: u32) -> Box<PhotocraftApp> {
 }
 
 /// The greyed rows, the same in the options bar and in the canvas menu.
-fn greyed(app: &PhotocraftApp) -> Vec<&'static str> {
+pub(super) fn greyed(app: &PhotocraftApp) -> Vec<&'static str> {
     let bar = dropdown_rows(app);
     let menu = canvas_menu_rows(app);
     assert_eq!(menu.iter().map(|(name, enabled)| (name.as_str(), *enabled)).collect::<Vec<_>>(), bar);
     bar.into_iter().filter_map(|(name, enabled)| (!enabled).then_some(name)).collect()
+}
+
+/// The document's own list, without a rule for the Pencil's target: what the Brush greys on the composite.
+fn documents_list(app: &mut PhotocraftApp) -> Vec<&'static str> {
+    app.ui.tool = Tool::Brush;
+    let rows = greyed(app);
+    app.ui.tool = Tool::Pencil;
+    rows
 }
 
 #[test]
@@ -73,9 +81,9 @@ fn the_unmeasured_targets_keep_the_documents_list() {
     let colors: [(&str, u32, &[usize]); 6] = [("lab", 8, &[1]), ("lab", 8, &[2]), ("lab", 8, &[0, 1]), ("cmyk", 8, &[0]), ("rgb", 32, &[0]), ("rgb", 16, &[0])];
     for (mode, depth, channels) in colors {
         let mut app = pencil_document(mode, depth);
-        let composite = greyed(&app);
+        let documents = documents_list(&mut app);
         app.run("channel.target", json!({"colors": channels})).unwrap();
-        assert_eq!(greyed(&app), composite, "{mode}/{depth} {channels:?}");
+        assert_eq!(greyed(&app), documents, "{mode}/{depth} {channels:?}");
     }
     // A mask that was not measured loses only what needs transparency.
     for (mode, depth) in [("grayscale", 8), ("rgb", 16)] {
@@ -113,13 +121,13 @@ fn a_shown_filter_mask_keeps_the_documents_list_with_colour_rows_selected() {
         app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
         app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         app.run("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
-        let composite = greyed(&app);
+        let documents = documents_list(&mut app);
         app.run("paint.stroke", json!({"points": [[4, 4]], "size": 4, "color": "#000000", "target": "filterMask"})).unwrap();
         app.run("channel.target", json!({"colors": channels})).unwrap();
         app.run("view.layerMask", json!({"mode": "gray", "mask": "filter"})).unwrap();
         app.sync_views();
         assert_eq!(crate::canvas::paint_target(&app), json!("filterMask"), "{mode}");
-        assert_eq!(greyed(&app), composite, "{mode} {channels:?}");
+        assert_eq!(greyed(&app), documents, "{mode} {channels:?}");
     }
 }
 
