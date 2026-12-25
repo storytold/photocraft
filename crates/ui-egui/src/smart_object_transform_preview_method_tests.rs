@@ -168,6 +168,17 @@ fn a_smart_object_in_the_warp_phase_ignores_the_pick_its_bar_hides() {
 }
 
 #[test]
+fn a_smart_object_in_skew_distort_and_perspective_ignores_the_pick_too() {
+    for command in ["edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"] {
+        let [nearest, bilinear] = [Interpolation::NearestNeighbor, Interpolation::Bilinear].map(|pick| {
+            let h = turned_in(command, Moving::Smart, Some(pick), Pref::BicubicAutomatic);
+            (on_canvas(&h), in_navigator(&h))
+        });
+        assert_eq!(nearest, bilinear, "{command}");
+    }
+}
+
+#[test]
 fn a_smart_object_in_scale_follows_the_menu_its_bar_shows() {
     for (pick, filter) in [(Interpolation::NearestNeighbor, TextureFilter::Nearest), (Interpolation::Bilinear, TextureFilter::Linear)] {
         let h = turned_in("edit.transform.scale", Moving::Smart, Some(pick), Pref::BicubicAutomatic);
