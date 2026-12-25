@@ -265,6 +265,9 @@ mod tabs_tests;
 mod document_tab_empty_bar_menu_tests;
 
 #[cfg(test)]
+mod document_tab_consolidate_here_tests;
+
+#[cfg(test)]
 mod document_tab_cycle_order_tests;
 
 #[cfg(test)]
