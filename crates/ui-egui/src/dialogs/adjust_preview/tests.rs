@@ -199,6 +199,10 @@ fn preview_composite_matches_the_destructive_command() {
                             assert!(want.is_none(), "{what}: the command should refuse it");
                             continue;
                         }
+                        if depth == SampleType::F32 && kind == "posterize" {
+                            assert!(want.is_none(), "{what}: the command should refuse it");
+                            continue;
+                        }
                         let got = preview_document(&doc, target, kind, &preview_params(kind, &params));
                         let gray_colour = mode == ColorMode::Grayscale && GRAY_COLOUR.contains(&kind);
                         let (Some(want), Ok(got)) = (want, got) else {
@@ -239,6 +243,10 @@ fn a_clipped_target_previews_like_the_destructive_command() {
                         let what = format!("{kind} {mode:?} {depth:?} selection {selection} {params}");
                         let want = destructive(&doc, target, kind, &params);
                         if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
+                            assert!(want.is_none(), "{what}: the command should refuse it");
+                            continue;
+                        }
+                        if depth == SampleType::F32 && kind == "posterize" {
                             assert!(want.is_none(), "{what}: the command should refuse it");
                             continue;
                         }

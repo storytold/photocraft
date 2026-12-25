@@ -201,6 +201,11 @@ fn pixels(s: &photocraft_engine::Session) -> Vec<Vec<f32>> {
 fn destructive_commands_apply_their_params_at_every_depth() {
     for depth in [8, 16, 32] {
         for kind in KINDS.iter().filter(|k| **k != "invert") {
+            if depth == 32 && *kind == "posterize" {
+                let mut s = colourful("rgb", depth);
+                assert!(s.execute("image.adjustments.posterize", sample(kind)).is_err(), "posterize is unavailable at 32 bits");
+                continue;
+            }
             let mut s = colourful("rgb", depth);
             let before = pixels(&s);
             let steps = s.active().unwrap().history.past_len();
