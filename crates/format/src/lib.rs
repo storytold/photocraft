@@ -31,6 +31,7 @@ pub mod autosave;
 mod convert;
 mod finite;
 mod import_conversion;
+mod legacy_hyphenation;
 pub mod manifest;
 mod migrate;
 mod noreplace;
