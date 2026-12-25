@@ -35,6 +35,19 @@ fn the_content_moves_by_a_share_of_the_height() {
     }
 }
 
+/// Between two points that nearly touch the curve swings far out, here by more than 100 million widths.
+#[test]
+fn a_row_keeps_its_columns_however_far_it_moves() {
+    let canvas = Rect::new(1, 0, 9, 32768);
+    let out = sheared(&image(canvas), &[[0.0, 0.0], [0.5, 1.0], [0.500_001_1, -1.0], [1.0, 0.0]], canvas);
+    for y in [4096, 8192, 24576] {
+        let row: Vec<f32> = (canvas.x0..canvas.x1).map(|x| out.pixel(x, y)[0] * 512.0).collect();
+        // Seven steps up by one column, and one back to the first.
+        let steps = (0..8).filter(|i| (row[(i + 1) % 8] - row[*i] - 1.0).abs() < 0.01).count();
+        assert!(steps >= 6, "row {y}: {row:?}");
+    }
+}
+
 #[test]
 fn a_selection_counts_with_its_own_box() {
     let canvas = Rect::new(0, 0, 256, 256);

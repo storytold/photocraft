@@ -220,20 +220,20 @@ fn span(a: [f32; 2], b: [f32; 2]) -> f64 {
 
 /// The spline through the sorted points `pts`, which bends by `bends` ([`spline_bends`]), at `t`. Past the ends it keeps
 /// the value of the last point.
-fn curve_at(pts: &[[f32; 2]], bends: &[f64], t: f32) -> f32 {
+fn curve_at(pts: &[[f32; 2]], bends: &[f64], t: f64) -> f64 {
     let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return 0.0 };
-    if t <= first[0] {
-        return first[1];
+    if t <= f64::from(first[0]) {
+        return first[1].into();
     }
-    if t >= last[0] {
-        return last[1];
+    if t >= f64::from(last[0]) {
+        return last[1].into();
     }
-    let i = pts.windows(2).position(|w| t <= w[1][0]).unwrap_or(0);
+    let i = pts.windows(2).position(|w| t <= f64::from(w[1][0])).unwrap_or(0);
     let (from, to, h) = (pts[i], pts[i + 1], span(pts[i], pts[i + 1]));
-    let b = (f64::from(t) - f64::from(from[0])) / h;
+    let b = (t - f64::from(from[0])) / h;
     let a = 1.0 - b;
     let bend = ((a * a * a - a) * bends[i] + (b * b * b - b) * bends[i + 1]) * h * h / 6.0;
-    (a * f64::from(from[1]) + b * f64::from(to[1]) + bend) as f32
+    a * f64::from(from[1]) + b * f64::from(to[1]) + bend
 }
 
 /// Shear: each row shifts horizontally by the curve through `points` (`[t, offset]`, t from the first row to the last,
@@ -244,9 +244,11 @@ pub(crate) fn shear(src: &Image, out: Rect, ctx: &Ctx, points: &[[f32; 2]], unde
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
     pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
     let bends = spline_bends(&pts);
-    let (half, last) = (b.height() as f32 / 2.0, (b.height() as f32 - 1.0).max(1.0));
-    // Per-row offsets are shared by every pixel of the row.
-    let rows: Vec<f32> = (out.y0..out.y1).map(|y| curve_at(&pts, &bends, (y as f32 - b.y0 as f32) / last) * half).collect();
+    let (half, last) = (f64::from(b.height()) / 2.0, (f64::from(b.height()) - 1.0).max(1.0));
+    // Per-row offsets are shared by every pixel of the row. Whole widths change nothing in a wrapped image, and the columns
+    // stay exact without them: the curve swings far past two points that are close together.
+    let turn = if undefined == UndefinedAreas::Wrap { f64::from(b.width().max(1)) } else { f64::INFINITY };
+    let rows: Vec<f32> = (out.y0..out.y1).map(|y| (curve_at(&pts, &bends, (f64::from(y) - f64::from(b.y0)) / last) * half % turn) as f32).collect();
     remap(src, out, ctx, edge_of(undefined), |x, y| {
         let i = ((y - 0.5) as i32 - out.y0).clamp(0, rows.len() as i32 - 1) as usize;
         (x - rows[i], y)
@@ -284,7 +286,7 @@ mod tests {
 
     #[test]
     fn curve_passes_through_points_and_clamps() {
-        let at = |pts: &[[f32; 2]], t: f32| curve_at(pts, &spline_bends(pts), t);
+        let at = |pts: &[[f32; 2]], t: f64| curve_at(pts, &spline_bends(pts), t) as f32;
         let pts = [[0.0, 0.0], [0.5, 0.4], [1.0, -0.2]];
         assert!((at(&pts, 0.5) - 0.4).abs() < 1e-6);
         assert!((at(&pts, 1.0) + 0.2).abs() < 1e-6);
