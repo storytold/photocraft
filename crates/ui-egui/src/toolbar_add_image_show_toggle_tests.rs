@@ -118,7 +118,10 @@ fn flyout_entry(h: &H) -> Option<Rect> {
 #[test]
 fn a_flyout_open_when_the_button_is_hidden_is_closed_when_it_comes_back() {
     for columns in [1, 2] {
-        let mut h = footer_harness(app(), columns);
+        let mut app = app();
+        // The click opens the flyout, not the pointer over the button (#28430).
+        app.run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
+        let mut h = footer_harness(app, columns);
         let at = add_button(&h).expect("the button is drawn").center();
         h.event(egui::Event::PointerMoved(at));
         h.run_steps(1);

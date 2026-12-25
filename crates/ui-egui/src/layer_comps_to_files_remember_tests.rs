@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 const COMMAND: &str = "file.export.layerCompsToFiles";
 /// The rows a run is remembered by (the prefix isn't one of them).
-const KEPT: [&str; 5] = ["dir", "index", "selectedOnly", "format", "quality"];
+/// The JPEG quality is the JPEG Options' Quality row (#13949).
+const KEPT: [&str; 5] = ["dir", "index", "selectedOnly", "format", "jpg.quality"];
 
 fn app() -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -62,7 +63,7 @@ fn first_run(app: &mut PhotocraftApp, ctx: &egui::Context, dir: &std::path::Path
     set(app, ctx, dialog, "index", json!(false));
     set(app, ctx, dialog, "selectedOnly", json!(true));
     set(app, ctx, dialog, "format", json!("jpg"));
-    set(app, ctx, dialog, "quality", json!(7));
+    set(app, ctx, dialog, "jpg.quality", json!(7));
     let values = kept(app, dialog);
     press_ok(app, ctx, dialog);
     assert!(!is_open(app, dialog), "the run closes the dialog");
@@ -103,8 +104,8 @@ fn cancel_escape_and_a_refused_run_keep_what_was_remembered() {
         set(&mut app, &ctx, dialog, "dir", json!(dir));
         set(&mut app, &ctx, dialog, "index", json!(true));
         set(&mut app, &ctx, dialog, "selectedOnly", json!(false));
-        // Quality takes input only for JPEG.
-        set(&mut app, &ctx, dialog, "quality", json!(3));
+        // The JPEG Options' Quality takes input only while the type is JPEG.
+        set(&mut app, &ctx, dialog, "jpg.quality", json!(3));
         set(&mut app, &ctx, dialog, "format", json!("png24"));
         if how == "refused run" {
             press_ok(&mut app, &ctx, dialog);
@@ -158,51 +159,20 @@ fn artboards_to_files_is_not_seeded_from_these_values() {
     assert_eq!(after, before);
 }
 
+/// The quality is a plain row of the JPEG Options now (#13949), remembered with the dialog's other rows: a quality left
+/// in the preferences by the earlier Custom row doesn't seed it.
 #[test]
-fn a_stored_quality_that_is_no_quality_is_ignored() {
+fn a_quality_left_in_the_preferences_is_not_used() {
     let (mut app, ctx) = app();
-    for stored in [json!({"quality": 40}), json!({"quality": -1}), json!({"quality": "high"}), json!("not an object"), json!([7])] {
+    for stored in [json!({"quality": 3}), json!({"quality": 40}), json!({"quality": "high"}), json!("not an object")] {
         app.session.edit_prefs(|prefs| {
             prefs.dialogs.insert(COMMAND.into(), stored.clone());
         });
         let dialog = open(&mut app, &ctx, COMMAND);
-        assert_eq!(field(&app, dialog, "quality"), Value::Null, "{stored}: the Custom box off");
+        assert_eq!(field(&app, dialog, "quality"), Value::Null, "{stored}: no Custom quality row");
+        assert_eq!(field(&app, dialog, "jpg.quality").as_f64(), Some(8.0), "{stored}: the JPEG Options' default");
         crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
     }
-}
-
-/// CodeRabbit on #22825: the remembered quality seeds the dialog once. Unticking Custom must stay unticked on the
-/// following frames instead of the row's default ticking it again.
-#[test]
-fn custom_stays_off_after_it_is_cleared_on_a_reopened_dialog() {
-    use egui::accesskit::{Role, Toggled};
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
-
-    let (app, _) = app();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 900.0))
-        .with_max_steps(64)
-        .with_context(app.ctx().clone())
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
-    PhotocraftApp::setup_context(&h.ctx, Default::default());
-    h.state_mut().session.edit_prefs(|prefs| {
-        prefs.dialogs.insert(COMMAND.into(), json!({"quality": 7}));
-    });
-    let ctx = h.ctx.clone();
-    let dialog = open(h.state_mut(), &ctx, COMMAND);
-    set(h.state_mut(), &ctx, dialog, "format", json!("jpg"));
-    h.run_steps(4);
-    assert_eq!(field(h.state(), dialog, "quality").as_f64(), Some(7.0), "reopened with the remembered quality");
-
-    fn custom<S>(h: &Harness<'_, S>) -> Option<Toggled> {
-        h.get_all_by_role_and_label(Role::CheckBox, "Custom").next().unwrap().accesskit_node().toggled()
-    }
-    assert_eq!(custom(&h), Some(Toggled::True), "Custom is ticked with a remembered quality");
-    h.get_all_by_role_and_label(Role::CheckBox, "Custom").next().unwrap().click();
-    h.run_steps(4);
-    assert_eq!(field(h.state(), dialog, "quality"), Value::Null, "clearing Custom leaves no quality");
-    assert_eq!(custom(&h), Some(Toggled::False), "Custom stays off on the frames after");
 }
 
 /// autocraft-bot on #22825: a remembered folder that is gone gives way to the default destination, and Reset must

@@ -22,7 +22,7 @@
 use craft::behavior::CancelReason;
 use craft::behavior::kurbo::Size;
 use craft::draw::ui::crop::{
-    CropDocKey, CropDocument, CropLength, PerspectiveCropBar, PerspectiveCropEvent, PerspectiveCropTool, PerspectiveInput, ResolutionUnit,
+    CropDocKey, CropDocument, CropLength, PerspectiveCropBar, PerspectiveCropEvent, PerspectiveCropTool, PerspectiveCropZone, PerspectiveInput, ResolutionUnit,
 };
 use craft::ui::bars::BarOutput;
 use craft::ui::canvas::{CropShield, ToolHostResponse};
@@ -49,6 +49,10 @@ pub struct PerspectiveCrop {
     held: Option<(Tool, u64)>,
     /// The played action waiting at this session (#18090), when one opened it.
     pub(crate) playback: Option<PlaybackSession>,
+    /// Where the pointer last was on the quad: what a drag from there does, for the Info panel's hint (#27203).
+    zone: Option<PerspectiveCropZone>,
+    /// The quad before the running drag of it: the Info panel's W and H stay this one's until the release (#27203).
+    drag_from: Option<[[f64; 2]; 4]>,
 }
 
 /// What a played action's paused result names as the dialog it waits at while its Perspective Crop session is open.
@@ -84,9 +88,12 @@ pub(crate) fn playback_params(app: &PhotocraftApp, params: &Value) -> Option<Val
 pub(crate) fn open_playback(app: &mut PhotocraftApp, token: u64, stored: &Value) {
     let Some(corners) = stored.get("corners").and_then(|c| serde_json::from_value::<[[f64; 2]; 4]>(c.clone()).ok()) else { return };
     crate::tool_memory::select(app, Tool::PerspectiveCrop);
-    let tool = &mut app.canvas_tools.perspective.tool;
-    tool.clear();
-    tool.set(Some(corners.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    let state = &mut app.canvas_tools.perspective;
+    state.tool.clear();
+    state.tool.set(Some(corners.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    // The Info panel's hint and size are this quad's, not those of the step before (#27203).
+    state.zone = None;
+    state.drag_from = None;
     let number = |key: &str| stored.get(key).and_then(Value::as_f64);
     let fields = &mut app.ui.tool_options.perspective_crop;
     fields.width = number("width").map(|px| CropLength::new(px, UnitKind::Pixels));
@@ -128,6 +135,56 @@ pub(crate) fn hands_command_to_move(state: &PerspectiveCrop) -> bool {
 pub(crate) fn quad(app: &PhotocraftApp) -> Option<[[f64; 2]; 4]> {
     let quad = *app.canvas_tools.perspective.tool.quad();
     quad.map(|q| q.map(|p| [p.x, p.y]))
+}
+
+/// What the Info panel's hint line says with the Perspective Crop tool (#27203).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum InfoHint {
+    /// No quad yet, or a box drag drawing it.
+    Define,
+    /// A quad, with the pointer in this zone.
+    Quad(PerspectiveCropZone),
+}
+
+/// The Info panel's hint, or `None` with another tool, with one to three clicked corners (not measured) and before the
+/// pointer has been over a quad that opened without it. Off the canvas the last zone stays.
+pub(crate) fn info_hint(app: &PhotocraftApp) -> Option<InfoHint> {
+    if app.ui.tool != Tool::PerspectiveCrop {
+        return None;
+    }
+    let state = &app.canvas_tools.perspective;
+    if state.tool.drawing() || (state.tool.quad().is_none() && state.tool.placing() == 0) {
+        return Some(InfoHint::Define);
+    }
+    state.tool.quad().and(state.zone).map(InfoHint::Quad)
+}
+
+/// The Info panel's values while a quad is pending (#27203).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InfoValues {
+    /// The turn of the quad's top edge in degrees, clockwise.
+    pub(crate) angle: f64,
+    /// The size in px the commit gives; `None` for a quad it would refuse.
+    pub(crate) size: Option<[f64; 2]>,
+}
+
+/// [`InfoValues`] of the active document's quad, or `None` without one. The size keeps the quad from before a running
+/// drag; the angle follows the drag.
+pub(crate) fn info_values(app: &PhotocraftApp) -> Option<InfoValues> {
+    if app.ui.tool != Tool::PerspectiveCrop {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    let corners = quad(app)?;
+    let [left, right, ..] = corners;
+    let angle = (right[1] - left[1]).atan2(right[0] - left[0]).to_degrees();
+    let state = &app.canvas_tools.perspective;
+    let mut params = crop_params(app, state.drag_from.unwrap_or(corners));
+    if let (Some(session), Some(object)) = (&state.playback, params.as_object_mut()) {
+        object.extend(session.carried.clone());
+    }
+    let size = photocraft_engine::perspective_crop_cmds::output_size(doc, &params).map(|(w, h)| [f64::from(w), f64::from(h)]);
+    Some(InfoValues { angle, size })
 }
 
 /// The document whose completed quad limits the File and Window menus. The first three corner clicks leave them alone.
@@ -452,10 +509,20 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PerspectiveCrop, _respo
 /// applies nothing of the first.
 pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     if app.ui.tool != Tool::PerspectiveCrop || app.session.active().is_none() || app.canvas_tools.perspective.tool.quad().is_none() {
+        app.canvas_tools.perspective.zone = None;
+        app.canvas_tools.perspective.drag_from = None;
         return;
     }
     let input = input(app);
+    let (before, shown) = (quad(app), (info_hint(app), info_values(app)));
     let out = app.canvas_tools.perspective.tool.pass(input).show_quad(ui, rect);
+    let state = &mut app.canvas_tools.perspective;
+    state.zone = out.zone.or(state.zone);
+    state.drag_from = if out.dragging { state.drag_from.or(before) } else { None };
+    // The Info panel may have run before the canvas in this frame (#27203).
+    if (info_hint(app), info_values(app)) != shown {
+        ui.ctx().request_repaint();
+    }
     if out.apply {
         apply(app);
     } else if out.discard {
