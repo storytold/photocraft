@@ -62,15 +62,18 @@ fn flick_second(window: &mut Window) {
 }
 
 #[test]
-fn a_flick_glide_leaves_the_document_beside_it_alone() {
+fn a_flick_glide_stays_with_its_tile_when_the_other_one_becomes_active() {
     let mut window = window(true);
     let before = centers(&window);
     flick_second(&mut window);
-    let released = centers(&window);
+    let flicked = centers(&window)[1];
+    let ctx = window.ctx.clone();
+    crate::menus::invoke(window.state_mut(), &ctx, "window.nextDocument", json!({})).unwrap();
     window.run_steps(30);
+    assert_eq!(window.state().session.active_index(), Some(0));
     let after = centers(&window);
-    assert!(after[1][0] > released[1][0] + 50.0, "the flicked document glides on: {released:?} -> {after:?}");
-    assert_eq!(after[0], before[0], "the one beside it stays");
+    assert_eq!(after[0], before[0], "the document made active stays");
+    assert!(after[1][0] > flicked[0] + 50.0, "the flicked one, still shown, glides on: {flicked:?} -> {after:?}");
 }
 
 #[test]
