@@ -2009,6 +2009,8 @@ mod dust_and_scratches_whole_pixel_tests;
 #[cfg(test)]
 mod extrude_grid_tests;
 #[cfg(test)]
+mod extrude_level_height_tests;
+#[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
 mod filter_gallery_grain_sprinkles_tests;
