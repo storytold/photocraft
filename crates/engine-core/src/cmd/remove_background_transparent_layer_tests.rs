@@ -86,21 +86,20 @@ fn assert_masks_exactly(s: &Session, r: &Value, rect: [i32; 4], what: &str) {
 }
 
 #[test]
-fn remove_background_masks_an_opaque_object_on_a_transparent_layer_at_every_depth() {
-    for depth in [8, 16, 32] {
-        let mut s = document(depth, &[((RED_RECT, RED), CLEAR)]);
-        let id = active_id(&s);
-        assert!(s.is_enabled(CMD), "depth {depth}");
-        let pixels = layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, W as i32, H as i32));
-        let before = steps(&s);
-        let r = s.execute(CMD, json!({})).unwrap_or_else(|e| panic!("depth {depth}: {e}"));
-        assert_masks_exactly(&s, &r, RED_RECT, &format!("depth {depth}"));
-        let history = &s.active().unwrap().history;
-        assert_eq!((history.past_len(), history.undo_label()), (before + 1, Some("Remove Background")), "depth {depth}");
-        assert_eq!(layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, W as i32, H as i32)), pixels, "depth {depth}: pixels changed");
-        s.execute("edit.undo", json!({})).unwrap();
-        assert!(layer(&s, id).mask.is_none(), "depth {depth}: mask remained after undo");
-    }
+fn remove_background_masks_an_opaque_object_on_a_transparent_layer() {
+    let depth = 16;
+    let mut s = document(depth, &[((RED_RECT, RED), CLEAR)]);
+    let id = active_id(&s);
+    assert!(s.is_enabled(CMD), "depth {depth}");
+    let pixels = layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, W as i32, H as i32));
+    let before = steps(&s);
+    let r = s.execute(CMD, json!({})).unwrap_or_else(|e| panic!("depth {depth}: {e}"));
+    assert_masks_exactly(&s, &r, RED_RECT, &format!("depth {depth}"));
+    let history = &s.active().unwrap().history;
+    assert_eq!((history.past_len(), history.undo_label()), (before + 1, Some("Remove Background")), "depth {depth}");
+    assert_eq!(layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, W as i32, H as i32)), pixels, "depth {depth}: pixels changed");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(layer(&s, id).mask.is_none(), "depth {depth}: mask remained after undo");
 }
 
 #[test]

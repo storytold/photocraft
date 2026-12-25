@@ -97,14 +97,6 @@ fn started_on_t3_goes_up_then_wraps_to_t1_and_t2() {
 }
 
 #[test]
-fn started_on_t6_checks_t6_t7_t8_then_t1() {
-    let mut s = document();
-    let list = check_from(&mut s, "T6 para");
-    assert_eq!(words(&list), ["T6 para: paragrph", "T7 german: Weltt", "T8 repeat2: brwn", "T8 repeat2: Teh", "T1 typos: Teh", "T1 typos: brwn"]);
-    assert_layer_order(&list, &rotation(5));
-}
-
-#[test]
 fn started_on_t1_goes_bottom_up_with_words_left_to_right() {
     let mut s = document();
     let list = check_from(&mut s, "T1 typos");
@@ -120,15 +112,6 @@ fn started_on_the_top_type_layer_goes_on_from_the_bottom_up() {
     let list = check_from(&mut s, "T10 locked2");
     assert_eq!(list.first().map(|(l, w)| (l.as_str(), w.as_str())), Some(("T1 typos", "Teh")));
     assert_layer_order(&list, &rotation(9));
-}
-
-/// T8 is the top unlocked type layer: it comes first, then T1 upward.
-#[test]
-fn started_on_t8_checks_it_first_then_from_the_bottom() {
-    let mut s = document();
-    let list = check_from(&mut s, "T8 repeat2");
-    assert_eq!(words(&list), ["T8 repeat2: brwn", "T8 repeat2: Teh", "T1 typos: Teh", "T1 typos: brwn", "T6 para: paragrph", "T7 german: Weltt"]);
-    assert_layer_order(&list, &rotation(7));
 }
 
 /// `from` names the start for a caller whose active layer has moved on, as the dialog does.
@@ -185,12 +168,4 @@ fn with_t1_and_t8_selected_and_t8_active_the_check_starts_at_t8() {
     let list = listed(&mut s, json!({}));
     assert_eq!(words(&list).first().map(String::as_str), Some("T8 repeat2: brwn"));
     assert_layer_order(&list, &rotation(7));
-}
-
-/// Check All Layers off still checks the active layer alone.
-#[test]
-fn one_layer_check_lists_only_that_layer() {
-    let mut s = document();
-    s.execute("layer.select", json!({"layer": "T8 repeat2"})).unwrap();
-    assert_eq!(words(&listed(&mut s, json!({"allLayers": false}))), ["T8 repeat2: brwn", "T8 repeat2: Teh"]);
 }

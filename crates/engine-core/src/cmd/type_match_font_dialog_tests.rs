@@ -43,14 +43,17 @@ fn row_of(reply: &Value, family: &str) -> Value {
 }
 
 #[test]
-fn the_default_box_ranks_the_face_of_the_text_inside_it_first() {
+fn the_default_box_ranks_the_face_of_the_text_inside_it_first_and_marks_favourites() {
     let (mut s, _) = session_with(MONO);
+    s.execute("type.font.favorite", json!({"family": MONO, "on": true})).unwrap();
     let before = past(&s);
     let reply = s.execute(COMMAND, json!({})).unwrap();
     let rows = results(&reply);
     assert!(!rows.is_empty() && rows.len() <= 10, "{reply}");
     assert_eq!(rows[0]["family"], MONO, "{reply}");
     assert_eq!(rows[0]["name"], format!("{} {}", rows[0]["family"].as_str().unwrap(), rows[0]["style"].as_str().unwrap()), "rows are named \"Family Style\"");
+    assert!(rows.iter().all(|r| r["favorite"] == (r["family"] == MONO)), "{reply}");
+    assert!(rows.iter().any(|r| r["family"] != MONO), "a row that is no favourite: {reply}");
     assert_eq!(reply["found"], true);
     assert_eq!(past(&s), before, "a search adds no History state");
 }
@@ -109,14 +112,6 @@ fn with_a_pixel_layer_active_the_document_is_left_alone() {
     assert_eq!(reply["layers"], json!([]));
     assert_eq!(past(&s), before, "no History state");
     assert_eq!(family_of(&s, id), MONO);
-}
-
-#[test]
-fn rows_show_the_font_favourites() {
-    let (mut s, _) = session_with(MONO);
-    assert_eq!(row_of(&s.execute(COMMAND, json!({})).unwrap(), MONO)["favorite"], false);
-    s.execute("type.font.favorite", json!({"family": MONO, "on": true})).unwrap();
-    assert_eq!(row_of(&s.execute(COMMAND, json!({})).unwrap(), MONO)["favorite"], true);
 }
 
 #[test]
