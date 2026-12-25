@@ -322,6 +322,7 @@ fn pending_run(p: &TypeInsertionStyle, start: usize, end: usize) -> serde_json::
     let mut run = json!({
         "start": start,
         "end": end,
+        "resetVariations": true,
         "font": p.style.font_family,
         "weight": p.style.weight,
         "italic": p.style.italic,

@@ -520,9 +520,211 @@ fn postscript_name_of_a_named_instance_lays_out_at_that_instance() {
     let axes = vec![FontVariation { axis: "wght".into(), value: 300.0 }, FontVariation { axis: "wdth".into(), value: 75.0 }];
     let family = width(base.clone());
     let instance = width(CharStyle { postscript_name: Some("InstanceTest-LightCondensed".into()), ..base.clone() });
+    let custom = width(CharStyle { postscript_name: Some("InstanceTest_500wght_80wdth".into()), ..base.clone() });
+    let custom_axes = width(CharStyle { variations: vec![FontVariation { axis: "wdth".into(), value: 80.0 }], ..base.clone() });
     let explicit = width(CharStyle { variations: axes, ..base });
+    assert!(instance < custom && custom < family);
+    assert!((custom - custom_axes).abs() < 0.5, "custom PSD instance should shape at width 80");
     assert!(explicit < family * 0.8, "wdth 75 is narrower: {explicit} vs {family}");
     assert!((instance - explicit).abs() < 0.5, "instance: {instance} px, its axes: {explicit} px, default instance: {family} px");
+}
+
+/// Variable-font `fvar` named instances resolve as exact PostScript faces (including explicit
+/// `postScriptNameID` and name-25 `VARIATIONS_POSTSCRIPT_NAME_PREFIX` on split italic variable
+/// files such as `UbuntuSansItalic-BoldItalic`), recovering the true family instead of guessing
+/// a missing `"<Family> Italic"` family (#6085).
+#[test]
+fn named_instances_resolve_as_exact_postscript_faces() {
+    let mut split_italic = instance_font(&INTER_REGULAR);
+    // Rewrite the synthesized variable font's `name` table as an italic variable file of family
+    // "Split Var" whose PostScript variation prefix (name 25) is "SplitVarItalic".
+    let count = u16::from_be_bytes(split_italic[4..6].try_into().unwrap()) as usize;
+    let mut name_rec = 0;
+    for i in 0..count {
+        let r = 12 + i * 16;
+        let off = u32::from_be_bytes(split_italic[r + 8..r + 12].try_into().unwrap()) as usize;
+        match &split_italic[r..r + 4] {
+            b"name" => name_rec = r,
+            b"OS/2" => split_italic[off + 62..off + 64].copy_from_slice(&1u16.to_be_bytes()),
+            b"head" => split_italic[off + 44..off + 46].copy_from_slice(&2u16.to_be_bytes()),
+            _ => {}
+        }
+    }
+    let names = [
+        (1u16, "Split Var"),
+        (2, "Italic"),
+        (6, "SplitVar-Italic"),
+        (16, "Split Var"),
+        (17, "Italic"),
+        (25, "SplitVarItalic"),
+        (256, "Weight"),
+        (257, "Width"),
+        (258, "Bold Italic"),
+        (259, "SplitVarItalic-HeavyItalic"),
+        (260, "Heavy Italic"),
+    ];
+    let mut table = Vec::new();
+    let mut strings = Vec::new();
+    for v in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
+        table.extend(v.to_be_bytes());
+    }
+    for (id, value) in names {
+        let encoded: Vec<_> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for n in [3, 1, 0x409, id, encoded.len() as u16, strings.len() as u16] {
+            table.extend(n.to_be_bytes());
+        }
+        strings.extend(encoded);
+    }
+    table.extend(strings);
+    let end = split_italic.len() as u32;
+    split_italic[name_rec + 8..name_rec + 12].copy_from_slice(&end.to_be_bytes());
+    split_italic[name_rec + 12..name_rec + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    split_italic.extend(table);
+
+    let mut db = FontDb::new();
+    db.register_font_data(instance_font(&INTER_REGULAR));
+    db.register_font_data(split_italic);
+
+    let insts = db.named_instances("Instance Test");
+    assert_eq!(
+        insts.iter().map(|i| (i.style.as_str(), i.postscript_name.as_deref(), i.weight as u16, i.italic)).collect::<Vec<_>>(),
+        [("Light Condensed", Some("InstanceTest-LightCondensed"), 300, false), ("Heavy", Some("InstanceTest-Black"), 900, false)]
+    );
+    assert_eq!(db.named_style_instance("Instance Test", "light condensed").and_then(|i| i.postscript_name), Some("InstanceTest-LightCondensed".into()));
+
+    assert_eq!(db.resolve_postscript("InstanceTest-LightCondensed"), ResolvedFont { family: "Instance Test".into(), weight: 300, italic: false, exact: true });
+    assert_eq!(db.resolve_postscript("InstanceTest-Black"), ResolvedFont { family: "Instance Test".into(), weight: 900, italic: false, exact: true });
+    assert_eq!(db.resolve_postscript("SplitVarItalic-BoldItalic"), ResolvedFont { family: "Split Var".into(), weight: 300, italic: true, exact: true });
+    assert_eq!(db.resolve_postscript("SplitVarItalic-HeavyItalic"), ResolvedFont { family: "Split Var".into(), weight: 900, italic: true, exact: true });
+}
+
+#[test]
+fn instance_by_postscript_prefers_literal_punctuation_before_normalized_match() {
+    // Two explicit PostScript names in the same family whose normalized keys collide:
+    // `Var-A-B` precedes `Var-AB`. Querying `Var-AB` must match `Var-AB` (weight 900), not `Var-A-B` (300).
+    let mut font = instance_font_built(&INTER_REGULAR, "Punct Var", Some("Var"), "First", ("Second", true));
+    let count = u16::from_be_bytes(font[4..6].try_into().unwrap()) as usize;
+    let mut name_rec = 0;
+    let mut fvar_off = 0;
+    for i in 0..count {
+        let r = 12 + i * 16;
+        let off = u32::from_be_bytes(font[r + 8..r + 12].try_into().unwrap()) as usize;
+        match &font[r..r + 4] {
+            b"name" => name_rec = r,
+            b"fvar" => fvar_off = off,
+            _ => {}
+        }
+    }
+    // Instance 0 starts at fvar + 16 + 2*20 = fvar + 56, size 14; its postScriptNameID is at +12..+14.
+    // Give instance 0 explicit PS ID 261 ("Var-A-B") and instance 1 explicit PS ID 259 ("Var-AB").
+    font[fvar_off + 56 + 12..fvar_off + 56 + 14].copy_from_slice(&261u16.to_be_bytes());
+    let names = [
+        (1u16, "Punct Var"),
+        (2, "Regular"),
+        (6, "PunctVar-Regular"),
+        (16, "Punct Var"),
+        (25, "Var"),
+        (256, "Weight"),
+        (257, "Width"),
+        (258, "First"),
+        (259, "Var-AB"),
+        (260, "Second"),
+        (261, "Var-A-B"),
+    ];
+    let mut table = Vec::new();
+    let mut strings = Vec::new();
+    for v in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
+        table.extend(v.to_be_bytes());
+    }
+    for (id, value) in names {
+        let encoded: Vec<_> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for n in [3, 1, 0x409, id, encoded.len() as u16, strings.len() as u16] {
+            table.extend(n.to_be_bytes());
+        }
+        strings.extend(encoded);
+    }
+    table.extend(strings);
+    let end = font.len() as u32;
+    font[name_rec + 8..name_rec + 12].copy_from_slice(&end.to_be_bytes());
+    font[name_rec + 12..name_rec + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    font.extend(table);
+
+    let mut db = FontDb::new();
+    db.register_font_data(font);
+    let exact = db.instance_by_postscript("Punct Var", "Var-AB").unwrap();
+    assert_eq!((exact.style.as_str(), exact.weight as u16), ("Second", 900));
+    let dashed = db.instance_by_postscript("Punct Var", "Var-A-B").unwrap();
+    assert_eq!((dashed.style.as_str(), dashed.weight as u16), ("First", 300));
+}
+
+#[test]
+fn literal_postscript_face_wins_over_coordinate_match_cold_and_warm() {
+    let alpha_var = instance_font_named(&INTER_REGULAR, "Alpha", Some("Alpha"), "Light");
+    let zeta_static = static_font(&INTER_SEMIBOLD, "Zeta", "Zeta", "Regular", "Alpha_650wght");
+    // Cold lookup: Alpha sorts ahead of Zeta, yet Zeta's literal face must still win.
+    let mut cold = FontDb::new();
+    cold.register_font_data(alpha_var.clone());
+    cold.register_font_data(zeta_static.clone());
+    let resolved_cold = cold.resolve_postscript("Alpha_650wght");
+    assert_eq!(resolved_cold.family, "Zeta");
+    assert!(resolved_cold.exact);
+
+    // Warm lookup (after scanning Zeta earlier): same result.
+    let mut warm = FontDb::new();
+    warm.register_font_data(alpha_var.clone());
+    warm.register_font_data(zeta_static);
+    let _ = warm.resolve_postscript("Zeta-Missing");
+    let resolved_warm = warm.resolve_postscript("Alpha_650wght");
+    assert_eq!(resolved_warm, resolved_cold);
+
+    // Without a literal match, the coordinate name still resolves to Alpha.
+    let coord = cold.resolve_postscript("Alpha_550wght");
+    assert_eq!(coord, ResolvedFont { family: "Alpha".into(), weight: 550, italic: false, exact: true });
+}
+
+#[test]
+fn resolve_postscript_with_variations_respects_supported_axes_and_keeps_heuristic_style() {
+    use photocraft_doc::text::FontVariation;
+
+    let mut db = FontDb::new();
+    let mut static_bold = static_font(&INTER_SEMIBOLD, "Static Test", "Static Test", "Bold", "StaticTest-Bold");
+    let count = u16::from_be_bytes(static_bold[4..6].try_into().unwrap()) as usize;
+    for i in 0..count {
+        let r = 12 + i * 16;
+        if &static_bold[r..r + 4] == b"OS/2" {
+            let off = u32::from_be_bytes(static_bold[r + 8..r + 12].try_into().unwrap()) as usize;
+            static_bold[off + 4..off + 6].copy_from_slice(&700u16.to_be_bytes());
+        }
+    }
+    db.register_font_data(static_bold);
+    db.register_font_data(instance_font(&INTER_REGULAR));
+    let wght_400 = [FontVariation { axis: "wght".into(), value: 400.0 }];
+    let wght_650 = [FontVariation { axis: "wght".into(), value: 650.0 }];
+
+    // Exact static face: leftover `wght=650` must not replace the static face's own weight (700).
+    let static_exact = db.resolve_postscript_with_variations("StaticTest-Bold", &wght_650);
+    assert!(static_exact.exact);
+    assert_eq!(static_exact.weight, 700);
+
+    // Non-exact heuristic recovery: `StaticTest-BoldMT` guesses weight 700; leftover `wght=400` must not overwrite it.
+    let heuristic = db.resolve_postscript_with_variations("StaticTest-BoldMT", &wght_400);
+    assert!(!heuristic.exact);
+    assert_eq!(heuristic.family, "Static Test");
+    assert_eq!(heuristic.weight, 700);
+
+    let mut style = CharStyle {
+        font_family: "Missing Family".into(),
+        postscript_name: Some("StaticTest-BoldMT".into()),
+        variations: wght_400.to_vec(),
+        ..Default::default()
+    };
+    crate::layout::adopt_postscript_face(&mut db, &mut style);
+    assert_eq!((style.font_family.as_str(), style.weight), ("Static Test", 700));
+
+    // Exact variable instance supporting `wght`: variation override still applies.
+    let var_exact = db.resolve_postscript_with_variations("InstanceTest-Black", &wght_650);
+    assert!(var_exact.exact);
+    assert_eq!((var_exact.family.as_str(), var_exact.weight), ("Instance Test", 650));
 }
 
 /// #26496: a family whose static faces and variable face name the same faces (the bundled static

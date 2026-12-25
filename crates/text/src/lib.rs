@@ -58,7 +58,7 @@ use photocraft_doc::TextLayer;
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
 pub use cut_text::CutText;
 pub use font_class::{FamilyTraits, FontClass, FontFormat};
-pub use fonts::{FaceInfo, FontDb, ResolvedFont};
+pub use fonts::{FaceInfo, FontDb, NamedInstance, ResolvedFont};
 pub use layout::{
     ClusterInfo, LineInfo, PlacedGlyph, TextLayout, byte_index, char_index, hit_char, hit_char_on_line, line_edge, line_index, line_step, text_point_inside,
     text_point_on_line, word_boundary,

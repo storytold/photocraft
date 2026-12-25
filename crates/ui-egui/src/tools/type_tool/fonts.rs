@@ -50,29 +50,63 @@ pub fn styles(family: &str) -> Vec<String> {
     if names.is_empty() { vec!["Regular".into()] } else { names }
 }
 
-/// The faces of `family` in the shared font engine, without waiting for it: `None` while the font scan runs or
-/// another thread holds the engine (a background job laying out or re-rendering type, which can take seconds on a
-/// large document). The panels draw every frame, so they show what they can meanwhile instead of freezing.
-pub(crate) fn faces_unless_busy(family: &str) -> Option<Vec<photocraft_text::FaceInfo>> {
+/// Reads the shared font database without waiting for it: `None` while the font scan runs or
+/// another thread holds the engine (a background job laying out or re-rendering type, which can take
+/// seconds on a large document). The panels draw every frame, so they show what they can meanwhile
+/// instead of freezing.
+pub(crate) fn with_fonts_unless_busy<T>(f: impl FnOnce(&mut photocraft_text::FontDb) -> T) -> Option<T> {
     let engine = photocraft_text::try_shared()?;
     let mut held = match engine.try_lock() {
         Ok(held) => held,
         Err(TryLockError::Poisoned(e)) => e.into_inner(),
         Err(TryLockError::WouldBlock) => return None,
     };
-    Some(held.fonts.faces(family))
+    Some(f(&mut held.fonts))
 }
 
-/// PSD text can identify a face only by its PostScript name. Show its real subfamily too.
+/// PSD text can identify a face only by its PostScript name. Show its real subfamily too,
+/// verifying that explicit variation overrides have not moved a variable instance off its style.
 pub(crate) fn selected_style(style: &photocraft_doc::text::CharStyle) -> String {
     // Drawn every frame: while the font scan runs or a job holds the engine, the stored style name stands in.
     if let Some(ps) = &style.postscript_name
-        && let Some(faces) = faces_unless_busy(&style.font_family)
-        && let Some(face) = faces.into_iter().find(|f| f.postscript_name.as_ref() == Some(ps))
+        && let Some(Some(label)) = with_fonts_unless_busy(|fonts| {
+            let faces = fonts.faces(&style.font_family);
+            if let Some(face) = faces.iter().find(|f| f.postscript_name.as_ref() == Some(ps)) {
+                let matches_default = face.axes.is_empty()
+                    || (face.italic == style.italic
+                        && face.weight.round() as u16 == style.weight
+                        && face.axes.iter().all(|(tag, _, def, _)| {
+                            tag == "opsz" || style.variations.iter().find(|v| &v.axis == tag).is_none_or(|v| (v.value - def).abs() <= 0.5)
+                        }));
+                if matches_default {
+                    return Some(face.style.clone());
+                }
+            }
+            let inst = fonts.instance_by_postscript(&style.font_family, ps)?;
+            let face = faces.get(inst.face_index)?;
+            let has_wght_override = style.variations.iter().any(|v| v.axis == "wght" && v.value.is_finite());
+            let matches_inst = inst.italic == style.italic
+                && (has_wght_override || inst.weight.round() as u16 == style.weight)
+                && face.axes.iter().all(|(tag, min, def, max)| {
+                    if tag == "opsz" {
+                        return true;
+                    }
+                    let Some(override_val) = style.variations.iter().find(|v| &v.axis == tag && v.value.is_finite()).map(|v| v.value) else {
+                        return true;
+                    };
+                    let target = inst.axes.iter().find(|(t, _)| t == tag).map_or(*def, |(_, v)| *v);
+                    let clamped = if min.is_finite() && max.is_finite() && min <= max { override_val.clamp(*min, *max) } else { override_val };
+                    (clamped - target).abs() <= 0.5
+                });
+            matches_inst.then_some(inst.style)
+        })
     {
-        return face.style;
+        return label;
     }
-    if style.font_style.is_empty() { if style.italic { "Italic".into() } else { "Regular".into() } } else { style.font_style.clone() }
+    if !style.font_style.is_empty() {
+        return style.font_style.clone();
+    }
+    photocraft_text::fonts::fallback_style(f32::from(style.weight), style.italic)
 }
 
 /// Localized style label for the dropdown. The raw string stays the engine's `fontStyle` key;

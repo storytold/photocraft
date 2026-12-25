@@ -208,14 +208,127 @@ fn only_zero_vertical_scale(p: &Value) -> bool {
         && params.keys().all(|key| matches!(key.as_str(), "layer" | "layers" | "range" | "coalesce" | "metricsAsShown" | "verticalScale"))
 }
 
-/// The PostScript name of the installed face of `family` at exactly `weight`/`italic`. A PSD names
-/// a type layer by PostScript name, and Photoshop treats a name no font has as missing (#3556).
-/// Only an exact face is named: layout picks a named face before weight and italic, so naming a
-/// nearby face would override the requested weight (a variable font's axis, a weight between two
-/// faces) or italic. Without an exact face the style keeps no name and layout matches as before.
-fn installed_postscript(family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<String> {
+/// PostScript coordinates are 16.16 fixed. A nearby but different coordinate is a custom instance.
+fn axis_matches(a: f32, b: f32) -> bool {
+    (f64::from(a) * 65536.0).round() == (f64::from(b) * 65536.0).round()
+}
+
+/// Effective user-space coordinate of `s` on `tag` (`s.variations`, `wght`/`ital`, or `default`).
+fn effective_axis_coord(s: &CharStyle, tag: &str, min: f32, default: f32, max: f32) -> f32 {
+    if !min.is_finite() || !max.is_finite() || min > max {
+        return default;
+    }
+    let v = s.variations.iter().find(|v| v.axis == tag).map(|v| v.value).unwrap_or_else(|| match tag {
+        "wght" => f32::from(s.weight),
+        "ital" if s.italic => max,
+        _ => default,
+    });
+    let d = default.clamp(min, max);
+    if v.is_finite() { v.clamp(min, max) } else { d }
+}
+
+/// Synchronizes variation coordinates of a variable-font [`photocraft_text::NamedInstance`] onto `s`:
+/// clears any prior slider overrides on the owning face's axes (including `wght` and `opsz`) so stale
+/// edits never override the picked instance, and stores only non-default coordinates (or fractional
+/// `wght` that `s.weight` cannot represent) so `s` stays minimal.
+fn sync_instance_variations(s: &mut CharStyle, faces: &[photocraft_text::FaceInfo], inst: &photocraft_text::NamedInstance) {
+    let Some(face) = faces.get(inst.face_index) else { return };
+    for (tag, _, default, _) in &face.axes {
+        s.variations.retain(|v| &v.axis != tag);
+        let Some((_, val)) = inst.axes.iter().find(|(t, _)| t == tag) else {
+            continue;
+        };
+        if tag == "wght" {
+            if !axis_matches(*val, f32::from(s.weight)) {
+                s.variations.push(FontVariation { axis: tag.clone(), value: *val });
+            }
+            continue;
+        }
+        if !axis_matches(*val, *default) {
+            s.variations.push(FontVariation { axis: tag.clone(), value: *val });
+        }
+    }
+}
+
+/// Whether `face` can serve `s.weight`. A face with a `wght` axis is checked through its axis coordinates.
+fn face_weight_matches(face: &photocraft_text::FaceInfo, s: &CharStyle) -> bool {
+    face.axes.iter().any(|(tag, ..)| tag == "wght") || face.weight.round() as u16 == s.weight
+}
+
+/// Resolve a family/style request against installed faces. Axis edits stay on their owning
+/// variable face, even when a static sibling has exactly the same CSS weight and slant.
+/// Returns `(postscript_name, style)` when an exact static face, named instance, or variable face matches.
+fn installed_postscript_for(
+    fonts: &mut photocraft_text::FontDb,
+    s: &CharStyle,
+    owner: Option<usize>,
+    requested_style: Option<&str>,
+) -> Option<(Option<String>, String)> {
+    let faces = fonts.faces(&s.font_family);
+    if owner.is_none()
+        && let Some(face) = faces
+            .iter()
+            .filter(|f| f.axes.is_empty() && f.italic == s.italic && f.weight.round() as u16 == s.weight)
+            .min_by_key(|f| (requested_style.is_some_and(|name| !f.style.eq_ignore_ascii_case(name)), !f.style.eq_ignore_ascii_case("Regular")))
+    {
+        return Some((face.postscript_name.clone(), face.style.clone()));
+    }
+    if faces.iter().all(|f| f.axes.is_empty()) {
+        return None;
+    }
+    if let Some(inst) = fonts
+        .named_instances(&s.font_family)
+        .into_iter()
+        .filter(|inst| {
+            if owner.is_some_and(|index| index != inst.face_index) || inst.italic != s.italic {
+                return false;
+            }
+            let Some(face) = faces.get(inst.face_index) else { return false };
+            if !face_weight_matches(face, s) {
+                return false;
+            }
+            face.axes.iter().all(|(tag, min, default, max)| {
+                let coord = inst.axes.iter().find(|(t, _)| t == tag).map_or(*default, |(_, v)| *v);
+                axis_matches(effective_axis_coord(s, tag, *min, *default, *max), coord)
+            })
+        })
+        .min_by_key(|inst| (requested_style.is_some_and(|name| !inst.style.eq_ignore_ascii_case(name)), !inst.style.eq_ignore_ascii_case("Regular")))
+        && inst.postscript_name.is_some()
+    {
+        return Some((inst.postscript_name, inst.style));
+    }
+    for (i, face) in faces.iter().enumerate() {
+        if face.axes.is_empty() || !face_weight_matches(face, s) || owner.map_or(face.italic != s.italic, |index| i != index) {
+            continue;
+        }
+        let coords = || face.axes.iter().map(|(tag, min, default, max)| (tag.as_str(), effective_axis_coord(s, tag, *min, *default, *max), *default));
+        if coords().all(|(_, v, default)| axis_matches(v, default)) {
+            if face.postscript_name.is_some() {
+                return Some((face.postscript_name.clone(), face.style.clone()));
+            }
+        } else if owner.is_some() {
+            // A split family can give two variable files the same prefix. A real face name
+            // plus per-run coordinates also covers that ambiguity and the 127-byte name limit.
+            let unique = faces.iter().filter(|f| f.variation_prefix == face.variation_prefix).count() == 1;
+            let custom = if unique {
+                face.variation_postscript(
+                    coords().filter(|(tag, v, d)| !axis_matches(*v, *d) || s.variations.iter().any(|axis| axis.axis == *tag)).map(|(tag, v, _)| (tag, v)),
+                )
+            } else {
+                None
+            };
+            let ps = custom.or_else(|| face.postscript_name.clone());
+            if ps.is_some() {
+                return Some((ps, String::new()));
+            }
+        }
+    }
+    None
+}
+
+fn installed_postscript(s: &CharStyle, requested_style: Option<&str>) -> Option<String> {
     let mut shared = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    shared.fonts.postscript_at_weight(family, weight, italic, requested_style)
+    installed_postscript_for(&mut shared.fonts, s, None, requested_style).and_then(|(ps, _)| ps)
 }
 
 /// Photoshop's leading range in points.
@@ -311,6 +424,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let font_key = ["font", "family", "fontStyle", "weight", "italic"].iter().any(|k| p.get(k).is_some());
     let family = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str);
     let font_style = p.get("fontStyle").and_then(Value::as_str);
+    let mut font_matched_style = false;
     if let Some(v) = family {
         s.font_family = v.to_string();
         s.postscript_name = None;
@@ -325,6 +439,18 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
                 s.weight = resolved.weight;
                 s.italic = resolved.italic;
                 s.postscript_name = Some(v.to_string());
+                let faces = text.fonts.faces(&s.font_family);
+                // Check for a literal face before looking up variable instances so an exact static
+                // face never borrows a variable sibling's derived instance axes.
+                if let Some(face) = faces.iter().find(|f| f.postscript_name.as_deref() == Some(v)) {
+                    if !face.axes.is_empty() {
+                        s.variations.retain(|var| !face.axes.iter().any(|(tag, ..)| tag == &var.axis));
+                    }
+                } else if let Some(inst) = text.fonts.instance_by_postscript(&s.font_family, v) {
+                    s.font_style = inst.style.clone();
+                    font_matched_style = true;
+                    sync_instance_variations(s, &faces, &inst);
+                }
             }
         }
         hit(true);
@@ -339,10 +465,20 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         s.italic = l.contains("italic") || l.contains("oblique");
         let g = photocraft_text::fonts::guess_from_postscript(&format!("X-{}", v.replace(' ', "")));
         s.weight = g.weight;
-        if let Some(face) = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_face(&s.font_family, v) {
+        let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(face) = text.fonts.named_face(&s.font_family, v) {
             s.weight = face.weight.round() as u16;
             s.italic = face.italic;
             s.postscript_name = face.postscript_name;
+            if !face.axes.is_empty() {
+                s.variations.retain(|var| !face.axes.iter().any(|(tag, ..)| tag == &var.axis));
+            }
+        } else if let Some(inst) = text.fonts.named_style_instance(&s.font_family, v) {
+            s.weight = inst.weight.round() as u16;
+            s.italic = inst.italic;
+            s.postscript_name = inst.postscript_name.clone();
+            let faces = text.fonts.faces(&s.font_family);
+            sync_instance_variations(s, &faces, &inst);
         }
         hit(true);
     }
@@ -376,34 +512,41 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     // the installed face's real name, so the PSD does not invent "<Family>-Regular" (#3556).
     if family.is_some() && font_style.is_none() {
         if s.postscript_name.is_some() {
-            s.font_style.clear();
+            if !font_matched_style {
+                s.font_style.clear();
+            }
         } else {
             let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-            // Choose the new family's default face. Keep the old label only when it describes
-            // that face, or states the requested weight and slant when there is no exact face.
-            let face = text.fonts.face_at_weight(&s.font_family, s.weight, s.italic, None);
-            keep_family_face(s, face);
+            // Choose the new family's matching face or variable instance. Keep the old label only
+            // when it describes that face, or states the requested weight and slant when no exact face matches.
+            let matched = installed_postscript_for(&mut text.fonts, s, None, None);
+            apply_family_face_identity(s, matched);
         }
     } else if font_key && s.postscript_name.is_none() {
         let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
-        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
+        s.postscript_name = installed_postscript(s, requested_style);
     }
     any
 }
 
-fn keep_family_face(s: &mut CharStyle, face: Option<photocraft_text::fonts::FaceInfo>) {
-    if let Some(face) = face {
-        if face.postscript_name.is_none() {
+fn apply_family_face_identity(s: &mut CharStyle, matched: Option<(Option<String>, String)>) {
+    if let Some((postscript_name, style)) = matched {
+        if postscript_name.is_none() {
             // Without a PostScript name the actual subfamily is needed to distinguish
             // different faces with the same weight and slant.
-            s.font_style = face.style;
-        } else if !s.font_style.eq_ignore_ascii_case(&face.style) {
+            s.font_style = style;
+        } else if !s.font_style.eq_ignore_ascii_case(&style) {
             s.font_style.clear();
         }
-        s.postscript_name = face.postscript_name;
+        s.postscript_name = postscript_name;
     } else if !s.font_style.is_empty() && !s.font_style.eq_ignore_ascii_case(&photocraft_text::fonts::fallback_style(f32::from(s.weight), s.italic)) {
         s.font_style.clear();
     }
+}
+
+#[cfg(test)]
+fn keep_family_face(s: &mut CharStyle, face: Option<photocraft_text::fonts::FaceInfo>) {
+    apply_family_face_identity(s, face.map(|f| (f.postscript_name, f.style)));
 }
 
 fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
@@ -523,12 +666,11 @@ fn apply_char_features(s: &mut CharStyle, p: &Value) -> bool {
         }
         hit(true);
     }
-    if let Some(Value::Object(m)) = p.get("variations") {
-        for (axis, v) in m {
-            s.variations.retain(|f| &f.axis != axis);
-            if let Some(x) = v.as_f64() {
-                s.variations.push(FontVariation { axis: axis.clone(), value: x as f32 });
-            }
+    if let Some(m) = p.get("variations").and_then(Value::as_object) {
+        if p.get("postscriptName").is_some() || m.is_empty() {
+            merge_variations(s, m);
+        } else {
+            apply_variations(s, m);
         }
         hit(true);
     }
@@ -542,6 +684,86 @@ fn apply_char_features(s: &mut CharStyle, p: &Value) -> bool {
         hit(true);
     }
     any
+}
+
+fn merge_variations(s: &mut CharStyle, edits: &serde_json::Map<String, Value>) {
+    for (axis, v) in edits {
+        s.variations.retain(|f| &f.axis != axis);
+        if let Some(value) = v.as_f64().map(|x| x as f32).filter(|x| x.is_finite()) {
+            s.variations.push(FontVariation { axis: axis.clone(), value });
+        }
+    }
+}
+
+fn apply_variations(s: &mut CharStyle, edits: &serde_json::Map<String, Value>) {
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let fonts = &mut engine.fonts;
+    let faces = fonts.faces(&s.font_family);
+    let ps = s.postscript_name.as_deref();
+    let literal_face_index = ps.and_then(|ps| faces.iter().position(|f| f.postscript_name.as_deref() == Some(ps)));
+    let instance = if literal_face_index.is_some() { None } else { ps.and_then(|ps| fonts.instance_by_postscript(&s.font_family, ps)) };
+    let owner = literal_face_index.filter(|&i| !faces[i].axes.is_empty()).or_else(|| instance.as_ref().map(|i| i.face_index)).or_else(|| {
+        faces
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.axes.iter().any(|(tag, ..)| edits.contains_key(tag)))
+            .min_by_key(|(_, f)| (f.italic != s.italic, !face_weight_matches(f, s)))
+            .map(|(i, _)| i)
+    });
+    if let Some(inst) = instance
+        && let Some(face) = faces.get(inst.face_index)
+    {
+        // A PSD may supply only the instance name. Keep its other axes when a slider moves.
+        for (tag, _, default, _) in &face.axes {
+            if !s.variations.iter().any(|v| &v.axis == tag)
+                && let Some((_, value)) = inst.axes.iter().find(|(t, _)| t == tag)
+                && !axis_matches(*value, *default)
+            {
+                s.variations.push(FontVariation { axis: tag.clone(), value: *value });
+            }
+        }
+    }
+    merge_variations(s, edits);
+    if let Some(index) = owner {
+        if let Some(face) = faces.get(index) {
+            let has_axis = |tag: &str| face.axes.iter().any(|(t, ..)| t == tag);
+            let cleared = |tag: &str| edits.get(tag).is_some_and(|v| v.as_f64().is_none_or(|x| !(x as f32).is_finite()));
+            let axis = |tag: &str| s.variations.iter().find(|v| v.axis == tag).map(|v| v.value);
+
+            // Update CSS weight/slant only for axes the owning face supports, and restore the
+            // owning face's baseline when an axis is explicitly cleared so materialization below
+            // cannot recreate it.
+            if let Some((_, min, default, max)) = face.axes.iter().find(|(t, ..)| t == "wght") {
+                if let Some(w) = axis("wght") {
+                    s.weight = w.round().clamp(1.0, 1000.0) as u16;
+                } else if cleared("wght") {
+                    let base = if min.is_finite() && max.is_finite() && min <= max { default.clamp(*min, *max) } else { face.weight };
+                    s.weight = base.round().clamp(1.0, 1000.0) as u16;
+                }
+            }
+            let ital_val = has_axis("ital").then(|| axis("ital")).flatten();
+            let slnt_val = has_axis("slnt").then(|| axis("slnt")).flatten();
+            if let Some(italic) = photocraft_text::fonts::variations_italic(ital_val, slnt_val) {
+                s.italic = italic;
+            } else if (has_axis("ital") && cleared("ital")) || (has_axis("slnt") && cleared("slnt")) {
+                s.italic = face.italic;
+            }
+
+            // A real face name alone gives shaping its own CSS weight and slant. Materialize
+            // non-default values as overrides if a previous command supplied only the CSS fields,
+            // without recreating axes explicitly cleared by this edit.
+            for (tag, min, default, max) in &face.axes {
+                if !cleared(tag) && !s.variations.iter().any(|v| v.axis == *tag) {
+                    let value = effective_axis_coord(s, tag, *min, *default, *max);
+                    if !axis_matches(value, *default) {
+                        s.variations.push(FontVariation { axis: tag.clone(), value });
+                    }
+                }
+            }
+        }
+        let matched = installed_postscript_for(fonts, s, Some(index), None);
+        (s.postscript_name, s.font_style) = matched.unwrap_or_default();
+    }
 }
 
 /// Character fields that a copied run replaces exactly instead of merging with the caret's style.
@@ -1541,7 +1763,12 @@ pub fn specs() -> Vec<CommandSpec> {
                     replace_text(t, a, b, text);
                     for (a, b, run) in styled_runs {
                         let (a, b) = (byte_at(&t.text, a), byte_at(&t.text, b));
-                        style_range(t, a, b, &|style| { apply_char_props(style, run); });
+                        style_range(t, a, b, &|style| {
+                            if run.get("resetVariations").and_then(Value::as_bool) == Some(true) {
+                                style.variations.clear();
+                            }
+                            apply_char_props(style, run);
+                        });
                     }
                     Ok(caret)
                 })?;
@@ -1553,7 +1780,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"resetVariations":bool? (clear inherited axes first),"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1667,6 +1894,9 @@ pub fn specs() -> Vec<CommandSpec> {
                             let a = byte_at(&t.text, r.get("start").and_then(Value::as_u64).unwrap_or(0) as usize);
                             let b = byte_at(&t.text, r.get("end").and_then(Value::as_u64).map_or(usize::MAX, |x| x as usize));
                             style_range(t, a, b, &|st| {
+                                if r.get("resetVariations").and_then(Value::as_bool) == Some(true) {
+                                    st.variations.clear();
+                                }
                                 apply_char_props(st, r);
                                 if let Some(pasted) = pasted {
                                     pasted.apply(st, *sheet);
