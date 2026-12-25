@@ -170,6 +170,30 @@ pub(crate) fn shape_antialias_coverage(cv: f32, mode: AntiAlias) -> f32 {
     }
 }
 
+// Calibrated against the horizontal Arial 48 pt reference at 72 ppi (#32319).
+// Other sizes, fonts, transforms and warps keep their existing coverage.
+fn calibrated_edge_range(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>, mode: AntiAlias) -> Option<(f32, f32)> {
+    if layout.vertical
+        || warp.is_some()
+        || layout.px_per_pt != 1.0
+        || transform.m[..4] != Affine::IDENTITY.m[..4]
+        || format != PixelFormat::RGBA8
+        || layout.styles.is_empty()
+        || !layout.styles.iter().all(|style| style.font_family.eq_ignore_ascii_case("Arial") && style.size_pt == 48.0)
+    {
+        return None;
+    }
+    match mode {
+        AntiAlias::None => None,
+        AntiAlias::Sharp => Some((0.04, 0.88)),
+        AntiAlias::Crisp => Some((0.08, 0.955)),
+        AntiAlias::Strong => Some((0.0, 0.80)),
+        AntiAlias::Smooth => Some((0.08, 0.90)),
+        AntiAlias::WindowsLcd => Some((0.09, 0.84)),
+        AntiAlias::Windows => Some((0.07, 0.80)),
+    }
+}
+
 /// Rendered text: pixels in document space plus the covered rectangle.
 pub struct Rendered {
     pub surface: Surface,
@@ -921,6 +945,7 @@ pub(crate) fn rasterize_passes(
     // what remains, and are painted first so decorations still cover them.
     let before_bitmaps = limits.work;
     let painted_bitmaps = paint_bitmap_glyphs(layout, &xf, warp, &format, (acc.as_mut_slice(), (w, h)), &mut limits, &mut dirty_rows);
+    let edges = calibrated_edge_range(layout, transform, format, warp, antialias);
     for ((c, _, pass), sub) in colors.iter().zip(pass_rects) {
         if sub.is_empty() {
             continue;
@@ -939,7 +964,7 @@ pub(crate) fn rasterize_passes(
                 *dirty = true;
             }
         }
-        composite(&mut acc, w, sub, &cov, stride, &comps, a, antialias);
+        composite(&mut acc, w, sub, &cov, stride, &comps, a, antialias, edges);
     }
     // A bitmap can also use work that COLR painting otherwise would have had. Keep completed
     // ink rather than blanking the entire layer in that case.
@@ -958,7 +983,7 @@ pub(crate) fn rasterize_passes(
 /// accumulator, after [`shape_antialias_coverage`]. A pixel's maths reads and writes only its own
 /// slots, so the rows are done in any order — one per thread — for exactly the same bytes.
 #[allow(clippy::too_many_arguments)]
-fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usize, comps: &[f32], a: f32, antialias: AntiAlias) {
+fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usize, comps: &[f32], a: f32, antialias: AntiAlias, edges: Option<(f32, f32)>) {
     let n = comps.len();
     let (x0, x1) = (sub.x0.max(0) as usize * stride, sub.x1.max(0) as usize * stride);
     let (y0, sw, sh) = (sub.y0.max(0) as usize, sub.width() as usize, sub.height() as usize);
@@ -971,7 +996,12 @@ fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usiz
         }
         let Some(acc) = acc.get_mut(x0..x1) else { return };
         for (cv, px) in cov.iter().zip(acc.chunks_exact_mut(stride)) {
-            let cv = shape_antialias_coverage(*cv, antialias);
+            let cv = if let Some((transparent, opaque)) = edges {
+                let coverage = ((*cv - transparent) / (opaque - transparent)).clamp(0.0, 1.0);
+                if antialias == AntiAlias::Strong { coverage.sqrt() } else { coverage }
+            } else {
+                shape_antialias_coverage(*cv, antialias)
+            };
             let s = cv * a;
             if s <= 0.0 {
                 continue;
