@@ -56,7 +56,7 @@ fn values_sit_at_the_measured_places() {
             let got = scale.position(&range, value);
             assert!((got - place).abs() < 0.02, "{command}: {value} is at {got}, not {place}");
             let back = scale.value_at(&range, place);
-            assert!((scale.position(&range, back) - place).abs() < 0.02, "{command}: {place} gives {back}, not {value}");
+            assert!((scale.position(&range, back) - place).abs() < 0.02, "{command}: {place} gives {back}, which is not near {value}");
         }
         let steps: Vec<f64> = (0..=200).map(|i| scale.value_at(&range, f64::from(i) / 200.0)).collect();
         assert!(steps.is_sorted() && steps.first() == Some(range.start()) && steps.last() == Some(range.end()), "{command}: {steps:?}");
@@ -89,7 +89,7 @@ fn gaussian_blur_drags_in_whole_pixels_above_ten() {
         crate::filter_dialog::command_params(GAUSSIAN, dialog.fields())["radius"].as_f64().unwrap()
     };
     let track = h.get_by_role(Role::Slider).rect();
-    let mut fine = false;
+    let (mut fine, mut coarse) = (false, false);
     for i in 1..20 {
         let pos = egui::pos2(track.left() + track.width() * i as f32 / 20.0, track.center().y);
         h.event(egui::Event::PointerMoved(pos));
@@ -102,15 +102,18 @@ fn gaussian_blur_drags_in_whole_pixels_above_ten() {
         assert!(got <= 10.0 || got.fract() == 0.0, "{got} above 10 px");
         assert!((got * 10.0 - (got * 10.0).round()).abs() < 1e-9, "{got} is in tenths");
         fine |= got.fract() != 0.0;
+        coarse |= got > 10.0;
     }
-    assert!(fine, "below 10 px it takes tenths");
-    let ctx = h.ctx.clone();
-    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "radius", json!(25.3)).unwrap();
+    assert!(fine && coarse, "below 10 px it takes tenths, and the track goes on above");
+    let is_radius = |label: Option<String>| label.is_some_and(|label| label.trim_end_matches(':') == "Radius");
+    h.get_all_by_role(Role::SpinButton).find(|n| is_radius(n.accesskit_node().label())).expect("the Radius field").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("25.3".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
     h.run_steps(3);
     assert_eq!(radius(&h), 25.3);
-    let field = h
-        .query_all_by_role(Role::SpinButton)
-        .find(|n| n.accesskit_node().label().is_some_and(|label| label.trim_end_matches(':') == "Radius"))
-        .expect("the Radius field");
+    let field = h.get_all_by_role(Role::SpinButton).find(|n| is_radius(n.accesskit_node().label())).expect("the Radius field");
     assert!(field.accesskit_node().value().is_some_and(|text| text.starts_with("25.3")));
 }
