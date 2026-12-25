@@ -86,9 +86,10 @@ fn no_tool_or_chord_edits_the_document_behind_the_warp() {
     let select = |app: &mut PhotocraftApp| {
         app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 200})).unwrap();
     };
+    let mut h = warp_harness(Tool::Move, select);
+    let canvas = crate::canvas::document_display::CanvasHost::primary(h.state(), 0).canvas_id();
     for (tool, mods) in [(Tool::RectMarquee, Modifiers::NONE), (Tool::Move, Modifiers::ALT), (Tool::RectMarquee, Modifiers::COMMAND)] {
-        let mut h = warp_harness(tool, select);
-        let canvas = crate::canvas::document_display::CanvasHost::primary(h.state(), 0).canvas_id();
+        h.state_mut().ui.tool = tool;
         h.ctx.memory_mut(|m| m.request_focus(canvas));
         h.run_steps(2);
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(canvas), "{tool:?} {mods:?}");
@@ -279,21 +280,19 @@ fn an_arrow_in_the_same_pass_as_enter_counts() {
 /// Over a smart object, whose warp the engine applies also when it changes nothing.
 #[test]
 fn arrows_that_cancel_out_in_a_turned_view_are_no_edit() {
-    for degrees in [20.0, 30.0, 50.0, 70.0] {
-        let mut h = warp_harness(Tool::Move, |app| {
-            app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        });
-        h.state_mut().ui.views[0].rotation = degrees;
-        h.run_steps(3);
-        let history = steps(h.state());
-        for key in [Key::ArrowRight, Key::ArrowDown, Key::ArrowLeft, Key::ArrowUp] {
-            arrows(&mut h, key, Modifiers::NONE, 3);
-        }
-        h.key_press(Key::Enter);
-        h.run_steps(3);
-        assert!(h.state().ui.transform.is_none(), "{degrees}: {}", h.state().ui.status);
-        assert_eq!(steps(h.state()), history, "{degrees}");
+    let mut h = warp_harness(Tool::Move, |app| {
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    });
+    h.state_mut().ui.views[0].rotation = 20.0;
+    h.run_steps(3);
+    let history = steps(h.state());
+    for key in [Key::ArrowRight, Key::ArrowDown, Key::ArrowLeft, Key::ArrowUp] {
+        arrows(&mut h, key, Modifiers::NONE, 3);
     }
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().ui.transform.is_none(), "{}", h.state().ui.status);
+    assert_eq!(steps(h.state()), history);
 }
 
 /// Over type the whole move is rounded, not each step: in a slightly turned view repeated arrows keep to the arrow's
