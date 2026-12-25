@@ -57,13 +57,13 @@ fn a_typed_radius_rounds_half_up_to_a_tenth() {
             let sent = crate::filter_dialog::command_params(command, dialog.fields())["radius"].as_f64().unwrap();
             assert!((shown(&h) - want).abs() < 1e-9 && (sent - want).abs() < 1e-9, "{command}: {typed} shows {} and sends {sent}", shown(&h));
         }
-        // The arrow keys still go by their step.
+        // The arrow keys still go by a tenth.
         let before = shown(&h);
         h.get_by_role_and_label(Role::SpinButton, "Radius").focus();
         h.run_steps(1);
         h.key_press(egui::Key::ArrowUp);
         h.run_steps(3);
-        assert!(shown(&h) > before, "{command}");
+        assert!((shown(&h) - before - 0.1).abs() < 1e-9, "{command}: from {before} to {}", shown(&h));
     }
 }
 
