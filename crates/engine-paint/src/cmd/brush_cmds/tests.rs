@@ -2339,3 +2339,31 @@ fn other_tips_keep_the_stored_transfer_check_with_pressure_for_opacity() {
     let painted = click_alphas(&mut s, "paint.stroke", &json!({"brush": {"aliased": true, "hardness": 1.0}}));
     assert!(alpha_spread(&painted) < 1e-4, "an aliased Brush preset: every click paints alike: {painted:?}");
 }
+
+/// #28359: a bristle tip is set by command, takes the closest value of one out of range, and is no dual tip.
+#[test]
+fn a_bristle_tip_is_set_by_command_within_its_ranges() {
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"size": 1000, "tip": {"bristle": {"shape": "flatFan", "density": 0.2, "length": 9}}})).unwrap();
+    s.execute("tools.setBrush", json!({"tip": {"bristle": {"density": -1}}})).unwrap();
+    let tip = *s.tools.brush.tip.bristles().expect("a bristle tip");
+    assert_eq!((tip.shape, tip.density, tip.length, s.tools.brush.size), (photocraft_paint::BristleShape::FlatFan, 0.01, 5.0, 300.0));
+    s.execute("tools.increaseBrushSize", json!({})).unwrap();
+    assert_eq!(s.tools.brush.size, 300.0, "the size key stops at the tip's largest size");
+    assert!(s.execute("tools.setBrush", json!({"dualBrush": {"tip": {"bristle": {}}}})).is_err());
+}
+
+/// #28359: a main size past a bristle tip's largest is fitted before the Dual Brush follows it, once, and a Dual Brush
+/// size given with it stays as given.
+#[test]
+fn a_bristle_size_is_fitted_before_the_dual_brush_follows_it() {
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"size": 300, "dualBrush": {"enabled": true, "size": 5000}})).unwrap();
+    s.execute("tools.setBrush", json!({"size": 1000, "tip": {"bristle": {}}})).unwrap();
+    assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (300.0, 5000.0), "a size past the largest is the largest, and the Dual Brush stays");
+    let mut t = crate::session();
+    t.execute("tools.setBrush", json!({"size": 1024, "tip": {"bristle": {}}, "dualBrush": {"enabled": true, "size": 64}})).unwrap();
+    assert_eq!((t.tools.brush.size, t.tools.brush.dual_brush.size), (300.0, 64.0), "a Dual Brush size that was given is kept");
+    let b = super::resolve_brush(&s, &json!({"size": 1000}), "paint.stroke").unwrap();
+    assert_eq!((b.size, b.dual_brush.size), (300.0, 5000.0));
+}

@@ -227,6 +227,13 @@ impl AbrWriter {
 
     /// The Brush Tip Shape object of `b`.
     fn main_tip(&mut self, b: &BrushSettings) -> Result<Descriptor, String> {
+        if let Some(bristles) = b.tip.bristles() {
+            return Ok(bristle_tip(bristles)
+                .with("Dmtr", pixels(b.size))
+                .with("Angl", degrees(b.angle))
+                .with("Spcn", percent(b.spacing))
+                .with("Intr", Value::Boolean(b.spacing_enabled)));
+        }
         let mut t = self.tip(&b.tip, b.tip_name.as_deref().unwrap_or_default().trim())?.with("Dmtr", pixels(b.size));
         // A sampled tip has no hardness of its own.
         if *b.tip == TipShape::Round {
@@ -565,6 +572,20 @@ fn mask_code(m: MaskMode) -> Value {
         MaskMode::Height => "Hght",
     };
     Value::Enumerated { type_id: Id::new("BlnM"), value: Id::new(code) }
+}
+
+/// The `dBrush` object of a bristle tip, as [`super::bristle_tip`] reads it.
+fn bristle_tip(t: &photocraft_paint::BristleTip) -> Descriptor {
+    let shape = photocraft_paint::BristleShape::ALL.iter().position(|s| *s == t.shape).unwrap_or(0);
+    let amount = |v: f32| Value::Double(f64::from(v));
+    Descriptor::new("dBrush")
+        .with("Shp ", Value::Integer(shape as i32))
+        .with("Dnst", amount(t.density))
+        .with("Lngt", amount(t.length))
+        .with("clumping", Value::Double(0.25))
+        .with("thickness", amount(t.thickness))
+        .with("stiffness", amount(t.stiffness))
+        .with("physics", Value::Boolean(true))
 }
 
 #[cfg(test)]

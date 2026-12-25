@@ -809,7 +809,17 @@ impl DabTool {
                 let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
                 let mode = painting_mode(p, cmd)?;
                 let decay = smudge_decay_bounds(s, p, stroke, strength, mode);
-                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode, decay, hard_finger_start: stroke.brush.hardness == 1.0 }, "Smudge Tool")
+                (
+                    Self::Smudge {
+                        strength,
+                        finger,
+                        max_size: stroke.brush.size * stroke.brush.tip.reach(),
+                        mode,
+                        decay,
+                        hard_finger_start: stroke.brush.hardness == 1.0,
+                    },
+                    "Smudge Tool",
+                )
             }
             o => return Err(bad(o, "not a sequential-dab tool")),
         })

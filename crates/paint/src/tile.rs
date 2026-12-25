@@ -216,12 +216,34 @@ pub struct Mips {
     /// The levels a binary tip is drawn from below its defined size ([`crate::reduced_tip`]);
     /// empty for a grey tip, which keeps `levels`.
     pub(crate) reduced: Vec<crate::reduced_tip::Level>,
+    /// Level 1 and up as (width, values) with the strongest texel of each four instead of their mean, for
+    /// [`Self::peak`]: made on its first wide footprint, as only aliased bristle prints need them.
+    peaks: std::sync::OnceLock<Vec<(usize, Vec<f32>)>>,
+}
+
+/// [`Mips::peaks`] of a full-resolution level.
+fn peak_levels(mut w: usize, mut h: usize, full: &[f32]) -> Vec<(usize, Vec<f32>)> {
+    let mut out: Vec<(usize, Vec<f32>)> = Vec::new();
+    while w > 1 || h > 1 {
+        let src = out.last().map_or(full, |(_, d)| d.as_slice());
+        let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+        let mut d = vec![0.0f32; nw * nh];
+        for (y, row) in src.chunks_exact(w).enumerate() {
+            for (x, v) in row.iter().enumerate() {
+                let at = &mut d[y / 2 * nw + x / 2];
+                *at = at.max(*v);
+            }
+        }
+        out.push((nw, d));
+        (w, h) = (nw, nh);
+    }
+    out
 }
 
 impl Mips {
     pub fn new(t: &GrayTile) -> Self {
         if !t.is_valid() {
-            return Self { levels: vec![(1, 1, vec![0.0])], binary: true, reduced: Vec::new() };
+            return Self { levels: vec![(1, 1, vec![0.0])], binary: true, reduced: Vec::new(), peaks: Default::default() };
         }
         let mut levels = vec![(t.width as usize, t.height as usize, t.to_f32())];
         while let Some((w, h, v)) = levels.last() {
@@ -251,7 +273,7 @@ impl Mips {
         let binary = t.data.iter().all(|v| *v == 0 || *v == u16::MAX);
         // Only binary tips take the measured reduced sizes (see `BrushContext`), so only they pay for them.
         let reduced = if binary { levels.first().map(crate::reduced_tip::levels).unwrap_or_default() } else { Vec::new() };
-        Self { levels, binary, reduced }
+        Self { levels, binary, reduced, peaks: Default::default() }
     }
 
     /// Mip level for drawing the tile at `px` pixels across its larger side.
@@ -259,6 +281,34 @@ impl Mips {
         let (w, h, _) = &self.levels[0];
         let ratio = (*w.max(h) as f32 / px.max(1.0)).max(1.0);
         (ratio.log2().floor() as usize).min(self.levels.len() - 1)
+    }
+
+    /// The strongest texel of the full-resolution level whose centre lies within `hx`, `hy` texels of `px, py` (texel `i`
+    /// spans `i..i + 1`). A footprint wider than 32 texels is read from a halved level that keeps the strongest of
+    /// each four texels, so no mark is lost; it then reaches up to one of those larger texels further.
+    pub(crate) fn peak(&self, px: f32, py: f32, hx: f32, hy: f32) -> f32 {
+        const PEAK_TEXELS: usize = 32;
+        let (w, h, full) = &self.levels[0];
+        let span = |c: f32, half: f32, n: usize| ((c - half - 0.5).ceil().max(0.0), (c + half - 0.5).floor().min(n as f32 - 1.0));
+        let ((x0, x1), (y0, y1)) = (span(px, hx, *w), span(py, hy, *h));
+        // Also false for a NaN.
+        if !(x0 <= x1 && y0 <= y1) {
+            return 0.0;
+        }
+        let ((mut x0, mut x1), (mut y0, mut y1)) = ((x0 as usize, x1 as usize), (y0 as usize, y1 as usize));
+        let mut level = 0;
+        while (x1 - x0).max(y1 - y0) >= PEAK_TEXELS {
+            (x0, x1, y0, y1) = (x0 / 2, x1 / 2, y0 / 2, y1 / 2);
+            level += 1;
+        }
+        let (w, d) = if level == 0 {
+            (*w, full)
+        } else {
+            let peaks = self.peaks.get_or_init(|| peak_levels(*w, *h, full));
+            let Some((w, d)) = peaks.get(level - 1) else { return 0.0 };
+            (*w, d)
+        };
+        (y0..=y1).filter_map(|y| d.get(y * w + x0..=y * w + x1)).flatten().fold(0.0, |best: f32, v| best.max(*v))
     }
 
     /// Bilinear sample at normalised `u, v` in 0..1 (outside = 0).

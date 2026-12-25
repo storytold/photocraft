@@ -16,8 +16,8 @@ use craft_psd::descriptor::{Descriptor, Value};
 use craft_psd::patterns::PsdPattern;
 use photocraft_color::BlendMode;
 use photocraft_paint::{
-    BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose, PresetCaptures, ShapeDynamics,
-    TipShape, Transfer,
+    BristleShape, BristleTip, BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MAX_SCATTER, MaskMode, MixerSettings, Pattern, PatternStyle,
+    Pose, PresetCaptures, ShapeDynamics, TipShape, Transfer,
 };
 
 use crate::effects_map::blend_from_id;
@@ -187,7 +187,6 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
 /// Brush tip kinds that PhotoCraft does not implement yet (#25339, #1660).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum UnsupportedTip {
-    Bristle,
     Erodible,
     Airbrush,
 }
@@ -195,18 +194,14 @@ enum UnsupportedTip {
 impl UnsupportedTip {
     fn label(self) -> &'static str {
         match self {
-            Self::Bristle => "bristle",
             Self::Erodible => "erodible",
             Self::Airbrush => "airbrush",
         }
     }
 }
 
-/// Identify an unsupported tip descriptor (`dBrush` = bristle; `dTips` = erodible or airbrush).
+/// Identify an unsupported tip descriptor (`dTips` = erodible or airbrush).
 fn unsupported_tip(t: &Descriptor) -> Option<UnsupportedTip> {
-    if t.class_id.is("dBrush") {
-        return Some(UnsupportedTip::Bristle);
-    }
     if !t.class_id.is("dTips") {
         return None;
     }
@@ -246,6 +241,11 @@ fn num(d: &Descriptor, k: &str) -> Option<f64> {
 /// A percentage as a 0..1 fraction.
 fn pct(d: &Descriptor, k: &str) -> Option<f32> {
     num(d, k).map(|v| (v / 100.0) as f32)
+}
+/// A tip's `Angl` in degrees, within the -180..180 an angle takes: a larger value, one that overflows `f32` included,
+/// is the closest end, so the saved preset group stays readable as JSON.
+fn angle(t: &Descriptor) -> f32 {
+    num(t, "Angl").unwrap_or(0.0).clamp(-180.0, 180.0) as f32
 }
 fn boolean(d: &Descriptor, k: &str) -> Option<bool> {
     match get(d, k)? {
@@ -361,10 +361,33 @@ struct Mapper<'a> {
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
 }
 
+/// The bristles of a `dBrush` tip object; a setting the file leaves out takes our default. The values are fractions,
+/// or percentages where the file says so.
+fn bristle_tip(t: &Descriptor) -> Option<BristleTip> {
+    if !t.class_id.is("dBrush") {
+        return None;
+    }
+    let d = BristleTip::default();
+    let amount = |keys: [&str; 2], default: f32| {
+        let Some(k) = keys.into_iter().find(|k| num(t, k).is_some()) else { return default };
+        let percent = matches!(get(t, k), Some(Value::UnitFloat { unit, .. }) if unit == b"#Prc");
+        if percent { pct(t, k).unwrap_or(default) } else { num(t, k).map_or(default, |v| v as f32) }
+    };
+    let shape = num(t, "Shp ").or_else(|| num(t, "shape")).filter(|v| *v >= 0.0);
+    let tip = BristleTip {
+        shape: shape.and_then(|v| BristleShape::ALL.get(v as usize).copied()).unwrap_or(d.shape),
+        density: amount(["Dnst", "density"], d.density),
+        length: amount(["Lngt", "length"], d.length),
+        thickness: amount(["Thck", "thickness"], d.thickness),
+        stiffness: amount(["Stfn", "stiffness"], d.stiffness),
+    };
+    Some(tip.clamped())
+}
+
 /// The name the file gives the sampled `tip` of the tip object `t`, not the preset's (#20184): `None`
 /// for a computed or an unnamed tip.
 fn sampled_tip_name(t: &Descriptor, tip: &TipShape) -> Option<String> {
-    let name = text(t, "Nm  ").filter(|_| !matches!(tip, TipShape::Round))?;
+    let name = text(t, "Nm  ").filter(|_| tip.bitmap().is_some())?;
     Some(name.trim().to_string()).filter(|n| !n.is_empty())
 }
 
@@ -385,7 +408,9 @@ impl Mapper<'_> {
         (TipShape::Sampled(tile), size)
     }
 
-    fn dynamic(&mut self, d: Option<&Descriptor>) -> Dynamic {
+    /// A dynamic whose jitter is at most `max_jitter`: 1 (100 %), and [`MAX_SCATTER`] for Scatter. A larger value, one
+    /// that overflows `f32` included, is the closest end, so the saved preset group stays readable as JSON.
+    fn dynamic(&mut self, d: Option<&Descriptor>, max_jitter: f32) -> Dynamic {
         let Some(d) = d else { return Dynamic::default() };
         let control = match num(d, "bVTy").unwrap_or(0.0) as i64 {
             1 => Control::Fade,
@@ -402,7 +427,7 @@ impl Mapper<'_> {
             _ => Control::Off,
         };
         Dynamic {
-            jitter: pct(d, "jitter").unwrap_or(0.0).max(0.0),
+            jitter: pct(d, "jitter").unwrap_or(0.0).clamp(0.0, max_jitter),
             control,
             fade_steps: num(d, "fStp").map_or(25, |v| v.clamp(1.0, 9999.0) as u32),
             minimum: pct(d, "Mnm ").unwrap_or(0.0).clamp(0.0, 1.0),
@@ -465,6 +490,30 @@ impl Mapper<'_> {
         }
     }
 
+    /// The main tip of a preset (`Brsh`) onto `b`; `None` when the file's tip can't be read.
+    fn main_tip(&mut self, t: &Descriptor, b: &mut BrushSettings) -> Option<()> {
+        // Only the main tip: a dual tip can't be made of bristles.
+        let (tip, sampled_size) = match bristle_tip(t) {
+            Some(tip) => (TipShape::Bristle(tip), None),
+            None => self.tip_shape(t)?,
+        };
+        b.tip_name = sampled_tip_name(t, &tip);
+        b.tip = tip.into();
+        b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
+        if let Some(v) = pct(t, "Hrdn") {
+            b.hardness = v.clamp(0.0, 1.0);
+        }
+        b.angle = angle(t);
+        b.roundness = pct(t, "Rndn").unwrap_or(1.0).clamp(0.01, 1.0);
+        // `Intr` off = the Spacing checkbox is off: the pointer's speed sets the spacing.
+        b.spacing = pct(t, "Spcn").unwrap_or(0.25).clamp(0.01, 10.0);
+        b.spacing_enabled = boolean(t, "Intr") != Some(false);
+        b.flip_x = boolean(t, "flipX").unwrap_or(false);
+        b.flip_y = boolean(t, "flipY").unwrap_or(false);
+        b.fit_to_tip();
+        Some(())
+    }
+
     /// The brush of one preset, and whether it captures tool settings.
     fn preset(&mut self, d: &Descriptor) -> Option<(BrushSettings, bool)> {
         for (k, _) in &d.items {
@@ -475,31 +524,18 @@ impl Mapper<'_> {
         }
         let mut b = BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() };
         if let Some(t) = obj(d, "Brsh") {
-            let (tip, sampled_size) = self.tip_shape(t)?;
-            b.tip_name = sampled_tip_name(t, &tip);
-            b.tip = tip.into();
-            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
-            if let Some(v) = pct(t, "Hrdn") {
-                b.hardness = v.clamp(0.0, 1.0);
-            }
-            b.angle = num(t, "Angl").unwrap_or(0.0) as f32;
-            b.roundness = pct(t, "Rndn").unwrap_or(1.0).clamp(0.01, 1.0);
-            // `Intr` off = the Spacing checkbox is off: the pointer's speed sets the spacing.
-            b.spacing = pct(t, "Spcn").unwrap_or(0.25).clamp(0.01, 10.0);
-            b.spacing_enabled = boolean(t, "Intr") != Some(false);
-            b.flip_x = boolean(t, "flipX").unwrap_or(false);
-            b.flip_y = boolean(t, "flipY").unwrap_or(false);
+            self.main_tip(t, &mut b)?;
         }
         // Shape Dynamics.
         if boolean(d, "useTipDynamics") == Some(true) {
-            let mut size = self.dynamic(obj(d, "szVr"));
+            let mut size = self.dynamic(obj(d, "szVr"), 1.0);
             size.minimum = pct(d, "minimumDiameter").unwrap_or(size.minimum).clamp(0.0, 1.0);
-            let mut roundness = self.dynamic(obj(d, "roundnessDynamics"));
+            let mut roundness = self.dynamic(obj(d, "roundnessDynamics"), 1.0);
             roundness.minimum = pct(d, "minimumRoundness").unwrap_or(roundness.minimum).clamp(0.0, 1.0);
             b.shape_dynamics = ShapeDynamics {
                 enabled: true,
                 size,
-                angle: self.dynamic(obj(d, "angleDynamics")),
+                angle: self.dynamic(obj(d, "angleDynamics"), 1.0),
                 roundness,
                 flip_x_jitter: boolean(d, "flipX").unwrap_or(false),
                 flip_y_jitter: boolean(d, "flipY").unwrap_or(false),
@@ -510,10 +546,10 @@ impl Mapper<'_> {
         // Scattering.
         if boolean(d, "useScatter") == Some(true) {
             b.scattering.enabled = true;
-            b.scattering.scatter = self.dynamic(obj(d, "scatterDynamics"));
+            b.scattering.scatter = self.dynamic(obj(d, "scatterDynamics"), MAX_SCATTER);
             b.scattering.both_axes = boolean(d, "bothAxes").unwrap_or(false);
             b.scattering.count = num(d, "Cnt ").map_or(1, |v| v.clamp(1.0, 16.0) as u32);
-            b.scattering.count_jitter = self.dynamic(obj(d, "countDynamics"));
+            b.scattering.count_jitter = self.dynamic(obj(d, "countDynamics"), 1.0);
         }
         // Texture.
         if boolean(d, "useTexture") == Some(true) {
@@ -528,7 +564,7 @@ impl Mapper<'_> {
             t.contrast = (if c < 0.0 { c / 50.0 } else { c / 100.0 }).clamp(-1.0, 1.0) as f32;
             t.mode = mask_mode(enum_value(d, "textureBlendMode")).unwrap_or(MaskMode::Multiply);
             t.depth = pct(d, "textureDepth").unwrap_or(1.0).clamp(0.0, 1.0);
-            let mut dj = self.dynamic(obj(d, "textureDepthDynamics"));
+            let mut dj = self.dynamic(obj(d, "textureDepthDynamics"), 1.0);
             dj.minimum = pct(d, "minimumDepth").unwrap_or(dj.minimum).clamp(0.0, 1.0);
             t.depth_jitter = dj;
             if let Some(p) = obj(d, "Txtr") {
@@ -558,7 +594,7 @@ impl Mapper<'_> {
                 }
                 dual.hardness = pct(t, "Hrdn").unwrap_or(1.0).clamp(0.0, 1.0);
                 dual.roundness = pct(t, "Rndn").unwrap_or(1.0).clamp(0.01, 1.0);
-                dual.angle = num(t, "Angl").unwrap_or(0.0) as f32;
+                dual.angle = angle(t);
                 dual.spacing = pct(t, "Spcn").unwrap_or(dual.spacing).clamp(0.01, 10.0);
             }
             dual.mode = mask_mode(enum_value(db, "BlnM")).unwrap_or(MaskMode::Multiply);
@@ -571,7 +607,7 @@ impl Mapper<'_> {
             {
                 dual.spacing = v.clamp(0.01, 10.0);
             }
-            dual.scatter = self.dynamic(obj(db, "scatterDynamics")).jitter;
+            dual.scatter = self.dynamic(obj(db, "scatterDynamics"), MAX_SCATTER).jitter;
             dual.both_axes = boolean(db, "bothAxes").unwrap_or(false);
             dual.count = num(db, "Cnt ").map_or(1, |v| v.clamp(1.0, 16.0) as u32);
             b.dual_brush = dual;
@@ -585,17 +621,17 @@ impl Mapper<'_> {
             c.saturation_jitter = pct(d, "Strt").unwrap_or(0.0).clamp(0.0, 1.0);
             c.brightness_jitter = pct(d, "Brgh").unwrap_or(0.0).clamp(0.0, 1.0);
             c.purity = pct(d, "purity").unwrap_or(0.0).clamp(-1.0, 1.0);
-            let fg = self.dynamic(obj(d, "clVr"));
+            let fg = self.dynamic(obj(d, "clVr"), 1.0);
             b.color_dynamics.fg_bg = fg;
         }
         // Transfer.
         if boolean(d, "usePaintDynamics") == Some(true) {
             b.transfer = Transfer {
                 enabled: true,
-                opacity: self.dynamic(obj(d, "opVr")),
-                flow: self.dynamic(obj(d, "prVr")),
-                wetness: self.dynamic(obj(d, "wtVr")),
-                mix: self.dynamic(obj(d, "mxVr")),
+                opacity: self.dynamic(obj(d, "opVr"), 1.0),
+                flow: self.dynamic(obj(d, "prVr"), 1.0),
+                wetness: self.dynamic(obj(d, "wtVr"), 1.0),
+                mix: self.dynamic(obj(d, "mxVr"), 1.0),
             };
         }
         // Brush Pose (Photoshop's tilt is ±100 %; ours is ±90°).
