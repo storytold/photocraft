@@ -78,6 +78,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     {
         let anchors: Vec<[usize; 2]> = delete.anchors.iter().map(|k| [k.subpath, k.knot]).collect();
         delete_anchors(app, r, &anchors, delete.segments);
+        // Nothing is left selected: the keyboard goes back to the canvas, or the overlay's focused anchor keeps taking
+        // the next Delete, which is the path's (`delete_key_edits_path`), and does nothing with it (#33084).
+        if delete.segments && repeats_delete(app.ui.tool) && matches!(r, PathRef::Saved(_) | PathRef::Work) && app.ui.direct_selection.anchors.is_empty() {
+            output.edit.response.surrender_focus();
+        }
     }
     if let Some((key, knot, t)) = output.insert
         && let Some(r) = known(key, refs)
@@ -110,7 +115,7 @@ pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
 }
 
 /// Deletes anchors `[subpath, knot]` of `path`, highest index first so the lower ones stay valid.
-/// A live shape asks first (`live_shape_prompt`); the selection then keeps only the path.
+/// A live shape asks first (`live_shape_prompt`); the selection then keeps only the path, or what `rest_of_subpath` selects.
 pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2]], segments: bool) {
     let mut order = anchors.to_vec();
     order.sort_unstable_by(|a, b| b.cmp(a));
@@ -136,6 +141,7 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
     let follower = (app.ui.tool == Tool::DeleteAnchorPoint && matches!(path, PathRef::Saved(_)) && order.len() == 1)
         .then(|| super::path_of(app, &path).map(|before| before.subpaths.len()))
         .flatten();
+    let subpaths_before = super::path_of(app, &path).map_or(0, |before| before.subpaths.len());
     let mut deleted = false;
     for anchor in &order {
         let mut params = anchor_params(app, path, segments, anchor);
@@ -166,9 +172,37 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
                 owner: Owner::current(app),
                 ..Default::default()
             },
-            None => DirectSelection { target: Some(path), ..Default::default() },
+            None => segments
+                .then(|| rest_of_subpath(app, path, &order, subpaths_before))
+                .flatten()
+                .unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() }),
         };
     }
+}
+
+/// The tools measured with Delete pressed again after it removed an anchor (#33084).
+fn repeats_delete(tool: Tool) -> bool {
+    matches!(tool, Tool::AddAnchorPoint | Tool::DirectSelection)
+}
+
+/// The selection after ⌫ / Delete removed `deleted`, anchors of one subpath of `path`, which had `subpaths_before`
+/// subpaths: every anchor that subpath has left, in both halves when it split, with only those shown, so the next
+/// Delete removes the rest of it (#33084). `None` when nothing of it is left, and when it is all that is left of a
+/// path that can't be emptied (only a saved path can).
+fn rest_of_subpath(app: &PhotocraftApp, path: PathRef, deleted: &[[usize; 2]], subpaths_before: usize) -> Option<DirectSelection> {
+    let [subpath, _] = *deleted.first()?;
+    if !repeats_delete(app.ui.tool) || deleted.iter().any(|[s, _]| *s != subpath) {
+        return None;
+    }
+    let current = super::path_of(app, &path)?;
+    let parts = current.subpaths.len().saturating_add(1).checked_sub(subpaths_before)?;
+    if parts == current.subpaths.len() && !matches!(path, PathRef::Saved(_)) {
+        return None;
+    }
+    let rest: Vec<usize> = (subpath..subpath.saturating_add(parts)).collect();
+    let anchors: Vec<[usize; 2]> =
+        rest.iter().filter_map(|s| Some((*s, current.subpaths.get(*s)?))).flat_map(|(s, sub)| (0..sub.knots.len()).map(move |k| [s, k])).collect();
+    (!anchors.is_empty()).then(|| DirectSelection { target: Some(path), anchors, shown: Some(rest), owner: Owner::current(app), ..Default::default() })
 }
 
 /// A Delete Anchor click on empty canvas hides the anchors of the selected saved path: its outline stays and it
