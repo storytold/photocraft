@@ -1612,11 +1612,22 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     if doc.mode == ColorMode::Multichannel && mode != ColorMode::Multichannel {
         return crate::multichannel_cmds::convert_from(s, mode, p);
     }
+    // Grayscale, CMYK and Lab flatten first when asked, as the menu's Flatten answer does (#23482, #28453).
+    let flatten_command = match mode {
+        ColorMode::Grayscale => Some("image.mode.grayscale"),
+        ColorMode::Cmyk => Some("image.mode.cmyk"),
+        ColorMode::Lab => Some("image.mode.lab"),
+        _ => None,
+    };
+    let flatten = match flatten_command {
+        Some(command) if crate::image_cmds::mode_change_flatten(p, command)? => Some(command),
+        _ => None,
+    };
     if doc.mode == mode && p.get("profile").is_none() {
-        // An already Grayscale document still flattens when the step asks for it; without
+        // A document already in the mode still flattens when the step asks for it; without
         // Flatten the same-mode step stays a no-op (#23494).
-        if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
-            s.edit(mode_step_label(mode), |doc, active| flatten_for_conversion(doc, active, "image.mode.grayscale"))?;
+        if let Some(command) = flatten {
+            s.edit(mode_step_label(mode), |doc, active| flatten_for_conversion(doc, active, command))?;
         }
         return Ok(Value::Null);
     }
@@ -1692,14 +1703,12 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         })?;
         Ok(reply)
     } else {
-        // Grayscale flattens first when asked, as the menu's Flatten answer does for a layered document (#23482).
-        let flatten = mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
         let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             clear_indexed_only_locks(doc, mode);
-            if flatten {
-                flatten_for_conversion(doc, active, "image.mode.grayscale")?;
-            } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
-                crate::image_cmds::discard_mode_vibrance(doc, active);
+            if let Some(command) = flatten {
+                flatten_for_conversion(doc, active, command)?;
+            } else if let Some(target) = crate::image_cmds::DiscardingMode::of(mode).filter(|target| target.discards_from(doc)) {
+                crate::image_cmds::discard_mode_adjustments(doc, active, target, true);
             }
             let lost = crate::adjust_params::light_loss(doc, mode);
             convert_document_from(doc, &untagged, &dst, intent, bpc)?;
