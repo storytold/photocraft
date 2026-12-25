@@ -117,8 +117,16 @@ impl Session {
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
+        // Crystallize on an empty layer likewise (#27719).
+        if id == "filter.pixelate.crystallize" && crate::float_cmds::drops_for(self, id) {
+            crate::filters::crystallize_refusal(self, &run_params)?;
+        }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
+        }
+        // Selective Color on an empty pixel layer likewise (#26545).
+        if id == crate::adjust_cmds::SELECTIVE_COLOR_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::selective_color_refusal(self, &run_params)?;
         }
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
@@ -182,6 +190,9 @@ impl Session {
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
+        if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
+            return r;
+        }
         // Define Custom Shape on a path the call names (`work` or a saved path): the precondition judges that path,
         // not only the implicit one, as the command itself resolves it (CodeRabbit on #16186).
         if spec.id == "edit.defineCustomShape"
@@ -239,6 +250,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         // A named layer is converted whatever else is selected; the menu (no params) is greyed
         // with several layers selected (#17306).
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
@@ -262,6 +276,11 @@ impl Session {
         // Kana and Roman Italics listing their `layers` are judged on those layers, not on the
         // selection the menu reads (#18312).
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
+            return r;
+        }
+        // A type convert command naming its layer is judged on that layer, not on the selection the
+        // menu reads (#27881).
+        if let Some(r) = crate::type_extra_cmds::named_convert_enabled(spec.id, self, params) {
             return r;
         }
         // Isolate Layers dropping its set (`{"on": false}`) needs a document only: the Layers panel drops a snapshot it
@@ -292,6 +311,7 @@ impl Session {
         channel_cmds::mask_target_enabled(self, spec.id, params)
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))
     }
 
@@ -376,7 +396,7 @@ impl Session {
 
     /// [`Self::edit`], recording a history state only when `record` is set. An unrecorded change
     /// still marks the document modified and leaves the redo states alone.
-    pub(crate) fn edit_with<R>(&mut self, label: &str, record: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+    pub fn edit_with<R>(&mut self, label: &str, record: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
         self.apply_edit(label, record, false, f)
     }
 
@@ -438,8 +458,15 @@ impl Session {
             return Err(EngineError::Other(error));
         }
         ctx.check()?;
+        // The view the document had before another colour mode replaced its channels (#29067).
+        let view_before_mode = (doc.mode != before.mode).then(|| st.channel_view.clone());
         *st.doc_mut() = Arc::new(doc);
         st.set_active_layer(active);
+        if view_before_mode.is_some() {
+            let after = channel_cmds::color_count(&st.doc);
+            st.channel_view.change_mode(channel_cmds::color_count(&before), after);
+        }
+        crate::select_extra_cmds::isolate_new_layers(st, &before);
         fix_selection(st);
         channel_cmds::fix_view(st);
         // A canvas-size change (crop, Canvas Size, Image Size, rotation) moves the Color Sampler
@@ -509,6 +536,16 @@ impl Session {
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
         }
+        let mode_changed = view_before_mode.is_some();
+        // Multichannel's channels are document channels, whose indices its own commands follow.
+        let multichannel = [before.mode, st.doc.mode].contains(&photocraft_color::ColorMode::Multichannel);
+        if record
+            && !multichannel
+            && let (Some(view), Some(from)) = (view_before_mode, from)
+        {
+            let redo = channel_cmds::RedoView::ChangeMode { before: channel_cmds::color_count(&before), after: channel_cmds::color_count(&st.doc) };
+            channel_cmds::keep_step_view(st, from, view, Some(redo));
+        }
         st.note_moved_samplers(&samplers_before);
         // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
         // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
@@ -519,6 +556,9 @@ impl Session {
         st.last_damage = damage;
         st.record_damage();
         self.samplers_removed += samplers_removed;
+        if mode_changed {
+            crate::action_history::note_mode_step(self);
+        }
         // An `Arc` clone (history keeps the same document); dropped when the command ends.
         #[cfg(any(test, debug_assertions))]
         {
