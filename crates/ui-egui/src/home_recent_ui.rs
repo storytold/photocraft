@@ -79,9 +79,24 @@ fn stat(path: &str, focus: u64) -> DiskStamp {
 /// result: it differs from the last one, or the window gained focus since. Reports whether the thread started.
 #[cfg(not(target_arch = "wasm32"))]
 fn stat_in_background(cache: &Arc<Mutex<ThumbnailCache>>, path: &str, generation: u64, focus: u64, ctx: &egui::Context) -> bool {
+    spawn_stat(cache, path, generation, focus, ctx, || {}).is_ok()
+}
+
+/// [`stat_in_background`]'s thread, which calls `after_stat` once the stat is made and before the cache is locked: a
+/// test learns from it that the stat has run, and can change the cache before the result is written.
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_stat(
+    cache: &Arc<Mutex<ThumbnailCache>>,
+    path: &str,
+    generation: u64,
+    focus: u64,
+    ctx: &egui::Context,
+    after_stat: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     let (cache, path, ctx) = (Arc::clone(cache), path.to_owned(), ctx.clone());
     let work = move || {
         let disk = stat(&path, focus);
+        after_stat();
         let mut cache = lock(&cache);
         let focused_since = cache.focus > focus;
         let Some(stamp) = cache.stamps.get_mut(&path).filter(|s| s.generation == generation) else { return };
@@ -92,7 +107,7 @@ fn stat_in_background(cache: &Arc<Mutex<ThumbnailCache>>, path: &str, generation
             ctx.request_repaint();
         }
     };
-    std::thread::Builder::new().name("recent-file-stat".into()).spawn(work).is_ok()
+    std::thread::Builder::new().name("recent-file-stat".into()).spawn(work)
 }
 
 impl Stamp {
@@ -740,8 +755,7 @@ mod tests {
         }
     }
 
-    /// #14027: a stat can take 20 s on a network share that is off, so Home goes on without its result, and a result from
-    /// before the path was invalidated is dropped.
+    /// #14027: a stat can take 20 s on a network share that is off, so Home goes on without its result.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn home_does_not_wait_for_the_stat_of_a_recent_file() {
@@ -767,7 +781,23 @@ mod tests {
         wait_for_stat(&app, path);
         let cache = lock(&app.thumbnail_cache);
         assert_eq!(cache.stamps[path].generation, 1);
-        assert_eq!(cache.size(path), Some(std::fs::metadata(&file).unwrap().len()), "the result arrives");
+        let old_len = std::fs::metadata(&file).unwrap().len();
+        assert_eq!(cache.size(path), Some(old_len), "the result arrives");
+
+        // A stat that finishes after its path was invalidated is not written; the stat of the new generation stands.
+        // The test holds the cache from before the stat runs, so the thread can only wait at the lock once its stat is made.
+        let mut cache = cache;
+        let generation = cache.stamps[path].generation;
+        let (stat_made, stat_is_made) = std::sync::mpsc::channel();
+        let stale = spawn_stat(&app.thumbnail_cache, path, generation, 0, &ctx, move || stat_made.send(()).unwrap());
+        stat_is_made.recv().unwrap();
+        std::fs::write(&file, vec![0u8; old_len as usize + 10]).unwrap();
+        cache.invalidate(path);
+        drop(cache);
+        stale.unwrap().join().unwrap();
+        assert!(lock(&app.thumbnail_cache).stamps[path].disk.is_none(), "the stale stat leaves the new generation alone");
+        wait_for_stat(&app, path);
+        assert_eq!(lock(&app.thumbnail_cache).size(path), Some(old_len + 10), "the stat of the new generation stands");
     }
 
     /// The thumbnail source of a fresh pass over `app`.
