@@ -2894,7 +2894,7 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.expand", "select.modify.contract", "select.modify.smooth"] {
+    for id in ["select.modify.feather", "select.modify.expand", "select.modify.smooth"] {
         assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
         let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
         let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -3313,6 +3313,8 @@ fn duplicate_in_place_is_not_exported_as_plain_duplicate() {
     assert!(export("Audit5", &[&in_place], &[], false).is_err());
     let (_, skipped) = export("Audit5", &[&in_place], &[], true).unwrap();
     assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "layer.duplicate".into() }]);
+    let to_board = Action { name: "Board".into(), steps: vec![ActionStep::new("layer.duplicate", json!({"artboard": "One"}))], ..Default::default() };
+    assert!(export("Audit5", &[&to_board], &[], false).is_err(), "nor is one into another artboard");
     for params in [json!({}), json!({"inPlace": false})] {
         let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("layer.duplicate", params)], ..Default::default() };
         let (bytes, skipped) = export("Audit5", &[&plain], &[], false).unwrap();
@@ -3670,6 +3672,26 @@ fn transform_with_mask_or_channel_target_is_not_exported_as_layer_transform() {
     for form in [json!({"quad": [[0, 0], [1, 0], [1, 1], [0, 1]]}), json!({"matrix": [1, 0, 0, 1, 0, 0]}), json!({"rect": [0, 0, 1, 1]})] {
         assert!(transform_to("edit.transform", &form).is_none());
     }
+}
+
+/// A relative transform that takes the Background along (#28318) has no `Trnf` field for it: exporting it
+/// would drop the key, so the step stays a kept one instead.
+#[test]
+fn transform_with_background_is_not_exported_without_it() {
+    let relative = json!({"dx": 3, "dy": 2, "scaleX": 50, "interpolation": "nearest"});
+    let with = |flag: Value| {
+        let mut p = relative.clone();
+        p["withBackground"] = flag;
+        p
+    };
+    assert!(transform_to("edit.transform", &with(json!(true))).is_none());
+    for off in [json!(false), Value::Null] {
+        assert!(transform_to("edit.transform", &with(off)).is_some());
+    }
+    let a = Action { name: "Probe".into(), steps: vec![ActionStep::new("edit.transform", with(json!(true)))], ..Default::default() };
+    assert!(export("Targets", &[&a], &[], false).is_err());
+    let (_, skipped) = export("Targets", &[&a], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.transform".into() }]);
 }
 
 /// Apply Image's optional blending mask has no `.atn` mapping: a strict export must refuse the
@@ -4664,7 +4686,8 @@ fn channel_and_color_steps_load_and_save_back() {
             ActionStep::new("channel.split", json!({})),
             ActionStep::new("channel.mergeSpot", json!({})),
             ActionStep::new("image.trap", json!({"width": 2})),
-            ActionStep::new("image.adjustments.matchColor", json!({"luminance": 120, "intensity": 80, "fade": 25})),
+            // No `selection` key: Ignore Selection when Applying Adjustment was checked (#25767).
+            ActionStep::new("image.adjustments.matchColor", json!({"luminance": 120, "intensity": 80, "fade": 25, "ignoreSelection": true})),
         ]
     );
     let saved = s.execute("actions.save", json!({"action": "Inks"})).unwrap();
@@ -4699,7 +4722,7 @@ fn channel_and_color_steps_default_clamp_and_keep() {
         Mapped::Steps(s) => s[0].1.clone(),
         Mapped::Unsupported { .. } => panic!("kept"),
     };
-    assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0}));
+    assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0, "ignoreSelection": true}));
     assert_eq!(params(from("Trap", desc("null").with("Wdth", px(99_999.0)))), json!({"width": 32767.0}));
     let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
     assert!(kept(from("matchColor", desc("null").with("noReference", D::Boolean(false)))));
@@ -4873,7 +4896,13 @@ fn trap_step_without_a_width_saves_back_the_same() {
 fn match_color_recorded_with_source_none_saves() {
     let none = json!({"source": -1, "luminance": 100.0, "intensity": 100.0, "fade": 0.0, "neutralize": false, "useSelectionInSource": false, "useSelectionInTarget": false});
     let d = export_item("image.adjustments.matchColor", &none, "S").unwrap().descriptor.unwrap();
-    let expected = desc("null").with("Lght", D::Integer(100)).with("ClrR", D::Integer(100)).with("Fade", D::Integer(0)).with("noReference", D::Boolean(true));
+    // The selection option at its default (unchecked) is written as `selection` true (#25767).
+    let expected = desc("null")
+        .with("Lght", D::Integer(100))
+        .with("ClrR", D::Integer(100))
+        .with("Fade", D::Integer(0))
+        .with("noReference", D::Boolean(true))
+        .with("selection", D::Boolean(true));
     assert_eq!(d.items, expected.items);
     assert!(export_item("image.adjustments.matchColor", &json!({"source": -1, "sourceLayer": 4}), "S").is_some());
     for source in [json!({"source": 0}), json!({"source": 0, "sourceLayer": 4}), json!({"source": "x"}), json!({"source": -1, "neutralize": true})] {

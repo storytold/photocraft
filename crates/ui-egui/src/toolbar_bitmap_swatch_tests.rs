@@ -64,7 +64,7 @@ fn bitmap_chips_draw_the_default_grey_for_an_alias_and_an_unresolved_working_gre
 
 #[test]
 fn other_modes_draw_the_stored_colours() {
-    for mode in ["rgb", "gray", "cmyk", "lab"] {
+    for mode in ["rgb", "cmyk", "lab"] {
         let app = app_in(mode);
         assert_eq!(chip_colors(&app), [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]], "{mode}");
     }

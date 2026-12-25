@@ -5,8 +5,10 @@
 //! document would cost seconds and gigabytes.
 
 use photocraft_doc::{Document, Layer, LayerContent, Size, SmartObject};
-use photocraft_geom::{Affine, Rect};
-use photocraft_raster::Surface;
+use photocraft_geom::{Affine, Rect, TILE_SIZE, TileCoord};
+use photocraft_raster::{Surface, Tile};
+use std::ops::Range;
+use std::sync::Arc;
 
 /// Nearest-neighbour downsample of a surface by integer factor `k` (document coordinates / k).
 pub fn downsample(s: &Surface, k: u32) -> Surface {
@@ -18,38 +20,79 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
     // Surfaces span at most ±2^30 px; larger factors reduce everything to one pixel anyway.
     let k = k.min(1 << 20) as i32;
     let bpp = s.format().bytes_per_pixel();
-    let (x0, x1) = (b.x0.div_euclid(k), b.x1.div_euclid(k) + i32::from(b.x1.rem_euclid(k) != 0));
-    let (y0, y1) = (b.y0.div_euclid(k), b.y1.div_euclid(k) + i32::from(b.y1.rem_euclid(k) != 0));
-    let w = x1.saturating_sub(x0).max(0) as usize;
-    // Rows are read in parallel, a chunk at a time, so the scratch stays small.
-    const CHUNK_ROWS: i32 = 64;
-    let mut chunk = Vec::new();
-    let mut y = y0;
-    while y < y1 {
-        let end = y.saturating_add(CHUNK_ROWS).min(y1);
-        chunk.clear();
-        chunk.resize(w * (end - y) as usize * bpp, 0u8);
-        let fill = |(row, oy): (&mut [u8], i32)| {
-            let src = s.to_interleaved(Rect::new(x0.saturating_mul(k), oy.saturating_mul(k), x1.saturating_mul(k), oy.saturating_mul(k).saturating_add(1)));
-            for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
-                // Saturated edges (a surface at the i32 limits) can make `src` shorter than expected.
-                if let Some(from) = (i * k as usize * bpp).checked_add(bpp).and_then(|end| src.get(i * k as usize * bpp..end)) {
-                    px.copy_from_slice(from);
+    let up = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
+    let area = Rect::new(b.x0.div_euclid(k), b.y0.div_euclid(k), up(b.x1), up(b.y1));
+    let (kk, side) = (i64::from(k), i64::from(TILE_SIZE));
+    // The source tile that result pixel `from` samples, and where the pixels sampling it end.
+    let run = |from: i32, end: i32| {
+        let tile = (i64::from(from) * kk).div_euclid(side);
+        let next = (tile + 1) * side;
+        let stop = next.div_euclid(kk) + i64::from(next.rem_euclid(kk) != 0);
+        (tile as i32, stop.min(i64::from(end)) as i32)
+    };
+    // One job per result tile and row of source tiles, holding each source tile while it picks
+    // from it: a tile on the scratch disk is read back once, not once per row, and a result of a
+    // tile or two (a thumbnail) still reads its rows of source tiles in parallel.
+    let row_bytes = TILE_SIZE as usize * bpp;
+    let fill_band = |(rows, xs, ys, ty): (&mut [u8], Range<i32>, Range<i32>, i32)| {
+        let at = |x: i64, y: i64| y as usize * row_bytes + x.rem_euclid(side) as usize * bpp;
+        let mut x = xs.start;
+        while x < xs.end {
+            let (tx, x_end) = run(x, xs.end);
+            if let Some(src) = s.tile(TileCoord { tx, ty }) {
+                let src = src.bytes();
+                for y in ys.clone() {
+                    let to = at(i64::from(x), i64::from(y - ys.start));
+                    let from = at(i64::from(x) * kk, (i64::from(y) * kk).rem_euclid(side));
+                    pick(&mut rows[to..to + (x_end - x) as usize * bpp], &src[from..], bpp, k as usize);
                 }
             }
-        };
-        let rows = (w * bpp).max(1);
+            x = x_end;
+        }
+    };
+    let fill = |dst: &mut [u8], a: Rect| {
+        let mut rest = &mut dst[i64::from(a.y0).rem_euclid(side) as usize * row_bytes..];
+        let mut bands = Vec::new();
+        let mut y = a.y0;
+        while y < a.y1 {
+            let (ty, y_end) = run(y, a.y1);
+            let (rows, below) = rest.split_at_mut((y_end - y) as usize * row_bytes);
+            bands.push((rows, a.x0..a.x1, y..y_end, ty));
+            (rest, y) = (below, y_end);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             use rayon::prelude::*;
-            chunk.par_chunks_mut(rows).zip(y..end).for_each(fill);
+            bands.into_par_iter().for_each(fill_band);
         }
         #[cfg(target_arch = "wasm32")]
-        chunk.chunks_mut(rows).zip(y..end).for_each(fill);
-        out.write_interleaved(Rect::new(x0, y, x1, end), &chunk);
-        y = end;
-    }
+        bands.into_iter().for_each(fill_band);
+    };
+    let tile = |c: TileCoord| (c, out.filled_tile(|dst| fill(dst, c.rect().intersect(&area))));
+    #[cfg(not(target_arch = "wasm32"))]
+    let tiles: Vec<(TileCoord, Arc<Tile>)> = {
+        use rayon::prelude::*;
+        area.tiles().collect::<Vec<_>>().into_par_iter().map(tile).collect()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let tiles: Vec<(TileCoord, Arc<Tile>)> = area.tiles().map(tile).collect();
+    out.put_tiles(tiles);
     out
+}
+
+/// Fills `dst` with every `k`-th pixel of `src`. The common pixel sizes copy without a call per pixel.
+fn pick(dst: &mut [u8], src: &[u8], bpp: usize, k: usize) {
+    fn sized<const N: usize>(dst: &mut [u8], src: &[u8], k: usize) {
+        for (d, s) in dst.as_chunks_mut::<N>().0.iter_mut().zip(src.as_chunks::<N>().0.iter().step_by(k)) {
+            *d = *s;
+        }
+    }
+    match bpp {
+        1 => sized::<1>(dst, src, k),
+        4 => sized::<4>(dst, src, k),
+        8 => sized::<8>(dst, src, k),
+        _ => dst.chunks_exact_mut(bpp).zip(src.chunks_exact(bpp).step_by(k)).for_each(|(d, s)| d.copy_from_slice(s)),
+    }
 }
 
 fn shrink_layer(l: &mut Layer, k: u32) {
@@ -215,6 +258,37 @@ mod tests {
         assert_eq!(d.pixel(0, 0), vec![1.0, 0.0, 0.0, 1.0]);
         assert_eq!(d.pixel(1, 1), vec![0.0, 0.0, 1.0, 1.0]);
         assert_eq!(d.pixel(2, 2)[3], 0.0);
+    }
+
+    /// The copy is picked tile by tile: every pixel is still the one at `k` times its position, over
+    /// tile borders, holes and pixel sizes, for factors that do and don't divide a tile.
+    #[test]
+    fn downsample_samples_the_same_pixels_across_tiles() {
+        let formats = [
+            PixelFormat::RGBA8,
+            PixelFormat::GRAY8,
+            PixelFormat::new(ColorMode::Cmyk, SampleType::U8, true),
+            PixelFormat::new(ColorMode::Rgb, SampleType::U16, true),
+            PixelFormat::new(ColorMode::Rgb, SampleType::F32, true),
+        ];
+        for format in formats {
+            let bpp = format.bytes_per_pixel();
+            let mut s = Surface::with_default(format, &vec![1.0; format.channels()]);
+            // The tile between the two rectangles is missing and reads as the default.
+            for r in [Rect::new(-301, -40, 200, 530), Rect::new(520, 3, 777, 300)] {
+                let bytes: Vec<u8> = (0..r.width() as usize * r.height() as usize * bpp).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8 & 0x3f).collect();
+                s.write_interleaved(r, &bytes);
+            }
+            let one = |s: &Surface, x: i32, y: i32| s.to_interleaved(Rect::new(x, y, x + 1, y + 1));
+            for k in [2, 3, 4, 7, 300] {
+                let d = downsample(&s, k as u32);
+                for y in -40 / k - 2..530 / k + 2 {
+                    for x in -301 / k - 2..777 / k + 2 {
+                        assert_eq!(one(&d, x, y), one(&s, x * k, y * k), "{format:?} 1/{k} at {x}, {y}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
