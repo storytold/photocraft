@@ -7,6 +7,7 @@
 
 pub mod blend;
 pub mod convert;
+pub mod lab8;
 
 pub use blend::BlendMode;
 

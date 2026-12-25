@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use super::font_picker_first_style_tests::scroll_until;
+use super::font_picker_first_style_tests::{scroll_until, shown_rows};
 use crate::{PhotocraftApp, Services};
 
 const SETTLE_STEPS: u64 = 64;
@@ -54,6 +54,11 @@ fn find_below_the_recents(h: &mut H, family: &str) {
     });
 }
 
+/// The shown rows below the first one named `last_recent`: where the full list starts when that is the last recent.
+fn rows_below(h: &H, last_recent: &str) -> Vec<String> {
+    shown_rows(h).into_iter().skip_while(|row| row != last_recent).skip(1).collect()
+}
+
 fn close(h: &mut H) {
     h.key_press(egui::Key::Escape);
     h.run();
@@ -69,6 +74,7 @@ fn pick(h: &mut H, family: &str, how: &str) {
             h.key_press(egui::Key::Enter);
         }
         _ => {
+            scroll_until(h, family, |rows| rows.iter().any(|row| row == family));
             let row = h.query_all_by_role(Role::TreeItem).find(|n| n.accesskit_node().label().as_deref() == Some(family)).expect("the family row");
             if how == "right" { row.click_secondary() } else { row.click() }
         }
@@ -99,6 +105,8 @@ fn picks_by_click_right_click_and_enter_head_the_reopened_list_newest_first() {
     open(&mut h);
     let shown = rows(&h);
     assert_eq!(shown[..2], ["JetBrains Mono", "Inter"], "an Enter pick moves its family to the top: {shown:?}");
+    let all_families = rows_below(&h, "Inter");
+    assert!(!all_families.is_empty(), "the full list follows the recents");
     close(&mut h);
 
     // At most the preference's number of families shows.
@@ -106,8 +114,9 @@ fn picks_by_click_right_click_and_enter_head_the_reopened_list_newest_first() {
     h.run();
     open(&mut h);
     let shown = rows(&h);
-    assert!(shown.iter().filter(|r| *r == "Inter").count() <= 1, "the older recent leaves the section: {shown:?}");
     assert_eq!(shown[0], "JetBrains Mono", "the newest stays: {shown:?}");
+    let below = rows_below(&h, "JetBrains Mono");
+    assert!(below.starts_with(&all_families), "the older recent leaves the section, so the full list follows the newest: {below:?}");
 }
 
 #[test]
@@ -119,7 +128,8 @@ fn a_search_hides_the_recent_section() {
     open(&mut h);
     assert_eq!(rows(&h)[..2], ["Inter", "JetBrains Mono"], "the recent section shows without a search");
     find_below_the_recents(&mut h, "Inter");
-    field(&h).type_text("Mono");
+    // Not just "Mono": a machine's other monospaced families could fill the shown rows.
+    field(&h).type_text("JetBrains");
     h.run();
     let shown = rows(&h);
     assert!(shown.iter().any(|r| r.starts_with("JetBrains Mono")), "the match is listed: {shown:?}");

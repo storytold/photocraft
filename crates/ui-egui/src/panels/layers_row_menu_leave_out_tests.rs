@@ -18,6 +18,7 @@ const FRAME: &str = "layer.new.frameFromLayers";
 
 fn fixture() -> (Box<PhotocraftApp>, LayerId, LayerId) {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
     let background = active_layer(&app);
     app.run("layer.new.layer", json!({"name": "Red"})).unwrap();
@@ -206,6 +207,7 @@ fn copy_css_closes_a_single_layers_name_menu_with_the_layer_menus_state() {
     }
 
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 120, "height": 80, "background": "white"})).unwrap();
     let background = active(&app);
     app.run("layer.new.layer", json!({"name": "Red"})).unwrap();
@@ -274,6 +276,7 @@ fn picking_copy_css_copies_the_clicked_layers_css() {
     use crate::PhotocraftApp;
 
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({"name": "First"})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
