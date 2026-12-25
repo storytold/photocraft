@@ -23,6 +23,34 @@ use crate::PhotocraftApp;
 use crate::shortcuts::parse;
 use crate::state::Tool;
 
+#[test]
+fn a_permanent_eyedropper_letter_choice_owns_the_tool_over_the_color_picker() {
+    for plain in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+        let name = "Picker shortcut Brush";
+        app.run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+        app.ui.tool = Tool::Brush;
+        app.ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+        let dialog = crate::color_picker_ui::open(&mut app, "foreground");
+        crate::dialogs::canvas_input::arm_dropper(&mut app, dialog, "sample".into());
+        assert_eq!(app.ui.tool, Tool::Eyedropper);
+        app.ui.group_tools.push(Tool::Eyedropper);
+        let step = if plain {
+            super::PickStep::Last
+        } else {
+            app.ui.tool = Tool::Count;
+            super::PickStep::Next
+        };
+        super::pick_tool(&mut app, Tool::Eyedropper.key(), step, plain, 0.0);
+        assert_eq!(app.ui.tool, Tool::Eyedropper);
+        assert!(app.ui.spring.is_none());
+        assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"), "plain={plain}");
+        crate::dialogs::canvas_input::disarm_dropper(&mut app);
+        assert_eq!(app.ui.tool, Tool::Eyedropper, "the explicit choice stands after the picker closes");
+    }
+}
+
 /// Background, a filled pixel layer "paint" (active, with a selection), a type layer and a group
 /// holding a layer: what a real layout PSD looks like.
 fn realistic() -> photocraft_engine::Session {
@@ -1071,7 +1099,7 @@ fn denied_shortcut_assignment_leaves_bindings_unmodified() {
     h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("denied shortcut edit".into()))));
     h.state_mut().automation_input = true;
     let prefs = h.state().session.prefs().shortcuts.clone();
-    assert!(crate::actions::assign_shortcut(h.state_mut(), "Action", "F2").is_err());
+    assert!(crate::actions::assign_shortcut(h.state_mut(), 0, "F2").is_err());
     assert_eq!(h.state().session.prefs().shortcuts, prefs);
 }
 
@@ -1079,7 +1107,7 @@ fn denied_shortcut_assignment_leaves_bindings_unmodified() {
 #[test]
 fn a_key_for_a_missing_action_reports_it() {
     let mut h = harness();
-    let (id, ctx) = (crate::actions::shortcut_id("Gone"), h.ctx.clone());
+    let (id, ctx) = (format!("{}Gone", crate::actions::SHORTCUT_PREFIX), h.ctx.clone());
     super::dispatch(h.state_mut(), &ctx, &id);
     assert!(h.state().ui.status_error);
     assert!(matches!(&take_log(&h.ctx)[..], [(logged, Outcome::Disabled(why))] if *logged == id && why == "The Action no longer exists"));
@@ -1089,7 +1117,7 @@ fn a_key_for_a_missing_action_reports_it() {
 fn named_action_function_key_replays_and_survives_preferences_roundtrip() {
     let mut h = harness();
     add_action(&mut h, "LivePrint 2R", &[("layer.new.layer", json!({"name": "F6 overlay"}))]);
-    crate::actions::assign_shortcut(h.state_mut(), "LivePrint 2R", "F6").unwrap();
+    crate::actions::assign_shortcut(h.state_mut(), 0, "F6").unwrap();
     let saved = serde_json::to_value(h.state().session.prefs()).unwrap();
     let restored = serde_json::from_value(saved).unwrap();
     h.state_mut().session.edit_prefs(|p| *p = restored);
@@ -1099,7 +1127,7 @@ fn named_action_function_key_replays_and_survives_preferences_roundtrip() {
     assert_eq!(active_name(&h), "F6 overlay");
     assert_eq!(h.state().ui.status, "Played 1 step");
     assert!(!h.state().ui.status_error);
-    assert_eq!(take_log(&h.ctx), vec![(crate::actions::shortcut_id("LivePrint 2R"), Outcome::Ran)]);
+    assert_eq!(take_log(&h.ctx), vec![(format!("{}LivePrint 2R", crate::actions::SHORTCUT_PREFIX), Outcome::Ran)]);
     h.state_mut().run("actions.delete", json!({"action": "LivePrint 2R"})).unwrap();
     h.run_steps(2);
     assert!(command_rows(h.state()).iter().all(|row| !row.command.id.starts_with(crate::actions::SHORTCUT_PREFIX)));
@@ -1115,9 +1143,9 @@ fn assigning_action_function_key_moves_it_and_reports_failed_steps() {
     for name in ["first", "second"] {
         add_action(&mut h, name, &[("no.such.command", json!({}))]);
     }
-    crate::actions::assign_shortcut(h.state_mut(), "first", "F6").unwrap();
-    crate::actions::assign_shortcut(h.state_mut(), "second", "F6").unwrap();
-    assert_eq!(h.state().session.prefs().shortcuts[&crate::actions::shortcut_id("first")], "");
+    crate::actions::assign_shortcut(h.state_mut(), 0, "F6").unwrap();
+    crate::actions::assign_shortcut(h.state_mut(), 1, "F6").unwrap();
+    assert_eq!(h.state().session.prefs().shortcuts[&format!("{}first", crate::actions::SHORTCUT_PREFIX)], "");
     h.run_steps(2);
     press(&mut h, "F6");
     assert!(h.state().ui.status_error);
@@ -1129,7 +1157,7 @@ fn assigning_action_function_key_moves_it_and_reports_failed_steps() {
 fn action_function_key_checks_automation_authorization() {
     let mut h = harness();
     add_action(&mut h, "restricted", &[("layer.new.layer", json!({"name": "should not exist"}))]);
-    crate::actions::assign_shortcut(h.state_mut(), "restricted", "F6").unwrap();
+    crate::actions::assign_shortcut(h.state_mut(), 0, "F6").unwrap();
     h.state_mut().services.automation_command =
         Some(Box::new(|id, _| if id == "actions.play" { Err(photocraft_engine::EngineError::Other("denied action playback".into())) } else { Ok(()) }));
     h.state_mut().automation_input = true;
@@ -1151,7 +1179,7 @@ fn fit_shortcut_records_and_f6_fits_the_resized_canvas() {
     );
     let item = crate::menus::menu_rows(h.state()).into_iter().find(|i| i.command.id == "view.fitOnScreen").unwrap();
     assert_eq!(item.shortcut.as_ref().map(|c| c.portable()).as_deref(), Some("Cmd+0"));
-    crate::actions::assign_shortcut(h.state_mut(), "Resize and fit", "F6").unwrap();
+    crate::actions::assign_shortcut(h.state_mut(), 0, "F6").unwrap();
     h.state_mut().ui.views[0].zoom = 0.1;
     h.state_mut().ui.views[0].center = [0.0, 0.0];
     h.run_steps(2);
@@ -1170,7 +1198,7 @@ fn fit_shortcut_records_and_f6_fits_the_resized_canvas() {
 fn f6_while_recording_records_a_named_call_not_the_child_steps() {
     let mut h = harness();
     add_action(&mut h, "LivePrint 2R", &[("layer.new.layer", json!({"name": "Nested overlay"})), ("view.fitOnScreen", json!({}))]);
-    crate::actions::assign_shortcut(h.state_mut(), "LivePrint 2R", "F6").unwrap();
+    crate::actions::assign_shortcut(h.state_mut(), 0, "F6").unwrap();
     h.state_mut().run("actions.record", json!({"name":"Action 2"})).unwrap();
     h.run_steps(2);
     press(&mut h, "F6");
@@ -1228,14 +1256,34 @@ fn ctrl_plus_zooms_the_canvas_not_the_interface() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Minus);
     h.run_steps(2);
     assert!((zoom(&h) - z1).abs() < 1e-4);
-    // ⌘1 is 100%, ⌘0 fits on screen again.
+    // ⌘1 is 100%; ⌘0 fits on screen as the menu does, enlarging this small document past the 100% it opened at.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.fitOnScreen", json!({})).unwrap();
+    h.run_steps(3);
+    let fitted = zoom(&h);
+    assert!(fitted > z0, "Fit on Screen enlarges a small document ({z0} -> {fitted})");
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
     h.run_steps(2);
     assert_eq!(zoom(&h), 1.0);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
     h.run_steps(3);
-    assert!((zoom(&h) - z0).abs() < 1e-3, "⌘0 fits on screen: {} vs {z0}", zoom(&h));
+    assert!((zoom(&h) - fitted).abs() < 1e-3, "⌘0 fits on screen: {} vs {fitted}", zoom(&h));
     assert_eq!(h.ctx.zoom_factor(), 1.0, "the interface must never scale");
+}
+
+/// #27039: a fit the app placed (a committed crop's) and Ctrl+0 in one pass: the user's fit still enlarges.
+#[test]
+fn fit_shortcut_in_the_pass_of_a_placed_fit_still_enlarges() {
+    let mut h = harness();
+    h.state_mut().run("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
+    press(&mut h, "Cmd+0");
+    let fitted = zoom(&h);
+    assert!(fitted > 1.0, "a small document: {fitted}");
+    press(&mut h, "Cmd+1");
+    let active = h.state().session.active_index().unwrap();
+    h.state_mut().ui.views[active].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+    press(&mut h, "Cmd+0");
+    assert!((zoom(&h) - fitted).abs() < 1e-3, "{} instead of {fitted}", zoom(&h));
 }
 
 #[test]
@@ -1444,6 +1492,30 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
+}
+
+/// #23946: on a solo additional alpha channel, both fill keys fill the selection with their
+/// colour's grey (the channel's Rec.601 conversion, as for any colour into a gray surface).
+#[test]
+fn fill_keys_fill_a_solo_alpha_channel_with_their_colours_grey() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 6})).unwrap();
+    app.run("channel.new", json!({"fill": "selection"})).unwrap();
+    app.run("select.rect", json!({"x": 2, "y": 1, "width": 3, "height": 2})).unwrap();
+    // Preset the channel at half grey so a fill that writes nothing shows as no change.
+    app.run("edit.fill", json!({"color": "#808080", "target": {"channel": 0}})).unwrap();
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    h.run_steps(2);
+    let chan = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.channels[0].surface.rgba(3, 2)[0];
+    assert!((chan(&h) - 128.0 / 255.0).abs() < 0.01, "preset: {}", chan(&h));
+    press(&mut h, "Alt+Backspace");
+    assert_eq!(logged(&h), ["edit.fillForeground"]);
+    assert!((chan(&h) * 255.0 - 76.0).abs() <= 1.0, "foreground red into the channel: {}", chan(&h) * 255.0);
+    press(&mut h, "Cmd+Backspace");
+    assert_eq!(logged(&h), ["edit.fillBackground"]);
+    assert!((chan(&h) * 255.0 - 29.0).abs() <= 1.0, "background blue into the channel: {}", chan(&h) * 255.0);
 }
 
 /// A shortcut whose command is greyed, as New Layer… is in Indexed Color, runs nothing and says why on the status bar

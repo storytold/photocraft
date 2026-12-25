@@ -42,7 +42,7 @@ pub mod selection_brush_preview;
 pub mod selection_task_bar;
 pub mod shape_controls;
 pub(super) mod shape_gradient_ui;
-pub(super) mod shape_options;
+pub(crate) mod shape_options;
 pub(super) mod shape_paint_ui;
 pub mod shape_stroke_ui;
 pub mod shape_task_bar;
@@ -98,6 +98,8 @@ mod crop_mode_tests;
 mod crop_ratio_field_range_tests;
 #[cfg(test)]
 mod crop_size_field_range_tests;
+#[cfg(test)]
+mod crop_ui_fill_multi_layer_tests;
 #[cfg(test)]
 mod freeform_shift_tests;
 #[cfg(test)]

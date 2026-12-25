@@ -1,10 +1,10 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
-    AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ControlColor, ExportLocation,
-    ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor,
-    PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
+    AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ColumnUnit, ControlColor,
+    ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail,
+    OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
     RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity,
-    UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -51,12 +51,19 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
 
 /// Is the preference at `path` (`"section.key"`) hidden from the Preferences dialog?
 pub fn is_hidden(path: &str) -> bool {
-    HIDDEN_UNTIL_IMPLEMENTED.contains(&path) || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
+    HIDDEN_UNTIL_IMPLEMENTED.contains(&path)
+        || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
+        || (!cfg!(target_os = "windows") && WINDOWS_ONLY.contains(&path))
 }
 
 /// Preferences that only do something on Linux; the dialog doesn't show them elsewhere. They
 /// still load, save and round-trip on every platform.
 pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
+
+/// Preferences that only do something on Windows; the dialog doesn't show them elsewhere. They still
+/// load, save and round-trip on every platform. The system Color Picker is the Windows colour dialog:
+/// macOS, Linux and the web build have none, so choosing it there would silently keep the app's own.
+pub const WINDOWS_ONLY: &[&str] = &["general.colorPicker"];
 
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
@@ -138,6 +145,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "interface.canvasBorder" => CanvasBorder::NAMES,
         "interface.uiScale" => UiScale::NAMES,
         "interface.uiFontSize" => UiFontSize::NAMES,
+        "performance.cacheTileSize" => CacheTileSize::NAMES,
         "historyLog.destination" => LogDestination::NAMES,
         "historyLog.detail" => LogDetail::NAMES,
         "fileHandling.imagePreviews" | "fileHandling.maximizePsdCompatibility" => Ask::NAMES,
@@ -155,6 +163,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "unitsAndRulers.rulers" | "guidesGridAndSlices.gridUnit" => Unit::NAMES,
         "unitsAndRulers.typeUnits" => TypeUnit::NAMES,
         "unitsAndRulers.pointSize" => PointSize::NAMES,
+        "unitsAndRulers.columnWidthUnit" | "unitsAndRulers.gutterUnit" => ColumnUnit::NAMES,
         "guidesGridAndSlices.guideStyle" | "guidesGridAndSlices.artboardGuideStyle" | "guidesGridAndSlices.inactiveArtboardGuideStyle" => GuideLineStyle::NAMES,
         "guidesGridAndSlices.gridStyle" => LineStyle::NAMES,
         "guidesGridAndSlices.pathOptionsColor" => PathOptionsColor::listed(),
@@ -194,11 +203,11 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "performance.memoryUsagePercent" => (1.0, 95.0),
         "performance.historyStates" => (1.0, 1000.0),
         "performance.cacheLevels" => (1.0, 8.0),
-        "performance.cacheTileSize" => (256.0, 16384.0),
         "performance.effectCacheMb" => (f64::from(super::EFFECT_CACHE_MIN_MB), f64::from(super::effect_cache_max_mb(super::SMALL_ADDRESS_SPACE))),
         "transparencyAndGamut.gamutWarningOpacity" => (1.0, 100.0),
-        "unitsAndRulers.columnWidth" | "unitsAndRulers.gutter" => (0.0, 10_000.0),
-        "unitsAndRulers.printResolution" | "unitsAndRulers.screenResolution" => (1.0, 10_000.0),
+        "unitsAndRulers.columnWidth" => UnitsAndRulers::COLUMN_WIDTH_RANGE,
+        "unitsAndRulers.gutter" => UnitsAndRulers::GUTTER_RANGE,
+        "unitsAndRulers.printResolution" | "unitsAndRulers.screenResolution" => UnitsAndRulers::RESOLUTION_RANGE,
         "rawDefaults.resolution" => (f64::from(*super::RawDefaults::RESOLUTION.start()), f64::from(*super::RawDefaults::RESOLUTION.end())),
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
         "guidesGridAndSlices.hoverLineWidth" => HOVER_WIDTH_RANGE,
@@ -302,13 +311,30 @@ pub(super) fn set_path(root: &mut Value, path: &str, value: Value) -> std::resul
     Ok(())
 }
 
-/// Validate one value for `path` before it is stored (choices, ranges, colours).
-pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
+/// Validate one value for `path` before it is stored (choices, ranges, colours): the check `prefs.set` runs on each
+/// value, with its message.
+pub fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
     if path == "tools"
         && let Some(timing) = v.get("springLoadedTimingMs")
     {
         // Use the edit rules before deserialization can normalize the timing as saved data.
         check_value("tools.springLoadedTimingMs", timing)?;
+    }
+    if path == "performance"
+        && let Some(size) = v.get("cacheTileSize")
+    {
+        // Use the edit rules before deserialization turns any number into the nearest entry.
+        check_value("performance.cacheTileSize", size)?;
+    }
+    if path == "unitsAndRulers"
+        && let Some(obj) = v.as_object()
+    {
+        for key in ["columnWidth", "gutter", "printResolution", "screenResolution"] {
+            if let Some(val) = obj.get(key) {
+                // Use the edit rules before deserialization clamps saved values.
+                check_value(&format!("unitsAndRulers.{key}"), val)?;
+            }
+        }
     }
     if matches!(path, "interface.darkTheme" | "interface.lightTheme") && v.as_str().and_then(super::theme_ids::parse).is_none() {
         return Err(format!("`{path}` must be a theme id"));
@@ -339,6 +365,15 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
     }
     if path == "tools.showTransformationValues" && v.is_boolean() {
         return Ok(()); // The on/off of clients written before the corners: on reads as Top Right, off as Never.
+    }
+    if path == "performance.cacheTileSize" {
+        // An entry, or the tile side in pixels that clients wrote before the entries: it selects the nearest entry.
+        let entry = v.as_str().is_some_and(|name| CacheTileSize::NAMES.contains(&name));
+        if entry || v.as_f64().is_some_and(|side| side.fract() == 0.0 && (256.0..=16384.0).contains(&side)) {
+            return Ok(());
+        }
+        let entries = CacheTileSize::NAMES.join("|");
+        return Err(format!("`{path}` must be one of {entries}, or a whole tile side in pixels within 256..16384 (got {v})"));
     }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;

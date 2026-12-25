@@ -2,8 +2,8 @@
 //! the Info panel, so a fixed position can be compared instead of chasing the live pointer.
 //!
 //! Points are per-document view state ([`crate::DocState::color_samplers`]): they belong to their
-//! document, are discarded when it closes, and are not saved to `.pcraft` or PSD. Placing, moving
-//! and removing them changes no pixels and adds no History step, so they are not journaled. Each
+//! document and are discarded when it closes. Placing, moving and removing them records a
+//! pixel-neutral History step. Each
 //! point reads one composite pixel (no averaging); its values match the Info panel's pointer
 //! readout (RGB 0–255 and colour-managed CMYK percentages, as in the Color Picker).
 
@@ -12,7 +12,7 @@ use photocraft_doc::Document;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::{DocState, EngineError, Result, Session};
+use crate::{EngineError, Result, Session};
 
 /// Photoshop's Color Sampler limit: at most 10 points per document.
 pub const MAX_SAMPLERS: usize = 10;
@@ -132,20 +132,14 @@ fn index_param(cmd: &str, p: &Value) -> Result<usize> {
     p.get("index").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "pass `index` (0-based)"))
 }
 
-/// Apply a Color Sampler change to the active document: view state, so no history step and no
-/// pixels. Bumps the revision (keeping a clean document clean) so UIs refresh.
-fn change<R>(s: &mut Session, f: impl FnOnce(&mut DocState) -> Result<R>) -> Result<R> {
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    let r = f(st)?;
-    let clean = st.saved_revision == st.revision;
-    st.revision += 1;
-    st.record_unknown_damage();
-    if clean {
-        st.saved_revision = st.revision;
-    }
-    st.last_damage = Some(photocraft_geom::Rect::EMPTY);
-    st.record_damage();
-    Ok(r)
+/// Validate the edit against a copy of the point list before touching History, so failed
+/// commands leave the points, Undo and Redo intact.
+fn change(s: &mut Session, label: &str, f: impl FnOnce(&Document, &mut Vec<[f64; 2]>) -> Result<Value>) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let mut points = st.color_samplers.clone();
+    let result = f(&st.doc, &mut points)?;
+    s.edit_color_samplers(label, points)?;
+    Ok(result)
 }
 
 fn add(s: &mut Session, p: &Value) -> Result<Value> {
@@ -154,14 +148,14 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let y = coord(CMD, p, "y")?;
     let size = crate::sample_cmds::size_param(CMD, p)?;
     let working = working_for_rgb(s, working_cmyk);
-    change(s, |st| {
-        let pos = pixel(&st.doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
-        if st.color_samplers.len() >= MAX_SAMPLERS {
+    change(s, "New Color Sampler", |doc, points| {
+        let pos = pixel(doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
+        if points.len() >= MAX_SAMPLERS {
             return Err(EngineError::Other(limit_message()));
         }
-        st.color_samplers.push(pos);
-        let i = st.color_samplers.len() - 1;
-        Ok(json!({"index": i, "count": st.color_samplers.len(), "point": point_json_in(&st.doc, i, pos, size, working.as_ref())}))
+        let i = points.len();
+        points.push(pos);
+        Ok(json!({"index": i, "count": points.len(), "point": point_json_in(doc, i, pos, size, working.as_ref())}))
     })
 }
 
@@ -172,34 +166,35 @@ fn move_point(s: &mut Session, p: &Value) -> Result<Value> {
     let y = coord(CMD, p, "y")?;
     let size = crate::sample_cmds::size_param(CMD, p)?;
     let working = working_for_rgb(s, working_cmyk);
-    change(s, |st| {
-        let n = st.color_samplers.len();
-        if i >= n {
-            return Err(bad(CMD, format!("no sample point {i} (the document has {n})")));
-        }
-        let pos = pixel(&st.doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
-        st.color_samplers[i] = pos;
-        Ok(json!({"index": i, "point": point_json_in(&st.doc, i, pos, size, working.as_ref())}))
+    change(s, "Drag Color Sampler", |doc, points| {
+        let n = points.len();
+        let point = points.get_mut(i).ok_or_else(|| bad(CMD, format!("no sample point {i} (the document has {n})")))?;
+        let pos = pixel(doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
+        *point = pos;
+        Ok(json!({"index": i, "point": point_json_in(doc, i, pos, size, working.as_ref())}))
     })
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "view.colorSamplers.delete";
     let i = index_param(CMD, p)?;
-    change(s, |st| {
-        let n = st.color_samplers.len();
+    change(s, "Delete Color Sampler", |_, points| {
+        let n = points.len();
         if i >= n {
             return Err(bad(CMD, format!("no sample point {i} (the document has {n})")));
         }
-        st.color_samplers.remove(i);
-        Ok(json!({"deleted": 1, "remaining": st.color_samplers.len()}))
+        points.remove(i);
+        Ok(json!({"deleted": 1, "remaining": points.len()}))
     })
 }
 
 fn clear(s: &mut Session, _p: &Value) -> Result<Value> {
-    change(s, |st| {
-        let n = st.color_samplers.len();
-        st.color_samplers.clear();
+    if s.active().ok_or(EngineError::NoDocument)?.color_samplers.is_empty() {
+        return Ok(json!({"deleted": 0, "remaining": 0}));
+    }
+    change(s, "Delete Color Sampler", |_, points| {
+        let n = points.len();
+        points.clear();
         Ok(json!({"deleted": n, "remaining": 0}))
     })
 }
@@ -207,8 +202,15 @@ fn clear(s: &mut Session, _p: &Value) -> Result<Value> {
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let size = crate::sample_cmds::size_param("view.colorSamplers.list", p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
+    readouts(s, &st.color_samplers, size)
+}
+
+/// `view.colorSamplers.list`'s answer for `points` instead of the document's own: what the Info
+/// panel shows while a drag carries a point that is not placed yet.
+pub fn readouts(s: &Session, points: &[[f64; 2]], size: u32) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
     let working = working_for_rgb(s, working_cmyk);
-    Ok(list_json(&st.doc, &st.color_samplers, size, working.as_ref()))
+    Ok(list_json(&st.doc, points, size, working.as_ref()))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -277,3 +279,6 @@ mod sample_size_tests;
 
 #[cfg(test)]
 mod non_rgb_converter_tests;
+
+#[cfg(test)]
+mod history_tests;

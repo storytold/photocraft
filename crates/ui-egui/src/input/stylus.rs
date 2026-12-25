@@ -5,8 +5,11 @@
 //!
 //! - **Windows**: winit turns `WM_POINTER` pen and touch input into `WindowEvent::Touch` with a
 //!   normalised force (`POINTER_PEN_INFO::pressure / 1024`); egui-winit forwards it as
-//!   `egui::Event::Touch { force }` alongside the emulated pointer. The runtime's pen source reads
-//!   it and gives each pointer move its [`PointerSample`]. winit drops the pen's tilt and
+//!   `egui::Event::Touch { force }` alongside the emulated pointer, with the newest pressure of a
+//!   pen message for every coalesced frame in it. The desktop app's pointer message hook
+//!   (`craft-tablet`) queues one reading per coalesced frame in the [`StylusFeed`], and the runtime
+//!   gives each pointer move of a pass its own [`PointerSample`] (#13590); a touch's force is the
+//!   pressure only of a contact with no pen readings. winit drops the pen's tilt and
 //!   rotation, so those stay 0, and reports pressure 0 (a tap lighter than the pen's first
 //!   pressure level, a stroke's last moves as the pen lifts) as no force, which the runtime reads
 //!   as pressure 0 at a pen's press and as the contact's last force after it (#21432), never as a
@@ -265,6 +268,8 @@ impl Stylus {
             Some(true) if app.ui.tool != Tool::Eraser => {
                 app.stylus.tool_before_eraser = Some(app.ui.tool);
                 app.ui.tool = Tool::Eraser;
+                // A tool switch forgets the Shift-click stroke anchor (#17669).
+                app.last_stroke_end = None;
                 // A tool switch like any other: Add New Artboard's placing mode ends (#11386).
                 crate::tool_memory::ended_by_tool(app);
                 true
@@ -272,9 +277,17 @@ impl Stylus {
             Some(false) => match app.stylus.tool_before_eraser.take() {
                 Some(t) if app.ui.tool == Tool::Eraser => {
                     app.ui.tool = t;
+                    app.last_stroke_end = None;
                     true
                 }
-                _ => false,
+                // A letter held since the eraser end was down gives back this tool, not the Eraser (#27037).
+                Some(t) => {
+                    if let Some(s) = app.ui.spring.as_mut().filter(|s| s.previous == Tool::Eraser) {
+                        s.previous = t;
+                    }
+                    false
+                }
+                None => false,
             },
             _ => false,
         }
@@ -284,12 +297,7 @@ impl Stylus {
     /// The regular tool swap keeps the outgoing painting brush in `tool_brushes`; before that
     /// first swap its brush is still the session owner. Explicit tool choices clear the return tool.
     pub(crate) fn eraser_tip_params(app: &crate::PhotocraftApp) -> Option<serde_json::Value> {
-        use crate::state::Tool;
-        if !app.session.prefs().tools.erase_with_brush_tip_on_stylus_eraser || app.ui.tool != Tool::Eraser {
-            return None;
-        }
-        let source = app.stylus.tool_before_eraser.filter(|tool| tool.is_brushlike())?;
-        let brush = if app.ui.brush_tool == source { &*app.session.tools.brush } else { &app.ui.tool_brushes.iter().find(|(tool, _)| *tool == source)?.1 };
+        let brush = Self::eraser_tip_brush(app)?;
         let tip = serde_json::to_value(&*brush.tip).ok()?;
         // Supplying the existing dual size prevents merge_brush's size-coupling resize. The
         // Eraser retains spacing, dynamics/pressure overrides, transfer, pose and its dual tip.
@@ -299,6 +307,17 @@ impl Stylus {
             "flipX": brush.flip_x, "flipY": brush.flip_y,
             "dualBrush": {"size": app.session.tools.brush.dual_brush.size}
         }))
+    }
+
+    /// Shared geometry source for the stroke patch and its cursor outline.
+    pub(crate) fn eraser_tip_brush(app: &crate::PhotocraftApp) -> Option<&photocraft_engine::BrushSettings> {
+        use crate::state::Tool;
+        if !app.session.prefs().tools.erase_with_brush_tip_on_stylus_eraser || app.ui.tool != Tool::Eraser {
+            return None;
+        }
+        let source = app.stylus.tool_before_eraser.filter(|tool| tool.is_brushlike())?;
+        let brush = if app.ui.brush_tool == source { &*app.session.tools.brush } else { &app.ui.tool_brushes.iter().find(|(tool, _)| *tool == source)?.1 };
+        Some(brush)
     }
 
     /// Pressure for the next tool event (1 for a mouse).

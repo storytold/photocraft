@@ -5,7 +5,7 @@
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
@@ -31,6 +31,38 @@ fn field(h: &H) -> egui_kittest::Node<'_> {
     h.query_all_by_label("Font family").next().expect("the family field")
 }
 
+/// The names of the open font list's rows, top to bottom: the list holds only the rows it has room to show.
+pub(super) fn shown_rows(h: &H) -> Vec<String> {
+    let list = h.get_by_role_and_label(Role::ListBox, "Fonts").rect();
+    let rows = h.query_all_by_role(Role::TreeItem).filter(|row| list.contains(row.rect().center()));
+    let mut rows: Vec<(f32, String)> = rows.filter_map(|row| row.accesskit_node().label().map(|l| (row.rect().top(), l.to_string()))).collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, name)| name).collect()
+}
+
+/// Scrolls the open font list down with the wheel until its rows meet `found`: how far down a row is depends on the
+/// fonts the test machine has.
+pub(super) fn scroll_until(h: &mut H, what: &str, found: impl Fn(&[String]) -> bool) {
+    let list = h.get_by_role_and_label(Role::ListBox, "Fonts").rect();
+    h.hover_at(list.center());
+    h.run();
+    loop {
+        let rows = shown_rows(h);
+        if found(&rows) {
+            return;
+        }
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -list.height() / 3.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        h.run();
+        assert_ne!(shown_rows(h), rows, "the list ends without {what}");
+    }
+}
+
 /// The layer's family and style name.
 fn face(app: &PhotocraftApp) -> (String, String) {
     let st = app.session.active().unwrap();
@@ -51,6 +83,7 @@ fn a_family_row_click_applies_the_familys_first_listed_style_as_one_step() {
     let before = history_len(h.state());
     field(&h).click();
     h.run();
+    scroll_until(&mut h, "Inter", |rows| rows.iter().any(|row| row == "Inter"));
     h.get_by_role_and_label(Role::TreeItem, "Inter").click();
     h.run();
     h.run_steps(4);
@@ -65,8 +98,10 @@ fn a_style_row_under_the_chevron_still_applies_that_style() {
     let before = history_len(h.state());
     field(&h).click();
     h.run();
+    scroll_until(&mut h, "Inter", |rows| rows.iter().any(|row| row == "Inter"));
     h.get_by_label("Expand Inter").click();
     h.run();
+    scroll_until(&mut h, "SemiBold", |rows| rows.iter().any(|row| row == "SemiBold"));
     h.get_by_role_and_label(Role::TreeItem, "SemiBold").click();
     h.run();
     h.run_steps(4);

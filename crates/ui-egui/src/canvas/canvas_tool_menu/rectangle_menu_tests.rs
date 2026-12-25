@@ -1,21 +1,21 @@
 //! #13341: a right-click on the canvas with the Rectangle tool opens the shape and path menu, as
 //! measured in the reference application: in Shape mode over a pixel layer and on empty canvas
 //! over a rectangle shape layer, and in Path mode over a pixel layer with a Work Path. A right-click
-//! on a shape, on a corner radius widget or in Pixels mode opens nothing, as before.
+//! inside the active shape or in Pixels mode opens nothing, as before; `rectangle_menu_on_shape_tests`
+//! covers the right-click on another shape and on a corner radius widget.
 //!
 //! The checks shared with the Triangle tool (#13367), which measured the same three menus, live
 //! here and take the tool; `triangle_menu_tests` runs them for the Triangle.
 
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::VectorMode;
-use craft::keymap::Mods;
 use egui::Modifiers;
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 
+use super::available;
 use super::line_menu_tests::{greyed, menu, shown};
 use super::tests::{any_dialog, app, harness, open_here, pick, right_click, screen_of};
-use super::{available, open_at};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -130,27 +130,9 @@ fn pick_row(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
     assert!(h.state().ui.canvas_tool_menu.is_none(), "{label} closes the menu");
 }
 
-/// Copy Fill and Paste Fill over a pixel layer follow the rule every shape tool's menu shares,
-/// read from the Line tool's menu: greyed on `main`, live once #13705 lands for all of them. The
-/// other rows are pinned to the measurement as they are.
-fn pixel_fill_rows_greyed() -> bool {
-    let mut app = pixel_layer(Tool::Line);
-    assert!(open_here(&mut app, Tool::Line, [10.0, 10.0]));
-    let menu = app.ui.canvas_tool_menu.clone().unwrap();
-    let copy = available(&app, &menu, "path.style.copyFill");
-    assert_eq!(copy, available(&app, &menu, "path.style.pasteFill"), "the two fill rows share one rule");
-    !copy
-}
-
-/// The labels of `spec` that are in `greyed`, in menu order, plus Copy Fill and Paste Fill when
-/// `pixel` and [`pixel_fill_rows_greyed`].
-fn greyed_rows(spec: &str, greyed: &[&str], pixel: bool) -> Vec<String> {
-    let fill = pixel && pixel_fill_rows_greyed();
-    menu(spec)
-        .into_iter()
-        .flatten()
-        .filter(|label| greyed.contains(&label.as_str()) || (fill && matches!(label.as_str(), "Copy Fill" | "Paste Fill")))
-        .collect()
+/// The labels of `spec` that are in `greyed`, in menu order.
+fn greyed_rows(spec: &str, greyed: &[&str]) -> Vec<String> {
+    menu(spec).into_iter().flatten().filter(|label| greyed.contains(&label.as_str())).collect()
 }
 
 /// Shape mode, a pixel layer active, no path: the measured rows, and Free Transform runs the menu
@@ -166,7 +148,7 @@ pub(super) fn check_pixel_layer_menu(tool: Tool) {
         &["Copy Complete Stroke", "Paste Complete Stroke"],
     ]
     .concat();
-    assert_eq!(greyed(&entries), greyed_rows(PIXEL_MENU, &measured, true), "{tool:?}");
+    assert_eq!(greyed(&entries), greyed_rows(PIXEL_MENU, &measured), "{tool:?}");
     pick_row(&mut h, "Free Transform");
     assert!(h.state().ui.transform.is_some(), "{tool:?}: Free Transform opens the box on the layer");
 }
@@ -189,7 +171,7 @@ pub(super) fn check_shape_layer_menu(tool: Tool, at: [f32; 2]) {
     assert!(fill.is_some() && h.state().session.path_fill_clipboard == fill, "{tool:?}: the layer's fill is copied");
     let entries = entries_at(&mut h, tool, at);
     let measured = [&["Fill Path…", "Stroke Path…", "Rasterize Layer Style", "Rasterize Vector Mask"][..], &UNITE, &["Paste Complete Stroke"]].concat();
-    assert_eq!(greyed(&entries), greyed_rows(PATH_MENU, &measured, false), "{tool:?}");
+    assert_eq!(greyed(&entries), greyed_rows(PATH_MENU, &measured), "{tool:?}");
 }
 
 /// Path mode, a Work Path holding the tool's shape, the pixel layer active, right-click at `at`:
@@ -200,7 +182,7 @@ pub(super) fn check_work_path_menu(tool: Tool, at: [f32; 2]) {
     assert_eq!(shown(&entries), menu(PATH_MENU), "{tool:?}");
     let measured =
         [&["Rasterize Layer", "Rasterize Layer Style", "Rasterize Vector Mask"][..], &UNITE, &["Copy Complete Stroke", "Paste Complete Stroke"]].concat();
-    assert_eq!(greyed(&entries), greyed_rows(PATH_MENU, &measured, true), "{tool:?}");
+    assert_eq!(greyed(&entries), greyed_rows(PATH_MENU, &measured), "{tool:?}");
 }
 
 /// What choosing a row did: the dialog it opened, the commands it recorded, whether a fill was
@@ -301,17 +283,21 @@ fn inside_the_rectangle_opens_nothing() {
 }
 
 #[test]
-fn on_a_corner_radius_widget_opens_nothing() {
-    // No fill, so a point inside the top-left corner, where its widget sits, is off the shape as
-    // Path Selection picks it: only the widget keeps the right-click.
-    let mut h = harness(shape_layer_filled(Tool::Rectangle, false));
-    let widget = [50.0, 50.0];
-    assert!(!crate::shape_controls::corner_targets(h.state()).is_empty(), "the rectangle shows its corner widgets");
+fn on_a_polygons_one_corner_radius_widget_opens_nothing() {
+    // An unfilled five-sided polygon has one widget, below its top vertex: its corners alone make no
+    // outline, but a right-click inside the shape, off its stroke, still keeps the widget's nothing.
+    let mut app = with_tool(document(), Tool::Rectangle, VectorMode::Shape);
+    app.ui.tool_options.shape_fill = false;
+    app.ui.tool_options.stroke_width = 2.0;
+    let rect = craft::behavior::kurbo::Rect::new(40.0, 40.0, 120.0, 120.0);
+    let shape = ShapeGeometry::Polygon { rect, sides: 5, star_ratio: 1.0 };
+    crate::vector_ui::create_geometry(&mut app, &shape, crate::vector_ui::kind_of(Tool::Polygon), None).unwrap();
+    let mut h = harness(app);
+    let targets = crate::shape_controls::corner_targets(h.state());
+    assert_eq!(targets.iter().map(|t| t.corners.len()).collect::<Vec<_>>(), [1], "the polygon shows one widget");
+    let widget = [80.0, 60.0];
     let st = h.state().session.active().unwrap();
     assert!(crate::vector_ui::pick_shape_at(&st.doc, widget, crate::path_components::press_tolerance(h.state())).is_none());
-    opens_nothing(&mut h, [widget[0] as f32, widget[1] as f32], "on the widget");
-    // Also through the control channel's path, which calls `open_at` directly.
-    let at = screen_of(h.state(), [widget[0] as f32, widget[1] as f32]);
-    assert!(!open_at(h.state_mut(), Tool::Rectangle, Mods::NONE, at, widget, None));
+    opens_nothing(&mut h, [widget[0] as f32, widget[1] as f32], "on the polygon's widget");
     entries_at(&mut h, Tool::Rectangle, EMPTY);
 }

@@ -311,12 +311,14 @@ impl PhotocraftApp {
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
             return r.map(|()| Vec::new());
         }
+        // Read before the bytes are decoded, so the type in them lays out in its own fonts.
+        let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
         if self.background_jobs {
             // The path and Open Recent are recorded when the background open finishes.
             crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order)?;
-            return Ok(Vec::new());
+            return Ok(fonts.warnings);
         }
-        self.open_bytes_placed(&display_name(path), bytes, Some(path), slot, order)
+        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), slot, order, fonts.warnings)
     }
 
     /// Record that the active document was just opened from `path`: File › Save writes back to it
@@ -365,8 +367,15 @@ impl PhotocraftApp {
             return Ok(Vec::new());
         }
         // Documents opening in the background are read on the worker too (a 2 GB PSB read
-        // would block the window). Preset files (brushes, gradients) go the usual way.
+        // would block the window). ABR imports use their own bounded reader below.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        // The native ABR importer bounds both its background absolute-path read
+        // and the byte snapshot retained for a relative path.
+        if ext == "abr"
+            && let Some(result) = crate::preset_files_ui::open_path(self, path)
+        {
+            return result.map(|()| Vec::new());
+        }
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
             crate::jobs_ui::start_open(
                 self,

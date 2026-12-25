@@ -303,6 +303,8 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
 pub(crate) fn after_command(s: &mut Session, id: &str) {
     crate::slice_cmds::refresh(s);
     let event = match id {
+        // A document a script makes is not the user's New Document.
+        "file.new" if s.recording.script_depth > 0 => return,
         "file.new" => "newDocument",
         "file.close" | "file.closeAll" | "file.closeOthers" => "closeDocument",
         _ => return,
@@ -1255,6 +1257,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let thumb = (|| -> Result<photocraft_doc::Surface> {
                 let bytes = read_file(path)?;
                 let mut src = import(&file_name(path), &bytes)?;
+                crate::file_cmds::tag_exr_colorspace(s, &file_name(path), &mut src);
                 // As File › Open: an untagged file is in the working space of its mode. The
                 // built-in profile is the fallback when the file's own profile cannot be linked.
                 let embedded = src.icc_profile.take();
@@ -1324,7 +1327,18 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let label = stem(path);
             s.edit("Contact Sheet", |doc, active| {
-                let l = Layer::new(label.clone(), LayerContent::Raster(surf));
+                let mut l = Layer::new(label.clone(), LayerContent::Raster(surf));
+                if !flatten {
+                    // Black outside this image's existing cell. Round outward so fractional
+                    // placement never clips a thumbnail's edge; store only the clipped cell,
+                    // not a full-sheet mask allocation for every image (#13701).
+                    let cell = photocraft_geom::Rect::new(x0.floor() as i32, y0.floor() as i32, (x0 + cell_w).ceil() as i32, (y0 + box_h).ceil() as i32)
+                        .intersect(&doc.bounds());
+                    let mut mask = photocraft_doc::LayerMask::hide_all();
+                    mask.surface = photocraft_doc::Surface::new(photocraft_color::PixelFormat::GRAY8.with_sample(fmt.sample));
+                    mask.surface.fill_rect(cell, &[1.0]);
+                    l.mask = Some(mask);
+                }
                 *active = Some(l.id);
                 doc.layers.push(l);
                 Ok(())
@@ -1332,10 +1346,22 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             placed += 1;
             if caption {
                 let size_pt = font_pt;
-                let baseline = y0 + box_h + caption_px * 0.75;
-                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
+                let baseline = y0 + box_h + caption_px * 0.72;
+                let filename = file_name(path);
+                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": filename, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": filename});
                 if let Some(style) = &font_style {
                     text["fontStyle"] = json!(style);
+                }
+                // Only the default 12 pt, single-line case was measured (#13700). Other sizes
+                // and names that would wrap keep the existing point anchor and layout.
+                if size_pt == 12.0 {
+                    let mut paragraph = text.clone();
+                    paragraph["box"] = json!([x0, y0 + box_h, box_w, 16.0 * res / 72.0]);
+                    let layer = crate::type_cmds::new_text_layer(s, &paragraph, "type.create")?;
+                    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(&layer, res as f32);
+                    if layout.lines.len() == 1 && !layout.overflows(&layer.text) && layout.bounds().is_some_and(|b| f64::from(b[2] - b[0]) <= box_w) {
+                        text = paragraph;
+                    }
                 }
                 s.execute("type.create", text)?;
             }
@@ -1368,7 +1394,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face unless Save Default Type Styles saved another),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
             native,
             contact_sheet
         ),
@@ -1438,8 +1464,16 @@ mod droplet_windows_shim_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "automate_cmds/contact_sheet_caption_tests.rs"]
+mod contact_sheet_caption_tests;
+
+#[cfg(test)]
 #[path = "automate_cmds/contact_sheet_subfolders_tests.rs"]
 mod contact_sheet_subfolders_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_masks_tests.rs"]
+mod contact_sheet_masks_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_flatten_tests.rs"]
@@ -1464,3 +1498,7 @@ mod contact_sheet_caption_font_tests;
 #[cfg(test)]
 #[path = "automate_cmds/browse_record_step_tests.rs"]
 mod browse_record_step_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/script_made_doc_tests.rs"]
+mod script_made_doc_tests;
