@@ -67,6 +67,39 @@ enum GesturePick {
     Selected,
 }
 
+/// A document (its id) and the canvas that shows it.
+type ShownOn = (u64, CanvasHost);
+
+/// Whether `a` and `b` are the same canvas of the same document: the document, window and view. The document's index
+/// is no part of it, as closing an earlier document moves it.
+fn same_canvas(a: ShownOn, b: ShownOn) -> bool {
+    a.0 == b.0 && a.1.window == b.1.window && a.1.view == b.1.view
+}
+
+/// Ends the Hand's glide and forgets its canvas once that canvas (the view that took the last press) is off screen, so
+/// the glide does not go on when it is shown again. `main_hidden`: the main document area shows no canvas at all.
+fn retire_hand_glide(app: &PhotocraftApp, tools: &mut CanvasTools, main_hidden: bool) {
+    let gone = tools.hand_on.is_some_and(|(doc, on)| {
+        (on.window.is_none() && main_hidden) || !crate::canvas::document_area::canvas_view_is_shown(app, photocraft_doc::DocId(doc), on.window, on.view)
+    });
+    if gone {
+        tools.hand.stop_glide();
+        tools.hand_on = None;
+    }
+}
+
+/// [`retire_hand_glide`] for the pass's app work, which runs also when no canvas does: the Home screen, a Batch
+/// preview or an opening file's card in place of the documents, or only a floating document open.
+pub(crate) fn each_pass_retire_hand_glide(app: &mut PhotocraftApp) {
+    if app.canvas_tools.hand_on.is_none() {
+        return;
+    }
+    let main_hidden = app.home_screen_up() || crate::jobs_ui::batch_preview_key(app).is_some() || app.jobs.focus.is_some();
+    let mut tools = std::mem::take(&mut app.canvas_tools);
+    retire_hand_glide(app, &mut tools, main_hidden);
+    app.canvas_tools = tools;
+}
+
 /// Every canvas family's state between passes. `run` takes it out of the app for a pass (`std::mem::take`), so a family
 /// reads its own state through the tool it is given, and readers outside a pass read the fields through the app.
 // PLAN: each family module's `tool(scope, state, host)` / `drain(app, state, response)` path and state type follow cw.P1's
@@ -121,6 +154,9 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
+    /// The document and canvas of the selected Hand's last press: every canvas runs the one Hand, and only this one
+    /// takes the glide of its flick (#32983).
+    hand_on: Option<ShownOn>,
     /// Where a zoom step of the running press starts from, for Zoom All Windows.
     zoom_origin: Option<zoom_all_windows::StepOrigin>,
     /// The painting stroke being drawn, by where it began, and whether its press came from automation (injected
@@ -176,6 +212,7 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
+            hand_on: None,
             zoom_origin: None,
             stroke_origin: None,
             inactive_eyedropper_from: None,
@@ -534,10 +571,17 @@ struct Preflight<'a, 'x> {
     /// Set while Warp mode is open: an arrow no control of the grid took moves the warp (#27831), never the layer or
     /// selection behind it. The pass holds the session, so the move (document units) is left here and applied after it.
     warp_nudge: Option<&'a Cell<Option<Vec2>>>,
+    /// Set while the selected Hand runs the pass: where its last press was (`CanvasTools::hand_on`), and this canvas
+    /// with the document it shows.
+    hand: Option<(&'a mut Option<ShownOn>, ShownOn)>,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        // The Hand's pass only steps its glide, which belongs to the canvas that was flicked.
+        if self.hand.as_ref().is_some_and(|(pressed, here)| pressed.is_some_and(|on| !same_canvas(on, *here))) {
+            return;
+        }
         self.inner.each_pass(cx);
     }
 
@@ -584,6 +628,9 @@ impl CanvasTool for Preflight<'_, '_> {
             if self.alt_stand_in && self.scope.with_app(|app| crate::adjustment_brush::alt_click(app, pointer.mods, at)) {
                 return ToolAction::Done;
             }
+        }
+        if let Some((pressed, here)) = &mut self.hand {
+            **pressed = Some(*here);
         }
         self.inner.press(pointer, cx)
     }
@@ -847,8 +894,10 @@ fn with_rig<R>(
         retouch,
         perspective,
         outline_fill,
+        hand_on,
         ..
     } = tools;
+    let shown_doc = app.session.documents().get(host.idx).map(|state| state.doc.id.0);
     let outline_open = selection.outline_open() || outline_fill.outline_open();
     // A press that ended without reaching the Eyedropper leaves its ring; drop it in the first pass after the press,
     // under any selected tool, so no later gesture of another tool inherits it (#27175).
@@ -955,6 +1004,7 @@ fn with_rig<R>(
         let perspective_stand_in = perspective_idle && command_t.is_some();
         // The Color Sampler keeps a plain ⌘ press that lands on one of its points (its own `takes`).
         let analysis_stand_in = fam == Family::Analysis && command_t.is_some() && tool != Tool::ColorSampler;
+        let own_tool = !dialog_picked && !transform_picked && !symmetry_picked;
         let mut pre = Preflight {
             scope: &scope,
             inner: selected,
@@ -968,8 +1018,9 @@ fn with_rig<R>(
             idle_rotation_document,
             perspective_stand_in,
             analysis_stand_in,
-            own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
+            own_tool,
             warp_nudge: warping.then_some(&warp_nudge),
+            hand: shown_doc.filter(|_| fam == Family::Hand && own_tool).map(|doc| (hand_on, (doc, host))),
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
@@ -1059,6 +1110,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         }
         tools.outline_fill.retain_canvas(|doc, window| crate::canvas::document_area::canvas_is_shown(app, doc, window));
     }
+    // A glide ends once its canvas is off screen, so it does not go on when its tab is shown again.
+    retire_hand_glide(app, &mut tools, false);
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
     let dialog_picks = app.session.active_index() == Some(host.idx) && crate::dialogs::canvas_input::armed(app).is_some();

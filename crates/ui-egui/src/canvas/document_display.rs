@@ -74,6 +74,10 @@ mod opening_zoom_ladder_tests;
 mod hand_scroll_all_windows_tests;
 
 #[cfg(test)]
+#[path = "hand_glide_own_document_tests.rs"]
+mod hand_glide_own_document_tests;
+
+#[cfg(test)]
 #[path = "eyedropper_drag_info_coordinates_tests.rs"]
 mod eyedropper_drag_info_coordinates_tests;
 
