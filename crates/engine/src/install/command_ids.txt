@@ -32,6 +32,7 @@ layer.flattenImage
 layer.newFillLayer.solidColor
 layer.newFillLayer.gradient
 layer.setAdjustment
+layer.resetGrain
 layer.setFilterLayer
 layer.replaceAdjustment
 layer.moveTo

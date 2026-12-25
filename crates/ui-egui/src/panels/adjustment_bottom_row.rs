@@ -13,6 +13,7 @@ use craft::ui::contract::{Props as _, Show as _};
 use photocraft_doc::{Adjustment, DocId, Document, LayerContent, LayerId};
 use serde_json::json;
 
+use super::properties::masks_flyout;
 use crate::PhotocraftApp;
 
 /// Preview keys (`canvas::display_doc`) are `BASE` plus a hash of the revision and the layer.
@@ -70,6 +71,8 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         _ => changed,
     };
     let Some((clipped, visible)) = app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible))) else { return };
+    let grain = matches!(adj, Adjustment::Grain { .. });
+    let reset_enabled = if grain { masks_flyout::grain_reset_enabled(app) } else { enabled };
     let reset = ui.horizontal(|ui| {
         let clip_tip = if clipped {
             tl!("Changes only the layer below. Click to change all layers below.")
@@ -93,7 +96,7 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         let reset = IconButton::new(IconId::new("reset"))
             .label(tl!("Reset to defaults"))
             .tooltip(tl!("Return this adjustment to its default settings."))
-            .enabled(enabled)
+            .enabled(reset_enabled)
             .show(ui);
 
         let eye = IconId::new(if visible { "eye" } else { "eye_off" });
@@ -110,7 +113,9 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         reset.clicked()
     });
     // Outside the row: Black & White keeps its Custom mark under the panel's id.
-    if reset.inner {
+    if reset.inner && grain {
+        masks_flyout::reset_grain(app, id);
+    } else if reset.inner {
         // Reset through the layer's adjustment command.
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let reset_result = app.run("layer.setAdjustment", params);

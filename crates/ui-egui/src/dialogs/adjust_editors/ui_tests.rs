@@ -24,6 +24,8 @@ mod clarity_dehaze_ui_tests;
 mod color_balance_layer_reset_tests;
 #[path = "grain_controls_tests.rs"]
 mod grain_controls_tests;
+#[path = "grain_history_tests.rs"]
+mod grain_history_tests;
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
 #[path = "../../panels/invert_layer_properties_text_tests.rs"]

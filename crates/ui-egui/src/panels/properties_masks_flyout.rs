@@ -1,4 +1,4 @@
-//! Layer-mask commands at the top of the Properties panel's dock menu.
+//! Layer-mask and Grain commands at the top of the Properties panel's dock menu.
 
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use craft::layers::ui::panel::{LayersEvent, MenuTarget};
 use craft::layers::ui::tree::{LayerPart, LayerRowKey};
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use photocraft_doc::LayerId;
+use photocraft_doc::{Adjustment, LayerContent, LayerId};
 
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
@@ -20,7 +20,31 @@ fn mask_layer(app: &PhotocraftApp) -> Option<LayerId> {
     crate::mask_props_ui::targeted(app, layer).then_some(layer.id)
 }
 
+const RESET_GRAIN: &str = "layer.resetGrain";
+
+fn grain_target(app: &PhotocraftApp) -> Option<LayerId> {
+    let state = app.session.active()?;
+    let layer = state.doc.layer(state.active_layer?)?;
+    (matches!(layer.content, LayerContent::Adjustment(Adjustment::Grain { .. }))
+        && !crate::mask_props_ui::targeted(app, layer)
+        && !crate::mask_props_ui::vector_targeted(app, layer))
+    .then_some(layer.id)
+}
+
+pub(in crate::panels) fn grain_reset_enabled(app: &PhotocraftApp) -> bool {
+    grain_target(app).is_some() && app.session.is_enabled(RESET_GRAIN)
+}
+
+pub(in crate::panels) fn reset_grain(app: &mut PhotocraftApp, id: LayerId) {
+    if grain_target(app) == Some(id) && app.run(RESET_GRAIN, serde_json::json!({"layer": id.0})).is_ok() {
+        app.live_adjust = None;
+    }
+}
+
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    if grain_target(app).is_some() {
+        return vec![PanelRow::Command(CommandRef::new(RESET_GRAIN))];
+    }
     if mask_layer(app).is_none() {
         return Vec::new();
     }
@@ -67,12 +91,24 @@ fn labelled_commands() -> [(CommandRef, &'static str); 4] {
 }
 
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    if grain_target(app).is_some() {
+        let enabled = grain_reset_enabled(app);
+        return derived_states(app, name, &(RESET_GRAIN, enabled, crate::i18n::current().code()), || {
+            vec![(CommandRef::new(RESET_GRAIN), CommandState::new().enabled(enabled).title(tl!("Reset Grain")))]
+        });
+    }
     let targeted = mask_layer(app).is_some();
     let facts = (targeted, crate::i18n::current().code());
     derived_states(app, name, &facts, || labelled_commands().map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label))).into())
 }
 
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if command.id == RESET_GRAIN {
+        if let Some(id) = grain_target(app) {
+            reset_grain(app, id);
+        }
+        return true;
+    }
     if command.id != layers_tree::MASK_OPTIONS && !command.id.strip_prefix(layers_tree::LOAD_MASK).is_some_and(|operation| MASK_LOADS.contains(&operation)) {
         return false;
     }
