@@ -1739,11 +1739,12 @@ fn select_right_clicked_anchor(app: &mut PhotocraftApp, target: PathRef, knot: [
     }
 }
 
-/// After the menu's Delete Anchor Point no anchor is selected, as measured (#33386), only the segment that took the
-/// deleted anchor's place, which a following Delete removes. The keyboard goes to the canvas: the closing menu would
-/// give it back to the deleted anchor's index, and its arrival there selects the anchor that has the index now.
-fn select_joined_segment(app: &mut PhotocraftApp, menu: &CanvasToolMenu, target: PathRef, [subpath, knot]: [usize; 2]) {
-    let segment = crate::direct_select::path_of(app, &target).and_then(|path| {
+/// After the menu's Delete Anchor Point no anchor is selected, only the segment that took the deleted anchor's place,
+/// as measured with Convert Point (#33386). `removed`: the anchor was its subpath's last, so another subpath may have
+/// its index now. The keyboard goes to the canvas: the closing menu would give it back to the deleted anchor's index,
+/// and its arrival there selects the anchor that has the index now.
+fn select_joined_segment(app: &mut PhotocraftApp, menu: &CanvasToolMenu, target: PathRef, [subpath, knot]: [usize; 2], removed: bool) {
+    let segment = crate::direct_select::path_of(app, &target).filter(|_| !removed).and_then(|path| {
         let sub = path.subpaths.get(subpath)?;
         let before = match knot.checked_sub(1) {
             Some(before) => before,
@@ -1761,7 +1762,7 @@ fn select_joined_segment(app: &mut PhotocraftApp, menu: &CanvasToolMenu, target:
 }
 
 /// Runs the open menu's top point entry. Direct Selection's Add selects the anchor it added, as
-/// measured (#25563); Delete leaves no anchor selected ([`select_joined_segment`]).
+/// measured (#25563); its Delete, Convert Point's and Add Anchor Point's leave none selected ([`select_joined_segment`]).
 fn run_point(app: &mut PhotocraftApp, menu: &CanvasToolMenu) -> Result<(), String> {
     let Some((command, params, _)) = &menu.point else { return Ok(()) };
     let adds_to = if command == POINT_ADD { direct_menu_selection(app, menu) } else { None };
@@ -1776,7 +1777,8 @@ fn run_point(app: &mut PhotocraftApp, menu: &CanvasToolMenu) -> Result<(), Strin
         && matches!(menu.tool, Tool::DirectSelection | Tool::ConvertPoint | Tool::AddAnchorPoint)
         && let (Some(target), Some(subpath), Some(knot)) = (menu.point_target, deleted("subpath"), deleted("knot"))
     {
-        select_joined_segment(app, menu, target, [subpath, knot]);
+        let removed = result.get("subpathRemoved").and_then(Value::as_bool).unwrap_or(false);
+        select_joined_segment(app, menu, target, [subpath, knot], removed);
     }
     Ok(())
 }

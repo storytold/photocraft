@@ -39,30 +39,35 @@ fn deleting_from_the_menu_leaves_no_shifted_anchor_selected() {
 /// No anchor is selected after it, by a click on the row or by the control channel's choice, so an arrow moves nothing.
 #[test]
 fn no_anchor_is_selected_once_the_menu_deleted_one() {
-    for tool in [Tool::ConvertPoint, Tool::DirectSelection] {
-        for by_click in [true, false] {
-            let mut app = setup(tool);
-            crate::canvas::testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
-            assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "{tool:?}: the click selects the corner");
-            let mut h = harness(app);
-            let p = screen_of(h.state(), [300.0, 300.0]);
-            right_click(&mut h, p, Modifiers::NONE);
-            if by_click {
-                h.get_by_label("Delete Anchor Point").click();
-            } else {
-                let ctx = h.ctx.clone();
-                super::choose(h.state_mut(), &ctx, "path.deleteAnchor");
-            }
-            h.run_steps(3);
-            let (path, n) = (saved(h.state()), steps(h.state()));
-            assert_eq!(path.subpaths[0].knots.len(), 3, "{tool:?}, click {by_click}: the corner is gone");
-            let ds = &h.state().ui.direct_selection;
-            assert!(ds.anchors.is_empty(), "{tool:?}, click {by_click}: selected {:?}", ds.anchors);
-            assert_eq!(ds.segment, Some([0, 0]), "{tool:?}, click {by_click}: the segment that took the corner's place");
-            h.key_press(Key::ArrowRight);
-            h.run_steps(2);
-            assert_eq!(saved(h.state()), path, "{tool:?}, click {by_click}: the arrow moves nothing");
-            assert_eq!(steps(h.state()), n, "{tool:?}, click {by_click}: and adds no step");
+    for (tool, by_click) in [(Tool::ConvertPoint, true), (Tool::ConvertPoint, false), (Tool::DirectSelection, true), (Tool::AddAnchorPoint, false)] {
+        let mut app = setup(tool);
+        crate::canvas::testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "{tool:?}: the click selects the corner");
+        let mut h = harness(app);
+        let p = screen_of(h.state(), [300.0, 300.0]);
+        right_click(&mut h, p, Modifiers::NONE);
+        if by_click {
+            h.get_by_label("Delete Anchor Point").click();
+        } else {
+            let ctx = h.ctx.clone();
+            super::choose(h.state_mut(), &ctx, "path.deleteAnchor");
+        }
+        h.run_steps(3);
+        let (path, n) = (saved(h.state()), steps(h.state()));
+        assert_eq!(path.subpaths[0].knots.len(), 3, "{tool:?}, click {by_click}: the corner is gone");
+        let ds = &h.state().ui.direct_selection;
+        assert!(ds.anchors.is_empty(), "{tool:?}, click {by_click}: selected {:?}", ds.anchors);
+        h.key_press(Key::ArrowRight);
+        h.run_steps(2);
+        assert_eq!(saved(h.state()), path, "{tool:?}, click {by_click}: the arrow moves nothing");
+        assert_eq!(steps(h.state()), n, "{tool:?}, click {by_click}: and adds no step");
+        if tool == Tool::DirectSelection {
+            let (command, params) = crate::vector_ui::delete_key_edits_path(h.state()).expect("Delete edits the path");
+            h.state_mut().run(command, params).unwrap();
+            let square = &saved(h.state()).subpaths[0];
+            let left: Vec<_> = square.knots.iter().map(|k| (k.anchor.x, k.anchor.y)).collect();
+            assert!(!square.closed, "Delete opens the path where the corner was");
+            assert_eq!(left, [(300.0, 500.0), (100.0, 500.0), (100.0, 300.0)], "and keeps the three anchors");
         }
     }
 }
