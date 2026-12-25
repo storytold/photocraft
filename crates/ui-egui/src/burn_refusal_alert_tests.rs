@@ -35,6 +35,20 @@ fn a_group_is_active() {
     refused(&mut app, "Could not use the burn tool because the pixels in a group cannot be edited without merging the group.");
 }
 
+/// #33250: with two layers selected the press burned the active one without a word.
+#[test]
+fn two_layers_are_selected() {
+    let mut app = app(Tool::Burn);
+    let first = active(&app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    let second = active(&app);
+    app.run("layer.select", json!({"layers": [second, first]})).unwrap();
+    app.sync_views();
+    let doc = std::sync::Arc::clone(&app.session.active().unwrap().doc);
+    refused(&mut app, "Could not use the burn tool because more than one layer is selected.");
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "no layer changed");
+}
+
 #[test]
 fn lock_position_still_burns() {
     let mut app = app(Tool::Burn);
