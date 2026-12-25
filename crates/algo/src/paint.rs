@@ -140,6 +140,9 @@ fn composite_area(
     // Composite tile by tile (in parallel on native); tiles with zero coverage are left untouched,
     // so their copy-on-write storage (and GPU residency) survives.
     let fmt = s.format();
+    if mode == FillMode::Clear && (lock_transparency || !fmt.alpha) {
+        return;
+    }
     let n = fmt.channels();
     let levels = match fmt.sample {
         photocraft_color::SampleType::U8 => Some(255.0),
@@ -172,17 +175,17 @@ fn composite_area(
                 }
                 let i = ((y - r.y0) as usize * w + (x - r.x0) as usize) * n;
                 let px = &mut region[i..i + n];
-                let d = photocraft_raster::to_rgba(&fmt, px);
+                let dst_alpha = if fmt.alpha { px[n - 1] } else { 1.0 };
                 if k <= 0.0 {
                     // A rim pixel: only its transparency takes the fill, so opaque art stays as it is.
-                    k = on_rim * (1.0 - d[3].clamp(0.0, 1.0));
+                    k = on_rim * (1.0 - dst_alpha.clamp(0.0, 1.0));
                     if k.is_nan() || k <= 0.0 {
                         continue;
                     }
                 }
                 // Behind leaves opaque and transparency-locked pixels unchanged; skip the
                 // encode and write, whose CMYK round trip can shift their inks (#12531 review).
-                if mode == FillMode::Behind && (lock_transparency || d[3] >= 1.0) {
+                if mode == FillMode::Behind && (lock_transparency || dst_alpha >= 1.0) {
                     continue;
                 }
                 // 32-bit CMYK is not measured, so it keeps the RGB path; on 8 and 16 bit the
@@ -195,31 +198,33 @@ fn composite_area(
                     let src = color(x, y);
                     from_rgba_into(&fmt, src, &mut enc);
                     let source = [enc[0], enc[1], enc[2], enc[3]].map(|v| (v.clamp(0.0, 1.0) * l).round() / l);
-                    let (out, alpha) = blend::composite_inks(m, [px[0], px[1], px[2], px[3]], d[3], source, src[3] * k, lock_transparency);
+                    let (out, alpha) = blend::composite_inks(m, [px[0], px[1], px[2], px[3]], dst_alpha, source, src[3] * k, lock_transparency);
                     px[..4].copy_from_slice(&out);
                     if fmt.alpha {
                         px[4] = alpha;
                     }
                     continue;
                 }
+                let backdrop = || photocraft_raster::to_rgba(&fmt, px);
                 let o = match mode {
                     // 8-bit RGB pixels compare Darker / Lighter Color by whole levels (#17533).
                     FillMode::Blend(m @ (BlendMode::DarkerColor | BlendMode::LighterColor)) if eight_bit_rgb => {
                         let composite = if lock_transparency { blend::composite_atop_8bit } else { blend::composite_8bit };
-                        composite(m, d, color(x, y), k)
+                        composite(m, backdrop(), color(x, y), k)
                     }
-                    FillMode::Blend(m) => blend_pixel(m, d, color(x, y), k, lock_transparency),
-                    // Locked transparency keeps the alpha, so Clear leaves the pixel as it is.
-                    FillMode::Clear if lock_transparency => d,
-                    FillMode::Clear => [d[0], d[1], d[2], d[3] * (1.0 - k.min(1.0))],
-                    FillMode::Behind if lock_transparency => d,
-                    FillMode::Behind => behind(d, color(x, y), k),
+                    FillMode::Blend(m) => blend_pixel(m, backdrop(), color(x, y), k, lock_transparency),
+                    FillMode::Clear => {
+                        // Clear changes only alpha. A round trip through RGB can shift the stored CMYK inks.
+                        px[n - 1] *= 1.0 - k.min(1.0);
+                        continue;
+                    }
+                    FillMode::Behind => behind(backdrop(), color(x, y), k),
                 };
                 from_rgba_into(&fmt, o, &mut enc);
                 // A colour picked as CMYK inks replaces fully covered pixels of a CMYK target as it is.
                 if let Some(i) = inks
                     && fmt.mode == photocraft_color::ColorMode::Cmyk
-                    && (mode == FillMode::Blend(BlendMode::Normal) || (mode == FillMode::Behind && d[3] <= 0.0))
+                    && (mode == FillMode::Blend(BlendMode::Normal) || (mode == FillMode::Behind && dst_alpha <= 0.0))
                     && k >= 1.0
                 {
                     enc[..4].copy_from_slice(&i);
@@ -956,6 +961,41 @@ mod tests {
                     _ => assert_eq!(p, was, "beyond the ring at ({x},{y})"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn bucket_clear_keeps_native_cmyk_inks() {
+        let area = Rect::new(0, 0, 3, 1);
+        let inks = [0.13, 0.37, 0.71, 0.29, 0.8];
+        for (alpha, locked) in [(true, true), (false, false), (true, false)] {
+            let fmt = PixelFormat { alpha, ..PixelFormat::CMYKA8 };
+            let mut s = Surface::new(fmt);
+            s.fill_rect(area, &inks[..fmt.channels()]);
+            let before = s.pixel(1, 0);
+            assert!(bucket_fill_inks(&mut s, area, (1, 0), 0.0, true, false, 0.5, None, locked, |_, _| [1.0; 4], None, FillMode::Clear));
+            let after = s.pixel(1, 0);
+            if alpha && !locked {
+                assert_eq!(after[..4], before[..4]);
+                assert!((after[4] - before[4] * 0.5).abs() < 1.0 / 255.0);
+            } else {
+                assert_eq!(after, before, "alpha={alpha}, locked={locked}");
+            }
+        }
+    }
+
+    #[test]
+    fn gradient_clear_changes_only_alpha_across_the_ramp() {
+        let area = Rect::new(0, 0, 3, 1);
+        let mut s = Surface::new(PixelFormat::CMYKA8);
+        s.fill_rect(area, &[0.13, 0.37, 0.71, 0.29, 1.0]);
+        let before = s.pixel(0, 0);
+        let stops = [(0.0, [0.0; 4]), (1.0, [1.0; 4])];
+        paint_gradient(&mut s, area, (-0.5, 0.0), (1.5, 0.0), GradientShape::Linear, &stops, false, 1.0, FillMode::Clear, false, None, false);
+        for (x, alpha) in [(0, 1.0), (1, 0.5), (2, 0.0)] {
+            let after = s.pixel(x, 0);
+            assert_eq!(after[..4], before[..4], "inks at {x}");
+            assert!((after[4] - alpha).abs() < 1.0 / 255.0, "alpha at {x}");
         }
     }
 
