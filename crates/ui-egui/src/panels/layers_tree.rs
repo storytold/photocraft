@@ -949,9 +949,9 @@ fn arrow_entries(doc: &Document, group: LayerId) -> Option<[Entry<String>; 2]> {
     Some([Entry::new(GROUP_THIS.to_string(), this.to_string()), Entry::new(GROUP_OTHERS.to_string(), others.to_string())])
 }
 
-/// The vector mask thumbnail menu's first entry: what a pick does to the mask.
-fn vector_mask_toggle_label(enabled: bool) -> &'static str {
-    if enabled { tl!("Disable Vector Mask") } else { tl!("Enable Vector Mask") }
+/// What a pick does to a vector mask, in the thumbnail's menu and in Layer › Vector Mask. English: each menu translates it.
+pub(crate) fn vector_mask_toggle_label(enabled: bool) -> &'static str {
+    if enabled { tl_en!("Disable Vector Mask") } else { tl_en!("Enable Vector Mask") }
 }
 
 /// The four thumbnail sizes, in menu order.
@@ -1189,7 +1189,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let Some(mask) = tree.layer(&id).and_then(|l| l.vector_mask.as_ref()) else { return Vec::new() };
             let entry = |command: &str, label: &str| Entry::new(format!("{VECTOR_MASK}{command}"), label.to_string());
             vec![
-                entry("layer.vectorMask.enabled", vector_mask_toggle_label(mask.enabled)),
+                entry("layer.vectorMask.enabled", tl!(vector_mask_toggle_label(mask.enabled))),
                 Entry::separator(),
                 entry("layer.vectorMask.delete", tl!("Delete Vector Mask")),
                 // Greyed while the mask is disabled, as in the reference.
