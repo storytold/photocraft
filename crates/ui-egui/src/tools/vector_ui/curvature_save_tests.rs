@@ -85,6 +85,9 @@ fn a_save_writes_the_path_being_drawn_and_drawing_carries_on() {
 
         // The next anchor joins the same path, which bends as if it had not been saved.
         click(&mut app, 55.0, 15.0);
+        let shown = super::overlay::shown_paths(&app, &app.session.active().unwrap().doc, craft::keymap::Mods::NONE);
+        let anchors: usize = shown.iter().flat_map(|(_, p)| &p.subpaths).map(|s| s.knots.len()).sum();
+        assert_eq!(anchors, 4, "the saved curve does not show under the one being drawn");
         testing::key(&mut app, Key::Escape, Modifiers::NONE);
         assert!(!app.ui.status_error, "{}", app.ui.status);
         assert_eq!(work(&app), work(&plain), "automation {automation}");

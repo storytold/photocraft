@@ -1,3 +1,4 @@
+use craft::draw::ui::EditSubpath;
 use craft::draw::ui::pen::{AnchorsShown, BezierOutput, BezierOverlay, BezierTool, EditPath, PathMode, PathSelection};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, Show as _};
@@ -61,7 +62,7 @@ fn editing_tool(app: &PhotocraftApp, mods: Mods) -> Option<BezierTool> {
 /// selected saved path, the active shape layer's path, a targeted vector mask, a type path, the
 /// Path Selection drag's moved copy and the open Pen draft. The Paths-panel selection and the
 /// targets belong to the active document.
-fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Vec<(PathRef, EditPath)> {
+pub(super) fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Vec<(PathRef, EditPath)> {
     let active = app.session.active().is_some_and(|st| st.doc.id == doc.id);
     let tool = app.ui.tool;
     let anchors = shows_anchors(tool);
@@ -115,6 +116,14 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Vec<(PathRef,
     }
     // The Pen path in progress, only on the document it is drawn on: a view of another document never shows it (#5373).
     if let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()).filter(|_| app.ui.pen_doc.is_none_or(|d| d == doc.id)) {
+        // The draft stands for the subpath it carries on, as in `direct_select::edit_paths`: a Curvature Pen's next anchor
+        // bends the curve again, and the subpath's old outline would show beside it (#33131).
+        if let Some((target, index)) = crate::direct_select::drafted_subpath(app)
+            && let Some((_, path)) = out.iter_mut().find(|(r, _)| *r == target)
+            && let Some(sub) = path.subpaths.get_mut(index)
+        {
+            *sub = EditSubpath::default();
+        }
         out.push((PathRef::Pen, EditPath::new(PathRef::Pen.key(), vec![pen.draft.clone()]).copies(false)));
     }
     out
