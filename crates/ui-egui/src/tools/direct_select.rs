@@ -134,6 +134,9 @@ pub struct DirectSelection {
     /// The tool whose first Escape set `escape_hidden`: another tool starts at the first Escape again.
     #[serde(skip)]
     pub(crate) escape_tool: Option<Tool>,
+    /// The active shape layer whose path Escape put away with Add Anchor Point (#33102): see [`escape_put_away_shape`].
+    #[serde(skip)]
+    pub(crate) escape_shape: Option<(photocraft_doc::DocId, u64)>,
     /// Path Selection only: the target path's [`crate::path_components::SelectionSignature`] when
     /// the selection was made — a structural identity that survives history revisions (a click
     /// activates the layer, colours change, components move), so the component selection lives
@@ -294,8 +297,45 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
 }
 
-/// Drop the first Escape's hidden handles once its saved path is no longer targeted.
+/// The active shape layer whose path Escape put away with Add Anchor Point (#33102): the tool neither shows nor edits
+/// it until another tool, layer, document or path is chosen, or ⌘/Ctrl selects something on it.
+pub(crate) fn escape_put_away_shape(app: &PhotocraftApp) -> Option<u64> {
+    let (doc, layer) = app.ui.direct_selection.escape_shape?;
+    let st = app.session.active()?;
+    (app.ui.tool == Tool::AddAnchorPoint && app.ui.selected_path.is_none() && st.doc.id == doc && st.active_layer == Some(LayerId(layer))).then_some(layer)
+}
+
+/// The active shape layer whose path Add Anchor Point shows and edits: what its Escape puts away (#33102). A path
+/// selected in the Paths panel is the target instead.
+pub(crate) fn escape_shape_target(app: &PhotocraftApp) -> Option<u64> {
+    if app.ui.tool != Tool::AddAnchorPoint || !app.ui.view.shows(app.active_show().target_path) {
+        return None;
+    }
+    let (id, _) = crate::vector_ui::active_shape_path(app)?;
+    edit_paths(app, BezierTool::AddAnchor).1.contains(&PathRef::Layer(id)).then_some(id)
+}
+
+/// Escape with Add Anchor Point on the path of the active shape layer `id`: the first deselects its picked anchors or
+/// segment, the next (the first with nothing picked) puts the path away (#33102).
+pub(crate) fn escape_shape(app: &mut PhotocraftApp, id: u64) {
+    let ds = &mut app.ui.direct_selection;
+    if ds.target == Some(PathRef::Layer(id)) && (!ds.anchors.is_empty() || ds.segment.is_some()) {
+        ds.anchors.clear();
+        ds.segment = None;
+        return;
+    }
+    let escape_shape = app.session.active().map(|st| (st.doc.id, id));
+    app.ui.direct_selection = DirectSelection { escape_shape, ..Default::default() };
+    // Only the layer's own path can be selected here, and it is no longer the target.
+    app.ui.selected_path = None;
+}
+
+/// Drop the first Escape's hidden handles once its saved path is no longer targeted, and a put away shape path once
+/// it no longer applies.
 pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
+    if escape_put_away_shape(app).is_none() {
+        app.ui.direct_selection.escape_shape = None;
+    }
     app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
     if app.ui.direct_selection.escape_hidden.is_none() {
         app.ui.direct_selection.escape_tool = None;
@@ -317,7 +357,7 @@ pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
     if let Some(overlay) = ds.editing_overlay.filter(|_| was_editing) {
         craft::ui::primitives::cancel_press_of(app.ctx(), overlay);
     }
-    app.ui.direct_selection = DirectSelection::default();
+    app.ui.direct_selection = DirectSelection { escape_shape: app.ui.direct_selection.escape_shape, ..Default::default() };
     was_editing
 }
 
@@ -420,6 +460,9 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
                 paths.retain(|(r, _)| *r == PathRef::Saved(index));
             } else if app.ui.selected_path.as_deref() == Some("work") {
                 paths.retain(|(r, _)| *r == PathRef::Work);
+            }
+            if let Some(id) = escape_put_away_shape(app) {
+                paths.retain(|(r, _)| *r != PathRef::Layer(id));
             }
             paths
         }

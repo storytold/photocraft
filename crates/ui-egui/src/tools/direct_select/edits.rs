@@ -199,6 +199,8 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     let editing_mods = ds.editing_mods;
     let editing_overlay = ds.editing_overlay;
     let press_at = ds.press_at;
+    // A ⌘ press on empty canvas picks nothing, so a shape path Escape put away stays away (#33102).
+    let escape_shape = ds.escape_shape.filter(|_| target.is_none());
     *ds = DirectSelection {
         target,
         anchors,
@@ -209,6 +211,7 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
         editing_mods,
         editing_overlay,
         press_at,
+        escape_shape,
         ..Default::default()
     };
 }

@@ -102,3 +102,37 @@ fn with_no_path_targeted_escape_still_leaves_full_screen_and_deselects_pixels() 
     escape(&mut app);
     assert!(app.session.active().unwrap().doc.selection.is_none());
 }
+
+/// #33102: a shape layer's own path goes the same way, without a row in the Paths panel to deselect.
+#[test]
+fn escape_puts_the_shape_layers_path_away_and_a_click_on_its_edge_then_adds_nothing() {
+    let mut app = app();
+    app.ui.selected_path = None;
+    let square = json!({"subpaths": [{"closed": true, "knots": [[450, 100], [650, 100], [650, 250], [450, 250]]}]});
+    let id = app.run("path.toShape", json!({"path": square, "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    let shown = |app: &crate::PhotocraftApp| crate::vector_ui::overlay::overlay_paths(app, doc).iter().any(|(r, ..)| *r == PathRef::Layer(id));
+    let n = steps(&app);
+    click(&mut app, [600.0, 100.0], Modifiers::NONE);
+    assert_eq!((steps(&app), app.ui.direct_selection.anchors.len()), (n + 1, 1), "the click adds an anchor and selects it");
+
+    escape(&mut app);
+    assert!(app.ui.direct_selection.anchors.is_empty() && shown(&app), "the first Esc only deselects the anchor");
+    escape(&mut app);
+    assert!(!shown(&app), "the next one hides the outline");
+    click(&mut app, [550.0, 100.0], Modifiers::NONE);
+    // ⌘ is Direct Selection while held; on empty canvas it picks nothing.
+    ctrl_click(&mut app, [700.0, 500.0]);
+    click(&mut app, [550.0, 100.0], Modifiers::NONE);
+    assert_eq!(steps(&app), n + 1, "a click on the edge adds no anchor and no History step");
+
+    ctrl_click(&mut app, [650.0, 250.0]);
+    assert!(shown(&app), "picking one of its anchors brings the path back");
+    escape(&mut app);
+    escape(&mut app);
+    assert!(!shown(&app));
+    app.ui.tool = crate::state::Tool::DirectSelection;
+    app.sync_views();
+    app.ui.tool = crate::state::Tool::AddAnchorPoint;
+    assert!(shown(&app), "so does choosing another tool");
+}
