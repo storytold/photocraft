@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{StyleAttribute, TextStyleOptions};
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Props as _};
 use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft::ui::list::ListRow;
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
