@@ -366,6 +366,20 @@ fn picking_hand_again_does_not_bring_it_back() {
         crate::tool_memory::select(h.state_mut(), tool);
     }
     assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Hand));
+
+    // Two tool letters in one frame.
+    invoke(&mut h, COMMAND, json!({"on": true})).unwrap();
+    for key in [Key::E, Key::H] {
+        h.input_mut().events.extend([true, false].map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }));
+    }
+    h.run_steps(4);
+    assert!(!on(h.state()), "E ended it");
 }
 
 #[test]
@@ -381,6 +395,9 @@ fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
     assert!(crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).is_err());
     assert!(on(h.state()), "a refused Close");
     h.state_mut().automation_input = false;
+
+    assert!(invoke(&mut h, "file.close", json!({"save": true})).is_err());
+    assert!(on(h.state()), "a Close with a `save` it does not take");
 
     let _ = invoke(&mut h, "file.close", json!({"document": 0}));
     assert!(on(h.state()), "another document's Close");

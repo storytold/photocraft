@@ -200,6 +200,16 @@ pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
     }
 }
 
+/// Ends the mode before command `id` closes its document, which may ask to save first; it stays ended when the answer is
+/// Cancel. A Close the engine refuses for its `save` changes nothing.
+pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) {
+    let own = params.get("document").and_then(Value::as_u64).is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
+    let runs = params.get("save").is_none_or(|save| save.is_null() || save == false || save == "discard" || save == "ask");
+    if id == "file.close" && own && runs {
+        end(app);
+    }
+}
+
 /// The regions that ran before the change show it in the next pass, and assistive technology hears `message`.
 fn changed(app: &mut PhotocraftApp, message: &str) {
     app.commands_run += 1;

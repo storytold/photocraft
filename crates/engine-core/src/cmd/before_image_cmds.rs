@@ -33,7 +33,8 @@ pub(crate) enum CanvasStep {
     /// `keep_guides`: the guides turn with the canvas; a turned Crop and a Straighten drop them.
     Rotate { degrees: f64, flush: bool, interp: Interp, image_rotation: bool, keep_guides: bool },
     /// A new resolution, then with `resample` a new size in pixels (`scale_styles`: layer effects follow it).
-    Resize { resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool },
+    /// `cmd` is the command that resampled: Image Size samples the edges of a layer in its own way.
+    Resize { cmd: &'static str, resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool },
     /// The canvas gets `size` with the old one's origin at `offset`. `cut_background`: the Background lost what is outside.
     Canvas { offset: (i32, i32), size: Size, cut_background: bool },
     /// The first step of a turned crop: only the pixels in this area are kept, so the turn costs the frame's size.
@@ -621,7 +622,7 @@ impl CanvasStep {
             Self::Rotate { degrees, flush, interp, image_rotation, keep_guides } => {
                 crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, *keep_guides)?;
             }
-            Self::Resize { resolution, resample, scale_styles } => {
+            Self::Resize { cmd, resolution, resample, scale_styles } => {
                 if let Some(dpi) = resolution {
                     canvas_geom::set_resolution(doc, *dpi);
                 }
@@ -629,7 +630,7 @@ impl CanvasStep {
                     && *size != doc.size
                 {
                     check_resample(doc, *size)?;
-                    image_cmds::resample_doc_with_styles(doc, "image.imageSize", size.width, size.height, *f, *scale_styles)?;
+                    image_cmds::resample_doc_with_styles(doc, cmd, size.width, size.height, *f, *scale_styles)?;
                 }
             }
             Self::Canvas { offset: (dx, dy), size, cut_background } => {
@@ -727,7 +728,10 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
         "layers": before.layers.len(),
     });
     if let (Some((x, y)), Some(o)) = (at, out.as_object_mut()) {
+        let generation = photocraft_raster::spill::read_error_generation();
         let pixel = photocraft_compose::render(&before, Rect::from_xywh(x, y, 1, 1)).px.first().copied().unwrap_or_default();
+        // A tile that could not be read back renders as empty.
+        photocraft_raster::spill::check_since(generation).and_then(|()| before.scratch_health()).map_err(EngineError::Other)?;
         o.insert("pixel".into(), json!(pixel));
     }
     Ok(out)
