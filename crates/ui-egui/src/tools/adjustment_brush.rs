@@ -98,7 +98,14 @@ pub fn press_refused(app: &mut PhotocraftApp) -> bool {
 /// Whether a press of `tool` is a "Choose an object" click or drag (#17619, #17620): the Adjustment
 /// Brush with its button on.
 pub fn choosing(app: &PhotocraftApp, tool: Tool) -> bool {
-    tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object
+    tool == Tool::AdjustmentBrush && choose_on(app)
+}
+
+/// Whether "Choose an object" is on and usable. Without an active layer a stroke paints a new layer
+/// (#28456), so the mode counts as off for the cursor, the object finder and a drag's rectangle even
+/// while no bar is drawn to end it ([`follow_active_layer`]).
+pub fn choose_on(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.adjustment_brush_choose_object && can_choose_object(app)
 }
 
 /// The ⌥-click with "Choose an object" on (#20043): the pick goes to the foreground colour and the
