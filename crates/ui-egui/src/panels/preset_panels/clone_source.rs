@@ -105,7 +105,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         // The W/H chain: with it on, a new W or H scales the other by the same factor.
         let mut size = Mixed::each([Some(slot.scale[0]), Some(slot.scale[1])]);
-        let mut linked = slot.linked;
+        // A slot from before the range can hold a linked ratio that no pair inside it keeps, such as 800:1. The link is
+        // shown off for it, and an edit of W or H turns it off: following that ratio, typing would change nothing.
+        let [w, h] = slot.scale;
+        let unkeepable = slot.linked && !(w / h > 0.0 && (w / h).max(h / w) <= 400.0);
+        let mut linked = slot.linked && !unkeepable;
         let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(1.0..=400.0).decimals(1).show(ui);
         if let Some(new) = out.edit.events.landed() {
             let gesture = out.edit.events.last().and_then(EditEvent::id);
@@ -113,6 +117,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 set = Some((json!({"width": w}), gesture));
             } else if let Some(h) = new[1].same().copied().flatten().filter(|h| (h - slot.scale[1]).abs() > 1e-9) {
                 set = Some((json!({"height": h}), gesture));
+            }
+            if unkeepable && let Some((params, _)) = &mut set {
+                params["linked"] = json!(false);
             }
         }
         if let Some(&now) = out.link.landed().filter(|&&now| now != slot.linked) {

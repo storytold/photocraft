@@ -131,6 +131,30 @@ fn an_older_larger_scale_stays_until_w_or_h_is_edited() {
     assert_eq!(s.presets().clone.active().scale, [400.0, 400.0]);
 }
 
+/// An older slot can hold a ratio that no pair inside the range has, such as 800:1: a typed value still goes in, and the
+/// link goes off.
+#[test]
+fn a_linked_ratio_that_cannot_fit_the_range_still_takes_an_edit() {
+    for (name, typed, kept) in [("W", "400", [400.0, 1.0]), ("W", "5000", [400.0, 1.0]), ("H", "200", [400.0, 200.0])] {
+        let mut h = panel(true);
+        h.state_mut().session.presets_mut().clone.slots[0].scale = [800.0, 1.0];
+        h.run_steps(4);
+        // One character at a time, as a keyboard sends them: the field applies each before the Enter.
+        field(&h, name).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        for c in typed.chars() {
+            h.event(egui::Event::Text(c.into()));
+            h.run_steps(2);
+        }
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(stored(&h), kept, "{typed} in {name}");
+        assert!(!h.state().session.presets().clone.active().linked, "the link that cannot be kept is off");
+    }
+}
+
 /// A stroke that names its own scale is not held to the panel's range.
 #[test]
 fn a_scale_given_to_the_stroke_is_not_limited() {
