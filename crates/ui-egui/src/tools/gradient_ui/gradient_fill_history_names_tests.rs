@@ -75,6 +75,22 @@ fn options_bar_changes_leave_the_active_layer_and_set_up_the_next_gradient() {
         super::tool::draw_new_line(app, [20.0, 20.0], [150.0, 80.0]);
         let made = app.run(cmds::GET, json!({})).unwrap();
         assert_eq!((&made["style"], &made["reverse"], &made["dither"]), (&json!("radial"), &json!(true), &json!(false)), "{made}");
+
+        // The bar now differs from the new layer. A redraw sends only the new line, so the layer keeps its own settings.
+        app.ui.tool_options.gradient_style = "diamond".to_owned();
+        app.ui.tool_options.gradient_reverse = false;
+        app.ui.tool_options.gradient_dither = true;
+        let (layer_before, past) = (doc(&h), steps(&h));
+        let app = h.state_mut();
+        crate::canvas::testing::press(app, [100.0, 10.0], egui::Modifiers::NONE);
+        crate::canvas::testing::move_to(app, [80.0, 40.0], egui::Modifiers::NONE);
+        crate::canvas::testing::move_to(app, [60.0, 90.0], egui::Modifiers::NONE);
+        crate::canvas::testing::release(app, [60.0, 90.0], egui::Modifiers::NONE);
+        let redrawn = app.run(cmds::GET, json!({})).unwrap();
+        assert_eq!((&redrawn["style"], &redrawn["reverse"], &redrawn["dither"]), (&made["style"], &made["reverse"], &made["dither"]), "{redrawn}");
+        assert_ne!(redrawn["from"], made["from"], "the redraw moved the line: {redrawn}");
+        assert_ne!(doc(&h), layer_before);
+        assert_eq!(steps(&h), past + 1, "the redraw is the only new history state, Classic stored: {classic}");
     }
 }
 
