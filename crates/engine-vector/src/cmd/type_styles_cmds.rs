@@ -17,7 +17,7 @@ use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
-use crate::type_cmds::{apply_char_props, apply_para_props, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
+use crate::type_cmds::{apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
@@ -152,6 +152,45 @@ fn touched<T: serde::Serialize + Default + Clone>(perturbed: T, apply: impl Fn(&
     obj(&a).into_iter().filter(|(k, v)| k != "style_sheet" && all_b.get(k) == Some(v)).collect()
 }
 
+/// Largest indent or paragraph space of a style, either side of zero, in points.
+const PARA_SPACING_MAX_PT: f64 = 1296.0;
+/// The indents and spacing, under their panel and model keys.
+const PARA_SPACING_KEYS: [&str; 10] = [
+    "startIndent",
+    "endIndent",
+    "firstLineIndent",
+    "spaceBefore",
+    "spaceAfter",
+    "start_indent_pt",
+    "end_indent_pt",
+    "first_line_indent_pt",
+    "space_before_pt",
+    "space_after_pt",
+];
+/// The `caps` words: the panel forms, then the model values.
+const CAPS_WORDS: [&str; 8] = ["normal", "small", "smallCaps", "all", "allCaps", "Normal", "SmallCaps", "AllCaps"];
+
+/// Refuses values a style would otherwise store out of range or read as a default.
+fn check_style_values(obj: &Map<String, Value>) -> std::result::Result<(), String> {
+    let max = PARA_SPACING_MAX_PT;
+    for key in PARA_SPACING_KEYS {
+        if let Some(v) = obj.get(key)
+            && !v.as_f64().is_some_and(|x| (-max..=max).contains(&x))
+        {
+            return Err(format!("{key} must be between -{max} and {max} pt"));
+        }
+    }
+    if let Some(v) = obj.get("caps")
+        && !v.as_str().is_some_and(|word| CAPS_WORDS.contains(&word))
+    {
+        return Err(format!("caps must be one of: {}", CAPS_WORDS.join(", ")));
+    }
+    if let Some(kerning) = obj.get("kerning") {
+        check_kerning(&serde_json::json!({ "kerning": kerning }))?;
+    }
+    Ok(())
+}
+
 /// Whether the Character/Paragraph-panel key `key` with `value` sets anything in a style.
 fn usable_panel_key(key: &str, value: &Value) -> bool {
     match key {
@@ -202,6 +241,7 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     {
         return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
     }
+    check_style_values(obj).map_err(|m| bad(cmd, m))?;
     for (k, x) in obj {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
         // model values when they parse as such, else as panel values ("#ff0000", "center").
@@ -617,10 +657,17 @@ fn duplicate(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let id = lookup_id(cmd, &st, p, paragraph, paragraph)?;
     let (new_id, name) = if paragraph {
         let src = st.para_style(id).cloned().unwrap_or_default();
-        let name = format!("{} copy", src.name);
         let nid = st.next_para_id().ok_or_else(|| exhausted_id(true))?;
-        let pos = st.paragraph.iter().position(|d| d.id == id).map_or(0, |i| i + 1);
-        st.paragraph.insert(pos, ParagraphStyleDef { id: nid, name: name.clone(), ..src });
+        let taken: HashSet<_> = st.paragraph.iter().chain([&st.basic]).map(|style| style.name.as_str()).collect();
+        // Each collision extends the previous candidate, including the two spaces (#31495).
+        let mut name = src.name;
+        for number in 1..=taken.len() + 1 {
+            name.push_str(&format!("  Copy {number}"));
+            if !taken.contains(name.as_str()) {
+                break;
+            }
+        }
+        st.paragraph.push(ParagraphStyleDef { id: nid, name: name.clone(), ..src });
         (nid, name)
     } else {
         let src = st.char_style(id).cloned().unwrap_or_default();
@@ -799,6 +846,89 @@ fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     Ok(v)
 }
 
+/// `type.characterStyle.load`: adds the character styles of a PSD or PSB file to the active document.
+pub const LOAD_CHARACTER_STYLES: &str = "type.characterStyle.load";
+
+/// What `type.characterStyle.load` does with a style whose name the document already has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Duplicates {
+    Replace,
+    Skip,
+}
+
+/// The character styles of the file a load names: `data` (base64, the web's picker) or `path`. Any `data`, a
+/// null too, wins over `path`: the automation policy lets a call with `data` through as one that opens no file.
+fn file_character_styles(p: &Value) -> Result<Vec<CharacterStyleDef>> {
+    use photocraft_io::text_styles_map as map;
+    let (name, found) = match (p.get("data"), p.get("path").and_then(Value::as_str)) {
+        (Some(data), _) => {
+            let bytes = data.as_str().and_then(photocraft_paint::tile::b64_decode).ok_or_else(|| bad(LOAD_CHARACTER_STYLES, "`data` is not base64"))?;
+            ("the file", map::character_styles_of_bytes(bytes))
+        }
+        #[cfg(any(unix, windows))]
+        (None, Some(path)) => (path, map::character_styles_of_file(std::path::Path::new(path))),
+        #[cfg(not(any(unix, windows)))]
+        (None, Some(path)) => return Err(EngineError::Other(format!("cannot read {path}: no file system on the web"))),
+        (None, None) => return Err(bad(LOAD_CHARACTER_STYLES, "missing `path` (.psd or .psb file) or `data`")),
+    };
+    let styles = found.map_err(|e| EngineError::Other(format!("no character styles were loaded, {name} could not be read as a PSD or PSB file: {e}")))?;
+    if styles.is_empty() {
+        return Err(EngineError::Other(format!("no character styles were loaded, {name} has none")));
+    }
+    Ok(styles)
+}
+
+/// How many styles of the file in `p` have a name the active document lacks, and how many a name it has. Reads the
+/// file and changes nothing: the panel asks its question with these.
+pub fn character_styles_to_load(s: &Session, p: &Value) -> Result<(usize, usize)> {
+    let own = styles(s)?;
+    let file = file_character_styles(p)?;
+    let duplicates = file.iter().filter(|d| own.character.iter().any(|o| o.name == d.name)).count();
+    Ok((file.len() - duplicates, duplicates))
+}
+
+fn load_character_styles(s: &mut Session, p: &Value) -> Result<Value> {
+    let choice = match p.get("duplicates") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(match v.as_str() {
+            Some("replace") => Duplicates::Replace,
+            Some("skip") => Duplicates::Skip,
+            _ => return Err(bad(LOAD_CHARACTER_STYLES, format!("`duplicates` must be \"replace\" or \"skip\", got {v}"))),
+        }),
+    };
+    let own = styles(s)?;
+    let (known, new): (Vec<_>, Vec<_>) = file_character_styles(p)?.into_iter().partition(|d| own.character.iter().any(|o| o.name == d.name));
+    if !known.is_empty() && choice.is_none() {
+        return Err(EngineError::Other(format!(
+            "no character styles were loaded: {} of the file are unique and {} are duplicates of names the document has; pass `duplicates`: \"replace\" or \"skip\"",
+            new.len(),
+            known.len()
+        )));
+    }
+    const LABEL: &str = "Load Character Styles";
+    let (added, duplicates, mut layers) = (new.len(), known.len(), 0);
+    let replace = duplicates > 0 && choice == Some(Duplicates::Replace);
+    // The new names never belong to a step, whatever the answer: undoing Replace keeps them, as after Skip.
+    if added > 0 {
+        crate::type_extra_cmds::add_styles_outside_history(s, LABEL, &TextStyles { character: new, ..Default::default() })?;
+    }
+    if replace {
+        let before = styles(s)?;
+        let mut st = before.clone();
+        for own in &mut st.character {
+            if let Some(def) = known.iter().find(|d| d.name == own.name) {
+                own.attrs.clone_from(&def.attrs);
+            }
+        }
+        // A file whose settings the document already has takes no step.
+        if st != before {
+            layers = commit(s, LABEL, st, &[], Op::default())?;
+        }
+    }
+    let (replaced, skipped) = if replace { (duplicates, 0) } else { (0, duplicates) };
+    Ok(json!({ "added": added, "replaced": replaced, "skipped": skipped, "layers": layers }))
+}
+
 fn apply(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.apply" } else { "type.characterStyle.apply" };
     let st = styles(s)?;
@@ -834,6 +964,26 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
     Ok(json!({ "layers": n, "current": current(s, p) }))
 }
 
+/// The basic character attributes: the font with its style, size, leading, kerning (automatic and manual), tracking and
+/// colour. Redefine stores them all when the text has overrides, differs from the redefined style and is evenly formatted.
+const BASIC_CHAR_ATTRS: [&str; 11] =
+    ["font_family", "font_style", "postscript_name", "weight", "italic", "size_pt", "leading_pt", "kerning", "kern", "tracking", "color"];
+
+/// Whether all targeted text is formatted like `run`, the sampled run. A caret targets the sampled run alone.
+fn evenly_formatted(s: &Session, p: &Value, run: &CharStyle) -> Result<bool> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    Ok(target_ranges(s, p)?.into_iter().all(|(id, range)| {
+        let Some(t) = text_of(&st.doc, id) else { return true };
+        let (a, b) = range.unwrap_or((0, t.text.len()));
+        let mut at = 0;
+        t.char_runs().into_iter().all(|r| {
+            let start = at;
+            at += r.len;
+            start >= b || at <= a || a == b || r.style == *run
+        })
+    }))
+}
+
 fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.redefine" } else { "type.characterStyle.redefine" };
     let mut st = styles(s)?;
@@ -854,10 +1004,18 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         d.char_attrs.extend(c_over);
         d.para_attrs.extend(p_over);
     } else {
+        // Against the style in use: `id` can name another one, which the text may differ from without any override.
+        let overridden = !st.char_overrides(&run, para.style_sheet, FAMILY).is_empty();
+        let fill = overridden && evenly_formatted(s, p, &run)?;
         let in_style = run.style_sheet == Some(id);
-        let over = st.char_overrides(&CharStyle { style_sheet: Some(id), ..run }, para.style_sheet, FAMILY);
+        let run = CharStyle { style_sheet: Some(id), ..run };
+        let over = st.char_overrides(&run, para.style_sheet, FAMILY);
         two_states &= span.0 < span.1 && !(in_style && over.is_empty());
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
+        // Text that already looks like another style than its own adds nothing to that one.
+        if fill && !over.is_empty() {
+            d.attrs.extend(ts::char_attrs(&run).into_iter().filter(|(k, _)| BASIC_CHAR_ATTRS.contains(&k.as_str())));
+        }
         d.attrs.extend(over);
     }
     // The sampled run gets the style (its overrides are now part of it); others follow.
@@ -964,6 +1122,16 @@ macro_rules! style_specs {
 
 pub fn specs() -> Vec<CommandSpec> {
     let mut v = style_specs!(false, "type.characterStyle", "Character");
+    v.push(CommandSpec {
+        id: LOAD_CHARACTER_STYLES,
+        label: "Load Character Styles",
+        menu: &[],
+        shortcut: None,
+        params: r#"{"path":".psd or .psb file"?,"data":base64 bytes? (instead of a path),"duplicates":"replace"|"skip"? (for names the document has; without it such a file is refused with both counts)} → {"added","replaced","skipped","layers"}"#,
+        enabled: has_doc,
+        journal: true,
+        run: load_character_styles,
+    });
     v.extend(style_specs!(true, "type.paragraphStyle", "Paragraph"));
     v
 }
@@ -975,8 +1143,20 @@ mod character_styles_history_names_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "../paragraph_style_set_invalid_values_tests.rs"]
+mod paragraph_style_set_invalid_values_tests;
+
+#[cfg(test)]
+#[path = "../character_styles_redefine_tests.rs"]
+mod character_styles_redefine_tests;
+
+#[cfg(test)]
 #[path = "../character_styles_list_history_tests.rs"]
 mod character_styles_list_history_tests;
+
+#[cfg(test)]
+#[path = "../paragraph_styles_duplicate_tests.rs"]
+mod paragraph_styles_duplicate_tests;
 
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]

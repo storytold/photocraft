@@ -11,7 +11,7 @@ use crate::PhotocraftApp;
 use crate::tools::transform_tool::{cancel, commit, follow_edits, navigator_shapes, styled_composite};
 
 /// A 200 × 160 px document on a white Background with an orange square at 40,40-120,120.
-fn document() -> Box<PhotocraftApp> {
+pub(super) fn document() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 160})).unwrap();
     app.sync_views();
@@ -19,14 +19,14 @@ fn document() -> Box<PhotocraftApp> {
     app
 }
 
-fn pixels(name: &str, rect: Rect, colour: [f32; 4]) -> Layer {
+pub(super) fn pixels(name: &str, rect: Rect, colour: [f32; 4]) -> Layer {
     let mut l = Layer::raster(name, photocraft_color::PixelFormat::RGBA8);
     l.surface_mut().unwrap().fill_rect(rect, &colour);
     l
 }
 
 /// Adds `layer` on top of the document and selects it.
-fn add(app: &mut PhotocraftApp, layer: Layer) -> LayerId {
+pub(super) fn add(app: &mut PhotocraftApp, layer: Layer) -> LayerId {
     let id = layer.id;
     app.session
         .edit("add", |doc: &mut Document, _| {
@@ -38,7 +38,7 @@ fn add(app: &mut PhotocraftApp, layer: Layer) -> LayerId {
     id
 }
 
-fn edit(app: &mut PhotocraftApp, id: LayerId, change: impl FnOnce(&mut Layer)) {
+pub(super) fn edit(app: &mut PhotocraftApp, id: LayerId, change: impl FnOnce(&mut Layer)) {
     app.session
         .edit("edit", |doc: &mut Document, _| {
             change(doc.layer_mut(id).unwrap());
@@ -60,7 +60,7 @@ fn group(blend: BlendMode, more: Vec<Layer>) -> Layer {
 
 /// Every fourth pixel whose surroundings are one colour in the committed document: edges are
 /// resampled differently by the preview and the commit.
-fn compare(app: &mut PhotocraftApp, zoom: f32) {
+pub(super) fn compare(app: &mut PhotocraftApp, zoom: f32) {
     let points: Vec<(i32, i32)> = (2..200).step_by(4).flat_map(|x| (2..160).step_by(4).map(move |y| (x, y))).collect();
     let shown = preview_points(app, zoom, &points);
     commit(app);
@@ -253,6 +253,23 @@ fn a_stroked_shape_keeps_its_size_zoomed_out() {
         open_box(&mut app);
         move_box(&mut app, 60.0, 50.0);
         compare(&mut app, 0.5);
+    }
+}
+
+/// The commit puts a plain move on whole pixels, and the preview shows the group there.
+#[test]
+fn a_group_moved_by_a_fraction_previews_on_whole_pixels() {
+    let mut app = document();
+    add(&mut app, group(BlendMode::Multiply, Vec::new()));
+    open_box(&mut app);
+    move_box(&mut app, 100.25, 0.0);
+    // Both sides of the moved square's edges, which a fractional offset would blend.
+    let points = [(119, 30), (120, 30), (159, 30), (160, 30)];
+    let shown = preview_points(&app, 1.0, &points);
+    commit(&mut app);
+    for ((x, y), p) in points.into_iter().zip(shown) {
+        let committed = document_at(&app, x, y);
+        assert!(p.iter().zip(committed).all(|(a, b)| a.abs_diff(b) <= 2), "at {x},{y}: preview {p:?}, committed {committed:?}");
     }
 }
 

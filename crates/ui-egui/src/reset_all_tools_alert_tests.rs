@@ -20,7 +20,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 fn harness() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
-    app.ui.tool_options.feather = 12.0;
+    app.ui.tool_options.set_feather(crate::state::Tool::RectMarquee, 12.0);
     let h = Harness::builder()
         .with_size(egui::vec2(1200.0, 800.0))
         .with_max_steps(64)
@@ -57,7 +57,7 @@ fn enter_resets_every_tool_and_escape_resets_none() {
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert!(!h.state().dialog_open(), "Escape closes the question");
-    assert_eq!(h.state().ui.tool_options.feather, 12.0, "Escape resets nothing");
+    assert_eq!(h.state().ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0, "Escape resets nothing");
 
     ask(&mut h);
     h.key_press(Key::Enter);

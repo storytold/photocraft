@@ -26,21 +26,14 @@ fn has_notes(s: &Session) -> std::result::Result<(), String> {
 pub const DEFAULT_NOTE_COLOR: [f32; 3] = [1.0, 1.0, 131.0 / 255.0];
 
 /// The PDF date (`D:YYYYMMDDHHMMSS+HH'mm'`) Photoshop stores in a note: local time with its
-/// offset from UTC (#11795), through chrono. Empty without a clock (the web build).
+/// offset from UTC (#11795), through chrono, on the desktop and on the web (the browser's clock,
+/// #15888).
 fn pdf_date() -> String {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let now = chrono::Local::now();
-        pdf_date_at(&now.with_timezone(now.offset()))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        String::new()
-    }
+    let now = chrono::Local::now();
+    pdf_date_at(&now.with_timezone(now.offset()))
 }
 
 /// [`pdf_date`] for the moment `at`: its own wall-clock time and UTC offset.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn pdf_date_at<Tz: chrono::TimeZone>(at: &chrono::DateTime<Tz>) -> String
 where
     Tz::Offset: std::fmt::Display,
@@ -127,8 +120,10 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let (dx, dy) = (nx - n.position[0], ny - n.position[1]);
         n.position = [nx, ny];
-        // The popup travels with its icon.
-        n.popup = [n.popup[0] + dx, n.popup[1] + dy, n.popup[2] + dx, n.popup[3] + dy];
+        // The popup travels with its icon. An all-zero one means none is stored: it stays so.
+        if n.popup != [0.0; 4] {
+            n.popup = [n.popup[0] + dx, n.popup[1] + dy, n.popup[2] + dx, n.popup[3] + dy];
+        }
         if !n.popup.iter().all(|v| v.is_finite()) {
             return Err(bad(CMD, "the move is too far: the note popup would leave the representable range"));
         }
@@ -191,11 +186,11 @@ fn read(path: &str) -> Result<Vec<u8>> {
     Err(EngineError::Other(format!("cannot read {path}: no file system on the web")))
 }
 
-/// File › Import › Notes…: append the notes of another PSD or `.pcraft` file. Notes outside the
-/// canvas are pulled inside, as Photoshop does when sizes differ.
+/// File › Import › Notes…: append the notes of a PDF, PSD, PSB or `.pcraft` file. Notes outside
+/// the canvas keep their positions, and the result says so.
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.import.notes";
-    let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad(CMD, "pass `path` (.psd, .psb or .pcraft)"))?;
+    let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad(CMD, "pass `path` (.pdf, .psd, .psb or .pcraft)"))?;
     let bytes = read(path)?;
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
     import_notes_from(s, &name, &bytes)
@@ -205,13 +200,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
 /// notes source (#13915).
 pub const NO_NOTES_IMPORTED: &str = "No notes were imported.";
 
-/// The error for a source the import could not read. A memory refusal says what the user can do
-/// about it and keeps its own (typed) message; anything else (not an image, damaged, truncated)
-/// gave no notes (#13915).
+/// The error for a source the import could not read. A memory or size-limit refusal says why and
+/// keeps its own (typed) message; anything else (not an image, damaged, truncated) gave no notes
+/// (#13915).
 fn source_error(name: &str, error: photocraft_io::IoError) -> EngineError {
     use photocraft_io::IoError;
     match error {
-        IoError::OutOfMemory(_) | IoError::PsdApprovalRequired { .. } | IoError::PsdImportBudget { .. } => crate::error::io_open_error(name, error),
+        IoError::OutOfMemory(_) | IoError::OverLimit(_) | IoError::PsdApprovalRequired { .. } | IoError::PsdImportBudget { .. } => {
+            crate::error::io_open_error(name, error)
+        }
         _ => EngineError::Other(NO_NOTES_IMPORTED.into()),
     }
 }
@@ -220,12 +217,27 @@ fn source_error(name: &str, error: photocraft_io::IoError) -> EngineError {
 pub fn import_notes_from(s: &mut Session, name: &str, bytes: &[u8]) -> Result<Value> {
     // The steps of `file_cmds::import`, with the io error still typed for `source_error`.
     crate::allocation::checkpoint("importing document")?;
-    let src = photocraft_io::import_for_open(name, bytes, &photocraft_io::ImportOptions::default()).map_err(|e| source_error(name, e))?.0.document;
-    if src.notes.is_empty() {
+    // A PDF's notes are its first page's text annotations, placed by the page's height and dated
+    // with the import, as the reference application does (#11796). PSD, PSB and .pcraft keep
+    // their own dates.
+    let target_height = f64::from(s.active().ok_or(EngineError::NoDocument)?.doc.size.height);
+    let pdf = is_pdf(name, bytes);
+    let (src_notes, source_height) = if pdf {
+        let (notes, height) = photocraft_io::pdf::read_notes(bytes).map_err(|e| source_error(name, e))?;
+        (pdf_notes_for_canvas(notes, &pdf_date(), target_height / height), height)
+    } else {
+        let src = photocraft_io::import_for_open(name, bytes, &photocraft_io::ImportOptions::default()).map_err(|e| source_error(name, e))?.0.document;
+        (src.notes, f64::from(src.size.height))
+    };
+    if src_notes.is_empty() {
         return Err(EngineError::Other(NO_NOTES_IMPORTED.into()));
     }
     let d = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let (notes, outside) = place_notes(src.notes, [d.size.width, d.size.height], src.size.height)?;
+    let (notes, outside) = place_notes_from(src_notes, [d.size.width, d.size.height], source_height)?;
+    // A PDF has no limit of its own: don't take notes a PSD save of the document would refuse.
+    if pdf {
+        photocraft_io::annotations_map::check_note_limits(&d, &notes).map_err(|e| source_error(name, e))?;
+    }
     let count = notes.len();
     s.edit("Import Notes", |d, _| {
         d.notes.extend(notes);
@@ -238,17 +250,41 @@ pub fn import_notes_from(s: &mut Session, name: &str, bytes: &[u8]) -> Result<Va
     Ok(r)
 }
 
+/// A PDF's notes ready to place on a canvas `scale` canvas pixels per page point high: each popup's
+/// size in canvas pixels (the page's own is in points; the placement keeps sizes as they are), and
+/// the import's date, `now`, on each note.
+fn pdf_notes_for_canvas(notes: Vec<Note>, now: &str, scale: f64) -> Vec<Note> {
+    notes
+        .into_iter()
+        .map(|mut n| {
+            if scale.is_finite() && scale > 0.0 {
+                n.popup[2] = n.popup[0] + (n.popup[2] - n.popup[0]) * scale;
+                n.popup[3] = n.popup[1] + (n.popup[3] - n.popup[1]) * scale;
+            }
+            n.modified = now.to_string();
+            n
+        })
+        .collect()
+}
+
 /// Where imported notes land on a `target` (width, height) canvas, as the reference application
 /// places them (#13914): each icon's top-left and its popup's top-left are multiplied by
 /// s = target height / `source_height` (one factor for x and y; the width ratio plays no part),
 /// the icon and popup keep their sizes, and nothing is clamped or rounded. Also returns whether
 /// any icon's top-left lies outside the canvas. A zero source height, or a scale or position that
 /// overflows, is an error.
-pub(crate) fn place_notes(mut notes: Vec<Note>, target: [u32; 2], source_height: u32) -> Result<(Vec<Note>, bool)> {
-    if source_height == 0 {
+#[cfg(test)]
+pub(crate) fn place_notes(notes: Vec<Note>, target: [u32; 2], source_height: u32) -> Result<(Vec<Note>, bool)> {
+    place_notes_from(notes, target, f64::from(source_height))
+}
+
+/// Where imported notes land (`place_notes` is its whole-pixel form, for the tests), for a
+/// source height that need not be whole: a PDF page's, in points (#11796).
+fn place_notes_from(mut notes: Vec<Note>, target: [u32; 2], source_height: f64) -> Result<(Vec<Note>, bool)> {
+    if !(source_height.is_finite() && source_height > 0.0) {
         return Err(EngineError::Other("the notes' source has no height".into()));
     }
-    let scale = f64::from(target[1]) / f64::from(source_height);
+    let scale = f64::from(target[1]) / source_height;
     let (w, h) = (f64::from(target[0]), f64::from(target[1]));
     let mut outside = false;
     for n in &mut notes {
@@ -263,6 +299,16 @@ pub(crate) fn place_notes(mut notes: Vec<Note>, target: [u32; 2], source_height:
         outside |= !((0.0..w).contains(&px) && (0.0..h).contains(&py));
     }
     Ok((notes, outside))
+}
+
+/// Whether `bytes` are a PDF: its header at the very start, or, for a file named `.pdf`, within
+/// the first KiB where readers accept it. A PSD or another format that happens to hold `%PDF-` in
+/// its first bytes is not one.
+fn is_pdf(name: &str, bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"%PDF-") {
+        return true;
+    }
+    name.to_ascii_lowercase().ends_with(".pdf") && bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-")
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -312,7 +358,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Notes…",
             menu: &["File", "Import"],
             shortcut: None,
-            params: r##"{"path":".psd|.psb|.pcraft with notes"}"##,
+            params: r##"{"path":".pdf|.psd|.psb|.pcraft with notes"}"##,
             enabled: has_doc,
             run: import,
             journal: true,
@@ -383,6 +429,20 @@ mod tests {
         assert_eq!(a.doc.notes[0], before);
         assert_eq!(a.history.past_len(), past);
         assert!(photocraft_format::save_to_bytes(&a.doc, &Default::default()).is_ok());
+    }
+
+    /// An imported note may store no popup: moving it keeps it so, and a PSD save writes the default.
+    #[test]
+    fn moving_a_note_without_a_popup_stores_none() {
+        let mut s = session();
+        s.execute("notes.add", json!({"x": 10, "y": 10})).unwrap();
+        s.edit("seed", |d, _| {
+            d.notes[0].popup = [0.0; 4];
+            Ok(())
+        })
+        .unwrap();
+        s.execute("notes.set", json!({"index": 0, "x": 30})).unwrap();
+        assert_eq!(s.active().unwrap().doc.notes[0].popup, [0.0; 4]);
     }
 
     #[test]
