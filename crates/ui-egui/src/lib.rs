@@ -770,6 +770,9 @@ pub struct PhotocraftApp {
     pub(crate) type_layout: Option<TypeLayouts>,
     /// The current Type session and its history rows. Other commands can separate two Type steps.
     pub(crate) recorded_type_edit: Option<(String, Vec<u64>)>,
+    /// The Type session key and the id of the History row that was current when the session's key was made, before
+    /// any of its commands. With non-linear History, later states can sit between that row and the edit's own rows.
+    pub(crate) type_edit_origin: Option<(String, u64)>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,

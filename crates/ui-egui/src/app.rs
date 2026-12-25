@@ -189,6 +189,7 @@ impl PhotocraftApp {
             paused_playbacks: Default::default(),
             type_layout: None,
             recorded_type_edit: None,
+            type_edit_origin: None,
             type_path_preview: None,
             type_transform_preview: None,
             type_path_damage: None,

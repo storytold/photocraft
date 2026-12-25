@@ -618,6 +618,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     let Some(ed) = app.ui.text_edit.take() else { return };
     // The key of the edit's latest step, while nothing else came after it.
     let own_step = app.session.active().filter(|_| latest_step_matches(app, &ed.session)).and_then(|st| st.coalesce.clone());
+    app.type_edit_origin = None;
     // An undone step still counts while it is available to redo.
     let recorded = app
         .recorded_type_edit
@@ -930,6 +931,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
     crate::type_transform::reset(app);
     let Some(ed) = app.ui.text_edit.take() else { return };
     app.recorded_type_edit = None;
+    app.type_edit_origin = None;
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -945,7 +947,9 @@ pub fn cancel(app: &mut PhotocraftApp) {
 
 /// How many History states an open edit that deleted all the text of an existing type layer has to take back to be as
 /// before the edit (#33088). `None` when the text is not gone or was not there before, or when the edit cannot be taken
-/// back alone: another change came between its states or after them, or the state before it is no longer held.
+/// back alone: another change came between its states or after them (also one stepped back over, which stays to redo),
+/// the state before it is no longer held, or stepping back would land on another state than the one the edit began on
+/// (non-linear History keeps later states between them).
 fn emptied_steps(app: &PhotocraftApp) -> Option<usize> {
     let ed = app.ui.text_edit.as_ref().filter(|ed| !ed.created && !ed.mask)?;
     let st = app.session.active()?;
@@ -958,6 +962,18 @@ fn emptied_steps(app: &PhotocraftApp) -> Option<usize> {
     let own = |i: usize| h.row_id(i).is_some_and(|id| rows.contains(&id));
     let steps = (0..=h.past_len()).rev().take_while(|&i| own(i)).count();
     let start = (h.past_len() + 1).checked_sub(steps + 1)?;
+    // With non-linear History, later states can sit between the state the edit began on and its own rows: stepping back
+    // must land on the state the edit began on, not on another one.
+    let (_, origin) = app.type_edit_origin.as_ref().filter(|(key, _)| *key == ed.session)?;
+    if h.row_id(start) != Some(*origin) {
+        return None;
+    }
+    // A state of another change that was stepped back over still holds the emptied text in its snapshot: it would stay
+    // to redo into the discarded edit, so the edit is committed instead.
+    let redo_rows = h.past_len() + 1..h.past_len() + 1 + h.redo_labels().count();
+    if !redo_rows.into_iter().all(own) {
+        return None;
+    }
     let had_text = text_layer(&*h.state(start)?, layer).is_some_and(|t| !t.text.is_empty());
     (steps > 0 && had_text && !(0..start).any(own)).then_some(steps)
 }

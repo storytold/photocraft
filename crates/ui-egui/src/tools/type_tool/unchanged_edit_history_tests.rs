@@ -174,6 +174,42 @@ fn escape_on_an_empty_layer_commits_what_it_cannot_take_back_alone() {
     assert_eq!(history(&app), before, "a change to a layer that was empty before the edit stays");
 }
 
+/// With Allow Non-Linear History the states stepped away from sit between the state the edit began on and the edit's own
+/// states: Escape on an emptied text must not take the user to one of them (#33088).
+#[test]
+fn escape_on_an_emptied_text_does_not_jump_to_a_later_non_linear_state() {
+    let (mut app, id) = app();
+    app.run("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    app.run("type.edit", json!({"layer": id.0, "text": "Other"})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&app, id), "Hello", "the state the edit begins on");
+    assert!(app.session.active().unwrap().history.redo_labels().count() > 0, "a later state is held");
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    assert_eq!(text_of(&app, id), "", "the text is deleted");
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert_eq!(text_of(&app, id), "", "the edit is committed where it began, not replaced by the later state");
+}
+
+/// A change made after the deletion and stepped back over still holds the emptied text in its state: discarding the
+/// edit would leave that state to redo into it, so Escape commits instead (#33088).
+#[test]
+fn escape_on_an_emptied_text_commits_when_a_later_change_waits_to_redo() {
+    let (mut app, id) = app();
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Renamed"})).unwrap();
+    app.run("history.stepBackward", json!({})).unwrap();
+    assert!(app.session.active().unwrap().history.redo_labels().count() > 0, "the rename waits to redo");
+    assert!(app.ui.text_edit.is_some(), "the editor stays open");
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert_eq!(text_of(&app, id), "", "the emptied text is committed, not brought back with a state that redoes into it");
+}
+
 /// The Cancel button discards the session and adds no history state.
 #[test]
 fn cancel_still_adds_no_history_state() {
