@@ -454,6 +454,11 @@ pub(crate) fn crystallize_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The step of a recorded action holds the closest allowed values as well, which are the ones the filter ran with.
+pub(crate) fn journal_closest_allowed(_: &Session, id: &str, params: &mut Value) {
+    validation::use_closest_allowed(id, params);
+}
+
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
 /// opaque by default, as some imported backgrounds are, `has_visible_pixels` looks at the canvas alone, because the fill
 /// beside it can't be told from paint. Only Crystallize asks this: the commands that share that function stay as they

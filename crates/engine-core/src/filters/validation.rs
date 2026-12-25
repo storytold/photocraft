@@ -45,7 +45,7 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
 ];
 
 /// Puts the closest allowed value in the place of one past its documented range, before the filter runs, so that the
-/// reply and a new smart filter hold the value that was used. Only for the filters that are named here: a Lens Flare
+/// reply and a new smart filter hold the value that was used, and after it for the step of a recorded action. Only for the filters that are named here: a Lens Flare
 /// centre, for one, stays off the canvas. Mosaic and the amount of Radial Blur cut a fraction off, Pointillize rounds it.
 pub(crate) fn use_closest_allowed(id: &str, params: &mut Value) {
     let runs_with_closest = matches!(

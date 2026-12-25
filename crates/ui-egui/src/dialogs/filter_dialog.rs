@@ -1499,9 +1499,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
-    // A Mosaic filter recorded without a size renders with the 2 px of the command.
-    if command == MOSAIC && !recorded.contains_key("cellSize") {
-        opening.set("cellSize", 2.0);
+    // A Mosaic filter recorded without a size renders with the 2 px of the command, and one from a file with a size past the
+    // range with the closest allowed one.
+    if command == MOSAIC {
+        opening.set("cellSize", recorded.get("cellSize").and_then(Value::as_f64).map_or(2.0, |size| size.trunc().clamp(2.0, 200.0)));
     }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)

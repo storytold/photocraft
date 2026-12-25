@@ -475,7 +475,7 @@ fn tiles_count_rounds_like_the_native_command() {
         let d = export_item("filter.stylize.tiles", &json!({"count":count}), "Group D").unwrap().descriptor.unwrap();
         assert_eq!(d.get("TlNm"), Some(&D::Integer(expected)), "{count}");
     }
-    for (offset, expected) in [(0, 1), (100, 99), (1000, 99)] {
+    for (offset, expected) in [(0.0, 1), (0.5, 1), (100.0, 99), (100.5, 99), (1000.0, 99)] {
         let d = export_item("filter.stylize.tiles", &json!({"maxOffset":offset}), "Group D").unwrap().descriptor.unwrap();
         assert_eq!(d.get("TlOf"), Some(&D::Integer(expected)), "{offset}");
     }

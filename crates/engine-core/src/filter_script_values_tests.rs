@@ -103,8 +103,33 @@ fn a_new_smart_filter_stores_the_value_that_was_used() {
         let LayerContent::Smart(smart) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
         let stored = &smart.smart_filters[0].params;
         for (key, value) in used.as_object().unwrap() {
-            assert!(stored[key] == *value || stored[key].as_f64() == value.as_f64(), "{id} {given} stores {stored}");
+            assert!(same(&stored[key], value), "{id} {given} stores {stored}");
         }
+    }
+}
+
+/// Equal, or two notations of one number.
+fn same(a: &Value, b: &Value) -> bool {
+    a == b || a.as_f64().is_some_and(|number| Some(number) == b.as_f64())
+}
+
+/// An action holds what ran as well: a value past the range has no place in an actions file.
+#[test]
+fn a_recorded_step_holds_the_value_that_was_used_and_can_be_saved() {
+    for (id, given, used) in [
+        (SHARPEN, json!({"amount": 999}), json!({"amount": 500})),
+        (SHAPE_BLUR, json!({"radius": 4}), json!({"radius": 5})),
+        (TILES, json!({"count": 2, "maxOffset": 100.5, "seed": 5}), json!({"count": 2, "maxOffset": 99, "seed": 5})),
+    ] {
+        let mut s = session(false);
+        s.execute("actions.record", json!({"name": "A"})).unwrap();
+        s.execute(id, given.clone()).unwrap();
+        s.execute("actions.stop", json!({})).unwrap();
+        let step = s.execute("actions.get", json!({"action": "A"})).unwrap()["steps"][0].clone();
+        for (key, value) in used.as_object().unwrap() {
+            assert!(same(&step[1][key], value), "{id} {given} is recorded as {step}");
+        }
+        s.execute("actions.save", json!({"action": "A"})).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
 }
 
