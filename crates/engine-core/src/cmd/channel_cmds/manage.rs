@@ -137,18 +137,38 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if r == ChanRef::QuickMask && ch.indicates == ColorIndicates::SelectedAreas {
         invert_region(&mut ch.surface, area)?;
     }
+    // The destination, resolved: a new document, or the open document `doc_index` names (the active one when
+    // `document` is missing or null). A copy is "in the same document" when that is the source document.
+    let to_new = matches!(p.get("document"), Some(Value::String(x)) if x == "new");
+    let dest = if to_new { None } else { Some(doc_index(s, p, "document")?) };
+    let same_document = dest.is_some() && dest == s.active_index();
     let base = match r {
         ChanRef::Alpha(_) | ChanRef::QuickMask => ch.name.clone(),
         ChanRef::Color(k) => color_names(edit_mode(&src.doc))[k].to_string(),
+        // In the same document the reference names a layer mask's copy after its layer: "Top Mask copy" (#29522).
+        // In another or a new document it keeps the composite's name.
+        ChanRef::LayerMask if same_document => src
+            .active_layer
+            .and_then(|id| src.doc.layer(id))
+            .map_or_else(|| composite_name(edit_mode(&src.doc)).to_string(), |layer| format!("{} Mask", layer.name)),
         _ => composite_name(edit_mode(&src.doc)).to_string(),
     };
-    ch.name = p.get("name").and_then(Value::as_str).map_or_else(|| format!("{base} copy"), str::to_string);
+    let given = p.get("name").and_then(Value::as_str).map(str::to_string);
+    // A copy in the same document without a name, or with an empty one, is numbered against the channels there
+    // (#29522): "Alpha 1 copy", then the lowest free "Alpha 1 copy 2", "Alpha 1 copy 3", …
+    let numbered = same_document.then(|| copy_channel_name(&src.doc, &base));
+    ch.name = match (given, numbered) {
+        (Some(name), _) if !name.is_empty() => name,
+        (Some(name), None) => name,
+        (_, Some(numbered)) => numbered,
+        (None, None) => format!("{base} copy"),
+    };
     if p.get("invert").and_then(Value::as_bool).unwrap_or(false) {
         let v: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| 1.0 - v).collect();
         ch.surface = plane_surface(&v, area, ch.surface.format());
     }
-    match p.get("document") {
-        Some(Value::String(x)) if x == "new" => {
+    match dest {
+        None => {
             // Photoshop makes a multichannel document; ours is grayscale with the channel as pixels.
             let doc = gray_document(&ch.name, &src.doc, &read_plane(&ch.surface, area));
             let i = s.add_document(doc, None);
@@ -159,8 +179,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             }
             Ok(json!({ "document": i }))
         }
-        _ => {
-            let di = doc_index(s, p, "document")?;
+        Some(di) => {
             if s.documents()[di].doc.size != src.doc.size {
                 return Err(bad(cmd, "the destination document must have the same size"));
             }
@@ -181,6 +200,21 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({ "channel": r?, "document": di }))
         }
     }
+}
+
+/// The default name of a copy of the channel named `base` in `doc`: `<root> copy`, or the lowest free `<root> copy N`
+/// from 2, where `<root>` is `base` without a trailing " copy" or " copy N", as layer copies are named (#29522).
+fn copy_channel_name(doc: &Document, base: &str) -> String {
+    let root = match base.rsplit_once(" copy") {
+        Some((root, rest)) if rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => root,
+        _ => base,
+    };
+    let names: std::collections::HashSet<&str> = doc.channels.iter().map(|c| c.name.as_str()).collect();
+    let first = format!("{root} copy");
+    if !names.contains(first.as_str()) {
+        return first;
+    }
+    (2..=names.len() + 2).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str())).unwrap_or(first)
 }
 
 /// A one-layer grayscale document whose pixels are `plane` (Split Channels, Duplicate Channel
