@@ -55,7 +55,9 @@ fn assert_reference_point_drag(app: &mut PhotocraftApp, rect: [f64; 4], from: [f
     let r = session.rect();
     assert_eq!([r.x0, r.y0, r.x1, r.y1], rect, "the session frames what the Move box framed");
     let pivot = [session.pivot().x, session.pivot().y];
-    assert!(near(pivot, to, 1.0), "the reference point follows the pointer: {pivot:?}");
+    // The point moves by the drag, so a press beside it keeps that distance to the pointer.
+    let moved = [(rect[0] + rect[2]) / 2.0 + to[0] - from[0], (rect[1] + rect[3]) / 2.0 + to[1] - from[1]];
+    assert!(near(pivot, moved, 0.5), "the reference point moves by the drag: {pivot:?}, not {moved:?}");
     let quad = session.quad().map(|p| [p.x, p.y]);
     assert_eq!(quad, [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]], "the box stays put");
     release(app, to, Modifiers::NONE);
