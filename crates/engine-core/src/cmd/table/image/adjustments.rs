@@ -261,6 +261,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
                 "selectiveColor" => crate::adjust_cmds::selective_color_enabled,
+                "gradientMap" => crate::adjust_cmds::has_gradient_map_target,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
@@ -279,6 +280,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "selectiveColor" {
                     crate::adjust_cmds::selective_color_refusal(s, p)?;
+                }
+                if kind == "gradientMap" {
+                    crate::adjust_cmds::gradient_map_empty_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {

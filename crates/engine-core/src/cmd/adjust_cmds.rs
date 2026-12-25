@@ -521,17 +521,30 @@ fn adjustable_layer_ok(s: &Session, layer: Option<photocraft_doc::LayerId>) -> s
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
-    if let Some(why) = crate::ink_background_refusal(s) {
-        return Err(why.into());
-    }
     let d = s.active().ok_or("no document open")?;
-    let l = layer.or(d.active_layer).and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
+    let id = layer.or(d.active_layer);
+    if d.doc.is_multichannel_inks_only() && id.is_some_and(|id| d.doc.is_background(id)) {
+        return Err("the image of a Multichannel document is in its channels; target a channel to edit it".into());
+    }
+    let l = id.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     match &l.content {
         LayerContent::Raster(_) => Ok(()),
         LayerContent::Smart(sm) if sm.cache.is_some() => Ok(()),
         // "active layer" in the text, as every Image > Adjustments check says it.
         other => Err(format!("active layer is {} {} layer, not a pixel layer", other.article(), other.kind_name())),
     }
+}
+
+/// Gradient Map is unavailable in 32-bit and Indexed Color documents (#14696).
+pub(crate) fn gradient_map_document_allowed(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.depth == photocraft_color::SampleType::F32 {
+        return Err("Gradient Map is not available in 32-bit documents".into());
+    }
+    if d.doc.mode == photocraft_color::ColorMode::Indexed {
+        return Err("Gradient Map is not available in Indexed Color mode".into());
+    }
+    Ok(())
 }
 
 /// Image › Adjustments › Exposure: [`has_adjustable`], refused in the CMYK, Lab, Indexed Color and
@@ -730,6 +743,73 @@ pub(crate) fn brightness_contrast_empty_refusal(s: &Session, p: &Value) -> Resul
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if matches!(layer.content, LayerContent::Raster(_)) && crate::layer_multi_cmds::layer_bounds(layer).is_none() {
         return Err(EngineError::Other(BRIGHTNESS_CONTRAST_EMPTY.into()));
+    }
+    Ok(())
+}
+
+/// Image › Adjustments › Gradient Map's id.
+pub(crate) const GRADIENT_MAP_ID: &str = "image.adjustments.gradientMap";
+/// The reference application's alert for Gradient Map on an empty pixel layer.
+pub(crate) const GRADIENT_MAP_EMPTY: &str = "Could not complete the Gradient Map command because the active layer is empty.";
+
+/// Gradient Map's precondition with no params: the Channels panel's target, as
+/// [`crate::channel_cmds::mask_target_enabled`] checks it (a layer or filter mask included),
+/// else [`has_adjustable`]. A Bitmap document refuses every target: execution does so before it
+/// asks this, and `command.list` asks only this.
+pub(crate) fn has_gradient_map_target(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
+        return Err("not available in Bitmap mode".into());
+    }
+    let p = crate::channel_cmds::inject_target(s, GRADIENT_MAP_ID, Value::Null);
+    crate::channel_cmds::mask_target_enabled(s, GRADIENT_MAP_ID, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Gradient Map's precondition for a call with `p`, its target filled in from the Channels panel:
+/// like [`has_adjustable`], except that every target is unavailable in 32-bit and Indexed Color
+/// documents and a pixel target on a hidden pixel layer (#14696). An alpha channel or Quick Mask
+/// target is otherwise [`has_adjustable`]'s. `None` for a layer or filter mask, which keep their
+/// own checks (with the same document refusal). Layers inside hidden groups keep today's
+/// behaviour.
+pub(crate) fn gradient_map_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(gradient_map_document_allowed(s).and_then(|()| has_adjustable(s))),
+        Target::Pixels => Some(gradient_map_pixels_enabled(s, p)),
+    }
+}
+
+fn gradient_map_pixels_enabled(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    gradient_map_document_allowed(s)?;
+    let d = s.active().ok_or("no document open")?;
+    let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+    if layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && !l.visible) {
+        return Err("Gradient Map is not available on a hidden layer".into());
+    }
+    // A `"layer"` param names the layer the run edits, so that layer must be adjustable; without
+    // one, the active layer.
+    match crate::commands::explicit_layer(s, p).ok().flatten().filter(|id| d.doc.layer(*id).is_some()) {
+        Some(id) => adjustable_layer_ok(s, Some(id)),
+        None => has_adjustable(s),
+    }
+}
+
+/// Gradient Map with `p` (its target filled in) stops on an empty pixel layer, one with no pixel
+/// of alpha above 0, before it edits anything (#14696). The layer is judged as it will be once a
+/// floating piece drops, which the run does first, so the refusal comes before the drop and
+/// leaves the piece floating. Other targets are `Ok`.
+pub(crate) fn gradient_map_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+        return Ok(());
+    }
+    let Ok(id) = crate::commands::layer_param(s, p) else { return Ok(()) };
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let dropped = crate::float_cmds::displayed(d, (0, 0));
+    let doc = dropped.as_ref().unwrap_or(&d.doc);
+    if let Some(LayerContent::Raster(surface)) = doc.layer(id).map(|l| &l.content)
+        && !has_visible_pixels(surface, doc.bounds())?
+    {
+        return Err(EngineError::Other(GRADIENT_MAP_EMPTY.into()));
     }
     Ok(())
 }

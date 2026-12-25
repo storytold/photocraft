@@ -173,6 +173,10 @@ pub fn with_settings(base: &Document, kind: &str, params: &Value) -> Result<Docu
 }
 
 fn set_adjustment(base: &Document, layer: LayerId, kind: &str, params: &Value) -> Result<Document, String> {
+    // The command refuses Gradient Map in a 32-bit document (#14696), so the preview does too.
+    if kind == "gradientMap" && base.depth == photocraft_color::SampleType::F32 {
+        return Err("Gradient Map is not available in 32-bit documents".into());
+    }
     let adj = photocraft_engine::adjust_params::from_params(kind, params, None, base.mode).map_err(|e| e.to_string())?;
     if base.mode == ColorMode::Grayscale && !keeps_gray(&adj) {
         return Err("colour result in a grayscale document".into());

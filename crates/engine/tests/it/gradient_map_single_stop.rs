@@ -28,7 +28,7 @@ fn pixels(s: &Session) -> Vec<Vec<f32>> {
 
 #[test]
 fn gradient_map_single_stop_colors_only_the_selection_and_undoes_in_one_step() {
-    for depth in [8, 16, 32] {
+    for depth in [8, 16] {
         for params in [
             json!({"stops": [[-1, "#00ff00"]]}),
             json!({"source": {"stops": [{"location": 2, "color": [0, 1, 0]}], "midpoints": [], "smoothness": 1, "method": "perceptual"}, "reverse": true}),
@@ -53,6 +53,33 @@ fn gradient_map_single_stop_colors_only_the_selection_and_undoes_in_one_step() {
             assert_eq!(pixels(&s), before);
         }
     }
+}
+
+/// Gradient Map is unavailable in 32-bit documents (#14696): the call is refused and leaves the
+/// pixels, the selection and the history as they were.
+#[test]
+fn gradient_map_single_stop_is_refused_without_an_edit_at_32_bits() {
+    let mut s = colourful("rgb", 32);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    let before = pixels(&s);
+    let selection = s.active().unwrap().doc.selection.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let r = s.execute(EDIT, json!({"stops": [[-1, "#00ff00"]]}));
+    assert!(matches!(r, Err(EngineError::Disabled(..))), "{r:?}");
+    assert_eq!(pixels(&s), before);
+    assert_eq!(s.active().unwrap().doc.selection, selection);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+/// The Gradient Map adjustment layer still works in a 32-bit document.
+#[test]
+fn gradient_map_single_stop_adjustment_layer_is_created_at_32_bits() {
+    let mut s = colourful("rgb", 32);
+    let created = s.execute(CREATE, json!({"stops": [[-1, "#00ff00"]]})).unwrap();
+    assert!(created["layer"].is_u64(), "{created}");
+    let state = s.active().unwrap();
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_)));
 }
 
 #[test]
