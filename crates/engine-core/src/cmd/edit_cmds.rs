@@ -739,7 +739,10 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     } else {
         None
     };
-    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| paste_offset_with_selection(&clip, d.doc.id, canvas, p, in_place, selection));
+    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| {
+        let painted = clip.source == Some(d.doc.id);
+        paste_offset(&clip, d.doc.id, canvas, p, in_place, selection, painted)
+    });
     if mode.is_none()
         && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
     {
@@ -841,16 +844,27 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
 }
 
+/// [`paste_offset`] for a paste into a channel, a mask or the Quick Mask of `doc`: the painted
+/// pixels go onto the centre of the active selection, also when they come from another document
+/// (#29308). An explicit `center`, Paste in Place and a copied whole layer are placed without it.
+pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_place: bool) -> (i32, i32) {
+    let selection = if p.get("center").is_none() && clip.layers.is_none() && clip.svg.is_none() {
+        doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
+    } else {
+        None
+    };
+    paste_offset(clip, doc.id, doc.bounds(), p, in_place, selection, true)
+}
+
 /// How far a paste moves the clipboard pixels: not at all in place (or when they lie on the
 /// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
 /// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
 /// skips that, for Paste Into / Outside, which centre on the selection.
-pub(crate) fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool) -> (i32, i32) {
-    paste_offset_with_selection(clip, doc, canvas, p, in_place, None)
-}
-
-fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>) -> (i32, i32) {
+///
+/// With a `selection` the paste is centred on it; `painted` then measures the clip by its painted
+/// pixels instead of the whole copied area.
+fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>, painted: bool) -> (i32, i32) {
     let home = clip.source == Some(doc);
     let unplaced = p.get("center").is_none() && p.get("viewportCenter").is_none() && selection.is_none();
     if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
@@ -863,8 +877,8 @@ fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value,
     // even when the clipboard image includes a transparent border.
     let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
     let mut b = clip.bounds;
-    if home && selection.is_some() {
-        b = clip.surface.content_bounds();
+    if painted && selection.is_some() {
+        b = clip.surface.covered_bounds();
     } else if clamp && clip.source.is_some() && clip.layers.is_none() && (b.width() > canvas.width() || b.height() > canvas.height()) {
         // Aligning an oversized marquee to the canvas origin can hide all the ink.
         // Keep the cell alignment on each axis where the padding fits.
@@ -906,7 +920,7 @@ pub(crate) fn shifted(surface: &Surface, dx: i32, dy: i32) -> Surface {
 /// Paste into the targeted layer mask, alpha channel or Quick Mask (`"target"`) instead of as a
 /// new layer (Photoshop, #1035): the pasted pixels' luminosity, placed as a paste places them
 /// (into a mask on another artboard too), over what was there. Their transparency, and `limit` (Paste Into / Outside), let it show
-/// through. The pasted pixels end up selected (#29072). One history step.
+/// through. An active selection centres the paste ([`channel_paste_offset`]). The pasted pixels end up selected (#29072). One history step.
 pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit: Option<&Surface>, label: &str) -> Result<Value> {
     crate::allocation::checkpoint("pasting pixels")?;
     let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
@@ -919,7 +933,7 @@ pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit:
     // move what goes into it.
     let shift = if crate::channel_cmds::is_channel_target(p) { None } else { board_shift(&clip, &d.doc, layer, p, false) };
     let shift = shift.map(|(dx, dy, _)| (dx, dy));
-    let (dx, dy) = shift.unwrap_or_else(|| paste_offset(&clip, d.doc.id, canvas, p, in_place));
+    let (dx, dy) = shift.unwrap_or_else(|| channel_paste_offset(&clip, &d.doc, p, in_place));
     let src = shifted(&clip.surface, dx, dy);
     let area = src.content_bounds().intersect(&canvas);
     let pasted = crate::channel_clip::pasted_selection(&src, area)?;
@@ -1649,11 +1663,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let id = if colors.is_some() { crate::commands::layer_param(s, p)? } else { active_id(s)? };
                 crate::commands::check_pixels_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
                 if let Some(colors) = colors {
-                    let result = crate::channel_clip::copy_colors(s, p, colors)?;
+                    let result = crate::channel_clip::copy_colors(s, p, colors).map_err(crate::channel_clip::cut_refusal)?;
                     let bg = s.tools.background;
                     s.edit("Cut Pixels", |doc, _| {
                         for k in colors.indices() {
-                            crate::channel_cmds::clear_color_channel(doc, id, k, bg)?;
+                            crate::channel_cmds::cut_color_channel(doc, id, k, bg)?;
                         }
                         Ok(())
                     })?;
