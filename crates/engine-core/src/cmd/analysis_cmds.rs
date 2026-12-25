@@ -1692,7 +1692,9 @@ pub fn log_csv(rows: &[LogRow]) -> String {
     out.push_str(&cols.iter().map(|k| COLUMNS.iter().find(|c| c.0 == *k).map_or(*k, |c| c.1)).collect::<Vec<_>>().join(","));
     out.push('\n');
     for r in rows {
-        out.push_str(&cols.iter().map(|k| r.values.get(*k).map(csv_field).unwrap_or_default()).collect::<Vec<_>>().join(","));
+        let row = cols.iter().map(|k| r.values.get(*k).map(csv_field).unwrap_or_default()).collect::<Vec<_>>().join(",");
+        // One empty cell alone would be a blank line, which readers skip.
+        out.push_str(if row.is_empty() && !cols.is_empty() { "\"\"" } else { &row });
         out.push('\n');
     }
     out
