@@ -4,7 +4,7 @@
 use craft::color_ui::ui::{SampleSize, SampleSource};
 use photocraft_engine::DocState;
 use photocraft_engine::channel_cmds::ChannelTarget;
-use photocraft_engine::sample_cmds::{SampleLayers, sample_cmyk_at, sample_color_at};
+use photocraft_engine::sample_cmds::{SampleLayers, sample_channel_at, sample_cmyk_at, sample_color_at};
 use serde_json::json;
 
 use super::PhotocraftApp;
@@ -170,6 +170,9 @@ fn inactive_pick_from(
     if matches!(view.target, ChannelTarget::Alpha(_) | ChannelTarget::VectorMask) {
         return None;
     }
+    if let Some(channel) = single_color_channel(st) {
+        return sample_channel_at(&st.doc, st.active_layer, at, size, Some(zoom), source, channel).map(|gray| ([gray; 3], None));
+    }
     let composite = view.target == ChannelTarget::Composite && shown_mask.is_none();
     if composite && let Some((rgb, inks)) = native_color_in(st, at, size, zoom, source) {
         let target = app.session.active().map(|state| state.doc.as_ref());
@@ -218,6 +221,10 @@ pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source:
     }
     if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
         return sample_gray_plane(surface, canvas, at, size.pixels());
+    } else if let Some(channel) = targeted_color_channel(app) {
+        let st = app.session.active()?;
+        let zoom = f64::from(app.current_zoom());
+        return sample_channel_at(&st.doc, st.active_layer, at, size.pixels(), Some(zoom), SampleLayers::parse(source.id())?, channel).map(|gray| [gray; 3]);
     }
     sample_color(app, at, size, source)
         .map(|rgb| if super::paint_target(app) == json!("pixels") { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
@@ -251,7 +258,9 @@ pub(super) fn eyedropper_pick(app: &mut PhotocraftApp, at: [f64; 2], size: Sampl
     if let Some(target) = inactive_source(app) {
         return scoped_pick(app, target, at, size, source);
     }
-    if let Some((rgb, inks)) = native_pick(app, at, size, source) {
+    if targeted_color_channel(app).is_none()
+        && let Some((rgb, inks)) = native_pick(app, at, size, source)
+    {
         return Some((rgb, Some(inks)));
     }
     pick(app, at, size, source).map(|rgb| (rgb, None))
@@ -332,6 +341,24 @@ fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&p
     }
     let mask = st.doc.layer(st.active_layer?)?.mask.as_ref()?;
     Some((&mask.surface, st.doc.bounds()))
+}
+
+/// The one colour channel `st` has selected in the Channels panel; `None` for the composite, several channels, or while
+/// a layer or filter mask is shown.
+fn single_color_channel(st: &DocState) -> Option<usize> {
+    if !matches!(st.channel_view.target, ChannelTarget::Color(_)) || photocraft_engine::mask_view_cmds::current(st).is_some() {
+        return None;
+    }
+    let colors = st.channel_view.color_selection(photocraft_engine::channel_cmds::color_count(&st.doc))?;
+    if colors.len() == 1 { colors.indices().next() } else { None }
+}
+
+/// The colour channel a pick in the active document reads (#32967), unless a mask is targeted instead.
+fn targeted_color_channel(app: &PhotocraftApp) -> Option<usize> {
+    if app.ui.mask_target || app.ui.vector_mask_target || app.filter_mask_targeted() {
+        return None;
+    }
+    single_color_channel(app.session.active()?)
 }
 
 /// Read the stored grayscale plane, including its sparse default value.
