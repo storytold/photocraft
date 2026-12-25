@@ -1,0 +1,235 @@
+//! Brush tips made of single bristles (#28359).
+//!
+//! The tip is a computed print: one dot per bristle, placed by the shape. Dabs of the print at a small Spacing draw one
+//! line per bristle, so the number, thickness and spread of the lines follow the tip's settings without a bitmap of its
+//! own. What depends on the pen (how far a pointed brush spreads, how strongly the others mark) and the lag of soft
+//! bristles behind the pointer is applied to each dab ([`crate::dynamics::DabBuilder`]).
+
+use std::sync::{Mutex, PoisonError};
+
+use photocraft_geom::Point;
+use serde::{Deserialize, Serialize};
+
+use crate::StrokePoint;
+use crate::rng::rand01;
+use crate::tile::GrayTile;
+
+/// Largest diameter of a bristle tip, in pixels.
+pub const MAX_BRISTLE_SIZE: f32 = 300.0;
+
+/// How the bristles are arranged. The order is the one the `.abr` format numbers them in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum BristleShape {
+    #[default]
+    RoundPoint,
+    RoundBlunt,
+    RoundCurve,
+    RoundAngle,
+    RoundFan,
+    FlatPoint,
+    FlatBlunt,
+    FlatCurve,
+    FlatAngle,
+    FlatFan,
+}
+
+impl BristleShape {
+    pub const ALL: [Self; 10] = [
+        Self::RoundPoint,
+        Self::RoundBlunt,
+        Self::RoundCurve,
+        Self::RoundAngle,
+        Self::RoundFan,
+        Self::FlatPoint,
+        Self::FlatBlunt,
+        Self::FlatCurve,
+        Self::FlatAngle,
+        Self::FlatFan,
+    ];
+
+    /// The English name (a translation key).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RoundPoint => "Round Point",
+            Self::RoundBlunt => "Round Blunt",
+            Self::RoundCurve => "Round Curve",
+            Self::RoundAngle => "Round Angle",
+            Self::RoundFan => "Round Fan",
+            Self::FlatPoint => "Flat Point",
+            Self::FlatBlunt => "Flat Blunt",
+            Self::FlatCurve => "Flat Curve",
+            Self::FlatAngle => "Flat Angle",
+            Self::FlatFan => "Flat Fan",
+        }
+    }
+
+    fn is_flat(self) -> bool {
+        matches!(self, Self::FlatPoint | Self::FlatBlunt | Self::FlatCurve | Self::FlatAngle | Self::FlatFan)
+    }
+
+    fn is_point(self) -> bool {
+        matches!(self, Self::RoundPoint | Self::FlatPoint)
+    }
+
+    /// Half the thickness of the brush head, in brush radii: a flat brush is a quarter as thick as wide.
+    pub(crate) fn depth(self) -> f32 {
+        if self.is_flat() { 0.25 } else { 1.0 }
+    }
+
+    /// Half the side of the print, in brush radii: a fan spreads past the Size.
+    fn reach(self) -> f32 {
+        if matches!(self, Self::RoundFan | Self::FlatFan) { 1.75 } else { 1.25 }
+    }
+
+    /// Where bristle `i` of `n` touches, in brush radii: along the stroke and across it, for a stroke to the right at
+    /// Angle 0. The bristles share the width evenly, each a little off its place.
+    fn place(self, i: u32, n: u32) -> (f32, f32) {
+        let r = |stream: u64| rand01(PLACE_SEED, u64::from(i), stream);
+        let t = ((i as f32 + 0.5 + 0.6 * (r(0) - 0.5)) / n as f32) * 2.0 - 1.0;
+        let j = r(1) * 2.0 - 1.0;
+        let depth = self.depth();
+        let chord = if self.is_flat() { 1.0 } else { (1.0 - t * t).max(0.0).sqrt() };
+        match self {
+            Self::RoundPoint | Self::FlatPoint => (0.5 * j * depth * chord, 0.5 * t),
+            Self::RoundBlunt | Self::FlatBlunt => (j * depth * chord, t),
+            Self::RoundCurve | Self::FlatCurve => (0.6 * j * depth * chord + 0.25 * t * t, t * (0.55 + 0.45 * t.abs())),
+            Self::RoundAngle | Self::FlatAngle => (0.6 * j * depth * chord + 0.35 * t, t),
+            Self::RoundFan => (0.35 * j + 0.3 * t * t - 0.15, 1.5 * t),
+            Self::FlatFan => (0.1 * j + 0.3 * t * t - 0.15, 1.5 * t),
+        }
+    }
+}
+
+const PLACE_SEED: u64 = 0x6272_6973_746C_6531;
+/// The pressure an input without a pen paints with: a mouse spreads a pointed brush less than a full press does.
+const NO_PEN_PRESSURE: f32 = 0.8;
+/// The thinnest bristle's radius in document pixels, so a hairline stays visible (and passes the Pencil's threshold).
+const MIN_RADIUS_PX: f32 = 0.6;
+const PRINT_SIDES: (f32, f32) = (32.0, 512.0);
+
+/// The bristles of a tip. Its Size, Angle and Spacing are the brush's own.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BristleTip {
+    pub shape: BristleShape,
+    /// Bristles, 0.01..1: how many there are.
+    pub density: f32,
+    /// 0.25..5: short bristles leave less paint, long ones trail further.
+    pub length: f32,
+    /// 0.01..2.
+    pub thickness: f32,
+    /// 0.01..1: soft bristles press flat and lag behind the pointer.
+    pub stiffness: f32,
+}
+
+impl Default for BristleTip {
+    fn default() -> Self {
+        Self { shape: BristleShape::RoundPoint, density: 0.3, length: 1.0, thickness: 0.05, stiffness: 0.75 }
+    }
+}
+
+impl BristleTip {
+    pub const DENSITY: (f32, f32) = (0.01, 1.0);
+    pub const LENGTH: (f32, f32) = (0.25, 5.0);
+    pub const THICKNESS: (f32, f32) = (0.01, 2.0);
+    pub const STIFFNESS: (f32, f32) = (0.01, 1.0);
+
+    /// Every value at the closest one in its range; one that is no number takes the default.
+    pub fn clamped(self) -> Self {
+        let fit = |v: f32, (min, max): (f32, f32), default: f32| if v.is_nan() { default } else { v.clamp(min, max) };
+        let d = Self::default();
+        Self {
+            shape: self.shape,
+            density: fit(self.density, Self::DENSITY, d.density),
+            length: fit(self.length, Self::LENGTH, d.length),
+            thickness: fit(self.thickness, Self::THICKNESS, d.thickness),
+            stiffness: fit(self.stiffness, Self::STIFFNESS, d.stiffness),
+        }
+    }
+
+    /// The tip's print for a brush `size` pixels wide. Its side spans [`Self::reach`] brush sizes.
+    pub fn print(self, size: f32) -> GrayTile {
+        static PRINTS: Mutex<Vec<(BristleTip, u32, GrayTile)>> = Mutex::new(Vec::new());
+        const KEPT: usize = 8;
+        let tip = self.clamped();
+        let size = if size.is_finite() { size.clamp(1.0, MAX_BRISTLE_SIZE) } else { 1.0 };
+        let mut prints = PRINTS.lock().unwrap_or_else(PoisonError::into_inner);
+        // The same tile object for the same tip, so its mip levels are kept as well.
+        if let Some(i) = prints.iter().position(|(t, s, _)| *t == tip && *s == size.to_bits()) {
+            let entry = prints.remove(i);
+            let tile = entry.2.clone();
+            prints.push(entry);
+            return tile;
+        }
+        let tile = tip.draw(size);
+        if prints.len() >= KEPT {
+            prints.remove(0);
+        }
+        prints.push((tip, size.to_bits(), tile.clone()));
+        tile
+    }
+
+    fn draw(self, size: f32) -> GrayTile {
+        let reach = self.shape.reach();
+        let side = (2.0 * size * reach).ceil().clamp(PRINT_SIDES.0, PRINT_SIDES.1);
+        // Texels per brush radius, and per document pixel.
+        let unit = side / (2.0 * reach);
+        let texel = unit / (size / 2.0);
+        let soft = (1.0 - self.stiffness).powi(2);
+        let radius = (0.06 * self.thickness * unit).max(MIN_RADIUS_PX * texel) + 0.02 * soft * unit;
+        let n = side as usize;
+        let mut v = vec![0.0f32; n * n];
+        let count = (self.density * 100.0).round().max(1.0) as u32;
+        for i in 0..count {
+            let (along, across) = self.shape.place(i, count);
+            let (cx, cy) = (side / 2.0 + along * unit, side / 2.0 + across * unit);
+            let span = |c: f32| ((c - radius - 1.0).max(0.0) as usize, ((c + radius + 1.0).max(0.0) as usize + 1).min(n));
+            let ((x0, x1), (y0, y1)) = (span(cx), span(cy));
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+                    if let Some(at) = v.get_mut(y * n + x) {
+                        *at = at.max((radius + 0.5 - d).clamp(0.0, 1.0));
+                    }
+                }
+            }
+        }
+        GrayTile::from_fn(n as u32, n as u32, |x, y| v.get(y as usize * n + x as usize).copied().unwrap_or(0.0))
+    }
+
+    /// The print's half side in brush radii.
+    pub(crate) fn reach(self) -> f32 {
+        self.shape.reach()
+    }
+
+    /// How a dab at `p` marks: the factor of its size and of its strength. Pressure spreads a pointed brush and
+    /// darkens the others; short bristles hold less paint.
+    pub(crate) fn touch(self, p: &StrokePoint) -> (f32, f32) {
+        let pressure = if p.pressure_present { p.pressure.clamp(0.0, 1.0) } else { NO_PEN_PRESSURE };
+        let paint = self.length.clamp(Self::LENGTH.0, 1.0);
+        if self.shape.is_point() { (0.15 + 0.85 * pressure, paint) } else { (1.0, paint * (0.25 + 0.75 * pressure)) }
+    }
+
+    /// How far the bristles trail behind the pointer, in brush radii.
+    fn lag(self) -> f32 {
+        (0.45 * (1.0 - self.stiffness) * self.length).clamp(0.0, 2.0)
+    }
+
+    /// Where the bristles touch once the pointer is at `pointer`: pulled along at most the lag behind it. `None` while
+    /// the pointer moves and they stay where they are.
+    pub(crate) fn drag(self, from: Option<Point>, pointer: Point, radius: f32) -> Option<Point> {
+        let Some(from) = from else { return Some(pointer) };
+        let (dx, dy) = (pointer.x - from.x, pointer.y - from.y);
+        let away = dx.hypot(dy);
+        let lag = f64::from(self.lag() * radius);
+        if away == 0.0 {
+            return Some(from);
+        }
+        if away <= lag {
+            return None;
+        }
+        let k = (away - lag) / away;
+        Some(Point::new(from.x + dx * k, from.y + dy * k))
+    }
+}
