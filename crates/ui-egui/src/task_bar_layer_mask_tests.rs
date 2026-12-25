@@ -319,24 +319,46 @@ fn the_mask_view_menu_switches_the_view_with_no_step() {
     assert_eq!(history(&h), before, "no history step");
 }
 
+/// #23457: the mask's rows come first, set off from the bar's own by a rule.
+#[test]
+fn the_more_menu_lists_the_mask_rows_above_the_bar_rows() {
+    for kind in [Kind::Pixel, Kind::Adjustment] {
+        let (mut h, _) = harness(kind);
+        h.get_by_label("More options").click();
+        h.run_steps(4);
+        let mut rows: Vec<(egui::Rect, String)> = [Role::MenuItem, Role::MenuItemCheckBox]
+            .into_iter()
+            .flat_map(|role| h.query_all_by_role(role))
+            .filter_map(|n| Some((n.rect(), n.accesskit_node().label()?)))
+            .collect();
+        rows.sort_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y));
+        let labels: Vec<&str> = rows.iter().map(|(_, label)| label.as_str()).collect();
+        let order = ["Reset layer mask", "Invert Mask", "Load as selection", "More Properties", "Hide bar", "Reset bar position", "Pin bar position"];
+        assert_eq!(labels, order, "{kind:?}");
+        let gaps: Vec<f32> = rows.windows(2).map(|w| w[1].0.min.y - w[0].0.max.y).collect();
+        let rule = gaps[3];
+        assert!(gaps.iter().enumerate().all(|(i, gap)| i == 3 || *gap < rule), "{kind:?}: the rule is below More Properties: {gaps:?}");
+    }
+}
+
+#[test]
+fn more_properties_shows_the_panel_and_never_hides_it() {
+    let (mut h, _) = harness(Kind::Pixel);
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
+    h.run_steps(2);
+    assert!(!crate::panel_docking::is_front(h.state(), "properties"));
+    for pick in ["from closed", "already in front"] {
+        more_row(&mut h, "More Properties");
+        assert!(crate::panel_docking::is_front(h.state(), "properties"), "{pick}: the row shows the Properties panel");
+    }
+}
+
 #[test]
 fn the_more_menu_resets_inverts_and_loads_the_mask() {
     let (mut h, id) = harness(Kind::Pixel);
     paint_mask_gradient(&mut h);
     let painted = mask_row(&h, id);
     assert!(painted[2] < 0.25 && painted[47] > 0.75, "the mask runs from hidden to shown: {painted:?}");
-
-    // The mask's rows come in the reference's order, after the bar's own.
-    h.get_by_label("More options").click();
-    h.run_steps(4);
-    let rows = ["Reset layer mask", "Invert Mask", "Load as selection", "More Properties"];
-    let ys: Vec<f32> = rows
-        .iter()
-        .map(|label| h.get_all_by_label(label).find(|n| n.accesskit_node().role() == Role::MenuItem).unwrap_or_else(|| panic!("no {label} row")).rect().min.y)
-        .collect();
-    assert!(ys.windows(2).all(|w| w[0] < w[1]), "top to bottom {rows:?}: {ys:?}");
-    h.key_press(Key::Escape);
-    h.run_steps(3);
 
     let before = history(&h);
     more_row(&mut h, "Invert Mask");
@@ -364,6 +386,7 @@ fn the_more_menu_resets_inverts_and_loads_the_mask() {
     assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 1, Some("Load Selection")));
     h.run_steps(3);
     assert!(!shows_mask_bar(&h), "with a selection the mask bar gives way");
+    assert!(h.query_by_label("Modify selection").is_some(), "the selection bar takes its place");
 }
 
 #[test]

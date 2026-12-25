@@ -12,8 +12,14 @@ use crate::shortcut_dispatch::tests::app_harness;
 // #18322 replaced Replace All Missing Fonts and Resolve Missing Fonts… with one Manage Missing Fonts
 // row (`type.resolveMissingFonts`); Replace All is the dialog's box now, not a Type menu row.
 const UNAVAILABLE_WHILE_EDITING: [&str; 2] = ["type.updateAllTextLayers", "type.resolveMissingFonts"];
-const AVAILABLE_WHILE_EDITING: [&str; 5] =
-    ["type.createWorkPath", "type.convertToShape", "type.rasterizeTypeLayer", "type.pasteLoremIpsum", "type.saveDefaultTypeStyles"];
+const AVAILABLE_WHILE_EDITING: [&str; 6] = [
+    "type.createWorkPath",
+    "type.convertToShape",
+    "type.rasterizeTypeLayer",
+    "type.pasteLoremIpsum",
+    "type.saveDefaultTypeStyles",
+    "type.loadDefaultTypeStyles",
+];
 
 fn add_text_document(app: &mut PhotocraftApp) {
     app.run("file.new", json!({"width": 320, "height": 240, "background": "white"})).unwrap();
