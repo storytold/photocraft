@@ -69,18 +69,22 @@ fn a_foreground_preset_leaves_the_current_pattern_alone() {
     assert_eq!(current(&app), "Grid");
 }
 
-/// A preset of an older build has no pattern; a stored one may be deleted, damaged or on another tool's preset.
+/// A preset of an older build has no pattern; a stored one may be deleted, damaged or on another tool's preset. An
+/// imported preset may hold one beside the Foreground source, no Source, or options that do not load.
 #[test]
 fn a_preset_without_a_usable_pattern_leaves_the_current_one() {
     let mut app = app(true);
     select_bucket_pattern(&mut app, "Dots");
     let dots = bucket_pattern(&app).unwrap().id.clone();
     select_bucket_pattern(&mut app, "Grid");
-    let cases: [(Tool, Value); 4] = [
+    let cases: [(Tool, Value); 7] = [
         (Tool::PaintBucket, json!({"bucket_fill_pattern": true})),
         (Tool::PaintBucket, json!({"bucket_fill_pattern": true, "bucket_pattern": "no such pattern"})),
         (Tool::PaintBucket, json!({"bucket_fill_pattern": true, "bucket_pattern": 7})),
         (Tool::Hand, json!({"bucket_pattern": dots})),
+        (Tool::PaintBucket, json!({"bucket_fill_pattern": false, "bucket_pattern": dots})),
+        (Tool::PaintBucket, json!({"bucket_pattern": dots})),
+        (Tool::PaintBucket, json!({"bucket_fill_pattern": true, "bucket_pattern": dots, "tolerance": "damaged"})),
     ];
     for (i, (tool, options)) in cases.into_iter().enumerate() {
         let name = format!("Case {i}");

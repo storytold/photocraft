@@ -186,7 +186,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     let keys = tool.map(crate::tool_reset::option_keys);
     // Resize Windows to Fit is the preference, not a ToolOptions field (#18192): only a Zoom preset sets it.
     let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool).filter(|_| tool.is_none_or(|tool| tool == Tool::Zoom));
-    let bucket_pattern = stored.as_object_mut().and_then(|stored| stored.remove(BUCKET_PATTERN)).filter(|_| tool == Some(Tool::PaintBucket));
+    // A preset file may hold the id beside any Source: only the preset's own Pattern Source takes it.
+    let pattern_source = tool == Some(Tool::PaintBucket) && stored.get("bucket_fill_pattern").and_then(Value::as_bool) == Some(true);
+    let bucket_pattern = stored.as_object_mut().and_then(|stored| stored.remove(BUCKET_PATTERN)).filter(|_| pattern_source);
     let show_reference_point = stored
         .get_mut("transform")
         .and_then(Value::as_object_mut)
@@ -240,16 +242,16 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         if let Some(show) = show_reference_point {
             crate::transform_tool::set_reference_point(app, show);
         }
+        // Set here and not through `pattern.presets.select`, which is journaled as a step of its own. A
+        // pattern no longer in the library leaves the current one.
+        if let Some(id) = bucket_pattern.as_ref().and_then(Value::as_str)
+            && app.session.patterns.items.iter().any(|pattern| pattern.id == id)
+        {
+            app.session.presets_mut().pattern = Some(id.to_owned());
+        }
     }
     if let Some(on) = zoom_resizes {
         app.session.prefs.edit(|p| p.general.zoom_resizes_windows = on);
-    }
-    // Set here and not through `pattern.presets.select`, which is journaled as a step of its own. A
-    // pattern no longer in the library leaves the current one.
-    if let Some(id) = bucket_pattern.as_ref().and_then(Value::as_str)
-        && app.session.patterns.items.iter().any(|pattern| pattern.id == id)
-    {
-        app.session.presets_mut().pattern = Some(id.to_owned());
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
     if app.ui.tool_options.crop != crop_before {
