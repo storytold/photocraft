@@ -309,6 +309,38 @@ fn w_and_h_show_zero_for_no_shape_and_the_live_size_while_drawing() {
     assert_eq!(field_text(&h, "H:"), "200", "the 200 x 200 triangle: H");
 }
 
+/// #33438: a curved shape's sizes are those of its curve, here the pixels it fills, not of the handles that reach
+/// past it: in the bar while it is drawn and once it is a layer, and in Properties for the layer and its component.
+#[test]
+fn a_curved_shape_is_measured_along_its_curve() {
+    let mut h = bar(Tool::CurvaturePen);
+    pick_mode(&mut h, "Shape");
+    for at in [[200.0, 70.0], [300.0, 150.0], [200.0, 230.0]] {
+        testing::click(h.state_mut(), at, Modifiers::NONE);
+    }
+    h.run_steps(2);
+    let drawn = super::pen_path(h.state().ui.pen.as_ref().expect("still being drawn"));
+    let ((_, y0, _, y1), height) = (drawn.control_bounds().unwrap(), field_number(&h, "H:"));
+    assert!(height < y1 - y0 - 1.0, "the open curve reads {height}, its handles span {}", y1 - y0);
+
+    testing::click(h.state_mut(), [200.0, 70.0], Modifiers::NONE); // close
+    h.run_steps(3);
+    let shown = [field_number(&h, "W:"), field_number(&h, "H:")];
+    let app = h.state_mut();
+    let st = app.session.active().unwrap();
+    let id = st.active_layer.unwrap();
+    let filled = photocraft_compose::bounds::content_bounds(st.doc.layer(id).unwrap().surface().unwrap());
+    let filled = [filled.x0, filled.y0, filled.x1, filled.y1].map(f64::from);
+    let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2.0);
+    assert!(near(&shown, &[filled[2] - filled[0], filled[3] - filled[1]]), "the bar reads {shown:?}, the shape fills {filled:?}");
+    let frame = crate::layer_props_ui::current_frame(app, id).unwrap();
+    assert!(near(&frame, &filled), "Properties reads {frame:?}, the shape fills {filled:?}");
+    app.ui.tool = Tool::PathSelection;
+    testing::click(app, [230.0, 150.0], Modifiers::NONE);
+    let component = crate::layer_props_ui::component_box(app).expect("the component is selected");
+    assert!(near(&component, &filled), "its component reads {component:?}, the shape fills {filled:?}");
+}
+
 /// Degenerate drafts stay 0 px rather than a negative or missing number: one anchor shows 0 x 0,
 /// and a straight line (two clicks at the same y) shows 200 x 0. `pen_shape_size` guards the empty
 /// draft and `path_bounds` the flat box; the pin holds before and after this PR's change, since
