@@ -175,6 +175,27 @@ fn the_layer_itself_is_stroked_while_it_is_active() {
     }
 }
 
+/// The mask of a hidden layer refuses a stroke by hand, so it refuses the path too, and nothing changes.
+#[test]
+fn the_mask_of_a_hidden_layer_is_refused_as_by_hand() {
+    for setup in [masked_layer, invert_layer] {
+        let mut s = setup(8);
+        s.execute("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+        let layer = active(&s);
+        s.execute("layer.setProps", json!({"layer": layer.0, "visible": false})).unwrap();
+        let (doc, symmetry, before) = (s.active().unwrap().doc.clone(), s.active().unwrap().symmetry.clone(), steps(&s));
+        for tool in TOOLS {
+            let by_hand = if tool == "pencil" { "paint.pencil" } else { "paint.stroke" };
+            let expected = s.execute(by_hand, json!({"points": [[15, 30]], "erase": tool == "eraser", "target": "mask"})).unwrap_err().to_string();
+            let error = s.execute("path.stroke", json!({"tool": tool})).unwrap_err().to_string();
+            assert!(expected.ends_with("because the target layer is hidden."), "{expected}");
+            assert_eq!(error, expected, "{tool}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc), "the document stays");
+        assert_eq!((steps(&s), &s.active().unwrap().symmetry), (before, &symmetry));
+    }
+}
+
 /// Not measured, so as before: the mask of a layer with neither pixels nor an adjustment is refused.
 #[test]
 fn the_mask_of_a_fill_layer_is_still_refused() {
