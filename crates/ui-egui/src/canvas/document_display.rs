@@ -1029,7 +1029,7 @@ fn canvas_controls(
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
-        let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
+        let pointer = crate::direct_select::edits::PassPointer::of(&frame, space, ui);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
     // The active document's own canvas has the editor; its other views show the edit without one, and other documents nothing.
