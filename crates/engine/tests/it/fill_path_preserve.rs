@@ -86,7 +86,8 @@ fn a_path_fill_matches_edit_fill() {
     }
 }
 
-/// Without Preserve Transparency only History paints as `edit.fill` in every document, the colours in RGB.
+/// Without Preserve Transparency only History paints as `edit.fill` in every document, the colours in RGB and in
+/// Indexed Color, where they stay in the colour table.
 #[test]
 fn each_contents_entry_matches_edit_fill() {
     for document in DOCUMENTS {
@@ -96,7 +97,7 @@ fn each_contents_entry_matches_edit_fill() {
                 continue; // Refused by both.
             }
             for (preserve, opacity) in [(true, 100), (true, 60), (false, 100)] {
-                if !preserve && contents != "history" && !name.starts_with("RGB") {
+                if !preserve && contents != "history" && !name.starts_with("RGB") && name != "Indexed" {
                     continue;
                 }
                 let fill = json!({"contents": contents, "color": "#c81e1e", "opacity": opacity, "preserveTransparency": preserve});
