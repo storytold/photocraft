@@ -104,13 +104,9 @@ pub(crate) fn toggle(app: &mut PhotocraftApp) {
 /// What the panel shows of the app besides the document, for its replay (`region_versions::search_panel`).
 pub(crate) fn shown(app: &PhotocraftApp) -> impl std::hash::Hash + '_ {
     let state = &app.ui.palette;
-<<<<<<< HEAD
     let search = (state.search.query.as_str(), state.search.selected, state.search.results_hidden, state.search.view);
     let settings = &app.session.prefs().search;
     (search, state.preferences, settings.location_coach_marks, settings.quick_select, state.recents.iter().map(|c| c.id.as_str()).collect::<Vec<_>>())
-=======
-    (state.search.query.as_str(), state.search.selected, state.search.results_hidden, state.recents.iter().map(|c| c.id.as_str()).collect::<Vec<_>>())
->>>>>>> fork/fix/26539-search-escape-stages
 }
 
 /// Shows the panel at the end edge of `ui`'s room, at its full height, while it is open; returns the room it leaves. It
@@ -326,13 +322,10 @@ mod palette_screen_mode_tests;
 mod search_escape_tests;
 
 #[cfg(test)]
-<<<<<<< HEAD
 #[path = "search_quick_select_tests.rs"]
 mod search_quick_select_tests;
 
 #[cfg(test)]
-=======
->>>>>>> fork/fix/26539-search-escape-stages
 #[path = "search_query_kept_tests.rs"]
 mod search_query_kept_tests;
 

@@ -2,11 +2,7 @@
 
 use egui::{Event, Key, accesskit::Role};
 use egui_kittest::Harness;
-<<<<<<< HEAD
-use egui_kittest::kittest::{NodeT, Queryable};
-=======
 use egui_kittest::kittest::Queryable;
->>>>>>> fork/fix/26539-search-escape-stages
 use serde_json::json;
 
 use crate::PhotocraftApp;
