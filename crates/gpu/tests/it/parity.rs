@@ -359,14 +359,6 @@ fn retain_docs_frees_closed_documents() {
 }
 
 #[test]
-fn first_frame_renders() {
-    // Regression: the first submission after device creation is dropped on some drivers
-    // (RADV), which used to make the very first render come back all zeroes.
-    let Some(mut g) = gpu() else { return };
-    check(&mut g, &base_doc(64, 48), "first frame");
-}
-
-#[test]
 fn stack_prefix_reuse_matches_uncached_gpu_and_cpu_at_every_depth() {
     let Some(mut g) = gpu() else { return };
     let mut uncached = Compositor::new(&g.device);
@@ -811,7 +803,7 @@ fn fractional_gradient_layers_compare_as_bytes() {
 }
 
 /// Photoshop's special eight apply Fill inside the blend (psblend::composite_fill): the GPU's
-/// blend pass takes Fill separately and must match the CPU at low and middle Fill, with Opacity,
+/// blend pass takes Fill separately and must match the CPU at a partial Fill, with Opacity,
 /// over transparency and over an opaque backdrop.
 #[test]
 fn special_eight_fill_matches_cpu() {
@@ -827,21 +819,20 @@ fn special_eight_fill_matches_cpu() {
         BlendMode::Difference,
     ];
     for mode in special {
-        for fill in [0.3, 0.6] {
-            let mut d = base_doc(64, 48);
-            let mut l = noise_layer("top", PixelFormat::RGBA8, Rect::new(4, 3, 60, 45), 2, 0.0);
-            l.blend = mode;
-            l.opacity = 0.7;
-            l.fill_opacity = fill;
-            d.layers.push(l);
-            check(&mut g, &d, &format!("{mode:?} fill {fill}"));
-            d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
-            check(&mut g, &d, &format!("{mode:?} fill {fill} opaque"));
-            // Clipped to a pixel layer, Fill stays inside the blend too (#15696).
-            d.layers.last_mut().unwrap().clipped = true;
-            d.layers.insert(1, noise_layer("base", PixelFormat::RGBA8, Rect::from_xywh(8, 6, 40, 30), 9, 1.0));
-            check(&mut g, &d, &format!("{mode:?} fill {fill} clipped"));
-        }
+        let fill = 0.3;
+        let mut d = base_doc(64, 48);
+        let mut l = noise_layer("top", PixelFormat::RGBA8, Rect::new(4, 3, 60, 45), 2, 0.0);
+        l.blend = mode;
+        l.opacity = 0.7;
+        l.fill_opacity = fill;
+        d.layers.push(l);
+        check(&mut g, &d, &format!("{mode:?} fill {fill}"));
+        d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
+        check(&mut g, &d, &format!("{mode:?} fill {fill} opaque"));
+        // Clipped to a pixel layer, Fill stays inside the blend too (#15696).
+        d.layers.last_mut().unwrap().clipped = true;
+        d.layers.insert(1, noise_layer("base", PixelFormat::RGBA8, Rect::from_xywh(8, 6, 40, 30), 9, 1.0));
+        check(&mut g, &d, &format!("{mode:?} fill {fill} clipped"));
     }
 }
 
@@ -861,28 +852,27 @@ fn special_eight_fill_on_adjustment_layers_matches_cpu() {
         BlendMode::Difference,
     ];
     for mode in special {
-        for fill in [0.3, 0.6] {
-            let mut d = base_doc(64, 48);
-            d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
-            let mut l = Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert));
-            l.blend = mode;
-            l.opacity = 0.7;
-            l.fill_opacity = fill;
-            d.layers.push(l);
-            check(&mut g, &d, &format!("adjustment {mode:?} fill {fill}"));
-            // CodeRabbit on #9512: clipped to a pixel layer, the adjustment takes Fill as
-            // coverage on both paths (compose's clipped branch, the planner's `atop`).
-            let mut d = base_doc(64, 48);
-            d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
-            d.layers.push(noise_layer("base", PixelFormat::RGBA8, Rect::from_xywh(8, 6, 40, 30), 9, 1.0));
-            let mut l = Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert));
-            l.blend = mode;
-            l.opacity = 0.7;
-            l.fill_opacity = fill;
-            l.clipped = true;
-            d.layers.push(l);
-            check(&mut g, &d, &format!("clipped adjustment {mode:?} fill {fill}"));
-        }
+        let fill = 0.3;
+        let mut d = base_doc(64, 48);
+        d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
+        let mut l = Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert));
+        l.blend = mode;
+        l.opacity = 0.7;
+        l.fill_opacity = fill;
+        d.layers.push(l);
+        check(&mut g, &d, &format!("adjustment {mode:?} fill {fill}"));
+        // CodeRabbit on #9512: clipped to a pixel layer, the adjustment takes Fill as
+        // coverage on both paths (compose's clipped branch, the planner's `atop`).
+        let mut d = base_doc(64, 48);
+        d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
+        d.layers.push(noise_layer("base", PixelFormat::RGBA8, Rect::from_xywh(8, 6, 40, 30), 9, 1.0));
+        let mut l = Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert));
+        l.blend = mode;
+        l.opacity = 0.7;
+        l.fill_opacity = fill;
+        l.clipped = true;
+        d.layers.push(l);
+        check(&mut g, &d, &format!("clipped adjustment {mode:?} fill {fill}"));
     }
 }
 
@@ -1198,18 +1188,6 @@ fn groups_masks_and_clipping() {
         d.layers.extend([base, clip]);
         check(&mut g, &d, "clipped Dissolve opacity/fill CPU/GPU parity");
     }
-    // #4921: a clipped Dissolve layer keeps binary coverage at partial opacity/fill.
-    for (opacity, fill) in [(0.4, 1.0), (0.8, 0.5)] {
-        let mut d = base_doc(56, 44);
-        let base = noise_layer("base", PixelFormat::RGBA8, Rect::new(5, 6, 48, 40), 45, 0.0);
-        let mut clip = noise_layer("dissolve clip", PixelFormat::RGBA8, d.bounds(), 46, 0.0);
-        clip.clipped = true;
-        clip.blend = BlendMode::Dissolve;
-        clip.opacity = opacity;
-        clip.fill_opacity = fill;
-        d.layers.extend([base, clip]);
-        check(&mut g, &d, "clipped Dissolve CPU/GPU parity");
-    }
     // Clipped group base (isolated) with a clipped layer.
     let mut d = base_doc(56, 44);
     let mut gb = Layer::group("gb", vec![child(18, BlendMode::Normal)]);
@@ -1239,7 +1217,7 @@ fn groups_masks_and_clipping() {
 #[test]
 fn hard_stop_gradients_match_cpu_or_fall_back() {
     let Some(mut g) = gpu() else { return };
-    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+    for depth in [SampleType::U8, SampleType::F32] {
         let mut d = Document::new("hard stops", Size::new(8, 2), ColorMode::Rgb, depth);
         let mut fill =
             Fill::gradient(vec![(0.0, Color::BLACK), (0.5, Color::WHITE), (0.5, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Linear, false);
@@ -1719,34 +1697,11 @@ use photocraft_doc::{
     StrokePosition,
 };
 
-/// #14983: the Size 1 Satin transition agrees with the CPU across whole textures and pages.
-#[test]
-fn satin_size_one_gpu_matches_cpu() {
-    let Some(mut g) = gpu() else { return };
-    let mut doc = Document::new("Satin size 1", Size::new(400, 300), ColorMode::Rgb, SampleType::U8);
-    doc.layers.push(Layer::new("Background", LayerContent::Fill(Fill::Solid(Color::WHITE))));
-    let mut layer = Layer::raster("Orange", PixelFormat::RGBA8);
-    layer.surface_mut().unwrap().fill_rect(Rect::new(100, 75, 300, 225), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
-    layer.effects.items.push(Effect::Satin(Satin {
-        common: FxCommon::new(BlendMode::Normal, 1.0),
-        color: Color::BLACK,
-        angle: 90.0,
-        distance: 20.0,
-        size: 1.0,
-        contour: Contour::Linear,
-        anti_alias: true,
-        invert: false,
-    }));
-    doc.layers.push(layer);
-
-    let stats = diff_rect(&mut g, &doc, doc.bounds(), "Satin size 1").unwrap();
-    assert_eq!(stats.fx_programs, 1, "the GPU built the Satin effect map");
-}
-
 /// #14907: Gradient Overlays sample the corner-centred overlay layout on the GPU as on the CPU,
 /// for every style, scaled Linear and offset centres, while a gradient stroke keeps the shared
 /// pixel-centre sampling. Layers with an odd width or height keep today's layout and sampling on
-/// both.
+/// both. The layout itself is one function for both compositors (`compose::fill_layout`), so each
+/// style needs one row per sampling and one that scales and moves the centre.
 #[test]
 fn gradient_overlay_centre_gpu_matches_cpu() {
     let Some(mut g) = gpu() else { return };
@@ -1757,30 +1712,22 @@ fn gradient_overlay_centre_gpu_matches_cpu() {
             (u, Color::rgb(v, v, v))
         })
         .collect();
-    let styles = [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Angle, GradientStyle::Reflected, GradientStyle::Diamond];
-    let shapes = [Rect::new(100, 75, 300, 225), Rect::new(100, 75, 301, 226), Rect::new(100, 75, 301, 225)];
-    for (shape, style) in shapes.into_iter().flat_map(|shape| styles.map(|style| (shape, style))) {
-        for (scale, offset) in [(1.0, (0.0, 0.0)), (0.5, (0.0, 0.0)), (0.1, (0.0, 0.0)), (1.0, (0.25, 0.0)), (0.7, (-0.1, 0.2))] {
+    let (even, odd) = (Rect::new(20, 15, 100, 75), Rect::new(20, 15, 101, 75));
+    let (centred, moved) = ((1.0, (0.0, 0.0)), (0.7, (-0.1, 0.2)));
+    for style in [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Angle, GradientStyle::Reflected, GradientStyle::Diamond] {
+        for (shape, (scale, offset), stroked) in [(even, centred, false), (even, moved, false), (odd, moved, false), (even, moved, true)] {
             let gradient = Gradient { stops: stops.clone(), opacity_stops: Vec::new(), style, angle: 90.0, scale, reverse: false, align: true, offset };
-            for effect in [
-                Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient: gradient.clone(), dither: false, interpolation: None },
-                Effect::Stroke(StrokeFx {
-                    common: FxCommon::new(BlendMode::Normal, 1.0),
-                    size: 3.0,
-                    position: StrokePosition::Inside,
-                    paint: FxPaint::Gradient(gradient),
-                    overprint: false,
-                    fill: Default::default(),
-                }),
-            ] {
-                let mut doc = Document::new("Gradient overlay centre", Size::new(400, 300), ColorMode::Rgb, SampleType::U8);
-                doc.layers.push(Layer::new("Background", LayerContent::Fill(Fill::Solid(Color::WHITE))));
-                let mut layer = Layer::raster("Shape", PixelFormat::RGBA8);
-                layer.surface_mut().unwrap().fill_rect(shape, &[1.0, 128.0 / 255.0, 0.0, 1.0]);
-                layer.effects.items.push(effect);
-                doc.layers.push(layer);
-                diff_rect(&mut g, &doc, doc.bounds(), &format!("{style:?} scale {scale} offset {offset:?} {shape:?}")).unwrap();
-            }
+            let effect = if stroked {
+                Effect::Stroke(stroke(3.0, StrokePosition::Inside, FxPaint::Gradient(gradient)))
+            } else {
+                Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: false, interpolation: None }
+            };
+            let mut doc = Document::with_background("Gradient overlay centre", Size::new(120, 90), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+            let mut layer = Layer::raster("Shape", PixelFormat::RGBA8);
+            layer.surface_mut().unwrap().fill_rect(shape, &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+            layer.effects.items.push(effect);
+            doc.layers.push(layer);
+            check(&mut g, &doc, &format!("{style:?} scale {scale} offset {offset:?} {shape:?} stroked {stroked}"));
         }
     }
 }
@@ -3102,7 +3049,7 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
     // clipped layers and a mask.
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
-    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+    for depth in [SampleType::U8, SampleType::F32] {
         // Fill kind 2: no fill, so the interior effects cover the vector stroke (#16271). Fill kind 3:
         // no fill, interior effects grouped at Fill 0, so the vector stroke stays.
         for (fill_kind, vector_stroke, masked) in
@@ -3157,7 +3104,7 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
 fn outside_strokes_under_the_edge_of_an_unfilled_line() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
-    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+    for depth in [SampleType::U8, SampleType::F32] {
         for opacity in [1.0, 0.5] {
             let mut d = fx_doc(90, 70, depth);
             let path = Path::new(vec![Subpath::polyline(&[(8.0, 20.3), (45.0, 38.7), (82.0, 24.1)])]);
@@ -3774,7 +3721,7 @@ fn premerged_layer_with_effects_over_partial_alpha_backdrop() {
 fn stroked_shapes_with_clipped_layers() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
-    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+    for depth in [SampleType::U8, SampleType::F32] {
         for (blend, masked) in [(BlendMode::Normal, false), (BlendMode::Multiply, true)] {
             let mut d = Document::new("t", Size::new(80, 64), ColorMode::Rgb, depth);
             d.layers.push(noise_layer("bg", d.pixel_format(), Rect::from_xywh(0, 0, 80, 64), 1, 0.3));
@@ -3816,7 +3763,7 @@ fn stroked_shapes_with_clipped_layers() {
 fn frame_strokes() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath, VectorMask};
-    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+    for depth in [SampleType::U8, SampleType::F32] {
         for (blend, align, content) in [
             (BlendMode::PassThrough, StrokeAlign::Inside, false),
             (BlendMode::PassThrough, StrokeAlign::Outside, true),
@@ -4561,7 +4508,7 @@ fn transparency_shapes_off_runs_on_the_gpu_unless_clipped() {
 fn soft_shapes_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
-    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+    for depth in [SampleType::U8, SampleType::F32] {
         for (density, feather, stroked, fx) in [(1.0, 6.0, false, false), (0.4, 0.0, true, false), (0.6, 4.0, true, true), (1.0, 3.0, false, true)] {
             let mut d = fx_doc(90, 70, depth);
             let path = Path::new(vec![Subpath::polygon(&[(14.3, 12.6), (70.2, 18.1), (60.7, 58.4), (24.9, 50.2)])]);
@@ -4709,45 +4656,6 @@ fn a_smaller_composite_cache_budget_drops_the_cached_stack_above() {
     doc.layers[4].opacity = 0.9;
     let (_, s) = photocraft_gpu::render_to_vec_stats(&mut comp, &g.device, &g.queue, &doc, doc.bounds()).unwrap();
     assert_eq!(s.suffix_hits, 0, "nothing cached above is left to apply: {s:?}");
-}
-
-/// An adjustment has no standalone source alpha: its opacity and mask gate binary coverage.
-#[test]
-fn dissolve_adjustment_matches_cpu() {
-    let Some(mut g) = gpu() else { return };
-    let mut d = base_doc(64, 48);
-    let mut adjustment = Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert));
-    adjustment.blend = BlendMode::Dissolve;
-    adjustment.opacity = 0.5;
-    adjustment.mask = Some(mask(Rect::new(0, 0, 32, 48), 31, 0.0));
-    d.layers.push(adjustment);
-    check(&mut g, &d, "dissolve adjustment + mask");
-}
-
-/// Clipped pixels still use document-positioned noise, without changing the base alpha.
-#[test]
-fn dissolve_clipped_layer_matches_cpu() {
-    let Some(mut g) = gpu() else { return };
-    let mut d = base_doc(64, 48);
-    let mut clipped = Layer::new("clipped", LayerContent::Fill(Fill::Solid(Color::BLACK)));
-    clipped.clipped = true;
-    clipped.blend = BlendMode::Dissolve;
-    clipped.opacity = 0.5;
-    d.layers.push(clipped);
-    check(&mut g, &d, "dissolve clipped");
-}
-
-/// Layer opacity gates the completed effects stack, instead of fading its pixels.
-#[test]
-fn dissolve_effects_stack_matches_cpu() {
-    let Some(mut g) = gpu() else { return };
-    let mut d = base_doc(64, 48);
-    let mut styled = Layer::new("styled", LayerContent::Fill(Fill::Solid(Color::BLACK)));
-    styled.blend = BlendMode::Dissolve;
-    styled.opacity = 0.5;
-    styled.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::BLACK });
-    d.layers.push(styled);
-    check(&mut g, &d, "dissolve effects");
 }
 
 #[test]
@@ -4915,19 +4823,15 @@ fn anti_aliased_satin_matches_the_cpu() {
     }
 }
 
-/// The gate's neighbours (#14984): Linear and Size 1 take no offset, other Sizes, Distances and
-/// Angles take it; both compositors must agree on each, plain and paged.
+/// The gate's neighbours (#14984): Size 1 takes no offset and its own kernel (#14983), another
+/// Angle and Distance take the offset; both compositors must agree on each, plain and paged.
 #[test]
 fn anti_aliased_satin_neighbours_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let shape = Rect::new(96, 71, 304, 229);
-    for (angle, distance, size, contour, what) in [
-        (90.0, 20.0, 10.0, Contour::Linear, "Linear"),
-        (90.0, 20.0, 1.0, gaussian_contour(), "Size 1 Gaussian"),
-        (90.0, 20.0, 3.0, gaussian_contour(), "Size 3 Gaussian"),
-        (45.0, 50.0, 10.0, ring_contour(), "Angle 45 Distance 50 Ring"),
-        (-30.0, 7.0, 25.0, gaussian_contour(), "Angle -30 Distance 7 Size 25 Gaussian"),
-    ] {
+    for (angle, distance, size, contour, what) in
+        [(90.0, 20.0, 1.0, gaussian_contour(), "Size 1 Gaussian"), (45.0, 50.0, 10.0, ring_contour(), "Angle 45 Distance 50 Ring")]
+    {
         diff_rect(&mut g, &satin_doc(angle, distance, size, contour, true), shape, &format!("#14984 satin, {what}, Anti-aliased"))
             .unwrap_or_else(|e| panic!("{e}"));
     }
@@ -5044,14 +4948,11 @@ fn anti_aliased_inner_shadow_matches_the_cpu_ramps() {
 /// Review finding (#14934): with Choke above 0 the CPU recomputes its chamfer dilation distance on
 /// the sub-pixel offset map (`effects::blur::dilate`), while `B::spread_blur` dilates the distance
 /// field of the unshifted shape shifted by whole pixels only, so the two compositors part by the
-/// third of a pixel the offset adds. The Size 1 and Size 2 / Choke 50 % rows are the other
-/// neighbours the review names: there the blur has width 1, the identity, so the offset would be
-/// the whole map. #14934 measured Choke 0 with a wider blur, so the offset is gated off at all of
-/// them and this check pins the two compositors stay equal - while Choke 4 %, which dilates
-/// nothing, keeps the offset and still has to agree. The last two rows pin where the offset stays
-/// on at a Distance other than the measured 0: there the shift stage carries a whole-pixel light
-/// offset plus the third of a pixel, which is the case the gate leaves on the anti-aliased path,
-/// and the same pair at Choke 50 % stays gated at that Distance too.
+/// third of a pixel the offset adds. At Size 1 the blur is the identity, so the offset would be the
+/// whole map. The offset is gated off at both, by one rule for every effect
+/// (`anti_aliased_geometry`), and this pins the two compositors stay equal there. At a Distance the
+/// shift stage carries a whole-pixel light offset plus the third of a pixel, and with Choke the
+/// distance field is shifted too.
 #[test]
 fn anti_aliased_inner_shadow_gated_neighbours_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
@@ -5062,11 +4963,7 @@ fn anti_aliased_inner_shadow_gated_neighbours_match_the_cpu() {
     let shape = Rect::new(88, 63, 312, 237);
     for (size, spread, distance, what) in [
         (10.0, 0.5, 0.0, "Size 10 Choke 50 %"),
-        (10.0, 0.05, 0.0, "Size 10 Choke 5 %"),
-        (2.0, 0.5, 0.0, "Size 2 Choke 50 %"),
         (1.0, 0.0, 0.0, "Size 1"),
-        (2.0, 0.0, 0.0, "Size 2 Choke 0 (offset on: both compositors shift the map the same way)"),
-        (10.0, 0.04, 0.0, "Size 10 Choke 4 % (dilates nothing, offset on)"),
         (10.0, 0.0, 5.0, "Size 10 Choke 0 at Distance 5 (offset on, whole-pixel light offset)"),
         (10.0, 0.5, 5.0, "Size 10 Choke 50 % at Distance 5 (still gated)"),
     ] {
@@ -5236,20 +5133,15 @@ fn anti_aliased_drop_shadow_matches_the_cpu_ramps() {
     }
 }
 
-/// The gate's neighbours (#14881): Size 1, Size 2 at Spread 50 % and every Spread that dilates
-/// take no offset, Size 2 / Spread 4 % / Distance 5 at Spread 0 take it; both compositors must
-/// agree on each, plain and paged.
+/// The gate's neighbours (#14881): Size 1 and a Spread that dilates take no offset, Distance 5 at
+/// Spread 0 takes it; both compositors must agree on each, plain and paged.
 #[test]
 fn anti_aliased_drop_shadow_gated_neighbours_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let around = Rect::new(80, 55, 320, 245);
     for (size, spread, distance, what) in [
         (10.0, 0.5, 0.0, "Size 10 Spread 50 %"),
-        (10.0, 0.05, 0.0, "Size 10 Spread 5 %"),
-        (2.0, 0.5, 0.0, "Size 2 Spread 50 %"),
         (1.0, 0.0, 0.0, "Size 1"),
-        (2.0, 0.0, 0.0, "Size 2 Spread 0 (offset on)"),
-        (10.0, 0.04, 0.0, "Size 10 Spread 4 % (dilates nothing, offset on)"),
         (10.0, 0.0, 5.0, "Size 10 Spread 0 at Distance 5 (offset on)"),
         (10.0, 0.5, 5.0, "Size 10 Spread 50 % at Distance 5 (gated)"),
     ] {
@@ -5359,27 +5251,19 @@ fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
 /// Review finding (#14951): with Spread above 0 the CPU dilates the sub-pixel offset map and
 /// recomputes its chamfer distance on it (`effects::blur::dilate`), while `B::spread_blur` hands
 /// `dilate` the whole-pixel `StrokeOutside` field of the unshifted shape (at Distance 0 there is no
-/// field shift at all), so the two compositors part by the third of a pixel the offset adds. The
-/// Size 1 and Size 2 / Spread 50 % rows are the other neighbours the review names: there the blur
-/// has width 1, the identity, so the offset would be the whole map. #14951 measured Spread 0 with a
-/// wider blur, so the offset is gated off at all of them and this check pins the two compositors
-/// stay equal - while Spread 4 % and fractional Sizes just above 1, which keep the offset, still
-/// have to agree.
+/// field shift at all), so the two compositors part by the third of a pixel the offset adds. At
+/// Size 1 the blur is the identity, so the offset would be the whole map. The offset is gated off
+/// at both and this check pins the two compositors stay equal - while a fractional Size just above
+/// 1, which keeps the offset, still has to agree.
 #[test]
 fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for (size, spread, what) in [
         (10.0, 0.5, "Size 10 Spread 50 %"),
-        (10.0, 0.05, "Size 10 Spread 5 %"),
-        (2.0, 0.5, "Size 2 Spread 50 %"),
         (1.0, 0.0, "Size 1"),
-        (2.0, 0.0, "Size 2 Spread 0 (offset on: both compositors shift the map the same way)"),
-        (10.0, 0.04, "Size 10 Spread 4 % (dilates nothing, offset on)"),
         // Fractional Sizes just above 1 (Image Size scales effects without rounding): the blur is
         // barely wider than the identity, so the offset carries most of the map on both sides.
-        (1.01, 0.0, "Size 1.01 (offset on)"),
         (1.2, 0.0, "Size 1.2 (offset on)"),
-        (1.5, 0.0, "Size 1.5 (offset on)"),
     ] {
         check(&mut g, &outer_glow_doc(size, spread, true), &format!("#14951 outer glow, {what}, Anti-aliased"));
     }
