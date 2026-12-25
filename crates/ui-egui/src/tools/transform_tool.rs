@@ -692,6 +692,9 @@ mod sharp_type_tests;
 mod reference_point_pref_tests;
 
 #[cfg(test)]
+mod off_centre_reference_point_tests;
+
+#[cfg(test)]
 mod smart_object_bar_tests;
 
 #[cfg(test)]
