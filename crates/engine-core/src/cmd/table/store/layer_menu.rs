@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     crate::gradient_fill_cmds::default_method_in_mode(fill, doc.mode)
                 };
-                let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
+                let mut l = Layer::new(doc.next_numbered_layer_name("Gradient Fill"), LayerContent::Fill(fill));
                 mask_new_layer(doc, &mut l, p, "layer.newFillLayer.gradient", default_mask)?;
                 let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
                 *active = Some(id);

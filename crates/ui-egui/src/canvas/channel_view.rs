@@ -359,11 +359,17 @@ fn render_with_source(
     if vis == colors && inked.is_empty() && overlays.is_empty() && (doc.quick_mask.is_none() || v.quick_mask_hidden) && shown_mask.is_none() {
         return None;
     }
-    // Premultiplied RGBA accumulator. With no colour channel left, the channel being edited
+    // Several alphas and masks with no colour channel left are tints over white, as they are over
+    // the composite (#29069). Next to an ink the first channel stays the picture.
+    let shown = overlays.len() + usize::from(doc.quick_mask.is_some() && !v.quick_mask_hidden) + usize::from(shown_mask.is_some());
+    let has_ink = doc.mode == ColorMode::Multichannel || overlays.iter().any(|&i| doc.channels.get(i).is_some_and(|c| c.spot.is_some()));
+    // Premultiplied RGBA accumulator. With no colour channel left, the only channel shown
     // (alpha, spot, Quick Mask, or layer mask) is the picture — grayscale, not a rubylith over nothing.
     let mut solo_quick = false;
     let mut solo_mask = false;
-    let mut out: Vec<[f32; 4]> = if vis == 0 {
+    let mut out: Vec<[f32; 4]> = if vis == 0 && shown > 1 && !has_ink {
+        vec![[1.0; 4]; n]
+    } else if vis == 0 {
         if !overlays.is_empty() {
             let first = overlays.remove(0);
             gray(&doc.channels.get(first)?.surface)

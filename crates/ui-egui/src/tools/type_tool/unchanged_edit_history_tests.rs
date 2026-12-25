@@ -283,8 +283,7 @@ fn commit_recognizes_either_surviving_type_row() {
     }
 }
 
-/// The ⇧⌘ style keys are one step per press for the same reason; the commit must not add an empty
-/// state after them either.
+/// A ⇧⌘ style key opens the session's step; the commit must not add an empty state after it.
 #[test]
 fn a_styled_session_ends_with_its_own_step_and_no_empty_one() {
     let (mut app, id) = app();
@@ -292,7 +291,7 @@ fn a_styled_session_ends_with_its_own_step_and_no_empty_one() {
     let before = history(&app);
     super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
     let styled = history(&app);
-    assert_eq!(styled.len(), before.len() + 1, "the style key is its own step, in {styled:?}");
+    assert_eq!(styled.len(), before.len() + 1, "the style key opens the step, in {styled:?}");
     crate::type_tool::commit(&mut app);
     assert_eq!(history(&app), styled, "ending the session adds no state of its own");
 }

@@ -1,8 +1,9 @@
 //! #19743: a video layer's contextual task bar, through the real canvas. A video layer has no bar of its own: it gets
 //! the image layer's bar, the empty-layer variant while its current frame is empty and the full bar once the frame has
-//! pixels. With the layer hidden, only Free Transform greys; with Lock All on, Remove background greys too, because its
-//! own command refuses a locked layer. A group around the layer locks or hides it as well, and a targeted Quick Mask or
-//! unlinked mask keeps Free Transform live. Free Transform on the bar takes the same path as Edit › Free Transform.
+//! pixels. With the layer hidden or Lock All on, only Free Transform greys, and Remove background still runs (#23448).
+//! A group around the layer locks or hides it as well, and a targeted Quick Mask or unlinked mask keeps Free Transform
+//! live. Free Transform on the bar takes the same path as Edit › Free Transform. A plain pixel layer or smart object
+//! locked in place or hidden greys it too (#29037).
 
 use craft::behavior::kurbo::Point;
 use craft::ui::dialog::DialogId;
@@ -165,7 +166,7 @@ fn the_bar_sits_centred_under_the_canvas_on_a_video_layer() {
 }
 
 #[test]
-fn lock_all_or_hiding_a_video_layer_greys_free_transform_and_remove_background_follows_its_command() {
+fn lock_all_or_hiding_a_video_layer_greys_free_transform_alone() {
     for (held, released) in [(json!({"locks": {"all": true}}), json!({"locks": {"all": false}})), (json!({"visible": false}), json!({"visible": true}))] {
         let mut app = document();
         let video = add_video(&mut app, true);
@@ -177,13 +178,10 @@ fn lock_all_or_hiding_a_video_layer_greys_free_transform_and_remove_background_f
         assert!(super::eligible(h.state()), "{held}: the bar stays");
         assert_eq!(shown(&h), [REMOVE_BACKGROUND, SELECT_SUBJECT, FREE_TRANSFORM, ADD_IMAGE, MORE], "{held}: the same controls");
         assert!(greyed(&h, FREE_TRANSFORM), "{held}: Free Transform greys");
-        for label in [SELECT_SUBJECT, ADD_IMAGE] {
+        for label in [REMOVE_BACKGROUND, SELECT_SUBJECT, ADD_IMAGE] {
             let i = FULL_BAR.iter().position(|l| *l == label).unwrap();
             assert_eq!(greyed(&h, label), before[i], "{held}: {label} keeps its state");
         }
-        // Remove background keeps following its own command, which refuses a locked layer whatever its kind.
-        let removable = crate::menus::is_enabled(h.state(), "layer.removeBackground");
-        assert_eq!(greyed(&h, REMOVE_BACKGROUND), !removable, "{held}: Remove background follows its command");
 
         set_props(&mut h, video, &released);
         assert!(!greyed(&h, FREE_TRANSFORM), "{released}: Free Transform is live again");
@@ -206,10 +204,36 @@ fn a_group_that_locks_or_hides_a_video_layer_greys_free_transform() {
         set_props(&mut h, group, &held);
         assert_eq!(h.state().session.active().unwrap().active_layer, Some(video));
         assert!(greyed(&h, FREE_TRANSFORM), "{held} on the group: Free Transform greys");
+        assert!(!greyed(&h, REMOVE_BACKGROUND), "{held} on the group: Remove background stays live");
 
         set_props(&mut h, group, &released);
         assert!(!greyed(&h, FREE_TRANSFORM), "{released} on the group: Free Transform is live again");
     }
+}
+
+#[test]
+fn remove_background_on_the_bar_masks_a_locked_video_layer() {
+    let mut app = document();
+    let video = add_video(&mut app, false);
+    app.run("select.rect", json!({"x": 120, "y": 90, "width": 100, "height": 80})).unwrap();
+    app.run("edit.fill", json!({"color": "#c02020"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.sync_views();
+    let mut h = harness(app);
+    set_props(&mut h, video, &json!({"locks": {"all": true}}));
+    h.get_by_label(REMOVE_BACKGROUND).click();
+    h.run_steps(4);
+    for _ in 0..2000 {
+        if h.state().session.active().unwrap().doc.layer(video).unwrap().mask.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    let layer = h.state().session.active().unwrap().doc.layer(video).unwrap();
+    let mask = layer.mask.as_ref().expect("a layer mask");
+    assert!(mask.value(170, 130) > 0.5 && mask.value(20, 20) < 0.5, "the mask keeps the object");
+    assert!(layer.locks.all && layer.video.is_some(), "still a locked video layer");
 }
 
 #[test]
@@ -245,16 +269,59 @@ fn a_held_video_layer_keeps_free_transform_only_for_an_unlinked_mask() {
     }
 }
 
+/// #29037: a plain pixel layer or a smart object, locked in place or hidden, greys Free Transform alone.
 #[test]
-fn lock_all_or_hiding_a_plain_pixel_layer_keeps_free_transform() {
-    for held in [json!({"locks": {"all": true}}), json!({"visible": false})] {
+fn a_lock_in_place_or_hiding_a_plain_layer_greys_free_transform_alone() {
+    for smart in [false, true] {
+        for held in [json!({"locks": {"all": true}}), json!({"locks": {"position": true}}), json!({"visible": false})] {
+            let mut app = document();
+            add_pixels(&mut app);
+            if smart {
+                app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+                app.sync_views();
+            }
+            let state = app.session.active().unwrap();
+            let layer = state.active_layer.unwrap();
+            assert_eq!(matches!(state.doc.layer(layer).unwrap().content, LayerContent::Smart(_)), smart);
+            let mut h = harness(app);
+            assert!(!greyed(&h, FREE_TRANSFORM), "smart {smart}: Free Transform starts live");
+
+            set_props(&mut h, layer, &held);
+            assert!(greyed(&h, FREE_TRANSFORM), "smart {smart}, {held}: Free Transform greys");
+            for label in [REMOVE_BACKGROUND, SELECT_SUBJECT, ADD_IMAGE] {
+                assert!(!greyed(&h, label), "smart {smart}, {held}: {label} stays live");
+            }
+            h.get_by_label(FREE_TRANSFORM).click();
+            h.run_steps(4);
+            assert!(h.state().ui.transform.is_none(), "smart {smart}, {held}: a click opens no box");
+        }
+    }
+}
+
+#[test]
+fn locking_image_pixels_alone_keeps_free_transform() {
+    let mut app = document();
+    let pixels = add_pixels(&mut app);
+    let mut h = harness(app);
+    set_props(&mut h, pixels, &json!({"locks": {"pixels": true}}));
+    assert!(!greyed(&h, FREE_TRANSFORM));
+}
+
+/// A locked group holds the layers in it. A plain layer that only its group hides was not measured: it keeps the control.
+#[test]
+fn a_locked_group_greys_free_transform_on_a_plain_pixel_layer() {
+    for (held, greys) in [(json!({"locks": {"all": true}}), true), (json!({"visible": false}), false)] {
         let mut app = document();
-        add_video(&mut app, true);
         let pixels = add_pixels(&mut app);
+        app.run("layer.new.groupFromLayers", json!({})).unwrap();
+        let group = app.session.active().unwrap().active_layer.unwrap();
+        assert_ne!(group, pixels, "the new group is active");
+        app.run("layer.select", json!({"layer": pixels.0})).unwrap();
+        app.sync_views();
         let mut h = harness(app);
-        set_props(&mut h, pixels, &held);
+        set_props(&mut h, group, &held);
         assert_eq!(h.state().session.active().unwrap().active_layer, Some(pixels));
-        assert!(!greyed(&h, FREE_TRANSFORM), "{held}: a plain pixel layer keeps Free Transform, as before");
+        assert_eq!(greyed(&h, FREE_TRANSFORM), greys, "{held} on the group");
     }
 }
 

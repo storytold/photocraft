@@ -126,7 +126,7 @@ fn paste_layer_style_copies_opacity_in_one_undo_step() {
     assert_ne!(before, layer(&s, source).opacity);
     assert_eq!(layer(&s, target).opacity, layer(&s, source).opacity);
     assert_eq!(s.active().unwrap().history.past_len(), history + 1);
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste Layer Style"));
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste Style"));
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(layer(&s, target).opacity, before);
 }

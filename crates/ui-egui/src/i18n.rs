@@ -449,8 +449,13 @@ pub fn sync_context(ctx: &egui::Context, language: &str) {
 
 /// Record the language before startup installs fonts, or report a later change to the caller.
 pub(crate) fn set_context_language(ctx: &egui::Context, language: &str) -> bool {
-    let lang = Lang::from_pref(language);
-    set_current(lang);
+    set_current(Lang::from_pref(language));
+    record_context_language(ctx)
+}
+
+/// Records the current language as the one `ctx`'s fonts are installed for; whether it was another one before.
+pub(crate) fn record_context_language(ctx: &egui::Context) -> bool {
+    let lang = current();
     let id = egui::Id::unique("photocraft-ui-language");
     let changed = ctx.data(|data| data.get_temp::<Lang>(id) != Some(lang));
     if changed {
@@ -493,6 +498,14 @@ pub fn tr(lang: Lang, s: &str) -> &str {
 /// Like [`tr`], for an English string that needs a disambiguating `context`.
 pub fn tr_ctx<'a>(lang: Lang, context: &str, s: &'a str) -> &'a str {
     lang.i18n().tc(lang.lang, context, s)
+}
+
+/// The action word of a Search row ("Open", "Select") under the `palette` context, with no fallback
+/// to the plain row: that row translates the same English word as a menu title ("Select" is the
+/// Select menu's), a noun in many languages. A language without the `palette` row shows the English
+/// word.
+pub fn tr_action(lang: Lang, s: &str) -> &str {
+    lang.i18n().get(lang.lang, "palette", s).unwrap_or(s)
 }
 
 /// A string keyed by its command id, falling back to the translation of the English `label`. Only

@@ -357,12 +357,19 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
             // Bend and distortion are percentages in -100..100 (as `type.warpText` clamps them);
             // clamping before the cast keeps a value beyond f32 from becoming inf.
             let pct = |k: &str| dnum(w.get(k)).unwrap_or(0.0).clamp(-100.0, 100.0) as f32;
+            let cylinder = style == photocraft_geom::warp::WarpStyle::Cylinder.psd_name();
             layer.warp = Some(TextWarp {
                 style,
                 value: pct("warpValue"),
                 horizontal_distortion: pct("warpPerspective"),
                 vertical_distortion: pct("warpPerspectiveOther"),
                 horizontal: enum_value(w, "warpRotate").as_deref() != Some("Vrtc"),
+                // A Cylinder's seven values (#28577), no other style's; a damaged list is none.
+                values: match w.get("warpValues").filter(|_| cylinder) {
+                    Some(D::List(l)) if l.len() == 7 => l.iter().map(|v| dnum(Some(v))).collect::<Option<_>>().unwrap_or_default(),
+                    Some(D::UnitFloats { values, .. }) if values.len() == 7 && values.iter().all(|v| v.is_finite()) => values.clone(),
+                    _ => Vec::new(),
+                },
             });
         }
     }
@@ -439,7 +446,8 @@ pub(super) fn dynamic_text(text: &Descriptor) -> Option<DynamicText> {
         return dynamic_path(text, d);
     }
     let word_spacing = dynamic_spacing(text, "textDynamicWordGapV2", d.word_spacing, DynamicText::WORD_SPACING_MIN, DynamicText::WORD_SPACING_MAX)?;
-    let line_spacing = dynamic_spacing(text, "textDynamicLineGap", d.line_spacing, DynamicText::LINE_SPACING_MIN, DynamicText::LINE_SPACING_MAX)?;
+    // Files with gaps down to -50 % were accepted before; such a gap opens as the smallest one.
+    let line_spacing = dynamic_spacing(text, "textDynamicLineGap", d.line_spacing, -0.5, DynamicText::LINE_SPACING_MAX)?.max(DynamicText::LINE_SPACING_MIN);
     Some(DynamicText { word_spacing, line_spacing, ..d })
 }
 

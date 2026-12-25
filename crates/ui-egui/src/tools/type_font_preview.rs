@@ -119,7 +119,7 @@ fn mask_shown(app: &PhotocraftApp, layer: u64) -> bool {
 pub(crate) fn panel_shown(app: &PhotocraftApp, chrome: craft::ui::shell::ChromeState, id: &str) -> bool {
     let hidden = chrome.hidden || chrome.chrome_hidden || chrome.panels_hidden;
     let revealed = matches!(chrome.revealed, Some(craft::ui::runtime::env::RevealEdge::Start | craft::ui::runtime::env::RevealEdge::End));
-    (!hidden || revealed) && crate::panel_docking::is_front(app, id)
+    (!hidden || revealed || crate::panel_docking::shows_over_hidden(app, id)) && crate::panel_docking::is_front(app, id)
 }
 
 /// Follows the family a font picker or the type bar reports: `preview` is the family under the

@@ -75,9 +75,21 @@ pub fn register(install: &mut Install) {
             return crate::redeye_cmds::target_refusal(s, params);
         }
         let refusal = match id {
-            "paint.magicEraser" => s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)),
-            "paint.backgroundEraser" => crate::eraser_cmds::background_eraser_target_refusal(s, params),
+            // After the mode and target refusals, a locked layer before a generative one, as the commands do.
+            "paint.magicEraser" => match s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)) {
+                Some(why) => Some(why),
+                None => return crate::eraser_cmds::target_layer_refusal(s, params).map_or(Ok(()), Err),
+            },
+            "paint.backgroundEraser" => match s
+                .active()
+                .and_then(|st| crate::eraser_cmds::background_eraser_refusal(&st.doc))
+                .or_else(|| crate::eraser_cmds::background_eraser_target_refusal(s, params))
+            {
+                Some(why) => Some(why),
+                None => return crate::eraser_cmds::target_layer_refusal(s, params).map_or(Ok(()), Err),
+            },
             "paint.gradient" => return crate::paint_cmds::gradient_mode_refusal(s, params),
+            "paint.spotHealing" => return crate::retouch_cmds::spot_healing_admit(s, params),
             "paint.outlineFill" => return crate::paint_cmds::outline_fill_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             // The Patch tool's refusals that need no geometry, before a floating selection drops (CodeRabbit on #16178).
             "paint.patch" => crate::retouch_cmds::patch_admit_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),

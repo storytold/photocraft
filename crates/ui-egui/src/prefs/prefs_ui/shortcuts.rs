@@ -81,8 +81,9 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
     is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
 }
 
-/// A Tools row's place in the list: a tool's place in the default toolbar (#25168). The rail's other keys (colour and
-/// fill keys, a group's next tool, held tools) have none and follow the tools in catalog order.
+/// A Tools row's place in the list: a tool's place in the default toolbar (#25168). The rail's other keys (fill keys,
+/// a group's next tool, held tools, brush smoothing and the default and switch colours commands (#27761)) have none
+/// and follow in catalog order; `command_rows` lists default colours before switch colours.
 fn toolbar_rank(b: &craft::keymap::CommandDef) -> Option<usize> {
     crate::tool_shortcuts::tool(&b.command.id).map(crate::panels::toolbar::toolbar_position).filter(|p| *p != usize::MAX)
 }
@@ -506,6 +507,8 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
     if app.session.prefs().legacy_undo_keys {
         legacy_undo_rows(&mut rows);
     }
+    // Any toolbar tools may share a letter, as the runtime cycles them (#21295).
+    crate::shortcut_dispatch::share_tool_keys(&mut rows);
     // The keys used inside the workspaces, each in its workspace's scope, so a key given there clashes only with the
     // same workspace's keys (#25170).
     rows.extend(keymap_defs::taskspace_defs());
@@ -2028,3 +2031,7 @@ pub(crate) fn search(app: &mut PhotocraftApp, ctx: &egui::Context, text: &str) -
 pub(crate) fn press_ok(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::testing::run_ui(ctx, Default::default(), |ui| pass(app, ui, true));
 }
+
+#[cfg(test)]
+#[path = "../../shortcuts_color_commands_category_tests.rs"]
+mod shortcuts_color_commands_category_tests;

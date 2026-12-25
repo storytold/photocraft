@@ -2,7 +2,6 @@
 //! Layers panel's, so a mode has one key and one shortcut everywhere. Fill, Stroke and Fade grey the modes the active
 //! document's colour mode and depth can't use (#13806, #14647); Fill's adds the painting modes Behind and Clear.
 
-use craft::ui::patterns::blend_keys::BlendKeyEntry;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey, saved_value, set_saved_value};
@@ -56,7 +55,10 @@ pub(crate) fn with_painting_modes(mut row: Param, transparency: bool) -> Param {
         let after_dissolve = modes.iter().position(|(entry, _)| entry.key == BlendMode::Dissolve.key()).map_or(modes.len(), |i| i + 1);
         modes.splice(
             after_dissolve..after_dissolve,
-            [(BlendKeyEntry::behind(BEHIND.to_string()), Label::from(tl!("Behind"))), (BlendKeyEntry::clear(CLEAR.to_string()), Label::from(tl!("Clear")))],
+            [
+                (crate::panels::painting_mode_entry(BEHIND.to_string(), true), Label::from(tl!("Behind"))),
+                (crate::panels::painting_mode_entry(CLEAR.to_string(), false), Label::from(tl!("Clear"))),
+            ],
         );
     }
     if !transparency {
@@ -94,11 +96,13 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
         // and a typed fraction is rounded half up with the same alert, its Enter leaving the dialog open (#17483).
         // The other separator is dropped and a second decimal symbol ends the number (#17484). A typed letter never
         // reaches the text: the field takes digits, the decimal mark and minus only (#19862).
+        // The alert names its bounds without the % that stays beside the field (#16899).
         Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
             .unit(UnitKind::Percent)
             .whole_only()
             .numeric_only()
-            .codec(opacity_codec),
+            .codec(opacity_codec)
+            .alert_without_unit(),
         preserve,
     ]
 }

@@ -8,7 +8,7 @@ use super::import::{
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
-    TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
+    TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
 use photocraft_doc::text::{DynamicLayout, DynamicText};
 
@@ -1481,12 +1481,18 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     write_dynamic(&mut text, layer.dynamic);
     let warp = match (&layer.warp, old.as_ref().and_then(|o| o.warp.clone())) {
         (Some(w), _) => Some(
-            Descriptor::new("warp")
-                .with("warpStyle", enumv("warpStyle", &w.style))
-                .with("warpValue", D::Double(f64::from(w.value)))
-                .with("warpPerspective", D::Double(f64::from(w.horizontal_distortion)))
-                .with("warpPerspectiveOther", D::Double(f64::from(w.vertical_distortion)))
-                .with("warpRotate", enumv("Ornt", if w.horizontal { "Hrzn" } else { "Vrtc" })),
+            // A Cylinder has its seven values in place of the bend (measured, #28577).
+            match w.values.as_slice() {
+                values if values.is_empty() || !crate::warp::is_cylinder(w) => {
+                    Descriptor::new("warp").with("warpStyle", enumv("warpStyle", &w.style)).with("warpValue", D::Double(f64::from(w.value)))
+                }
+                values => Descriptor::new("warp")
+                    .with("warpStyle", enumv("warpStyle", &w.style))
+                    .with("warpValues", D::List(values.iter().copied().map(D::Double).collect())),
+            }
+            .with("warpPerspective", D::Double(f64::from(w.horizontal_distortion)))
+            .with("warpPerspectiveOther", D::Double(f64::from(w.vertical_distortion)))
+            .with("warpRotate", enumv("Ornt", if w.horizontal { "Hrzn" } else { "Vrtc" })),
         ),
         (None, Some(old)) if enum_value(&old, "warpStyle").as_deref() == Some("warpNone") => Some(old),
         _ => None,
@@ -1537,7 +1543,11 @@ fn dynamic_items(old: &Descriptor, d: DynamicText, same_layout: bool) -> Vec<(Id
             key("textDynamicPathEndOffset", offset("textDynamicPathEndOffset").unwrap_or(D::Double(end))),
         ]);
     } else {
-        items.push(key("textDynamicLineGap", number(d.line_spacing)));
+        // A line gap below zero was read as zero: when the line spacing is untouched, keep what the file stores.
+        let kept = old
+            .get("textDynamicLineGap")
+            .filter(|v| same_layout && dnum(Some(*v)).is_some_and(|g| g.is_finite() && (g as f32).max(DynamicText::LINE_SPACING_MIN) == d.line_spacing));
+        items.push(key("textDynamicLineGap", kept.cloned().unwrap_or_else(|| number(d.line_spacing))));
         items.push(key("textDynamicWordGapV2", number(d.word_spacing)));
     }
     items.push(key("textDynamicMagicPath", D::Boolean(true)));

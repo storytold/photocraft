@@ -416,7 +416,7 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
         }
         *midpoints = mids;
     }
-    Ok(source::rebake(out, &view, f))
+    Ok(source::rebake_layer(out, &view, f))
 }
 
 fn aspect_ratio_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
@@ -473,7 +473,7 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     };
     // Baked from the colours as given, then converted once to the document's mode (`fill_in_mode`).
     let fill = fill_in_mode(with_default_method(fill), doc.mode);
-    let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
+    let mut l = Layer::new(doc.next_numbered_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
     l.blend = blend;
     l.mask = crate::commands::selection_mask(doc)?;
@@ -509,14 +509,14 @@ pub(crate) fn default_method_in_mode(f: Fill, mode: ColorMode) -> Fill {
 }
 
 /// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
-/// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
-/// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
+/// baked. Smoothness stays 0: neither Smooth's colour curve nor its opacity curve in a fill layer
+/// depends on it (#27126), and another method picked later starts without smoothing.
 fn with_default_method(f: Fill) -> Fill {
     let mut edited = f.clone();
     if let Fill::Gradient { stops, interpolation, .. } = &mut edited {
         *interpolation = Some(Box::new(GradientInterpolation::new(gradient_bake::Method::Smooth.name(), 0.0, stops.clone())));
     }
-    source::rebake(edited, &f, &f)
+    source::rebake_layer(edited, &f, &f)
 }
 
 /// Invalid ratios and refused tool draws leave a pending floating selection and its History untouched.
@@ -529,12 +529,17 @@ pub(crate) fn admit_create(s: &Session, id: &str, p: &Value) -> Result<()> {
         return Ok(());
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let selected = d.selected_layers();
-    // Artboard targets were not part of the Gradient tool's measured refusal.
-    if selected.iter().all(|&id| d.doc.artboard_of(id).is_none()) && selected.iter().any(|&id| d.doc.effective_locks(id).all) {
+    if lock_all_refuses(d) {
         return Err(EngineError::Other(LOCK_ALL_REFUSAL.into()));
     }
     Ok(())
+}
+
+/// Whether Lock All, on a selected layer or a group around it, makes a live Gradient drag refuse to add its layer.
+pub fn lock_all_refuses(state: &DocState) -> bool {
+    let selected = state.selected_layers();
+    // Artboard targets were not part of the Gradient tool's measured refusal.
+    selected.iter().all(|&id| state.doc.artboard_of(id).is_none()) && selected.iter().any(|&id| state.doc.effective_locks(id).all)
 }
 
 /// The shared insertion rule for a newly drawn gradient and its live canvas preview.
@@ -893,7 +898,7 @@ fn unpair(v: Vec<(f32, Color, f32)>) -> (Vec<(f32, Color)>, Vec<f32>) {
 pub fn apply_stop(f: &Fill, p: &Value, fg: [f32; 4], bg: [f32; 4]) -> Result<Fill> {
     let view = source_view(f);
     let edited = apply_stop_to(&view, f, p, fg, bg)?;
-    Ok(source::rebake(edited, &view, f))
+    Ok(source::rebake_layer(edited, &view, f))
 }
 
 /// [`apply_stop`] on `view`; `rendered` is the fill as it renders, which a new stop takes its
@@ -1161,6 +1166,10 @@ mod gradient_fill_method_tests;
 #[cfg(test)]
 #[path = "gradient_fill_mode_refusal_tests.rs"]
 mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_smooth_transparency_tests.rs"]
+mod gradient_fill_smooth_transparency_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_history_names_tests.rs"]
