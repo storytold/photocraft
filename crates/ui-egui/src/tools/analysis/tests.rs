@@ -54,11 +54,25 @@ fn count_tool_add_move_remove() {
     app.ui.tool = Tool::Count;
     down(&mut app, 20.0, 20.0, egui::Modifiers::NONE);
     up(&mut app, 20.0, 20.0);
-    down(&mut app, 50.0, 50.0, egui::Modifiers::NONE);
-    up(&mut app, 50.0, 50.0);
     let pts = |app: &PhotocraftApp| app.session.active().unwrap().doc.measurement.count_groups[0].points.clone();
-    assert_eq!(pts(&app).len(), 2);
     let past = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    // A drag from an empty spot adds one marker, where it is released (#33359).
+    let before = past(&app);
+    down(&mut app, 80.0, 30.0, egui::Modifiers::NONE);
+    mv(&mut app, 60.0, 40.0, egui::Modifiers::NONE);
+    assert_eq!(pts(&app).len(), 1, "nothing is added before the release");
+    up(&mut app, 50.0, 50.0);
+    assert_eq!(pts(&app), [[20.5, 20.5], [50.5, 50.5]]);
+    assert_eq!(past(&app), before + 1, "the drag is one step");
+    // With ⌥ held it adds nothing.
+    down(&mut app, 80.0, 30.0, egui::Modifiers::ALT);
+    up(&mut app, 120.0, 60.0);
+    assert_eq!(pts(&app).len(), 2);
+    // Escape during the drag gives the marker up.
+    down(&mut app, 80.0, 30.0, egui::Modifiers::NONE);
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    up(&mut app, 120.0, 60.0);
+    assert_eq!(pts(&app).len(), 2);
     // A release in the pixel the marker sits on sends no `count.move`: the marker and the history stay.
     let before = past(&app);
     down(&mut app, 20.0, 20.0, egui::Modifiers::NONE);
