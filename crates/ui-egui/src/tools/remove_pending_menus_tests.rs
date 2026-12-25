@@ -23,7 +23,7 @@ fn waiting_strokes_hold_the_menus_and_shortcuts_that_would_touch_them() {
     app.ui.tool = Tool::Remove;
     app.ui.tool_options.remove_after_each_stroke = false;
     testing::shown(&mut app);
-    let held = ["image.adjustments.invert", "layer.flattenImage", "select.all", "filter.blur.gaussianBlur", "edit.fill", "file.new", "view.newGuide"];
+    let held = ["image.adjustments.invert", "layer.new.layer", "select.all", "filter.blur.gaussianBlur", "edit.fill", "file.new", "view.newGuide"];
     assert!(held.iter().all(|id| is_enabled(&app, id)), "all run before a stroke waits");
     for y in [20.0, 40.0] {
         tool_event(&mut app, ToolEvent::Down { x: 12.0, y, pressure: 1.0 }, Modifiers::NONE);
@@ -35,7 +35,7 @@ fn waiting_strokes_hold_the_menus_and_shortcuts_that_would_touch_them() {
     for id in held {
         assert!(!is_enabled(&app, id), "{id} is grey");
     }
-    for id in ["edit.undo", "file.save", "view.zoomIn", "window.panel.layers"] {
+    for id in ["edit.undo", "file.close", "view.zoomIn", "window.panel.layers"] {
         assert!(is_enabled(&app, id), "{id} still runs");
     }
     // V picks Move, Shift+J steps to the next tool of Remove's own group, Q is Quick Mask.

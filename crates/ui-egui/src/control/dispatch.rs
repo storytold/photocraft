@@ -197,6 +197,12 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && app.framework.dialogs.open_dialogs().last().is_some_and(|dialog| dialog.key.as_deref() == Some(id))
         && !crate::crop_ui::blocks(app, id);
     if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
+        if crate::retouch_ui::wait::blocks(app, id) {
+            return control_error(EngineError::Automation {
+                code: AutomationErrorCode::CommandDisabled,
+                message: crate::retouch_ui::wait::ANSWER_FIRST.into(),
+            });
+        }
         let reason = "a modal dialog is open";
         return Reply::Done(json!({
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
