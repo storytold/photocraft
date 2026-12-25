@@ -103,7 +103,7 @@ fn count_groups_round_trip_through_psd() {
 fn count_groups_round_trip_through_a_flat_tiff() {
     let resources = |bytes: &[u8]| {
         let tag = photocraft_codecs::tiff_photoshop_tags(bytes).0;
-        tag.map(|r| craft_psd::tiff::resources_from_bytes(&r).unwrap().0).unwrap_or_default()
+        tag.map(|r| craft_psd::tiff::resources_from_bytes(r).unwrap().0).unwrap_or_default()
     };
     let export = |doc: &Document| crate::export(doc, "counts.tif", &crate::ExportOptions::default()).unwrap();
     for extras in [false, true] {
