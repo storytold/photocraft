@@ -1,0 +1,117 @@
+//! #28616: the Type tool's stored anti-aliasing method follows the active text layer, and new text starts with it.
+
+use craft::text::ui::type_options::TextAntiAlias;
+use eframe::App as _;
+use egui::Modifiers;
+use photocraft_doc::LayerId;
+use photocraft_doc::text::AntiAlias;
+use serde_json::json;
+
+use super::mask_replace_selection_tests::click;
+use super::{cancel, commit, text_layer, values};
+use crate::PhotocraftApp;
+use crate::state::Tool;
+
+/// One pass of the app's frame logic, which draws nothing.
+fn frame(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    let mut frame = eframe::Frame::_new_kittest();
+    let input = egui::RawInput { viewport_id: egui::ViewportId::ROOT, ..Default::default() };
+    let _ = ctx.run_logic(&input, |ctx| app.logic(ctx, &mut frame));
+}
+
+fn run(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) {
+    app.run(id, params).unwrap();
+    frame(app);
+}
+
+/// The method of new text clicked at `y`; the edit stays open.
+fn new_text(app: &mut PhotocraftApp, y: f64) -> AntiAlias {
+    click(app, 400.0, y, Modifiers::NONE);
+    let id = app.ui.text_edit.as_ref().expect("the click starts new text").layer;
+    text_layer(&app.session.active().unwrap().doc, LayerId(id)).unwrap().antialias
+}
+
+#[test]
+fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "depth": 32})).unwrap();
+    let background = app.session.active().unwrap().active_layer.unwrap().0;
+    let [none, crisp] = [("none", 100), ("crisp", 200)].map(|(method, y)| {
+        let id = app.run("type.create", json!({"text": "Abc", "size": 24, "x": 40, "y": y})).unwrap()["layer"].as_u64().unwrap();
+        app.run("type.edit", json!({"layer": id, "antialias": method})).unwrap();
+        id
+    });
+    app.ui.tool = Tool::Type;
+    run(&mut app, "layer.select", json!({"layer": background}));
+
+    // The tool's own method, Sharp, reaches new text although the engine makes Smooth text (#9938).
+    assert_eq!(new_text(&mut app, 80.0), AntiAlias::Sharp);
+    commit(&mut app);
+
+    // Activated with the Move tool, then left for the Background: the method stays, with no history state.
+    let states = |app: &PhotocraftApp| app.session.active().unwrap().history.entries().len();
+    let before = states(&app);
+    app.ui.tool = Tool::Move;
+    run(&mut app, "layer.select", json!({"layer": none}));
+    run(&mut app, "layer.select", json!({"layer": background}));
+    app.ui.tool = Tool::Type;
+    assert_eq!(values::anti_alias(&app), Some(TextAntiAlias::None), "the panel keeps the last text layer's method");
+    assert_eq!(states(&app), before);
+    assert_eq!(new_text(&mut app, 180.0), AntiAlias::None);
+
+    // A method given to the text being edited, as Type > Anti-Alias and the canvas menu do.
+    let id = app.ui.text_edit.as_ref().unwrap().layer;
+    run(&mut app, "type.antiAlias.strong", json!({"layer": id}));
+    commit(&mut app);
+    run(&mut app, "layer.select", json!({"layer": background}));
+    assert_eq!(new_text(&mut app, 280.0), AntiAlias::Strong);
+    commit(&mut app);
+
+    // Several selected layers are not measured: the stored method stays.
+    app.run("layer.select", json!({"layer": none})).unwrap();
+    run(&mut app, "layer.select", json!({"layer": crisp, "mode": "add"}));
+    assert_eq!(app.ui.tool_options.type_aa, "strong");
+
+    // A choice of the tool's own holds while the same layer stays active.
+    run(&mut app, "layer.select", json!({"layer": crisp}));
+    assert_eq!(app.ui.tool_options.type_aa, "crisp");
+    app.ui.tool_options.type_aa = "sharp".into();
+    frame(&mut app);
+    assert_eq!(app.ui.tool_options.type_aa, "sharp");
+
+    // Both Windows methods reach new text too; the stored name must not fall back to Smooth.
+    for (command, name, method, y) in
+        [("type.antiAlias.windowsLcd", "windowsLcd", AntiAlias::WindowsLcd, 380.0), ("type.antiAlias.windows", "windows", AntiAlias::Windows, 480.0)]
+    {
+        run(&mut app, command, json!({"layer": crisp}));
+        assert_eq!(app.ui.tool_options.type_aa, name);
+        run(&mut app, "layer.select", json!({"layer": background}));
+        assert_eq!(app.ui.tool_options.type_aa, name);
+        assert_eq!(new_text(&mut app, y), method);
+        frame(&mut app);
+        assert_eq!(app.ui.tool_options.type_aa, name, "the new layer keeps the followed method");
+        commit(&mut app);
+        run(&mut app, "layer.select", json!({"layer": crisp}));
+    }
+}
+
+/// New text that leaves no layer makes the layer before it active again, which keeps a chosen preset (#31404): that
+/// return must not give the tool the layer's method.
+#[test]
+fn cancelled_text_under_a_chosen_preset_keeps_the_tools_method() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    run(&mut app, "file.new", json!({"width": 800, "height": 600}));
+    run(&mut app, "type.create", json!({"text": "Abc", "size": 24, "x": 40, "y": 100}));
+    app.ui.tool = Tool::Type;
+    app.ui.tool_options.type_aa = "none".into();
+    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, "Body Text 12 pt"));
+    frame(&mut app);
+
+    assert_eq!(new_text(&mut app, 280.0), AntiAlias::None);
+    frame(&mut app);
+    cancel(&mut app);
+    frame(&mut app);
+    assert_eq!(app.ui.tool_options.type_aa, "none");
+    assert!(crate::type_tool::chosen_preset::in_force(&app));
+}
