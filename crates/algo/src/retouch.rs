@@ -460,6 +460,27 @@ pub fn local_blur3x3(
     let mut out = vec![0.0f32; stride * oh];
     let row = |(oy, dst): (usize, &mut [f32])| {
         let y = y0 + oy;
+        // Colour with alpha last, all neighbours inside `bounds`: the loop below in the same order
+        // of operations, without its clamps and checks per sample.
+        if ch == 4 && alpha == Some(3) && y > by0 && y + 1 < by1 && x0 > bx0 && x1 < bx1 {
+            let line = |y: usize| data[(y * w + x0 - 1) * 4..(y * w + x1 + 1) * 4].as_chunks::<4>().0;
+            let rows = [line(y - 1), line(y), line(y + 1)];
+            for (ox, px) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mut sum = [0.0f32; 4];
+                for (src, wy) in rows.iter().zip(WEIGHTS) {
+                    for (s, wx) in src[ox..ox + 3].iter().zip(WEIGHTS) {
+                        let k = wy * wx * s[3];
+                        for (d, v) in sum.iter_mut().zip([k * s[0], k * s[1], k * s[2], k]) {
+                            *d += v;
+                        }
+                    }
+                }
+                let [r, g, b, a] = sum;
+                let own = rows[1][ox + 1];
+                *px = if a > 1e-6 { [r / a, g / a, b / a, a] } else { [own[0], own[1], own[2], a] };
+            }
+            return;
+        }
         for (ox, px) in dst.chunks_exact_mut(ch).enumerate() {
             let x = x0 + ox;
             for (dy, wy) in WEIGHTS.iter().enumerate() {
