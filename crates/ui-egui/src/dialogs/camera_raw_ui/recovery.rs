@@ -8,6 +8,10 @@
 //! changes back into the dialog as unsaved changes; Discard removes the record; Not Now keeps it for the next start.
 //! Nothing here writes a sidecar or moves a file: only Done and Open do, once the user chooses them. A photo whose file
 //! or saved settings changed since the record was made gets nothing back, and the user is told.
+//!
+//! The record is a file like any other: it may be cut short or damaged. One that can't be read is renamed where it
+//! is, never removed or written over, and a notice names the file; the review that is open is then recorded as usual.
+//! Settings read from a record are held to the limits a sidecar's are ([`photocraft_io::camera_raw_xmp::conform`]).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -28,6 +32,8 @@ const MAX_BYTES: u64 = 64 << 20;
 /// The record is written at most this often.
 const EVERY: Duration = Duration::from_secs(1);
 const VERSION: u32 = 1;
+/// How many records that could not be read are kept set aside under names of their own.
+const ASIDE_NAMES: u32 = 1000;
 
 /// One photo's unsaved changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,7 +78,8 @@ struct RecordRef<'a> {
 pub(crate) struct Recovery {
     /// An earlier run's record has been taken in, as is done once.
     adopted: bool,
-    /// The record can't be kept in this run: an earlier one could not be read or set aside, and is not written over.
+    /// The record can't be kept in this run: an earlier one could neither be read nor set aside, and is not written
+    /// over.
     blocked: bool,
     /// The question has been asked in this run.
     asked: bool,
@@ -107,7 +114,55 @@ fn read(path: &Path) -> Result<Vec<Photo>, String> {
     if record.version != VERSION {
         return Err(format!("record version {} is not known", record.version));
     }
-    Ok(record.photos)
+    let mut photos = record.photos;
+    // The settings are put back into the dialog: they pass the limits a sidecar's settings pass when it is loaded.
+    for photo in &mut photos {
+        if let Some(edited) = &mut photo.settings {
+            for settings in [&mut edited.from, &mut edited.to] {
+                photocraft_io::camera_raw_xmp::conform(settings).map_err(|error| format!("{}: {error}", photo.name))?;
+            }
+        }
+    }
+    Ok(photos)
+}
+
+/// Renames the record at `path` to the first free `<name>.unreadable-<n>.json` beside it, and says which. No file is
+/// replaced: a name that is taken is passed over.
+fn set_aside(path: &Path) -> Result<PathBuf, String> {
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).ok_or("the record has no name")?;
+    for n in 1..=ASIDE_NAMES {
+        let aside = path.with_file_name(format!("{stem}.unreadable-{n}.json"));
+        match photocraft_format::rename_noreplace(path, &aside) {
+            Ok(()) => return Ok(aside),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("no free name to set it aside under".into())
+}
+
+/// The record `file` of `dir`. One that can't be read is set aside ([`set_aside`]) and reads as no record, with a
+/// notice for the user in `said`; `Err` when it could not be set aside either, and so is still where it was.
+fn read_or_set_aside(dir: &Path, file: &str, said: &mut Vec<String>) -> Result<Vec<Photo>, String> {
+    let path = dir.join(file);
+    let error = match read(&path) {
+        Ok(photos) => return Ok(photos),
+        Err(error) => error,
+    };
+    match set_aside(&path) {
+        Ok(aside) => {
+            log::warn!("{}: the unsaved RAW Develop changes of an earlier run could not be read ({error}); set aside as {}", path.display(), aside.display());
+            said.push(crate::i18n::fmt(
+                tl!("The unsaved RAW Develop changes of an earlier run could not be read, and were set aside as {file}: {error}"),
+                &[("file", &aside.to_string_lossy()), ("error", &error)],
+            ));
+            Ok(Vec::new())
+        }
+        Err(not_moved) => {
+            log::warn!("{}: the unreadable record could not be set aside: {not_moved}", path.display());
+            Err(error)
+        }
+    }
 }
 
 /// Writes `photos` at `path`, or removes the file when there are none.
@@ -126,7 +181,8 @@ fn write(path: &Path, photos: &[Photo]) -> Result<(), String> {
 }
 
 /// The private folder, once what an earlier run left there has joined the offered record: the open review's record is
-/// then free to be written. `None` where nothing is kept, or when the earlier record could not be set aside.
+/// then free to be written. A record of an earlier run that can't be read is set aside first, so it is in nobody's
+/// way and nothing of it is lost. `None` where nothing is kept, or when such a record could not be set aside.
 fn folder(app: &mut PhotocraftApp) -> Option<PathBuf> {
     let dir = app.services.raw_review_recovery.clone()?;
     if app.raw_recovery.blocked {
@@ -136,9 +192,10 @@ fn folder(app: &mut PhotocraftApp) -> Option<PathBuf> {
         return Some(dir);
     }
     app.raw_recovery.adopted = true;
+    let mut said = Vec::new();
     let adopted = (|| {
-        let mut offered = read(&dir.join(OFFERED))?;
-        let left = read(&dir.join(LIVE))?;
+        let mut offered = read_or_set_aside(&dir, OFFERED, &mut said)?;
+        let left = read_or_set_aside(&dir, LIVE, &mut said)?;
         if !left.is_empty() {
             // The later record of a photo is the one kept.
             offered.retain(|old| !left.iter().any(|new| same_path(&new.path, &old.path)));
@@ -148,6 +205,9 @@ fn folder(app: &mut PhotocraftApp) -> Option<PathBuf> {
         }
         Ok::<_, String>(offered)
     })();
+    for message in said {
+        crate::notices::error(app, message);
+    }
     match adopted {
         Ok(offered) => {
             app.raw_recovery.offered = offered;

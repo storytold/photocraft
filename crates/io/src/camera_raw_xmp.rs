@@ -292,6 +292,25 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
     Ok(report)
 }
 
+/// Holds settings that did not come through [`load`] (a record the app kept of unsaved edits, not a sidecar) to
+/// what [`load`] gives: each scalar is clamped to its slider range, as a sidecar's is. Fails, with `params` as they
+/// were, on a scalar that is not a finite number or a point curve [`load`] would not apply.
+pub fn conform(params: &mut CameraRaw) -> Result<(), String> {
+    let mut next = params.clone();
+    for (name, field, lo, hi) in SCALARS {
+        let value = field(&mut next);
+        if !value.is_finite() {
+            return Err(format!("{name} is not a number"));
+        }
+        *value = value.clamp(*lo, *hi);
+    }
+    for (name, field) in CURVES {
+        validate_curve(field(&mut next)).map_err(|e| format!("{name}: {e}"))?;
+    }
+    *params = next;
+    Ok(())
+}
+
 /// The XMP toolkit [`save`] names on `x:xmpmeta`.
 const TOOLKIT: &str = "PhotoCraft";
 
@@ -573,6 +592,31 @@ mod tests {
         let r = load(&mut p, xmp).unwrap();
         assert_eq!((p.exposure, p.contrast, p.clarity), (-5.0, 40.0, 0.0));
         assert_eq!(r, LoadReport { applied: 1, ignored: vec!["Clarity2012".into()], crop: None, marks: Marks::default() });
+    }
+
+    #[test]
+    fn conform_gives_what_a_sidecar_with_the_same_values_loads_as() {
+        // In range: nothing changes.
+        let fine = cr! { exposure: 0.5, sharpen_radius: 1.2, point_curve: vec![[0.0, 0.0], [128.0, 140.0], [255.0, 255.0]]};
+        let mut p = fine.clone();
+        conform(&mut p).unwrap();
+        assert_eq!(p, fine);
+        // Out of range: the slider's limit, as `load` clamps a sidecar's value.
+        let mut p = cr! { exposure: -9.0, contrast: 400.0, sharpen_radius: 0.0, curve_splits: [-1.0, 50.0, 101.0]};
+        conform(&mut p).unwrap();
+        assert_eq!((p.exposure, p.contrast, p.sharpen_radius, p.curve_splits), (-5.0, 100.0, 0.5, [0.0, 50.0, 100.0]));
+        // Not a number, or a curve `load` would not apply: refused, and nothing is changed.
+        for bad in [
+            cr! { contrast: 400.0, exposure: f32::NAN},
+            cr! { contrast: 400.0, hsl_lum: [0.0, 0.0, 0.0, f32::INFINITY, 0.0, 0.0, 0.0, 0.0]},
+            cr! { contrast: 400.0, point_curve_red: vec![[10.0, 10.0]]},
+            cr! { contrast: 400.0, point_curve: vec![[0.0, 0.0], [300.0, 255.0]]},
+            cr! { contrast: 400.0, point_curve_blue: vec![[0.0, 0.0], [f32::NAN, 255.0]]},
+        ] {
+            let mut p = bad.clone();
+            assert!(conform(&mut p).is_err(), "{bad:?}");
+            assert_eq!(p.contrast, 400.0);
+        }
     }
 
     #[test]

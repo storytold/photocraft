@@ -340,18 +340,144 @@ fn a_later_record_of_a_photo_replaces_the_offered_one() {
     assert!(!shoot.folder().join(LIVE).exists());
 }
 
+/// The files of the private folder, in name order.
+fn kept_files(shoot: &Shoot) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(shoot.folder()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    files.sort();
+    files
+}
+
+/// The record `file` as JSON, changed by `change` and written back.
+fn rewrite(shoot: &Shoot, file: &str, change: impl FnOnce(&mut Value)) {
+    let path = shoot.folder().join(file);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut record);
+    std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
 #[test]
-fn an_unreadable_record_is_left_as_it_is() {
+fn an_unreadable_record_is_set_aside_under_another_name_and_recovery_goes_on() {
     let (shoot, mut app, ctx) = Shoot::new("unreadable", 1);
     std::fs::create_dir_all(shoot.folder()).unwrap();
     std::fs::write(shoot.folder().join(LIVE), b"{ not a record").unwrap();
     super::offer(&mut app);
-    assert!(!asked(&app));
-    assert!(app.ui.notices.len() == 1 && app.raw_recovery.blocked, "the user is told");
+    assert!(!asked(&app), "there is nothing to offer");
+    let aside = shoot.folder().join("review.unreadable-1.json");
+    assert_eq!(kept_files(&shoot), ["review.unreadable-1.json"], "the record has another name");
+    assert_eq!(std::fs::read(&aside).unwrap(), b"{ not a record", "and is as it was");
+    assert_eq!(app.ui.notices.len(), 1, "the user is told once: {:?}", app.ui.notices);
+    assert!(app.ui.notices[0].title.contains(&*aside.to_string_lossy()), "the notice names the file: {}", app.ui.notices[0].title);
+    assert!(!app.raw_recovery.blocked);
+
+    // This run's review is recorded as any other.
     shoot.review(&mut app, &ctx);
     ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
     super::save(&mut app);
-    assert_eq!(std::fs::read(shoot.folder().join(LIVE)).unwrap(), b"{ not a record", "it is not written over");
+    assert_eq!(shoot.record(LIVE).len(), 1);
+    assert_eq!(app.ui.notices.len(), 1, "nothing more is said");
+    drop(app);
+
+    // It crashes, and its record is damaged too: the earlier set-aside file is not written over, and the offered
+    // record beside it is still offered.
+    std::fs::rename(shoot.folder().join(LIVE), shoot.folder().join(OFFERED)).unwrap();
+    std::fs::write(shoot.folder().join(LIVE), b"[1, 2").unwrap();
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert!(asked(&app) && app.raw_recovery.offered.len() == 1, "what can be read is offered");
+    assert_eq!(kept_files(&shoot), [OFFERED, "review.unreadable-1.json", "review.unreadable-2.json"]);
+    assert_eq!(std::fs::read(&aside).unwrap(), b"{ not a record");
+    assert_eq!(std::fs::read(shoot.folder().join("review.unreadable-2.json")).unwrap(), b"[1, 2");
+    drop(app);
+
+    // An offered record that can't be read is set aside the same way, and a record of a version not known is one.
+    std::fs::write(shoot.folder().join(OFFERED), br#"{"version": 99, "photos": []}"#).unwrap();
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert!(!asked(&app) && !app.raw_recovery.blocked);
+    assert_eq!(kept_files(&shoot), ["offered.unreadable-1.json", "review.unreadable-1.json", "review.unreadable-2.json"]);
+    assert_eq!(std::fs::read(shoot.folder().join("offered.unreadable-1.json")).unwrap(), br#"{"version": 99, "photos": []}"#);
+    shoot.untouched();
+}
+
+#[test]
+fn settings_of_a_record_pass_the_limits_a_sidecar_passes() {
+    // Past a slider's range: put back at the limit, as the value of a sidecar is when it is loaded.
+    let shoot = Shoot::crashed("limits");
+    rewrite(&shoot, LIVE, |record| record["photos"][0]["settings"]["to"]["exposure"] = json!(99.0));
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    assert!(asked(&app));
+    super::reopen(&mut app);
+    assert_eq!(kept(&app, 0), Some(exposure(5.0)));
+    let mut sidecar = CameraRaw::default();
+    xmp::load(&mut sidecar, xmp::save(&exposure(99.0)).as_bytes()).unwrap();
+    assert_eq!(kept(&app, 0), Some(sidecar), "a sidecar with that value loads as the same settings");
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert_eq!(shown(&app).exposure, 5.0);
+    drop(app);
+
+    // A curve no sidecar is given: the record can't be read. Nothing of it reaches the dialog, and it is set aside
+    // whole. (A value that is no number is no JSON, and is refused with the file.)
+    let shoot = Shoot::crashed("limits-curve");
+    rewrite(&shoot, LIVE, |record| record["photos"][0]["settings"]["to"]["pointCurve"] = json!([[10.0, 10.0]]));
+    let damaged = std::fs::read(shoot.folder().join(LIVE)).unwrap();
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    assert!(!asked(&app) && app.raw_recovery.offered.is_empty());
+    assert_eq!(kept_files(&shoot), ["review.unreadable-1.json"]);
+    assert_eq!(std::fs::read(shoot.folder().join("review.unreadable-1.json")).unwrap(), damaged);
+    assert!(app.ui.notices.len() == 1 && app.ui.notices[0].title.contains("IMG_0000.nef"), "the notice says which photo's settings: {:?}", app.ui.notices);
+    shoot.review(&mut app, &ctx);
+    assert_eq!(shown(&app), CameraRaw::default());
+    shoot.untouched();
+}
+
+#[test]
+fn reopen_opens_the_photos_that_are_found_and_keeps_the_record_of_a_missing_one() {
+    let shoot = Shoot::crashed("missing");
+    // The second photo (four stars and a label) is on a card that is not in the reader.
+    let away = shoot.dir.join("IMG_0001.away");
+    std::fs::rename(&shoot.raws[1], &away).unwrap();
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    assert!(asked(&app));
+    super::reopen(&mut app);
+    assert_eq!(app.raw_shelf.len(), 2, "the two photos that are there open");
+    assert_eq!(kept(&app, 0), Some(exposure(0.5)));
+    assert!(app.raw_shelf[1].raw.path.as_deref() == Some(shoot.raws[2].as_str()) && app.raw_shelf[1].raw.trash);
+    let missing: Vec<_> = app.ui.notices.iter().filter(|notice| notice.title.contains("were not found")).collect();
+    assert_eq!(missing.len(), 1, "one notice: {:?}", app.ui.notices);
+    assert_eq!(missing[0].lines, vec![shoot.raws[1].clone()], "it names the photo");
+    assert!(!Path::new(&shoot.raws[1]).exists() && !Path::new(&sidecar_path(&shoot.raws[1])).exists(), "nothing is made in its place");
+
+    // The dialog's own record takes over the two; the missing photo's changes stay offered.
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    super::save(&mut app);
+    assert_eq!(shoot.record(LIVE).len(), 2);
+    let offered = shoot.record(OFFERED);
+    assert_eq!(offered.iter().map(|photo| photo.path.as_str()).collect::<Vec<_>>(), [shoot.raws[1].as_str()]);
+    assert!(offered[0].rating == 4 && offered[0].label.is_some());
+    done(&mut app, &ctx).unwrap();
+    assert_eq!(shoot.record(OFFERED).len(), 1, "Done saves the photos of the dialog, and leaves the other's record");
+    drop(app);
+
+    // The next start offers it again. With the photo still away, Reopen opens nothing and keeps the record.
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert!(asked(&app) && app.raw_recovery.offered.len() == 1);
+    super::reopen(&mut app);
+    assert!(app.raw_shelf.is_empty() && app.session.documents().is_empty());
+    assert_eq!(shoot.record(OFFERED).len(), 1);
+    drop(app);
+
+    // Once it is back, it gets its rating and label.
+    std::fs::rename(&away, &shoot.raws[1]).unwrap();
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert_eq!(app.raw_shelf.len(), 1);
+    assert_eq!(app.raw_shelf[0].raw.marks.rating, 4);
+    assert!(app.raw_shelf[0].raw.marks.label.is_some());
 }
 
 #[test]

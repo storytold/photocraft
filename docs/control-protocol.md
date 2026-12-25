@@ -831,7 +831,10 @@ a second. Done, Open and Cancel remove that record; a crash or a quit leaves it.
 once whether to reopen those photos: Reopen opens them and puts the changes back as unsaved changes,
 Discard removes the record, Not Now keeps it. Nothing is written beside a photo and no file moves
 until Done or Open. A photo whose file, or whose saved settings, rating or label, changed since gets
-nothing back and keeps its record. A control or MCP request is never asked.
+nothing back and keeps its record. A record that can't be read is renamed where it is
+(`review.unreadable-<n>.json`, `offered.unreadable-<n>.json`), never removed or written over, and a
+notice names the file; settings read from a record are held to the slider ranges a sidecar's are.
+A control or MCP request is never asked.
 
 Imported PSD Camera Raw filters whose processing settings are all mapped or neutral use this
 same editor. `params.__cameraRawPsd` is reserved import/export metadata: preserve it when editing
