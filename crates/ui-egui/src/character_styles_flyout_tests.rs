@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use craft::behavior::Selection;
 use craft::settings::testing::MemoryFiles;
 use craft::ui::menu::PanelRow;
 use egui::Key;
@@ -18,8 +19,10 @@ type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 const LOAD: &str = "Load Default Type Styles";
 const SAVE: &str = "Save Default Type Styles";
+const LOAD_FILE: &str = "Load Character Styles…";
 /// The panel's own entries, in order.
-const ENTRIES: [&str; 8] = ["New Character Style", "Style Options…", "Duplicate Style", "Delete Style", "Redefine Style", "Clear Override", LOAD, SAVE];
+const ENTRIES: [&str; 9] =
+    ["New Character Style", "Style Options…", "Duplicate Style", "Delete Style", "Redefine Style", LOAD_FILE, "Clear Override", LOAD, SAVE];
 
 /// The app with `panel` in a window of its own. With `document`, it holds a type layer in the style "Loud" with a size
 /// of its own.
@@ -80,7 +83,7 @@ fn the_entries_come_in_order_before_the_docks_own() {
     let mut h = harness("characterStyles", true);
     let rows = crate::panels::panel_docking::customized_rows(h.state(), "characterStyles");
     let groups: Vec<usize> = rows.split(|row| matches!(row, PanelRow::Separator)).map(<[_]>::len).collect();
-    assert_eq!(groups, [2, 3, 1, 2], "a separator between the groups");
+    assert_eq!(groups, [2, 4, 1, 2], "a separator between the groups");
     open_menu(&mut h);
     let shown: Vec<String> = entries(&h, ENTRIES[0]).into_iter().map(|(label, _)| label).collect();
     assert_eq!(shown[..ENTRIES.len()], ENTRIES);
@@ -95,6 +98,21 @@ fn without_a_document_the_panels_own_entries_are_greyed() {
     open_menu(&mut h);
     let own = &entries(&h, ENTRIES[0])[..ENTRIES.len()];
     assert!(own.iter().all(|(_, enabled)| !enabled), "{own:?}");
+}
+
+#[test]
+fn with_several_styles_selected_the_load_and_save_entries_are_greyed() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("characterStyles", true);
+    h.state_mut().run("type.characterStyle.new", json!({"name": "Quiet", "attrs": {"size": 8}, "fromSelection": false})).unwrap();
+    let ids: Vec<u64> = h.state().session.active().unwrap().doc.text_styles.character.iter().map(|style| u64::from(style.id)).collect();
+    h.state_mut().ui.type_panels.style_selection[0] = Selection::new(ids.clone(), Some(ids[0]), Some(ids[0]));
+    h.run_steps(4);
+    open_menu(&mut h);
+    let greyed: Vec<String> = entries(&h, ENTRIES[0]).into_iter().filter(|(_, enabled)| !enabled).map(|(label, _)| label).collect();
+    for entry in [LOAD_FILE, LOAD, SAVE] {
+        assert!(greyed.iter().any(|label| label == entry), "{entry}: {greyed:?}");
+    }
 }
 
 #[test]
@@ -122,12 +140,22 @@ fn every_enabled_entry_does_something() {
     h.key_press(Key::Escape);
     h.run_steps(6);
 
-    let steps = |h: &AppHarness| h.state().session.active().unwrap().history.entries().len();
+    // Changes to the list of styles add no history step (#27593), so the list counts too.
+    let state = |h: &AppHarness| {
+        let active = h.state().session.active().unwrap();
+        let list: Vec<_> = active.doc.text_styles.character.iter().map(|style| (style.name.clone(), style.attrs.clone())).collect();
+        (list, active.history.entries().len())
+    };
     for entry in ["New Character Style", "Duplicate Style", "Delete Style", "Redefine Style", "Clear Override"] {
         let mut h = harness("characterStyles", true);
-        let before = steps(&h);
+        let before = state(&h);
         pick(&mut h, entry);
-        assert!(steps(&h) > before, "{entry}: {}", h.state().ui.status);
+        if entry == "Delete Style" {
+            // It asks first (#27579).
+            h.get_by_role_and_label(Role::Button, "Yes").click();
+            h.run_steps(6);
+        }
+        assert!(state(&h) != before, "{entry}: {}", h.state().ui.status);
     }
     pick(&mut h, "Style Options…");
     assert!(h.state().ui.type_panels.options.is_some());

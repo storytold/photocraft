@@ -7,16 +7,20 @@ use craft::text::ui::style_panel::{TextStyleAction, TextStyleCommand, TextStyleK
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
+use photocraft_engine::type_styles_cmds::LOAD_CHARACTER_STYLES;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
+use crate::dialogs::delete_character_styles_prompt;
 
 /// The Type menu's commands that the Character Styles panel menu lists as well.
 const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.loadDefaultTypeStyles", "type.saveDefaultTypeStyles"];
+/// The engine commands among the Character Styles panel menu's rows.
+const ENGINE_ROWS: [&str; 3] = [LOAD_CHARACTER_STYLES, DEFAULT_TYPE_STYLES[0], DEFAULT_TYPE_STYLES[1]];
 
 /// The Character Styles panel menu's rows, in the reference application's groups (#27590). Rename Style (#27589) goes
-/// after Delete Style and Load Character Styles… (#27577) after Redefine Style.
+/// after Delete Style.
 pub(crate) fn character_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     let command = |command: TextStyleCommand| PanelRow::Command(command.into());
     let mut rows = vec![
@@ -26,6 +30,7 @@ pub(crate) fn character_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
         command(TextStyleCommand::Duplicate),
         command(TextStyleCommand::Delete),
         command(TextStyleCommand::Redefine),
+        PanelRow::Labelled(tl!("Load Character Styles…").to_string().into(), CommandRef::new(LOAD_CHARACTER_STYLES)),
         PanelRow::Separator,
         command(TextStyleCommand::ClearOverride),
         PanelRow::Separator,
@@ -34,11 +39,13 @@ pub(crate) fn character_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     rows
 }
 
-/// The states of the [`DEFAULT_TYPE_STYLES`] rows, as the Type menu greys them; the panel publishes the other rows' own.
+/// The states of the [`ENGINE_ROWS`]: as the command is, and off while several styles are selected. The panel publishes
+/// the other rows' own.
 pub(crate) fn character_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    let enabled = DEFAULT_TYPE_STYLES.map(|id| crate::menus::is_enabled(app, id));
+    let several = app.ui.type_panels.style_selection[0].items.len() > 1;
+    let enabled = ENGINE_ROWS.map(|id| !several && crate::menus::is_enabled(app, id));
     derived_states(app, name, &enabled, || {
-        DEFAULT_TYPE_STYLES.into_iter().zip(enabled).map(|(id, on)| (CommandRef::new(id), CommandState::new().enabled(on))).collect()
+        ENGINE_ROWS.into_iter().zip(enabled).map(|(id, on)| (CommandRef::new(id), CommandState::new().enabled(on))).collect()
     })
 }
 
@@ -92,7 +99,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             let mut p = tgt.clone();
             p["id"] = json!(id);
             p["clearOverrides"] = json!(clear_overrides);
-            super::run(app, &format!("{prefix}.apply"), p);
+            // A named style clicked in a text edit is part of Edit Type Layer, also as its first step (#27592).
+            if super::run(app, &format!("{prefix}.apply"), p).is_some() && !paragraph && id != 0 {
+                crate::type_tool::name_edit_history(app);
+            }
         }
         Some(TextStyleAction::ClearOverride) => {
             super::run(app, &format!("{prefix}.clearOverride"), tgt.clone());
@@ -114,6 +124,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::Duplicate(id)) => {
             super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
         }
+        // Deleting a character style asks first (#27579).
+        Some(TextStyleAction::Delete(id)) if !paragraph => delete_character_styles_prompt::request(app, &[id]),
+        Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
         Some(TextStyleAction::Delete(id)) => {
             super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
             app.ui.type_panels.options = None;
@@ -146,3 +159,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "character_styles_edit_history_tests.rs"]
+mod character_styles_edit_history_tests;
