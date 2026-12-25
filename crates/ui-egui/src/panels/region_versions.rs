@@ -274,6 +274,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // The Perspective Crop quad is drawn, reshaped and dropped without a command (#27203).
                 crate::perspective_crop_ui::info_hint(app),
                 crate::perspective_crop_ui::info_values(app).map(|values| (values.angle.to_bits(), values.size.map(|size| size.map(f64::to_bits)))),
+                // The colour cells empty at an Eyedropper press and fill at its release, without a move (#27175).
+                super::info::eyedropper_samples(app),
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
