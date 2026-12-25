@@ -166,6 +166,8 @@ impl PhotocraftApp {
     /// Shared UI body.
     pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // What the logic tick left of a type edit, for the input of every window this pass shows (#28596).
+        type_tool::note_text_edit_open(self, &ctx);
         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
         // only this phase counts toward settling.
         #[cfg(not(target_arch = "wasm32"))]

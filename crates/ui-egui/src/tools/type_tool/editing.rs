@@ -95,11 +95,12 @@ fn text_edit_open_key() -> egui::Id {
 }
 
 /// Notes whether a type edit is open with no dialog in front, for [`WindowKeypadEnter`]'s [`drop_ctrl_shift_deletes`]:
-/// the main window's hook reads the app's state, a document window's plugin has only the context. The edit and the
+/// the main window's hook reads the app's state, the plugin of the other windows has only the context. The edit and the
 /// dialogs are the app's, not a window's, so one record serves every window, the editor's and the others alike. A
-/// document window is an immediate viewport: its input hook runs as its pass begins, inside the main window's pass, after
-/// whatever that pass has done to the edit or the dialogs so far (the logic tick, the canvas, the dialogs, an earlier
-/// window). So `canvas::extra_windows` notes it right before it shows each window.
+/// document window or a floating panel's window is an immediate viewport: its input hook runs as its pass begins, inside
+/// the main window's pass, after whatever that pass has done to the edit or the dialogs so far. So the state is noted as
+/// the pass goes: `PhotocraftApp::ui_frame` as it starts (after the logic tick), `panel_docking::show` before the dock and
+/// `panel_docking::body` after each panel, and `canvas::extra_windows` right before it shows each document window.
 pub(crate) fn note_text_edit_open(app: &PhotocraftApp, ctx: &egui::Context) {
     record_text_edit_open(ctx, app.ui.text_edit.is_some() && !app.dialog_open());
 }
@@ -119,8 +120,9 @@ pub(crate) fn clear_editor_keyboard(ctx: &egui::Context) {
 }
 
 /// [`keypad_enter_commits`] (while the editor has the keyboard) and [`drop_ctrl_shift_deletes`] (while a type edit is
-/// open and no dialog is in front, [`note_text_edit_open`]) for the document windows: the app's `raw_input_hook` runs for the main window only
-/// (#16897). It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes the keys.
+/// open and no dialog is in front, [`note_text_edit_open`]) for the document windows and the floating panels' windows: the
+/// app's `raw_input_hook` runs for the main window only (#16897). It must be added ahead of the runtime's plugin
+/// (`app::framework::install`), whose input hook routes the keys.
 pub(crate) struct WindowKeypadEnter;
 
 impl egui::Plugin for WindowKeypadEnter {

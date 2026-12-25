@@ -223,6 +223,34 @@ fn keys_pressed_in_a_panel_window_run_photocrafts_shortcuts() {
     assert_eq!(layers(&desktop), before, "⌘Z in the Layers window undoes");
 }
 
+/// #28596: with every document docked, Ctrl+Shift+Backspace and Ctrl+Shift+Delete pressed in a floating panel's window do
+/// nothing while text is edited, and reach the shortcuts again in the first input after the edit ended.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn ctrl_shift_deletes_in_a_panel_window_do_nothing_while_text_is_edited() {
+    const CTRL_SHIFT: Modifiers = Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE };
+    let mut desktop = Desktop::new(app_with_document());
+    let ctx = desktop.h.ctx.clone();
+    desktop.h.state_mut().run("type.create", json!({"text": "ONE", "x": 5, "y": 30, "size": 24, "color": "#000000"})).unwrap();
+    let viewport = desktop.float_and_focus("layers");
+    crate::type_tool::edit_active(desktop.h.state_mut(), &ctx).unwrap();
+    let state = |desktop: &Desktop| {
+        let st = desktop.h.state().session.active().unwrap();
+        (st.revision, st.history.past_len())
+    };
+    let before = state(&desktop);
+    for key in [Key::Backspace, Key::Delete] {
+        // The first key comes in the first input after the edit opened.
+        desktop.key(viewport, key, CTRL_SHIFT);
+        assert!(desktop.h.state().ui.text_edit.is_some(), "{key:?}: still editing");
+        assert_eq!(state(&desktop), before, "{key:?} in the Layers window");
+    }
+    crate::type_tool::cancel(desktop.h.state_mut());
+    let ended = state(&desktop);
+    desktop.key(viewport, Key::Backspace, CTRL_SHIFT);
+    assert_ne!(state(&desktop), ended, "outside the edit the chord fills the layer");
+}
+
 /// #26467: clicking a control in a native floating panel must not steal the main shell's
 /// screen-mode shortcuts. The same document-wide commands work back in the main window.
 #[test]

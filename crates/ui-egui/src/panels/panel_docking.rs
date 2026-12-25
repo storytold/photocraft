@@ -805,6 +805,8 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crat
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let Some(entry) = registry::entry(id) else { return };
     (entry.body)(app, ui);
+    // A body can start or end a type edit (the canvas is one): the panel windows shown after it read the new state (#28596).
+    crate::type_tool::note_text_edit_open(app, ui.ctx());
 }
 
 /// Draws the workspace, the canvas included, in the room `ui` has left. Shift+Tab usually keeps
@@ -818,6 +820,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 /// once, when it commits: the area's `edit` says whether its gesture is still running.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
     let ctx = ui.ctx().clone();
+    // The floating panel windows' input hooks run as the area shows them: what the pass did to a type edit so far (#28596).
+    crate::type_tool::note_text_edit_open(app, &ctx);
     let workspace = app.ui.docking.clone();
     let locked = app.workspaces.set.locked;
     let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels;
