@@ -547,6 +547,7 @@ fn smart_object_records_smart_filter() {
                 warp: None,
                 stack_mode: None,
                 interpolation: Default::default(),
+                drawn_interpolation: None,
                 perspective: None,
             }),
         );
@@ -967,4 +968,23 @@ fn displace_at_zero_scale_leaves_the_pixels_bit_for_bit() {
             }
         }
     }
+}
+
+/// Blur More shares Custom's convolution but not its measured whole-number division (#27886): a
+/// corner sample of 7 still counts for half a level, which rounds up.
+#[test]
+fn blur_more_keeps_the_exact_division_of_its_matrix() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 5, "height": 5, "background": "black"})).unwrap();
+    s.edit("dot", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.fill_rect(photocraft_geom::Rect::new(2, 2, 3, 3), &[7.0 / 255.0, 7.0 / 255.0, 7.0 / 255.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("filter.blur.blurMore", json!({})).unwrap();
+    let state = s.active().unwrap();
+    let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
+    let level = |x: i32, y: i32| (surface.pixel(x, y)[0] * 255.0).round();
+    assert_eq!([level(1, 1), level(2, 1), level(2, 2)], [1.0; 3], "7, 14 and 14 fourteenths of a level");
 }

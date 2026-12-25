@@ -1,7 +1,7 @@
 use craft::behavior::EditEvents;
 use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::TransformEdit;
-use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
+use craft::imaging::ui::warp::{CylinderValues, WarpEdit, WarpMesh};
 
 use super::begin::warps_type;
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
@@ -53,7 +53,7 @@ impl GridSelection {
 /// cancelled drag puts back, is none.
 pub(super) fn set_warp(app: &mut PhotocraftApp, warp: Warp) {
     let nudged = nudged(app);
-    write_warp(app, warp, nudged, false, None);
+    write_warp(app, warp, nudged, false, None, None);
 }
 
 /// How far the arrow keys moved the session's warp.
@@ -69,7 +69,7 @@ fn nudged(app: &PhotocraftApp) -> Vec2 {
 /// [`set_warp`] for a warp that has no edits: its own grid is what later edits are told from. The arrow keys' move stays.
 pub(super) fn set_flat_warp(app: &mut PhotocraftApp, warp: Warp) {
     let (flat, nudged) = (warp.to_mesh(1, 1), nudged(app));
-    write_warp(app, warp, nudged, false, Some(flat));
+    write_warp(app, warp, nudged, false, Some(flat), None);
 }
 
 /// [`set_warp`] for Reset, which takes the arrow keys' move back too: an edit also when the warp opened with the very grid
@@ -78,11 +78,13 @@ pub(super) fn set_flat_warp(app: &mut PhotocraftApp, warp: Warp) {
 pub(super) fn set_reset_warp(app: &mut PhotocraftApp, warp: Warp) {
     let on_type = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map_or_else(|| warps_type(app), |w| w.on_type);
     let flat = (!on_type).then(|| warp.to_mesh(1, 1));
-    write_warp(app, warp, Vec2::ZERO, true, flat);
+    write_warp(app, warp, Vec2::ZERO, true, flat, None);
 }
 
-/// The one place the warp glue writes the session's warp; `nudged` is the whole move of the arrow keys.
-fn write_warp(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2, reset: bool, flat: Option<BezierMesh>) {
+/// The one place the warp glue writes the session's warp; `nudged` is the whole move of the arrow keys and of drags
+/// inside a preset. `shown` is the mesh the grid proposed, moved: kept to the last digit, since the grid ends a drag when
+/// it gets another mesh back.
+fn write_warp(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2, reset: bool, flat: Option<BezierMesh>, shown: Option<&WarpMesh>) {
     let now = app.nudge_bundle.now;
     let current = app.ui.transform.as_ref().and_then(|t| t.session.warp());
     let flat = flat.or_else(|| current.map(|w| w.flat.clone()));
@@ -96,7 +98,10 @@ fn write_warp(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2, reset: bool, fl
     if let Some(t) = app.ui.transform.as_mut() {
         let flat = flat.unwrap_or_else(|| t.carried_grid(warp.bounds));
         let warp = SessionWarp { replaces_stored, flat_over_stored, ..SessionWarp::new(warp, on_type) };
-        let warp = warp.entered_from(t.changed_quad()).flat_at(flat).moved_by(nudged);
+        let mut warp = warp.entered_from(t.changed_quad()).flat_at(flat).moved_by(nudged);
+        if let Some(shown) = shown {
+            warp.mesh = shown.clone();
+        }
         t.session.apply(TransformEdit::Warp(warp), now);
         if let Some(pv) = app.transform_preview.as_mut() {
             pv.warp_grid.sync(t.session.warp());
@@ -110,20 +115,60 @@ fn bezier_of(mesh: &WarpMesh, moved: Vec2) -> BezierMesh {
     BezierMesh { us: mesh.us.clone(), vs: mesh.vs.clone(), points: mesh.points.iter().map(|p| [p.x - moved.x, p.y - moved.y]).collect() }
 }
 
+/// The mesh `edit` makes of the grid's `mesh`: the framework's own rule, with two changes. A drag inside a preset style
+/// moves the whole mesh, as in the reference application, where the framework pulls the surface under the pointer
+/// (#29968). A handle of a split point of `warp` turns the opposite one with it, and inside the grid the crossing line's
+/// two (#28872), unless Convert Warp Anchor Point made the point a corner (#28381); the inward handle of an edge split
+/// point has no opposite one and moves with the two points beside it.
+pub(super) fn edited_mesh(warp: &Warp, mesh: &WarpMesh, edit: &WarpEdit) -> WarpMesh {
+    if let WarpEdit::Surface { by, .. } = *edit
+        && warp.style.is_preset()
+    {
+        let mut out = mesh.clone();
+        out.points.iter_mut().for_each(|p| *p += by);
+        return out;
+    }
+    if let WarpEdit::Point { index, by, .. } = *edit
+        && let Some(dragged) = warp.drag_handle(&bezier_of(mesh, Vec2::ZERO), index, [by.x, by.y])
+    {
+        let mut out = mesh.clone();
+        out.points = dragged.points.iter().map(|p| Point::new(p[0], p[1])).collect();
+        return out;
+    }
+    mesh.edited(edit)
+}
+
+/// How far `mesh` is from where `warp` puts its own, when `warp` is a preset style and every point is moved alike: a
+/// drag inside it, which is no edit of its shape.
+fn preset_move(warp: &Warp, mesh: &WarpMesh) -> Option<Vec2> {
+    const TOLERANCE: f64 = 1e-6;
+    let own = warp.style.is_preset().then(|| SessionWarp::new(warp.clone(), false).mesh)?;
+    if own.us != mesh.us || own.vs != mesh.vs || own.points.len() != mesh.points.len() {
+        return None;
+    }
+    let by = *mesh.points.first()? - *own.points.first()?;
+    mesh.points.iter().zip(&own.points).all(|(p, q)| (*p - *q - by).hypot() <= TOLERANCE).then_some(by)
+}
+
 /// Applies the warp grid's edits of this pass: every value it reports becomes a Custom warp over
-/// the box (a preset warp's first edit turns it Custom), and a cancelled drag puts back the mesh it
-/// began on. `split` is whether the pass placed a split line
+/// the box (the first edit of a preset warp's points turns it Custom; a move of all of it keeps the style, #29968), and
+/// a cancelled drag puts back the mesh it began on. `split` is whether the pass placed a split line
 /// (`matches!(out.edit, Some(WarpEdit::Split { .. }))`): the armed Split tool is one-shot, so it
 /// disarms. A pass with no events changes nothing, and a second pass of a frame has none, so it
 /// applies nothing twice.
 pub(crate) fn grid_edit(app: &mut PhotocraftApp, events: &EditEvents<WarpMesh>, split: bool) {
-    let Some(b) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.bounds) else { return };
+    let Some((b, corners)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.bounds, w.warp.corners.clone())) else { return };
     let mut applied = false;
     for event in events.iter() {
-        // PLAN: the sheet says a `Cancel` keeps the session's warp, but `TransformSession::apply(Warp(..))` stores each Update, so the drag's start is restored from the event's `before` (as a Custom warp over the same mesh).
+        // PLAN: the sheet says a `Cancel` keeps the session's warp, but `TransformSession::apply(Warp(..))` stores each Update, so the drag's start is restored from the event's `before`: as a Custom warp over the same mesh, or, when that mesh is a uniform move of the preset's own, with the preset style kept and the move stored as the arrow keys' is.
         let Some(mesh) = event.landed() else { continue };
-        let moved = moved(app);
-        set_warp(app, Warp::custom(bezier_of(mesh, moved), b));
+        let preset = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone());
+        if let Some((warp, by)) = preset.and_then(|warp| preset_move(&warp, mesh).map(|by| (warp, by))) {
+            write_warp(app, warp, by, false, None, Some(mesh));
+            continue;
+        }
+        let (moved, nudged) = (moved(app), nudged(app));
+        write_warp(app, Warp::custom(bezier_of(mesh, moved), b).with_corners(&corners), nudged, false, None, Some(mesh));
         applied = true;
     }
     if split
@@ -303,14 +348,21 @@ pub fn picked_inner_anchor(app: &PhotocraftApp) -> bool {
     x.is_multiple_of(3) && y.is_multiple_of(3) && x > 0 && x + 1 < nx && y > 0 && y + 1 < ny
 }
 
-/// Applies a split-warp command to the mesh being edited. Remove can use the grid's picked point
-/// when no explicit `at` is supplied.
+/// Whether the open Warp grid's picked point is a split point, inside the grid or on its edge: what Convert Warp Anchor
+/// Point takes (#28381).
+pub fn picked_split_point(app: &PhotocraftApp) -> bool {
+    let (Some(pv), Some(warp)) = (&app.transform_preview, app.ui.transform.as_ref().and_then(|t| t.session.warp())) else { return false };
+    pv.warp_grid.picked(warp).is_some_and(|index| warp.warp.mesh.as_ref().is_some_and(|mesh| mesh.is_split_point(index)))
+}
+
+/// Applies a split-warp command to the mesh being edited. Remove and Convert Warp Anchor Point use
+/// the grid's picked point when no explicit `at` is supplied.
 // PLAN: sheet note 8 says a split without `at` arms `pv.split`; the base splits at the box centre and the menu's callers rely on it, and tools-w27 does not name the command-to-`WarpSplit` function arming would need, so this keeps the base rule.
 pub fn split(app: &mut PhotocraftApp, id: &str, at: Option<[f64; 2]>) -> Result<(), String> {
     let mut p = json!({});
     if let Some(a) = at {
         p["at"] = json!(a);
-    } else if id == "edit.transform.removeWarpSplit"
+    } else if matches!(id, "edit.transform.removeWarpSplit" | "edit.transform.convertWarpAnchorPoint")
         && let (Some(pv), Some(warp)) = (&app.transform_preview, app.ui.transform.as_ref().and_then(|t| t.session.warp()))
         && let Some(picked) = pv.warp_grid.picked(warp)
     {
