@@ -64,6 +64,47 @@ fn selected_layer_name_is_visible_during_recording_and_after_stop() {
     h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "Select Layer (Background)");
 }
 
+/// #27409: OK in 32-bit Preview Options records one step, named with a capital B, whatever was
+/// changed in the dialog before; Cancel and Escape record none.
+#[test]
+fn thirty_two_bit_preview_options_records_one_step_on_ok_only() {
+    use egui::accesskit::Role;
+    const CMD: &str = "view.thirtyTwoBitPreviewOptions";
+    let mut app = new_app();
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 8, "height": 8, "depth": 32})).unwrap();
+    app.run("actions.record", json!({"name": "Preview"})).unwrap();
+    let mut h =
+        Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 700.0)).build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    for answer in ["Cancel", "Escape", "OK"] {
+        crate::menus::invoke(h.state_mut(), &ctx, CMD, json!({})).unwrap();
+        h.run_steps(4);
+        let id = h.state().framework.dialogs.open_dialogs().last().expect("the dialog is open").id;
+        for (field, value) in [("exposure", 1.0), ("exposure", 2.0), ("gamma", 1.5)] {
+            h.state_mut().framework.dialogs.set_json_field(&ctx, id, field, json!(value)).unwrap();
+            h.run_steps(2);
+        }
+        assert!(PhotoActions::new(&h.state().session, false).pending_steps(0).is_empty(), "nothing is recorded before {answer}");
+        match answer {
+            "Escape" => h.key_press(egui::Key::Escape),
+            _ => h.get_by_role_and_label(Role::Button, answer).click(),
+        }
+        h.run_steps(4);
+        assert!(!h.state().dialog_open(), "{answer} closes the dialog");
+        let host = PhotoActions::new(&h.state().session, false);
+        let steps = host.pending_steps(0);
+        if answer == "OK" {
+            assert_eq!(steps, [step(CMD, json!({"method": "exposureGamma", "exposure": 2.0, "gamma": 1.5}))]);
+            assert_eq!(host.step_label(&steps[0]), "32-Bit Preview Options");
+        } else {
+            assert!(steps.is_empty(), "{answer} records nothing");
+        }
+    }
+}
+
 /// #7646: an action's function key can take Shift and Command, as in Photoshop's Action
 /// Options, and only that combination plays it.
 #[test]

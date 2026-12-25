@@ -52,6 +52,9 @@ impl ActionsHost for PhotoActions<'_> {
             let cond = params.get("if").and_then(Value::as_str).unwrap_or("?");
             let branch = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("–").to_string();
             format!("{}: {cond} → {} / {}", label_of(id), branch("then"), branch("else"))
+        } else if id == "view.thirtyTwoBitPreviewOptions" {
+            // The step's name has a capital B; the menu item and the dialog title do not (#27409).
+            tl!("32-Bit Preview Options").to_owned()
         } else if id == photocraft_engine::atn_cmds::MENU_ITEM {
             photocraft_engine::atn_cmds::menu_item_command(params).map_or_else(|_| label_of(id), label_of)
         } else if id == photocraft_engine::atn_cmds::STOP_MESSAGE {
