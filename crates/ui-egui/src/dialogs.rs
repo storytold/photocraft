@@ -1189,11 +1189,11 @@ pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;
 #[cfg(test)]
-mod new_brush_sampled_name_tests;
-#[cfg(test)]
 mod new_brush_empty_name_tests;
 #[cfg(test)]
 mod new_brush_name_counter_tests;
+#[cfg(test)]
+mod new_brush_sampled_name_tests;
 pub mod new_doc_ui;
 #[cfg(test)]
 mod new_document_resolution_units_tests;

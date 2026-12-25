@@ -138,7 +138,7 @@ fn a_tool_letter_or_an_operator_after_a_feather_drag_works_from_the_dragged_valu
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
         app.ui.tool = Tool::RectMarquee;
-        app.ui.tool_options.feather = from;
+        app.ui.tool_options.set_feather(Tool::RectMarquee, from);
         let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
         let at = h
             .query_all(egui_kittest::kittest::by().include_labels())
@@ -153,7 +153,7 @@ fn a_tool_letter_or_an_operator_after_a_feather_drag_works_from_the_dragged_valu
             h.run_steps(1);
         }
         button(&mut h, at + vec2(by as f32, 0.0), false);
-        let feather = h.state().ui.tool_options.feather;
+        let feather = h.state().ui.tool_options.feather(Tool::RectMarquee);
         assert!((feather - from).abs() > 1.0, "the drag moved Feather well past its first step");
         (h, feather)
     };
@@ -163,7 +163,7 @@ fn a_tool_letter_or_an_operator_after_a_feather_drag_works_from_the_dragged_valu
         h.event(Event::Text(letter.into()));
         h.run_steps(6);
         assert_eq!(h.state().ui.tool, tool, "the letter is its tool's key");
-        assert_eq!(h.state().ui.tool_options.feather, feather, "and keeps the dragged value");
+        assert_eq!(h.state().ui.tool_options.feather(Tool::RectMarquee), feather, "and keeps the dragged value");
     }
 
     // `*2` is read by the field's codec, `*1,000` (a grouped thousand) by Feather's own reading of the other mark.
@@ -172,7 +172,7 @@ fn a_tool_letter_or_an_operator_after_a_feather_drag_works_from_the_dragged_valu
         h.event(Event::Text(typed.into()));
         h.run_steps(2);
         press(&mut h, Key::Enter);
-        let got = h.state().ui.tool_options.feather;
+        let got = h.state().ui.tool_options.feather(Tool::RectMarquee);
         assert!((got - feather * factor).abs() < 0.06, "{typed} starts from the dragged value: {feather} gave {got}");
     }
 }
