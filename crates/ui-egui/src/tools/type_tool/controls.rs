@@ -380,9 +380,10 @@ fn frame_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id:
         .show_at(ui, canvas);
     // A press on a handle takes the keyboard from the text. Typing goes on once that press has ended, by a release or a
     // cancel, with or without a drag (#33032); until then no key edits the text under the drag. A handle reached by
-    // keyboard keeps it.
+    // keyboard keeps it. The editor was shown earlier in this pass, so it takes the keyboard at once.
     if out.press_state.is_some() && out.held.is_none() {
         super::editing::focus_editor(ui.ctx());
+        super::editing::take_editor_focus(ui.ctx());
     }
     for event in out.edit.events.iter() {
         match event.phase() {
