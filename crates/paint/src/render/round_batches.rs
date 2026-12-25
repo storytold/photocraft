@@ -17,7 +17,7 @@ struct RoundDab {
 
 impl RoundDab {
     fn new(ctx: &BrushContext, dab: &Dab, rect: Rect) -> Option<Self> {
-        if dab.fine.is_some() {
+        if dab.fine.is_some() || dab.spray.is_some() {
             return None;
         }
         let ro = dab.roundness.max(0.5 / dab.radius).min(1.0);

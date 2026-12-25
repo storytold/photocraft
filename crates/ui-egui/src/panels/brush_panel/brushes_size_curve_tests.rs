@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::*;
+use photocraft_engine::paint::MAX_BRUSH_SIZE;
 
 /// The measured points (track fraction, pixels) the curve goes through.
 const MEASURED: [(f64, f64); 6] = [(0.0, 1.0), (0.25, 51.0), (0.5, 100.0), (0.75, 197.0), (0.875, 437.0), (1.0, 5000.0)];

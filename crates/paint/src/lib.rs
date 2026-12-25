@@ -18,6 +18,7 @@ use photocraft_geom::{Point, Rect};
 use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
 
+pub mod airbrush;
 pub mod bg_erase;
 pub mod bristle;
 pub mod brush;
@@ -37,6 +38,7 @@ pub mod rng;
 pub mod symmetry;
 pub mod tile;
 
+pub use airbrush::{AirbrushTip, MAX_AIRBRUSH_SIZE};
 pub use bristle::{BristleShape, BristleTip, MAX_BRISTLE_SIZE};
 pub use brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MAX_BRUSH_SIZE, MAX_SCATTER, MaskMode, Pattern, PatternStyle, Pose, PresetCaptures,
@@ -208,6 +210,8 @@ pub struct Dab {
     pub timed: bool,
     /// The shape of a light-pressure Eraser dab, instead of the round tip's own (#19086).
     pub fine: Option<FineDab>,
+    /// The spray of an airbrush tip, instead of the round tip's own shape (#28361).
+    pub spray: Option<airbrush::Spray>,
 }
 
 /// A dab a few pixels across: full strength up to `core` from its centre, then a shoulder that
@@ -249,6 +253,7 @@ impl Dab {
             pressure: 1.0,
             timed: false,
             fine: None,
+            spray: None,
         }
     }
 }

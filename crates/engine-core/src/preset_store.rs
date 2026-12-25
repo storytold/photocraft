@@ -503,7 +503,7 @@ enum Bitmap<'a> {
 fn bitmaps(b: &BrushSettings) -> [Option<Bitmap<'_>>; 3] {
     fn tip(t: &TipShape) -> Option<Bitmap<'_>> {
         match t {
-            TipShape::Round | TipShape::Bristle(_) => None,
+            TipShape::Round | TipShape::Bristle(_) | TipShape::Airbrush(_) => None,
             TipShape::Sampled(g) => Some(Bitmap::Full(g)),
             TipShape::Stored(r) => Some(Bitmap::Stored(r)),
         }

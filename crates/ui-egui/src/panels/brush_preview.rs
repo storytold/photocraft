@@ -36,6 +36,7 @@ fn tip_shape_sig(h: &mut DefaultHasher, t: &TipShape) {
         TipShape::Sampled(g) => tile_sig(h, g),
         TipShape::Stored(r) => stored_sig(h, r),
         TipShape::Bristle(t) => js(h, t),
+        TipShape::Airbrush(t) => js(h, t),
     }
 }
 

@@ -66,7 +66,7 @@ fn sample(id: &str) -> AbrSample {
 }
 
 #[test]
-fn erodible_and_airbrush_presets_are_skipped_with_named_warnings() {
+fn erodible_presets_are_skipped_with_a_named_warning() {
     let presets = vec![
         preset_with_tip("Basic Round", computed_tip(19.0)),
         preset_with_tip("Round Point Stiff", bristle_tip(25.0)),
@@ -79,13 +79,11 @@ fn erodible_and_airbrush_presets_are_skipped_with_named_warnings() {
     let imported = read_abr(&bytes, "Legacy").unwrap();
 
     let names: Vec<&str> = imported.presets.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["Basic Round", "Round Point Stiff", "Leaf Stamp", "Flat Blunt Short Stiff"], "only supported tips import");
+    assert_eq!(names, ["Basic Round", "Round Point Stiff", "Leaf Stamp", "Flat Blunt Short Stiff", "Watercolor Wash"], "only supported tips import");
 
-    assert!(!imported.warnings.iter().any(|w| w.contains("bristle")), "{:?}", imported.warnings);
+    assert!(!imported.warnings.iter().any(|w| w.contains("bristle") || w.contains("airbrush")), "{:?}", imported.warnings);
     let erodible = imported.warnings.iter().find(|w| w.contains("erodible")).expect("erodible warning");
     assert!(erodible.contains("1") && erodible.contains("Square Charcoal") && erodible.contains("not supported"), "{erodible}");
-    let airbrush = imported.warnings.iter().find(|w| w.contains("airbrush")).expect("airbrush warning");
-    assert!(airbrush.contains("1") && airbrush.contains("Watercolor Wash") && airbrush.contains("not supported"), "{airbrush}");
 }
 
 /// #28359: a bristle preset keeps its values, given as percentages or as the fractions our export writes.
@@ -104,6 +102,26 @@ fn a_bristle_preset_keeps_its_values_through_import_and_export() {
         let want = BristleTip { shape: BristleShape::FlatFan, density: 0.31, length: 1.37, thickness: 0.01, stiffness: 0.85 };
         assert_eq!(b.tip.bristles(), Some(&want));
         assert_eq!((b.size, b.angle, b.spacing), (300.0, -30.0, 0.02), "the size is the largest the tip takes");
+    }
+}
+
+/// #28361: an airbrush preset keeps its values through import and export; Distortion is stored as an angle of 1 to 45 degrees.
+#[test]
+fn an_airbrush_preset_keeps_its_values_through_import_and_export() {
+    use photocraft_paint::AirbrushTip;
+    let mut tip = Descriptor::new("dTips").with("dtipsAirbrushCutoffAngle", Value::Integer(23)).with("dtipsHardness", pct_val(40.0));
+    tip.items.extend(airbrush_tip(400.0).items.into_iter().filter(|(k, _)| !k.is("dtipsAirbrushCutoffAngle") && !k.is("dtipsHardness")));
+    let bytes = write_v6(2, &[], &[], &[preset_with_tip("Watercolor Wash", tip)], true).unwrap();
+    let imported = read_abr(&bytes, "Sprays").unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let mut file = export::AbrWriter::default();
+    file.add(&imported.presets[0], Vec::new()).unwrap();
+    let again = read_abr(&file.finish().unwrap().bytes, "Sprays").unwrap();
+    for read in [&imported, &again] {
+        let b = &read.presets[0].brush;
+        let want = AirbrushTip { distortion: 0.5, granularity: 0.2, spatter_size: 0.1, spatter_amount: 200.0 };
+        assert_eq!(b.tip.airbrush(), Some(&want));
+        assert_eq!((b.size, b.hardness, b.spacing), (300.0, 0.4, 0.01), "the size is the largest the tip takes");
     }
 }
 
@@ -127,9 +145,10 @@ fn dtips_without_dtips_type_infers_erodible_or_airbrush_from_keys() {
     let file = AbrFile { version: 6, presets: vec![preset_with_tip("Worn Pencil", erodible), preset_with_tip("Soft Spray", airbrush)], ..Default::default() };
     let imported = map_file(&file, "Inferred");
 
-    assert!(imported.presets.is_empty(), "neither unsupported tip falls back to round");
+    let names: Vec<&str> = imported.presets.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Soft Spray"], "the unsupported tip does not fall back to round");
+    assert_eq!(imported.presets[0].brush.tip.airbrush().map(|t| t.spatter_amount), Some(50.0));
     assert!(imported.warnings.iter().any(|w| w.contains("erodible") && w.contains("Worn Pencil")), "{:?}", imported.warnings);
-    assert!(imported.warnings.iter().any(|w| w.contains("airbrush") && w.contains("Soft Spray")), "{:?}", imported.warnings);
 }
 
 #[test]

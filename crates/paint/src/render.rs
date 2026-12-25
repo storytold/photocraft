@@ -16,6 +16,7 @@ use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
+use crate::airbrush::SprayTip;
 use crate::brush::{BrushSettings, MaskMode, Pattern, TipShape};
 use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies, pencil_pressure_minimum};
 use crate::reduced_tip::ReducedTip;
@@ -573,6 +574,9 @@ impl BrushContext {
         } else {
             crate::tip_reach(d.radius, hardness).max(d.radius)
         };
+        if let Some(spray) = d.spray.filter(|_| !dual) {
+            return SprayTip::new(spray, hardness, d.index).rect(d);
+        }
         let mips = if dual { self.dual_tip.as_deref() } else { self.tip.as_deref() };
         if let Some(tip) = mips.and_then(|m| self.reduced_tip(m, d, dual)) {
             let [x0, y0, x1, y1] = tip.bounds((d.center.x, d.center.y));
@@ -721,7 +725,8 @@ impl BrushContext {
         let small_reach2 = (reach + 0.75) * (reach + 0.75);
         // Keep ordinary computed tips separate from the feature loop, so their dense rows
         // can be vectorised without the per-pixel sampled-mask and stroke-depth branches.
-        if !(mips.is_some() || small || (aliased && b.square) || noise || tex_tip || wet)
+        let spray = d.spray.filter(|_| !dual).map(|spray| SprayTip::new(spray, hardness, d.index));
+        if !(mips.is_some() || spray.is_some() || small || (aliased && b.square) || noise || tex_tip || wet)
             && depth.is_none()
             && proj.is_none()
             // Rotation preserves a circle's distance; ellipses still need the transform.
@@ -774,6 +779,7 @@ impl BrushContext {
             hot_x,
             hot_y,
             block,
+            spray: spray.as_ref(),
             full_scan: full_scan(),
             rim,
         };
@@ -2213,6 +2219,8 @@ struct GeneralTip<'a> {
     hot_y: f32,
     /// The Eraser's Block square `[x0, y0, x1, y1]` (see [`block_square`]), with a square tip.
     block: [i32; 4],
+    /// An airbrush tip's spray, instead of the round tip.
+    spray: Option<&'a SprayTip>,
     /// Tests: scan every pixel of the row (read on the calling thread, see [`FULL_SCAN`]).
     full_scan: bool,
     /// The measured rim of an aliased tip ([`pencil_rim`]), instead of the disc of radius `rm`.
@@ -2314,6 +2322,7 @@ impl GeneralTip<'_> {
             hot_x,
             hot_y,
             block,
+            spray,
             rim,
             ..
         } = self;
@@ -2334,6 +2343,10 @@ impl GeneralTip<'_> {
                         continue;
                     }
                     (1.0, 0.0)
+                }
+                None if spray.is_some() => {
+                    let Some((s, out)) = spray.and_then(|spray| spray.at((u, v / ro), (x, y))) else { continue };
+                    (if aliased { if s >= 0.5 { 1.0 } else { 0.0 } } else { s }, out)
                 }
                 None if small => {
                     let d2 = (u * ro).powi(2) + v * v;

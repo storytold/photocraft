@@ -16,8 +16,8 @@ use craft_psd::descriptor::{Descriptor, Value};
 use craft_psd::patterns::PsdPattern;
 use photocraft_color::BlendMode;
 use photocraft_paint::{
-    BristleShape, BristleTip, BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose,
-    PresetCaptures, ShapeDynamics, TipShape, Transfer,
+    AirbrushTip, BristleShape, BristleTip, BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle,
+    Pose, PresetCaptures, ShapeDynamics, TipShape, Transfer,
 };
 
 use crate::effects_map::blend_from_id;
@@ -191,37 +191,39 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum UnsupportedTip {
     Erodible,
-    Airbrush,
 }
 
 impl UnsupportedTip {
     fn label(self) -> &'static str {
         match self {
             Self::Erodible => "erodible",
-            Self::Airbrush => "airbrush",
         }
     }
 }
 
 /// Identify an unsupported tip descriptor (`dTips` = erodible or airbrush).
 fn unsupported_tip(t: &Descriptor) -> Option<UnsupportedTip> {
+    (t.class_id.is("dTips") && !is_airbrush(t)).then_some(UnsupportedTip::Erodible)
+}
+
+/// Whether a `dTips` object is an airbrush tip; one that names no type is told by its keys.
+fn is_airbrush(t: &Descriptor) -> bool {
     if !t.class_id.is("dTips") {
-        return None;
+        return false;
     }
     match num(t, "dtipsType").map(|v| v as i64) {
-        Some(1) => Some(UnsupportedTip::Airbrush),
-        Some(0) => Some(UnsupportedTip::Erodible),
+        Some(1) => true,
+        Some(0) => false,
         _ => {
-            if get(t, "dtipsErodibleTipHeightMap").is_some() || get(t, "dtipsErodibleTipCustomized").is_some() {
-                Some(UnsupportedTip::Erodible)
-            } else if ["dtipsAirbrushCutoffAngle", "dtipsAirbrushGranularity", "dtipsAirbrushStreakiness", "dtipsAirbrushSplatSize", "dtipsAirbrushSplatCount"]
-                .iter()
-                .any(|k| get(t, k).is_some())
-            {
-                Some(UnsupportedTip::Airbrush)
-            } else {
-                Some(UnsupportedTip::Erodible)
-            }
+            let has = |keys: &[&str]| keys.iter().any(|k| get(t, k).is_some());
+            !has(&["dtipsErodibleTipHeightMap", "dtipsErodibleTipCustomized"])
+                && has(&[
+                    "dtipsAirbrushCutoffAngle",
+                    "dtipsAirbrushGranularity",
+                    "dtipsAirbrushStreakiness",
+                    "dtipsAirbrushSplatSize",
+                    "dtipsAirbrushSplatCount",
+                ])
         }
     }
 }
@@ -359,6 +361,33 @@ struct Mapper<'a> {
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
 }
 
+/// The first of `keys` the tip object `t` has as a fraction, given as one or as a percentage where the file says so; `default`
+/// without any.
+fn fraction(t: &Descriptor, keys: &[&str], default: f32) -> f32 {
+    let Some(k) = keys.iter().find(|k| num(t, k).is_some()) else { return default };
+    let percent = matches!(get(t, k), Some(Value::UnitFloat { unit, .. }) if unit == b"#Prc");
+    if percent { pct(t, k).unwrap_or(default) } else { num(t, k).map_or(default, |v| v as f32) }
+}
+
+/// The angle the file gives the cone at Distortion 0 % and 100 %, in degrees.
+const CUTOFF_ANGLE: (f32, f32) = (1.0, 45.0);
+
+/// The spray of a `dTips` airbrush object; a setting the file leaves out takes our default.
+fn airbrush_tip(t: &Descriptor) -> Option<AirbrushTip> {
+    if !is_airbrush(t) {
+        return None;
+    }
+    let d = AirbrushTip::default();
+    let (none, full) = CUTOFF_ANGLE;
+    let tip = AirbrushTip {
+        distortion: num(t, "dtipsAirbrushCutoffAngle").map_or(d.distortion, |v| (v as f32 - none) / (full - none)),
+        granularity: fraction(t, &["dtipsAirbrushGranularity"], d.granularity),
+        spatter_size: fraction(t, &["dtipsAirbrushSplatSize"], d.spatter_size),
+        spatter_amount: num(t, "dtipsAirbrushSplatCount").map_or(d.spatter_amount, |v| v as f32),
+    };
+    Some(tip.clamped())
+}
+
 /// The bristles of a `dBrush` tip object; a setting the file leaves out takes our default. The values are fractions,
 /// or percentages where the file says so.
 fn bristle_tip(t: &Descriptor) -> Option<BristleTip> {
@@ -366,11 +395,7 @@ fn bristle_tip(t: &Descriptor) -> Option<BristleTip> {
         return None;
     }
     let d = BristleTip::default();
-    let amount = |keys: [&str; 2], default: f32| {
-        let Some(k) = keys.into_iter().find(|k| num(t, k).is_some()) else { return default };
-        let percent = matches!(get(t, k), Some(Value::UnitFloat { unit, .. }) if unit == b"#Prc");
-        if percent { pct(t, k).unwrap_or(default) } else { num(t, k).map_or(default, |v| v as f32) }
-    };
+    let amount = |keys: [&str; 2], default: f32| fraction(t, &keys, default);
     let shape = num(t, "Shp ").or_else(|| num(t, "shape")).filter(|v| *v >= 0.0);
     let tip = BristleTip {
         shape: shape.and_then(|v| BristleShape::ALL.get(v as usize).copied()).unwrap_or(d.shape),
@@ -495,16 +520,20 @@ impl Mapper<'_> {
         }
         let mut b = BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() };
         if let Some(t) = obj(d, "Brsh") {
-            // Only the main tip: a dual tip can't be made of bristles.
-            let (tip, sampled_size) = match bristle_tip(t) {
-                Some(tip) => (TipShape::Bristle(tip), None),
-                None => self.tip_shape(t)?,
+            // Only the main tip: a dual tip can't be made of bristles or be an airbrush.
+            let (tip, sampled_size) = match (bristle_tip(t), airbrush_tip(t)) {
+                (Some(tip), _) => (TipShape::Bristle(tip), None),
+                (None, Some(tip)) => (TipShape::Airbrush(tip), None),
+                (None, None) => self.tip_shape(t)?,
             };
             b.tip_name = sampled_tip_name(t, &tip);
             b.tip = tip.into();
             b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
             if let Some(v) = pct(t, "Hrdn") {
                 b.hardness = v.clamp(0.0, 1.0);
+            }
+            if b.tip.airbrush().is_some() {
+                b.hardness = fraction(t, &["dtipsHardness"], 1.0);
             }
             b.angle = num(t, "Angl").unwrap_or(0.0) as f32;
             b.roundness = pct(t, "Rndn").unwrap_or(1.0).clamp(0.01, 1.0);

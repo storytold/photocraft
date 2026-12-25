@@ -25,8 +25,8 @@ pub fn validate_brush(brush: &BrushSettings, cmd: &str) -> Result<()> {
     }
     // The dual tip has no lower floor: resizing the main tip scales it proportionally, so a 1000 px
     // brush with a 5 px dual tip shrunk to 1 px has a 0.005 px one (#4809); rendering bounds it.
-    if brush.dual_brush.tip.bristles().is_some() {
-        return Err(bad(cmd, "a bristle tip cannot be the dual brush tip"));
+    if !brush.dual_brush.tip.fits_dual_brush() {
+        return Err(bad(cmd, "a bristle or airbrush tip cannot be the dual brush tip"));
     }
     let dual = brush.dual_brush.size;
     if brush.dual_brush.enabled && !(dual > 0.0 && dual <= max) {

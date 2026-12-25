@@ -6,6 +6,7 @@
 
 use photocraft_geom::Point;
 
+use crate::airbrush::Spray;
 use crate::brush::{BrushSettings, Control, Dynamic, Smoothing};
 use crate::rng::{rand_signed, rand01, stream};
 use crate::{Dab, FineDab, StrokePoint};
@@ -1198,6 +1199,8 @@ impl DabBuilder {
             let plain_circle = !varied && roundness >= 1.0;
             let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
             let radius = fine.map_or((diameter / 2.0).max(0.5), |(shape, _)| shape.core + shape.shoulder);
+            let spray = b.tip.airbrush().map(|tip| Spray::new(*tip, diameter, &s.point, seed));
+            let radius = spray.map_or(radius, |spray| spray.radius);
             // Scatter.
             let mut c = at;
             if sc.enabled && sc.scatter.jitter > 0.0 {
@@ -1277,6 +1280,7 @@ impl DabBuilder {
                 pressure: s.point.pressure.clamp(0.0, 1.0),
                 timed: s.timed,
                 fine: fine.map(|(shape, _)| shape),
+                spray,
             });
         }
     }
@@ -1335,6 +1339,7 @@ impl DualBuilder {
                 pressure: 1.0,
                 timed: s.timed,
                 fine: None,
+                spray: None,
             });
         }
     }

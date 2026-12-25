@@ -241,6 +241,7 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     }
     if let Some(v) = num(p, "hardness") {
         b.hardness = v.clamp(0.0, 1.0);
+        b.fit_to_tip();
     }
     if let Some(v) = num(p, "opacity") {
         b.opacity = v.clamp(0.0, 1.0);
@@ -1761,7 +1762,7 @@ fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
                 "builtin": pr.builtin,
                 "size": pr.brush.size,
                 "hardness": pr.brush.hardness,
-                "tip": match &*pr.brush.tip { TipShape::Round => "round", TipShape::Sampled(_) | TipShape::Stored(_) => "sampled", TipShape::Bristle(_) => "bristle" },
+                "tip": match &*pr.brush.tip { TipShape::Round => "round", TipShape::Sampled(_) | TipShape::Stored(_) => "sampled", TipShape::Bristle(_) => "bristle", TipShape::Airbrush(_) => "airbrush" },
             });
             if full {
                 // Full settings embed the bitmaps: load stored tips (a tip that can't be loaded
@@ -2745,7 +2746,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "tools.setBrush",
             "Set Brush",
-            r##"{"preset":name?,"presetOccurrence":n?=0 (which of the presets named `preset`, 0 the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; tip:"round" or {"sampled":{…}} or {"bristle":{"shape":roundPoint|roundBlunt|roundCurve|roundAngle|roundFan|flatPoint|flatBlunt|flatCurve|flatAngle|flatFan,"density":0.01..1,"length":0.25..5,"thickness":0.01..2,"stiffness":0.01..1}} (values out of range take the closest one, size at most 300 px; not for dualBrush.tip); pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
+            r##"{"preset":name?,"presetOccurrence":n?=0 (which of the presets named `preset`, 0 the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; tip:"round" or {"sampled":{…}} or {"bristle":{"shape":roundPoint|roundBlunt|roundCurve|roundAngle|roundFan|flatPoint|flatBlunt|flatCurve|flatAngle|flatFan,"density":0.01..1,"length":0.25..5,"thickness":0.01..2,"stiffness":0.01..1}} or {"airbrush":{"distortion":0..1,"granularity":0..1,"spatterSize":0.01..1,"spatterAmount":1..200}} (values out of range take the closest one, size at most 300 px; not for dualBrush.tip); pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
             always,
             set_brush,
             true

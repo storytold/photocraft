@@ -60,8 +60,8 @@ impl BrushFace {
 impl<'a> PickerInput<'a> {
     /// The presets of `presets` with the card `parts`, `current` picked, and the brush's `tip` and `face`.
     fn new(presets: &'a Tracked<Arc<Vec<BrushPreset>>>, tip: &'a TipShape, face: BrushFace, current: Option<BrushKey>, parts: BrushCardParts) -> Self {
-        let round = *tip == TipShape::Round;
-        let mut values = BrushPickerValues::new(f64::from(face.size), round.then_some(f64::from(face.hardness)))
+        let hardness = tip.has_hardness();
+        let mut values = BrushPickerValues::new(f64::from(face.size), hardness.then_some(f64::from(face.hardness)))
             .with_tip(TipAngle::new(f64::from(face.angle), f64::from(face.roundness)));
         // A sampled tip greys Hardness and offers its own size back (#25078): the larger side of its bitmap, as Brush
         // Tip Shape's Size row restores.

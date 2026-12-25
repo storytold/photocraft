@@ -122,6 +122,7 @@ pub(super) fn builtin_name(name: &str) -> Option<&str> {
         "Gouache Flat" => tl!("Gouache Flat"),
         "Ink Wash Sponge" => tl!("Ink Wash Sponge"),
         "Spatter" => tl!("Spatter"),
+        "Spray Can" => tl!("Spray Can"),
         "Stipple" => tl!("Stipple"),
         "Confetti" => tl!("Confetti"),
         "Foliage" => tl!("Foliage"),

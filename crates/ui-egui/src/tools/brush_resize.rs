@@ -90,7 +90,7 @@ fn preview_hardness(hardness_at_press: bool, sampled: bool, hardness: f32) -> f3
 
 /// Whether the live tip is a sampled (image) or bristle tip: one without a hardness.
 fn sampled_tip(app: &PhotocraftApp) -> bool {
-    !matches!(*app.session.tools.brush.tip, TipShape::Round)
+    !app.session.tools.brush.tip.has_hardness()
 }
 
 /// Mixer Brush with a sampled tip: vertical HUD drag changes nothing (#17737); the readout still names Opacity.

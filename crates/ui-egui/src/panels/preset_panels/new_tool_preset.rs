@@ -88,6 +88,9 @@ fn tip_name(app: &PhotocraftApp) -> (&str, bool) {
     if let TipShape::Bristle(tip) = &*brush.tip {
         return (tl!(tip.shape.label()), true);
     }
+    if brush.tip.airbrush().is_some() {
+        return (tl!("Airbrush"), true);
+    }
     if !matches!(&*brush.tip, TipShape::Round) {
         let preset = tools.current_preset.as_deref().and_then(|name| tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)));
         return (preset.map_or(tl!("Sampled Brush"), |p| p.name.as_str()), false);

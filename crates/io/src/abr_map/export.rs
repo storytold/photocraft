@@ -228,6 +228,14 @@ impl AbrWriter {
                 .with("Spcn", percent(b.spacing))
                 .with("Intr", Value::Boolean(b.spacing_enabled)));
         }
+        if let Some(spray) = b.tip.airbrush() {
+            return Ok(airbrush_tip(spray)
+                .with("Dmtr", pixels(b.size))
+                .with("dtipsHardness", percent(b.hardness))
+                .with("Angl", degrees(0.0))
+                .with("Spcn", percent(b.spacing))
+                .with("Intr", Value::Boolean(b.spacing_enabled)));
+        }
         let mut t = self.tip(&b.tip, b.tip_name.as_deref().unwrap_or_default().trim())?.with("Dmtr", pixels(b.size));
         // A sampled tip has no hardness of its own.
         if *b.tip == TipShape::Round {
@@ -480,6 +488,21 @@ fn mask_code(m: MaskMode) -> Value {
         MaskMode::Height => "Hght",
     };
     Value::Enumerated { type_id: Id::new("BlnM"), value: Id::new(code) }
+}
+
+/// The `dTips` object of an airbrush tip, as [`super::airbrush_tip`] reads it.
+fn airbrush_tip(t: &photocraft_paint::AirbrushTip) -> Descriptor {
+    let (none, full) = super::CUTOFF_ANGLE;
+    Descriptor::new("dTips")
+        .with("dtipsType", Value::Integer(1))
+        .with("Shp ", Value::Integer(5))
+        .with("dtipsLengthRatio", percent(1.0))
+        .with("physics", Value::Boolean(true))
+        .with("dtipsAirbrushCutoffAngle", Value::Integer((none + t.distortion * (full - none)).round() as i32))
+        .with("dtipsAirbrushGranularity", percent(t.granularity))
+        .with("dtipsAirbrushStreakiness", percent(0.01))
+        .with("dtipsAirbrushSplatSize", percent(t.spatter_size))
+        .with("dtipsAirbrushSplatCount", Value::Integer(t.spatter_amount.round() as i32))
 }
 
 /// The `dBrush` object of a bristle tip, as [`super::bristle_tip`] reads it.

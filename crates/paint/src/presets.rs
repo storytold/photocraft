@@ -4,6 +4,7 @@
 //! Media Brushes, Wet Media Brushes and Special Effects Brushes. Every preset is plain
 //! [`BrushSettings`] data, so it serialises, journals and can be edited like any user preset.
 
+use crate::airbrush::AirbrushTip;
 use crate::bristle::{BristleShape, BristleTip};
 use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
@@ -392,6 +393,17 @@ fn special_effects(base: &BrushSettings) -> Vec<BrushPreset> {
                 ..base.clone()
             },
         ),
+        // A can held a little away, coarse enough for the paper to show through.
+        g(
+            "Spray Can",
+            BrushSettings {
+                size: 90.0,
+                hardness: 0.4,
+                tip: TipShape::Airbrush(AirbrushTip { distortion: 0.35, granularity: 0.6, ..Default::default() }).into(),
+                spacing: 0.03,
+                ..base.clone()
+            },
+        ),
         g(
             "Stipple",
             BrushSettings {
@@ -597,7 +609,7 @@ mod tests {
     #[test]
     fn builtins_are_grouped_and_unique() {
         let v = builtin();
-        assert!((30..=40).contains(&v.len()), "{}", v.len());
+        assert!((30..=45).contains(&v.len()), "{}", v.len());
         let mut names: Vec<&str> = v.iter().map(|p| p.name.as_str()).collect();
         names.sort_unstable();
         names.dedup();
