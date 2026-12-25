@@ -16,8 +16,8 @@ const GRADIENTS: [&str; 3] = ["Gradient Tool", "Paint Bucket Tool", "Outline Fil
 const ADD_IMAGES: &str = "Add or generate images";
 /// Frames (60 a second) after which a flyout the pointer has left is gone: 0.2 s.
 const LEFT: usize = 12;
-/// Frames a tooltip needs to show, with room to spare.
-const RESTED: usize = 60;
+/// Frames a tool card needs to show (1.2 s, #28434), with room to spare.
+const RESTED: usize = 100;
 
 /// The whole app with a white document, the Brush current, and the preference `on`; `None` leaves it at its default.
 fn harness(on: Option<bool>) -> H {

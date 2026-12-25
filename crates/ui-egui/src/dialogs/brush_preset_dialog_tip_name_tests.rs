@@ -170,7 +170,7 @@ fn a_tip_saved_without_a_name_goes_by_the_preset_it_came_with() {
     assert_eq!(name_field(&h), "Leaf Stamp 1", "the first preset with the tip, without its size and number");
     cancel(&mut h);
     open_for(&mut h, Some(&brush(&import)));
-    assert_eq!(name_field(&h), "Sampled Brush 1", "an import's made-up number is not part of the tip's name");
+    assert_eq!(name_field(&h), "Sampled Brush 4", "an import's made-up number is not part of the tip's name, but counts as in use");
     cancel(&mut h);
     open_for(&mut h, Some(&brush(&grass)));
     assert_eq!(name_field(&h), "Grass 2 30 1", "numbers that aren't the preset's size and number stay");

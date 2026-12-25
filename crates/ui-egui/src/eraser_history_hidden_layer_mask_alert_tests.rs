@@ -27,6 +27,9 @@ fn erase_to_history_on_a_hidden_layers_mask_alerts_and_paints_nothing() {
     let mut app = app(Tool::Eraser);
     app.background_jobs = false;
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    // Erase to History is greyed while its source lacks the mask (#28521).
+    let row = app.session.active().unwrap().history.past_len();
+    app.run("history.setSource", json!({"state": row})).unwrap();
     hidden_mask(&mut app);
     let doc = Arc::clone(&app.session.active().unwrap().doc);
     refused(&mut app, "Could not use the eraser because the target layer is hidden.");

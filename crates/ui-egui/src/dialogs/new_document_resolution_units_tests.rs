@@ -92,10 +92,24 @@ fn settings_from_before_the_units_stay_in_pixels_per_inch() {
 /// The presets that follow a resolution are made at its ppi and their cards read the number in its unit.
 #[test]
 fn presets_open_at_the_resolution_in_its_unit() {
-    // Print unit, screen unit; a print and a screen card with its size line, pixels and ppi.
+    // Print unit, screen unit; a print and a screen card with its tab, size line, pixels and ppi.
     let cases = [
-        ("cm", "in", [("Postcard", "4 × 6 in @ 250 ppcm", (2540, 3810), 635.0), ("720p", "1280 × 720 px @ 96 ppi", (1280, 720), 96.0)]),
-        ("in", "cm", [("Postcard", "4 × 6 in @ 250 ppi", (1000, 1500), 250.0), ("720p", "1280 × 720 px @ 96 ppcm", (1280, 720), 243.84)]),
+        (
+            "cm",
+            "in",
+            [
+                ("Photo", "Portrait, 4 x 6", "4 × 6 in @ 250 ppcm", (2540, 3810), 635.0),
+                ("Film & Video", "HDTV 720p", "1280 × 720 px @ 96 ppi", (1280, 720), 96.0),
+            ],
+        ),
+        (
+            "in",
+            "cm",
+            [
+                ("Photo", "Portrait, 4 x 6", "4 × 6 in @ 250 ppi", (1000, 1500), 250.0),
+                ("Film & Video", "HDTV 720p", "1280 × 720 px @ 96 ppcm", (1280, 720), 243.84),
+            ],
+        ),
     ];
     for (print, screen, cards) in cases {
         let mut app = app();
@@ -109,9 +123,9 @@ fn presets_open_at_the_resolution_in_its_unit() {
         )
         .unwrap();
         let mut h = harness(app);
-        for (card, line, size, ppi) in cards {
+        for (tab, card, line, size, ppi) in cards {
             let id = open(&mut h);
-            h.get_by_label("Art & Illustration").click();
+            h.get_by_label(tab).click();
             h.run_steps(3);
             let node = h.get_by_label_contains(card);
             let name = node.accesskit_node().label().unwrap_or_default();

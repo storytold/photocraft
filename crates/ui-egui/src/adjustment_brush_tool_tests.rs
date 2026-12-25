@@ -220,19 +220,20 @@ fn a_brightness_contrast_layer_sets_the_dropdown_to_light() {
     assert!(matches!(active(&app).content, LayerContent::Adjustment(Adjustment::Light { .. })), "{}", app.ui.status);
 }
 
-/// A Brightness/Contrast layer without a mask can't be painted, but Light works here all the same: the
-/// dropdown follows to it and the stroke makes a Light layer of its own.
+/// A Brightness/Contrast layer counts as Light, so without a mask the dropdown follows to it and the stroke changes
+/// nothing and says why (#31669).
 #[test]
-fn a_maskless_brightness_contrast_layer_sets_light_and_the_stroke_makes_a_layer() {
+fn a_maskless_brightness_contrast_layer_sets_light_and_refuses_the_stroke() {
     let mut app = app();
     app.ui.tool_options.adjustment_brush_kind = "curves".into();
     app.run("layer.newAdjustmentLayer.brightnessContrast", json!({"brightness": 20})).unwrap();
     app.run("layer.layerMask.delete", json!({})).unwrap();
     assert!(active(&app).mask.is_none());
-    let n = layers(&app);
+    let before = (layers(&app), steps(&app), active(&app).id);
     stroke(&mut app, 100.0);
     assert_eq!(crate::adjustment_brush::kind(&app), "light");
-    assert_eq!((layers(&app), active(&app).name.as_str()), (n + 1, "Light 1"), "{}", app.ui.status);
+    assert_eq!((layers(&app), steps(&app), active(&app).id), before);
+    assert!(app.ui.status_error && app.ui.status.contains("no layer mask"), "{}", app.ui.status);
 }
 
 /// Multichannel has no Light entry: there such a layer leaves the chosen adjustment alone.

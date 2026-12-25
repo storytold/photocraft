@@ -330,19 +330,6 @@ fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
     ]);
     if all {
         rows.push(command("layer.showLayers"));
-        // The rows only the short menu has.
-        rows.extend(
-            [
-                "layer.delete",
-                "layer.layerStyle.blendingOptions",
-                "layer.new.frameFromLayers",
-                "layer.smartObjects.convertToSmartObject",
-                "layer.maskAllObjects",
-                photocraft_engine::layer_css_cmds::ID,
-                photocraft_engine::layer_svg_cmds::ID,
-            ]
-            .map(command),
-        );
     }
     // Blending Options… follows the Hide block, then the reference's Harmonize (#19634) on one pixel layer or smart object (not the Background).
     let single = st.is_some_and(|st| st.selected_layers().len() == 1);

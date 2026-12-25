@@ -56,8 +56,8 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let setup = Setup {
         clipboard,
         inches: matches!(units.rulers, Unit::Inches | Unit::Points | Unit::Picas),
-        print_ppi: usable(units.print_resolution, 300.0),
-        screen_ppi: usable(units.screen_resolution, 72.0),
+        print_ppi: usable(units.print_resolution_unit.to_ppi(units.print_resolution), 300.0),
+        screen_ppi: usable(units.screen_resolution_unit.to_ppi(units.screen_resolution), 72.0),
         points_per_inch: Env::of_root(app.ctx()).units().points_per_inch(),
         background: [background[0], background[1], background[2]],
         profiles: new_doc_ui::profiles(app),
@@ -312,11 +312,14 @@ impl Setup {
         PIXEL_ASPECTS.iter().any(|(id, _)| *id == aspect) || self.pixel_aspects.iter().any(|(id, _)| id == aspect)
     }
 
-    /// The default size at the print resolution: 16 x 12 cm, or with an inch ruler the New Document dialog's default size.
+    /// The default size at the print resolution: 16 x 12 cm, or with an inch ruler the New Document dialog's default size,
+    /// which there keeps its own resolution (#26008).
     fn default_size(&self) -> DocumentOptions {
         if self.inches {
             let default = PresetCategory::standard().into_iter().flat_map(|c| c.presets).find(|p| p.id == "default");
-            return default.map_or_else(DocumentOptions::default, |preset| preset.options(self.print_ppi, self.screen_ppi));
+            return default.map_or_else(DocumentOptions::default, |preset| {
+                DocumentPreset { listed_resolution: false, ..preset }.options(self.print_ppi, self.screen_ppi)
+            });
         }
         let paper = [16.0 / 2.54, 12.0 / 2.54];
         let [width, height] = paper.map(|inches: f64| (inches * self.print_ppi).round().max(1.0) as u32);

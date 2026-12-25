@@ -76,6 +76,8 @@ fn a_pixel_layer_with_an_effect_offers_every_entry_live() {
 #[test]
 fn entries_leave_the_menu_with_what_they_act_on() {
     let mut app = app();
+    // Without its effect the layer is a plain pixel layer, which has the short menu while that is on.
+    app.run("prefs.set", json!({"path": "interface.simplifiedLayerMenus", "value": false})).unwrap();
     app.run(CLEAR_STYLE, json!({})).unwrap();
     app.run(DELETE_HIDDEN, json!({})).unwrap();
     assert_eq!(shown(&app), without(&[DELETE_HIDDEN, COPY_STYLE, CLEAR_STYLE, RASTERIZE_STYLE]));

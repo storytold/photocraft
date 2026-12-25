@@ -23,6 +23,8 @@ const PRESET: &str = "Hard Round Fine";
 /// The panel `id` as the dock draws it, with the Brush Settings page `section` open.
 fn panel(id: &'static str, section: usize) -> Panel {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    // The Move tool, a new window's, greys the whole panel (#27445).
+    app.ui.tool = crate::state::Tool::Brush;
     app.ui.brush_section = section;
     // The page of a section that is off is greyed and takes no clicks.
     app.session.tools.brush.dual_brush.enabled = section == DUAL_BRUSH;

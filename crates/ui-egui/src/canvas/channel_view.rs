@@ -531,15 +531,15 @@ fn render_with_source(
 enum LoneAlpha<'a> {
     /// The alpha channel alone: its grayscale picture.
     Gray(&'a AlphaChannel),
-    /// In Quick Mask: the alpha channel's own overlay on white, and the Quick Mask's over that.
-    Overlays { alpha: &'a AlphaChannel, quick: &'a AlphaChannel },
+    /// In Quick Mask: the alpha channel's own overlay on white, or its grayscale picture while it is `edited`, and the
+    /// Quick Mask's overlay over that.
+    Overlays { alpha: &'a AlphaChannel, quick: &'a AlphaChannel, edited: bool },
 }
 
 impl<'a> LoneAlpha<'a> {
-    /// `None` for every other document, where the alpha channel's eye was switched off (that shows
-    /// the Quick Mask alone or the plain composite), and in Quick Mask while the alpha channel
-    /// itself is edited: that stays its grayscale picture under the Quick Mask's overlay. In Quick
-    /// Mask an eye that is off only because the document was opened still shows the overlay.
+    /// `None` for every other document and where the alpha channel's eye was switched off (that shows
+    /// the Quick Mask alone or the plain composite). In Quick Mask an eye that is off only because the
+    /// document was opened still shows the overlay.
     fn of(doc: &'a Document, v: &ChannelView) -> Option<Self> {
         let [alpha] = doc.channels.as_slice() else { return None };
         if doc.mode != ColorMode::Multichannel || alpha.spot.is_some() {
@@ -548,11 +548,10 @@ impl<'a> LoneAlpha<'a> {
         let shown = v.alpha_shown(0);
         let edited = v.target == ChannelTarget::Alpha(0);
         match doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) {
-            Some(_) if edited => None,
             // An opened document's alpha eye starts off while the composite shows the channel. An
             // eye off after a click, or with the colour channels hidden (targeting the channel
             // hides them), was switched off.
-            Some(quick) if shown || (!v.alpha_eye_was_set(0) && v.visible_colors(color_count(doc)) > 0) => Some(Self::Overlays { alpha, quick }),
+            Some(quick) if shown || (!v.alpha_eye_was_set(0) && v.visible_colors(color_count(doc)) > 0) => Some(Self::Overlays { alpha, quick, edited }),
             None if shown => Some(Self::Gray(alpha)),
             _ => None,
         }
@@ -561,7 +560,7 @@ impl<'a> LoneAlpha<'a> {
     fn px(&self, r: Rect, factor: u32) -> Vec<Color32> {
         match self {
             Self::Gray(alpha) => mask_px(&alpha.surface, r, factor, |x| Color32::from_gray(q(x))),
-            Self::Overlays { alpha, quick } => {
+            Self::Overlays { alpha, quick, edited } => {
                 let (alpha_rgb, quick_rgb) = (alpha.color.to_rgb(), quick.color.to_rgb());
                 let over = |under: [f32; 3], rgb: [f32; 3], a: f32| std::array::from_fn(|j| rgb[j] * a + under[j] * (1.0 - a));
                 sample(&alpha.surface, r, factor)
@@ -570,7 +569,8 @@ impl<'a> LoneAlpha<'a> {
                     .map(|(x, m)| {
                         let a = (alpha.saved_overlay_coverage(x.clamp(0.0, 1.0)) * alpha.opacity).clamp(0.0, 1.0);
                         let b = (quick.overlay_coverage(m.clamp(0.0, 1.0)) * quick.opacity).clamp(0.0, 1.0);
-                        let [red, green, blue] = over(over([1.0; 3], alpha_rgb, a), quick_rgb, b);
+                        let under = if *edited { [x; 3] } else { over([1.0; 3], alpha_rgb, a) };
+                        let [red, green, blue] = over(under, quick_rgb, b);
                         Color32::from_rgb(q(red), q(green), q(blue))
                     })
                     .collect()

@@ -109,6 +109,9 @@ fn a_filter_mask_in_a_hidden_group_erases_but_not_to_history() {
     let mut app = eraser(&[]);
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
+    // Erase to History is greyed while its source lacks the filter mask (#28514).
+    let row = app.session.active().unwrap().history.past_len();
+    app.run("history.setSource", json!({"state": row})).unwrap();
     let smart = active(&app);
     app.run("layer.groupLayers", json!({})).unwrap();
     set(&mut app, HIDE, false);
