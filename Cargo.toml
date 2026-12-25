@@ -183,6 +183,36 @@ opt-level = 1
 # CARGO_PROFILE_DEV_DEBUG=true.
 debug = "line-tables-only"
 
+# Procedural macros run only while compiling, and `package."*"` above also applies to them. Without
+# optimization the slowest ones take about a tenth of the time to build, and the crates that use
+# them build no slower. The Windows CI build keeps no compiled crates, so it pays this every run.
+[profile.dev.package.syn]
+opt-level = 0
+[profile.dev.package.darling_core]
+opt-level = 0
+[profile.dev.package.craft-ui-macros]
+opt-level = 0
+[profile.dev.package.schemars_derive]
+opt-level = 0
+[profile.dev.package.thiserror-impl]
+opt-level = 0
+[profile.dev.package.clap_derive]
+opt-level = 0
+[profile.dev.package.serde_derive_internals]
+opt-level = 0
+[profile.dev.package.phf_macros]
+opt-level = 0
+[profile.dev.package.serde_derive]
+opt-level = 0
+[profile.dev.package.zerofrom-derive]
+opt-level = 0
+[profile.dev.package.zerocopy-derive]
+opt-level = 0
+[profile.dev.package.multiversion-macros]
+opt-level = 0
+[profile.dev.package.yoke-derive]
+opt-level = 0
+
 # Test builds compile ui-egui without optimization: its library and unit tests were the biggest
 # test-build units after engine's (12.6 of ~63 compile minutes on the Windows CI runner), and its
 # tests run no heavier pixel code of their own (that lives in the crates that stay optimized).
@@ -206,28 +236,47 @@ opt-level = 0
 [profile.test.package.photocraft-engine-vector]
 opt-level = 0
 
-# Only the exhaustive rounding proof needs maximum optimization; algo stays at its usual level.
+# The app, its CLI and the automation server only pass work on to other crates.
+[profile.test.package.photocraft]
+opt-level = 0
+[profile.test.package.photocraft-cli]
+opt-level = 0
+[profile.test.package.photocraft-automation]
+opt-level = 0
+
+# Only the exhaustive rounding proof needs maximum optimization.
 [profile.test.package.photocraft-oil-round-proof]
 opt-level = 3
 
+# photocraft-algo has no entry here on purpose. It is a workspace member, so `package."*"` above
+# (which covers only crates from outside the workspace) does not apply to it: its test builds use
+# the level 1 of `[profile.dev]`. Raising it to 2 would likely make every crate that depends on
+# it wait longer in the build all test jobs wait for, as it did with photocraft-compose and
+# photocraft-text (about 10% more processor time for those two and what depends on them). Level 2
+# for algo has not been timed, so it stays at 1 until someone measures it.
+
 # Test builds compile the craft UI framework (the `craft` facade and the craft-libs crates behind
-# it) below the opt-level 2 of `package."*"` above. The workspace unifies the facade's features, so
-# every crate that uses `craft`, photocraft-text included, waits for the whole framework. At 2 the
-# chain from craft-host to the facade took 38 of the 77 build minutes of the Windows unit leg, and
-# rustc shares no generic instantiations across crates at 2 (it does at 0 and 1).
-# The runtime every frame passes through (contract, shell, canvas, panels, widgets, host) builds at
-# 1, as do the crates with per-frame or per-pixel code (theme, behavior, imaging, text, font
-# loading). At 0 the whole-app UI tests ran about 60% longer on Linux and 30% longer on Windows,
+# it) below the opt-level 2 of `package."*"` above, except three crates named below. The workspace
+# unifies the facade's features, so every crate that uses `craft`, photocraft-text included, waits
+# for the whole framework. At 2 the chain from craft-host to the facade took 38 of the 77 build
+# minutes of the Windows unit leg, and rustc shares no generic instantiations across crates at 2
+# (it does at 0 and 1).
+# The runtime every frame passes through (shell, canvas, panels, widgets, host) builds at 1, as do
+# the crates with per-frame code (theme, text, font loading). Three crates
+# build at 2, like the rest of the workspace: craft-ui-contract (every app frame a test draws goes
+# through it; about 28% of the time in a profile of 49 UI tests), craft-behavior and craft-keymap.
+# At 0 the whole-app UI tests ran about 60% longer on Linux and 30% longer on Windows,
 # measured against crates the setting doesn't touch, while the framework comes from the CI cache
 # and compiles only when the craft-libs pin moves (7 of 290 main merges in the week to 19 Nov).
-# The panels, tools and services around the runtime build at 0, as in craft-libs. `cargo run` and
-# `cargo build` use the dev profile and are unaffected.
+# The panels, tools and services around the runtime build at 0, as in craft-libs. craft-imaging
+# (mostly editor widgets), craft-print, craft-agent and craft-browse are large and hold under 1% of
+# the test time. `cargo run` and `cargo build` use the dev profile and are unaffected.
 [profile.test.package.craft]
 opt-level = 1
 [profile.test.package.craft-ui]
 opt-level = 1
 [profile.test.package.craft-ui-contract]
-opt-level = 1
+opt-level = 2
 [profile.test.package.craft-ui-shell]
 opt-level = 1
 [profile.test.package.craft-ui-canvas]
@@ -241,9 +290,9 @@ opt-level = 1
 [profile.test.package.craft-theme]
 opt-level = 1
 [profile.test.package.craft-behavior]
-opt-level = 1
+opt-level = 2
 [profile.test.package.craft-imaging]
-opt-level = 1
+opt-level = 0
 [profile.test.package.craft-text]
 opt-level = 1
 [profile.test.package.craft-font-catalog]
@@ -271,7 +320,7 @@ opt-level = 0
 [profile.test.package.craft-update]
 opt-level = 0
 [profile.test.package.craft-keymap]
-opt-level = 0
+opt-level = 2
 [profile.test.package.craft-dialogs]
 opt-level = 0
 [profile.test.package.craft-settings]
@@ -279,6 +328,12 @@ opt-level = 0
 [profile.test.package.craft-platform]
 opt-level = 0
 [profile.test.package.craft-window]
+opt-level = 0
+[profile.test.package.craft-print]
+opt-level = 0
+[profile.test.package.craft-agent]
+opt-level = 0
+[profile.test.package.craft-browse]
 opt-level = 0
 
 [profile.release]
