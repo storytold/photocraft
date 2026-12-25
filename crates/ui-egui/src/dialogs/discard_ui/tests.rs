@@ -658,6 +658,35 @@ fn saving_from_the_prompt_closes_after_an_unconfirmed_write() {
     assert!(h.state().session.documents().is_empty(), "closed after one write");
 }
 
+/// A download that only copies the document (no flat file stores Content Credentials that are on) does not save it:
+/// the prompt asks again, also when the format asks for its options first.
+#[test]
+fn an_unconfirmed_write_of_a_copy_keeps_the_document_open() {
+    use std::{cell::RefCell, rc::Rc};
+    for name in ["copy.png", "copy.jpg"] {
+        let written: Rc<RefCell<Vec<String>>> = Rc::default();
+        let w = written.clone();
+        let mut app = app_with_docs_over(1, Some(Arc::new(ScriptedFiles::answering([Picked::Paths(vec![name.into()])]))));
+        app.run("file.setContentCredentials", json!({"enabled": true})).unwrap();
+        app.services.write_unconfirmed = true;
+        app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+        app.services.write = Some(Box::new(move |p: &str, _: &[u8]| {
+            w.borrow_mut().push(p.to_string());
+            Ok(())
+        }));
+        let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
+        answer(&mut h, "save", false);
+        h.run_steps(3);
+        if h.state().save_options_open() {
+            h.key_press(Key::Enter);
+        }
+        h.run_steps(6);
+        assert_eq!(*written.borrow(), [name]);
+        assert_eq!(docs_left(&h), Some(1), "{name}: the prompt stays up");
+        assert_eq!(h.state().session.documents().len(), 1, "{name}: the document stays open");
+    }
+}
+
 /// Synthetic input pressing the prompt's Save key (S) reaches the hosted question and is judged
 /// as `file.save`: a policy that refuses it writes nothing, keeps the prompt and the document,
 /// and reports the refusal in the status bar.

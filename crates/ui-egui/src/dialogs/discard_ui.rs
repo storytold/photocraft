@@ -36,6 +36,8 @@ pub struct Prompt {
     /// `auto` came from a control client (`saveAll`): its Saves are judged as automation.
     auto_control: bool,
     transform_save: Option<JobId>,
+    /// Whether the save of the document asked about wrote only a copy ([`writes_copy`]), which leaves it unsaved.
+    copy: bool,
 }
 
 fn index_of(app: &PhotocraftApp, id: DocId) -> Option<usize> {
@@ -192,6 +194,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         auto_answered: None,
         auto_control: false,
         transform_save: None,
+        copy: false,
     };
     match &app.discard {
         None => ask(app, prompt),
@@ -330,6 +333,9 @@ fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
 fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: bool) -> Result<bool, String> {
     let Some(i) = index_of(app, doc) else { return Ok(false) };
     app.session.set_active(i);
+    if let Some(prompt) = app.discard.as_mut() {
+        prompt.copy = false;
+    }
     if let Some(job) = crate::transform_tool::commit_for_save(app, from_control)? {
         if let Some(prompt) = app.discard.as_mut() {
             prompt.transform_save = Some(job);
@@ -348,13 +354,27 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: 
     }
     match saved {
         // A Save Document script may have edited the document after it was written: still dirty.
-        // A write the platform can't confirm (a web download) leaves it dirty too, and counts.
-        Ok(_) => Ok(!app.save_options_open()
-            && !app.saving()
-            && index_of(app, doc).is_some_and(|i| app.services.write_unconfirmed || !app.session.documents()[i].is_dirty())),
+        // A write the platform can't confirm (a web download) leaves it dirty too, and counts
+        // unless it was only a copy.
+        Ok(_) => Ok(!app.save_options_open() && !app.saving() && is_saved(app, doc)),
         Err(e) if e == crate::file_dialog::CANCELLED => Ok(false),
         Err(e) => Err(couldnt_save(e)),
     }
+}
+
+/// A save of `doc` writes only a copy (a flat file, or a format that can't store its Content Credentials): while the
+/// prompt asks about `doc`, an unconfirmed write of it doesn't count as saving the document.
+pub(crate) fn writes_copy(app: &mut PhotocraftApp, doc: DocId) {
+    if let Some(prompt) = app.discard.as_mut().filter(|prompt| prompt.docs.first() == Some(&doc)) {
+        prompt.copy = true;
+    }
+}
+
+/// Whether the save that just ended saved `doc`: nothing is left unsaved, or the platform can't confirm the write and
+/// it was not only a copy.
+fn is_saved(app: &PhotocraftApp, doc: DocId) -> bool {
+    let unconfirmed = app.services.write_unconfirmed && app.discard.as_ref().is_none_or(|prompt| !prompt.copy);
+    index_of(app, doc).is_some_and(|i| unconfirmed || !app.session.documents()[i].is_dirty())
 }
 
 pub(crate) fn waiting_for_transform(app: &PhotocraftApp) -> bool {
@@ -375,13 +395,10 @@ pub(crate) fn transform_finished(app: &mut PhotocraftApp, ctx: &egui::Context, j
 
 /// A completed save may release the close prompt. Choosing a path only starts a layered TIFF
 /// save; TIFF Options calls this after the write, and `jobs_ui` when a background save ends.
-/// Copies and failed writes leave the doc dirty; so does any write when it is unconfirmed.
+/// Copies and failed writes leave the doc dirty; so does any write when it is unconfirmed ([`is_saved`]).
 pub(crate) fn saved_document(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     // Still the prompt that asked (quitting may have replaced it meanwhile).
-    if !app.save_options_open()
-        && app.discard.as_ref().and_then(|p| p.docs.first()) == Some(&doc)
-        && index_of(app, doc).is_some_and(|i| app.services.write_unconfirmed || !app.session.documents()[i].is_dirty())
-    {
+    if !app.save_options_open() && app.discard.as_ref().and_then(|p| p.docs.first()) == Some(&doc) && is_saved(app, doc) {
         advance(app, ctx);
     }
 }

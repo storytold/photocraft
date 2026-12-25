@@ -722,6 +722,7 @@ impl PhotocraftApp {
         self.check_mockup_export(&state.doc, &path, false)?;
         if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
             crate::dialogs::save_all::writes_copy(self, doc);
+            crate::discard_ui::writes_copy(self, doc);
         }
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()

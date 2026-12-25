@@ -112,11 +112,14 @@ fn only_a_pcraft_save_leaves_a_document_with_credentials_on_saved() {
             if name == "a.png" {
                 app.run("edit.undo", json!({})).unwrap();
             }
-            if automation {
-                app.save_automation(Some(name.into())).unwrap();
+            let saved = if automation {
+                app.save_automation(Some(name.into())).unwrap()
             } else {
-                app.save_as(Some(name.into())).unwrap();
-            }
+                // A TIFF would ask for its options and write only once answered.
+                let choices = crate::FormatChoices { tiff: Some(Default::default()), ..Default::default() };
+                app.save_as_with(Some(name.into()), choices).unwrap()
+            };
+            assert!(says_not_attached(&saved), "{name}, automation {automation}: written, {saved}");
             let st = app.session.active().unwrap();
             assert!(st.is_dirty() && st.path.is_none(), "{name}, automation {automation}: {:?}", st.path);
         }

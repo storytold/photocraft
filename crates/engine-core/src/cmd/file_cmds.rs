@@ -363,7 +363,13 @@ fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
             snap.doc = new;
         }
     }
+    // A selection floating on an inactive document goes on floating: only the setting changed under it.
+    let floats = crate::float_cmds::floating(st).is_some();
     st.bump_view_revision(false);
+    let revision = st.revision;
+    if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
+        piece.revision = revision;
+    }
     crate::action_history::replace_documents(s, id, replacement);
     Ok(reply)
 }

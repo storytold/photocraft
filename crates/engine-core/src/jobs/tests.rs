@@ -549,6 +549,21 @@ fn content_credentials_wait_only_for_a_job_on_the_document_they_name() {
     assert_eq!(flags(&s), [true, true]);
 }
 
+/// Switching Content Credentials on an inactive document leaves the selection floating there (#27779).
+#[test]
+fn content_credentials_keep_a_selection_floating_on_an_inactive_document() {
+    let mut s = session(8, 8);
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    assert!(s.set_active(0));
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert!(s.set_active(1));
+    s.execute("file.setContentCredentials", json!({"document": 0, "enabled": true})).unwrap();
+    assert!(s.set_active(0));
+    assert_eq!(s.execute("select.drop", json!({})).unwrap()["offset"], json!([1, 0]), "the pending move is kept");
+    assert!(s.active().unwrap().doc.content_credentials);
+}
+
 #[test]
 fn background_job_finishes_bookkeeping_on_edited_document_after_tab_switch() {
     let mut s = session(64, 64);
