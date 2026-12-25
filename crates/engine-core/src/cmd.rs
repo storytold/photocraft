@@ -88,6 +88,8 @@ mod gradient_fill_convert_empty_tests;
 mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
 #[cfg(test)]
+mod grow_group_active_tests;
+#[cfg(test)]
 mod history_brush_default_source_tests;
 #[cfg(test)]
 mod history_brush_future_source_tests;
