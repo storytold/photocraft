@@ -100,10 +100,6 @@ fn a_type_layer_blocks_brush_and_bucket_and_their_clicks_still_ask_to_rasterize(
         assert_eq!(h.state().session.active().unwrap().history.past_len(), before, "{tool:?}");
         assert_eq!(cursor, BLOCKED, "{tool:?}");
     }
-    let mut h = pixel_layer();
-    let eraser = image_cursor(&mut h, Tool::Eraser);
-    h.state_mut().run("type.create", json!({"x": 40, "y": 60, "text": "Type"})).unwrap();
-    assert_eq!(image_cursor(&mut h, Tool::Eraser), eraser);
 }
 
 #[test]

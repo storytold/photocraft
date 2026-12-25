@@ -7,9 +7,13 @@
 //! so the PSD `TySh` data (and with it warp, anti-aliasing and the OpenType flags) is regenerated
 //! and the layer saves as editable text.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
-use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer};
+use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer, TextStyles};
 use photocraft_geom::Point;
 use photocraft_text::render::PathEl;
 use serde_json::{Value, json};
@@ -17,7 +21,7 @@ use serde_json::{Value, json};
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
-    style_paragraphs, style_range, typed_name, with_text_targets,
+    style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -1770,35 +1774,112 @@ fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+/// Type › Save Default Type Styles (#27923): the document's named character and paragraph styles become the set
+/// Load adds, replacing the earlier one. The active layer and its own formatting play no part, and a document
+/// without named styles leaves an empty set.
 fn save_defaults(s: &mut Session) -> Result<Value> {
-    s.active().ok_or(EngineError::NoDocument)?;
-    // #18524: enabled with any open document; without a type layer active it is a no-op.
-    let Ok(t) = active_text(s) else {
-        return Ok(json!({"saved": false}));
-    };
-    let c = t.char_runs().first().map(|r| r.style.clone()).unwrap_or_default();
-    let pp = t.paragraph_runs().first().map(|r| r.style.clone()).unwrap_or_default();
-    let out = json!({"font": c.font_family, "size": c.size_pt});
-    s.type_defaults = Some((c, pp));
+    let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
+    let saved = TextStyles { character: styles.character.clone(), paragraph: styles.paragraph.clone(), ..Default::default() };
+    let out = json!({"saved": true, "characterStyles": saved.character.len(), "paragraphStyles": saved.paragraph.len()});
+    s.default_type_styles = saved;
     Ok(out)
 }
 
-fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
-    s.active().ok_or(EngineError::NoDocument)?;
-    // #18524: enabled with any open document; with no type layer among the selected layers it
-    // is a no-op. Explicit `layer`/`layers`/`range` targets keep today's checks and errors.
-    let explicit = ["layer", "layers", "range"].iter().any(|k| p.get(k).is_some());
-    if !explicit && has_format_target(s).is_err() {
-        return Ok(json!({"loaded": false}));
+/// Type › Load Default Type Styles (#27923): adds the saved styles to the document's two style lists. No layer
+/// changes and there is no history state. A style whose name the document already has stays as it is and is
+/// listed under `skipped`; when nothing is added, `reason` says why. The added styles also go into every stored
+/// state (history, an open text edit's steps, the boundary of a playing action), except into a state that has a
+/// style of that name: it keeps its own, which its text may use.
+fn load_defaults(s: &mut Session) -> Result<Value> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let saved = &s.default_type_styles;
+    let reply = |added: (usize, usize), skipped: (&[&str], &[&str]), reason: Option<&str>| {
+        let mut out = json!({
+            "loaded": added != (0, 0),
+            "characterStyles": added.0,
+            "paragraphStyles": added.1,
+            "skipped": {"character": skipped.0, "paragraph": skipped.1},
+        });
+        if let Some(reason) = reason {
+            out["reason"] = json!(reason);
+        }
+        out
+    };
+    if saved.character.is_empty() && saved.paragraph.is_empty() {
+        return Ok(reply((0, 0), (&[], &[]), Some("noSavedStyles")));
     }
-    let (c, pp) = s.type_defaults.clone().ok_or(EngineError::Other("no default type styles have been saved".into()))?;
-    with_text_targets(s, p, "Load Default Type Styles", |t, _| {
-        let n = t.text.len();
-        style_range(t, 0, n, &|st| *st = c.clone());
-        style_paragraphs(t, 0, n, &|st| *st = pp.clone());
-        Ok(())
-    })?;
-    Ok(json!({"font": c.font_family, "size": c.size_pt}))
+    // As in the reference application, a document without type takes no styles. The hidden layer an open Type Mask
+    // works on is no type layer of the document.
+    if !doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_)) && Some(l.id) != s.type_mask_layer) {
+        return Ok(reply((0, 0), (&[], &[]), Some("noTypeLayer")));
+    }
+    let own = &doc.text_styles;
+    let chars_kept: Vec<&str> = saved.character.iter().map(|d| d.name.as_str()).filter(|n| own.character.iter().any(|o| o.name == *n)).collect();
+    let paras_kept: Vec<&str> = saved.paragraph.iter().map(|d| d.name.as_str()).filter(|n| own.paragraph.iter().any(|o| o.name == *n)).collect();
+    let added = (saved.character.len() - chars_kept.len(), saved.paragraph.len() - paras_kept.len());
+    let out = reply(added, (&chars_kept, &paras_kept), (added == (0, 0)).then_some("allNamesExist"));
+    if added == (0, 0) {
+        return Ok(out);
+    }
+    // What the load adds is the saved styles whose names the document lacks. Every stored state gets exactly these, not
+    // the whole saved set: a style the load skipped must not turn up in a state that lacks it.
+    let accepted = TextStyles {
+        character: saved.character.iter().filter(|d| own.character.iter().all(|o| o.name != d.name)).cloned().collect(),
+        paragraph: saved.paragraph.iter().filter(|d| own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
+        ..Default::default()
+    };
+    add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
+    Ok(out)
+}
+
+/// Adds the styles of `accepted` whose names the active document lacks, at the end of its lists and under fresh ids,
+/// without a history state: what loading styles does (`label` names the change).
+pub fn add_styles_outside_history(s: &mut Session, label: &str, accepted: &TextStyles) -> Result<()> {
+    // An unrecorded edit ends a run of coalesced steps; a text edit in progress goes on as one state.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (id, run) = (st.doc.id, st.coalesce.clone());
+    let before = st.doc.clone();
+    // The load has no step of its own, so no step may take it back: every state Undo, Redo and a cancelled text edit
+    // can return to gets the styles too, and so does the boundary an action's one state takes back to. They are all
+    // made before anything changes, so an error leaves no half load. A state that has a style of an added name
+    // keeps its own, which text in that state may use. States that share a document go on sharing it.
+    let mut with_styles: HashMap<*const Document, Arc<Document>> = HashMap::new();
+    for doc in st.history.documents().chain(st.type_steps.documents()).chain(crate::action_history::documents(s, id)) {
+        if !Arc::ptr_eq(doc, &before) && !with_styles.contains_key(&Arc::as_ptr(doc)) {
+            let mut new = Document::clone(doc);
+            add_new_styles(&mut new.text_styles, accepted)?;
+            with_styles.insert(Arc::as_ptr(doc), Arc::new(new));
+        }
+    }
+    s.edit_with(label, false, |doc, _| add_new_styles(&mut doc.text_styles, accepted))?;
+    if let Some(st) = s.active_mut() {
+        st.coalesce = run;
+        with_styles.insert(Arc::as_ptr(&before), st.doc.clone());
+        st.history.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
+        st.type_steps.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
+    }
+    crate::action_history::replace_documents(s, id, |doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
+    Ok(())
+}
+
+/// Adds the styles of `from` whose names `to` lacks, under fresh ids.
+fn add_new_styles(to: &mut TextStyles, from: &TextStyles) -> Result<()> {
+    let full = || EngineError::Other("no free text style id".into());
+    let had = to.character.len();
+    for def in &from.character {
+        if to.character.iter().take(had).all(|o| o.name != def.name) {
+            let id = to.next_char_id().ok_or_else(full)?;
+            to.character.push(CharacterStyleDef { id, ..def.clone() });
+        }
+    }
+    let had = to.paragraph.len();
+    for def in &from.paragraph {
+        if to.paragraph.iter().take(had).all(|o| o.name != def.name) {
+            let id = to.next_para_id().ok_or_else(full)?;
+            to.paragraph.push(ParagraphStyleDef { id, ..def.clone() });
+        }
+    }
+    Ok(())
 }
 
 // ---------- Reset Character ----------
@@ -2036,11 +2117,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.saveDefaultTypeStyles",
             "Save Default Type Styles",
             &["Type"],
-            "{} (from the active type layer; new type layers start from them)",
+            "{} (every named character and paragraph style of the document; replaces the set saved before)",
             has_doc,
             |s, _| save_defaults(s)
         ),
-        spec!("type.loadDefaultTypeStyles", "Load Default Type Styles", &["Type"], FP, has_doc, load_defaults),
+        spec!(
+            "type.loadDefaultTypeStyles",
+            "Load Default Type Styles",
+            &["Type"],
+            "{} (adds the saved styles to the document's style lists; no layer and no history state changes; styles whose name the document has are listed in `skipped`)",
+            has_doc,
+            |s, _| load_defaults(s)
+        ),
         spec!(
             "type.resetCharacter",
             "Reset Character",
@@ -2133,6 +2221,10 @@ mod type_opentype_japanese_forms_tests;
 #[cfg(test)]
 #[path = "type_default_styles_enabled_tests.rs"]
 mod default_styles_enabled_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_named_tests.rs"]
+mod default_styles_named_tests;
 
 #[cfg(test)]
 #[path = "type_missing_fonts_enabled_tests.rs"]
