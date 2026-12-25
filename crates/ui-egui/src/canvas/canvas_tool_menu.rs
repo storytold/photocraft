@@ -1308,6 +1308,7 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     if command == "path.delete" && own_shape_path(app, menu) {
         return "Delete Vector Mask";
     }
+    // The Delete Anchor Point menu names the subpaths with selected anchors in these two rows (#33486).
     if menu.tool == Tool::DeleteAnchorPoint && matches!(command, "path.fill" | "path.stroke") {
         return anchor_paint_label(app, menu, label, command);
     }
