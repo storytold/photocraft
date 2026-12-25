@@ -6,8 +6,9 @@
 //! Replacement tool the ⇧⌥ letters for Normal, Multiply, Hue and Luminosity set the active layer's
 //! mode too and its own Mode stays, as measured in the reference application (#11928); its other
 //! letters, the letters with several layers selected, and ⇧+ / ⇧− do nothing. With the Blur tool they
-//! set the tool's Mode, and a letter for a mode its short menu lacks sets the active layer's (#33380).
-//! The step list wraps at either end. Each key is one call of an engine command
+//! set the tool's Mode, a tool option without an undo step, and a letter for a mode its short menu
+//! lacks sets the active layer's while it is the only one selected (#33380).
+//! The step list wraps at either end. A key that sets a brush's or a layer's mode is one call of an engine command
 //! (`tools.setBrush`, `layer.setProps` with every target layer), so it is one undo step.
 //!
 //! The keys arrive as fired `BlendStep` and `BlendShortcut` commands; the framework's `BlendKeys` reads them over
@@ -62,8 +63,8 @@ pub fn tool_modes(tool: Tool) -> Option<Vec<Option<BlendMode>>> {
 enum Target {
     /// The tool's own Mode menu (`brush_mode_menu::items`).
     Tool,
-    /// A painting tool with a blend mode in Photoshop but no Mode control here yet: the keys do
-    /// nothing, and never reach the layer.
+    /// A painting tool whose blend mode keys are not wired to its Mode yet: they do nothing, and
+    /// never reach the layer.
     Nothing,
     Layers,
     /// The ⇧⌥ letters for these modes set the active layer's mode while it is the only one

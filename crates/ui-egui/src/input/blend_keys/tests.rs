@@ -129,12 +129,12 @@ fn brush_blend_keys_walk_the_menus_rows() {
     assert!(!key(&mut a, CommandRef::new("tools.smoothing.3")));
 }
 
-/// Tools without a Mode control take the key and leave the layer alone; tools without a mode of their own set the
+/// Tools whose Mode the keys don't reach take the key and leave the layer alone; tools without a mode of their own set the
 /// layer; an app without a document takes the key and does nothing.
 #[test]
 fn blend_keys_are_taken_by_tools_without_a_mode() {
     use BlendShortcut as S;
-    // Tools whose Mode has no control here, and Dodge, Burn and Sponge (whose ⇧⌥ letters are their own Range and
+    // Tools whose Mode the keys don't reach yet, and Dodge, Burn and Sponge (whose ⇧⌥ letters are their own Range and
     // mode in Photoshop): the command is taken, nothing changes, the layer is never reached.
     for tool in [Tool::SpotHealing, Tool::Sharpen, Tool::Smudge, Tool::ArtHistoryBrush, Tool::Dodge, Tool::Burn, Tool::Sponge] {
         let mut a = app(tool);
