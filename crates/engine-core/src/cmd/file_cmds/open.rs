@@ -210,7 +210,7 @@ pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
-    if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+    if ppi.is_finite() && photocraft_io::raw::was_developed(warnings) {
         doc.resolution_dpi = ppi as f32;
     }
 }

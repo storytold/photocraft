@@ -88,7 +88,7 @@ pub(super) fn prepare(
     let mut settings = prior.clone().unwrap_or_default();
     let opts = crate::jobs::import_options(s.prefs());
     let mut imported = photocraft_io::import_with_options(name, bytes, &opts).map_err(fail)?;
-    if imported.preview_only || !imported.warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+    if imported.preview_only || !photocraft_io::raw::was_developed(&imported.warnings) {
         return Err(match as_ext {
             Some(ext) => crate::error::open_as_failure(shown, ext, "complete RAW development is required"),
             None => EngineError::Other(format!("{shown}: complete RAW development is required")),
