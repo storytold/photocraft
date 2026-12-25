@@ -1,6 +1,6 @@
 //! Free Transform on type layers (#2630): the Edit menu offers it without a selection (type can't
 //! be partly transformed, so the whole layer moves), greys it and the Transform submenu with one
-//! (#29669), and greys Distort / Perspective as in Photoshop until the type is rasterized.
+//! (#29669), and greys Distort / Perspective as in the reference until the type is rasterized.
 
 use serde_json::json;
 
@@ -34,7 +34,7 @@ fn type_layers_offer_free_transform_but_not_distort_or_perspective() {
         if selection {
             select_left_half(&mut app);
         }
-        // With a selection Photoshop greys Free Transform and the whole Transform submenu over type (#29669).
+        // With a selection the reference greys Free Transform and the whole Transform submenu over type (#29669).
         for id in ["edit.freeTransform", "edit.transform.scale", "edit.transform.rotate", "edit.transform.skew"] {
             assert_eq!(crate::menus::is_enabled(&app, id), !selection, "{id} (selection: {selection})");
         }

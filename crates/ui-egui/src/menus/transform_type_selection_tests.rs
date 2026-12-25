@@ -101,3 +101,57 @@ fn a_pixel_layer_with_a_selection_keeps_free_transform() {
         assert!(enabled(&app, id), "{id} stays enabled on pixels with a selection");
     }
 }
+
+/// Only the type itself is greyed: with its vector mask targeted, Flip still turns the mask's path and leaves the text.
+#[test]
+fn a_targeted_vector_mask_of_type_still_flips_with_a_selection() {
+    let mut app = type_app();
+    app.run("path.set", json!({"path": {"subpaths": [{"knots": [[12, 12], [60, 12], [12, 80]]}]}})).unwrap();
+    app.run("layer.vectorMask.currentPath", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 80, "height": 60})).unwrap();
+    app.ui.vector_mask_target = true;
+    assert!(app.vector_mask_targeted());
+    let layer = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().clone()
+    };
+    let before = layer(&app);
+    assert!(enabled(&app, "edit.transform.flipHorizontal"));
+    app.run("edit.transform.flipHorizontal", json!({})).unwrap();
+    let after = layer(&app);
+    assert!(after.vector_mask != before.vector_mask, "the path turns");
+    assert!(after.content == before.content, "the text stays");
+    app.ui.vector_mask_target = false;
+    assert!(!enabled(&app, "edit.transform.flipHorizontal"), "the type itself is greyed");
+}
+
+/// A targeted layer mask, a path under the Path Selection tool and a linked layer keep Again along with Free Transform.
+#[test]
+fn a_targeted_mask_or_path_and_a_linked_type_layer_keep_the_transforms() {
+    type Setup = fn(&mut PhotocraftApp);
+    let cases: [(&str, Setup); 3] = [
+        ("layer mask", |app| {
+            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.ui.mask_target = true;
+        }),
+        ("path", |app| {
+            app.run("path.set", json!({"path": {"subpaths": [{"knots": [[12, 12], [60, 12], [12, 80]]}]}})).unwrap();
+            app.ui.tool = crate::state::Tool::PathSelection;
+        }),
+        ("linked layer", |app| {
+            let text = app.session.active().unwrap().active_layer.unwrap();
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("layer.select", json!({"layer": text.0, "mode": "add"})).unwrap();
+            app.run("layer.linkLayers", json!({})).unwrap();
+            app.run("layer.select", json!({"layer": text.0})).unwrap();
+        }),
+    ];
+    for (case, setup) in cases {
+        let mut app = type_app();
+        setup(&mut app);
+        app.run("select.rect", json!({"x": 10, "y": 10, "width": 80, "height": 60})).unwrap();
+        for id in ["edit.freeTransform", "edit.transform.again"] {
+            assert!(enabled(&app, id), "{id} with a {case}");
+        }
+    }
+}

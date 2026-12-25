@@ -529,16 +529,18 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     {
         return true;
     }
-    // One type layer with a pixel selection: Photoshop greys Free Transform and the whole Transform submenu, Again
-    // included (#29669), as the right-click selection menus already do. A targeted mask, channel or path is not the
-    // type and keeps today's rules, and a box already open can still be committed or cancelled.
+    // One type layer with a pixel selection: the reference greys Free Transform and the whole Transform submenu, Again
+    // included (#29669), as the right-click selection menus already do. Measured for the type itself only, so a targeted
+    // mask, channel or path and a type layer linked to others keep their own rules. A box already open can still be
+    // committed or cancelled.
     if (id == "edit.freeTransform" || id.starts_with("edit.transform."))
         && app.ui.transform.is_none()
         && st.doc.selection.is_some()
-        && st.selected_layers().len() <= 1
         && active.is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
-        && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({ "target": crate::canvas::paint_target(app) }))
-            .is_ok_and(|t| t.is_none())
+        && target == "pixels"
+        && !app.vector_mask_targeted()
+        && crate::vector_ui::free_transform_path(app).is_none()
+        && photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st)).len() <= 1
     {
         return true;
     }
