@@ -30,6 +30,7 @@ pub mod canvas_tool_menu;
 pub mod channel_view;
 pub(crate) mod cursor_policy;
 mod display;
+mod dock_fit;
 pub(crate) mod document_area;
 pub(crate) mod document_display;
 pub(crate) mod document_windows;

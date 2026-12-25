@@ -326,6 +326,10 @@ pub(crate) struct DockModel {
     /// empty while the docks take their own room. The canvas rect then reaches under them: a drop or a hit test on the
     /// canvas skips these points, and the fit commands leave their width bare.
     over_canvas: Vec<egui::Rect>,
+    /// Whether [`Self::over_canvas`] was measured by a pass that laid the docks over the canvas. The canvas is drawn inside
+    /// the dock area, before it measures: until a pass has measured them (the first after a switch to Full Screen Mode
+    /// With Menu Bar or after the Home screen), the rects say nothing of the docks.
+    over_canvas_known: bool,
 }
 
 impl DockModel {
@@ -348,9 +352,16 @@ impl DockModel {
         (left, right)
     }
 
+    /// Whether the rects of the docks over the canvas were measured by a pass that laid them over it
+    /// ([`Self::covered_widths`] is then what the docks cover, not what they covered before the last switch).
+    pub(crate) fn over_canvas_known(&self) -> bool {
+        self.over_canvas_known
+    }
+
     /// Forgets the docks over the canvas: no dock area shows (the Home screen).
     pub(crate) fn clear_over_canvas(&mut self) {
         self.over_canvas.clear();
+        self.over_canvas_known = false;
     }
 }
 
@@ -363,6 +374,7 @@ impl Default for DockModel {
             flyout_focus: None,
             toolbar_extra: 0,
             over_canvas: Vec::new(),
+            over_canvas_known: false,
         }
     }
 }
@@ -912,7 +924,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
     // A measuring run reports no columns; the pass that shows them keeps the rects of the docks over the canvas.
     if !craft::ui::runtime::measure::active(&ctx) {
-        app.dock_model.over_canvas = if docks_over { output.columns.iter().map(|(_, rect)| *rect).collect() } else { Vec::new() };
+        let rects: Vec<egui::Rect> = if docks_over { output.columns.iter().map(|(_, rect)| *rect).collect() } else { Vec::new() };
+        // The canvas inside the area was drawn with the rects of the pass before: a pass that measures others draws it again.
+        if app.dock_model.over_canvas != rects || app.dock_model.over_canvas_known != docks_over {
+            ctx.request_repaint();
+        }
+        app.dock_model.over_canvas = rects;
+        app.dock_model.over_canvas_known = docks_over;
     }
     let DockAreaOutput { mut actions, requested, events, error, edit, window_files, .. } = output;
     if toolbar_extra > 0 {

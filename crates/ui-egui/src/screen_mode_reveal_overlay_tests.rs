@@ -189,31 +189,75 @@ fn full_screen_with_menu_bar_lays_the_toolbar_and_the_dock_over_the_canvas() {
     assert_ne!(canvas_and_views(&mut h).1, standard.1, "the same wheel over the bare canvas moves the view");
 }
 
-/// Full Screen Mode With Menu Bar: Fit on Screen fits a wide image into the room the toolbar and the dock leave, so the
-/// whole image shows between them instead of reaching under them (#32065).
-#[test]
-fn fit_on_screen_with_the_docks_over_the_canvas_keeps_the_image_between_them() {
+/// The real app window with one 6000 × 300 document, Overscroll as `overscroll` says.
+fn wide_window(overscroll: bool) -> AppHarness {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 6000, "height": 300, "name": "wide.png"})).unwrap();
     let theme = AppTheme::pro();
     let mut h = Harness::builder().with_size(SIZE).with_step_dt(STEP).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
+        app.session.prefs.edit(|prefs| prefs.tools.overscroll = overscroll);
+        app
     });
     h.run_steps(6);
+    h
+}
+
+/// The wide image's left and right edge on screen, the canvas's rect, and how much of it the docks cover at each edge.
+fn wide_image(h: &AppHarness) -> ((f32, f32), egui::Rect, (f32, f32)) {
+    let view = crate::canvas::active_view(h.state()).expect("the canvas shows");
+    let edge = |x: f64| view.to_screen(craft::behavior::kurbo::Point::new(x, 0.0)).x;
+    ((edge(0.0), edge(6000.0)), view.rect, h.state().dock_model.covered_widths(view.rect))
+}
+
+/// The image lies between the toolbar and the dock, and still fills most of the room between them.
+fn assert_between_the_docks(h: &AppHarness, when: &str) {
+    let ((first, last), canvas, (left, right)) = wide_image(h);
+    assert!(left > 0.0 && right > 0.0, "{when}: the toolbar and the dock lie over the canvas: {left} {right}");
+    assert!(first >= canvas.left() + left - 1.0, "{when}: the image's left edge is clear of the toolbar: {first}");
+    assert!(last <= canvas.right() - right + 1.0, "{when}: the image's right edge is clear of the dock: {last}");
+    assert!(last - first > canvas.width() - left - right - 2.0 * 64.0, "{when}: and it still fills the room between them");
+}
+
+/// Full Screen Mode With Menu Bar: Fit on Screen fits a wide image into the room the toolbar and the dock leave, so the
+/// whole image shows between them instead of reaching under them (#32065).
+#[test]
+fn fit_on_screen_with_the_docks_over_the_canvas_keeps_the_image_between_them() {
+    let mut h = wide_window(true);
     run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
     rest(&mut h, on_canvas(), 0.2);
     run(&mut h, "ui.menu.invoke", json!({"id": "view.fitOnScreen"}));
     rest(&mut h, on_canvas(), 1.5);
+    assert_between_the_docks(&h, "after the fit");
+}
 
-    let view = crate::canvas::active_view(h.state()).expect("the canvas shows");
-    let (left, right) = h.state().dock_model.covered_widths(view.rect);
-    assert!(left > 0.0 && right > 0.0, "the toolbar and the dock lie over the canvas: {left} {right}");
-    let image = |x: f64| view.to_screen(craft::behavior::kurbo::Point::new(x, 0.0)).x;
-    let (first, last) = (image(0.0), image(6000.0));
-    assert!(first >= view.rect.left() + left - 1.0, "the image's left edge is clear of the toolbar: {first}");
-    assert!(last <= view.rect.right() - right + 1.0, "the image's right edge is clear of the dock: {last}");
-    assert!(last - first > view.rect.width() - left - right - 2.0 * 64.0, "and it still fills the room between them");
+/// With Overscroll off the canvas clamps the view in every pass, and a fit that stood in the pass it ran must not slide
+/// back under the dock in the next ones.
+#[test]
+fn a_fit_between_the_docks_stands_with_overscroll_off() {
+    let mut h = wide_window(false);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
+    rest(&mut h, on_canvas(), 0.2);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.fitOnScreen"}));
+    rest(&mut h, on_canvas(), 1.5);
+    assert_between_the_docks(&h, "after the fit");
+    rest(&mut h, on_canvas(), 1.0);
+    assert_between_the_docks(&h, "passes later");
+}
+
+/// A fit asked in a pass that has not measured the docks yet (the first after the Home screen, which shows no dock area)
+/// is drawn before the dock area measures them: it is made again once it has.
+#[test]
+fn a_fit_asked_before_the_docks_are_measured_is_made_again_between_them() {
+    let mut h = wide_window(true);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
+    rest(&mut h, on_canvas(), 0.5);
+    // What the Home screen's pass does, then the fit of a document created from it.
+    h.state_mut().dock_model.clear_over_canvas();
+    h.state_mut().ui.views[0].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+    rest(&mut h, on_canvas(), 1.5);
+    assert_between_the_docks(&h, "after the fit");
 }
 
 /// The revealed dock lies over the canvas as it is while revealed, below the menu bar.

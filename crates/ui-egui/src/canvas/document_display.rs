@@ -22,9 +22,11 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, Rank};
 use craft::ui::runtime::windows::WindowHost;
+use craft::ui::shell::ScreenMode;
 use craft::ui::style::{DataColor, StyleCx};
-use egui::{Color32, Pos2, Rect};
+use egui::{Color32, Id, Pos2, Rect};
 
+use super::dock_fit;
 use super::gpu_picture::{GpuPicture, GpuRequest, gpu_picture};
 use super::raster_source::{CompositePrep, OverlayPrep};
 use super::{Document, PhotocraftApp, View, tools};
@@ -315,12 +317,6 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
     target
 }
 
-/// Whether `command` fits or fills the view to the document, its artboard or its layers: the ones that read
-/// [`ViewTarget::covered`] to leave the chrome's part bare.
-fn fits(command: ViewCommands) -> bool {
-    matches!(command, ViewCommands::FitOnScreen | ViewCommands::FillScreen | ViewCommands::FitArtboard | ViewCommands::FitLayers)
-}
-
 /// The greatest zoom of a fit the app places a view with.
 const PLACED_FIT_CEILING: f64 = 1.0;
 
@@ -330,29 +326,53 @@ fn places_fit(pending: &[ViewRequest]) -> bool {
     pending.iter().rev().find(|request| request.command() == ViewCommands::FitOnScreen).is_some_and(|request| matches!(request, ViewRequest::Place(_)))
 }
 
-/// `target` with the part of the canvas's `rect` the docks over it cover (Full Screen Mode With Menu Bar, #32065) added to
-/// its covered edges, while a fit command is queued for `view`: a fit command fits into the part they leave bare. Only
-/// the commands that fit get these edges: the scroll clamp reads the same `covered`, and with the docks in it a mode
-/// switch would shift the view's centre. The commands routed to canvas `id` are queued first, so the options bar's Fit
-/// Screen and Fill Screen take the same edges as the menu's. `main`: the canvas is in the main window and this is no
-/// measuring run.
-fn fit_clear_of_docks(app: &PhotocraftApp, ui: &egui::Ui, id: egui::Id, rect: Rect, view: &mut View, target: ViewTarget, main: bool) -> ViewTarget {
+/// What the docks over the canvas (Full Screen Mode With Menu Bar, #32065) cover of the canvas's `rect` at its left and
+/// right edge, from the view's left edge (inside the rulers' strips), and whether a pass has measured the docks.
+fn docks_over(app: &PhotocraftApp, ui: &egui::Ui, rect: Rect) -> ((f32, f32), bool) {
+    let view_left = if app.ui.extras.rulers { Rulers::strips(ui, rect).1.right() } else { rect.left() };
+    (app.dock_model.covered_widths(Rect::from_min_max(Pos2::new(view_left, rect.top()), rect.max)), app.dock_model.over_canvas_known())
+}
+
+/// `target` with the part of the canvas the docks over it cover added to its covered edges, while a fit command is
+/// queued for `view` or the last fit of `fit` still stands: a fit command fits into the part they leave bare, and the
+/// scroll clamp (Overscroll off) keeps the fit there. Only these passes get these edges: with the docks in every pass's
+/// `covered`, a mode switch would shift the view's centre. The commands routed to canvas `id` are queued first, so the
+/// options bar's Fit Screen and Fill Screen take the same edges as the menu's. The docks are measured after the canvas is
+/// drawn: a fit made before they were is asked again once they are ([`dock_fit`]). `main`: the canvas is in the main
+/// window and this is no measuring run.
+fn fit_clear_of_docks(app: &PhotocraftApp, ui: &egui::Ui, (fit, id): (Id, Id), rect: Rect, view: &mut View, target: ViewTarget, main: bool) -> ViewTarget {
     // Only the main window's canvases lie under the docks, and a measuring run takes no commands.
     if !main {
         return target;
     }
-    // The view lies inside the rulers' strips.
-    let view_left = if app.ui.extras.rulers { Rulers::strips(ui, rect).1.right() } else { rect.left() };
-    let (left, right) = app.dock_model.covered_widths(Rect::from_min_max(Pos2::new(view_left, rect.top()), rect.max));
-    if left <= 0.0 && right <= 0.0 {
+    if app.ui.view.screen_mode != ScreenMode::FullScreenWithMenuBar {
+        dock_fit::forget(ui.ctx(), fit);
         return target;
     }
+    let (widths, known) = docks_over(app, ui, rect);
     queue_routed_commands(ui.ctx(), id, view);
-    if !view.pending.iter().any(|request| fits(request.command())) {
+    let owed = dock_fit::before_pass(ui.ctx(), fit, view, widths, known);
+    let mut fitting = view.pending.iter().any(|request| dock_fit::fits(request.command()));
+    if let dock_fit::Owed::Again(request) = owed
+        && !fitting
+    {
+        view.pending.push(request);
+        fitting = true;
+    }
+    if !(fitting || matches!(owed, dock_fit::Owed::Held)) || (widths.0 <= 0.0 && widths.1 <= 0.0) {
         return target;
     }
     let covered = target.covered;
-    target.covered(CoveredEdges::new(covered.left.max(left), covered.top, covered.right.max(right), covered.bottom))
+    target.covered(CoveredEdges::new(covered.left.max(widths.0), covered.top, covered.right.max(widths.1), covered.bottom))
+}
+
+/// After the canvas's pass over `rect`, which ran `ran` and left `view`: notes a fit made in the main window with the docks
+/// over the canvas ([`dock_fit`]).
+fn note_fit(app: &PhotocraftApp, ui: &egui::Ui, fit: Id, rect: Rect, ran: &[ViewRequest], view: &View, main: bool) {
+    if main && app.ui.view.screen_mode == ScreenMode::FullScreenWithMenuBar {
+        let (widths, known) = docks_over(app, ui, rect);
+        dock_fit::after_pass(ui.ctx(), fit, ran, view, widths, known);
+    }
 }
 
 /// Queues the view commands routed to canvas `id` (a shortcut's) after the ones the app asked of `view`, and says whether
@@ -519,7 +539,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     if places_fit(&view.pending) {
         target = target.fit_ceiling(PLACED_FIT_CEILING);
     }
-    target = fit_clear_of_docks(app, ui, id, rect, view, target, host.window.is_none() && !measuring);
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
@@ -533,6 +552,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let fit_key = egui::Id::unique(("open fit", doc.id.0, host.window, host.view));
     if !measuring {
         super::open_fit::before_pass(ctx, fit_key, view, rect.size(), ppp);
+    }
+    // Docks over the canvas leave a fit the part they leave bare. After the open fit, which asks for a fit of its own.
+    let main = host.window.is_none() && !measuring;
+    target = fit_clear_of_docks(app, ui, (fit_key, id), rect, view, target, main);
+    // A fit asked again for the docks is the placed fit it was.
+    if places_fit(&view.pending) {
+        target = target.fit_ceiling(PLACED_FIT_CEILING);
     }
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
@@ -835,6 +861,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     }
     if !measuring {
         super::open_fit::after_pass(ctx, fit_key, &queued, view, rect.size(), ppp);
+        note_fit(app, ui, fit_key, rect, &queued, view, main);
     }
     Shown { output: canvas_output, response, guides, overlay_context }
 }
