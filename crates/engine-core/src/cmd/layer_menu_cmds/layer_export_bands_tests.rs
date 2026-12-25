@@ -23,7 +23,7 @@ fn in_one_piece(doc: &Document, id: LayerId) -> Document {
         }
     }
     if group && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 {
-        never_painted_to_white(&mut buf.px, area, &painted_reach(&tmp.layers[0], area));
+        never_painted_to_white(&mut buf.px, area, &painted_reach(&tmp.layers[0], area), "a test").unwrap();
     }
     let fmt = doc.pixel_format();
     let px: Vec<f32> =
@@ -83,7 +83,8 @@ fn a_refused_buffer_is_a_message_and_keeps_the_old_file() {
     std::fs::write(&path, b"the old file").unwrap();
     let mut s = crate::session();
     s.add_document(document(ColorMode::Rgb, SampleType::U8), None);
-    let id = s.active().unwrap().doc.layers[0].id.0;
+    // A group: the list of what it painted is a buffer too.
+    let id = s.active().unwrap().doc.layers[2].id.0;
     let mut refused = 0;
     loop {
         crate::allocation::fail_after_for_test(refused);

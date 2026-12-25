@@ -1108,7 +1108,7 @@ fn group_whitening_masks_the_reach_boxes_once() {
         px[at(x, y)] = q;
     }
     let area = Rect::from_xywh(0, 0, W as u32, W as u32);
-    never_painted_to_white(&mut px, area, &painted_reach(&group, area));
+    never_painted_to_white(&mut px, area, &painted_reach(&group, area), "a test").unwrap();
     for (x, y, want) in [
         (3, 3, [1.0, 0.0, 0.0, 1.0]),
         (7, 7, [0.0, 0.0, 1.0, 0.0]),
