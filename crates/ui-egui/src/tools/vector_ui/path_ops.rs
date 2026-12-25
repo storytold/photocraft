@@ -851,7 +851,8 @@ pub(crate) enum PathSelectionEvent {
     /// press-time owner `drain` set (none when no owner was set).
     /// `shift` is Shift as held at the press: an empty click then keeps the selected layers.
     /// `duplicate` for a press with ⌥ alone ([`duplicates`]).
-    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, owner: Option<super::VectorOwner>, duplicate: bool },
+    /// `locked`: ⇧ locked the move ([`path_selection_end`]); Align Edges then keeps a locked axis still.
+    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, locked: bool, owner: Option<super::VectorOwner>, duplicate: bool },
 }
 
 /// A Path Selection drag in progress.
@@ -971,18 +972,30 @@ impl PathSelectionPass<'_> {
 
     fn show_drag_readout(&self, drag: &PathSelectionDrag, cx: &mut craft::ui::canvas::ToolContext<'_>) {
         let Some(offset) = path_selection_drag_offset(drag) else { return };
-        let can_move = self.scope.with_app(|app| {
+        // The distance the release moves the path: Align Edges can adjust it (#13279).
+        let moved = self.scope.with_app(|app| {
             if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
-                return false;
+                return None;
             }
-            let target = target_path_ref(app).map(|(target, _)| target).or_else(|| {
+            // An Alt-drag copies the components by the pointer's travel (#13280), as the preview shows them.
+            if duplicates(drag.mods) && duplicates_on_release(app, drag.start, offset) {
+                return Some(offset);
+            }
+            // With nothing targeted, the release selects the shape under the press and moves that one: the same pick,
+            // so Select: Active Layers skips the unselected shapes here too.
+            let target = target_path_ref(app).or_else(|| {
                 let st = app.session.active()?;
                 let tol = crate::path_components::press_tolerance(app);
-                pick_shape_at(&st.doc, drag.start, tol).map(|layer| PathRef::Layer(layer.0))
+                let layer = path_selection_pick(app, drag.start, tol)?;
+                match &st.doc.layer(layer)?.content {
+                    LayerContent::Shape(sh) => Some((PathRef::Layer(layer.0), &sh.path)),
+                    _ => None,
+                }
             });
-            target.is_some_and(|target| crate::direct_select::writable(app, &target))
+            let target = target.filter(|(target, _)| crate::direct_select::writable(app, target))?;
+            Some(aligned_offset_on(app, Some(target), offset, drag.locked()))
         });
-        if can_move {
+        if let Some(offset) = moved {
             cx.readout(path_selection_readout(&cx.units(), offset));
         }
     }
@@ -1049,7 +1062,16 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         d.shift = pointer.mods.shift;
         let end = path_selection_end(&d, doc_point(pointer, cx).unwrap_or(d.last));
         let snap = self.snap_at(&d, end, cx);
-        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, shift: d.mods.shift, owner: d.owner, duplicate: duplicates(d.mods) });
+        let locked = d.locked();
+        self.tool.events.push(PathSelectionEvent::Release {
+            start: d.start,
+            end,
+            snap,
+            shift: d.mods.shift,
+            locked,
+            owner: d.owner,
+            duplicate: duplicates(d.mods),
+        });
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
@@ -1177,6 +1199,8 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     }
     let (target, path) = target_path(app)?;
     let moved = preview_kind(app, doc, target, &path, false)?;
+    // The preview lands where the release will (#13279).
+    let [dx, dy] = aligned_offset(app, [dx, dy], d.locked());
     Some((moved, path.transform(&Affine::translate(dx, dy))))
 }
 
@@ -1209,6 +1233,57 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
     }
 }
 
+/// `offset` adjusted so the Path Selection tool's move of the whole targeted shape layer leaves its painted box's left
+/// and top edges (the fill, grown to the stroke's outer edge) on whole pixels, as the renderer rounds them, when that
+/// layer has Align Edges on (#13279).
+/// Anything else (another tool, a move of some of its components, a vector mask, a saved or work path, Align
+/// Edges off) keeps `offset`, as before. Under the ⇧ lock (`locked`) only a moving axis lands on whole pixels: an axis
+/// the lock holds still keeps its zero offset, so a horizontal move stays horizontal. A 45° diagonal lock (both axes
+/// moving) keeps `offset` as is, so the move stays on the diagonal.
+fn aligned_offset(app: &PhotocraftApp, offset: [f64; 2], locked: bool) -> [f64; 2] {
+    aligned_offset_on(app, target_path_ref(app), offset, locked)
+}
+
+/// [`aligned_offset`] for the move of `target`, which the release targets.
+fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offset: [f64; 2], locked: bool) -> [f64; 2] {
+    // Some but not all of the target's components selected: only those move (`path_components::move_selected`).
+    let some_components = crate::path_components::moves_some(app);
+    if app.ui.tool != Tool::PathSelection || targeted_vector_mask(app).is_some() || some_components {
+        return offset;
+    }
+    // A drag that rounds to nothing leaves the shape where it is (CodeRabbit on #22806).
+    if offset == [0.0; 2] {
+        return offset;
+    }
+    let Some((crate::direct_select::PathRef::Layer(id), path)) = target else { return offset };
+    let shape = app.session.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(id))).and_then(|l| match &l.content {
+        LayerContent::Shape(sh) if sh.use_aligned_rendering => Some(sh),
+        _ => None,
+    });
+    // Align Edges off, or an inverted path, which the renderer doesn't align either (`align_edges::aligned_path`): no
+    // need to walk the outline on every drag frame.
+    let Some(shape) = shape.filter(|_| !path.inverted) else { return offset };
+    // The edges the renderer snaps: what the shape paints, its stroke's outer edge included (`align_edges`), so the
+    // painted edge moves as far as the drag. A shape that paints nothing isn't aligned by the renderer either.
+    let Some((x0, y0)) = photocraft_vector::align_edges::painted_box(path, shape, photocraft_vector::DEFAULT_TOLERANCE).map(|b| (b.0, b.1)) else {
+        return offset;
+    };
+    // A lock with both axes moving is the 45° diagonal: snapping each axis on its own would break the line, so the
+    // move keeps its exact offset.
+    if locked && offset[0] != 0.0 && offset[1] != 0.0 {
+        return offset;
+    }
+    // As the renderer rounds: a half rounds up. An axis the ⇧ lock holds still keeps its zero offset.
+    let snap = |edge: f64, d: f64| {
+        if locked && d == 0.0 {
+            return d;
+        }
+        let r = (edge + d + 0.5).floor() - edge;
+        if r.is_finite() { r } else { d }
+    };
+    [snap(x0, offset[0]), snap(y0, offset[1])]
+}
+
 /// Selects the layer a Path Selection click picked. With Select: Active Layers a pick of one of several selected layers
 /// makes it the active layer and keeps the others selected, so their shapes stay pickable (#13272); otherwise it
 /// becomes the only selected layer.
@@ -1235,7 +1310,7 @@ pub(super) fn target_pressed_shape(app: &mut PhotocraftApp, at: [f64; 2], tol: f
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
-    path_selection_finish_snapped(app, start, end, [0.0; 2], false, false);
+    path_selection_finish_snapped(app, start, end, [0.0; 2], false, false, false);
 }
 
 /// Whether a Path Selection drag pressed with `mods` duplicates what it drags (#13280): ⌥ alone.
@@ -1244,10 +1319,39 @@ pub(super) fn duplicates(mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.shift && !mods.cmd && !mods.ctrl
 }
 
+/// Whether an Alt-drag pressed at `start` copies components when released, as [`path_selection_preview`] shows: the
+/// selected components, or with no path targeted the component of the shape under the press. A locked shape, or a press
+/// on the shape off every component (an open subpath's inside, a rounded corner), copies nothing: the release moves it,
+/// or leaves it, instead.
+fn duplicates_on_release(app: &PhotocraftApp, start: [f64; 2], offset: [f64; 2]) -> bool {
+    if crate::path_components::duplicated_selected(app, offset).is_some() {
+        return true;
+    }
+    let Some(st) = app.session.active() else { return false };
+    let tol = crate::path_components::press_tolerance(app);
+    target_path(app).is_none()
+        && path_selection_pick(app, start, tol).is_some_and(|id| match st.doc.layer(id).map(|layer| &layer.content) {
+            Some(LayerContent::Shape(shape)) => {
+                crate::direct_select::writable(app, &PathRef::Layer(id.0))
+                    && crate::path_components::duplicated_at(PathRef::Layer(id.0), &shape.path, start, tol, offset).is_some()
+            }
+            _ => false,
+        })
+}
+
 /// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817), and for a
 /// press with Shift held (`shift`), whose empty click keeps the selected layers. With `duplicate` (an ⌥-drag), copies
 /// of the selected components move instead, or of the component under `start` when none is selected (#13280).
-pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, duplicate: bool) {
+/// `locked`: ⇧ locked the move, so Align Edges keeps the locked axis still ([`aligned_offset`]).
+pub(super) fn path_selection_finish_snapped(
+    app: &mut PhotocraftApp,
+    start: [f64; 2],
+    end: [f64; 2],
+    snap: [f64; 2],
+    shift: bool,
+    locked: bool,
+    duplicate: bool,
+) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
         match path_selection_pick(app, start, tol) {
@@ -1287,6 +1391,13 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
             return;
         }
     }
+    // Path Selection with Align Edges on the moved shape layer: its edges land on whole pixels
+    // (#13279). A move that rounds back to the start leaves no History step either.
+    let aligned = aligned_offset(app, [dx, dy], locked);
+    if aligned == [0.0; 2] && [dx, dy] != [0.0; 2] {
+        return;
+    }
+    let [dx, dy] = aligned;
     // Selected components move on their own (`path_components`); with none, the whole path.
     if let Some(r) = crate::path_components::move_selected(app, [dx, dy]) {
         if let Err(e) = r {
