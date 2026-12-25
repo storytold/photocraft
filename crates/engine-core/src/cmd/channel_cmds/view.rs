@@ -200,11 +200,9 @@ impl ChannelView {
             self.quick_mask_hidden = false;
         }
     }
-    /// Alpha channel `i` is about to become the target: in Quick Mask it is shown alone, without the mask. A spot
-    /// channel and a Multichannel document keep the Quick Mask eye as it is: neither was measured (#28367).
-    pub(super) fn hide_quick_mask_for_alpha(&mut self, i: usize, doc: &Document) {
-        let regular = doc.mode != ColorMode::Multichannel && doc.channels.get(i).is_some_and(|c| c.spot.is_none());
-        if doc.quick_mask.is_some() && regular && !self.quick_mask_hidden {
+    /// An alpha channel that [`hides_quick_mask`] is about to become the target: the Quick Mask eye goes off with it.
+    pub(super) fn hide_quick_mask_for_alpha(&mut self) {
+        if !self.quick_mask_hidden {
             self.quick_mask_hidden = true;
             self.quick_mask_hidden_by_alpha = true;
         }
@@ -314,6 +312,14 @@ impl ChannelView {
         let v = self.layer_mask?;
         Some((crate::mask_view_cmds::viewed_mask(doc.layer(v.layer)?, v.filter)?, v.mode))
     }
+}
+
+/// Whether targeting `t` turns the Quick Mask eye off: in Quick Mask an alpha channel is shown alone. A spot channel
+/// and a Multichannel document keep the eye as it is: neither was measured (#28367).
+pub(super) fn hides_quick_mask(doc: &Document, t: ChannelTarget) -> bool {
+    doc.quick_mask.is_some()
+        && doc.mode != ColorMode::Multichannel
+        && matches!(t, ChannelTarget::Alpha(i) if doc.channels.get(i).is_some_and(|c| c.spot.is_none()))
 }
 
 /// The channel targeted after the targeted channel `i` was deleted from a Multichannel document,
@@ -509,7 +515,9 @@ impl RedoView {
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
             Self::TargetAlpha(i) => {
                 v.leave_alpha_target();
-                v.hide_quick_mask_for_alpha(i, doc);
+                if hides_quick_mask(doc, ChannelTarget::Alpha(i)) {
+                    v.hide_quick_mask_for_alpha();
+                }
                 v.target_alpha_alone(i, doc.channels.len(), color_count(doc));
             }
             Self::EnterQuickMask => {
