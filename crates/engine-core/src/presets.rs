@@ -36,6 +36,8 @@ mod curves_preset_file_tests;
 #[path = "presets_pattern_selection_persist_tests.rs"]
 mod pattern_selection_persist_tests;
 #[cfg(test)]
+mod styles_history_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
