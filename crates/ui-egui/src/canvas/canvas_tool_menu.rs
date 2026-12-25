@@ -2234,9 +2234,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         if command == "filter.lastFilter"
             && let Some((filter, _)) = photocraft_engine::filters::last_filter(&app.session)
         {
-            return crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, &filter);
+            return crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, menu.tool, &filter);
         }
-        if crate::enable_rules::selection_menu_layer_blocks(app, command) {
+        if crate::enable_rules::selection_menu_layer_blocks(app, menu.tool, command) {
             return false;
         }
     }
