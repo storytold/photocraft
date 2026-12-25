@@ -302,7 +302,12 @@ pub(crate) mod params {
         save: Option<SaveKey>,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
-        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
+        let captured = if key == "file.export.layersToFiles" {
+            // Run must export the same document revision that supplied the preview.
+            let mut captured = captured.as_object().cloned().unwrap_or_default();
+            captured.insert("layerExportSource".into(), layer_export_source(app));
+            Value::Object(captured)
+        } else if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
             // These forms describe the opening document; switching tabs must not redirect OK.
             let mut captured = captured.as_object().cloned().unwrap_or_default();
             captured.insert("frameDocument".into(), serde_json::json!(app.session.active().map(|st| st.doc.id.0)));
@@ -356,10 +361,16 @@ pub(crate) mod params {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
     }
 
-    /// Frame forms keep their opening document. Other families retain their own targeting
-    /// policies: File Info, for example, can edit an inactive document.
-    fn check_frame_document(app: &PhotocraftApp, key: &str) -> Result<(), Label> {
+    fn layer_export_source(app: &PhotocraftApp) -> Value {
+        serde_json::json!(app.session.active().map(|st| (st.doc.id.0, st.revision)))
+    }
+
+    /// Check both the held OK and the queued result: the document can change between them.
+    fn check_opening_document(app: &PhotocraftApp, key: &str) -> Result<(), Label> {
         let captured = captured(app, key);
+        if key == "file.export.layersToFiles" && captured.get("layerExportSource") != Some(&layer_export_source(app)) {
+            return Err(Label::from(tl!("The document changed. Reopen Layers to Files to review the updated filenames.")));
+        }
         if let Some(document) = captured.get("frameDocument")
             && !document.as_u64().is_some_and(|id| app.session.active().is_some_and(|st| st.doc.id.0 == id))
         {
@@ -368,8 +379,8 @@ pub(crate) mod params {
         Ok(())
     }
 
-    pub(super) fn check_frame_dialog(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
-        key_of(app, id).map_or(Ok(()), |key| check_frame_document(app, &key))
+    pub(super) fn check_dialog_source(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
+        key_of(app, id).map_or(Ok(()), |key| check_opening_document(app, &key))
     }
 
     /// Runs the families on the parameter dialogs that finished, then answers the held OKs and the requests the open
@@ -384,7 +395,7 @@ pub(crate) mod params {
             };
             match result {
                 DialogResult::Ok(result) => {
-                    if let Err(error) = check_frame_document(app, &key) {
+                    if let Err(error) = check_opening_document(app, &key) {
                         crate::notices::error(app, error.as_str().to_owned());
                     } else if let Some(family) = family {
                         (family.run)(app, ctx, result);
@@ -426,7 +437,7 @@ pub(crate) mod params {
     fn answer_held(app: &mut PhotocraftApp) {
         for id in hosted(app) {
             let Some(result) = dialog_mut(app, id).and_then(HostedParamDialog::take_ok) else { continue };
-            let answer = check_frame_document(app, &result.key).and_then(|()| {
+            let answer = check_opening_document(app, &result.key).and_then(|()| {
                 if crate::actions::is_editor(app, id) {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
                     // values OK runs.
@@ -791,7 +802,7 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
     if app.framework.dialogs.get_dyn(id).is_none() {
         return Err(format!("no dialog {}", id.value()));
     }
-    params::check_frame_dialog(app, id).map_err(|error| error.as_str().to_owned())?;
+    params::check_dialog_source(app, id).map_err(|error| error.as_str().to_owned())?;
     // Automation confirming a dialog that stands for a command is judged as that command, whichever way the answer
     // arrives (a control request or synthetic input).
     #[cfg(not(target_arch = "wasm32"))]

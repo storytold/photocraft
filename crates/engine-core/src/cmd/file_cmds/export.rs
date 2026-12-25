@@ -21,6 +21,13 @@ pub fn layers_to_files_needs_more_layers(doc: &Document) -> bool {
     doc.layers.len() == 1 && doc.background().is_some()
 }
 
+fn check_layer_export_source(doc: &Document) -> Result<()> {
+    if layers_to_files_needs_more_layers(doc) {
+        return Err(EngineError::Other("Layers to Files needs a document with multiple layers.".into()));
+    }
+    Ok(())
+}
+
 pub(super) fn layers_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.layersToFiles";
     // The destination (#13969), before the first write: empty asks for one (the files would land
@@ -57,7 +64,7 @@ pub struct SkippedExportLayer {
     pub reason: &'static str,
 }
 
-/// Filenames written and layers skipped, each in top-to-bottom order.
+/// Planned or written filenames and skipped layers, each in top-to-bottom order.
 #[derive(Debug, Default)]
 pub struct LayerExportReport {
     pub files: Vec<String>,
@@ -83,9 +90,7 @@ pub(crate) fn bare_format(raw: &str) -> Option<String> {
 /// successful skips.
 pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<LayerExportReport> {
     let cmd = "file.export.layersToFiles";
-    let Some(format) = bare_format(p.get("format").and_then(Value::as_str).unwrap_or("png")) else {
-        return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() });
-    };
+    let format = layer_export_format(p.get("format").and_then(Value::as_str).unwrap_or("png"))?;
     let trim = p.get("trim").and_then(Value::as_bool).unwrap_or(false);
     let visible_only = p.get("visibleOnly").and_then(Value::as_bool).unwrap_or(true);
     // Callers outside `Session::execute` (headless workspace exports) carry the session's gate
@@ -96,38 +101,16 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
     let icc = super::save::tiff_bool_param(p, "iccProfile", cmd)?;
     save.embed_icc = icc;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    if layers_to_files_needs_more_layers(&d.doc) {
-        return Err(EngineError::Other("Layers to Files needs a document with multiple layers.".into()));
-    }
-    let prefix = p.get("prefix").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&d.doc.name));
+    check_layer_export_source(&d.doc)?;
     let mut doc = d.doc.clone();
     if icc == Some(true) && doc.icc_profile.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
         // Only the exported copy gains a tag; the open document remains untagged.
         let profile = crate::color_cmds::export_working_profile(s, doc.mode)?.to_bytes();
         std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile);
     }
-    let mut report = LayerExportReport::default();
-    let mut planned = Vec::new();
-    plan_layer_exports(&doc.layers, &mut Vec::new(), "", &format, visible_only, &mut planned, &mut report.skipped)?;
-    // PNG file names use dashes for spaces (measured); the other formats keep them.
-    let part = |text: &str| if format == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
-    // The prefix is optional; only the layer name needs the empty-name fallback.
-    let prefix_part = if prefix.is_empty() { String::new() } else { part(&prefix) };
-    let extension = if format == "tiff" { "tif" } else { format.as_str() };
-    let file_name = |l: &Layer, number: &str| format!("{prefix_part}_{number}_{}.{extension}", part(&l.name));
-    // Every name is known before anything is encoded: one that no file system takes (each group level adds
-    // 6 bytes, so about 41 nested groups pass 255) fails the export before the first file is written.
-    for PlannedLayer { l, number, .. } in &planned {
-        let name = file_name(l, number);
-        if name.len() > MAX_FILE_NAME_BYTES {
-            return Err(EngineError::Other(format!(
-                "Layers to Files: the file name for layer \"{}\" is {} bytes, more than the {MAX_FILE_NAME_BYTES} a file name can hold; shorten the layer or prefix name or nest it in fewer groups",
-                l.name,
-                name.len()
-            )));
-        }
-    }
-    for PlannedLayer { l, groups, number } in planned {
+    let prefix = p.get("prefix").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&doc.name));
+    let (planned, report) = layer_export_plan(&doc, &prefix, &format, visible_only)?;
+    for (PlannedLayer { l, groups, .. }, name) in planned.into_iter().zip(&report.files) {
         let mut one = (*doc).clone();
         let mut only = l.clone();
         only.visible = true;
@@ -161,7 +144,6 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
             }
         }
 
-        let name = file_name(l, &number);
         let mut save = include_icc(&mut one, &format, icc, save);
         // TIFF, BMP and Targa files are flattened on white, as the reference writes them (#13967):
         // a white fill under the layer, and a TIFF without a transparency channel. PNG and PSD
@@ -181,11 +163,45 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
             one.layers.insert(0, Layer::new("Background", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::WHITE))));
             save.tiff_transparency = Some(false);
         }
-        let (bytes, _warnings) = encode(&one, &name, save)?;
-        write(&name, &bytes)?;
-        report.files.push(name);
+        let (bytes, _warnings) = encode(&one, name, save)?;
+        write(name, &bytes)?;
     }
     Ok(report)
+}
+
+/// Preview names and omissions without rendering pixels, encoding or accessing the destination.
+pub fn preview_layer_exports(doc: &Document, prefix: &str, format: &str, visible_only: bool) -> Result<LayerExportReport> {
+    let format = layer_export_format(format)?;
+    check_layer_export_source(doc)?;
+    layer_export_plan(doc, prefix, &format, visible_only).map(|(_, report)| report)
+}
+
+fn layer_export_format(format: &str) -> Result<String> {
+    bare_format(format)
+        .ok_or_else(|| EngineError::BadParams { cmd: "file.export.layersToFiles".into(), msg: "`format` must be a file extension such as png".into() })
+}
+
+fn layer_export_plan<'a>(doc: &'a Document, prefix: &str, format: &str, visible_only: bool) -> Result<(Vec<PlannedLayer<'a>>, LayerExportReport)> {
+    let mut report = LayerExportReport::default();
+    let mut planned = Vec::new();
+    plan_layer_exports(&doc.layers, &mut Vec::new(), "", format, visible_only, &mut planned, &mut report.skipped)?;
+    // PNG file names use dashes for spaces. Only the layer name needs the empty-name fallback.
+    let part = |text: &str| if format == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
+    let prefix_part = if prefix.is_empty() { String::new() } else { part(prefix) };
+    let extension = if format == "tiff" { "tif" } else { format };
+    // Validate every name before the first write. Each group level adds another six bytes.
+    for PlannedLayer { l, number, .. } in &planned {
+        let name = format!("{prefix_part}_{number}_{}.{extension}", part(&l.name));
+        if name.len() > MAX_FILE_NAME_BYTES {
+            return Err(EngineError::Other(format!(
+                "Layers to Files: the file name for layer \"{}\" is {} bytes, more than the {MAX_FILE_NAME_BYTES} a file name can hold; shorten the layer or prefix name or nest it in fewer groups",
+                l.name,
+                name.len()
+            )));
+        }
+        report.files.push(name);
+    }
+    Ok((planned, report))
 }
 
 /// How deep [`plan_layer_exports`] follows groups before refusing the document.
