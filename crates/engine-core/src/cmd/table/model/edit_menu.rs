@@ -20,6 +20,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 None
             };
             if let Some(t) = channel {
+                let ink = s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, &t));
+                let bg = if ink { crate::channel_cmds::multichannel_grey(s, bg) } else { bg };
                 s.edit("Clear", |doc, _| crate::channel_cmds::clear_channel(doc, &t, bg))?;
                 return Ok(Value::Null);
             }
