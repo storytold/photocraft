@@ -53,11 +53,16 @@ fn grow_from_a_shape_stays_on_the_opaque_pixels() {
 #[test]
 fn grow_and_similar_from_transparent_pixels_take_all_of_them() {
     let (mut s, _, top) = session();
-    for command in ["select.grow", "select.similar"] {
-        for tolerance in [0, 32, 255] {
-            assert_eq!(selected(&mut s, top, (10, 10), command, tolerance), 57_500, "{command} at {tolerance}");
-        }
+    for (command, tolerance) in [("select.grow", 0), ("select.grow", 32), ("select.grow", 255), ("select.similar", 0), ("select.similar", 32)] {
+        assert_eq!(selected(&mut s, top, (10, 10), command, tolerance), 57_500, "{command} at {tolerance}");
     }
+    assert_eq!(selected(&mut s, top, (10, 10), "select.similar", 255), 60_000, "not measured, so as before");
+}
+
+#[test]
+fn a_faint_pixel_still_matches_at_the_highest_tolerance() {
+    let matcher = photocraft_algo::selection::ColorMatcher::new([[1.0, 0.0, 0.0, 1.0]], 1.0).unwrap().apart_from_transparent();
+    assert!(matcher.matches([1.0, 0.0, 0.0, 8e-6]) && !matcher.matches([0.0; 4]));
 }
 
 /// Not measured, so as before: half transparent pixels match both sides.

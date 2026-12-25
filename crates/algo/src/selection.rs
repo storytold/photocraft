@@ -1740,8 +1740,9 @@ pub struct ColorMatcher {
     tol: [f32; 4],
 }
 
-/// The largest tolerance for alpha. An opaque and a fully transparent pixel never match, whatever the tolerance (#31855).
-const MAX_ALPHA_TOLERANCE: f32 = 1.0 - 1e-5;
+/// The largest tolerance for alpha of a matcher that keeps opaque and fully transparent pixels apart. With the 1e-6 that
+/// the comparison adds it stays below 1.
+const MAX_ALPHA_TOLERANCE: f32 = 1.0 - 2e-6;
 
 #[derive(Clone, Debug)]
 struct ColorBvh {
@@ -1889,8 +1890,13 @@ impl ColorMatcher {
         // The tree keeps this list; give back the slack its doubling left.
         opaque_or_semi.shrink_to_fit();
 
-        let tol = tol.max(0.0);
-        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: [tol, tol, tol, tol.min(MAX_ALPHA_TOLERANCE)] })
+        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: [tol.max(0.0); 4] })
+    }
+
+    /// The matcher for Grow: an opaque and a fully transparent pixel never match, whatever the tolerance (#31855).
+    pub fn apart_from_transparent(mut self) -> Self {
+        self.tol[3] = self.tol[3].min(MAX_ALPHA_TOLERANCE);
+        self
     }
 
     /// Returns `true` if no colors (including transparent pixels) were provided.
