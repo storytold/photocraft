@@ -116,10 +116,13 @@ fn a_family_makes_its_styles_available() {
     let (mut h, _) = opened(json!({"font": photocraft_text::fonts::DEFAULT_FAMILY}));
     assert!(!style_is_greyed(&h));
     let shown = read(&h, Role::ComboBox, "Style");
-    assert!(crate::type_tool::styles(photocraft_text::fonts::DEFAULT_FAMILY).contains(&shown), "{shown}");
+    let styles = crate::type_tool::styles(photocraft_text::fonts::DEFAULT_FAMILY);
+    assert!(styles.contains(&shown), "{shown}");
+    let other = styles.iter().find(|style| **style != shown).expect("another style of the family");
     let before = pending(&h);
-    choose(&mut h, "Style", "Bold");
+    choose(&mut h, "Style", other);
     assert_ne!(pending(&h), before);
+    assert_eq!(read(&h, Role::ComboBox, "Style"), *other);
 }
 
 #[test]
