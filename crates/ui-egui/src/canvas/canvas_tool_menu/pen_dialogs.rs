@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::pen_pending;
 use crate::PhotocraftApp;
+use crate::dialogs::blend_options::{PRESERVE, forced_preserve_transparency, preserve_row, remembered_preserve};
 use crate::state::Tool;
 
 /// The commands this family's dialogs run.
@@ -85,22 +86,31 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
 
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     let fg = app.session.tools.foreground;
+    // Fill Path paints the layer's pixels whatever the Channels panel targets.
+    let forced = forced_preserve_transparency(app, &Value::Null);
     vec![
         Param::new("color", tl!("Color:").to_string(), ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
         Param::new("opacity", tl!("Opacity:").to_string(), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
+        preserve_row(forced),
         Param::new("feather", tl!("Feather Radius (pixels):").to_string(), ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)),
         Param::new("antiAlias", tl!("Anti-aliased").to_string(), ParamKind::bool(true)),
     ]
 }
 
 /// Keeps a confirmed Fill Path's settings for the next opening. A swatch left at the foreground colour is not
-/// kept, so the next dialog follows the foreground of that moment.
+/// kept, so the next dialog follows the foreground of that moment. A Preserve Transparency the layer forced is not
+/// the user's choice: the one remembered before stays.
 fn remember_fill(app: &PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
     let fg = app.session.tools.foreground;
     let bytes = |c: [f32; 3]| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     let mut values = ParamDialog::remembered(&fill_params(app), &result.fields);
     if values.color("color").map(bytes) == Some(bytes([fg[0], fg[1], fg[2]])) {
         values.remove("color");
+    }
+    if !values.contains(PRESERVE)
+        && let Some(before) = remembered_preserve(ctx, &fill_memory())
+    {
+        values.set(PRESERVE, before);
     }
     set_saved_value(ctx, &fill_memory(), Some(values));
 }
@@ -314,6 +324,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
                 "name": name,
                 "color": format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b)),
                 "opacity": num("opacity", 100.0),
+                "preserveTransparency": f.bool(PRESERVE).unwrap_or(false),
                 "feather": round1(num("feather", 0.0)),
                 "antiAlias": f.bool("antiAlias").unwrap_or(true),
             })

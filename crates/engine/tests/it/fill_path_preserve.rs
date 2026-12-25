@@ -1,0 +1,99 @@
+//! #29234: `path.fill` with `preserveTransparency` paints what `edit.fill` paints with it when the path is the
+//! selection, in every colour mode and depth.
+
+use photocraft_engine::Session;
+use photocraft_raster::Surface;
+use serde_json::{Value, json};
+
+/// A document: its name, depth and mode command.
+type Document = (&'static str, u32, Option<&'static str>);
+
+const DOCUMENTS: [Document; 7] = [
+    ("RGB 8", 8, None),
+    ("RGB 16", 16, None),
+    ("RGB 32", 32, None),
+    ("Grayscale", 8, Some("image.mode.grayscale")),
+    ("CMYK", 8, Some("image.mode.cmyk")),
+    ("Lab", 8, Some("image.mode.lab")),
+    ("Indexed", 8, Some("image.mode.indexedColor")),
+];
+
+/// `document` with an opaque, a half transparent and an empty area, 20 px wide each.
+fn session((_, depth, convert): Document) -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 60, "height": 40, "background": "transparent", "depth": depth})).unwrap();
+    for (x, color, opacity) in [(0, "#ff0000", 100), (20, "#0080ff", 50)] {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 20, "height": 40})).unwrap();
+        s.execute("edit.fill", json!({"color": color, "opacity": opacity})).unwrap();
+    }
+    s.execute("select.deselect", json!({})).unwrap();
+    if let Some(id) = convert {
+        s.execute(id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    s
+}
+
+fn pixels(s: &Session) -> Surface {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone()
+}
+
+/// The square (5, 5) to (55, 35) filled through a path and through a selection.
+fn filled_both_ways(document: Document, fill: &Value) -> [Surface; 2] {
+    let (mut path, mut selection) = (session(document), session(document));
+    let square = json!({"closed": true, "knots": [[5, 5], [55, 5], [55, 35], [5, 35]]});
+    path.execute("path.set", json!({"path": {"subpaths": [square]}})).unwrap();
+    path.execute("path.fill", fill.clone()).unwrap_or_else(|e| panic!("path.fill {fill}: {e}"));
+    selection.execute("select.rect", json!({"x": 5, "y": 5, "width": 50, "height": 30})).unwrap();
+    let mut fill = fill.clone();
+    fill["contents"] = json!("color");
+    selection.execute("edit.fill", fill.clone()).unwrap_or_else(|e| panic!("edit.fill {fill}: {e}"));
+    [pixels(&path), pixels(&selection)]
+}
+
+#[test]
+fn a_path_fill_matches_edit_fill() {
+    for document in DOCUMENTS {
+        let (name, ..) = document;
+        for mode in ["normal", "dissolve", "multiply"] {
+            if name == "Indexed" && mode == "multiply" {
+                continue; // Refused, below.
+            }
+            for (color, opacity) in
+                [("#c81e1e", 100.0), ("#c81e1e", 60.0), ("#c81e1e", 40.0), ("#c81e1e", 0.49), ("#c81e1e", 26.5), ("#c81e1e", 50.6), ("#99999999", 100.0)]
+            {
+                let fill = json!({"color": color, "mode": mode, "opacity": opacity, "preserveTransparency": true});
+                let [path, selection] = filled_both_ways(document, &fill);
+                assert_eq!(path, selection, "{name}, {color} in {mode} at {opacity} %");
+            }
+        }
+    }
+}
+
+/// Without `color` the foreground's own inks are used, also when the background has the same RGB with other inks.
+#[test]
+fn the_foreground_fills_with_its_own_inks() {
+    let red = [0.8, 0.2, 0.2];
+    let colors = json!({"foreground": red, "background": red, "foregroundCmyk": [0.1, 0.9, 0.9, 0.1], "backgroundCmyk": [0.0, 0.8, 0.8, 0.3]});
+    let [mut path, mut selection] = [DOCUMENTS[4]; 2].map(session);
+    for s in [&mut path, &mut selection] {
+        s.execute("tools.setColors", colors.clone()).unwrap();
+    }
+    let square = json!({"closed": true, "knots": [[5, 5], [55, 5], [55, 35], [5, 35]]});
+    path.execute("path.set", json!({"path": {"subpaths": [square]}})).unwrap();
+    path.execute("path.fill", json!({"preserveTransparency": true})).unwrap();
+    selection.execute("select.rect", json!({"x": 5, "y": 5, "width": 50, "height": 30})).unwrap();
+    selection.execute("edit.fill", json!({"contents": "foreground", "preserveTransparency": true})).unwrap();
+    assert_eq!(pixels(&path), pixels(&selection));
+}
+
+#[test]
+fn a_mode_edit_fill_refuses_is_refused_and_changes_nothing() {
+    let mut s = session(DOCUMENTS[6]);
+    let square = json!({"closed": true, "knots": [[5, 5], [55, 5], [55, 35], [5, 35]]});
+    s.execute("path.set", json!({"path": {"subpaths": [square]}})).unwrap();
+    let before = pixels(&s);
+    let error = s.execute("path.fill", json!({"mode": "multiply", "preserveTransparency": true})).unwrap_err().to_string();
+    assert!(error.contains("not available in Indexed Color documents"), "{error}");
+    assert_eq!(pixels(&s), before);
+}
