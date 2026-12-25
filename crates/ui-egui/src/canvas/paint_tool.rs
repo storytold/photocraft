@@ -202,7 +202,7 @@ fn brush_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPoin
 
 /// [`brush_doc_point`] for a point of the running `stroke`, on the Pencil's grid like its press ([`aliased_point`]).
 fn stroke_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPointer, stroke: &PaintStroke) -> Option<[f64; 2]> {
-    brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen).map(|[x, y]| aliased_point(app, stroke.tool, x, y).into())
+    brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen).map(|[x, y]| aliased_point(app, stroke.tool, stroke.history_params.as_ref(), x, y).into())
 }
 
 /// Ends the running stroke without a commit.
@@ -452,22 +452,23 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
-    let (x, y) = aliased_point(app, tool, at[0], at[1]);
-    let (x, y) = snap_aliased_tip(app, tool, x, y);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
     // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
     // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
-    let from = if mods.shift && connects {
-        super::strokes::previous_stroke_end(app, tool).map(|p| {
-            // The size may have changed since: an odd size's pixel centre is that pixel's corner for an even one.
-            let (sx, sy) = aliased_point(app, tool, p[0], p[1]);
-            let (sx, sy) = snap_aliased_tip(app, tool, sx, sy);
-            [sx, sy, p[2]]
-        })
-    } else {
-        None
-    };
+    let previous = if mods.shift && connects { super::strokes::previous_stroke_end(app, tool) } else { None };
+    // An Eraser that erases to history is a History Brush stroke from the press on, with the tip it keeps from here
+    // (a refused one is left to `drag_tool` below).
+    let aimed = crate::eraser_ui::planned_drag_tool(app, tool, mods.alt, previous.is_some()).unwrap_or(tool);
+    let aimed_params = crate::retouch_ui::history_params_at_press(app, aimed, mods.alt);
+    let (x, y) = aliased_point(app, aimed, aimed_params.as_ref(), at[0], at[1]);
+    let (x, y) = snap_aliased_tip(app, aimed, aimed_params.as_ref(), x, y);
+    let from = previous.map(|p| {
+        // The size may have changed since: an odd size's pixel centre is that pixel's corner for an even one.
+        let (sx, sy) = aliased_point(app, aimed, aimed_params.as_ref(), p[0], p[1]);
+        let (sx, sy) = snap_aliased_tip(app, aimed, aimed_params.as_ref(), sx, sy);
+        [sx, sy, p[2]]
+    });
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.
     let from = if tool == Tool::BackgroundEraser {
@@ -669,7 +670,7 @@ impl CanvasTool for PaintTool<'_> {
                 let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
-                let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
+                let (x, y) = snap_aliased_tip(app, stroke.tool, stroke.history_params.as_ref(), x, y);
                 // The connected Selection Brush click already has an anchor and the press.
                 // Keep that endpoint for a release within the click slop of the press (at least the small
                 // movement the drag path ignores), so a wobble of a screen pixel at low zoom is still a click.
@@ -724,7 +725,7 @@ impl CanvasTool for PaintTool<'_> {
                     state.background_connection = None;
                     // The release adds the pointer's end point when the last move was too small for one.
                     if let Some([x, y]) = stroke.pointer_at {
-                        let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
+                        let (x, y) = snap_aliased_tip(app, stroke.tool, stroke.history_params.as_ref(), x, y);
                         if stroke.points.last().is_none_or(|p| p[0] != x || p[1] != y) {
                             let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
                             stroke.points.push([x, y, pressure]);
