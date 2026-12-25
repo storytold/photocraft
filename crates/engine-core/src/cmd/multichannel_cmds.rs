@@ -20,7 +20,7 @@ use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
-use crate::channel_cmds::ChannelTarget;
+use crate::channel_cmds::{ChannelTarget, ChannelView};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
@@ -123,10 +123,10 @@ fn inks_of(doc: &Document) -> Vec<(String, Color, Vec<f32>)> {
 fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
     // The conversion changes the Channels view (every ink's eye comes on, every ink is targeted); undo brings back the view it started from.
     let view_before = crate::channel_cmds::view_before_step(s);
-    let Some((old, view)) = s.active().map(|st| (st.doc.channels.len(), (st.channel_view.target, st.channel_view.alpha_visible.clone()))) else {
+    let Some((old, view)) = s.active().map(|st| (st.doc.channels.len(), st.channel_view.clone())) else {
         return Err(EngineError::NoDocument);
     };
-    let target_before = view.0;
+    let target_before = view.target;
     let names = s.edit("Multichannel", |doc, active| {
         // Every ink is built as dense planes over the whole canvas (the flattened image, its
         // colour planes, the inverted densities and each clamped channel), however few tiles
@@ -171,7 +171,7 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
     })?;
     // The alpha channels moved behind the inks.
     let map: Vec<Option<usize>> = (0..old).map(|i| Some(i + names.len())).collect();
-    remap_view(s, view, &map);
+    remap_view(s, &view, &map);
     // The inks are the image now: as the reference leaves it after Image › Mode › Multichannel,
     // every ink has its eye on (#19850). A targeted alpha channel stays targeted (#7002); when the
     // composite was the target, which has no row there, every ink is the target instead.
@@ -203,19 +203,24 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 /// Keep the Channels target and eyes on the same channels after a conversion moved them:
-/// `view` is the target and alpha eyes before the conversion, `map[i]` the new index of old
-/// channel `i`, `None` when it left (a targeted ink becomes the composite).
-fn remap_view(s: &mut Session, (target, eyes): (ChannelTarget, Vec<bool>), map: &[Option<usize>]) {
+/// `before` is the view before the conversion, `map[i]` the new index of old channel `i`, `None`
+/// when it left (a targeted ink becomes the composite).
+fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
     let Some(st) = s.active_mut() else { return };
-    let mut visible = vec![false; st.doc.channels.len()];
-    for (&on, to) in eyes.iter().zip(map) {
-        if let (true, Some(slot)) = (on, to.and_then(|j| visible.get_mut(j))) {
-            *slot = true;
+    let n = st.doc.channels.len();
+    let moved = |eyes: &[bool]| {
+        let mut to_eyes = vec![false; n];
+        for (&on, to) in eyes.iter().zip(map) {
+            if let (true, Some(slot)) = (on, to.and_then(|j| to_eyes.get_mut(j))) {
+                *slot = true;
+            }
         }
-    }
+        to_eyes
+    };
     let v = &mut st.channel_view;
-    v.alpha_visible = visible;
-    if let ChannelTarget::Alpha(t) = target {
+    v.alpha_visible = moved(&before.alpha_visible);
+    v.alpha_eye_set = moved(&before.alpha_eye_set);
+    if let ChannelTarget::Alpha(t) = before.target {
         v.target = map.get(t).copied().flatten().map_or(ChannelTarget::Composite, ChannelTarget::Alpha);
     }
     crate::channel_cmds::fix_view(st);
@@ -228,10 +233,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         return Err(EngineError::Other(format!("a Multichannel document can't be converted to {mode:?}")));
     }
     // The inks leave; the other channels close up.
-    let Some((spots, view)) = s
-        .active()
-        .map(|st| (st.doc.channels.iter().map(|c| c.spot.is_some()).collect::<Vec<_>>(), (st.channel_view.target, st.channel_view.alpha_visible.clone())))
-    else {
+    let Some((spots, view)) = s.active().map(|st| (st.doc.channels.iter().map(|c| c.spot.is_some()).collect::<Vec<_>>(), st.channel_view.clone())) else {
         return Err(EngineError::NoDocument);
     };
     let map: Vec<Option<usize>> = spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect();
@@ -286,7 +288,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         doc.channels = others;
         Ok(if reinterpret { "channels" } else { "appearance" })
     })?;
-    remap_view(s, view, &map);
+    remap_view(s, &view, &map);
     Ok(json!({ "mode": format!("{mode:?}").to_lowercase(), "from": "multichannel", "converted": how }))
 }
 

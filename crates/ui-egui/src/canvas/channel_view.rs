@@ -504,7 +504,7 @@ impl<'a> LoneAlpha<'a> {
             // An opened document's alpha eye starts off while the composite shows the channel. An
             // eye off after a click, or with the colour channels hidden (targeting the channel
             // hides them), was switched off.
-            Some(quick) if shown || (!v.alpha_eye_set && v.visible_colors(color_count(doc)) > 0) => Some(Self::Overlays { alpha, quick }),
+            Some(quick) if shown || (!v.alpha_eye_was_set(0) && v.visible_colors(color_count(doc)) > 0) => Some(Self::Overlays { alpha, quick }),
             None if shown => Some(Self::Gray(alpha)),
             _ => None,
         }

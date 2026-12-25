@@ -115,6 +115,49 @@ fn switching_the_only_alpha_eye_off_in_a_reopened_document_brings_back_the_mask_
     assert!(!selected.is_opaque() && !masked.is_opaque(), "the Quick Mask's tint over the composite: {selected:?} {masked:?}");
 }
 
+/// A clicked eye is its own channel's: deleting that channel leaves the other's overlay, and the
+/// click follows its channel when the channels before it go or move.
+#[test]
+fn an_eye_click_stays_with_its_channel() {
+    let select = json!({"x": 0, "y": 0, "width": 4, "height": 4});
+    // The ink's eye, then the ink is deleted.
+    let mut app = reopened(&document(1));
+    eye(&mut app, json!(0), false);
+    app.run("channel.delete", json!({"channel": 0})).unwrap();
+    app.run("select.rect", select.clone()).unwrap();
+    quick_mask(&mut app, true);
+    assert_overlays(&app);
+
+    // Another alpha channel's eye, then that channel is deleted; and the clicked channel moving up.
+    let mut two = document(0);
+    two.run("channel.new", json!({"name": "Alpha 2", "fill": "black"})).unwrap();
+    for (clicked, keeps_overlay) in [(0, true), (1, false)] {
+        let mut app = reopened(&two);
+        eye(&mut app, json!(clicked), true);
+        eye(&mut app, json!(clicked), false);
+        app.run("channel.delete", json!({"channel": 0})).unwrap();
+        app.run("select.rect", select.clone()).unwrap();
+        quick_mask(&mut app, true);
+        let (selected, _) = halves(&app);
+        assert_eq!(selected.is_opaque(), keeps_overlay, "clicked channel {clicked}: {selected:?}");
+    }
+
+    let mut app = reopened(&two);
+    eye(&mut app, json!(0), false);
+    app.run("channel.move", json!({"channel": 0, "to": 1})).unwrap();
+    let view = &app.session.active().unwrap().channel_view;
+    assert_eq!((view.alpha_eye_was_set(0), view.alpha_eye_was_set(1)), (false, true));
+
+    // Image › Mode moves the alpha channel behind the new inks and back.
+    let mut app = reopened(&document(0));
+    eye(&mut app, json!(0), false);
+    app.run("image.mode.grayscale", json!({})).unwrap();
+    assert!(app.session.active().unwrap().channel_view.alpha_eye_was_set(0));
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    let view = &app.session.active().unwrap().channel_view;
+    assert_eq!((view.alpha_eye_was_set(0), view.alpha_eye_was_set(1)), (false, true));
+}
+
 /// Clicking the alpha channel's row in Quick Mask edits that channel, so its gray values show.
 #[test]
 fn editing_the_only_alpha_in_quick_mask_shows_its_grays_under_the_mask() {

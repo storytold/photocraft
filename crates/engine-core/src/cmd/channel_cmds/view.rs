@@ -32,10 +32,10 @@ pub struct ChannelView {
     pub color_hidden: Vec<bool>,
     /// Visible alpha channels (missing entries are hidden).
     pub alpha_visible: Vec<bool>,
-    /// An alpha channel's eye was clicked (`channel.setVisible`). An opened document's alpha eyes
-    /// start off without anyone having switched them off, so an eye off reads as the user's only
-    /// once this is set.
-    pub alpha_eye_set: bool,
+    /// Alpha channels whose eye was clicked (`channel.setVisible`); missing entries were not. An
+    /// opened document's alpha eyes start off without anyone having switched them off, so an eye
+    /// off reads as the user's only once its entry is set. Entries follow their channels.
+    pub alpha_eye_set: Vec<bool>,
     pub quick_mask_hidden: bool,
     /// Every ink of a Multichannel document is targeted together, as every colour channel is while
     /// the composite is targeted in RGB (#19850). `target` is then the first ink, and pixel commands
@@ -95,6 +95,16 @@ impl ChannelView {
         }
         self.alpha_visible[i] = v;
     }
+    pub fn alpha_eye_was_set(&self, i: usize) -> bool {
+        self.alpha_eye_set.get(i).copied().unwrap_or(false)
+    }
+    /// The user clicked alpha channel `i`'s eye.
+    pub(crate) fn mark_alpha_eye_set(&mut self, i: usize) {
+        if self.alpha_eye_set.len() <= i {
+            self.alpha_eye_set.resize(i + 1, false);
+        }
+        self.alpha_eye_set[i] = true;
+    }
     /// Number of visible colour channels out of `colors`.
     pub fn visible_colors(&self, colors: usize) -> usize {
         (0..colors).filter(|k| self.color_visible(*k)).count()
@@ -112,6 +122,9 @@ impl ChannelView {
     pub(crate) fn remove_alpha(&mut self, i: usize) {
         if i < self.alpha_visible.len() {
             self.alpha_visible.remove(i);
+        }
+        if i < self.alpha_eye_set.len() {
+            self.alpha_eye_set.remove(i);
         }
         self.target = match self.target {
             ChannelTarget::Alpha(t) if t == i => {
@@ -133,6 +146,9 @@ impl ChannelView {
         self.alpha_visible.resize(n, false);
         let vis = self.alpha_visible.remove(from);
         self.alpha_visible.insert(to, vis);
+        self.alpha_eye_set.resize(n, false);
+        let clicked = self.alpha_eye_set.remove(from);
+        self.alpha_eye_set.insert(to, clicked);
         let remap = |t: usize| {
             if t == from {
                 to
@@ -173,6 +189,7 @@ pub(crate) fn fix_view(st: &mut DocState) {
     {
         let v = &mut st.channel_view;
         v.alpha_visible.truncate(n);
+        v.alpha_eye_set.truncate(n);
         if v.all_inks && !(multichannel && matches!(v.target, ChannelTarget::Alpha(i) if st_inks.get(i).copied().unwrap_or(false))) {
             v.all_inks = false;
         }
