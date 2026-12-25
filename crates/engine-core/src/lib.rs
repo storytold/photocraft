@@ -478,6 +478,8 @@ mod group_modes_rgb32_lab8_tests;
 #[cfg(test)]
 mod image_assets_default_sizes_tests;
 #[cfg(test)]
+mod image_assets_duplicate_order_tests;
+#[cfg(test)]
 mod image_assets_empty_layer_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
