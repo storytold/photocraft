@@ -2,8 +2,8 @@
 //! new artboard, drag a board's name label to move it with its contents, and drag the
 //! selected board's edge and corner handles to resize it (⇧ on a corner keeps its proportions).
 //! A board moves by its name label; a press inside a board selects the Move tool, which picks the
-//! layer there and takes the drag (#19827, #33046), and so does a click outside the
-//! boards (#33116). With the Move tool, a press on a board's name label selects the board and
+//! layer there and takes the drag (#19827, #33046). A click outside the boards selects the Move
+//! tool and picks the layer there (#33116); a drag from there draws a board. With the Move tool, a press on a board's name label selects the board and
 //! this tool, which takes the press's drag (#25451).
 //! The "+" buttons beside the selected board's sides add a board of the same size there (⌥: a copy
 //! with its contents). The options bar sets the selected board's size and switches on Add New

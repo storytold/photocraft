@@ -333,8 +333,9 @@ fn pick_under(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, mode: &str, auto
     picked
 }
 
-/// A press the Artboard tool handed over at `p` and that ended without a drag: Auto-Select picks the layer there, as a
-/// click of the Move tool does (#33046). An empty part of the board picks nothing and keeps the layer selection.
+/// A press the Artboard tool handed over at `p` and that ended without a drag, inside a board (#33046) or outside the
+/// boards (#33116): Auto-Select picks the layer there, as a click of the Move tool does. An empty spot picks nothing and
+/// keeps the layer selection.
 pub(crate) fn click_handed_over(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods) {
     if app.ui.tool_options.move_auto_select == mods.cmd || crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
         return;
