@@ -67,3 +67,32 @@ fn displace_refuses_a_map_file_that_is_not_8_bit() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The refusal comes after dispatch would drop a floating piece: the piece has to float again, with no history step.
+#[test]
+fn a_refused_map_leaves_a_floating_selection_floating() {
+    let dir = std::env::temp_dir().join(format!("pcraft-displace-depth-float-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let white = Document::with_background("map", Size::new(32, 32), ColorMode::Rgb, SampleType::U16, Color::rgba(1.0, 1.0, 1.0, 1.0));
+    let path = dir.join("sixteen.psd");
+    std::fs::write(&path, photocraft_io::export(&white, "sixteen.psd", &Default::default()).unwrap().bytes).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("pattern", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 12, 12), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let before = pixels(&s);
+    let steps = s.active().unwrap().history.past_len();
+    let error = s.execute("filter.distort.displace", json!({"horizontal": 10, "vertical": 10, "mapPath": path.to_str().unwrap()})).unwrap_err().to_string();
+    assert!(error.contains("8 bits per channel"), "{error}");
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!(st.history.past_len(), steps, "no history step");
+    assert_eq!(pixels(&s), before);
+    std::fs::remove_dir_all(&dir).ok();
+}
