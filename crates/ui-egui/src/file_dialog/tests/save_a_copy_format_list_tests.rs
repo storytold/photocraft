@@ -4,6 +4,12 @@ fn new_document(app: &mut PhotocraftApp, mode: &str, depth: u8) {
     app.run("file.new", json!({"width": 4, "height": 4, "name": "Sample", "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
 }
 
+/// Every save type, in the catalogue order: what Save a Copy offers before its mode and depth
+/// filter. Save As offers fewer, only the types that keep the whole document (#26060).
+fn catalogue() -> Vec<String> {
+    photocraft_engine::prefs::save_formats::SAVE_FILTERS.iter().map(|(_, exts)| exts[0].to_string()).collect()
+}
+
 fn formats(files: &ScriptedFiles) -> Vec<String> {
     last_request(files).filters.into_iter().map(|f| f.extensions[0].clone()).collect()
 }
@@ -16,11 +22,8 @@ fn rgb8_save_copy_omits_only_the_three_other_depth_formats() {
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("channel.new", json!({"name": "Alpha"})).unwrap();
     app.run("channel.newSpot", json!({"name": "Spot"})).unwrap();
-    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
-    let mut expected = formats(&files);
+    let mut expected = catalogue();
     expected.retain(|ext| !matches!(ext.as_str(), "cin" | "exr" | "hdr"));
-    cancel(&files);
-    app.poll_file_dialog();
 
     menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
     assert_eq!(formats(&files), expected);
@@ -33,8 +36,9 @@ fn rgb32_save_copy_offers_float_formats_and_defaults_to_psd() {
     new_document(&mut app, "rgb", 32);
     menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
     let save_as = formats(&files);
-    assert!(save_as.iter().any(|ext| ext == "jpg"));
-    assert!(save_as.iter().any(|ext| ext == "png"));
+    // Save As offers only what keeps the 32-bit samples (#26060): no JPEG or PNG.
+    assert!(save_as.iter().any(|ext| ext == "exr"), "{save_as:?}");
+    assert!(!save_as.iter().any(|ext| ext == "jpg" || ext == "png"), "{save_as:?}");
     cancel(&files);
     app.poll_file_dialog();
 
@@ -53,18 +57,13 @@ fn cmyk8_save_copy_offers_ink_preserving_formats() {
 }
 
 #[test]
-fn other_modes_and_depths_keep_the_save_as_format_list() {
+fn other_modes_and_depths_keep_every_format() {
     let (mut app, files, _) = app();
     let ctx = app.ctx().clone();
     for (mode, depth) in [("rgb", 16), ("cmyk", 16), ("gray", 8), ("lab", 8)] {
         new_document(&mut app, mode, depth);
-        menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
-        let expected = formats(&files);
-        cancel(&files);
-        app.poll_file_dialog();
-
         menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
-        assert_eq!(formats(&files), expected, "{mode}/{depth}");
+        assert_eq!(formats(&files), catalogue(), "{mode}/{depth}");
         cancel(&files);
         app.poll_file_dialog();
     }
