@@ -19,7 +19,7 @@ use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label, PaneEdge, RevealEdge, ShellEntry};
 use craft::ui::runtime::{
     focus::{self, FocusTarget},
     measure, overlay,
@@ -318,6 +318,8 @@ impl PanelSpecs<String> for DockSpecs {
 pub(crate) struct DockModel {
     specs: Arc<Tracked<DockSpecs>>,
     keeps_toolbar: Arc<Tracked<BTreeSet<PanelKey>>>,
+    /// Every panel but the toolbar, for Shift+Tab in Full Screen Mode ([`all_but_toolbar`]).
+    drops_toolbar: Arc<Tracked<BTreeSet<PanelKey>>>,
     /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
     flyout_requested: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
@@ -329,6 +331,7 @@ impl Default for DockModel {
         DockModel {
             specs: Arc::default(),
             keeps_toolbar: Arc::new(Tracked::new(BTreeSet::from([PanelKey::of(TOOLBAR)]))),
+            drops_toolbar: Arc::default(),
             flyout_requested: false,
             flyout_focus: None,
             toolbar_extra: 0,
@@ -807,8 +810,33 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     (entry.body)(app, ui);
 }
 
+/// The panels Shift+Tab shows in Full Screen Mode: every one but the toolbar, which stays hidden though it shares the
+/// left dock with the panel columns there (#28305). `None` while Shift+Tab shows nothing there, and while the pointer
+/// at the left edge reveals a toolbar that stands there alone. Kept in the model, since a new set runs the dock again.
+fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked<BTreeSet<PanelKey>>>> {
+    let shell = Env::of(ui).get::<ShellEntry>().0?;
+    // Under the panels Tab shows, Shift+Tab hides the right dock and the toolbar stays.
+    if !(shell.dock_flipped() && shell.dock_visible(PaneEdge::End)) {
+        return None;
+    }
+    let layout = app.ui.docking.layout();
+    let columns = layout.dock_path(DockEdge::Start).and_then(|path| match node_at(layout.root.as_ref()?, &path)? {
+        Node::Dock { columns, .. } => Some(columns.len()),
+        _ => None,
+    });
+    if shell.edge_revealed(RevealEdge::Start) && columns == Some(1) {
+        return None;
+    }
+    let keep: BTreeSet<PanelKey> = layout.panels().into_iter().filter(|panel| panel.as_str() != TOOLBAR).map(PanelKey::of).collect();
+    if *app.dock_model.drops_toolbar != Tracked::new(keep.clone()) {
+        app.dock_model.drops_toolbar = Arc::new(Tracked::new(keep));
+    }
+    Some(Arc::clone(&app.dock_model.drops_toolbar))
+}
+
 /// Draws the workspace, the canvas included, in the room `ui` has left. Shift+Tab usually keeps
-/// the toolbar. In Standard mode it hides the toolbar with the panel column immediately to its right.
+/// the toolbar. In Standard mode it hides the toolbar with the panel column immediately to its right,
+/// and in Full Screen Mode it shows every docked panel without the toolbar.
 ///
 /// The area shows the live workspace and writes none of it. Every change of the pass reaches [`apply`] once, after
 /// the pass: the area's own (tab picks, drops, menu rows, divider drags, window moves), then what the bodies asked
@@ -831,6 +859,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     // The columns the specs add to the toolbar's grid: the pass's fit may change them while it runs.
     let toolbar_extra = app.dock_model.toolbar_extra;
     let keeps_toolbar = Arc::clone(&app.dock_model.keeps_toolbar);
+    let without_toolbar = all_but_toolbar(app, ui);
     let layout = workspace.layout();
     let hide_toolbar = panels_hidden
         && app.ui.view.screen_mode == ScreenMode::Standard
@@ -857,6 +886,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         }
         if panels_hidden {
             area = area.hide(if hide_toolbar { HidePanels::All } else { HidePanels::Except(&keeps_toolbar) });
+        } else if let Some(keep) = &without_toolbar {
+            area = area.hide(HidePanels::Except(keep));
         }
         // Hiding the toolbar with its side's panels leaves that side's edge reveal strip free, as the shell does for the
         // sides it hides itself: the canvas then takes the same room as after Tab.
@@ -1715,6 +1746,9 @@ mod dock_collapsed_column_names_tests;
 #[cfg(test)]
 #[path = "dock_shift_tab_left_column_tests.rs"]
 mod dock_shift_tab_left_column_tests;
+#[cfg(test)]
+#[path = "full_screen_shift_tab_docks_tests.rs"]
+mod full_screen_shift_tab_docks_tests;
 
 #[cfg(test)]
 #[path = "panel_menu_tab_group_tests.rs"]
