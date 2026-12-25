@@ -297,9 +297,11 @@ fn fill_in(params: &mut Map<String, Value>, values: &[(&str, f64)]) {
     }
 }
 
-/// `recorded`, the parameters of an Oil Paint smart filter, with every value it renders with.
+/// `recorded`, the parameters of an Oil Paint smart filter, with every value it renders with. One that is no number
+/// counts as left out, as it does for the filter.
 pub fn oil_paint_filter_params(recorded: &Map<String, Value>) -> Map<String, Value> {
     let mut all = recorded.clone();
+    all.retain(|key, value| value.is_number() || OIL_PAINT_START.iter().all(|(number, _)| key != number));
     if let FilterParams::OilPaint { stylization, cleanliness, scale, bristle_detail, angle, shine, .. } = oil_paint(&Value::Object(recorded.clone())) {
         let values = [
             ("stylization", stylization),

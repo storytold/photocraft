@@ -90,9 +90,13 @@ fn a_smart_filter_saved_without_values_keeps_its_look() {
     assert!(saved == old);
     assert!(look(start()).0 != old);
     // Its editor opens with what it renders with.
-    let mut shown = Value::Object(crate::filters_ext::oil_paint_filter_params(params.as_object().unwrap()));
-    shown["lighting"] = json!(true);
-    assert_eq!(shown, old_start());
+    let shown = |params: &Value| crate::filters_ext::oil_paint_filter_params(params.as_object().unwrap());
+    let mut all = Value::Object(shown(&params));
+    all["lighting"] = json!(true);
+    assert_eq!(all, old_start());
+    let broken = json!({"cleanliness": null, "scale": "big", "shine": 7.0});
+    assert!(look(broken.clone()).0 == look(json!({"shine": 7.0})).0);
+    assert_eq!(shown(&broken), shown(&json!({"shine": 7.0})));
 }
 
 #[test]
