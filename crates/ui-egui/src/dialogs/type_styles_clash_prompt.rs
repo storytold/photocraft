@@ -38,8 +38,8 @@ pub(crate) fn question(title: &str, kind: StyleKind, counts: StyleCounts) -> Sta
         StyleKind::Paragraph => (
             trn(
                 counts.existing,
-                "The document already has a paragraph style with the name of {n} style to load.",
-                "The document already has paragraph styles with the names of {n} styles to load.",
+                "{n} paragraph style to load has the name of a style in the document.",
+                "{n} paragraph styles to load have the names of styles in the document.",
             ),
             trn(counts.new, "{n} other paragraph style is new.", "{n} other paragraph styles are new."),
             tl!(
@@ -49,8 +49,8 @@ pub(crate) fn question(title: &str, kind: StyleKind, counts: StyleCounts) -> Sta
         StyleKind::Character => (
             trn(
                 counts.existing,
-                "The document already has a character style with the name of {n} style to load.",
-                "The document already has character styles with the names of {n} styles to load.",
+                "{n} character style to load has the name of a style in the document.",
+                "{n} character styles to load have the names of styles in the document.",
             ),
             trn(counts.new, "{n} other character style is new.", "{n} other character styles are new."),
             tl!(
@@ -78,6 +78,11 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) 
     if command != COMMAND || app.automation_input || app.programmatic_playback {
         return None;
     }
+    ask(app, params)
+}
+
+/// Opens the next question `params` has no answer for. `None` when there is none left.
+fn ask(app: &mut PhotocraftApp, params: &Value) -> Option<Result<Value, String>> {
     crate::type_tool::note_mask_layer(app);
     let counts = default_style_counts(&app.session).ok()?;
     let asks = |kind: StyleKind, n: StyleCounts| (n.existing > 0 && params.get(kind.param()).is_none_or(Value::is_null)).then_some((kind, n));
@@ -90,8 +95,8 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) 
     })
 }
 
-/// The `PROMPTS` entry: keeps the answer and runs the command again, which asks about the other kind or loads.
-/// `false` for another family's answer.
+/// The `PROMPTS` entry: keeps the answer, then asks about the other kind or loads. The second question comes also when
+/// the control channel answered the first. `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(StylesClash { doc, kind, mut params }) = answer.take_tag::<StylesClash>() else { return false };
     let choice = match answer.choice {
@@ -107,7 +112,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         params = json!({});
     }
     params[kind.param()] = json!(choice);
-    if let Err(error) = app.run_command(COMMAND, params) {
+    let next = ask(app, &params);
+    if let Err(error) = next.unwrap_or_else(|| app.run_command(COMMAND, params)) {
         alerts::report_error(app, error);
     }
     true

@@ -1893,7 +1893,8 @@ fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
         let found: Vec<String> =
             open.iter().map(|(kind, n)| format!("{kind} styles to load: {} whose names the document already has, {} new", n.existing, n.new)).collect();
         let keys: Vec<String> = open.iter().map(|(kind, _)| format!("`{kind}`")).collect();
-        return Err(EngineError::Other(format!("{}; set {} to \"replace\", \"skip\" or \"cancel\"", found.join("; "), keys.join(" and "))));
+        let msg = format!("{}; set {} to \"replace\", \"skip\" or \"cancel\"", found.join("; "), keys.join(" and "));
+        return Err(EngineError::BadParams { cmd: "type.loadDefaultTypeStyles".into(), msg });
     }
     // A choice answers the question about existing names, so it counts only for a kind that has some.
     let choice = |choice: Option<Clash>, n: StyleCounts| choice.filter(|_| n.existing > 0);

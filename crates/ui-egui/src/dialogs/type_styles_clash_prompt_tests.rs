@@ -31,6 +31,8 @@ fn the_menu_item_asks_per_kind_and_loads_with_both_answers() {
     crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
     let (question, paragraph) = asked(&app).expect("the paragraph question");
     assert!(paragraph);
+    // The control channel answers with this set; the second question must come all the same.
+    app.automation_input = true;
     crate::dialogs::cancel(&mut app, &ctx, question).unwrap();
     let (question, paragraph) = asked(&app).expect("the character question comes after Cancel too");
     assert!(!paragraph);
