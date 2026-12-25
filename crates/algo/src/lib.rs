@@ -856,7 +856,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::Mezzotint { .. } | FilterParams::HsbHsl { .. } | FilterParams::ColorToAlpha { .. } | FilterParams::NtscColors => Halo::Radius(0),
         FilterParams::Diffuse { .. } => r(1.0),
         FilterParams::Extrude { size, depth, .. } => r(stylize2::extrude_reach(*depth) + size.clamp(2.0, 255.0) * 3.0 + 1.0),
-        FilterParams::OilPaint { stylization, scale, .. } => r(oil::reach(*stylization, *scale)),
+        FilterParams::OilPaint { stylization, cleanliness, scale, .. } => r(oil::reach(*stylization, *cleanliness, *scale)),
         FilterParams::Tiles { .. } => Halo::Bounds,
         FilterParams::TraceContour { .. } => r(1.0),
         FilterParams::Wind { method, .. } => r(stylize2::wind_reach(*method)),
@@ -2026,6 +2026,8 @@ mod filter_gallery_graphic_pen_tests;
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod oil_edges_tests;
 #[cfg(test)]
 mod oil_relief_tests;
 #[cfg(test)]

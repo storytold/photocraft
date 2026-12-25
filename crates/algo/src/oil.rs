@@ -39,13 +39,45 @@ fn round_index(v: f32, n: usize) -> usize {
     round_i32(v).clamp(0, n as i32 - 1) as usize
 }
 
-fn tensor_sigma(scale: f32) -> f32 {
-    0.8 + scale.clamp(0.1, 10.0) * 0.6
+fn tensor_sigma(scale: f32, cleanliness: f32) -> f32 {
+    0.8 + scale.clamp(0.1, 10.0) * 0.6 + cleanliness.clamp(0.0, 10.0) * 0.25
+}
+
+fn clean_sigma(cleanliness: f32) -> f32 {
+    cleanliness.clamp(0.0, 10.0) * 0.4
 }
 
 /// Pixels read beyond an output tile.
-pub(crate) fn reach(stylization: f32, scale: f32) -> f32 {
-    stroke_len(stylization) + 3.0 * tensor_sigma(scale) + 3.0 * 2.5 + 4.0
+pub(crate) fn reach(stylization: f32, cleanliness: f32, scale: f32) -> f32 {
+    stroke_len(stylization) + 3.0 * tensor_sigma(scale, cleanliness).max(clean_sigma(cleanliness)) + 4.0
+}
+
+/// The direction of the strokes for a smoothed structure tensor: the minor eigenvector, along the edges.
+fn stroke_direction([e, f, g]: [f32; 3]) -> (f32, f32) {
+    let l1 = larger_eigenvalue([e, f, g]);
+    // Each form of the vector is zero for one direction of the edges; the larger diagonal entry picks the other one.
+    let (tx, ty) = if e >= g { (-f, l1 - g) } else { (l1 - e, -f) };
+    let m = (tx * tx + ty * ty).sqrt();
+    // Near-isotropic structure has no stable direction; treat as flat.
+    if m < 1e-6 || (l1 - (e + g - l1)) < 1e-6 {
+        // Flat areas: gentle diagonal strokes.
+        (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2)
+    } else {
+        (tx / m, ty / m)
+    }
+}
+
+/// How much edges of different directions meet in a smoothed structure tensor: near 0 along a straight edge, 1 where no
+/// direction leads. That includes a place without edges, which may be a texture of colours with the same intensity.
+fn mixed_directions([e, f, g]: [f32; 3]) -> f32 {
+    /// Far below what an edge of a few levels adds up to.
+    const FAINT: f32 = 1e-4;
+    let l1 = larger_eigenvalue([e, f, g]);
+    ((e + g - l1 + FAINT) / (l1 + FAINT)).clamp(0.0, 1.0)
+}
+
+fn larger_eigenvalue([e, f, g]: [f32; 3]) -> f32 {
+    0.5 * (e + g + ((e - g) * (e - g) + 4.0 * f * f).sqrt())
 }
 
 pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Vec<f32> {
@@ -67,9 +99,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
     let (ww, wh) = (win.width() as usize, win.height() as usize);
     let alpha = ctx.alpha;
     let cc = ncol(ctx, n);
-    // 1. Premultiplied colour, cleaned (pre-smoothed) by `cleanliness`.
+    // 1. Premultiplied colour.
     let mut p = premul_window(src, win, alpha);
-    gauss_blur_n(&mut p, ww, wh, n, spec.cleanliness.clamp(0.0, 10.0) * 0.25);
     // 2. Luminance-like intensity for the structure tensor (channel mean works in every model).
     let lum: Vec<f32> = p.chunks_exact(n).map(|px| px[..cc].iter().sum::<f32>() / cc as f32).collect();
     // 3. Smoothed structure tensor (E, F, G).
@@ -85,26 +116,22 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
             efg[o + 2] = gy * gy;
         }
     }
-    gauss_blur_n(&mut efg, ww, wh, 3, tensor_sigma(spec.scale));
-    // 4. Stroke direction = minor eigenvector (along edges).
-    let tangent: Vec<(f32, f32)> = efg
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|t| {
-            let (e, f, g) = (t[0], t[1], t[2]);
-            let l1 = 0.5 * (e + g + ((e - g) * (e - g) + 4.0 * f * f).sqrt());
-            let (tx, ty) = (l1 - e, -f);
-            let m = (tx * tx + ty * ty).sqrt();
-            // Near-isotropic structure has no stable direction; treat as flat.
-            if m < 1e-6 || (l1 - (e + g - l1)) < 1e-6 {
-                // Flat areas: gentle diagonal strokes.
-                (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2)
-            } else {
-                (tx / m, ty / m)
-            }
-        })
-        .collect();
+    drop(lum);
+    gauss_blur_n(&mut efg, ww, wh, 3, tensor_sigma(spec.scale, spec.cleanliness));
+    let tensors = efg.as_chunks::<3>().0;
+    // `cleanliness` smooths the colour only where edges of different directions meet, in texture and at corners: a
+    // straight edge or a thin line stays hard (#31303).
+    if spec.cleanliness > 0.0 {
+        let mut clean = p.clone();
+        gauss_blur_n(&mut clean, ww, wh, n, clean_sigma(spec.cleanliness));
+        for ((px, clean), tensor) in p.chunks_exact_mut(n).zip(clean.chunks_exact(n)).zip(tensors) {
+            let k = mixed_directions(*tensor);
+            px.iter_mut().zip(clean).for_each(|(v, clean)| *v += (clean - *v) * k);
+        }
+    }
+    // 4. Stroke direction.
+    let tangent: Vec<(f32, f32)> = tensors.iter().map(|tensor| stroke_direction(*tensor)).collect();
+    drop(efg);
     // 5. Only relief lighting needs the neighbouring strokes for its height gradient.
     let r1 = if LIGHTING { out.inflate(1).intersect(&win) } else { out };
     let (rw, rh) = (r1.width() as usize, r1.height() as usize);
