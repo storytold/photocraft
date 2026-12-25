@@ -223,17 +223,17 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 /// up. A pixel's first dab gives `toned`, and every dab moves it the same fraction of the way that
 /// is left to `limit`, both worked out from its colour when the stroke began. So a drag burns more
 /// than a click, going back and forth ends at the limit (what one dab at 100 % Exposure does), and
-/// at 100 % a drag is one dab. A new stroke starts again from the pixels as they are then.
+/// at 100 % a drag is one dab wherever the tip covers the pixel fully. A new stroke starts again from
+/// the pixels as they are then.
 ///
 /// The dabs the airbrush's clock lays while the pointer is held still ([`photocraft_paint::Dab::timed`],
 /// #12665) build up in the same way. Any other dab on the centre of the one before (the second dab
-/// an airbrush press starts with, the stamps of Scattering's Count with Scatter 0) only adds where
-/// the stroke has not fully covered the pixel yet, so under a hard tip a click is one dab with
-/// Airbrush on too.
+/// an airbrush press starts with, the stamps of Scattering's Count with Scatter 0) only adds the
+/// coverage the stroke doesn't have there yet, so a click tones the same with Airbrush on or off
+/// under a hard tip, and as one dab of the summed coverage under a soft one.
 ///
-/// `later`, when given, is the curve that dabs apply to a pixel the stroke has already fully
-/// covered, instead of the fixed fraction: where `toned` leaves a channel alone that the limit's
-/// curve moves, the fraction is 0 and the stroke would never reach the limit there.
+/// Where `toned` leaves a channel alone that the limit moves, the first dab leaves it too, and the
+/// next ones take that channel's share from the curve `later`, so the stroke still ends at the limit.
 fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
     /// A touched pixel. The colour is kept here, not read back from the working pixels, so a CMYK or
     /// Lab pixel doesn't drift by a conversion per dab.
@@ -245,11 +245,11 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
         limit: [f32; 3],
         step: [f32; 3],
     }
-    /// Closer to the limit than this (less than a 16-bit level) is at the limit: later dabs then
-    /// have nothing to write there.
-    const DONE: f32 = 1e-5;
     const UNTOUCHED: Px = Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3] };
     let mut cells: std::collections::HashMap<(i32, i32), Vec<Px>> = std::collections::HashMap::new();
+    // Closer to the limit than this is at the limit, so later dabs have nothing to do there: less
+    // than a 16-bit level, and nothing in a float document, which stores finer steps.
+    let done = if fmt.sample == SampleType::F32 { 0.0 } else { 1e-5 };
     let mut last_center: Option<photocraft_geom::Point> = None;
     Box::new(move |work, fp| {
         let repeat = last_center.replace(fp.dab.center) == Some(fp.dab.center) && !fp.dab.timed;
@@ -271,29 +271,29 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
                             (p.limit[c], p.step[c]) = build_up_step(o[c], t[c], l[c]);
                         }
                     }
-                    let k = p.cov + add * (1.0 - p.cov);
-                    // f32 can stall `k` just short of 1 (repeated 0.25 coverage stops at 0.99999988).
-                    let covered = k <= p.cov && p.cov > 0.999;
-                    let share = if repeat { add * (1.0 - p.cov) } else { add };
-                    p.cov = if covered { 1.0 } else { k };
+                    let cov = p.cov;
+                    p.cov += add * (1.0 - cov);
+                    if p.now == p.limit {
+                        continue;
+                    }
                     let from = p.now;
-                    match later.as_ref().filter(|_| covered && !repeat) {
-                        Some(later) => {
-                            let t = later(from);
-                            for c in 0..3 {
-                                let (lo, hi) = (from[c].min(p.limit[c]), from[c].max(p.limit[c]));
-                                p.now[c] = (from[c] + (t[c] - from[c]) * add).max(lo).min(hi);
-                            }
-                        }
-                        None => {
-                            for c in 0..3 {
-                                p.now[c] = from[c] + (p.limit[c] - from[c]) * (p.step[c] * share);
+                    if let Some(later) = later.as_ref().filter(|_| cov > 0.0 && !repeat)
+                        && (0..3).any(|c| p.step[c] == 0.0 && p.limit[c] != from[c])
+                    {
+                        let t = later(from);
+                        for c in 0..3 {
+                            if p.step[c] == 0.0 && p.limit[c] != from[c] {
+                                p.step[c] = ((t[c] - from[c]) / (p.limit[c] - from[c])).clamp(0.0, 1.0);
                             }
                         }
                     }
-                    for (v, l) in p.now.iter_mut().zip(p.limit) {
-                        if (l - *v).abs() < DONE {
-                            *v = l;
+                    for c in 0..3 {
+                        let step = p.step[c];
+                        // A repeat takes the pixel to where one dab of the summed coverage would.
+                        let share = if repeat { step * (p.cov - cov) / (1.0 - step * cov).max(1e-6) } else { step * add };
+                        p.now[c] = from[c] + (p.limit[c] - from[c]) * share.min(1.0);
+                        if (p.limit[c] - p.now[c]).abs() < done {
+                            p.now[c] = p.limit[c];
                         }
                     }
                     if p.now != from {
@@ -406,7 +406,7 @@ const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
 
-/// A tone curve of [`build_up_stroke`]: the limit of a stroke, or what its later dabs apply.
+/// A tone curve of [`build_up_stroke`]: the limit of a stroke, or what sets the share of its later dabs.
 type BoxedTone = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send>;
 
 /// What one Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of a Burn stroke's
@@ -639,11 +639,9 @@ impl DabTool {
             // above white.
             //
             // That curve leaves each channel at 0, at 1 and above white as it is, while a Burn
-            // stroke's limit, the 100 % Protect Tones curve, scales them by luma: the later dabs of
-            // a drag or a hold take that curve at the stroke's exposure instead, so the stroke
-            // reaches its limit (#12664, #12665). The first dab keeps the measured curve, and so does
-            // every dab that still raises a pixel's coverage: a soft edge takes the later curve only
-            // once the stroke has covered it fully, so it lags the centre.
+            // stroke's limit, the 100 % Protect Tones curve, scales them by luma: in such a channel
+            // the dabs after the first take their share from that curve at the stroke's exposure, so a
+            // drag or a hold reaches the limit there too (#12664, #12665).
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
