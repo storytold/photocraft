@@ -863,8 +863,8 @@ impl Para<'_> {
             // The first column's right edge touches the box's right edge.
             // (In vertical type the ascent is half the column width.)
             (None, None) if env.is_box && env.vertical => -(box_x + box_w) + ascent,
-            // Photoshop's "first baseline: ascent": the top of the tallest ascender
-            // (height of 'd') touches the box top, not the font's hhea ascent.
+            // The top of the tallest ascender (height of 'd') touches the box top, not the
+            // font's hhea ascent. See `first_line_height` for a font without a 'd'.
             (None, None) if env.is_box => box_y + first_ascent(line).unwrap_or(ascent),
             (None, None) => 0.0,
             (None, Some(b)) => b + leading + flow.pending_space,
