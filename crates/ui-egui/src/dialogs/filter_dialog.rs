@@ -297,7 +297,7 @@ pub(crate) fn median_preview_factor(params: &Value, k: u32) -> u32 {
     let k = preview_factor("filter.noise.median", params, k);
     let radius = params.get("radius").map_or(Some(1.0), Value::as_f64);
     let Some(radius) = radius.filter(|r| r.is_finite()) else { return k };
-    rounded_radius_factor(radius.clamp(1.0, 500.0), k, |radius| f64::from((radius as f32).clamp(1.0, 500.0).round()))
+    rounded_radius_factor(radius.clamp(1.0, 500.0), k, |radius| f64::from((radius as f32).trunc().clamp(1.0, 500.0)))
 }
 
 /// Commands outside `filter.*` that get the schema dialog *with* live preview.
@@ -507,6 +507,34 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     }
 }
 
+/// The rows of a filter whose sliders set whole numbers, as its fields show and the reference application takes them
+/// (#29818).
+fn whole_numbers(command: &str) -> &'static [&'static str] {
+    match command {
+        "filter.blur.motionBlur" => &["distance"],
+        "filter.distort.pinch" => &["amount"],
+        "filter.distort.twirl" => &["angle"],
+        "filter.noise.median" => &["radius"],
+        "filter.pixelate.mosaic" => &["cellSize"],
+        "filter.render.fibers" => &["variance", "strength"],
+        "filter.render.lensFlare" => &["brightness"],
+        "filter.sharpen.unsharpMask" => &["amount", "threshold"],
+        "filter.stylize.emboss" => &["height", "amount"],
+        "filter.stylize.extrude" => &["size", "depth"],
+        "filter.stylize.traceContour" => &["level"],
+        _ => &[],
+    }
+}
+
+/// A fraction remembered from before the rows of [`whole_numbers`] took whole numbers goes out as the field shows it.
+fn round_whole_numbers(command: &str, values: &mut serde_json::Map<String, Value>) {
+    for key in whole_numbers(command) {
+        if let Some(value) = values.get_mut(*key).filter(|value| value.is_f64()) {
+            *value = json!(value.as_f64().unwrap_or_default().round() as i64);
+        }
+    }
+}
+
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
@@ -635,7 +663,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = p.not_remembered();
             }
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
-            if command == "layer.layerStyle.globalLight" && p.key == "altitude" {
+            if (command == "layer.layerStyle.globalLight" && p.key == "altitude") || whole_numbers(command).contains(&p.key.as_str()) {
                 p = p.decimals(0);
             }
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
@@ -1529,6 +1557,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
             map.insert(key.to_owned(), json!(crate::color_picker_ui::hex(*rgb)));
         }
     }
+    round_whole_numbers(&filter_of(command), &mut map);
     if command == CONVERT_PROFILE && fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false) {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));

@@ -140,7 +140,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
             monochromatic: b(p, "monochromatic", false),
             seed: seed(p),
         },
-        "filter.noise.median" => FilterParams::Median { radius: f(p, "radius", 1.0).clamp(1.0, 500.0) },
+        "filter.noise.median" => FilterParams::Median { radius: f(p, "radius", 1.0).trunc().clamp(1.0, 500.0) },
         "filter.noise.dustAndScratches" => {
             FilterParams::DustAndScratches { radius: f(p, "radius", 1.0).clamp(1.0, 500.0), threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0) }
         }
@@ -472,6 +472,25 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     Ok(false)
 }
 
+/// Makes the values whole that the reference application takes as whole numbers. Twirl's Angle (#32301), and Amount and
+/// Threshold of Unsharp Mask (#32357) are rounded, halves away from zero; here, not where a filter reads its parameters: a
+/// smart filter that was saved with a fraction keeps its look. Median's Radius (#30815) is cut off there as well.
+fn use_whole_numbers(id: &str, params: &mut Value) {
+    let (keys, whole): (&[&str], fn(f64) -> f64) = match id {
+        "filter.distort.twirl" => (&["angle"], f64::round),
+        "filter.sharpen.unsharpMask" => (&["amount", "threshold"], f64::round),
+        "filter.noise.median" => (&["radius"], f64::trunc),
+        _ => return,
+    };
+    for key in keys {
+        if let Some(value) = params.get_mut(*key)
+            && let Some(number) = value.as_f64().filter(|number| number.fract() != 0.0)
+        {
+            *value = json!(whole(number));
+        }
+    }
+}
+
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
@@ -479,6 +498,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     validate_params(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
+    use_whole_numbers(id, &mut prepared);
     // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
     crate::filters_ext::resolve_render_seed(id, &mut prepared);
     if id == "filter.distort.displace" {
