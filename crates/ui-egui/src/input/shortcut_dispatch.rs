@@ -1417,7 +1417,8 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             }
             return;
         }
-        // The anchor the Add Anchor Point tool just added goes with its segments, not the layer (#33039).
+        // The anchor the Add Anchor Point tool just added, or Convert Point converted, goes with its segments, not
+        // the layer (#33039, #33113).
         if let Some((path, anchors)) = crate::direct_select::delete_key_added_anchors(app) {
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
