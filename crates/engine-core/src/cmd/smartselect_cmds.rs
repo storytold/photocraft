@@ -1503,3 +1503,6 @@ mod quick_add_full_tests;
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
+#[cfg(test)]
+#[path = "select_subject_background_bounds_tests.rs"]
+mod select_subject_background_bounds_tests;
