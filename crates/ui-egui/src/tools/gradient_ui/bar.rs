@@ -127,10 +127,11 @@ fn labelled(ui: &mut egui::Ui, label: &str, mut add: impl FnMut(&mut egui::Ui)) 
     Field::new(label.to_owned()).show(ui, |ui, _| add(ui));
 }
 
-/// The Gradient options cells over the tool options. They set up the next gradient and never edit the active layer (#32948).
+/// The Gradient options cells over the tool options. Type, Reverse, Dither and Method set up the next gradient
+/// and never edit the active layer (#32948).
 pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let opacity_before = app.ui.tool_options.fill_opacity;
-    // A selected gradient fill layer is edited live whatever the stored choice: the Mode cell reads Gradient and is greyed.
+    // A drag redraws a selected gradient fill layer whatever the stored choice: the Mode cell reads Gradient and is greyed.
     let locked_live = fill_layer_active(app);
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let tool_stops = stops::of_preset(&app.session.presets().gradient, fg, bg);
