@@ -175,3 +175,37 @@ fn the_distance_is_measured_in_the_documents_own_channels() {
         }
     }
 }
+
+#[test]
+fn in_lab_the_distance_is_the_largest_change_of_one_channel() {
+    // #33262: measured with a drag (Sampling Once) through patches of stored (L, a, b) levels, the
+    // first one sampled; opposite changes do not add up as they do in RGB.
+    let drag = |patches: &[[i32; 3]], bs: &BgEraseSettings| -> Vec<i32> {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Lab, SampleType::U8, true));
+        for (i, c) in patches.iter().enumerate() {
+            let x = 100 * i as i32;
+            s.fill_rect(Rect::new(x, 0, x + 100, 60), &[c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]);
+        }
+        let mut stroke = click((50.0, 30.0));
+        stroke.points.push(StrokePoint::new(100.0 * patches.len() as f64 - 50.0, 30.0, 1.0));
+        apply_background_eraser(&mut s, &stroke, bs, None).unwrap();
+        (0..patches.len() as i32).map(|i| (s.rgba(100 * i + 50, 30)[3] * 255.0).round() as i32).collect()
+    };
+    let bs = |tolerance| BgEraseSettings { sampling: Sampling::Once, limits: Limits::Discontiguous, tolerance, ..Default::default() };
+    let check = |patches: &[[i32; 3]], bs: &BgEraseSettings, want: &[i32], what: &str| {
+        let got = drag(patches, bs);
+        for (g, w) in got.iter().zip(want) {
+            assert_near(*g, *w, &format!("{what}: {got:?}"));
+        }
+    };
+    let blocks = [[115, 190, 171], [121, 184, 173], [129, 175, 175], [138, 166, 179], [149, 156, 182], [161, 145, 186], [174, 135, 191]];
+    check(&blocks, &bs(0.5), &[0, 0, 15, 36, 59, 84, 112], "Tolerance 50");
+    // Changes of a and b alone, in the same and in opposite directions.
+    let ab = [[128, 128, 128], [128, 98, 158], [128, 158, 158], [128, 128, 68], [128, 68, 188], [128, 128, 128]];
+    check(&ab, &bs(0.5), &[0, 49, 49, 113, 113, 0], "a and b");
+    // Protect Foreground Color narrows by the same distance: 50 levels here, not 100.
+    let fg = photocraft_raster::to_rgba(&PixelFormat::new(ColorMode::Lab, SampleType::U8, true), &[128.0 / 255.0, 178.0 / 255.0, 78.0 / 255.0, 1.0]);
+    let protect = BgEraseSettings { protect_foreground: true, foreground: fg, ..bs(0.5) };
+    let near_fg = [[128, 128, 128], [128, 140, 128], [128, 158, 128], [128, 188, 128], [128, 128, 128]];
+    check(&near_fg, &protect, &[0, 53, 149, 255, 0], "protected");
+}
