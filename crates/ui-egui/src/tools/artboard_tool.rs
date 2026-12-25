@@ -379,6 +379,16 @@ fn finished<T: Copy>(event: &EditEvent<T>) -> Option<T> {
     }
 }
 
+/// The alerts of a resize, a drag and an arrow-key nudge of a board with Lock All (#33171), in our own words.
+const RESIZE_LOCKED: &str = "Could not resize the artboard because it is locked.";
+const MOVE_LOCKED: &str = "Could not move the artboard because it is locked.";
+const NUDGE_LOCKED: &str = "Could not nudge the artboard because it is locked.";
+
+/// Lock All is on for board `id`. Only the position locked is not measured: the tool still changes such a board.
+fn board_locked(app: &PhotocraftApp, id: LayerId) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| l.locks.all)
+}
+
 /// Turns the framework's events into engine commands, one undo step each.
 pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
     for event in events {
@@ -419,6 +429,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                     report(app, result);
                     continue;
                 }
+                if (dx, dy) != (0, 0) && indices.iter().filter_map(|&i| id_of(i)).any(|id| board_locked(app, id)) {
+                    // An arrow key arrives as one `Set`, a drag as a gesture.
+                    let message = if matches!(event, EditEvent::Set { .. }) { tl!(NUDGE_LOCKED) } else { tl!(MOVE_LOCKED) };
+                    crate::dialogs::alerts::alert(app, message);
+                    continue;
+                }
                 let mut last = Ok(json!({}));
                 for index in indices {
                     let (Some(id), Some(item)) = (id_of(index), boards.items.get(index)) else { continue };
@@ -439,6 +455,13 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
             }
             ArtboardEvent::Resize { index, event, .. } => {
                 let (Some(id), Some(rect)) = (id_of(index), finished(&event).map(pixel_edges)) else { continue };
+                if board_locked(app, id) {
+                    // A handle dragged back to where it was asks for no change, so it says nothing.
+                    if boards.items.get(index).is_some_and(|item| pixel_edges(item.rect) != rect) {
+                        crate::dialogs::alerts::alert(app, tl!(RESIZE_LOCKED));
+                    }
+                    continue;
+                }
                 // Resizing leaves the contents where they are, as in Photoshop.
                 app.run("layer.artboard.set", json!({"layer": id.0, "rect": xywh(rect), "moveContents": false}))
             }
@@ -541,6 +564,9 @@ mod artboard_label_drag_history_tests;
 #[cfg(test)]
 #[path = "artboard_label_shift_constrain_tests.rs"]
 mod artboard_label_shift_constrain_tests;
+#[cfg(test)]
+#[path = "artboard_locked_tests.rs"]
+mod artboard_locked_tests;
 #[cfg(test)]
 #[path = "artboard_move_readout_tests.rs"]
 mod artboard_move_readout_tests;
