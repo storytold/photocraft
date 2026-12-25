@@ -193,11 +193,14 @@ fn put_colour(fmt: &PixelFormat, px: &mut [f32], c: [f32; 3]) {
 /// How far one full dab moves a channel from `o` towards the furthest the stroke may take it, and
 /// that furthest value: `toned` is the channel after one dab, `limit` the stroke's limit. Where one
 /// dab already does as much as the limit or more, or goes the other way, the dab is the limit.
-/// A channel whose curve gives no number (an infinite one of a float document) stays as it is.
+/// An infinite channel of a float document has no such step and stays as it is; it leaves the others
+/// without a limit, so there too the dab is the limit.
 fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
     let (d, full) = (toned - o, limit - o);
-    if !d.is_finite() || !full.is_finite() {
+    if !d.is_finite() {
         (o, 0.0)
+    } else if !full.is_finite() {
+        (toned, 1.0)
     } else if d == 0.0 {
         (limit, 0.0)
     } else if d * full > 0.0 && d.abs() < full.abs() {
@@ -208,11 +211,11 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 }
 
 /// Dodge and Burn (#12681, #12664): Exposure is what each dab does, so the dabs that overlap within
-/// one stroke build up. A pixel's first dab gives `toned`, and every dab moves it the same fraction of the way that
-/// is left to `limit`, both worked out from its colour when the stroke began. So a drag tones more
-/// than a click, going back and forth ends at the limit (what one dab at 100 % Exposure does), and
-/// at 100 % a drag is one dab wherever the tip covers the pixel fully. A new stroke starts again from
-/// the pixels as they are then.
+/// one stroke build up. A pixel's first dab gives `toned`, and every dab moves it the same fraction
+/// of the way that is left to `limit`, both worked out from its colour when the stroke began. So a
+/// drag tones more than a click, going back and forth ends at the limit (what one dab at 100 %
+/// Exposure does), and at 100 % a drag is one dab wherever the tip covers the pixel fully. A new
+/// stroke starts again from the pixels as they are then.
 ///
 /// The dabs the airbrush's clock lays while the pointer is held still ([`photocraft_paint::Dab::timed`],
 /// #12665) build up in the same way. Any other dab on the centre of the one before (the second dab
@@ -222,8 +225,8 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 ///
 /// `later`, when given, is the curve that sets the share of the dabs after a pixel's first, where it
 /// is more than `toned` gives: `toned` may leave a channel (almost) alone that the limit moves, and
-/// the stroke would not get to the limit there. A channel that still has no share, such as a 0 that
-/// only the limit's gamut compression lifts, takes the largest share of the other two.
+/// the stroke would not get to the limit there. `least` is a lower bound of that share, for a
+/// channel near 0 that only the limit's gamut compression lifts.
 ///
 /// `past_limit` is Dodge with Airbrush on (#12682): there a dab of the airbrush's clock on a pixel the
 /// stroke already touched tones the pixel as it stands, so a held pointer goes on past the limit. The
@@ -232,6 +235,7 @@ fn build_up_stroke(
     fmt: PixelFormat,
     limit: BoxedTone,
     later: Option<BoxedTone>,
+    least: f32,
     past_limit: bool,
     toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static,
 ) -> DabEffect {
@@ -272,13 +276,7 @@ fn build_up_stroke(
                         *p = Px { cov: 0.0, now: o, ..UNTOUCHED };
                         for c in 0..3 {
                             (p.limit[c], step[c]) = build_up_step(o[c], t[c], l[c]);
-                            p.step[c] = next.map_or(step[c], |next| build_up_step(o[c], next[c], l[c]).1.max(step[c]));
-                        }
-                        let most = p.step.iter().copied().fold(0.0, f32::max);
-                        for share in &mut p.step {
-                            if *share == 0.0 {
-                                *share = most;
-                            }
+                            p.step[c] = next.map_or(step[c], |next| build_up_step(o[c], next[c], l[c]).1.max(step[c])).max(least);
                         }
                     }
                     let cov = p.cov;
@@ -564,7 +562,7 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
-                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), None, airbrush && !burn, move |c| {
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), None, 0.0, airbrush && !burn, move |c| {
                     c.map(|v| single_channel_midtones(v, burn))
                 })
             }
@@ -580,8 +578,9 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
+                let least = if burn { 0.0 } else { exposure };
                 let later: BoxedTone = Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, burn, true));
-                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), Some(later), airbrush && !burn, move |c| {
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), Some(later), least, airbrush && !burn, move |c| {
                     c.map(|v| linear_midtones(v, exposure, burn))
                 })
             }
@@ -597,15 +596,17 @@ impl DabTool {
                 } else {
                     full_exposure(fmt, range, burn, false)
                 };
-                build_up_stroke(fmt, limit, None, airbrush && !burn, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
-            }
-            Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
-                build_up_stroke(fmt, full_exposure(fmt, range, burn, protect), None, airbrush && !burn, move |c| {
-                    dodge_burn_float(c, exposure, range, burn, protect)
-                })
+                build_up_stroke(fmt, limit, None, 0.0, airbrush && !burn, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
             }
             Self::Tone { burn, range, exposure, protect, .. } => {
-                build_up_stroke(fmt, full_exposure(fmt, range, burn, protect), None, airbrush && !burn, move |c| dodge_burn(c, exposure, range, burn, protect))
+                // The measured rule of Dodge with Protect Tones on: a dab goes Exposure's share of the way.
+                let least = if protect && !burn { exposure } else { 0.0 };
+                let limit = full_exposure(fmt, range, burn, protect);
+                if fmt.sample == SampleType::F32 {
+                    build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+                } else {
+                    build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| dodge_burn(c, exposure, range, burn, protect))
+                }
             }
             // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
             // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other

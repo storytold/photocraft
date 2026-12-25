@@ -189,7 +189,6 @@ fn airbrush_on_deposits_at_its_timed_dabs_along_a_drag_too() {
         (grey_smoothed(false, &moving_points(4), 10.0), grey_smoothed(true, &moving_points(4), 10.0), grey_smoothed(true, &moving_points(8), 10.0));
     assert!(off4 > 128, "the drag tones the spot it crosses: {off4}");
     assert!(on4 > off4 && on8 > on4, "on, each further dab adds its deposit: {off4} -> {on4} -> {on8}");
-    assert!(on8 <= 255, "and the tone curve bounds it: {on8}");
 }
 
 #[test]
@@ -219,8 +218,7 @@ fn a_held_airbrush_dodge_keeps_lightening() {
 
 #[test]
 fn airbrush_repeats_lighten_past_one_dab() {
-    // One dab over the spot is what a held pointer gives - here the single press with Build-up
-    // off. The held repeats go past it, which is the whole point of the toggle.
+    // With Build-up off a held pointer gives one dab, the same as this single press. The held repeats go past it, which is the whole point of the toggle.
     let one_pass = grey_dodged(false, &held_points(0), 50.0);
     let held_once = grey_dodged(true, &held_points(1), 50.0);
     let held_long = grey_dodged(true, &held_points(6), 50.0);

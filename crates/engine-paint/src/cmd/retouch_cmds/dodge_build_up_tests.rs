@@ -53,6 +53,7 @@ fn every_channel_ends_at_the_full_exposure_dab_of_its_own_curve() {
         (8, [0.0; 3], json!({"range": "shadows", "protectTones": false, "altSwap": true})),
         // Blue stays 0 in a 50 % dab, and rises in the 100 % one.
         (8, [0.75, 0.4, 0.0], json!({})),
+        (8, [0.75, 0.4, 1.0 / 255.0], json!({})),
         (32, [0.75, 0.4, 0.0], json!({})),
     ] {
         let limit = dodged_colour(depth, colour, &click, 100, &extra);
@@ -64,7 +65,7 @@ fn every_channel_ends_at_the_full_exposure_dab_of_its_own_curve() {
 }
 
 #[test]
-fn an_infinite_channel_leaves_the_others_a_number() {
+fn an_infinite_channel_leaves_the_others_toned() {
     let got = dodged_colour(32, [f32::INFINITY, 0.0, 0.3], &json!([[10, 12], [70, 12]]), 50, &json!({}));
-    assert!(got[1].is_finite() && got[2].is_finite(), "{got:?}");
+    assert!(got[1] == 0.0 && got[2] > 0.3 && got[2] < 1.0, "{got:?}");
 }
