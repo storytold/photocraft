@@ -90,3 +90,23 @@ fn other_locks_and_a_partly_locked_selection_still_take_it() {
     s.execute(APPLY, json!({"preset": style, "layers": [first.0, second.0]})).unwrap();
     assert!(styled(&s, first) && styled(&s, second), "only one of two is locked");
 }
+
+#[test]
+fn a_refused_style_leaves_a_floating_selection_floating() {
+    for key in ["layer", "layers"] {
+        let (mut s, first, second, style) = session();
+        lock(&mut s, first, "all");
+        s.edit("paint", |doc, _| {
+            let surface = doc.layer_mut(second).unwrap().surface_mut().unwrap();
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        s.execute("select.float", json!({"dx": 3, "dy": 3})).unwrap();
+        assert!(s.active().unwrap().floating.is_some());
+        let named = if key == "layer" { json!(first.0) } else { json!([first.0]) };
+        assert_refused(&mut s, json!({"preset": style, key: named}));
+        assert!(s.active().unwrap().floating.is_some(), "{key}: still floating");
+    }
+}

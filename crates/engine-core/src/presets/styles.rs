@@ -237,6 +237,12 @@ fn check_locks(s: &Session, ids: &[photocraft_doc::LayerId]) -> Result<()> {
     }
 }
 
+/// [`check_locks`] for a call that has not run yet: `Session::admit` asks before a floating selection drops, so a
+/// refused call leaves it floating.
+pub(crate) fn locked_refusal(s: &Session, p: &Value) -> Result<()> {
+    check_locks(s, &targets(s, p))
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.presets.apply";
     let style = find_style(s, p, CMD)?.clone();
