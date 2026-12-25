@@ -115,7 +115,7 @@ pub(crate) fn native_pick(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, s
     if inactive_source(app).is_some() {
         return None;
     }
-    if eyedropper_mask_source(app, source).is_some() || super::paint_target(app) != json!("pixels") {
+    if eyedropper_mask_source(app, source).is_some() || !picks_in_colour(app) {
         return None;
     }
     native_color(app, at, size, source)
@@ -206,8 +206,15 @@ fn sample_color_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize,
     }
 }
 
+/// Whether a pick from the image keeps its colour: the paint target is pixels, or an adjustment layer's own content,
+/// which only painting sends on to the layer's mask (#32923). A selected colour channel still picks a grey.
+fn picks_in_colour(app: &PhotocraftApp) -> bool {
+    super::paint_target(app) == json!("pixels")
+        || (crate::brush_refusal::adjustment_content_targeted(app) && app.session.active().is_some_and(|st| st.channel_view.target == ChannelTarget::Composite))
+}
+
 /// What the Eyedropper picks at document point `at`: the targeted raster mask's value when the mask
-/// source applies, else the colour (grey unless the paint target is pixels).
+/// source applies, else the colour (grey unless [`picks_in_colour`]).
 pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
     let eyedropper = app.ui.tool == Tool::Eyedropper;
     pick_for(app, at, size, source, eyedropper)
@@ -222,8 +229,7 @@ pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source:
     if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
         return sample_gray_plane(surface, canvas, at, size.pixels());
     }
-    sample_color(app, at, size, source)
-        .map(|rgb| if super::paint_target(app) == json!("pixels") { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
+    sample_color(app, at, size, source).map(|rgb| if picks_in_colour(app) { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
 }
 
 /// Whether document point `at` lies off the active document's image, on the pasteboard around it.

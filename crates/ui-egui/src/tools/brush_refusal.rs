@@ -432,7 +432,7 @@ fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
 /// Whether the active layer is an adjustment layer whose content, not its mask, is the target:
 /// nothing names the mask (the Layers panel's mask thumbnail, ⌘\, mask view), and no alpha
 /// channel, Quick Mask or filter mask takes the paint instead.
-fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
+pub(crate) fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let Some(st) = app.session.active() else { return false };
     if !crate::adjustment_layer_active(st) || app.ui.mask_target || app.vector_mask_targeted() || st.channel_view.target == ChannelTarget::LayerMask {
