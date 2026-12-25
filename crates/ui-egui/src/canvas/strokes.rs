@@ -132,11 +132,24 @@ fn clone_dab_coverage(
     Some((window, cropped))
 }
 
+/// Whether Alt+Shift is showing the Clone Stamp's overlay for as long as it is held: only while
+/// Show Overlay is off and between strokes, and without Ctrl or Command.
+pub(crate) fn clone_overlay_held(app: &PhotocraftApp) -> bool {
+    let mods = craft::ui::runtime::pointer::mods(app.ctx());
+    app.ui.tool == Tool::CloneStamp
+        && mods.alt
+        && mods.shift
+        && !mods.ctrl
+        && !mods.cmd
+        && !app.session.presets().clone.overlay.show
+        && super::paint_tool::stroking(app).is_none()
+}
+
 /// The transient source image beneath the brush outline at document point `at`; never part of the
 /// document render. The Clone Source panel drives the Clone Stamp and the Healing Brush alike, so
-/// both show it. `None` when the overlay is off, hidden by Auto Hide during a stroke, or there is
-/// nothing to show; the pixels are rebuilt only when the key (document, revision, hover point,
-/// source mapping and document, overlay settings) changes.
+/// both show it. `None` when the overlay is off (and not held up by [`clone_overlay_held`]), hidden
+/// by Auto Hide during a stroke, or there is nothing to show; the pixels are rebuilt only when the
+/// key (document, revision, hover point, source mapping and document, overlay settings) changes.
 ///
 /// PLAN: the contract's `(app, at)` has no display argument, so the overlay is drawn for the main
 /// display's colour management; a second window on another monitor shows it through the main one's.
@@ -144,7 +157,10 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     use photocraft_engine::presets::clone_source::overlay_blend;
     let overlay = app.session.presets().clone.overlay.clone();
     let tool = app.ui.tool;
-    if !matches!(tool, Tool::CloneStamp | Tool::Healing) || !overlay.show || (overlay.auto_hide && super::paint_tool::stroking(app).is_some()) {
+    if !matches!(tool, Tool::CloneStamp | Tool::Healing)
+        || !(overlay.show || clone_overlay_held(app))
+        || (overlay.auto_hide && super::paint_tool::stroking(app).is_some())
+    {
         return None;
     }
     let slot = app.session.presets().clone.active().clone();
