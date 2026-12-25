@@ -52,8 +52,9 @@ impl Default for VectorTools {
 }
 
 /// The View › Snap To kinds a Shape-tool drag snaps to: guides and the grid, not other layers' edges and centres
-/// (#16864), the canvas edges (#19816) or the canvas centre (#32904), as in the reference application.
-const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Center);
+/// (#16864), the canvas edges (#19816), the canvas centre (#32904) or the selection (#32891), as in the reference
+/// application.
+const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Center).without(SnapKind::Selection);
 
 /// Which of the family's tools a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
