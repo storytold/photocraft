@@ -11,7 +11,9 @@ use photocraft_doc::{
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Surface;
 
-use crate::parity::{Gpu, base_doc, cases, check, check_with, checker_pattern, diff_rect, gpu, half_float_compositor, mask, noise_layer, on_one_device};
+use crate::parity::{
+    Gpu, Groups, base_doc, cases, check, check_with, checker_pattern, diff_rect, gpu, half_float_compositor, mask, noise_layer, on_one_device,
+};
 
 const KNOCKOUTS: [Knockout; 2] = [Knockout::Shallow, Knockout::Deep];
 
@@ -1788,78 +1790,94 @@ fn shapeless_premerge_fractional_alpha_matches_cpu() {
 /// Shallow and deep knockouts.
 #[test]
 fn knockouts_match_the_cpu() {
-    on_one_device(cases![
-        top_level_knockout_matches_the_cpu,
-        partial_opacity_knockout_keeps_hdr_pixels_outside_its_shape,
-        partial_opacity_knockout_clamps_hdr_inside_its_shape,
-        knockout_shape_with_a_tiny_positive_alpha_clamps_hdr_like_the_cpu,
-        knockout_in_every_depth,
-        knockout_in_groups_matches_the_cpu,
-        knockout_in_a_partial_rectangle_matches_the_cpu,
-        clipped_knockout_matches_the_cpu,
-        clipped_knockout_inside_a_group_matches_the_cpu,
-        knockout_with_masks_and_transparency_shapes_matches_the_cpu,
-        knockout_adjustment_layer_uses_its_masks_as_the_shape,
-        deep_knockout_reaches_a_background_hidden_by_occlusion,
-        knockout_with_blend_if_and_channel_restrictions_matches_the_cpu,
-        knockout_layer_with_a_drop_shadow_matches_the_cpu,
-        knockout_on_a_stroked_shape_with_a_clipped_layer_matches_the_cpu,
-    ]);
+    on_one_device(KNOCKOUTS_MATCH_THE_CPU);
 }
+
+const KNOCKOUTS_MATCH_THE_CPU: &[(&str, fn())] = cases![
+    top_level_knockout_matches_the_cpu,
+    partial_opacity_knockout_keeps_hdr_pixels_outside_its_shape,
+    partial_opacity_knockout_clamps_hdr_inside_its_shape,
+    knockout_shape_with_a_tiny_positive_alpha_clamps_hdr_like_the_cpu,
+    knockout_in_every_depth,
+    knockout_in_groups_matches_the_cpu,
+    knockout_in_a_partial_rectangle_matches_the_cpu,
+    clipped_knockout_matches_the_cpu,
+    clipped_knockout_inside_a_group_matches_the_cpu,
+    knockout_with_masks_and_transparency_shapes_matches_the_cpu,
+    knockout_adjustment_layer_uses_its_masks_as_the_shape,
+    deep_knockout_reaches_a_background_hidden_by_occlusion,
+    knockout_with_blend_if_and_channel_restrictions_matches_the_cpu,
+    knockout_layer_with_a_drop_shadow_matches_the_cpu,
+    knockout_on_a_stroked_shape_with_a_clipped_layer_matches_the_cpu,
+];
 
 /// Blend Interior Effects as Group on, and Transparency Shapes Layer off.
 #[test]
 fn interior_effects_and_shapeless_layers_match_the_cpu() {
-    on_one_device(cases![
-        interior_effects_as_group_match_the_cpu,
-        individually_blended_clipped_layers_without_transparency_shapes_match_the_cpu,
-        interior_effects_as_group_on_a_clipped_layer_match_the_cpu,
-        interior_effects_as_group_in_every_depth,
-        interior_effects_as_group_combined_with_other_options_match_the_cpu,
-        the_remaining_advanced_blending_options_are_refused,
-        shapeless_special_blends_match_the_cpu,
-        shapeless_frame_strokes_match_the_cpu,
-        hard_mix_shapeless_near_opaque_matches_the_cpu,
-        dividing_shapeless_blends_at_16_and_32_bits_stay_on_the_cpu,
-        dividing_shapeless_blends_stay_on_the_cpu_with_half_float_accumulation,
-        shapeless_special_blends_in_groups_and_clipping_groups_match_the_cpu,
-        shapeless_effects_match_the_cpu,
-        shapeless_premerge_fractional_alpha_matches_cpu,
-    ]);
+    on_one_device(INTERIOR_EFFECTS_AND_SHAPELESS_LAYERS_MATCH_THE_CPU);
 }
+
+const INTERIOR_EFFECTS_AND_SHAPELESS_LAYERS_MATCH_THE_CPU: &[(&str, fn())] = cases![
+    interior_effects_as_group_match_the_cpu,
+    individually_blended_clipped_layers_without_transparency_shapes_match_the_cpu,
+    interior_effects_as_group_on_a_clipped_layer_match_the_cpu,
+    interior_effects_as_group_in_every_depth,
+    interior_effects_as_group_combined_with_other_options_match_the_cpu,
+    the_remaining_advanced_blending_options_are_refused,
+    shapeless_special_blends_match_the_cpu,
+    shapeless_frame_strokes_match_the_cpu,
+    hard_mix_shapeless_near_opaque_matches_the_cpu,
+    dividing_shapeless_blends_at_16_and_32_bits_stay_on_the_cpu,
+    dividing_shapeless_blends_stay_on_the_cpu_with_half_float_accumulation,
+    shapeless_special_blends_in_groups_and_clipping_groups_match_the_cpu,
+    shapeless_effects_match_the_cpu,
+    shapeless_premerge_fractional_alpha_matches_cpu,
+];
 
 /// Blend Clipped Layers as Group off.
 #[test]
 fn individually_clipped_layers_match_the_cpu() {
-    on_one_device(cases![
-        clipped_layers_blended_individually_match_the_cpu,
-        clipped_layers_blended_individually_on_groups_match_the_cpu,
-        individually_clipped_knockouts_match_the_cpu,
-        individually_clipped_shallow_knockout_reaches_beneath_an_opaque_fill,
-        individually_clipped_hdr_values_match_the_cpu,
-        individually_clipped_multi_pass_bases_stay_on_the_cpu_at_32_bits,
-        individually_clipped_layers_keep_hdr_where_alpha_times_opacity_reaches_one,
-        individually_clipped_near_full_coverage_keeps_its_weight_on_half_floats,
-        individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop,
-        individually_clipped_32_bit_bases_with_half_float_masks_stay_on_the_cpu,
-        individually_clipped_layers_with_masks_restrictions_and_blend_if_match_the_cpu,
-        individually_clipped_layers_in_groups_and_depths_match_the_cpu,
-    ]);
+    on_one_device(INDIVIDUALLY_CLIPPED_LAYERS_MATCH_THE_CPU);
 }
+
+const INDIVIDUALLY_CLIPPED_LAYERS_MATCH_THE_CPU: &[(&str, fn())] = cases![
+    clipped_layers_blended_individually_match_the_cpu,
+    clipped_layers_blended_individually_on_groups_match_the_cpu,
+    individually_clipped_knockouts_match_the_cpu,
+    individually_clipped_shallow_knockout_reaches_beneath_an_opaque_fill,
+    individually_clipped_hdr_values_match_the_cpu,
+    individually_clipped_multi_pass_bases_stay_on_the_cpu_at_32_bits,
+    individually_clipped_layers_keep_hdr_where_alpha_times_opacity_reaches_one,
+    individually_clipped_near_full_coverage_keeps_its_weight_on_half_floats,
+    individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop,
+    individually_clipped_32_bit_bases_with_half_float_masks_stay_on_the_cpu,
+    individually_clipped_layers_with_masks_restrictions_and_blend_if_match_the_cpu,
+    individually_clipped_layers_in_groups_and_depths_match_the_cpu,
+];
 
 /// Layer / Vector Mask Hides Effects.
 #[test]
 fn masks_hiding_effects_and_their_layers_match_the_cpu() {
-    on_one_device(cases![
-        masks_hiding_effects_match_the_cpu,
-        masks_hiding_effects_in_every_depth,
-        masks_hiding_effects_with_a_knockout_match_the_cpu,
-        masks_hiding_effects_in_groups_match_the_cpu,
-        masks_hiding_effects_with_clipped_layers_match_the_cpu,
-        masks_hiding_effects_keep_hdr_values_where_they_let_everything_through,
-        masks_hiding_effects_tell_near_full_coverage_from_full,
-        fully_hiding_mask_keeps_hdr_values_across_cpu_render_tiles,
-        partly_hiding_mask_keeps_hdr_values_beyond_the_effects_reach,
-        fills_under_a_hiding_vector_mask_are_laid_out_over_the_canvas,
-    ]);
+    on_one_device(MASKS_HIDING_EFFECTS_AND_THEIR_LAYERS_MATCH_THE_CPU);
 }
+
+const MASKS_HIDING_EFFECTS_AND_THEIR_LAYERS_MATCH_THE_CPU: &[(&str, fn())] = cases![
+    masks_hiding_effects_match_the_cpu,
+    masks_hiding_effects_in_every_depth,
+    masks_hiding_effects_with_a_knockout_match_the_cpu,
+    masks_hiding_effects_in_groups_match_the_cpu,
+    masks_hiding_effects_with_clipped_layers_match_the_cpu,
+    masks_hiding_effects_keep_hdr_values_where_they_let_everything_through,
+    masks_hiding_effects_tell_near_full_coverage_from_full,
+    fully_hiding_mask_keeps_hdr_values_across_cpu_render_tiles,
+    partly_hiding_mask_keeps_hdr_values_beyond_the_effects_reach,
+    fills_under_a_hiding_vector_mask_are_laid_out_over_the_canvas,
+];
+
+/// Every group of this file, for [`crate::parity::case_exists`].
+pub(crate) const GROUPS: Groups = &[
+    KNOCKOUTS_MATCH_THE_CPU,
+    INTERIOR_EFFECTS_AND_SHAPELESS_LAYERS_MATCH_THE_CPU,
+    INDIVIDUALLY_CLIPPED_LAYERS_MATCH_THE_CPU,
+    MASKS_HIDING_EFFECTS_AND_THEIR_LAYERS_MATCH_THE_CPU,
+];
