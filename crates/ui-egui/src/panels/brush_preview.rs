@@ -237,8 +237,11 @@ pub fn tip_alpha(tip: &TipShape, hardness: f32, angle: f32, roundness: f32, flip
                     Some((tw, th, data)) => {
                         // The tip's larger side spans the cell diameter.
                         let k = (*tw).max(*th) as f32 / (2.0 * r);
-                        let tx = u * k + *tw as f32 / 2.0 - 0.5;
-                        let ty = -v * k + *th as f32 / 2.0 - 0.5;
+                        // In a cell of a few pixels a thin tip would fall between the samples and not show at all:
+                        // its short side is drawn wide enough for the nearest ones (#28242).
+                        let across = |side: u32| k.min((2 * side + 1) as f32);
+                        let tx = u * across(*tw) + *tw as f32 / 2.0 - 0.5;
+                        let ty = -v * across(*th) + *th as f32 / 2.0 - 0.5;
                         bilinear(data, *tw, *th, tx, ty)
                     }
                 };
