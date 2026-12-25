@@ -566,7 +566,7 @@ pub struct ToolState {
     pub brush_saved_rev: u64,
     /// A layer mask is the edit target ([`ToolState::target_mask`]).
     pub mask_targeted: bool,
-    /// A regular alpha channel is using the layer-mask swatch pair without targeting a layer mask.
+    /// One alpha channel, spot channel or ink is using the layer-mask swatch pair without targeting a layer mask.
     pub alpha_swatches: bool,
     /// The foreground/background pair of the edit target that isn't current: the layer pixels'
     /// colours while a mask is targeted, the mask's while the pixels are (#2166).
@@ -590,6 +590,11 @@ pub struct ToolState {
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
     /// Mask, the pixel (or layer mask) pair inside it (#17490).
     pub quick_mask_aside: ([[f32; 4]; 2], CmykPair),
+    /// Every ink of the active document is targeted ([`ToolState::several_channels`]).
+    pub several_on: bool,
+    /// The pair that isn't current of the two that switch with `several_on`, with its CMYK roles:
+    /// the several-channels pair while it is off, the pixel pair while it is on (#28469).
+    pub several_aside: ([[f32; 4]; 2], CmykPair),
     /// How many "Sampled Brush N" defaults Define Brush Preset stored in this session, which gives the next N. Deleting
     /// or renaming those presets doesn't lower it, and is not saved to settings (#18228).
     pub sampled_brushes: u32,
@@ -725,7 +730,7 @@ impl ToolState {
         }
     }
 
-    /// Whether the current target uses the shared mask and regular-alpha swatches.
+    /// Whether the current target uses the swatches that layer masks and a single alpha channel, spot channel or ink share.
     pub fn mask_swatches_active(&self) -> bool {
         self.mask_targeted || self.alpha_swatches
     }
@@ -745,9 +750,10 @@ impl ToolState {
         if self.mask_swatches_active() == was_mask_swatches {
             return;
         }
-        // In Quick Mask the pixel or mask pair is the one Quick Mask put aside; the current pair stays, with its values.
-        if self.quick_mask_on {
-            let (pair, roles) = &mut self.quick_mask_aside;
+        // With every ink targeted or in Quick Mask the pixel or mask pair is the one put aside; the current pair stays,
+        // with its values.
+        if self.several_on || self.quick_mask_on {
+            let (pair, roles) = if self.several_on { &mut self.several_aside } else { &mut self.quick_mask_aside };
             std::mem::swap(&mut self.other_colors, pair);
             std::mem::swap(&mut self.cmyk_roles[1], roles);
             return;
@@ -776,9 +782,40 @@ impl ToolState {
         true
     }
 
-    /// The current pair and its CMYK roles as they are outside Quick Mask: the pair Quick Mask
-    /// put aside while it is on, for what stores the swatches.
+    /// Every ink of the active document became the target, or stopped being it. As in the reference
+    /// application, two or more targeted inks have an app-wide foreground/background pair of their
+    /// own (black / white until one is picked), apart from the pixel pair and from the one a single
+    /// channel uses (#28469). Not kept between sessions. Returns whether the state changed.
+    pub fn several_channels(&mut self, on: bool) -> bool {
+        if self.several_on == on {
+            return false;
+        }
+        self.several_on = on;
+        // Quick Mask's pair stays the current one; the switch happens in the pair it put aside.
+        if self.quick_mask_on {
+            std::mem::swap(&mut self.several_aside, &mut self.quick_mask_aside);
+            return true;
+        }
+        self.model_roles = [None; 2];
+        let (pair, roles) = &mut self.several_aside;
+        std::mem::swap(&mut self.foreground, &mut pair[0]);
+        std::mem::swap(&mut self.background, &mut pair[1]);
+        std::mem::swap(&mut self.cmyk_roles[0], roles);
+        true
+    }
+
+    /// Whether the current swatches are kept for this session only: the Quick Mask pair, or the one
+    /// of every ink together. [`outer_pair`](Self::outer_pair) is then the pair that is stored.
+    pub fn session_pair_shown(&self) -> bool {
+        self.quick_mask_on || self.several_on
+    }
+
+    /// The pixel or mask pair and its CMYK roles, also while Quick Mask or every ink together
+    /// ([`session_pair_shown`](Self::session_pair_shown)) put it aside, for what stores the swatches.
     pub fn outer_pair(&self) -> ([[f32; 4]; 2], CmykPair) {
+        if self.several_on {
+            return self.several_aside;
+        }
         if self.quick_mask_on { self.quick_mask_aside } else { ([self.foreground, self.background], self.cmyk_roles[0]) }
     }
 }
@@ -812,6 +849,8 @@ impl Default for ToolState {
             model_roles: [None; 2],
             quick_mask_on: false,
             quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
+            several_on: false,
+            several_aside: (Self::PIXEL_COLORS, [None; 2]),
             sampled_brushes: 0,
         }
     }
@@ -867,6 +906,9 @@ pub fn selected_in(doc: &Document, active: Option<LayerId>, selected: &[LayerId]
     ids
 }
 
+#[cfg(test)]
+#[path = "ink_channel_color_pair_tests.rs"]
+mod ink_channel_color_pair_tests;
 #[cfg(test)]
 #[path = "quick_mask_swatch_pair_tests.rs"]
 mod quick_mask_swatch_pair_tests;

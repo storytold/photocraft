@@ -181,10 +181,12 @@ impl Session {
         self.set_tools_mask_target(mask);
     }
 
-    /// Synchronize the swatches with the mask target supplied by the canvas and the active alpha channel.
+    /// Synchronize the swatches with the mask target supplied by the canvas and the active document's targeted channels.
     pub fn set_tools_mask_target(&mut self, mask: bool) {
         let alpha = self.active().is_some_and(|st| st.channel_view.targets_alpha_swatches(&st.doc));
+        let several = !mask && self.active().is_some_and(|st| st.channel_view.all_inks);
         self.tools.target_mask_with_alpha(mask, alpha);
+        self.tools.several_channels(several);
     }
 
     /// Refresh the underlying alpha-channel swatches, then show the independent Quick Mask pair

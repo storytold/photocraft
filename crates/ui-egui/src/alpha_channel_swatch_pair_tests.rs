@@ -38,7 +38,7 @@ fn alpha_and_layer_masks_share_the_pair_but_keep_distinct_edit_targets() {
 }
 
 #[test]
-fn changing_from_alpha_to_spot_or_quick_mask_keeps_the_existing_pairs() {
+fn spot_channels_share_the_alpha_pair_and_quick_mask_keeps_its_own() {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.run("tools.setColors", json!({"foreground": PIXELS[0], "background": PIXELS[1]})).unwrap();
@@ -54,7 +54,7 @@ fn changing_from_alpha_to_spot_or_quick_mask_keeps_the_existing_pairs() {
     app.run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
     assert_eq!(pair(&app.session), MASK);
     app.run("channel.target", json!({"channel": "Ink"})).unwrap();
-    assert_eq!(pair(&app.session), PIXELS, "spot channels continue to use the pixel swatches");
+    assert_eq!(pair(&app.session), MASK, "a spot channel shares the pair (#28469)");
     app.run("channel.target", json!({"colors": [0]})).unwrap();
     assert_eq!(pair(&app.session), PIXELS, "a color component uses the pixel swatches");
 }
