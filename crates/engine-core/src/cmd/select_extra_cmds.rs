@@ -20,8 +20,12 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
-fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no document open".into())
+pub(crate) fn subject_or_sky_enabled(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document open")?.doc.mode {
+        photocraft_doc::ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        photocraft_doc::ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        _ => Ok(()),
+    }
 }
 fn has_selection(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| d.doc.selection.is_some()).map(|_| ()).ok_or_else(|| "no selection".into())
@@ -269,7 +273,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Select"],
             shortcut: None,
             params: r##"{"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=true,"threshold":0..100=50 (higher = stricter),"softness":0..100=50 (edge softness)} → {selected, changed, coverage (0–1 of the canvas), bounds [x,y,w,h]}"##,
-            enabled: has_doc,
+            enabled: subject_or_sky_enabled,
             run: select_sky,
             journal: true,
         },
