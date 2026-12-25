@@ -269,3 +269,46 @@ fn escape_during_a_pen_stroke_still_discards() {
     assert_eq!(steps(&app), before, "Escape drops the pen stroke");
     assert!(alpha(&app, 100, 70) < 0.1, "nothing stays on the layer");
 }
+
+/// #33096: Escape ends a Background Eraser stroke as a release there does, a Shift+click's line included, and the rest
+/// of the drag erases nothing.
+#[test]
+fn escape_keeps_the_background_eraser_stroke_like_a_release_there() {
+    let filled = || {
+        let mut app = app();
+        app.run("edit.fill", json!({"contents": "color", "color": "#c82828"})).unwrap();
+        app.ui.tool = Tool::BackgroundEraser;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        // Below 50 % spacing a mouse Shift+click erases no line (#18100).
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "spacing": 0.5}})).unwrap();
+        app
+    };
+    let pixels = |app: &PhotocraftApp| (0..150).flat_map(|y| row(app, y)).collect::<Vec<_>>();
+    let (mut escaped, mut released) = (filled(), filled());
+    let before = steps(&escaped);
+
+    for app in [&mut escaped, &mut released] {
+        press(app, [30.0, 40.0], NONE);
+        move_to(app, [90.0, 40.0], NONE);
+    }
+    release(&mut released, [90.0, 40.0], NONE);
+    key(&mut escaped, egui::Key::Escape, NONE);
+    assert_eq!(steps(&escaped), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&escaped), "Background Eraser");
+    assert!(alpha(&escaped, 60, 40) < 0.5, "what was erased stays erased");
+    move_to(&mut escaped, [170.0, 40.0], NONE);
+    release(&mut escaped, [170.0, 40.0], NONE);
+    assert_eq!(steps(&escaped), before + 1, "the release adds no state");
+    assert!(pixels(&escaped) == pixels(&released), "the same pixels as a release at that point");
+
+    // The next Shift+click, itself ended by Escape, draws its line from where Escape ended the stroke.
+    for app in [&mut escaped, &mut released] {
+        press(app, [90.0, 120.0], Modifiers::SHIFT);
+    }
+    release(&mut released, [90.0, 120.0], Modifiers::SHIFT);
+    key(&mut escaped, egui::Key::Escape, Modifiers::SHIFT);
+    assert_eq!(steps(&escaped), before + 2, "Escape commits the line at once");
+    release(&mut escaped, [90.0, 120.0], Modifiers::SHIFT);
+    assert!(alpha(&escaped, 90, 80) < 0.5, "the line starts where Escape ended the stroke");
+    assert!(pixels(&escaped) == pixels(&released), "the same line as a released Shift+click");
+}

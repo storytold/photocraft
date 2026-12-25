@@ -99,6 +99,13 @@ impl PaintStroke {
         if self.tool == Tool::BackgroundEraser && self.line { self.points.get(1).map_or(self.start, |p| [p[0], p[1]]) } else { self.start }
     }
 
+    /// Makes this Background Eraser stroke a confirmed ⇧-click: it starts at the previous stroke's end.
+    fn connect(&mut self, line: BackgroundConnection) {
+        self.points.insert(0, line.from);
+        self.line = true;
+        self.background_mouse_line = line.mouse;
+    }
+
     /// Records the modifiers of a pointer of the gesture.
     pub(crate) fn track(&mut self, mods: Mods) {
         self.live = mods;
@@ -684,9 +691,7 @@ impl CanvasTool for PaintTool<'_> {
                 }
             }
             if let Some(line) = background_connection {
-                stroke.points.insert(0, line.from);
-                stroke.line = true;
-                stroke.background_mouse_line = line.mouse;
+                stroke.connect(line);
             }
             crate::panels::region_versions::finish_stroke(app, stroke);
             app.trail = None;
@@ -701,7 +706,15 @@ impl CanvasTool for PaintTool<'_> {
             // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
             // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
             // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
-            let keep_brush = app.stylus.feed.get().is_none() && !app.session.tools.brush.build_up;
+            // A mouse Background Eraser stroke is kept the same way (#33096); it has no Airbrush.
+            let keeps = |app: &PhotocraftApp, stroke: &PaintStroke| {
+                let mouse = crate::eraser_ui::mouse_stroke(&app.stylus, stroke.pen);
+                match stroke.tool {
+                    Tool::Brush => mouse && !app.session.tools.brush.build_up,
+                    Tool::BackgroundEraser => mouse,
+                    _ => false,
+                }
+            };
             match state.stroke.take() {
                 Some(stroke) if reason == CancelReason::Escape && stroke.tool == Tool::SelectionBrush => {
                     state.background_connection = None;
@@ -710,10 +723,9 @@ impl CanvasTool for PaintTool<'_> {
                     crate::selection_brush_preview::clear(app);
                 }
                 // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's
-                // points (`background_connection` is only the Background Eraser's), and the live stroke stays
+                // points, the Background Eraser's is still in `background_connection`. The live stroke stays
                 // for `finish`, whose commit reads its seed.
-                Some(mut stroke) if reason == CancelReason::Escape && stroke.tool == Tool::Brush && !stroke.pen && keep_brush => {
-                    state.background_connection = None;
+                Some(mut stroke) if reason == CancelReason::Escape && keeps(app, &stroke) => {
                     // The release adds the pointer's end point when the last move was too small for one.
                     if let Some([x, y]) = stroke.pointer_at {
                         let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
@@ -722,6 +734,9 @@ impl CanvasTool for PaintTool<'_> {
                             stroke.points.push([x, y, pressure]);
                             app.stylus.record_point();
                         }
+                    }
+                    if let Some(line) = state.background_connection.take() {
+                        stroke.connect(line);
                     }
                     crate::panels::region_versions::finish_stroke(app, stroke);
                     app.trail = None;
