@@ -117,10 +117,14 @@ fn drawn(l: &Layer, doc: &Document, paints: &ShapePaints<'_>) -> Option<Rect> {
             LayerContent::Group(g) => g.children.iter().filter(|c| c.visible).filter_map(|c| drawn(c, doc, paints)).fold(Rect::EMPTY, |a, b| a.union(&b)),
             _ => crate::damage::align_bounds_with(l, doc, paints, doc.pixel_format().sample)?,
         };
-        let mask = l.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0);
-        mask.map_or(content, |m| crate::transform_cmds::mask_shows(m, content))
+        counted_mask(l).map_or(content, |m| crate::transform_cmds::mask_shows(m, content))
     };
     (!r.is_empty()).then_some(r)
+}
+
+/// The layer mask that cuts what a layer shows and moves with it.
+fn counted_mask(l: &Layer) -> Option<&photocraft_doc::LayerMask> {
+    l.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0)
 }
 
 fn drawn_area(doc: &Document, id: LayerId) -> Result<Area> {
@@ -318,6 +322,16 @@ pub fn place(s: &mut Session, p: &Value) -> Result<Value> {
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) {
                 return Err(bad(PLACE, format!("`fit` scales pictures and smart objects; layer \"{}\" is neither", l.name)));
+            }
+            // The feather keeps its width in pixels when the mask is scaled, and a soft edge covers nothing.
+            if counted_mask(l).is_some_and(|m| m.feather > 0.0) {
+                return Err(bad(
+                    PLACE,
+                    format!(
+                        "`fit` can't scale the feathered mask of layer \"{}\"; set its feather to 0 (layer.layerMask.edit), fit, then set it again",
+                        l.name
+                    ),
+                ));
             }
             if moving.len() > 1 {
                 return Err(bad(PLACE, format!("`fit` scales one layer; layer \"{}\" is linked to others, unlink it first", l.name)));

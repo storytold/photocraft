@@ -196,6 +196,9 @@ fn a_masked_layer_is_placed_by_the_part_its_mask_shows() {
         s.execute("layer.layerMask.revealSelection", json!({"layer": id})).unwrap();
         assert_eq!(place(&mut s, json!({"layer": id, "at": "topLeft"})), [0, 0, 60, 60], "smart {smart}");
         assert_eq!(listed(&mut s, id), [-20, -20, 80, 80], "smart {smart}: the hidden rim hangs over");
+        s.execute("layer.layerMask.edit", json!({"layer": id, "feather": 10})).unwrap();
+        refused(&mut s, "layer.place", json!({"layer": id, "fit": "cover"}), "feather");
+        s.execute("layer.layerMask.edit", json!({"layer": id, "feather": 0})).unwrap();
         let other = block(&mut s, "Caption", [200, 200, 30, 10]);
         assert_eq!(place(&mut s, json!({"layer": other, "to": id, "side": "below", "align": "start"})), [0, 60, 30, 70], "smart {smart}");
     }
