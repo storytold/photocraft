@@ -136,23 +136,33 @@ const NOISE_SALT: u64 = 0x006E_6F69_7365;
 /// for even ones. Its footprint is then a whole-pixel block around that point, the same square
 /// the Pencil cursor shows ([`grid_square`]).
 pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
+    snap_to_grid(x, y, diameter, f64::round)
+}
+
+/// [`grid_center`] with `corner` choosing the pixel corner an even diameter snaps to.
+fn snap_to_grid(x: f64, y: f64, diameter: f32, corner: impl Fn(f64) -> f64) -> (f32, f32) {
     let n = if diameter.is_finite() { diameter.round().max(1.0) as i64 } else { 1 };
-    let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { v.round() };
+    let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { corner(v) };
     (snap(x) as f32, snap(y) as f32)
 }
 
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
 /// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
 /// Brush Projection retains its existing center: these extents do not include its compression.
-fn aliased_dab_center(d: &Dab, enlarged: bool) -> (f32, f32) {
+/// `periodic` breaks an even dab's ties upwards on both sides of zero: `f64::round` turns there, so
+/// the repeats of a wrapped stroke ([`StrokeRenderer::with_wrap`]) would land a pixel apart.
+fn aliased_dab_center(d: &Dab, enlarged: bool, periodic: bool) -> (f32, f32) {
+    let center = |diameter: f32| {
+        if periodic { snap_to_grid(d.center.x, d.center.y, diameter, |v| grid_cell(v, 0.0)) } else { grid_center(d.center.x, d.center.y, diameter) }
+    };
     if !enlarged || d.roundness >= 1.0 || d.radius <= 0.0 || d.proj_scale < 0.999 {
-        return grid_center(d.center.x, d.center.y, 2.0 * d.radius);
+        return center(2.0 * d.radius);
     }
     let ro = d.roundness.max(0.5 / d.radius).min(1.0);
     let (sn, cs) = d.angle.sin_cos();
     let width = 2.0 * d.radius * cs.hypot(ro * sn);
     let height = 2.0 * d.radius * sn.hypot(ro * cs);
-    (grid_center(d.center.x, d.center.y, width).0, grid_center(d.center.x, d.center.y, height).1)
+    (center(width).0, center(height).1)
 }
 
 /// The measured F32 shrink must not remove a qualifying low-pressure minimum at or just
@@ -375,6 +385,8 @@ pub struct BrushContext {
     /// The target is an 8 or 16-bit RGB document, where the aliased round tip takes the reference's
     /// measured rim ([`pencil_rim`], #17698, #17699).
     rim_depth: Option<RimDepth>,
+    /// The stroke wraps round a repeating tile, so its aliased dabs snap alike in every repeat ([`aliased_dab_center`]).
+    periodic: bool,
 }
 
 fn prepare_pattern(b: &BrushSettings) -> Option<Arc<PatternImage>> {
@@ -474,6 +486,7 @@ impl BrushContext {
             float_target: false,
             u8_target: false,
             rim_depth: None,
+            periodic: false,
         }
     }
 
@@ -655,7 +668,8 @@ impl BrushContext {
         let wet = b.wet_edges && !dual && depth.is_none();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
-        let (cx, cy) = if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure)) } else { (d.center.x as f32, d.center.y as f32) };
+        let (cx, cy) =
+            if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure), self.periodic) } else { (d.center.x as f32, d.center.y as f32) };
         // The Block's square is anchored on the pointer, not centred on the grid (#17667).
         let block = if aliased && b.square { block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32) } else { [0; 4] };
         let (sn, cs) = d.angle.sin_cos();
@@ -1511,6 +1525,7 @@ impl StrokeRenderer {
     /// continuous pointer path, so spacing, jitter and smoothing cross seams uninterrupted.
     pub fn with_wrap(mut self, tile: Rect) -> Self {
         self.wrap = (!tile.is_empty()).then_some(tile);
+        self.ctx.periodic = self.wrap.is_some();
         self
     }
 

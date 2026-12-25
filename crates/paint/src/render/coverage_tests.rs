@@ -308,3 +308,26 @@ fn fine_eraser_overlapping_dabs_keep_the_same_coverage_in_repeated_tiles() {
         assert_eq!(repeated.coverage_in(tile), expected, "overlapping fine dabs in the repeat at ({dx}, {dy}) must match in-tile coverage");
     }
 }
+
+/// #24693: an even-sized Pencil dab on a pixel centre is a tie between two grid corners. It must
+/// break the same way in every repeat of the tile, also across zero, where `f64::round` turns.
+#[test]
+fn even_pencil_dabs_on_pixel_centres_snap_alike_in_repeated_tiles() {
+    let tile = Rect::new(0, 0, 8, 8);
+    for (size, square) in [(2.0, false), (4.0, false), (4.0, true)] {
+        let brush = BrushSettings { size, hardness: 1.0, aliased: true, square, ..Default::default() };
+        let coverage = |x: f64, y: f64| {
+            let stroke = crate::Stroke { brush: brush.clone(), points: vec![StrokePoint::new(x, y, 1.0)] };
+            let mut renderer = StrokeRenderer::new(&brush, Some(PixelFormat::RGBA8), 1.0).with_wrap(tile);
+            for dab in crate::dabs(&stroke) {
+                renderer.raster_primary_dab(&dab, renderer.ctx.dab_rect(&dab, false));
+            }
+            renderer.coverage_in(tile)
+        };
+        let expected = coverage(4.5, 4.5);
+        assert!(expected.iter().any(|&v| v > 0.0), "size {size}: the dab paints");
+        for (dx, dy) in [(-8.0, 0.0), (0.0, -8.0), (-16.0, -8.0), (8.0, 0.0), (8.0, 16.0)] {
+            assert_eq!(coverage(4.5 + dx, 4.5 + dy), expected, "size {size}, square {square}: the repeat at ({dx}, {dy})");
+        }
+    }
+}
