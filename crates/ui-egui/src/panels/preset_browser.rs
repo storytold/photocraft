@@ -2358,8 +2358,13 @@ mod gradient_folder_move_tests {
     }
 }
 
-/// Whether the pointer takes part in the running pass: a button went down or up in it, or is held.
-fn by_pointer(ctx: &egui::Context) -> bool {
+/// Whether the pointer, not Enter, activated a row in the running pass: a button went down or up in it, or is held, and
+/// Enter was not pressed. The raw events are read because the browser takes the key it acts on out of the others.
+fn activated_by_pointer(ctx: &egui::Context) -> bool {
+    let enter = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. });
+    if ctx.input(|i| i.raw.events.iter().any(enter)) {
+        return false;
+    }
     let state = craft::ui::runtime::pointer::press_state(ctx);
     state.press.is_some() || state.release.is_some() || !state.buttons.is_empty()
 }
@@ -2431,7 +2436,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         // its release or the held button, so any of the three tells the pointer from the key.
         if panel.id == TOOL_PRESETS.id
             && let PresetEvent::Activate { key: key @ PresetKey::Item(_), .. } = &event
-            && by_pointer(ctx)
+            && activated_by_pointer(ctx)
         {
             PresetBrowser::request_rename(ctx, browser_id(panel), key);
             continue;
