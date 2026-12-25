@@ -39,7 +39,8 @@ fn multichannel_from_cmyk_traps_its_inks_in_one_step() {
     assert_eq!(before.len(), 4);
     let steps = s.active().unwrap().history.past_len();
 
-    s.execute("image.trap", json!({"width": 1})).unwrap();
+    // 2 px: each of the two inks moves at least 1 px into the other, however the overlap is shared.
+    s.execute("image.trap", json!({"width": 2})).unwrap();
     let after = inks(&s);
     assert!(after[1][3] > before[1][3], "magenta spread into the cyan edge");
     assert!(after[0][4] > before[0][4], "cyan spread into the magenta edge");
