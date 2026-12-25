@@ -291,8 +291,9 @@ fn make_shape_while_the_curvature_pen_draws_in_an_indexed_document_alerts_and_ke
         testing::click(h.state_mut(), at, Modifiers::NONE);
     }
     h.run_steps(2);
-    let drawing = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().ui.pen.as_ref().map(|p| p.draft.knots.len());
-    assert_eq!(drawing(&h), Some(3), "Path mode still draws: three anchors, still open");
+    let drawing = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().ui.pen.as_ref().map(|p| p.draft.clone());
+    let drawn = drawing(&h).expect("the path being drawn");
+    assert_eq!(drawn.knots.len(), 3, "Path mode still draws");
     let doc = h.state().session.active().unwrap().doc.clone();
     let before = steps(&h);
     click_shape_button(&mut h);
@@ -300,5 +301,13 @@ fn make_shape_while_the_curvature_pen_draws_in_an_indexed_document_alerts_and_ke
     assert_eq!(alerts(h.state()), [INDEXED_ALERT], "the alert, once");
     assert!(std::sync::Arc::ptr_eq(&doc, &h.state().session.active().unwrap().doc), "the document is unchanged");
     assert_eq!(steps(&h), before, "no History step");
-    assert_eq!(drawing(&h), Some(3), "the path is still being drawn");
+    let ctx = testing::ctx(h.state());
+    let id = h.state().framework.dialogs.open_dialogs().last().map(|d| d.id).expect("the alert");
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    assert_eq!(drawing(&h).as_ref(), Some(&drawn), "the path is still being drawn, unchanged");
+    testing::key(h.state_mut(), egui::Key::Escape, Modifiers::NONE);
+    let finished = work_path(&h).subpaths;
+    assert_eq!(finished.len(), 1, "Escape finishes it as the Work Path");
+    assert_eq!((finished[0].knots.len(), finished[0].closed), (3, false), "with its three anchors, open");
+    assert_eq!(shapes(&h), Vec::new(), "and no shape layer");
 }
