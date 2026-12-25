@@ -16,10 +16,10 @@
 // `craft::ui::runtime::commands::CommandState` facade paths are assumed from the other `craft::` paths in this crate.
 
 use craft::behavior::kurbo::{Rect as DocRect, Size, Vec2 as DocVec};
-use craft::behavior::{Cursor, CursorIcon, EditEvent, GesturePhase, PaintedCursor, PointerGlyph};
+use craft::behavior::{CanvasView, Cursor, CursorIcon, EditEvent, GesturePhase, PaintedCursor, PointerButton, PointerGlyph};
 use craft::draw::ui::add_beside::{AddBesideHandles, AddSide};
 use craft::draw::ui::artboard::{ArtboardBackground as Shown, ArtboardCommand, ArtboardEvent, ArtboardItem, ArtboardOverlay, ArtboardRules, ArtboardTool};
-use craft::keymap::CommandRef;
+use craft::keymap::{CommandRef, Mods};
 use craft::theme::Srgba;
 use craft::ui::canvas::{ReadoutCorner, ShowReadouts, ToolHost, ToolHostResponse};
 use craft::ui::contract::{Show as _, ghost};
@@ -172,7 +172,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut ArtboardTool, _h
 
 /// Takes the tool's events after the host ran. A press inside a board selects the Move tool and hands it the press: the
 /// host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A press the host already
-/// ended in the same pass is the Move tool's at once: a click when the pointer came up where it went down, else the
+/// ended in the same pass is the Move tool's at once: a click when the pointer came up inside the press's slop, else the
 /// drag from the press to the release point (a fast flick, or a slow frame that batched the input).
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, host: CanvasHost, response: &ToolHostResponse) {
     let mut events = state.take_events();
@@ -185,7 +185,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &m
             } else if matches!(response.gesture, Some(GesturePhase::Commit)) {
                 let press = [at.x, at.y];
                 match released_at(app, host) {
-                    Some((to, zoom, slop)) if to != press => drag_handed_over(app, press, to, *mods, zoom, slop),
+                    Some((to, release_mods, view, slop)) if to != press => drag_handed_over(app, press, to, *mods, release_mods, &view, slop),
                     _ => click_handed_over(app, press, *mods),
                 }
             }
@@ -196,14 +196,18 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &m
     apply(app, events);
 }
 
-/// Where the pass's pointer went up, in document space on the canvas `host` showed, with that view's zoom and the
-/// pointer's slop. `None` when the canvas shows no view or the pointer is not in the window: the press then counts as
+/// Where the pass's primary pointer went up, in document space on the canvas `host` showed, with the modifiers held at
+/// the release, that view and the pointer's slop. `None` when the canvas shows no view, the pointer is not in the
+/// window, or the pass's last release was another button's, whose position is not the press's: the press then counts as
 /// a click.
-fn released_at(app: &PhotocraftApp, host: CanvasHost) -> Option<([f64; 2], f64, f64)> {
+fn released_at(app: &PhotocraftApp, host: CanvasHost) -> Option<([f64; 2], Mods, CanvasView, f64)> {
     let frame = craft::ui::runtime::pointer::frame(app.ctx());
+    if frame.release.is_some_and(|button| button != PointerButton::Primary) {
+        return None;
+    }
     let view = ToolHost::shown_space(app.ctx(), host.canvas_id())?.view;
     let at = view.to_doc(frame.pick_pos.or(frame.pos)?);
-    Some(([at.x, at.y], view.zoom, f64::from(frame.slop)))
+    Some(([at.x, at.y], frame.click_mods, view, f64::from(frame.slop)))
 }
 
 /// The overlay over the boards and the "+" buttons over the selected one, shown in the Canvas body before the tool

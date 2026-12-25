@@ -14,7 +14,7 @@ use crate::canvas::snap_ui;
 use crate::state::Tool;
 use craft::behavior::geometry::{ConstrainStyle, Directions, EqualGap, MoveGesture, SnapKinds, SnapLine, SnapTargets, across_axis};
 use craft::behavior::kurbo::{self, Point};
-use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
+use craft::behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, Snap, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::canvas_controls::Measure;
@@ -346,18 +346,52 @@ pub(crate) fn click_handed_over(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods
     }
 }
 
+/// Whether a pointer that went down at `press` and came up at `to` left its press: moved farther than `slop` (the
+/// pointer's, in screen points) at the view's `zoom`. Inside it the press stays a click.
+fn leaves_press(press: [f64; 2], to: [f64; 2], mods: Mods, zoom: f64, slop: f64) -> bool {
+    let style = ConstrainStyle::new(slop, slop);
+    let mut gesture = MoveGesture::press(&style, Point::new(press[0], press[1]), mods, Directions::Eight);
+    gesture.follow(Point::new(to[0], to[1]), mods, zoom);
+    gesture.left_press()
+}
+
+/// The offset Snap To adds to a drag of `run` by `delta` that ended in one pass, found as the host's pass finds it
+/// for a held drag (`follow`): the moving box or the type's guides onto the targets within the snap reach of `view`,
+/// with the modifiers `mods` held at the release. Zero where the drag snaps to nothing, and with Snap off or suspended.
+fn snap_at_release(app: &PhotocraftApp, run: &Run, view: &CanvasView, delta: kurbo::Vec2, mods: Mods) -> kurbo::Vec2 {
+    if let Some(guides) = &run.type_guides {
+        return snap_moving_type(app, view, &mut Vec::new(), guides, run.box_rect, delta, mods);
+    }
+    let (Some(idx), Some(b)) = (app.session.active_index(), run.box_rect.filter(|_| !run.unsnapped)) else { return kurbo::Vec2::ZERO };
+    let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
+    let reach = craft::ui::canvas::snap_tolerance(view, mods, craft::keymap::Platform::current(), options.suspend, false).filter(|_| options.on);
+    let Some(reach) = reach else { return kurbo::Vec2::ZERO };
+    // The live drag of one layer also snaps to the box it started from.
+    let start = (run.kind == Kind::Layers).then_some(b);
+    let targets = snap_ui::move_snap_targets_from(app, idx, options, run.kind == Kind::Pixels, start);
+    targets.snap_rect_of(kurbo::Rect::new(b[0], b[1], b[2], b[3]) + delta, reach, SnapKinds::ALL).0
+}
+
 /// A press the Artboard tool handed over at `press` that the host ended, in the pass that handed it over, at `to`
-/// away from it: the drag and the release the Move tool never saw. The press starts the Move tool's own press, and
-/// the drag to `to` ends as the release of a held one does (`MoveRun::release`): one Move step by the offset, a marquee,
-/// or the lock's message. `zoom` is the view's and `slop` the pointer's. Nothing snaps: the snap reach and the guides
-/// belong to the host's pass, which this drag no longer has.
-pub(crate) fn drag_handed_over(app: &mut PhotocraftApp, press: [f64; 2], to: [f64; 2], mods: Mods, zoom: f64, slop: f64) {
+/// away from it: the drag and the release the Move tool never saw. `mods` are the modifiers of the press, which pick
+/// and copy, and `release_mods` those of the release, which lock the drag and suspend its snapping. A release inside
+/// the pointer's `slop` of the press is a click ([`click_handed_over`]), and leaves floating pixels as they are. Else the
+/// press starts the Move tool's own press, and the drag to `to` ends as the release of a held one does
+/// (`MoveRun::release`): one Move step by the offset, snapped to the targets within reach of `view` as the held drag
+/// is, a marquee, or the lock's message. The smart guides and measures of the host's pass are not drawn: nothing shows
+/// a drag that is over.
+pub(crate) fn drag_handed_over(app: &mut PhotocraftApp, press: [f64; 2], to: [f64; 2], mods: Mods, release_mods: Mods, view: &CanvasView, slop: f64) {
+    let zoom = view.zoom;
+    if !leaves_press(press, to, release_mods, zoom, slop) {
+        click_handed_over(app, press, mods);
+        return;
+    }
     let style = ConstrainStyle::new(slop, slop);
     let (_, run) = press_at(app, press, mods, style);
     let Some(mut run) = run else { return };
     let (left_press, delta) = match run.gesture.as_mut() {
         Some(gesture) => {
-            gesture.follow(Point::new(to[0], to[1]), mods, zoom);
+            gesture.follow(Point::new(to[0], to[1]), release_mods, zoom);
             (gesture.left_press(), gesture.value().delta)
         }
         None => (false, kurbo::Vec2::ZERO),
@@ -383,6 +417,7 @@ pub(crate) fn drag_handed_over(app: &mut PhotocraftApp, press: [f64; 2], to: [f6
         }
         Kind::Layers | Kind::Pixels => {
             let whole = |v: f64| v.round().clamp(-1e7, 1e7) as i32;
+            let delta = if left_press { delta + snap_at_release(app, &run, view, delta, release_mods) } else { delta };
             let (dx, dy) = if left_press { (whole(delta.x), whole(delta.y)) } else { (0, 0) };
             if left_press && run.kind == Kind::Layers {
                 crate::move_mods::moved(app, delta.hypot() * zoom);
@@ -623,20 +658,23 @@ fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mo
 
 /// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
 /// The same target set, view-scaled reach and suspend key as the ordinary Move drag apply.
+///
+/// The guide lines it snaps to are added to `lines_out`, for the caller to hand to the host.
 fn snap_moving_type(
     app: &PhotocraftApp,
-    cx: &mut ToolContext<'_>,
+    view: &CanvasView,
+    lines_out: &mut Vec<SnapLine>,
     guides: &PointTypeGuides,
     box_rect: Option<[f64; 4]>,
     delta: kurbo::Vec2,
     mods: Mods,
 ) -> kurbo::Vec2 {
-    let (Some(idx), Some(space)) = (app.session.active_index(), cx.space()) else { return kurbo::Vec2::ZERO };
+    let Some(idx) = app.session.active_index() else { return kurbo::Vec2::ZERO };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if !(options.on || options.smart_guides) {
         return kurbo::Vec2::ZERO;
     }
-    let Some(reach) = craft::ui::canvas::snap_tolerance(&space.view, mods, craft::keymap::Platform::current(), options.suspend, false) else {
+    let Some(reach) = craft::ui::canvas::snap_tolerance(view, mods, craft::keymap::Platform::current(), options.suspend, false) else {
         return kurbo::Vec2::ZERO;
     };
     let (delta, reach) = if options.on { (delta, reach) } else { (kurbo::Vec2::new(delta.x.round(), delta.y.round()), EXACT) };
@@ -691,7 +729,7 @@ fn snap_moving_type(
         }
         let Some((d, lines, gap_only)) = best else { return (0.0, false) };
         // An equal gap alone draws no line.
-        cx.add_snapped(lines.iter().filter(|line| line.along == along).copied());
+        lines_out.extend(lines.iter().filter(|line| line.along == along).copied());
         (d, gap_only)
     };
     let (mut x, x_gap) = correction(Axis::Y, |d| d.x, true);
@@ -736,7 +774,9 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     }
     let mut delta = gesture.value().delta;
     if let Some(guides) = &run.type_guides {
-        delta += snap_moving_type(app, cx, guides, run.box_rect, delta, pointer.mods);
+        let mut lines = Vec::new();
+        delta += snap_moving_type(app, &space.view, &mut lines, guides, run.box_rect, delta, pointer.mods);
+        cx.add_snapped(lines);
     } else if let Some(b) = run.box_rect.filter(|_| !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + delta;
         delta += match pre_pick_snap {
@@ -862,12 +902,13 @@ impl CanvasTool for MoveRun<'_> {
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         // A handed-over press released away from where it was pressed moved in the pass that handed it over (the
-        // other tool took that move): it is a drag from the press to here, which the run below ends.
+        // other tool took that move): it is a drag from the press to here, which the run below ends. A release inside
+        // the press's slop is still a click.
         let moved_away = self.state.pending_drag.as_ref().is_some_and(|pending| {
             !pending.resets_rotation
                 && cx.space().is_some_and(|space| {
                     let at = space.view.to_doc(pointer.pos);
-                    (at.x - pending.at[0]).abs() > 0.0 || (at.y - pending.at[1]).abs() > 0.0
+                    leaves_press(pending.at, [at.x, at.y], pointer.mods, space.view.zoom, f64::from(cx.slop))
                 })
         });
         if moved_away {

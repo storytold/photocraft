@@ -125,8 +125,8 @@ fn a_handed_over_press_released_away_in_the_same_pass_moves_the_layer() {
     let layer = square(&app, ab);
     let (before, at, s0) = (rect(&app, ab), square_at(&app, layer), steps(&app));
     crate::tool_memory::select(&mut app, Tool::Move);
-    let zoom = testing::view(&app).expect("the canvas was shown").zoom;
-    drag_handed_over(&mut app, [180.0, 180.0], [200.0, 190.0], craft::keymap::Mods::NONE, zoom, 4.0);
+    let view = testing::view(&app).expect("the canvas was shown");
+    drag_handed_over(&mut app, [180.0, 180.0], [200.0, 190.0], craft::keymap::Mods::NONE, craft::keymap::Mods::NONE, &view, 4.0);
     assert_eq!(app.ui.tool, Tool::Move);
     assert_eq!(app.session.active().unwrap().selected_layers(), [layer]);
     assert_eq!(square_at(&app, layer), [at[0] + 20.0, at[1] + 10.0], "the layer follows the pointer");
@@ -137,10 +137,59 @@ fn a_handed_over_press_released_away_in_the_same_pass_moves_the_layer() {
     let layer = square(&app, other);
     let (at, s0) = (square_at(&app, layer), steps(&app));
     crate::tool_memory::select(&mut app, Tool::Move);
-    drag_handed_over(&mut app, [180.0, 180.0], [180.3, 180.0], craft::keymap::Mods::NONE, zoom, 4.0);
+    drag_handed_over(&mut app, [180.0, 180.0], [180.3, 180.0], craft::keymap::Mods::NONE, craft::keymap::Mods::NONE, &view, 4.0);
     assert_eq!(app.session.active().unwrap().selected_layers(), [layer]);
     assert_eq!(square_at(&app, layer), at, "a move under half a pixel moves nothing");
     assert_eq!(steps(&app), s0);
+}
+
+/// The release's own modifiers lock the one-shot drag (⇧ at the release, not at the press), and Snap To pulls it onto a
+/// target within reach as the held drag does.
+#[test]
+fn a_handed_over_drag_ended_in_the_same_pass_follows_the_release_modifiers_and_snaps() {
+    let none = craft::keymap::Mods::NONE;
+    let (mut app, ab) = board();
+    let layer = square(&app, ab);
+    let at = square_at(&app, layer);
+    crate::tool_memory::select(&mut app, Tool::Move);
+    let view = testing::view(&app).expect("the canvas was shown");
+    drag_handed_over(&mut app, [180.0, 180.0], [210.0, 190.0], none, craft::keymap::Mods::SHIFT, &view, 4.0);
+    assert_eq!(square_at(&app, layer), [at[0] + 30.0, at[1]], "⇧ held at the release locks the drag to its axis");
+    let (mut app, ab) = board();
+    let layer = square(&app, ab);
+    let at = square_at(&app, layer);
+    crate::tool_memory::select(&mut app, Tool::Move);
+    drag_handed_over(&mut app, [180.0, 180.0], [210.0, 190.0], craft::keymap::Mods::SHIFT, none, &view, 4.0);
+    assert_eq!(square_at(&app, layer), [at[0] + 30.0, at[1] + 10.0], "⇧ held only at the press does not");
+    // 2 px short of the target the document's grid gives at x = 250, the square's left edge is pulled onto it with Snap
+    // on, and stays with Snap off.
+    for (snap, moved) in [(true, 100.0), (false, 98.0)] {
+        let (mut app, ab) = board();
+        app.ui.extras.snap = snap;
+        let layer = square(&app, ab);
+        let at = square_at(&app, layer);
+        crate::tool_memory::select(&mut app, Tool::Move);
+        drag_handed_over(&mut app, [180.0, 180.0], [278.0, 180.0], none, none, &view, 4.0);
+        assert_eq!(square_at(&app, layer), [at[0] + moved, at[1]], "snap: {snap}");
+    }
+}
+
+/// A release inside the press's slop is a click even when the pointer is not where it went down: pixels already
+/// floating stay as they are, with no history step.
+#[test]
+fn a_handed_over_press_released_inside_its_slop_leaves_floating_pixels_alone() {
+    let (mut app, ab) = board();
+    let layer = square(&app, ab);
+    app.session.execute("layer.select", json!({"layer": layer.0})).unwrap();
+    app.session.execute("select.rect", json!({"x": 150, "y": 150, "width": 60, "height": 60})).unwrap();
+    app.session.execute("select.float", json!({"dx": 5, "dy": 5})).unwrap();
+    let offset = |app: &PhotocraftApp| photocraft_engine::float_cmds::floating(app.session.active().unwrap()).map(|f| f.offset);
+    assert_eq!(offset(&app), Some((5, 5)), "the pixels float");
+    crate::tool_memory::select(&mut app, Tool::Move);
+    let (view, s0) = (testing::view(&app).expect("the canvas was shown"), steps(&app));
+    drag_handed_over(&mut app, [180.0, 180.0], [180.3, 180.0], craft::keymap::Mods::NONE, craft::keymap::Mods::NONE, &view, 4.0);
+    assert_eq!(offset(&app), Some((5, 5)), "the floating pixels were not dropped");
+    assert_eq!(steps(&app), s0, "a click adds no history step");
 }
 
 /// #33046: a click held over several frames, and one that starts and ends in the same frame.
