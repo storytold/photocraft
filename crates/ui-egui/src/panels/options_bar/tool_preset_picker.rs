@@ -39,6 +39,7 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::CloseReason;
+use craft::ui::style::StyleCx;
 
 use crate::PhotocraftApp;
 use crate::panels::preset_browser::{
@@ -118,6 +119,13 @@ pub(super) enum PickerEvent {
 /// last pass, and a preset to scroll into view.
 fn keys_id() -> egui::Id {
     egui::Id::unique("photocraft.tool-preset-picker.keys")
+}
+
+/// Forgets that the picker was resized in this session, as a restart does while the size the user left it at stays
+/// saved.
+#[cfg(test)]
+pub(crate) fn forget_resized(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<bool>(keys_id().with("resized")));
 }
 
 /// What the picker keeps between passes for its keys: its popover's id, to tell whether it is the top layer, the
@@ -335,9 +343,16 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                 if focus_list.get() && focus::request(ui.ctx(), list) {
                                     focus_list.set(false);
                                 }
-                                // Until the user resizes the picker its list shows six rows, and more presets scroll.
-                                let scrolls = !resized && presets.len() > usize::from(ROWS);
-                                let empty_click = empty_click(ui, opener, &out, scrolls);
+                                // The height the list's scroll bar spans from the top of the browser, if it draws one. Until the
+                                // user resizes the picker its list shows six rows and more presets scroll, whatever room the
+                                // browser has below them. After it, the list scrolls when its rows are taller than the browser.
+                                let row = StyleCx::of_env(ui.ctx(), &Env::of(ui)).item_row_height();
+                                let bar = if !resized {
+                                    (presets.len() > usize::from(ROWS)).then_some(f32::from(ROWS) * row)
+                                } else {
+                                    (presets.len() as f32 * row > out.response.rect.height()).then_some(out.response.rect.height())
+                                };
+                                let empty_click = empty_click(ui, opener, &out, bar);
                                 // A body may run more than once in a pass; only a run that read input reports anything.
                                 if listed.is_none() || !out.events.is_empty() || empty_click {
                                     listed = Some((out.events, empty_click));
@@ -447,10 +462,12 @@ fn room(ctx: &egui::Context, icon: egui::Rect) -> (egui::Rect, ResizeEdges, egui
 /// report it: its collection's allow-empty press is not threaded through PresetBrowser, so no Clear event arrives, and
 /// its response never reports a click (only its rows sense clicks). So the empty press is read from the pointer: a
 /// primary press inside the browser and a release there, barely moved, that picked no row. egui clears press_origin on
-/// the release pass, so the press point is kept across passes. A list whose rows run past its height (`scrolls`) has
-/// no empty part, and a press that began on its scroll bar's track or thumb is no press on the empty part: the click
-/// pages or grabs the list and clears nothing.
-fn empty_click(ui: &egui::Ui, opener: &egui::Response, out: &PresetOutput<PresetKey>, scrolls: bool) -> bool {
+/// the release pass, so the press point is kept across passes. A list that scrolls still has an empty part when the
+/// browser around it is taller than the list (a picker that opens at a remembered larger size, its list capped at six
+/// rows). A press that began on the list's scroll bar's track or thumb is no press on the empty part: the click pages
+/// or grabs the list and clears nothing. `bar` is the height the bar spans from the browser's top, `None` when the
+/// list draws none, so a press in that strip of a list without a bar still counts as empty.
+fn empty_click(ui: &egui::Ui, opener: &egui::Response, out: &PresetOutput<PresetKey>, bar: Option<f32>) -> bool {
     let rect = out.response.rect;
     let press_key = opener.id.with("tool-preset-picker-empty-press");
     let mut press_at: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(press_key));
@@ -481,9 +498,11 @@ fn empty_click(ui: &egui::Ui, opener: &egui::Response, out: &PresetOutput<Preset
     let at = ui.ctx().input(|i| i.pointer.interact_pos());
     // The bar's track lies along the end edge of the rows, as wide as the bar is thick (the left edge when mirrored).
     let thickness = Env::of(ui).tokens.tokens().size.handle.sm;
-    let on_bar = |p: egui::Pos2| if crate::direction::is_rtl() { p.x < rect.left() + thickness } else { p.x > rect.right() - thickness };
+    let on_bar = |p: egui::Pos2| {
+        let along = if crate::direction::is_rtl() { p.x < rect.left() + thickness } else { p.x > rect.right() - thickness };
+        along && bar.is_some_and(|span| p.y < rect.top() + span)
+    };
     rect.is_finite()
-        && !scrolls
         && !press_at.is_some_and(on_bar)
         && released
         && at.is_some_and(|p| rect.contains(p))

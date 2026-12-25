@@ -179,6 +179,94 @@ fn a_click_on_the_scroll_bar_neither_deselects_nor_sends_the_list_back_to_the_to
     assert!(row(&h, "Paged 01").is_none_or(|r| r.height() < 1.0), "the list stays paged down, not back at its first row");
 }
 
+/// The app with the Crop tool, `count` presets for it and its picker open.
+fn crop_presets(count: usize) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.ui.tool = Tool::Crop;
+    app.session.presets_mut().tool_presets = (1..=count)
+        .map(|n| ToolPreset { name: format!("Paged {n:02}"), tool: "crop".into(), options: json!({"toolOptions": {"crop_ratio": "1:1"}}) })
+        .collect();
+    let mut h = app_harness(app);
+    let icon = tool_icon(&h, Tool::Crop);
+    click(&mut h, icon.center());
+    h
+}
+
+/// The picker's list and the middle of the empty room between its row `last`, the last the list shows, and the Current
+/// Tool Only check box.
+fn room_below_the_rows(h: &H, last: &str) -> (Rect, Pos2) {
+    let popover = picker(h).expect("the picker is open");
+    let list = h
+        .query_all_by_label("Tool Presets")
+        .map(|n| n.rect())
+        .filter(|r| popover.contains_rect(*r))
+        .max_by(|a, b| a.height().total_cmp(&b.height()))
+        .expect("the picker's list");
+    let last_bottom = row(h, last).expect("the last listed row").bottom();
+    let check_top = h
+        .query_all_by_role_and_label(Role::CheckBox, "Current Tool Only")
+        .map(|n| n.rect())
+        .find(|r| popover.contains_rect(*r))
+        .expect("the picker's check box")
+        .top();
+    assert!(check_top - last_bottom > 20.0, "there is empty room below the rows: rows end {last_bottom}, check box at {check_top}");
+    (list, Pos2::new(popover.center().x, (last_bottom + check_top) / 2.0))
+}
+
+/// A picker that opens at a remembered larger size with more than six presets lists six rows and has empty room below
+/// them: a click there clears the selection.
+#[test]
+fn a_click_below_six_rows_in_a_remembered_larger_picker_deselects() {
+    let mut h = crop_presets(14);
+    let at = row(&h, "Paged 01").expect("the first row").center();
+    click(&mut h, at);
+    let selected = |h: &H| h.state().ui.presets_ui.selected.get("toolPresets").cloned();
+    assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "the first row is selected");
+
+    // The user's resize is saved with the picker's size; after a restart the session has not resized it.
+    let before = picker(&h).expect("the picker is open");
+    let grip = before.right_bottom() - egui::vec2(2.0, 2.0);
+    h.hover_at(grip);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        let to = if pressed { grip } else { grip + egui::vec2(0.0, 150.0) };
+        if !pressed {
+            h.event(egui::Event::PointerMoved(to));
+            h.run_steps(2);
+        }
+        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    let taller = picker(&h).expect("the picker stays open");
+    assert!(taller.height() > before.height() + 60.0, "the grip made the picker taller: {before:?} -> {taller:?}");
+    crate::panels::options_bar::forget_tool_preset_picker_resized(&h.ctx);
+    h.run_steps(4);
+    assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "the resize cleared nothing");
+
+    let (_, below) = room_below_the_rows(&h, "Paged 06");
+    click(&mut h, below);
+    assert_eq!(selected(&h), None, "the click below the rows cleared the selection");
+    assert!(h.state().ui.tool_preset_picker && picker(&h).is_some(), "the picker stays open");
+}
+
+/// A list that fits its room draws no scroll bar, so a click in the strip along its end edge below the rows is a click
+/// on the empty part.
+#[test]
+fn a_click_along_the_end_edge_of_a_list_without_a_scroll_bar_deselects() {
+    let mut h = crop_presets(3);
+    let at = row(&h, "Paged 01").expect("the first row").center();
+    click(&mut h, at);
+    let selected = |h: &H| h.state().ui.presets_ui.selected.get("toolPresets").cloned();
+    assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "the first row is selected");
+
+    let (list, below) = room_below_the_rows(&h, "Paged 03");
+    click(&mut h, Pos2::new(list.right() - 2.0, below.y));
+    assert_eq!(selected(&h), None, "the click below the rows cleared the selection");
+    assert!(h.state().ui.tool_preset_picker && picker(&h).is_some(), "the picker stays open");
+}
+
 /// A press that began below the browser and a release inside it, in one input pass, is not a click
 /// on the empty part: egui's `interact_pos()` in that pass is the release, so the press point must
 /// come from the press event itself (#19788).
