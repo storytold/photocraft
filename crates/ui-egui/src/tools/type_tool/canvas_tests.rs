@@ -715,6 +715,114 @@ fn clicks_and_drags_land_on_the_glyph_under_the_pointer() {
     }
 }
 
+/// #17208: on type that is not being edited, the press starts editing it and the same drag selects from the glyph
+/// pressed to the glyph released over, forwards and backwards. A click still only places the caret.
+#[test]
+fn a_drag_on_type_not_being_edited_selects_in_one_gesture() {
+    let committed = || {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "HOHOHO HOHO", "size": 60.0, "x": 300, "y": 420})).unwrap()["layer"].as_u64().unwrap());
+        let mut h = harness(1.0, app);
+        let (l, aff, _) = layout(h.state_mut(), id).unwrap();
+        let b = l.bounds().unwrap();
+        let m = aff.apply(Point::new(f64::from(b[0] + b[2]) / 2.0, f64::from(b[1] + b[3]) / 2.0));
+        set_view(&mut h, 1.0, [m.x as f32, m.y as f32]);
+        h.run_steps(2);
+        assert!(h.state().ui.text_edit.is_none(), "the type is not being edited");
+        (h, id)
+    };
+    for (from, to, want) in [((1, 0.25), (8, 0.75), (1, 9)), ((8, 0.75), (1, 0.25), (9, 1))] {
+        let (mut h, id) = committed();
+        let (a, b) = (glyph(&mut h, id, from.0, from.1), glyph(&mut h, id, to.0, to.1));
+        drag(&mut h, a, b);
+        assert_eq!(selection(&h), want, "a drag from glyph {} to glyph {}", from.0, to.0);
+    }
+    let (mut h, id) = committed();
+    let p = glyph(&mut h, id, 2, 0.2);
+    click(&mut h, p);
+    assert_eq!(selection(&h), (2, 2), "a click places the caret");
+    // A click that slips a pixel over a glyph's middle, inside the click distance, is still a click.
+    let (mut h, id) = committed();
+    let middle = glyph(&mut h, id, 2, 0.5);
+    let (a, b) = (middle - vec2(1.0, 0.0), middle + vec2(1.0, 0.0));
+    drag_in(&mut h, a, b, 1);
+    assert_eq!(selection(&h), (2, 2), "a click that slipped places the caret");
+}
+
+/// #27103: the drag selects in box, vertical and path type, and with the Type Mask tools, which edit the layer as the
+/// Type tool does and are back in hand after the commit.
+#[test]
+fn a_drag_on_type_not_being_edited_selects_in_every_shape_and_with_the_mask_tools() {
+    use crate::state::Tool;
+    for (shape, tool) in
+        [("box", Tool::Type), ("vertical", Tool::VerticalType), ("path", Tool::Type), ("point", Tool::HorizontalTypeMask), ("vertical", Tool::VerticalTypeMask)]
+    {
+        let ctx = format!("{shape} type, {tool:?}");
+        let mut app = new_app();
+        app.ui.extras.snap = false;
+        let ellipse = (shape == "path").then(|| ellipse_layer(&mut app));
+        let mut p = json!({"text": "HOHOHOHOHO", "size": 60.0, "x": 400, "y": 200});
+        if shape == "box" {
+            p["box"] = json!([400.0, 200.0, 260.0, 400.0]);
+        }
+        let id = LayerId(app.run("type.create", p).unwrap()["layer"].as_u64().unwrap());
+        if shape == "vertical" {
+            app.run("type.orientation.vertical", json!({"layer": id.0})).unwrap();
+        }
+        if let Some(ellipse) = ellipse {
+            app.run("type.attachToPath", json!({"layer": id.0, "shape": ellipse})).unwrap();
+        }
+        app.ui.tool = tool;
+        let mut h = harness(1.0, app);
+        set_view(&mut h, 0.5, [500.0, 400.0]);
+        // On a path the glyphs leave the straight line of the layout: look the two offsets up on the canvas.
+        let on_path = |h: &mut Harness<'static, Box<PhotocraftApp>>, offset: usize| {
+            let app = h.state_mut();
+            let (x, y) = (0..90)
+                .flat_map(|j| (0..120).map(move |i| (100.0 + 6.0 * f64::from(i), 100.0 + 6.0 * f64::from(j))))
+                .find(|&(x, y)| super::hit_layer(app, x, y) == Some(id) && super::offset_at(app, id, x, y) == offset)
+                .unwrap_or_else(|| panic!("no point at offset {offset}"));
+            canvas_at(app, x, y)
+        };
+        let (a, b) = match shape {
+            "path" => (on_path(&mut h, 1), on_path(&mut h, 8)),
+            "vertical" => (vglyph(&mut h, id, 1, 0.25), vglyph(&mut h, id, 7, 0.75)),
+            _ => (glyph(&mut h, id, 1, 0.25), glyph(&mut h, id, 7, 0.75)),
+        };
+        drag(&mut h, a, b);
+        let ed = h.state().ui.text_edit.clone().unwrap_or_else(|| panic!("{ctx}: the press starts the edit"));
+        assert_eq!((ed.layer, ed.mask), (id.0, false), "{ctx}: the text layer itself");
+        assert_eq!((ed.anchor, ed.caret), (1, 8), "{ctx}");
+        commit_edit(h.state_mut());
+        h.run_steps(2);
+        assert_eq!(h.state().ui.tool, tool, "{ctx}: the tool in hand is back");
+    }
+}
+
+/// #27103: a press that is refused (Lock All) or asks first (a font that is not installed) starts no edit, and the
+/// rest of its drag does nothing: no text box, no selection.
+#[test]
+fn a_drag_on_type_that_refuses_or_asks_does_nothing() {
+    for missing_font in [false, true] {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "HOHOHO HOHO", "size": 60.0, "x": 300, "y": 420})).unwrap()["layer"].as_u64().unwrap());
+        if missing_font {
+            app.run("type.setStyle", json!({"layer": id.0, "font": "No Such Font Family"})).unwrap();
+        } else {
+            app.run("layer.lockLayers", json!({"all": true})).unwrap();
+        }
+        let mut h = harness(1.0, app);
+        centre_on(&mut h, id);
+        let before = (h.state().session.active().unwrap().doc.layers.len(), history_len(&h));
+        let (a, b) = (glyph(&mut h, id, 1, 0.25), glyph(&mut h, id, 8, 0.75) + vec2(0.0, 90.0));
+        drag(&mut h, a, b);
+        assert!(h.state().dialog_open(), "missing font {missing_font}: the press asks or refuses");
+        assert!(h.state().ui.text_edit.is_none(), "missing font {missing_font}: no edit starts");
+        let after = (h.state().session.active().unwrap().doc.layers.len(), history_len(&h));
+        assert_eq!(after, before, "missing font {missing_font}: the drag makes nothing");
+    }
+}
+
 fn text(app: &PhotocraftApp, id: LayerId) -> TextLayer {
     text_layer(&app.session.active().unwrap().doc, id).unwrap().clone()
 }
