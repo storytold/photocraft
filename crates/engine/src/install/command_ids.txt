@@ -451,6 +451,7 @@ paint.smudge
 paint.historyBrush
 paint.artHistoryBrush
 paint.adjustmentBrush
+paint.adjustmentBrush.addLayer
 select.brush
 paint.redEye
 image.imageSize
