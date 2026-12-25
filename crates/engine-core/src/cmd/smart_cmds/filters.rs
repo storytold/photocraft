@@ -418,7 +418,7 @@ pub(super) fn delete_filter(s: &mut Session, p: &Value) -> Result<Value> {
         let i = filter_index("layer.smartFilter.delete", p, sm)?;
         sm.smart_filters.remove(i);
         if sm.smart_filters.is_empty() {
-            sm.filter_mask = None;
+            sm.drop_filter_mask();
         }
         Ok(Some(i))
     })
@@ -494,12 +494,12 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
                     Some(i) => {
                         src.smart_filters.remove(i);
                         if src.smart_filters.is_empty() {
-                            src.filter_mask = None;
+                            src.drop_filter_mask();
                         }
                     }
                     None => {
                         src.smart_filters.clear();
-                        src.filter_mask = None;
+                        src.drop_filter_mask();
                     }
                 }
             }

@@ -893,6 +893,7 @@ impl Ctx<'_> {
             psd_raw: principal(k),
             filters_enabled: stack.enabled,
             filter_mask,
+            filter_mask_deleted: false,
             warp,
             stack_mode: None,
             interpolation: None,
