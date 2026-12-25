@@ -345,7 +345,12 @@ pub(super) fn prepare_layer(
     check_cancel(canceled)?;
     // A paragraph's frame is its text box, but its letters can draw outside it (descenders,
     // accents): the image covers both, and the frame's transform carries that area (`texture_quad`).
-    let texture = if matches!(layer.content, LayerContent::Text(_)) { b.union(&photocraft_engine::transform_cmds::content_frame(doc, layer)) } else { b };
+    // So can a video layer's strokes past the canvas its Move controls frame.
+    let texture = if matches!(layer.content, LayerContent::Text(_)) || layer.video.is_some() {
+        b.union(&photocraft_engine::transform_cmds::content_frame(doc, layer))
+    } else {
+        b
+    };
     let mut unfiltered = Unfiltered::new();
     if matches!(mode, LayerPreview::Unfiltered) {
         render_unfiltered(doc, layer, &mut unfiltered);
