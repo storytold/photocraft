@@ -386,7 +386,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 app.run("layer.new.artboard", params)
             }
             ArtboardEvent::Place { rect, .. } => {
-                if app.session.active().is_none() {
+                // A slow pass can bring a double click's two clicks at once; the first one ended the mode.
+                if app.session.active().is_none() || !app.ui.artboard_tool.adding {
                     continue;
                 }
                 let r = xywh(pixel_edges(rect));
