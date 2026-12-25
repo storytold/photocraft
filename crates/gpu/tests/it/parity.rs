@@ -1109,6 +1109,32 @@ fn threshold_ties_split_like_the_cpu() {
     }
 }
 
+/// A legacy Brightness/Contrast layer at Contrast 100 splits every level where the CPU does,
+/// with a brightness moving the edge (#25569).
+#[test]
+fn legacy_contrast_cut_splits_like_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    for depth in [SampleType::U8, SampleType::U16] {
+        for (brightness, contrast) in [(0.0, 100.0), (27.0, 100.0), (-50.0, 100.0), (0.0, 99.0), (40.0, -100.0)] {
+            // Level 100 lies on the cut at Brightness 27, and as the half float a 16-bit layer
+            // uploads it rounds to the cut's other side.
+            if depth == SampleType::U16 && brightness == 27.0 {
+                continue;
+            }
+            let mut d = Document::new("t", Size::new(256, 1), ColorMode::Rgb, depth);
+            let mut l = Layer::raster("ramp", d.pixel_format());
+            let s = l.surface_mut().unwrap();
+            for x in 0..256 {
+                let v = x as f32 / 255.0;
+                s.fill_rect(Rect::from_xywh(x, 0, 1, 1), &[v, v, v, 1.0]);
+            }
+            d.layers.push(l);
+            d.layers.push(Layer::new("bc", LayerContent::Adjustment(Adjustment::BrightnessContrast { brightness, contrast, legacy: true })));
+            check(&mut g, &d, &format!("legacy {brightness}/{contrast} {depth:?}"));
+        }
+    }
+}
+
 #[test]
 fn grain_on_a_canvas_larger_than_one_gpu_cell_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
@@ -5292,6 +5318,18 @@ fn outer_glow_doc(size: f32, spread: f32, anti_aliased: bool) -> Document {
 /// The issue's document at the measured geometry: Size 10, Spread 0.
 fn outer_glow_issue_doc(anti_aliased: bool) -> Document {
     outer_glow_doc(10.0, 0.0, anti_aliased)
+}
+
+/// #26289: the Size 1 falloff is convolved after spread on whole and paged GPU renders.
+#[test]
+fn outer_glow_one_pixel_spread_remainder_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    for (size, spread) in [(5.0, 0.89), (3.0, 0.5), (2.0, 0.5), (5.0, 1.0), (5.0, 0.6)] {
+        for anti_aliased in [false, true] {
+            let doc = outer_glow_doc(size, spread, anti_aliased);
+            check(&mut g, &doc, &format!("#26289 Size {size} Spread {spread}, anti-aliased {anti_aliased}"));
+        }
+    }
 }
 
 /// The ten R levels outwards from each of the issue's four edges of a 400 x 300 flatten.

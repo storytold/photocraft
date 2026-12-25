@@ -279,6 +279,32 @@ fn move_to_second_monitor(app: &mut PhotocraftApp, ctx: &Context, windows: &Wind
     Rect::from_min_size(second_origin, vec2(SCREEN[0] as f32, SCREEN[1] as f32) / scale)
 }
 
+/// #27773: with a transform box larger than the image, Fit Screen sizes the window to the image and the box.
+#[test]
+fn fit_screen_sizes_the_floating_window_to_the_transform_box_too() {
+    let (mut app, ctx, windows) = floating(false);
+    for (command, params) in [
+        ("image.canvasSize", json!({"width": 3200, "height": 1200, "anchor": "topLeft"})),
+        ("layer.new.layer", json!({})),
+        ("edit.fill", json!({"contents": "color", "color": "#28a046"})),
+        ("image.canvasSize", json!({"width": 800, "height": 1200, "anchor": "topLeft"})),
+    ] {
+        app.run(command, params).unwrap();
+    }
+    app.ui.tool_options.move_show_transform = false;
+    run(&mut app, &ctx, &windows, "view.fitOnScreen");
+    let image = window_rect(&app, &windows);
+    assert!(image.width() < image.height(), "without a box the window is as tall as the image: {image:?}");
+
+    run(&mut app, &ctx, &windows, "edit.freeTransform");
+    run(&mut app, &ctx, &windows, "view.fitOnScreen");
+    let boxed = window_rect(&app, &windows);
+    // The image stays centred, so the window spans the box's far edge on both sides of the image's middle.
+    let reach = 2.0 * (3200.0 - 400.0) * app.ui.views[0].zoom / ctx.pixels_per_point();
+    assert!(boxed.width() > reach, "the window holds the box: {boxed:?}, {reach} wide");
+    assert!(boxed.width() > boxed.height(), "a wide box gives a wide window: {boxed:?}");
+}
+
 #[test]
 fn fill_screen_keeps_a_floating_document_on_its_other_monitor() {
     let (mut app, ctx, windows) = floating(false);

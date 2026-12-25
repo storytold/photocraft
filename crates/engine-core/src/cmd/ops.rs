@@ -279,7 +279,7 @@ pub(super) fn merge_down(s: &mut Session, upper: LayerId) -> Result<Value> {
 }
 
 /// The layer right below `id` in its group: the one Merge Down merges it into.
-fn layer_below(doc: &Document, id: LayerId) -> Result<LayerId> {
+pub(super) fn layer_below(doc: &Document, id: LayerId) -> Result<LayerId> {
     let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
     let Some((&idx, parent)) = path.split_last() else { return Err(EngineError::NoLayer(id)) };
     if idx == 0 {

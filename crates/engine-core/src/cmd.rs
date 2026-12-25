@@ -82,6 +82,8 @@ pub mod generative_cmds;
 pub mod gradient_fill_cmds;
 #[cfg(test)]
 mod gradient_fill_convert_empty_tests;
+#[cfg(test)]
+mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
 #[cfg(test)]
 mod history_brush_default_source_tests;
@@ -94,12 +96,16 @@ pub mod history_select_cmds;
 pub mod history_source_cmds;
 #[cfg(test)]
 mod hue_saturation_enabled_tests;
+#[cfg(test)]
+mod hue_saturation_layer_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_artboard_canvas_tests;
 #[cfg(test)]
 mod layer_duplicate_artboard_tests;
+#[cfg(test)]
+mod layer_duplicate_centre_rounding_tests;
 #[cfg(test)]
 mod layer_duplicate_keeps_source_active_tests;
 #[cfg(test)]
@@ -108,6 +114,8 @@ mod layer_duplicate_multi_history_tests;
 mod layer_duplicate_new_document_history_tests;
 #[cfg(test)]
 mod layer_duplicate_new_document_name_tests;
+#[cfg(test)]
+mod layer_duplicate_out_of_artboard_tests;
 #[cfg(test)]
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
@@ -157,6 +165,8 @@ mod rotate_canvas_bitmap_tests;
 #[cfg(test)]
 mod solid_fill_behind_tests;
 #[cfg(test)]
+mod solid_fill_lock_pixels_tests;
+#[cfg(test)]
 mod solid_fill_name_counter_tests;
 
 #[cfg(test)]
@@ -170,6 +180,8 @@ pub mod sample_cmds;
 
 pub mod select_extra_cmds;
 pub mod selection_cmds;
+#[cfg(test)]
+mod selective_color_refusals_tests;
 #[cfg(test)]
 mod set_colors_range_tests;
 pub mod slice_cmds;
@@ -190,6 +202,8 @@ pub mod transform_cmds;
 mod transform_preset_history_name_tests;
 #[cfg(test)]
 mod transform_preset_refusal_tests;
+#[cfg(test)]
+mod transform_presets_background_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
@@ -204,6 +218,8 @@ mod type_match_font_dialog_tests;
 #[cfg(test)]
 mod type_size_step_tests;
 pub mod type_spell_cmds;
+#[cfg(test)]
+mod type_variable_weight_tests;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
@@ -220,7 +236,7 @@ use adjust_params::{adjust_mode, destructive_adjust, doc_mode, new_adjustment};
 pub use adjust_params::{adjustment_from_params, adjustment_kind};
 pub use enabled::GROUP_LOCKED;
 pub use enabled::always;
-pub(crate) use enabled::check_all_unlocked;
+pub use enabled::check_all_unlocked;
 pub use enabled::check_pixels_unlocked;
 pub(crate) use enabled::fill_several_layers_refusal;
 pub use enabled::has_pixel_or_channel;
@@ -292,3 +308,6 @@ mod parse_hex_tests {
 
 #[cfg(test)]
 mod color_balance_identity_tests;
+
+#[cfg(test)]
+mod fill_path_bitmap_tests;

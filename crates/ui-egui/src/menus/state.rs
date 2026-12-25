@@ -273,9 +273,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if crate::view_cmds::needs_document(id) {
         return app.session.active().is_some();
     }
-    // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
-    // preview the layer's pixels and can't open there yet (#10457).
-    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_can_open(app, id).is_err() {
+    // The full-window preview needs a readable source, which can be a mask on a layer without pixels.
+    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_source(app, id).is_err() {
         return false;
     }
     // Grid, Guides and Show Extras Options… are not `view_cmds::handles` ids (#18528).
@@ -325,6 +324,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
         "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" | "updates.status" => true,
+        "help.performanceReport" => cfg!(not(target_arch = "wasm32")),
         "help.checkForUpdates" => app.updates_rt.available(),
         crate::agent_panel::COMMAND => crate::agent_panel::offered(app),
         i if i.starts_with("file.openRecent.") => true,
@@ -391,6 +391,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
             Some(t) => t.session.warp().is_none(),
             None => app.session.active().and_then(|s| s.active_layer).is_some(),
         },
+        // `enable_rules::disabled` greys it with no Warp grid drawn.
+        "edit.transform.toggleWarpGuides" => true,
         "edit.defineCustomShape" => define_custom_shape_enabled(app),
         // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
         i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),

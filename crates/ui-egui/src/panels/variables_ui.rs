@@ -1,12 +1,11 @@
 //! Image › Variables (Define… / Data Sets…), the data-driven graphics dialog, hosted on the
 //! framework's dialog host as a [`VariablesDialog`]. Image › Apply Data Set… has its own small
 //! dialog (`apply_data_set_ui`). All saving drives the
-//! headless engine commands (`image.variables.define`, `image.variables.dataSets`,
-//! `image.applyDataSet`), so the control channel drives it with `ui.dialog.set` / `confirm`
-//! exactly like a human.
+//! headless engine commands (`image.variables.define`, `image.applyDataSet`), so the control
+//! channel drives it with `ui.dialog.set` / `confirm` exactly like a human.
 //!
 //! The dialog's state is [`VariablesState`], serialised in the shape of the engine command params,
-//! so [`VariablesState::defs_params`] and [`VariablesState::data_sets_params`] pass it straight through.
+//! so [`VariablesState::params`] passes it straight through.
 
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::theme::variant::Tone;
@@ -197,14 +196,9 @@ impl VariablesState {
         state
     }
 
-    /// The params of `image.variables.define`.
-    pub fn defs_params(&self) -> Value {
-        json!({"defs": self.defs})
-    }
-
-    /// The params of `image.variables.dataSets`.
-    pub fn data_sets_params(&self) -> Value {
-        json!({"dataSets": self.data_sets})
+    /// The params of `image.variables.define`: the definitions and the data sets.
+    pub fn params(&self) -> Value {
+        json!({"defs": self.defs, "dataSets": self.data_sets})
     }
 
     /// Keeps `cur` within the rows.
@@ -568,10 +562,15 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
 
-/// Saves the edited definitions and data sets, then applies `index` when given.
+/// Saves the edited definitions and data sets as one "Edit Variables" history state, then applies
+/// `index` when given. OK adds its state even when nothing changed; an Apply that follows no edit
+/// adds only its own.
 fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -> Result<(), String> {
-    app.run("image.variables.define", state.defs_params())?;
-    app.run("image.variables.dataSets", state.data_sets_params())?;
+    let saved = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
+    let edited = saved.is_none_or(|saved| saved.defs != state.defs || saved.data_sets != state.data_sets);
+    if index.is_none() || edited {
+        app.run("image.variables.define", state.params())?;
+    }
     if let Some(index) = index {
         app.run("image.applyDataSet", json!({"index": index}))?;
     }

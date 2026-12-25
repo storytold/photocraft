@@ -755,9 +755,14 @@ fn find_layers_by_name() {
     assert_eq!(doc(&s).layer(a).unwrap().name, "Sky photo");
     // #10884: Find Layers filters the Layers panel by Name and leaves the selection alone.
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
-    let r = s.execute("select.findLayers", json!({"name": " PHOTO "})).unwrap();
-    assert_eq!(r["selected"], json!([a.0, b.0]), "the matching layers, trimmed and ignoring case");
-    assert_eq!(r["layerFilter"], json!({"by": "name", "name": " PHOTO "}), "the app sets the Name text as given");
+    let r = s.execute("select.findLayers", json!({"name": "PHOTO"})).unwrap();
+    assert_eq!(r["selected"], json!([a.0, b.0]), "the matching layers, ignoring case");
+    // #27829: the spaces around the text count, as in the panel.
+    for (name, matching) in [("PHOTO ", b), (" PHOTO", a)] {
+        let r = s.execute("select.findLayers", json!({"name": name})).unwrap();
+        assert_eq!(r["selected"], json!([matching.0]), "{name:?}");
+        assert_eq!(r["layerFilter"], json!({"by": "name", "name": name}), "the app sets the Name text as given");
+    }
     assert_eq!(s.active().unwrap().selected_layers(), [a], "the selection is unchanged");
     let r = s.execute("select.findLayers", json!({"name": "nothing"})).unwrap();
     assert_eq!(r["selected"], json!([]), "no match lists nothing and is no error");
@@ -1344,8 +1349,9 @@ fn a_locked_group_locks_its_contents() {
 fn a_locked_group_keeps_a_grouped_background_locked() {
     let mut s = session(8);
     let bg = doc(&s).layers[0].id;
-    s.execute("layer.select", json!({"layer": bg.0})).unwrap();
-    // Group from Layers refuses the Background (#14709); Group Layers still groups it.
+    let above = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    select_all(&mut s, &[bg, above]);
+    // Group from Layers refuses the Background (#14709); Group Layers still groups it with another layer (#27147).
     let g = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.setProps", json!({"layer": g, "locked": true})).unwrap();
     s.execute("layer.select", json!({"layer": bg.0})).unwrap();

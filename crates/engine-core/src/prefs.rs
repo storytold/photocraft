@@ -55,8 +55,65 @@ choice!(
     Unit { Pixels = "pixels", Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas", Percent = "percent" } default Pixels
 );
 choice!(TypeUnit { Pixels = "pixels", Points = "points", Millimeters = "mm" } default Points);
+choice!(
+    /// Units & Rulers › Column Size: the unit Width or Gutter is shown in (#26005).
+    ColumnUnit { Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas" } default Points
+);
+
+impl ColumnUnit {
+    pub fn unit(self) -> Unit {
+        match self {
+            Self::Inches => Unit::Inches,
+            Self::Centimeters => Unit::Centimeters,
+            Self::Millimeters => Unit::Millimeters,
+            Self::Points => Unit::Points,
+            Self::Picas => Unit::Picas,
+        }
+    }
+
+    /// The reference application's limits of Column Size › Width in this unit, which are not conversions of each other.
+    pub fn width_range(self) -> (f64, f64) {
+        match self {
+            Self::Inches => (0.001, 8.0),
+            Self::Centimeters => (0.01, 20.0),
+            Self::Millimeters => (0.01, 200.0),
+            Self::Points => UnitsAndRulers::COLUMN_WIDTH_RANGE,
+            Self::Picas => (0.01, 50.0),
+        }
+    }
+
+    /// `points` in this unit; `per_inch` is [`PointSize::per_inch`].
+    pub fn from_points(self, points: f64, per_inch: f64) -> f64 {
+        match self {
+            Self::Points => points,
+            // At `per_inch` dpi a pixel is a point.
+            unit => unit.unit().from_px(points, per_inch, 1.0, per_inch),
+        }
+    }
+
+    /// The inverse of [`ColumnUnit::from_points`].
+    pub fn to_points(self, value: f64, per_inch: f64) -> f64 {
+        match self {
+            Self::Points => value,
+            unit => unit.unit().to_px(value, per_inch, 1.0, per_inch),
+        }
+    }
+}
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
-choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
+choice!(
+    /// General › Image Interpolation: the reference application's six methods in its order (#25919). Preserve Details
+    /// is a method of Image Size only.
+    Interpolation { Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", BicubicAutomatic = "bicubicAutomatic" } default BicubicAutomatic
+);
+
+/// [`Interpolation`] as stored: the `preserveDetails` earlier versions offered loads as Bicubic Automatic (#25919).
+fn interpolation_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Interpolation, D::Error> {
+    let name = String::deserialize(d)?;
+    match name.as_str() {
+        "preserveDetails" => Ok(Interpolation::BicubicAutomatic),
+        other => Interpolation::parse(other).ok_or_else(|| serde::de::Error::unknown_variant(other, Interpolation::NAMES)),
+    }
+}
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
 choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
 choice!(
@@ -407,6 +464,7 @@ impl PointSize {
 pub struct General {
     pub color_picker: ColorPicker,
     /// Default resampling for Image Size and transforms.
+    #[serde(deserialize_with = "interpolation_compat")]
     pub image_interpolation: Interpolation,
     pub beep_when_done: bool,
     pub export_clipboard: bool,
@@ -425,6 +483,8 @@ pub struct General {
     pub animated_zoom: bool,
     pub zoom_resizes_windows: bool,
     pub use_legacy_free_transform: bool,
+    /// File › New opens the classic New dialog instead of the New Document dialog (#25926).
+    pub use_legacy_new_document_interface: bool,
     pub auto_show_home_screen: bool,
     /// Desktop: check published stable releases once in the background at launch.
     pub automatically_check_updates: bool,
@@ -445,6 +505,7 @@ impl Default for General {
             animated_zoom: true,
             zoom_resizes_windows: false,
             use_legacy_free_transform: false,
+            use_legacy_new_document_interface: false,
             auto_show_home_screen: true,
             automatically_check_updates: true,
         }
@@ -498,6 +559,9 @@ pub struct Interface {
     pub dynamic_color_sliders: bool,
     /// Draw menu item colours set with Edit › Menus.
     pub show_menu_colors: bool,
+    /// The Layers panel's row and panel menus of a plain pixel layer list the short set of entries; off, the full
+    /// menus (#25952).
+    pub simplified_layer_menus: bool,
     /// Layers panel thumbnails frame the layer's own pixels instead of the whole canvas, so small
     /// objects in a large document stay visible (Photoshop's Clip Thumbnails to Layer Bounds; #4281).
     pub clip_thumbnails_to_layer_bounds: bool,
@@ -624,6 +688,7 @@ impl Default for Interface {
             show_channels_in_color: false,
             dynamic_color_sliders: true,
             show_menu_colors: true,
+            simplified_layer_menus: true,
             clip_thumbnails_to_layer_bounds: false,
             show_tooltips: true,
             show_bounding_box_when_dragging_layer: false,
@@ -836,6 +901,8 @@ mod customize;
 mod files;
 #[cfg(test)]
 mod guides_grid_defaults_tests;
+#[cfg(test)]
+mod image_interpolation_choices_tests;
 #[cfg(test)]
 mod legacy_channel_tests;
 #[cfg(test)]
@@ -1361,6 +1428,10 @@ pub struct UnitsAndRulers {
     /// Column Size › Gutter in points, the space between columns.
     #[serde(deserialize_with = "gutter")]
     pub gutter: f64,
+    /// The unit Preferences shows Column Size › Width in; the width itself stays in points.
+    pub column_width_unit: ColumnUnit,
+    /// The unit Preferences shows Column Size › Gutter in; the gutter itself stays in points.
+    pub gutter_unit: ColumnUnit,
     #[serde(deserialize_with = "preset_resolution")]
     pub print_resolution: f64,
     #[serde(deserialize_with = "preset_resolution")]
@@ -1406,6 +1477,8 @@ impl Default for UnitsAndRulers {
             type_units: TypeUnit::Points,
             column_width: 180.0,
             gutter: 12.0,
+            column_width_unit: ColumnUnit::Points,
+            gutter_unit: ColumnUnit::Points,
             print_resolution: 300.0,
             screen_resolution: 72.0,
             point_size: PointSize::PostScript,
@@ -1632,11 +1705,20 @@ pub struct EnhancedControls {
     pub touch_gestures: bool,
     pub zoom_with_trackpad_pinch: bool,
     pub rotate_view_with_trackpad: bool,
+    /// Pulses on a haptic mouse (snapping, a selection closing, Content-Aware Move). Windows' own
+    /// haptic signals switch and intensity still apply on top.
+    pub haptic_feedback: bool,
 }
 
 impl Default for EnhancedControls {
     fn default() -> Self {
-        Self { scrubby_slider_acceleration: true, touch_gestures: true, zoom_with_trackpad_pinch: true, rotate_view_with_trackpad: false }
+        Self {
+            scrubby_slider_acceleration: true,
+            touch_gestures: true,
+            zoom_with_trackpad_pinch: true,
+            rotate_view_with_trackpad: false,
+            haptic_feedback: true,
+        }
     }
 }
 

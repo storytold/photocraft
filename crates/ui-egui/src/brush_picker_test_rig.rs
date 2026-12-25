@@ -20,6 +20,8 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     crate::tool_memory::select(&mut app, tool);
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.sync_views();
+    // The tests click presets of the built-in groups, which start closed (#27093).
+    app.ui.brush_picker_state.browser.toggled.clear();
     app
 }
 

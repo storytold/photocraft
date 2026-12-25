@@ -4,6 +4,8 @@
 //! Delete Hidden / Empty Layers, Ungroup, Hide/Show Layers, Show Only This Layer (⌥-click an eye),
 //! Average and Clouds.
 
+use std::collections::HashSet;
+
 use photocraft_algo::selection as sel;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
@@ -331,6 +333,31 @@ fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64;
     Ok(Some((id, [x0, y0, x1, y1])))
 }
 
+/// What Edit › Transform's rotations and flips say when the Background is one of several selected layers (#28315).
+pub const ROTATE_LOCKED: &str = "Could not rotate because the layer is locked.";
+pub const FLIP_LOCKED: &str = "Could not flip because the layer is locked.";
+
+/// The `admit` hook that refuses a rotation or flip of several selected layers with the Background among them
+/// (#28315). `edit.transform` doesn't: [`transform_preset`] hands it a list. Refused here, before a floating
+/// selection drops, so that nothing changes. A named layer or a target that turns by itself runs.
+pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if !crate::transform_cmds::PRESETS.contains(&id) {
+        return Ok(());
+    }
+    let Some(d) = s.active() else { return Ok(()) };
+    let p = &crate::channel_cmds::inject_target(s, id, p.clone());
+    // Params or a target the command can't take fail as they do in the command.
+    if crate::commands::explicit_layer(s, p)?.is_some()
+        || !matches!(targeted_vector_mask(s, p), Ok(None))
+        || !matches!(crate::transform_cmds::selection_lone_target(d, None, p), Ok(None))
+        || crate::transform_cmds::background_among(&d.doc, &crate::transform_cmds::selection_targets(d)).is_none()
+    {
+        return Ok(());
+    }
+    let flip = matches!(id, "edit.transform.flipHorizontal" | "edit.transform.flipVertical");
+    Err(EngineError::Other(if flip { FLIP_LOCKED } else { ROTATE_LOCKED }.into()))
+}
+
 /// Flips and turns about the centre of the box Free Transform would open: with a selection
 /// limiting the transform it is the selection's own bounds, as in Photoshop, so Select All
 /// mirrors across the canvas (#6928); otherwise the content's bounds.
@@ -467,6 +494,9 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
+    // Whole copied layers (#29650) are pasted by `paste_layers`, which names its step "Paste"; that name stays.
+    let whole_layers =
+        s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
     params["target"] = json!("pixels");
@@ -483,6 +513,11 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     // Three revisions: `Session::dispatch` reports what the whole command changed, so only where
     // the masked paste draws is recomposited (#2901).
     r2?;
+    // The one step keeps the name of its first edit, the paste's: name it after the command (#29685),
+    // unless whole layers were pasted.
+    if !whole_layers && let Some(st) = s.active_mut() {
+        st.history.set_current_label(label);
+    }
     Ok(r)
 }
 
@@ -860,16 +895,16 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Remove every layer matching `pred` (whole subtrees), keeping at least one layer.
-fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool) -> Result<Value> {
+/// Remove every layer `find` names (whole subtrees), keeping at least one layer.
+fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>) -> Result<Value> {
     let n = s.edit(label, |doc, active| {
-        fn rec(ls: &mut Vec<Layer>, pred: fn(&Layer) -> bool) -> usize {
+        fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) -> usize {
             let before = ls.len();
-            ls.retain(|l| !pred(l));
+            ls.retain(|l| !doomed.contains(&l.id));
             let mut n = before - ls.len();
             for l in ls.iter_mut() {
                 if let Some(ch) = l.children_mut() {
-                    n += rec(ch, pred);
+                    n += rec(ch, doomed);
                 }
             }
             n
@@ -877,10 +912,10 @@ fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool) -> Resul
         let backup = doc.layers.clone();
         // The clip groups of the doomed layers, read before they go (clip_group rule 3: layers
         // clipped to a deleted base are released).
-        let doomed: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| pred(l)).map(|(_, _, l)| l.id).collect();
+        let doomed = find(doc);
         let before = crate::clip_group::Before::read(doc, &doomed);
         let bound = crate::variables_cmds::bound_layers(doc);
-        let n = rec(&mut doc.layers, pred);
+        let n = rec(&mut doc.layers, &doomed.into_iter().collect());
         if doc.layers.is_empty() {
             doc.layers = backup;
             return Err(EngineError::Other("a document must keep at least one layer".into()));
@@ -895,10 +930,34 @@ fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool) -> Resul
     Ok(json!({"deleted": n}))
 }
 
+fn hidden_layers(doc: &Document) -> Vec<LayerId> {
+    doc.walk().into_iter().filter(|(_, _, l)| !l.visible).map(|(_, _, l)| l.id).collect()
+}
+
+/// The layers Delete All Empty Layers removes. Lock All on a group protects everything in it (#30018).
+fn empty_layers(doc: &Document) -> Vec<LayerId> {
+    fn rec(ls: &[Layer], out: &mut Vec<LayerId>) {
+        for l in ls {
+            if is_empty_layer(l) {
+                out.push(l.id);
+            }
+            if let LayerContent::Group(g) = &l.content
+                && !l.locks.all
+            {
+                rec(&g.children, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    rec(&doc.layers, &mut out);
+    out
+}
+
+/// Nothing in the layer, and no Lock All that keeps it (#30018). A group without any layer goes even when locked.
 fn is_empty_layer(l: &Layer) -> bool {
     match &l.content {
-        LayerContent::Raster(s) => s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
-        LayerContent::Group(g) => g.children.iter().all(is_empty_layer),
+        LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
+        LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(is_empty_layer)),
         _ => false,
     }
 }
@@ -1006,7 +1065,7 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
         let snapshot = saved.map_or_else(|| walk.iter().map(|(_, _, l)| (l.id, l.visible)).collect(), |(_, v)| v.clone());
         // Layers inside the shown layer keep their visibility.
         let rows = walk.iter().filter(|(p, _, _)| p.len() <= path.len() || !p.starts_with(&path)).map(|(p, _, _)| (p.clone(), path.starts_with(p))).collect();
-        ("Show Only This Layer", rows, Some((id, snapshot)))
+        ("Layer Visibility", rows, Some((id, snapshot)))
     } else {
         let before: Option<std::collections::HashMap<LayerId, bool>> = saved.map(|(_, v)| v.iter().copied().collect());
         // Layers added since the snapshot keep their current visibility.
@@ -1027,8 +1086,15 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "shownAlone": solo }))
 }
 
+/// Refuses a canvas `render_layer` cannot fill. Past the compositor's pixel cap it returns an
+/// empty buffer, which used to reach the region length assert (#25729); below the cap it returns
+/// a full buffer, so every size the compositor still renders keeps rasterizing.
+fn check_content_area(canvas: photocraft_geom::Rect) -> Result<()> {
+    crate::allocation::check_dense_within(canvas, 16, 16 * photocraft_compose::MAX_RENDER_PIXELS, "Rasterize Layer")
+}
+
 /// Pixels of a fill or smart-object layer's content alone (no mask, effects or opacity).
-fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
+fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surface> {
     let mut tmp = l.clone();
     tmp.mask = None;
     tmp.vector_mask = None;
@@ -1039,17 +1105,20 @@ fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
     tmp.clipped = false;
     tmp.visible = true;
     let canvas = doc.bounds();
-    let buf = photocraft_compose::render_layer(&tmp, canvas);
     let fmt = doc.pixel_format();
     let n = fmt.channels();
+    check_content_area(canvas)?;
+    let buf = photocraft_compose::render_layer(&tmp, canvas);
     let mut data = vec![0.0f32; buf.px.len() * n];
     for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
         from_rgba_into(&fmt, *p, out);
     }
     let mut s = photocraft_raster::Surface::new(fmt);
-    s.write_region(canvas, &data);
+    if !buf.rect.is_empty() {
+        s.write_region(buf.rect, &data);
+    }
     s.prune();
-    s
+    Ok(s)
 }
 
 pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
@@ -1118,7 +1187,7 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
                 let surface = match &mut snap.content {
                     LayerContent::Smart(sm) => match sm.cache.take() {
                         Some(c) => c,
-                        None => content_pixels(&snapshot, &snap),
+                        None => content_pixels(&snapshot, &snap)?,
                     },
                     _ => return Err(EngineError::Other(format!("layer {} is not a smart object", id.0))),
                 };
@@ -1135,7 +1204,7 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
             s.coalesce_request = Some(key.to_string());
             let r = s.edit("Rasterize Fill Content", |doc, _| {
                 let snap = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
-                let px = content_pixels(doc, &snap);
+                let px = content_pixels(doc, &snap)?;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 l.content = LayerContent::Raster(px);
                 l.frame = None;
@@ -1233,6 +1302,23 @@ pub(crate) fn rasterize_all(s: &mut Session) -> Result<Value> {
         Ok(n)
     })?;
     Ok(json!({"rasterized": n}))
+}
+
+/// The scale, in percent, that keeps the printed size of something copied at `from` ppi in a document at `to` ppi.
+fn size_percent(from: f32, to: f32) -> f64 {
+    let percent = f64::from(to) / f64::from(from) * 100.0;
+    // Files store the resolution rounded (72 ppi can come back as 72.009): that is no other resolution.
+    let same = (percent - 100.0).abs() < 0.02;
+    if percent.is_finite() && percent > 0.0 && !same { percent } else { 100.0 }
+}
+
+/// Scale the sizes. A style without any, such as a Color Overlay, keeps its original PSD block.
+fn scale_pasted(fx: &mut photocraft_doc::Effects, percent: f64) {
+    let copied = fx.clone();
+    crate::image_cmds::scale_effects_rounded(fx, percent);
+    if fx.items == copied.items {
+        *fx = copied;
+    }
 }
 
 // ---------- registry ----------
@@ -1382,7 +1468,19 @@ pub fn specs() -> Vec<CommandSpec> {
                 excluded_channels: l.excluded_channels,
                 mode: d.doc.mode,
                 patterns,
+                resolution_dpi: d.doc.resolution_dpi,
             };
+            // Only the session clipboard changes. Share the document across this history step
+            // so undo leaves the copied style available and preserves a clean file.
+            crate::actions_cmds::before_action_edit(s);
+            let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+            let from = st.history.row_id(st.history.past_len());
+            st.history.set_current_layers(st.layer_target());
+            st.history.record("Copy Style", st.doc.clone(), st.layer_target());
+            st.trim_history();
+            st.coalesce = None;
+            crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+            st.bump_view_revision(!st.is_dirty());
             *s.style_clipboard = Some(style);
             Ok(Value::Null)
         }),
@@ -1424,13 +1522,14 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 let mut fx = style.effects;
-                s.edit("Paste Layer Style", |doc, _| {
+                s.edit("Paste Style", |doc, _| {
                     // A style copied from a document in another mode takes this one's colours.
                     let mode = doc.mode;
                     fx.items = std::mem::take(&mut fx.items).into_iter().map(|e| e.in_mode(mode)).collect();
                     // Pasted in Photoshop's canonical kind order whatever order the clipboard held
                     // (drop shadow last); same-kind instances keep their relative order.
                     photocraft_doc::sort_effects_canonical(&mut fx.items);
+                    scale_pasted(&mut fx, size_percent(style.resolution_dpi, doc.resolution_dpi));
                     // Blend If's Gray range carries over to any mode; its channel ranges and the
                     // channel restrictions only to the mode they were set in.
                     let same_mode = style.mode == mode;
@@ -1525,12 +1624,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             |s, p| rasterize(s, p, Some("smart"))
         ),
-        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_where(s, "Delete Hidden Layers", |l| !l
-            .visible)),
+        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_where(
+            s,
+            "Delete Hidden Layers",
+            hidden_layers
+        )),
         spec!("file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", &["File", "Scripts"], None, "{}", has_doc, |s, _| delete_where(
             s,
             "Delete All Empty Layers",
-            is_empty_layer
+            empty_layers
         )),
         spec!(
             "layer.ungroupLayers",
@@ -1576,6 +1678,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod delete_empty_locked_tests;
+#[cfg(test)]
 #[path = "layer_from_background_modes_tests.rs"]
 mod layer_from_background_modes_tests;
 #[cfg(test)]
@@ -1589,9 +1693,21 @@ mod tests;
 mod layer_from_background_history_tests;
 
 #[cfg(test)]
+#[path = "copy_paste_style_history_tests.rs"]
+mod copy_paste_style_history_tests;
+
+#[cfg(test)]
 #[path = "layer_from_background_dialog_tests.rs"]
 mod layer_from_background_dialog_tests;
 
 #[cfg(test)]
+#[path = "layer_show_only_history_name_tests.rs"]
+mod layer_show_only_history_name_tests;
+
+#[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
 mod layer_from_background_greyed_mode_tests;
+
+#[cfg(test)]
+#[path = "paste_style_resolution_tests.rs"]
+mod paste_style_resolution_tests;

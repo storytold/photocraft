@@ -10,15 +10,13 @@ use std::sync::Arc;
 
 use craft::host::Host;
 use craft::i18n::Lang;
-use craft::theme::Rgba;
 use craft::theme::variant::Tone;
+use craft::theme::{Rgba, Srgba};
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
-#[cfg(test)]
-use craft::ui::patterns::preferences::PrefValue;
 use craft::ui::patterns::preferences::{
-    Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, SettingsDraft,
-    StandardPage,
+    Closed, PageArrangement, PageInfo, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow,
+    RowKind, SettingsDocument, SettingsDraft, StandardPage,
 };
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
@@ -26,7 +24,7 @@ use craft::ui::runtime::requests::ColorRequest;
 use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut, Workspace};
 use serde_json::{Value, json};
 
-use super::custom_rows::{PrefsCustom, RangeNotice};
+use super::custom_rows::{COLUMN_WIDTH, PRINT_RESOLUTION, PrefsCustom, RangeNotice};
 use super::fields::{PrefPages, rules};
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -34,6 +32,75 @@ use crate::color_picker_ui::PickWindow;
 /// The document the window edits between passes. The custom rows borrow the app, so each pass attaches `PrefsCustom`
 /// for its own duration and takes it off again before the app is used mutably.
 type Doc = SettingsDocument<PrefPages, ()>;
+
+/// The window's document with the Units & Rulers groups in two columns (#26003), which a settings document has no rule
+/// for: Units over Column Size in the first, New Document Preset Resolutions over Point/Pica Size in the second.
+/// Everything else is the document's.
+struct PageColumns<'a>(&'a mut SettingsDocument<PrefPages, PrefsCustom>);
+
+impl PreferencesModel for PageColumns<'_> {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let mut pages = PreferencesModel::pages(&*self.0);
+        if let Some(page) = pages.iter_mut().find(|page| page.id == "unitsAndRulers") {
+            page.arrangement = PageArrangement::Two;
+            // Each group goes to the column that is shorter so far, the first on a tie, so the columns' groups take
+            // turns: the group of the resolutions comes before Column Size.
+            let of = |key: &str| page.groups.iter().position(|group| group.rows.iter().any(|row| row.key == key));
+            if let (Some(column), Some(resolutions)) = (of(COLUMN_WIDTH), of(PRINT_RESOLUTION))
+                && column < resolutions
+            {
+                page.groups.swap(column, resolutions);
+            }
+        }
+        pages
+    }
+
+    fn set(&mut self, key: &str, value: PrefValue) {
+        self.0.set(key, value);
+    }
+
+    fn set_color(&mut self, key: &str, color: Srgba) {
+        self.0.set_color(key, color);
+    }
+
+    fn custom_row(&mut self, ui: &mut egui::Ui, key: &str) -> bool {
+        self.0.custom_row(ui, key)
+    }
+
+    fn custom_page(&mut self, ui: &mut egui::Ui, page: &str) -> bool {
+        self.0.custom_page(ui, page)
+    }
+
+    fn reset_page(&mut self, page: &str) {
+        self.0.reset_page(page);
+    }
+
+    fn nested(&mut self, ui: &mut egui::Ui) {
+        self.0.nested(ui);
+    }
+
+    fn nested_open(&self) -> bool {
+        self.0.nested_open()
+    }
+}
+
+impl PreferencesDraft for PageColumns<'_> {
+    fn differs(&self) -> bool {
+        self.0.differs()
+    }
+
+    fn ok_blocked(&self) -> Option<Label> {
+        self.0.ok_blocked()
+    }
+
+    fn apply(&mut self) -> Result<(), String> {
+        self.0.apply()
+    }
+
+    fn cancel(&mut self) {
+        self.0.cancel();
+    }
+}
 
 /// The dialog preference that keeps "Don't show again" for the "Do not append copy" warning.
 const NO_COPY_WARNING_PREF: &str = "fileHandling.doNotAppendCopy.warning";
@@ -139,6 +206,8 @@ pub(crate) struct PrefsDialog {
     doc: Option<Doc>,
     /// The page, search text and Apply error the window keeps.
     state: PreferencesState,
+    /// The page the last pass drew. A search that hides the chosen page (`state.selected`) shows another one.
+    shown_page: Option<String>,
     /// The engine's preferences revision the document was last based on.
     saved_rev: u64,
     /// The language the document's labels are in: the draft's language, which previews before Apply.
@@ -184,7 +253,7 @@ impl PrefsDialog {
     fn apply(&mut self) -> Result<(), String> {
         let Some(doc) = self.doc.take() else { return Err("Preferences is not open".into()) };
         let mut with_custom = doc.custom(self.custom.clone());
-        let applied = if with_custom.nested_open() { Err(tl!("Close the Color Picker first.").to_string()) } else { with_custom.apply() };
+        let applied = if with_custom.nested_open() { Err(self.custom.close_first().to_string()) } else { with_custom.apply() };
         self.doc = Some(with_custom.custom(()));
         self.file_edits();
         self.state.error = applied.as_ref().err().cloned();
@@ -242,12 +311,13 @@ impl StackDialog for PrefsDialog {
                     // in a column at the right (#17014).
                     .layout(PreferencesLayout::Classic)
                     .remember(SaveKey::new("photocraft.preferences"))
-                    .show(ui, &mut with_custom)
+                    .show(ui, &mut PageColumns(&mut with_custom))
             },
         );
         if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before {
             ui.ctx().request_repaint();
         }
+        self.shown_page.clone_from(&out.page);
         // Only a tick in the window warns: `prefs.set` and a rebase change the draft outside a pass.
         self.no_copy_ticked |= !no_copy_before && no_copy(with_custom.draft());
         self.doc = Some(with_custom.custom(()));
@@ -291,6 +361,10 @@ impl StackDialog for PrefsDialog {
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
         match field {
             "values" => {
+                // The draft waits for History Log's save dialog as the window does (#25940).
+                if let Some(refusal) = super::custom_rows::log_file_pick_refusal(ctx) {
+                    return Err(refusal.to_string());
+                }
                 if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
                     general.insert("resetWarningDialogs".into(), json!(false));
                 }
@@ -374,6 +448,9 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
     super::custom_rows::forget_scratch_disk_selection(app.ctx());
+    // A save dialog a closed window left out is not this window's to answer: its answer would land on a draft that
+    // never asked for the file.
+    super::custom_rows::drop_stray_log_file_pick(app.ctx(), app.framework.host().files(), false);
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {
@@ -396,6 +473,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let dialog = PrefsDialog {
         doc: Some(doc),
         state,
+        shown_page: None,
         saved_rev,
         labels: host.lang(),
         words,
@@ -418,8 +496,14 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
                 PageInfo::new("integrations", crate::i18n::tr_id(app_lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…'))
                     .search_words([Word::plain("AI Integrations")])
             }
+            // Search also finds Units & Rulers by its groups and by the names its rows had before (#26003).
+            StandardPage::UnitsAndRulers => page.info().search_words(
+                ["Column Size", "New Document Preset Resolutions", "Point/Pica Size", "Type units", "Column width", "Point size"].map(Word::plain),
+            ),
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
+            // History Log is one group the app draws, in place of its generated rows (#25940).
+            StandardPage::HistoryLog => page.info().search_words(super::custom_rows::HISTORY_LOG_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
         .collect();
@@ -499,6 +583,12 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let log_page_shown = app.framework.dialogs.get::<PrefsDialog>().is_some_and(|dialog| dialog.shown_page.as_deref() == Some("historyLog"));
+    if super::custom_rows::drop_stray_log_file_pick(ctx, app.framework.host().files(), log_page_shown)
+        && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|dialog| dialog.doc.as_mut())
+    {
+        super::custom_rows::log_destination_needs_file(doc.draft_mut());
+    }
     let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
         Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
         _ => (Vec::new(), None),

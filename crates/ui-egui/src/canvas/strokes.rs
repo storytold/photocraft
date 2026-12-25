@@ -829,11 +829,58 @@ impl PencilAutoEraseEndpoint {
     }
 }
 
+/// Where a document's History stood when a stroke was done.
+#[derive(Clone, Copy)]
+pub(crate) struct StrokeHistory {
+    generation: u64,
+    state: u64,
+}
+
+impl StrokeHistory {
+    /// Notes the current state, and makes the History follow it so that leaving it is noticed whenever it happens.
+    fn current(app: &mut PhotocraftApp) -> Option<Self> {
+        let history = &mut app.session.active_mut()?.history;
+        let state = history.current_id();
+        history.watch(state);
+        Some(Self { generation: history.generation(), state })
+    }
+
+    /// Whether History has moved since: any step back since the stroke (also when it was redone after that or other
+    /// steps were recorded after that, in linear or non-linear History), and so dropping the stroke's own state. A
+    /// step recorded on top of the stroke is no move, and nor is a History Brush source set, the stroke's row
+    /// dropped for the state limit, or a row deleted from the History panel.
+    fn moved(self, app: &PhotocraftApp) -> bool {
+        let Some(st) = app.session.active() else { return true };
+        let history = &st.history;
+        // Latched by any step back, also one that undid only a later step: Redo, or a new step in non-linear History,
+        // can put the state among the past rows again.
+        if history.left_since_watch(self.state) {
+            return true;
+        }
+        if history.generation() == self.generation {
+            return false;
+        }
+        if history.current_id() < self.state {
+            return true;
+        }
+        match history.row_of(self.state) {
+            Some(row) => row > history.past_len(),
+            // Off the list: a step back from it has latched above, so it was dropped as an old state (the state limit
+            // keeps an older pinned source in front of it) or deleted, and its mark is still in the document.
+            None => false,
+        }
+    }
+}
+
 /// The endpoint both the actual Shift gesture and its cursor preview may use.
 pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f64; 3]> {
-    let active = app.session.active()?.doc.id;
+    let st = app.session.active()?;
     let (doc, point) = app.last_stroke_end?;
-    if doc != active {
+    if doc != st.doc.id {
+        return None;
+    }
+    // Only Block mode: the other modes and tools keep their line (#28495).
+    if crate::eraser_ui::block_mode(app, tool) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
         return None;
     }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
@@ -846,7 +893,14 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
 /// with no drag leaves the one press point (already snapped at the press), so it commits that
 /// one dab and moves nothing.
 pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
-    let d = stroke;
+    let connects = crate::stroke_constraint::connects(stroke.tool);
+    commit(app, stroke);
+    if connects {
+        app.last_stroke_history = StrokeHistory::current(app);
+    }
+}
+
+fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     // Control can select a different tool and release before the next frame cancels the gesture.
     // Cancel before even recording a Shift-stroke anchor, including the preview fallback paths.
     if d.tool == Tool::MixerBrush && app.ui.tool != Tool::MixerBrush {
@@ -1052,11 +1106,21 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
 /// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
 /// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
 pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) -> (f64, f64) {
+    snap_press_tip(app, tool, false, x, y)
+}
+
+/// [`snap_aliased_tip`] at a press, where the tool is still the Eraser though the stroke may turn into the History
+/// Brush (`history`, from `eraser_ui::planned_drag_tool`). That stroke paints with the session brush, not a stylus
+/// eraser's borrowed tip, so it snaps with the session brush's size.
+pub(super) fn snap_press_tip(app: &PhotocraftApp, tool: Tool, history: bool, x: f64, y: f64) -> (f64, f64) {
     let pencil = tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool);
     if !pencil {
         return (x, y);
     }
-    let (cx, cy) = photocraft_engine::paint::grid_center(x, y, app.session.tools.brush.size);
+    // The size the stroke paints: a stylus eraser's borrowed tip has its own, and an odd and an even size snap differently.
+    let borrowed = if tool == Tool::Eraser && !history { crate::stylus::Stylus::eraser_tip_brush(app) } else { None };
+    let size = borrowed.unwrap_or(&app.session.tools.brush).size;
+    let (cx, cy) = photocraft_engine::paint::grid_center(x, y, size);
     (f64::from(cx), f64::from(cy))
 }
 
@@ -1171,6 +1235,10 @@ mod eraser_shift_click_mode_change_tests;
 #[cfg(test)]
 #[path = "eraser_block_anchor_tests.rs"]
 mod eraser_block_anchor_tests;
+
+#[cfg(test)]
+#[path = "eraser_shift_click_undo_tests.rs"]
+mod eraser_shift_click_undo_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_tool_switch_tests.rs"]

@@ -1172,8 +1172,26 @@ fn apply_numerals(st: &mut photocraft_doc::text::CharStyle, style: NumeralsStyle
     }
 }
 
+/// Changes the OpenType features of the targets as one history step with the reference application's name (#27153): Set
+/// Character Style, or Edit Type Layer inside a text edit. The type editor sends its layer with its typing session's
+/// key, `type-` and a number.
+fn with_opentype_targets(s: &mut Session, p: &Value, f: impl FnMut(&mut TextLayer, (usize, usize)) -> Result<()>) -> Result<()> {
+    const EDIT: &str = "Edit Type Layer";
+    let key = p.get("coalesce").and_then(Value::as_str).filter(|key| p.get("layer").is_some() && key.starts_with("type-"));
+    with_text_targets(s, p, if key.is_some() { EDIT } else { "Set Character Style" }, f)?;
+    // A size or colour chosen before it in the same edit opened the edit's state under `type.setStyle`'s name.
+    if let Some(st) = s.active_mut()
+        && key.is_some()
+        && st.coalesce.as_deref() == key
+        && matches!(st.history.current_label(), "Set Character Style" | "Set Paragraph Style" | "Set Type Style")
+    {
+        st.history.set_current_label(EDIT);
+    }
+    Ok(())
+}
+
 fn set_numerals(s: &mut Session, p: &Value, style: NumeralsStyle) -> Result<Value> {
-    with_text_targets(s, p, "Change OpenType Numerals", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| apply_numerals(st, style));
         Ok(())
     })?;
@@ -1215,7 +1233,7 @@ fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<V
     let (t, start_char) = representative_start(s, p)?;
     let cur = t.is_some_and(|t| japanese_form_at(t, start_char) == form);
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| {
             if on {
                 apply_japanese_form(st, form);
@@ -1233,7 +1251,7 @@ fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Valu
     let (t, start_char) = representative_start(s, p)?;
     let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
         Ok(())
     })?;
@@ -1378,7 +1396,7 @@ pub fn japanese_feature_current(s: &Session, p: &Value, tag: &str) -> Result<Opt
 fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
     let cur = japanese_feature_current(s, p, tag)?;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|style| {
             if language_is_japanese(style.language.as_deref()) {
                 set_feature(style, tag, on);
@@ -1828,6 +1846,13 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
         paragraph: saved.paragraph.iter().filter(|d| own.paragraph.iter().all(|o| o.name != d.name)).cloned().collect(),
         ..Default::default()
     };
+    add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
+    Ok(out)
+}
+
+/// Adds the styles of `accepted` whose names the active document lacks, at the end of its lists and under fresh ids,
+/// without a history state: what loading styles does (`label` names the change).
+pub fn add_styles_outside_history(s: &mut Session, label: &str, accepted: &TextStyles) -> Result<()> {
     // An unrecorded edit ends a run of coalesced steps; a text edit in progress goes on as one state.
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, run) = (st.doc.id, st.coalesce.clone());
@@ -1840,11 +1865,11 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
     for doc in st.history.documents().chain(st.type_steps.documents()).chain(crate::action_history::documents(s, id)) {
         if !Arc::ptr_eq(doc, &before) && !with_styles.contains_key(&Arc::as_ptr(doc)) {
             let mut new = Document::clone(doc);
-            add_new_styles(&mut new.text_styles, &accepted)?;
+            add_new_styles(&mut new.text_styles, accepted)?;
             with_styles.insert(Arc::as_ptr(doc), Arc::new(new));
         }
     }
-    s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, &accepted))?;
+    s.edit_with(label, false, |doc, _| add_new_styles(&mut doc.text_styles, accepted))?;
     if let Some(st) = s.active_mut() {
         st.coalesce = run;
         with_styles.insert(Arc::as_ptr(&before), st.doc.clone());
@@ -1852,7 +1877,7 @@ fn load_defaults(s: &mut Session) -> Result<Value> {
         st.type_steps.replace_documents(|doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
     }
     crate::action_history::replace_documents(s, id, |doc| with_styles.get(&Arc::as_ptr(doc)).cloned());
-    Ok(out)
+    Ok(())
 }
 
 /// Adds the styles of `from` whose names `to` lacks, under fresh ids.

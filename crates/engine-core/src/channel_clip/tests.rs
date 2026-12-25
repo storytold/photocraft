@@ -42,7 +42,11 @@ fn copy_red_paste_into_blue() {
         assert_eq!(layers(&s), n, "depth {depth}: no new layer");
         assert!(near(&px(&s, 5, 5), &[left[0], left[1], left[0], 1.0]), "depth {depth}: blue = old red, {:?}", px(&s, 5, 5));
         assert!(near(&px(&s, 30, 5), &right));
-        assert!(s.active().unwrap().doc.selection.is_none());
+        assert_eq!(
+            s.active().unwrap().doc.selection.as_ref().map(Surface::content_bounds),
+            Some(Rect::new(0, 0, W, H)),
+            "depth {depth}: the paste is selected"
+        );
         s.undo();
         assert!(near(&px(&s, 5, 5), &left), "depth {depth}: one undoable step");
     }

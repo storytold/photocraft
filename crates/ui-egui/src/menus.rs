@@ -266,7 +266,12 @@ mod zoom_out_at_minimum_tests;
 mod proof_keys_in_dialog_tests;
 
 #[cfg(test)]
+mod transform_presets_background_alert_tests;
+#[cfg(test)]
 mod wia_no_device_tests;
+
+#[cfg(test)]
+mod workspace_alternate_shortcuts_tests;
 
 #[cfg(test)]
 mod open_recent_tests {
@@ -496,3 +501,6 @@ mod view_snap_per_document_tests;
 
 #[cfg(test)]
 mod view_show_per_document_tests;
+
+#[cfg(test)]
+mod file_menu_close_save_block_tests;

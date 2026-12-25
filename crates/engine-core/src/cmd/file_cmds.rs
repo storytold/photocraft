@@ -109,14 +109,19 @@ pub fn native_doc(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)
 }
 
+/// Asks the document only, never the disk: menus call this while they draw, and a file on a network share that is
+/// off would hold the window for many seconds. [`revert_refusal`] checks the file when Revert is chosen.
 fn can_revert(s: &Session) -> std::result::Result<(), String> {
     native(s)?;
     let d = s.active().ok_or("no document open")?;
-    let path = d.path.as_deref().ok_or("the document has never been saved")?;
-    if !is_file(path) {
-        return Err(format!("{path} is not a file on disk"));
-    }
-    Ok(())
+    d.path.as_ref().map(|_| ()).ok_or_else(|| "the document has never been saved".into())
+}
+
+/// Why a Revert that was chosen can't run: the document's file is gone. The app shell asks it too, before its
+/// unsaved-changes question. It reads the disk, so never call it while something draws.
+pub fn revert_refusal(s: &Session) -> Option<String> {
+    let path = s.active()?.path.as_deref()?;
+    (!is_file(path)).then(|| format!("{path} is not a file on disk"))
 }
 
 /// What File › Export › Color Lookup Tables checks before anything else, in the reference
@@ -138,8 +143,10 @@ pub fn color_lookup_check(doc: &Document) -> std::result::Result<(), String> {
 
 fn has_shape(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
-        Some(LayerContent::Shape(_)) => Ok(()),
+    match d.active_layer.and_then(|id| d.doc.layer(id)) {
+        // The layer's own eye only: a visible layer in a hidden group stays available (#30853).
+        Some(l) if matches!(l.content, LayerContent::Shape(_)) && !l.visible => Err("the active layer is hidden".into()),
+        Some(l) if matches!(l.content, LayerContent::Shape(_)) => Ok(()),
         _ => Err("the active layer is not a shape layer".into()),
     }
 }
@@ -360,7 +367,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Open as Smart Object…",
             &["File"],
             None,
-            r##"{"path":str,"confirmDamage":bool=false (a damaged PSD waits for an answer, and a PSD or layered TIFF over the soft memory limit for file.approveMemory, as File > Open's do)} (opens the file as a new untitled document named "<file name without its last extension>-N" with the file's size, resolution, colour mode, bit depth and profile, holding one embedded smart object layer named after the file) → {document, docId, name, layer, warnings, color, smartObject} (or {held, name, warnings, color, damaged, smartObject} while a prompt waits, or {pendingPreflight, name, estimated, softLimit, hardLimit, availableRam, capacityUnknown, uncertainCapacityWarning, smartObject} while the memory prompt waits)"##,
+            r##"{"path":str,"confirmDamage":bool=false (a damaged PSD waits for an answer, and a PSD or layered TIFF over the soft memory limit for file.approveMemory, as File > Open's do)} (opens the file as a new untitled document named "<file name without its last extension>-N" with the file's size, resolution, colour mode, bit depth, profile and guides, holding one embedded smart object layer named after the file) → {document, docId, name, layer, warnings, color, smartObject} (or {held, name, warnings, color, damaged, smartObject} while a prompt waits, or {pendingPreflight, name, estimated, softLimit, hardLimit, availableRam, capacityUnknown, uncertainCapacityWarning, smartObject} while the memory prompt waits)"##,
             native,
             open_as_smart_object
         ),
@@ -451,7 +458,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Images",
             &[],
             None,
-            r##"{"files":[{"path":str,"settings":json? (RAW Develop settings; default: the defaults),"demosaic":"ahd|mhc|bilinear"="ahd"}…],"options":json? (the Save Options as RAW Develop keeps them: preset, destination "sameLocation|newLocation", folder, parts (up to four name parts), begin, extension "lower|upper", format "jpeg|tiff|psd|png|…", quality, limitSize, limitKb, space "srgb|adobeRgb|proPhoto|displayP3", depth "bits8|bits16", intent, resize, fit "widthHeight|dimensions|longSide|shortSide|megapixels|percentage", width, height, side, megapixels, percent, dontEnlarge, resolution, sharpen, sharpenFor "screen|mattePaper|glossyPaper", amount "low|standard|high"; an unknown option, a format without a writer and the metadata choices are refused)} → {files, errors:[{file, error}], warnings:[{file, warning}], nextBegin, stopped} (each raw is developed with its settings and written under its name; a taken name is never replaced but reported, and the other files are still written)"##,
+            r##"{"files":[{"path":str,"settings":json? (RAW Develop settings; default: the defaults),"demosaic":"ahd|mhc|bilinear"="ahd"}…],"options":json? (the Save Options as RAW Develop keeps them: preset, destination "sameLocation|newLocation", folder, parts (up to four name parts), begin, extension "lower|upper", format "jpeg|tiff|psd|png|…", quality, limitSize, limitKb, space "srgb|adobeRgb|proPhoto|displayP3", depth "bits8|bits16", intent, resize, fit "widthHeight|dimensions|longSide|shortSide|megapixels|percentage", width, height, side, megapixels, percent, dontEnlarge, resolution, sharpen, sharpenFor "screen|mattePaper|glossyPaper", amount "low|standard|high"; an unknown option, a format without a writer and the metadata choices are refused)} → {files, errors:[{file, error}], warnings:[{file, warning}], nextBegin, stopped} (each raw is developed with its settings and written under its name; a taken name is never replaced: the file takes the next free _1, _2… name)"##,
             native,
             raw_save_images::raw_save_images
         ),
@@ -590,6 +597,10 @@ mod place_linked_history_names_tests;
 #[cfg(test)]
 #[path = "file_cmds/open_as_smart_object_tests.rs"]
 mod open_as_smart_object_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/open_as_smart_object_guides_tests.rs"]
+mod open_as_smart_object_guides_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/batch_serial_skip_failed_tests.rs"]

@@ -745,6 +745,10 @@ fn remember_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);
     }
+    // The saved width and slant are compared with the family held before this choice.
+    if let Some(props) = props.as_object() {
+        super::defaults::drop_replaced_shape_defaults(app, props);
+    }
     let o = &mut app.ui.tool_options;
     if let Some(v) = props.get("font").and_then(serde_json::Value::as_str) {
         o.type_font = v.into();

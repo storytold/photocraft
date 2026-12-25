@@ -6,17 +6,17 @@
 //!    colour pair; no history step;
 //! 3. Mask properties: a popover with Density (0–100 %) and Feather (0–1000 px) through `layer.layerMask.edit`, one
 //!    step per gesture, then `Select and Mask…`;
-//! 4. Disable mask / Enable mask through `layer.layerMask.enabled`;
+//! 4. Disable mask (a crossed-out mask) / Enable mask (a plain one) through `layer.layerMask.enabled`;
 //! 5. Mask view: a menu of On Layers, Black and White and Overlay through `view.layerMask`, no history step;
 //! 6. the ••• menu: Reset layer mask, Invert Mask, Load as selection and More Properties, then a rule and the
 //!    bar's own Hide bar, Reset bar position and Pin bar position (#23457).
 //!
-//! Shown while Window › Contextual Task Bar is ticked, exactly one pixel or adjustment layer is selected and the
-//! Layers panel targets its pixel mask (not a vector or filter mask, an alpha channel or Quick Mask), nothing is
-//! selected, and no Crop tool, transform, canvas gesture, type edit, dialog or other tool's bar is up. A video layer
-//! keeps the image bar with its mask targeted (#19743). Enhance edge is
-//! left out until the shared AI layer offers it. Smart objects and fill layers with a targeted mask were not measured
-//! in the reference, so they keep the bar they had.
+//! Shown while Window › Contextual Task Bar is ticked, exactly one pixel, adjustment or pattern fill layer or
+//! artboard (#28375) is selected and the Layers panel targets its pixel mask (not a vector or filter mask, an alpha
+//! channel or Quick Mask), nothing is selected, and no Crop tool, transform, canvas gesture, type edit, dialog or
+//! other tool's bar is up. A video layer keeps the image bar with its mask targeted (#19743). Enhance edge is left out
+//! until the shared AI layer offers it. Plain groups, smart objects and the other fill kinds with a targeted mask were
+//! not measured in the reference, so they keep the bar they had.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -31,7 +31,7 @@ use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::value_drag::SliderScale;
-use photocraft_doc::{LayerContent, LayerId};
+use photocraft_doc::{Fill, LayerContent, LayerId};
 use photocraft_engine::mask_view_cmds::MaskViewMode;
 use serde_json::{Value, json};
 
@@ -84,9 +84,13 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
         return None;
     }
     let layer = st.doc.layer(*id)?;
-    // Only pixel and adjustment layers were measured in the reference. A video layer keeps the image bar, mask
-    // targeted or not (#19743).
-    if !matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_)) || layer.video.is_some() {
+    // Only these kinds were measured in the reference. A video layer keeps the image bar, mask targeted or not (#19743).
+    let measured = match &layer.content {
+        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(Fill::Pattern { .. }) => true,
+        LayerContent::Group(group) => group.artboard.is_some(),
+        _ => false,
+    };
+    if !measured || layer.video.is_some() {
         return None;
     }
     let mask = layer.mask.as_ref()?;
@@ -163,8 +167,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
             run.paint = Some(false);
         }
         mask_properties(ui, &t, &mut props_open, &mut run);
-        let toggle = if t.enabled { tl!("Disable mask") } else { tl!("Enable mask") };
-        if IconButton::new(IconId::new("layer_mask")).label(toggle).tooltip(toggle).show(ui).clicked() {
+        let (icon, toggle) = toggle_look(t.enabled);
+        if IconButton::new(icon).label(toggle).tooltip(toggle).show(ui).clicked() {
             run.toggle = true;
         }
         let current = view_mode(t.view);
@@ -204,6 +208,12 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
         report(app, result);
     }
     true
+}
+
+/// The mask switch's icon and name, both for what a click does: a crossed-out mask while the mask is on, a plain one
+/// while it is off, as in the reference application (#29092).
+fn toggle_look(enabled: bool) -> (IconId, &'static str) {
+    if enabled { (IconId::new("layer-mask-slash"), tl!("Disable mask")) } else { (IconId::new("layer_mask"), tl!("Enable mask")) }
 }
 
 /// The ••• menu's rows above the bar's own, in the reference's order: each one's label, command and params.
@@ -298,3 +308,7 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 #[cfg(test)]
 #[path = "../task_bar_layer_mask_tests.rs"]
 mod task_bar_layer_mask_tests;
+
+#[cfg(test)]
+#[path = "mask_task_bar_fill_artboard_tests.rs"]
+mod mask_task_bar_fill_artboard_tests;

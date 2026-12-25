@@ -9,8 +9,8 @@ use craft::theme::{ModeChoice, Rgba, Size, Srgba, TextSize, ThemeId};
 use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::display::{Divider, Elide, Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -32,7 +32,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use super::fields::{
-    NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, choice_label,
+    HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS,
+    choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -72,10 +73,13 @@ const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
-const COLUMN_WIDTH: &str = "unitsAndRulers.columnWidth";
-const GUTTER: &str = "unitsAndRulers.gutter";
-const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
-const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
+pub(super) const COLUMN_WIDTH: &str = "unitsAndRulers.columnWidth";
+pub(super) const GUTTER: &str = "unitsAndRulers.gutter";
+pub(super) const COLUMN_WIDTH_UNIT: &str = "unitsAndRulers.columnWidthUnit";
+pub(super) const GUTTER_UNIT: &str = "unitsAndRulers.gutterUnit";
+pub(super) const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
+pub(super) const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
+pub(super) const POINT_SIZE: &str = "unitsAndRulers.pointSize";
 const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
 const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
@@ -94,6 +98,11 @@ pub(super) const AGENTS_PAGE: &str = "integrations";
 /// Let Agents Connect on the Agents page: without the suite's `AI-MCP` flag, the person's consent to agents.
 #[cfg(not(target_arch = "wasm32"))]
 const CONNECT_AGENTS: &str = "integrations.connectAgents";
+/// Preferences › History Log (#25940): the check box that titles the page's one group, and the settings inside it.
+pub(super) const HISTORY_LOG_ENABLED: &str = "historyLog.enabled";
+pub(super) const HISTORY_LOG_DESTINATION: &str = "historyLog.destination";
+pub(super) const HISTORY_LOG_FILE: &str = "historyLog.filePath";
+pub(super) const HISTORY_LOG_DETAIL: &str = "historyLog.detail";
 /// The scratch disk entry that names the system's temporary folder rather than a path.
 const SYSTEM_TEMP: &str = "(system temp)";
 
@@ -103,6 +112,8 @@ const SYSTEM_TEMP: &str = "(system temp)";
 pub(super) struct PrefsCustom {
     suite: Option<SuiteView>,
     picker_open: bool,
+    /// History Log's save dialog is out: the window waits for its answer as it does for a Color Picker.
+    log_file_pick_open: bool,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
     pending_color: Arc<Mutex<Option<ColorRequest>>>,
     lang: crate::i18n::Lang,
@@ -123,6 +134,11 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
+    /// What to close before Apply, while [`nested_open`](CustomSettings::nested_open) holds.
+    pub(super) fn close_first(&self) -> &'static str {
+        if self.log_file_pick_open { tl!("Close the save dialog first.") } else { tl!("Close the Color Picker first.") }
+    }
+
     pub(super) fn take_pending_color(&self) -> Option<ColorRequest> {
         self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
@@ -135,6 +151,7 @@ impl PrefsCustom {
         PrefsCustom {
             suite: app.framework.appearance_view(),
             picker_open,
+            log_file_pick_open: log_file_pick_open(app.ctx()),
             pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
             gpu_info,
@@ -174,6 +191,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             MEMORY_MB => self.memory_mb_row(ui, draft),
             HISTORY_STATES | CACHE_LEVELS => performance_count_row(ui, draft, key),
             RENDERING_MODE => rendering_mode_row(ui, draft),
+            HISTORY_LOG_ENABLED => history_log_group(ui, draft),
             super::fields::EXPORT_LOCATION => export_location_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
             GPU_BACKEND => self.gpu_rows(ui, draft),
@@ -184,6 +202,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             // label, and the same translate-then-draw path as every other line in this file, so a
             // non-English interface shows its own words instead of the English literal.
             NOTIFICATIONS_INTRO => help(ui, tl!("Set your notification preferences.")),
+            // Always shown, on every platform (#25897).
+            HAPTIC_REQUIREMENTS => {
+                help(ui, tl!("A haptics-supporting device, Windows 11 build 28000 or later, and the Windows setting for Haptic Signals must all be present."))
+            }
             // The System alerts row has no control, but the ticket asks for the info glyph beside its
             // static label. A labelled `Icon` is an image in the accessibility tree and takes no focus,
             // so it never becomes a tab stop.
@@ -221,14 +243,9 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
-            COLUMN_WIDTH => units_rulers_number_row(ui, draft, COLUMN_WIDTH, tl!("Column width"), prefs::UnitsAndRulers::default().column_width),
-            GUTTER => units_rulers_number_row(ui, draft, GUTTER, tl!("Gutter"), prefs::UnitsAndRulers::default().gutter),
-            PRINT_RESOLUTION => {
-                units_rulers_number_row(ui, draft, PRINT_RESOLUTION, tl!("Print resolution"), prefs::UnitsAndRulers::default().print_resolution)
-            }
-            SCREEN_RESOLUTION => {
-                units_rulers_number_row(ui, draft, SCREEN_RESOLUTION, tl!("Screen resolution"), prefs::UnitsAndRulers::default().screen_resolution)
-            }
+            COLUMN_WIDTH | GUTTER => column_size_row(ui, draft, key),
+            PRINT_RESOLUTION | SCREEN_RESOLUTION => units_rulers_number_row(ui, draft, key),
+            POINT_SIZE => point_size_rows(ui, draft),
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
             CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
@@ -258,7 +275,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     }
 
     fn nested_open(&self) -> bool {
-        self.picker_open
+        self.picker_open || self.log_file_pick_open
     }
 }
 
@@ -855,17 +872,114 @@ fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, label: &str, default: f64) {
+fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
     let Some(range) = prefs::range(key) else { return };
+    let defaults = prefs::UnitsAndRulers::default();
+    let (label, default, tip) = match key {
+        PRINT_RESOLUTION => (tl!("Print Resolution"), defaults.print_resolution, tl!("Set the resolution for new document presets destined for print")),
+        _ => (tl!("Screen Resolution"), defaults.screen_resolution, tl!("Set the resolution for new document presets destined for the screen")),
+    };
     let stored = draft.get(key).unwrap_or(default);
-    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3) {
+    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3, Some(tip)) {
         let value = if value == 0.0 { 0.0 } else { value };
         draft.set(key, &value);
     }
 }
 
+/// Column Size › Width or Gutter: the number in the field's own unit and the unit beside it (#26005). The stored value
+/// stays in points and is the number as shown, so a new unit converts the number and rounds it to that unit's places.
+fn column_size_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
+    use prefs::ColumnUnit;
+    let Some((min, max)) = prefs::range(key) else { return };
+    let defaults = prefs::UnitsAndRulers::default();
+    let (unit_key, label, unit_label, default, tip) = match key {
+        COLUMN_WIDTH => (COLUMN_WIDTH_UNIT, tl!("Width"), tl!("Width Unit"), defaults.column_width, tl!("Column size used for Crop and Image Size")),
+        _ => (GUTTER_UNIT, tl!("Gutter"), tl!("Gutter Unit"), defaults.gutter, tl!("Gutter width used for Crop and Image Size")),
+    };
+    let per_inch = draft.get::<prefs::PointSize>(POINT_SIZE).unwrap_or_default().per_inch();
+    let unit: ColumnUnit = draft.get(unit_key).unwrap_or_default();
+    let points = draft.get(key).unwrap_or(default);
+    let shown_in = |unit: ColumnUnit, points: f64| {
+        let scale = 10f64.powi(unit.unit().decimals() as i32);
+        (unit.from_points(points, per_inch) * scale).round() / scale
+    };
+    let range_in = |unit: ColumnUnit| {
+        // The limits of the stored points, as shown in the unit. Only Width has limits of its own for each unit.
+        let (lo, hi) = (shown_in(unit, min), shown_in(unit, max));
+        if key == COLUMN_WIDTH {
+            let (width_lo, width_hi) = unit.width_range();
+            (lo.max(width_lo), hi.min(width_hi))
+        } else {
+            (lo, hi)
+        }
+    };
+    let store = |draft: &mut SettingsDraft, unit: ColumnUnit, value: f64| {
+        let points = unit.to_points(value, per_inch).clamp(min, max);
+        draft.set(key, &if points == 0.0 { 0.0 } else { points });
+    };
+    let entries = [
+        Entry::new(ColumnUnit::Inches, tl!("Inches")),
+        Entry::new(ColumnUnit::Centimeters, tl!("Centimeters")),
+        Entry::new(ColumnUnit::Millimeters, tl!("Millimeters")),
+        Entry::new(ColumnUnit::Points, tl!("Points")),
+        Entry::new(ColumnUnit::Picas, tl!("Picas")),
+    ];
+    Row::new().show(ui, |ui, _| {
+        let decimals = unit.unit().decimals();
+        let mut value = shown_in(unit, points);
+        if let Some(typed) = ranged_number(ui, label, value, range_in(unit), decimals, 0..=decimals, Some(tip)) {
+            let scale = 10f64.powi(decimals as i32);
+            value = (typed * scale).round() / scale;
+            store(draft, unit, value);
+        }
+        let picked = Select::new(unit_label, Bind::given(unit), &entries).sizing(Sizing::Content).tooltip(tip).show(ui);
+        if let Some(&next) = picked.events.committed()
+            && next != unit
+        {
+            let (lo, hi) = range_in(next);
+            let converted = shown_in(next, unit.to_points(value, per_inch)).clamp(lo, hi);
+            draft.set(unit_key, &next);
+            store(draft, next, converted);
+            announce_number(ui, label, converted, next.unit().decimals());
+        }
+    });
+}
+
+/// Says a number that changed away from the focus.
+fn announce_number(ui: &egui::Ui, label: &str, value: f64, decimals: usize) {
+    let number = Env::of(ui).units().number(value, 0..=decimals);
+    craft::ui::runtime::access::announce(ui.ctx(), format!("{label}: {number}"), craft::ui::runtime::access::Politeness::Polite);
+}
+
+/// Units & Rulers › Point/Pica Size (#26003): one radio button for each size, under the labels the dropdown had.
+fn point_size_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let mut size: prefs::PointSize = draft.get(POINT_SIZE).unwrap_or_default();
+    let before = size;
+    RadioGroup::new(tl!("Point/Pica Size"), Bind::bound(&mut size)).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            for (value, label) in [
+                (prefs::PointSize::PostScript, Word::keyed("setting.unitsAndRulers.pointSize.postScript", "PostScript (72 points/inch)")),
+                (prefs::PointSize::Traditional, Word::keyed("setting.unitsAndRulers.pointSize.traditional", "Traditional (72.27 points/inch)")),
+            ] {
+                Radio::new(value).label(label).tooltip(tl!("Pica size definition")).show(ui);
+            }
+        });
+    });
+    if size != before {
+        draft.set(POINT_SIZE, &size);
+        // The same points are another length now, which can be more than Width's unit allows.
+        let unit: prefs::ColumnUnit = draft.get(COLUMN_WIDTH_UNIT).unwrap_or_default();
+        let highest = unit.width_range().1;
+        let highest_points = unit.to_points(highest, size.per_inch());
+        if draft.get::<f64>(COLUMN_WIDTH).is_some_and(|points| points > highest_points) {
+            draft.set(COLUMN_WIDTH, &highest_points);
+            announce_number(ui, tl!("Width"), highest, unit.unit().decimals());
+        }
+    }
+}
+
 fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, range: (f64, f64), decimals: usize) -> Option<f64> {
-    ranged_number(ui, label, value, range, decimals, decimals..=decimals)
+    ranged_number(ui, label, value, range, decimals, decimals..=decimals, None)
 }
 
 fn ranged_number(
@@ -875,16 +989,21 @@ fn ranged_number(
     (lo, hi): (f64, f64),
     decimals: usize,
     alert_decimals: std::ops::RangeInclusive<usize>,
+    tip: Option<&str>,
 ) -> Option<f64> {
     let env = Env::of(ui);
     let units = env.units();
     let integer = decimals == 0;
-    let shown = NumberField::new(label.to_owned(), Bind::given(Some(value)))
+    let field = NumberField::new(label.to_owned(), Bind::given(Some(value)))
         .range(lo..=hi)
         .step(1.0)
         .whole_only(integer)
-        .codec(NumberCodec::new(units.reader(None), decimals))
-        .show(ui);
+        .codec(NumberCodec::new(units.reader(None), decimals));
+    let field = match tip {
+        Some(tip) => field.tooltip(tip.to_owned()),
+        None => field,
+    };
+    let shown = field.show(ui);
     if shown.out_of_range.is_some() {
         let text = env.words::<TextWords>();
         let template = if integer { &text.range_integer } else { &text.range_number };
@@ -1469,6 +1588,192 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     help(ui, tl!("Applies at next launch."));
 }
 
+/// The save dialog History Log has asked for, and why the last one made no file. It is kept with the pass that last
+/// drew the group, where the window can reach it: while a dialog is out Preferences takes no input
+/// ([`PrefsCustom::nested_open`]), and [`drop_stray_log_file_pick`] forgets one whose group is gone.
+#[derive(Clone, Default)]
+struct LogFilePick {
+    ticket: Option<craft::host::PickId>,
+    failed: Option<String>,
+    drawn: u64,
+}
+
+fn log_file_pick_id() -> egui::Id {
+    egui::Id::unique("photocraft.prefs.history_log_file_pick")
+}
+
+fn log_file_pick(ctx: &egui::Context) -> LogFilePick {
+    ctx.data(|data| data.get_temp::<LogFilePick>(log_file_pick_id())).unwrap_or_default()
+}
+
+/// Whether History Log's save dialog is out and unanswered.
+fn log_file_pick_open(ctx: &egui::Context) -> bool {
+    log_file_pick(ctx).ticket.is_some()
+}
+
+/// What a control client is told when it writes the draft while History Log's save dialog is out: the window takes
+/// no input then, and neither does the draft, so the answer lands on the choice that asked for it.
+pub(super) fn log_file_pick_refusal(ctx: &egui::Context) -> Option<&'static str> {
+    log_file_pick_open(ctx).then(|| tl!("Close the save dialog first."))
+}
+
+/// Forgets History Log's save dialog once nothing can take its answer: Preferences closed or drawing another page
+/// (`page_shown` false; automation can change the page or the search while the dialog is out), or the group stopped
+/// being drawn. The file service then cancels the dialog and writes no file for it, and the group's notice goes with
+/// it. `true` when a dialog was dropped unanswered: the caller puts a draft left without a file back to Metadata
+/// ([`log_destination_needs_file`]).
+pub(super) fn drop_stray_log_file_pick(ctx: &egui::Context, files: &dyn craft::host::Files, page_shown: bool) -> bool {
+    let pick = log_file_pick(ctx);
+    if pick.ticket.is_none() && pick.failed.is_none() {
+        return false;
+    }
+    if page_shown && pick.drawn + 2 >= ctx.cumulative_pass_nr() {
+        return false;
+    }
+    if let Some(ticket) = pick.ticket {
+        files.forget(ticket);
+    }
+    ctx.data_mut(|data| data.remove_temp::<LogFilePick>(log_file_pick_id()));
+    pick.ticket.is_some()
+}
+
+/// Puts the destination back to Metadata while no file is chosen, so a file destination never stays without a file:
+/// after a save dialog's answer, and after one dropped unanswered.
+pub(super) fn log_destination_needs_file(draft: &mut SettingsDraft) {
+    if draft.get::<String>(HISTORY_LOG_FILE).unwrap_or_default().is_empty() {
+        draft.set(HISTORY_LOG_DESTINATION, &"metadata".to_string());
+    }
+}
+
+/// The save dialog for the History Log file (#25940): `PhotoCraft Edit Log.txt`, of type Log (*.txt), starting in the
+/// last save folder while History Log has no folder of its own. The file service writes the empty file, after its
+/// replace question for an existing one, so the chosen file is there and empty once the answer arrives.
+fn log_file_request(files: &dyn craft::host::Files) -> craft::host::PickRequest {
+    let name = crate::i18n::fmt(tl!("{app} Edit Log"), &[("app", "PhotoCraft")]);
+    let request = craft::host::PickRequest::save("historyLog").file_name(format!("{name}.txt")).filter(tl!("Log (*.txt)"), &["txt"]).suggested_extension("txt");
+    match files.last_folder("document") {
+        Some(folder) => request.default_directory(folder),
+        None => request,
+    }
+}
+
+/// The Edit Log Items choices, labelled in the language the window is drawn in.
+fn log_detail_options() -> Vec<(String, String)> {
+    choices_of(HISTORY_LOG_DETAIL).into_iter().map(|(id, label)| (id, crate::i18n::t(&label).to_owned())).collect()
+}
+
+/// The labels [`history_log_group`] draws. The group stands in for the page's generated rows, so Search finds the page
+/// by a setting only through these words (and its title). Keep them in step with the group; they are looked up by
+/// their English text, as `tl!` does, so a translated query finds the page too.
+pub(super) const HISTORY_LOG_SEARCH_WORDS: &[Word] = &[
+    Word::plain("Save Log Items To"),
+    Word::plain("Metadata"),
+    Word::plain("Text File"),
+    Word::plain("Both"),
+    Word::plain("Choose…"),
+    Word::plain("Edit Log Items"),
+    Word::plain("Sessions only"),
+    Word::plain("Concise"),
+    Word::plain("Detailed"),
+];
+
+/// Preferences › History Log (#25940), the reference application's one group: its title is the History Log check box,
+/// and inside it "Save Log Items To:" with the Metadata / Text File / Both radios, Choose… and the chosen path beside
+/// them, a separator, and Edit Log Items. Off greys the whole body (the choices stay shown); Metadata greys Choose… and
+/// the path. Text File or Both with no path asks for the file at once; with a path, only Choose… asks. While no path
+/// is set, anything but a saved file the app can name puts the radio back to Metadata, so a file destination never
+/// stays without a file; the reason shows under the radios unless the user cancelled. A host that can't pick paths
+/// (the web build) offers Metadata only. The path is stored as the file service answered it.
+fn history_log_group(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let was_on: bool = draft.get(HISTORY_LOG_ENABLED).unwrap_or(false);
+    let mut on = was_on;
+    GroupBox::new(tl!("History Log"), Some(Bind::bound(&mut on))).show(ui, |ui, cx| {
+        let host = cx.env.host().cloned();
+        let can_pick = host.as_ref().is_some_and(|host| host.files().can_pick());
+        let mut pick = log_file_pick(ui.ctx());
+        if let Some(ticket) = pick.ticket
+            && let Some(answer) = cx.take_pick_answer(ticket)
+        {
+            pick.ticket = None;
+            pick.failed = match answer {
+                craft::host::Picked::Saved { path, .. } => match crate::file_open::path_text(&path, true) {
+                    Ok(path) => {
+                        draft.set(HISTORY_LOG_FILE, &path);
+                        None
+                    }
+                    Err(unnamed) => Some(unnamed),
+                },
+                craft::host::Picked::Failed(error) | craft::host::Picked::Unavailable(error) => {
+                    Some(crate::i18n::fmt(tl!("The log file could not be created: {error}"), &[("error", &error)]))
+                }
+                _ => None,
+            };
+            log_destination_needs_file(draft);
+        }
+        let destination: String = draft.get(HISTORY_LOG_DESTINATION).unwrap_or_else(|| "metadata".to_string());
+        let path: String = draft.get(HISTORY_LOG_FILE).unwrap_or_default();
+        let mut ask = false;
+        Text::new(tl!("Save Log Items To:")).show(ui);
+        Row::new().show(ui, |ui, _| {
+            // The radios are one group of their own: a group that held Choose… would take it out of the Tab order. So
+            // Choose… and the path stand beside the group, as far down as Text File is.
+            let mut drop = 0.0;
+            let group = RadioGroup::new(tl!("Save Log Items To"), Bind::given(destination.clone())).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    let first = Radio::new("metadata".to_string()).label(tl!("Metadata")).show(ui);
+                    let second = Radio::new("textFile".to_string()).label(tl!("Text File")).enabled(can_pick).show(ui);
+                    drop = second.rect.top() - first.rect.top();
+                    Radio::new("both".to_string()).label(tl!("Both")).enabled(can_pick).show(ui);
+                });
+            });
+            let mut shown = destination.clone();
+            if let Some(picked) = group.output.value().cloned()
+                && picked != destination
+            {
+                draft.set(HISTORY_LOG_DESTINATION, &picked);
+                ask |= picked != "metadata" && path.is_empty();
+                shown = picked;
+            }
+            Stack::new().gap(Gap::None).show(ui, |ui, _| {
+                ui.add_space(drop);
+                Row::new().enabled(can_pick && shown != "metadata").show(ui, |ui, _| {
+                    ask |= Button::new(tl!("Choose…")).show(ui).clicked();
+                    if !path.is_empty() {
+                        Text::new(path.clone()).role(TypeRole::Caption).elide(Elide::Middle).show(ui);
+                    }
+                });
+            });
+        });
+        if ask && let Some(host) = &host {
+            let files = host.files();
+            if let Some(old) = pick.ticket {
+                files.forget(old);
+            }
+            pick.ticket = Some(files.save(log_file_request(files), Vec::new()));
+            pick.failed = None;
+        }
+        if let Some(reason) = pick.failed.clone() {
+            Notice::new(Tone::Bad, Label::from(reason)).layout(NoticeLayout::Inline).show(ui);
+        }
+        if pick.ticket.is_some() || pick.failed.is_some() {
+            pick.drawn = ui.ctx().cumulative_pass_nr();
+            ui.data_mut(|data| data.insert_temp(log_file_pick_id(), pick));
+        } else {
+            ui.data_mut(|data| data.remove_temp::<LogFilePick>(log_file_pick_id()));
+        }
+        Divider::horizontal().show(ui);
+        let detail: String = draft.get(HISTORY_LOG_DETAIL).unwrap_or_else(|| "concise".to_string());
+        if let Some(next) = choose(ui, tl!("Edit Log Items"), "history-log-detail", detail.clone(), &log_detail_options())
+            && next != detail
+        {
+            draft.set(HISTORY_LOG_DETAIL, &next);
+        }
+    });
+    if on != was_on {
+        draft.set(HISTORY_LOG_ENABLED, &on);
+    }
+}
+
 /// An enabled disk may be unticked only while another entry stays enabled, so spilling is not switched off by accident.
 fn scratch_disk_may_untick(disks: &[Value]) -> bool {
     disks.iter().filter(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(false)).count() > 1
@@ -1928,3 +2233,7 @@ mod select_custom_canvas_color_tests;
 #[cfg(test)]
 #[path = "transparency_gamut_page_tests.rs"]
 mod transparency_gamut_page_tests;
+
+#[cfg(test)]
+#[path = "history_log_page_tests.rs"]
+mod history_log_page_tests;

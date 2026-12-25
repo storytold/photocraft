@@ -27,11 +27,15 @@ mod digits;
 #[cfg(test)]
 mod digits_tests;
 mod embolden;
+#[cfg(test)]
+mod first_baseline_tests;
 // The EngineData syntax of type layers is PSD format code: it lives in craft-psd.
 pub use craft_psd::engine_data;
 pub mod font_class;
 pub mod fonts;
 pub mod glyphs;
+#[cfg(test)]
+mod justify_all_tests;
 pub mod layout;
 pub mod match_font;
 #[cfg(test)]
@@ -416,6 +420,8 @@ mod baseline_shift_caret_tests;
 mod block_tests;
 #[cfg(test)]
 mod color_tests;
+#[cfg(test)]
+mod hyphen_tests;
 #[cfg(test)]
 mod list_marker_tests;
 #[cfg(test)]

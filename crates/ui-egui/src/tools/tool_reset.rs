@@ -10,10 +10,10 @@
 //! `{"confirmed": true}` skips it, for agents that already asked.
 //!
 //! What a tool's options are: [`ToolOptions`] is one struct, not one per tool, and a few fields
-//! are shared by the tools that show them (Tolerance, Anti-alias and Contiguous by the Magic Wand,
-//! Paint Bucket and Magic Eraser; Feather by the marquees and lassos; Strength by Blur, Sharpen and
-//! Smudge). Resetting one of those tools resets the shared field too. Sample All Layers is kept per
-//! tool, as in Photoshop, so resetting a tool resets only its own.
+//! are shared by the tools that show them (Feather and Anti-alias by the marquees and lassos;
+//! Strength by Blur, Sharpen and Smudge). Resetting one of those tools resets the shared field too.
+//! Sample All Layers is kept per tool, and so are the Tolerance, Anti-alias and Contiguous of the
+//! Magic Wand, Paint Bucket and Magic Eraser (#27099): resetting a tool resets only its own.
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
@@ -277,6 +277,10 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         (align_edges) => {
             "useAlignedRendering"
         };
+        // The marquees' and lassos' shared Anti-alias: `ToolOptions::anti_alias` says why (#27099).
+        (anti_alias) => {
+            "selection_anti_alias"
+        };
         ($f:ident) => {
             stringify!($f)
         };
@@ -305,7 +309,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::SingleRowMarquee | Tool::SingleColumnMarquee => reset!(feather),
         Tool::Lasso | Tool::PolygonLasso => reset!(feather, anti_alias),
         Tool::MagneticLasso => reset!(feather, anti_alias, magnetic),
-        Tool::MagicWand => reset!(tolerance, anti_alias, contiguous, magic_wand_sample_size),
+        Tool::MagicWand => reset!(magic_wand_tolerance, magic_wand_anti_alias, magic_wand_contiguous, magic_wand_sample_size),
         Tool::QuickSelection => reset!(enhance_edge, quick_selection_mode),
         // Reset Tool restoring the Overlay Options Opacity is measured (0 back to 32 %); whether it
         // restores Color, Outline, the Show Overlay radios and Show all objects is not (#12860), so
@@ -336,7 +340,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),
         Tool::BackgroundEraser => reset!(bg_sampling, bg_limits, bg_tolerance, bg_protect_fg, bg_tolerance_control),
         Tool::ColorReplacement => reset!(cr_mode, cr_sampling, cr_limits, cr_tolerance, cr_anti_alias, cr_tolerance_control),
-        Tool::MagicEraser => reset!(tolerance, anti_alias, contiguous, magic_eraser_opacity),
+        Tool::MagicEraser => reset!(magic_eraser_tolerance, magic_eraser_anti_alias, magic_eraser_contiguous, magic_eraser_opacity),
         Tool::Gradient => reset!(
             gradient_style,
             gradient_reverse,
@@ -348,7 +352,9 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             gradient_transparency,
             fill_opacity
         ),
-        Tool::PaintBucket => reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, tolerance, anti_alias, contiguous),
+        Tool::PaintBucket => {
+            reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, bucket_tolerance, bucket_anti_alias, bucket_contiguous)
+        }
         Tool::OutlineFill => reset!(
             outline_fill_blend_mode,
             outline_fill_clear,
@@ -370,7 +376,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Zoom => reset!(zoom_scrubby, zoom_in, zoom_all_windows),
         Tool::Hand => reset!(hand_scroll_all),
         Tool::RotateView => reset!(rotate_all_windows),
-        Tool::SpotHealing => reset!(spot_type),
+        Tool::SpotHealing => reset!(spot_type, spot_mode),
         Tool::Healing => reset!(healing_aligned, clone_sample, healing_ignore_adjustments, healing_replace, healing_source, healing_pattern),
         Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
         Tool::ContentAwareMove => reset!(cam_mode, cam_structure, cam_color, cam_transform_on_drop),

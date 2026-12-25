@@ -154,10 +154,14 @@ pub fn windows_palette() -> Vec<Rgb8> {
     v
 }
 
-/// Up to `n` colours on an equal-step RGB grid.
+/// Up to `n` colours on an equal-step RGB grid; below 8, where no grid fits, black and white.
+/// A level that falls halfway between two values takes the lower one (the middle is 7f).
 pub fn uniform_palette(n: usize) -> Vec<Rgb8> {
-    let k = ((n as f32).cbrt().floor() as usize).max(2);
-    let lv = |i: usize| ((i as f32 / (k - 1) as f32) * 255.0).round() as u8;
+    if n < 8 {
+        return vec![[0, 0, 0], [255, 255, 255]];
+    }
+    let k = (n as f32).cbrt().floor() as usize;
+    let lv = |i: usize| ((i * 510 + k - 2) / (2 * (k - 1))) as u8;
     let mut v = Vec::with_capacity(k * k * k);
     for r in 0..k {
         for g in 0..k {
@@ -440,6 +444,8 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
         PaletteKind::SystemMac => mac_palette(),
         PaletteKind::SystemWindows => windows_palette(),
         PaletteKind::Web => web_palette(),
+        // Too few colours for a cube. An image with clear pixels keeps the start of the cube of eight.
+        PaletteKind::Uniform if colors < 8 && px.iter().all(|p| p[3] >= 0.5) => uniform_palette(colors),
         PaletteKind::Uniform => uniform_palette(room.max(8)),
         PaletteKind::Adaptive => {
             if hist.len() <= room {
@@ -623,6 +629,9 @@ pub enum BitmapMethod {
     Threshold,
     Pattern,
     Diffusion,
+    /// Error diffusion over tones roughened by seeded noise, so flat areas come out grainy
+    /// instead of in regular worms and checkerboards. Black and white are not roughened.
+    GrainDiffusion,
     /// Halftone screen: lines per pixel-cell size, angle in degrees, dot shape.
     Halftone {
         cell: f32,
@@ -690,6 +699,8 @@ enum StripKind<'a> {
     /// Floyd–Steinberg: the error each pixel of the last converted row passes down.
     Diffusion {
         errs: Vec<f32>,
+        /// Peak-to-peak noise added to the grays before diffusing; 0 is plain Floyd–Steinberg.
+        grain: f32,
     },
     /// The spot function's values over a cell, sorted (its CDF ranks coverage by tone).
     Halftone {
@@ -712,7 +723,8 @@ impl<'a> BitmapStrips<'a> {
         let kind = match method {
             BitmapMethod::Threshold => StripKind::Threshold,
             BitmapMethod::Pattern => StripKind::Pattern,
-            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new() },
+            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new(), grain: 0.0 },
+            BitmapMethod::GrainDiffusion => StripKind::Diffusion { errs: Vec::new(), grain: DIFFUSION_GRAIN },
             BitmapMethod::Halftone { cell, angle, shape } => {
                 let (sin, cos) = angle.to_radians().sin_cos();
                 // Rank the spot function over the cell so coverage is proportional to the tone.
@@ -754,7 +766,19 @@ impl<'a> BitmapStrips<'a> {
                     *v = if *v > bayer8(x, y0 + r) + 0.5 { 1.0 } else { 0.0 };
                 }
             }),
-            StripKind::Diffusion { errs } => {
+            StripKind::Diffusion { errs, grain } => {
+                let grain = *grain;
+                if grain > 0.0 {
+                    // Seeded by image position, so strips join without a seam.
+                    crate::par::chunks_mut(gray, w, par, |r, row| {
+                        for (x, v) in row.iter_mut().enumerate() {
+                            // The margin keeps a white that rounds to just under 1 solid.
+                            if *v > 1e-4 && *v < 1.0 - 1e-4 {
+                                *v += (hash01(x, y0 + r, 11) - 0.5) * grain;
+                            }
+                        }
+                    });
+                }
                 // The previous strip's last row passes its error down to this strip's first.
                 let first = w.min(gray.len());
                 pass_down(errs, gray.get_mut(..first).unwrap_or_default());
@@ -796,6 +820,9 @@ impl<'a> BitmapStrips<'a> {
         }
     }
 }
+
+/// How much noise [`BitmapMethod::GrainDiffusion`] adds, peak to peak (gray 0..=1).
+const DIFFUSION_GRAIN: f32 = 0.5;
 
 /// One Floyd–Steinberg row, in place: each pixel takes its error from the left (7/16), and
 /// `errs` gets the error it passes down to the next row ([`pass_down`]).
@@ -886,5 +913,13 @@ pub fn to_bitmap_custom(gray: &mut [f32], w: usize, map: &[f32], mw: usize, mh: 
 #[cfg(test)]
 #[path = "quantize_forced_order_tests.rs"]
 mod forced_order_tests;
+
+#[cfg(test)]
+#[path = "quantize_diffusion_noise_tests.rs"]
+mod diffusion_noise_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "quantize_uniform_levels_tests.rs"]
+mod uniform_levels_tests;

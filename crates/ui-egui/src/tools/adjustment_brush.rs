@@ -13,7 +13,7 @@ use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
 use craft::ui::display::Divider;
 use craft::ui::pickers::Select;
-use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT};
+use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT, NO_MASK_ERROR};
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
 use serde_json::json;
 
@@ -35,14 +35,17 @@ pub fn kind(app: &PhotocraftApp) -> &'static str {
     }
 }
 
-/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443).
+/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443, in Lab #28455).
 fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
     use photocraft_doc::{ColorMode, SampleType};
 
     let st = app.session.active()?;
     let (mode, depth) = (st.doc.mode, st.doc.depth);
     let stored = stored_kind(app);
-    let measured = matches!((stored, mode, depth), ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32));
+    let measured = matches!(
+        (stored, mode, depth),
+        ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32) | ("colorVibrance", ColorMode::Lab, _)
+    );
     (measured && !ab::enabled_in(stored, mode, depth)).then_some(stored)
 }
 
@@ -221,6 +224,10 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         }
         Err(e) if e.contains(INDEXED_ALERT) => {
             let _ = crate::dialogs::alerts::alert(app, indexed_alert());
+        }
+        Err(e) if e.contains(NO_MASK_ERROR) => {
+            app.ui.status = tl!("The active adjustment layer has no layer mask to paint on. Add a layer mask first.").into();
+            app.ui.status_error = true;
         }
         Err(e) => {
             app.ui.status = e;
@@ -443,6 +450,10 @@ mod adjustment_brush_choose_rect_tests;
 #[cfg(test)]
 #[path = "../adjustment_brush_tool_tests.rs"]
 mod adjustment_brush_tool_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_greyed_in_lab_tests.rs"]
+mod adjustment_brush_greyed_in_lab_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_greyed_entry_tests.rs"]

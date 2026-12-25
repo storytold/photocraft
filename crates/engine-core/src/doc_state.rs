@@ -70,8 +70,8 @@ pub struct DocState {
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683), and the change to the view redo makes again. View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::RedoView>)>,
+    /// states New Channel or Calculations started from and made (#14683), and the changes to the view redo makes again, in order. View state, not history.
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Vec<channel_cmds::RedoView>)>,
     /// The painting symmetry of the history states a step that changed it started from or made:
     /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
     /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
@@ -835,6 +835,8 @@ pub struct CopiedStyle {
     /// The patterns its effects use (texture, pattern overlay, pattern stroke): Paste Layer Style
     /// adds the ones the target document lacks, so the effects there still find them.
     pub patterns: Vec<photocraft_doc::Pattern>,
+    /// The resolution of the document it was copied in: Paste Layer Style keeps the printed size of the effects.
+    pub resolution_dpi: f32,
 }
 
 /// Copy Shape Attributes (#18487): a shape layer's fill and stroke, each `None` when it had none (pasting that

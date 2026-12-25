@@ -748,7 +748,8 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let moved = shifted(&clip.surface, dx, dy);
     let target = PixelFormat::new(fmt.mode, fmt.sample, true);
     let surf = if moved.format() == target { moved } else { moved.convert(target) };
-    let id = s.edit("Paste", |doc, active| {
+    // Paste in Place names its step after itself, as the reference does (#29685).
+    let id = s.edit(if in_place { "Paste in Place" } else { "Paste" }, |doc, active| {
         let mut l = Layer::raster(doc.next_layer_name("Layer"), target);
         *crate::pixels_mut(&mut l)? = surf;
         let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
@@ -803,7 +804,13 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     // A copied smart object may name a PSD-embedded linked file; land its `lnk` block too (#3584).
     let linked = linked_to_land(&d.doc, &copies, "paste")?;
     let styles = std::mem::take(&mut copies.text_styles);
-    let (id, pasted) = s.edit("Paste", |doc, active| {
+    // One whole pixel or type layer (the Background too) lands as "Duplicate Layer", as in the reference, with Paste
+    // and Paste in Place alike (#29650). A group, several layers and the kinds not measured keep "Paste".
+    let label = match copies.layers.as_slice() {
+        [only] if matches!(only.content, LayerContent::Raster(_) | LayerContent::Text(_)) => "Duplicate Layer",
+        _ => "Paste",
+    };
+    let (id, pasted) = s.edit(label, |doc, active| {
         doc.patterns.extend(patterns);
         crate::layer_copy_cmds::land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
@@ -899,7 +906,7 @@ pub(crate) fn shifted(surface: &Surface, dx: i32, dy: i32) -> Surface {
 /// Paste into the targeted layer mask, alpha channel or Quick Mask (`"target"`) instead of as a
 /// new layer (Photoshop, #1035): the pasted pixels' luminosity, placed as a paste places them
 /// (into a mask on another artboard too), over what was there. Their transparency, and `limit` (Paste Into / Outside), let it show
-/// through. One history step.
+/// through. The pasted pixels end up selected (#29072). One history step.
 pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit: Option<&Surface>, label: &str) -> Result<Value> {
     crate::allocation::checkpoint("pasting pixels")?;
     let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
@@ -915,6 +922,7 @@ pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit:
     let (dx, dy) = shift.unwrap_or_else(|| paste_offset(&clip, d.doc.id, canvas, p, in_place));
     let src = shifted(&clip.surface, dx, dy);
     let area = src.content_bounds().intersect(&canvas);
+    let pasted = crate::channel_clip::pasted_selection(&src, area)?;
     s.edit(label, |doc, _| {
         // A spot channel stores ink: the paste goes over its tone, then back to ink (#5787).
         let spot = crate::channel_cmds::is_spot_target(doc, p);
@@ -927,7 +935,7 @@ pub(crate) fn paste_to_target(s: &mut Session, p: &Value, in_place: bool, limit:
             crate::channel_cmds::invert_region(surf, area)?;
         }
         surf.prune();
-        doc.selection = None;
+        doc.selection = pasted;
         Ok(())
     })?;
     Ok(json!({"target": p.get("target"), "offset": [dx, dy]}))
@@ -998,7 +1006,15 @@ fn layer_via(s: &mut Session, cut: bool) -> Result<Value> {
         if cut {
             clear_selected(doc, id, bg)?;
         }
+        let source = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let mut l = Layer::raster(doc.next_layer_name("Layer"), clip.surface.format());
+        if has_sel {
+            l.opacity = source.opacity;
+            l.blend = source.blend;
+        }
+        if !cut {
+            l.effects = source.effects.clone();
+        }
         *crate::pixels_mut(&mut l)? = clip.surface;
         let nid = crate::layer_place::insert_new(doc, Some(id), l, crate::layer_place::Place::Above);
         *active = Some(nid);
@@ -1182,10 +1198,12 @@ pub fn legacy_toggle_label(s: &Session) -> String {
     }
 }
 
-/// Edit › Transform › Again: replay the last `edit.transform` on the selected layers (#6501).
+/// Edit › Transform › Again: replay the last `edit.transform` on the selected layers (#6501). Unlike
+/// the box it takes the Background along, as a normal layer (#28318).
 fn transform_again(s: &mut Session) -> Result<Value> {
     let ids = s.active().map(crate::transform_cmds::selection_targets).unwrap_or_default();
-    let mut p = transform_again_params(s, &ids)?;
+    let mut p = transform_again_params(s, &ids, true)?;
+    p["withBackground"] = json!(true);
     p["stepName"] = json!(crate::transform_cmds::TRANSFORM_AGAIN);
     s.execute("edit.transform", p)
 }
@@ -1195,7 +1213,7 @@ fn transform_again(s: &mut Session) -> Result<Value> {
 /// (#352). The transform is worked out before anything changes, so a refusal leaves no copy.
 fn transform_again_copy(s: &mut Session) -> Result<Value> {
     let id = active_id(s)?;
-    let p = transform_again_params(s, &[id])?;
+    let p = transform_again_params(s, &[id], false)?;
     let journal = s.journal.len();
     // The steps are recorded (Again on a Copy is not replayable itself): with one layer selected,
     // "duplicate the current layer" plays back on any document, a layer id only on this one.
@@ -1261,8 +1279,9 @@ fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_a
 }
 
 /// The `edit.transform` params that repeat the last transform on the layers `ids` (their frame
-/// together is the box it starts from).
-fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
+/// together is the box it starts from). `with_background`: the Background may come along
+/// ([`crate::transform_cmds::again_with_background`]), and the frame is then of whole layers.
+fn transform_again_params(s: &Session, ids: &[LayerId], with_background: bool) -> Result<Value> {
     let last = last_transform(s)?;
     let (rect, quad) = (last.get("rect"), last.get("quad"));
     let mut p = json!({});
@@ -1275,7 +1294,10 @@ fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
             let h = transform_again_homography(r, q)?;
             let d = s.active().ok_or(EngineError::NoDocument)?;
             d.doc.layer(active_id(s)?).ok_or(EngineError::Other("no active layer".into()))?;
-            let b = crate::transform_cmds::transform_bounds_of(&d.doc, ids);
+            let b = match with_background.then(|| crate::transform_cmds::again_with_background(&d.doc, ids)).flatten() {
+                Some(all) => crate::transform_cmds::whole_bounds_of(&d.doc, &all),
+                None => crate::transform_cmds::transform_bounds_of(&d.doc, ids),
+            };
             if b.is_empty() {
                 return Err(EngineError::Other("nothing to transform".into()));
             }
@@ -1650,6 +1672,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "edit_paste_history_name_tests.rs"]
+mod edit_paste_history_name_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1661,9 +1687,21 @@ mod flatten_history_match_tests;
 mod layer_via_cut_locked_group_tests;
 
 #[cfg(test)]
+#[path = "transform_again_background_among_tests.rs"]
+mod transform_again_background_among_tests;
+
+#[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
 
 #[cfg(test)]
 #[path = "layer_new_special_modes_tests.rs"]
 mod layer_new_special_modes_tests;
+
+#[cfg(test)]
+#[path = "edit_paste_special_history_tests.rs"]
+mod edit_paste_special_history_tests;
+
+#[cfg(test)]
+#[path = "layer_via_appearance_tests.rs"]
+mod layer_via_appearance_tests;

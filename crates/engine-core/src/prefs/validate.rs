@@ -1,6 +1,6 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
-    AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ControlColor,
+    AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ColumnUnit, ControlColor,
     ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail,
     OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
     RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity,
@@ -163,6 +163,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "unitsAndRulers.rulers" | "guidesGridAndSlices.gridUnit" => Unit::NAMES,
         "unitsAndRulers.typeUnits" => TypeUnit::NAMES,
         "unitsAndRulers.pointSize" => PointSize::NAMES,
+        "unitsAndRulers.columnWidthUnit" | "unitsAndRulers.gutterUnit" => ColumnUnit::NAMES,
         "guidesGridAndSlices.guideStyle" | "guidesGridAndSlices.artboardGuideStyle" | "guidesGridAndSlices.inactiveArtboardGuideStyle" => GuideLineStyle::NAMES,
         "guidesGridAndSlices.gridStyle" => LineStyle::NAMES,
         "guidesGridAndSlices.pathOptionsColor" => PathOptionsColor::listed(),
@@ -318,6 +319,14 @@ pub fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
     {
         // Use the edit rules before deserialization can normalize the timing as saved data.
         check_value("tools.springLoadedTimingMs", timing)?;
+    }
+    if path == "general" {
+        // Use the edit rules before deserialization turns a stored Preserve Details into Bicubic Automatic. It would
+        // also take the section as a list of its values, which names no method to check.
+        let section = v.as_object().ok_or("`general` needs an object")?;
+        if let Some(method) = section.get("imageInterpolation") {
+            check_value("general.imageInterpolation", method)?;
+        }
     }
     if path == "performance"
         && let Some(size) = v.get("cacheTileSize")

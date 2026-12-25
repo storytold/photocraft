@@ -577,6 +577,35 @@ impl Default for Smoothing {
     }
 }
 
+/// A conversion into the colour a stroke's target takes, such as the grey the Pencil writes onto a mask.
+/// It is set once when a stroke's brush is prepared.
+#[derive(Clone)]
+pub struct TargetColor(std::sync::Arc<dyn Fn([f32; 4]) -> [f32; 4] + Send + Sync>);
+
+impl TargetColor {
+    /// `convert` takes and returns straight RGBA and must give the same result every time.
+    pub fn new(convert: impl Fn([f32; 4]) -> [f32; 4] + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(convert))
+    }
+
+    pub fn apply(&self, c: [f32; 4]) -> [f32; 4] {
+        (self.0)(c)
+    }
+}
+
+impl std::fmt::Debug for TargetColor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TargetColor")
+    }
+}
+
+/// Equal only to its own clones: two conversions can't be compared.
+impl PartialEq for TargetColor {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// A complete brush: tip shape, dynamics, and stroke-level options.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
@@ -621,6 +650,18 @@ pub struct BrushSettings {
     pub color_cmyk: Option<([f32; 3], [f32; 4])>,
     /// Background colour for Color Dynamics' foreground/background jitter.
     pub background: [f32; 4],
+    /// Transient: converts each Color Dynamics colour after `color` and `background` are mixed and
+    /// jittered as picked. Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[plain_data(assume = "a pure conversion that captures only immutable values, set once per stroke")]
+    pub target_color: Option<TargetColor>,
+    /// Transient: the stored value a colour takes, as equal R, G and B, for a stroke on one component of a Lab
+    /// or CMYK layer: no RGB colour gives those levels (#28557). See [`Self::stored_level`].
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[plain_data(assume = "a pure conversion that captures only immutable values, set once per stroke")]
+    pub component_level: Option<TargetColor>,
     /// Erase instead of paint.
     pub erase: bool,
     /// Paint beneath existing pixels; opaque pixels and transparency-locked layers are unchanged.
@@ -655,6 +696,10 @@ pub struct BrushSettings {
     /// the Brush in Indexed Color and Bitmap documents (#17557, #19259).
     #[serde(skip)]
     pub threshold_opacity: bool,
+    /// Pixels the stroke covers fully in Normal mode take [`photocraft_color::lab8`]'s stored levels in an 8-bit Lab
+    /// target (#28550). Set for the Pencil; the other tools were not measured.
+    #[serde(skip)]
+    pub lab8_levels: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -699,6 +744,8 @@ impl Default for BrushSettings {
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
             background: [1.0, 1.0, 1.0, 1.0],
+            target_color: None,
+            component_level: None,
             erase: false,
             behind: false,
             mode: BlendMode::Normal,
@@ -711,6 +758,7 @@ impl Default for BrushSettings {
             aliased: false,
             square: false,
             threshold_opacity: false,
+            lab8_levels: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
@@ -733,6 +781,18 @@ impl Default for BrushSettings {
 }
 
 impl BrushSettings {
+    /// `c` as the stroke's target takes it: converted by `target_color`, or unchanged without one.
+    pub fn on_target(&self, c: [f32; 4]) -> [f32; 4] {
+        self.target_color.as_ref().map_or(c, |t| t.apply(c))
+    }
+
+    /// The value (0..1) every colour component stores for `c` instead of its own, with `component_level` set and
+    /// a mode that mixes stored values (Normal, Dissolve, Behind). The other modes blend through RGB and take `c`.
+    pub fn stored_level(&self, c: [f32; 4]) -> Option<f32> {
+        let level = self.component_level.as_ref().filter(|_| matches!(self.mode, BlendMode::Normal | BlendMode::Dissolve))?;
+        Some(level.apply(c)[0])
+    }
+
     /// The brush tip's own name, apart from any preset name (#20184).
     ///
     /// Computed tips are Hard (hardness >= 50 %) or Soft, and Round or, below full roundness,
