@@ -31,6 +31,9 @@ use crate::{EngineError, Result, Session};
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
 mod convert_profile_same_tests;
+#[cfg(test)]
+#[path = "duotone_to_grayscale_tests.rs"]
+mod duotone_to_grayscale_tests;
 pub mod gradient_projection;
 mod profile_dither;
 #[cfg(test)]
@@ -1444,7 +1447,7 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
 
 /// Turns a Duotone document into the sRGB document it displays as: every gray pixel and colour
 /// value becomes its printed ink colour ([`Duotone::render`], sRGB like the inks), so converting
-/// to a colour mode keeps the inks' look, as Photoshop converts them to their equivalents.
+/// to a colour mode or with Image › Mode › Grayscale keeps the inks' look.
 /// Other documents (and Duotone without inks) are left alone.
 fn ink_duotone(doc: &mut Document) {
     if doc.mode != ColorMode::Duotone {
@@ -1489,10 +1492,23 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
     let mut dp = vec![0.0f32; ds];
     ink(&s.default_pixel(), &mut dp);
     let mut out = Surface::with_default(to, &dp);
-    let tiles: Vec<_> = s.tiles().map(|(c, t)| (*c, t.clone())).collect();
-    let inked: Vec<Vec<u8>> = tiles
+    // Each distinct tile is inked once; coordinates that share a tile (a filled background)
+    // share the inked one.
+    let mut distinct: Vec<std::sync::Arc<photocraft_raster::Tile>> = Vec::new();
+    let mut slot: std::collections::HashMap<*const photocraft_raster::Tile, usize> = std::collections::HashMap::new();
+    let tiles: Vec<(photocraft_geom::TileCoord, usize)> = s
+        .tiles()
+        .map(|(c, tile)| {
+            let i = *slot.entry(std::sync::Arc::as_ptr(tile)).or_insert_with(|| {
+                distinct.push(tile.clone());
+                distinct.len() - 1
+            });
+            (*c, i)
+        })
+        .collect();
+    let inked: Vec<Vec<u8>> = distinct
         .par_iter()
-        .map(|(_, t)| {
+        .map(|t| {
             let src = t.bytes();
             let n = src.len() / sf.bytes_per_pixel().max(1);
             let mut dst = vec![0u8; n * to.bytes_per_pixel()];
@@ -1509,10 +1525,23 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
             dst
         })
         .collect();
-    for ((c, _), bytes) in tiles.iter().zip(inked) {
-        let mut tile = out.tile_mut(*c).bytes_mut();
-        if tile.len() == bytes.len() {
-            tile.copy_from_slice(&bytes);
+    let shared: Vec<Option<std::sync::Arc<photocraft_raster::Tile>>> = inked
+        .iter()
+        .map(|bytes| {
+            let coord = photocraft_geom::TileCoord::new(0, 0);
+            let mut surface = Surface::new(to);
+            let mut tile = surface.tile_mut(coord).bytes_mut();
+            if tile.len() != bytes.len() {
+                return None;
+            }
+            tile.copy_from_slice(bytes);
+            drop(tile);
+            surface.tile(coord).cloned()
+        })
+        .collect();
+    for (coord, index) in tiles {
+        if let Some(Some(tile)) = shared.get(index) {
+            out.put_tiles([(coord, tile.clone())]);
         }
     }
     out
@@ -1619,6 +1648,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
                 flatten_for_conversion(doc, active, "image.mode.grayscale")?;
             } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
                 crate::image_cmds::discard_mode_vibrance(doc, active);
+            }
+            // Image › Mode › Grayscale grays the printed colours, not the gray under the inks (#29017).
+            // Done here because Convert to Profile and opening a file keep that gray.
+            if mode == ColorMode::Grayscale {
+                ink_duotone(doc);
             }
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         })?;
