@@ -404,11 +404,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 app.run("layer.new.artboard", params)
             }
             ArtboardEvent::Place { rect, .. } => {
-                if app.session.active().is_none() {
-                    continue;
-                }
+                let Some(st) = app.session.active() else { continue };
                 let r = xywh(pixel_edges(rect));
                 let mut params = json!({"rect": r, "exactFit": true});
+                // The first board takes the Background in, as a drawn one does (#33188). Only then: a recorded step with
+                // the param does not export as an action, and would convert the Background of the document it plays in.
+                if st.doc.artboards().is_empty() && st.doc.background().is_some() {
+                    params["takeBackground"] = json!(true);
+                }
                 // With no board selected the size is the tool option's, so the board keeps its preset name (the engine
                 // stores it, and with an explicit `rect` the rect still decides the size).
                 let preset = bar::preset_name(r[2], r[3]);
