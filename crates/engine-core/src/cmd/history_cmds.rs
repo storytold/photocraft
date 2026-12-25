@@ -30,6 +30,10 @@ pub struct Snapshot {
     pub name: String,
     pub doc: Arc<Document>,
     pub layers: LayerTarget,
+    /// The history state that was current when it was taken ([`photocraft_ops::History::current_id`]), `None`
+    /// when no state stands for it (a row an action folded away). It says where in the history the snapshot's
+    /// document sits when that document is not a state's own (a snapshot of the current layer).
+    pub state: Option<u64>,
 }
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -155,6 +159,7 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         doc.layers = vec![layer].into();
         (Arc::new(doc), LayerTarget { active: Some(id), selected: vec![id] })
     };
+    let state = st.history.current_id();
     let (doc, layers) = match from {
         "mergedLayers" => {
             let fmt = st.doc.pixel_format();
@@ -174,7 +179,7 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("replaceExisting").and_then(Value::as_bool) == Some(true) {
         st.snapshots_mut().retain(|snap| snap.name != name);
     }
-    st.snapshots_mut().push(Snapshot { id, name: name.clone(), doc, layers });
+    st.snapshots_mut().push(Snapshot { id, name: name.clone(), doc, layers, state: Some(state) });
     Ok(json!({ "snapshot": id, "name": name }))
 }
 

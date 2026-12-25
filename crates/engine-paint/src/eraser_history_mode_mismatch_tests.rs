@@ -32,3 +32,62 @@ fn erasing_from_before_or_after_a_mode_conversion() {
         assert!(s.active().unwrap().doc == before);
     }
 }
+
+// #28514: Erase to History tells a filter mask that was deleted from one never painted by the states the source was
+// made from, on its own branch of the history and also for a snapshot of the current layer.
+use crate::history_source::{MissingMask, eraser_source_lacks_mask};
+use photocraft_doc::LayerId;
+
+const FILL: fn() -> serde_json::Value = || json!({"contents": "color", "color": "#ffffff", "target": "filterMask"});
+
+/// A smart object with a smart filter and no filter mask yet.
+fn smart_session() -> (crate::Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    (s, id)
+}
+
+fn lacks(s: &crate::Session, id: LayerId) -> Option<MissingMask> {
+    eraser_source_lacks_mask(s.active().unwrap(), id, true)
+}
+
+fn set_source_to_current(s: &mut crate::Session) {
+    let row = s.active().unwrap().history.past_len();
+    s.execute("history.setSource", json!({"state": row})).unwrap();
+}
+
+#[test]
+fn a_painted_state_of_another_branch_is_not_a_deleted_mask() {
+    let (mut s, id) = smart_session();
+    s.execute("edit.fill", FILL()).unwrap();
+    assert!(s.undo());
+    s.active_mut().unwrap().history.non_linear = true;
+    // Made from the state without the mask, but listed after the painted one.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    set_source_to_current(&mut s);
+    assert_eq!(lacks(&s, id), None);
+    // The mask painted and deleted on this branch is told apart as before.
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    s.execute("edit.fill", FILL()).unwrap();
+    s.execute("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
+    set_source_to_current(&mut s);
+    assert_eq!(lacks(&s, id), Some(MissingMask::Mask));
+}
+
+#[test]
+fn a_snapshot_of_the_current_layer_keeps_where_the_mask_was_deleted() {
+    let (mut s, id) = smart_session();
+    let never = s.execute("history.newSnapshot", json!({"from": "currentLayer"})).unwrap()["snapshot"].clone();
+    s.execute("edit.fill", FILL()).unwrap();
+    s.execute("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
+    let deleted = s.execute("history.newSnapshot", json!({"from": "currentLayer"})).unwrap()["snapshot"].clone();
+    s.execute("history.setSource", json!({"snapshot": deleted})).unwrap();
+    assert_eq!(lacks(&s, id), Some(MissingMask::Mask));
+    s.execute("history.setSource", json!({"snapshot": never})).unwrap();
+    assert_eq!(lacks(&s, id), None);
+}

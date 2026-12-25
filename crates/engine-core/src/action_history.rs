@@ -239,6 +239,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
                 name: format!("{}: {}", group.name, source.label),
                 doc: source.doc,
                 layers: source.layers,
+                state: None,
             });
             if restore_on_clear_undo {
                 history.set_cleared_brush_snapshot(id);
