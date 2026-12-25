@@ -105,7 +105,8 @@ fn roman_at_target(app: &PhotocraftApp, chars: &[CharStyle]) -> Option<bool> {
 fn runs_at_target(app: &PhotocraftApp, preview: Option<&Document>) -> Option<TargetStyles> {
     let (layer, range) = target(app)?;
     let st = target_doc(app)?;
-    let doc = preview.filter(|doc| doc.id == st.doc.id).unwrap_or(&st.doc);
+    let preview = preview.filter(|doc| doc.id == st.doc.id);
+    let doc = preview.unwrap_or(&st.doc);
     if app.ui.text_edit.is_some() {
         if let Some([a, b]) = range {
             let t = text_layer(doc, LayerId(layer))?;
@@ -122,8 +123,12 @@ fn runs_at_target(app: &PhotocraftApp, preview: Option<&Document>) -> Option<Tar
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
         let (mut c, p) = styles_at_in(doc, app)?;
+        // The pending typing style was taken from the document, and a committed change drops it: a preview shows its own.
+        if preview.is_none() {
+            super::insertion_style::shown(app, &mut c);
+        }
         // At a caret the kerning is the pair before it.
-        if let Some((mode, kern)) = kerning_at(app) {
+        if let Some((mode, kern)) = kerning_at(app, doc) {
             c.kerning = mode;
             c.kern = kern;
         }
@@ -252,7 +257,7 @@ pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValue
     let (chars, _, roman) = target_styles_and_roman(app, None);
     let missing = fonts_missing(app, &chars);
     let mut values = shown_character_values(app, &chars, missing);
-    show_layer_toggles(app, &chars, &mut values);
+    show_layer_toggles(app, None, &chars, &mut values);
     (values, roman)
 }
 
@@ -283,22 +288,23 @@ pub(super) fn character_values_in(app: &PhotocraftApp, preview: Option<&Document
     let (chars, _) = target_styles_in(app, preview);
     let missing = fonts_missing(app, &chars);
     let mut v = shown_character_values(app, &chars, missing);
-    show_layer_toggles(app, &chars, &mut v);
+    show_layer_toggles(app, preview, &chars, &mut v);
     if v.style.is_none() && several_type_layers(app) {
         v.family = None;
     }
     v
 }
 
-/// Present the measured layer-selection toggles in the Character controls.
-fn show_layer_toggles(app: &PhotocraftApp, chars: &[CharStyle], values: &mut CharacterValues) {
+/// Present the measured layer-selection toggles in the Character controls, the layers read from `preview` when there is
+/// one.
+fn show_layer_toggles(app: &PhotocraftApp, preview: Option<&Document>, chars: &[CharStyle], values: &mut CharacterValues) {
     if !several_type_layers(app) {
         return;
     }
     values.faux_bold = Some(chars.iter().any(|c| c.faux_bold));
     values.faux_italic = Some(chars.iter().any(|c| c.faux_italic));
     values.underline = Some(chars.iter().any(|c| c.underline));
-    if layer_caps(app).is_some_and(|(caps, _)| caps == Caps::AllCaps) {
+    if layer_caps_in(app, preview).is_some_and(|(caps, _)| caps == Caps::AllCaps) {
         values.caps = Some(Caps::AllCaps);
     }
 }
@@ -541,11 +547,17 @@ fn ordinary_layer_selection(app: &PhotocraftApp) -> bool {
 /// Caps of the bottommost selected type layer's first run, and whether selected layers mix caps
 /// across any effective character run. Text edits keep their existing run-based display and toggle behavior.
 pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
+    layer_caps_in(app, None)
+}
+
+/// [`layer_caps`] with the selected layers read from `preview`, a preview of the active document, when there is one.
+fn layer_caps_in(app: &PhotocraftApp, preview: Option<&Document>) -> Option<(Caps, bool)> {
     if !ordinary_layer_selection(app) {
         return None;
     }
-    let targets = super::defaults::formatting_targets(app);
-    let mut caps = targets.iter().flat_map(|(t, _)| t.char_runs()).map(|run| run.style.caps);
+    let st = app.session.active()?;
+    let doc = preview.filter(|doc| doc.id == st.doc.id).unwrap_or(&st.doc);
+    let mut caps = st.selected_layers().iter().filter_map(|&id| text_layer(doc, id)).flat_map(|t| t.char_runs()).map(|run| run.style.caps);
     let first = caps.next()?;
     let shown = match first {
         photocraft_doc::text::Caps::Normal => Caps::Normal,
@@ -553,6 +565,24 @@ pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
         photocraft_doc::text::Caps::AllCaps => Caps::AllCaps,
     };
     Some((shown, caps.any(|value| value != first)))
+}
+
+/// Whether `preview` has the Japanese OpenType toggle `tag` (Kana, Roman Italics) on in the run the Type menu's
+/// checkmark reads: the first Japanese run, in target order, of what the toggle would write. `None` when `preview` is not
+/// of the target's document; `Some(false)` when that holds no Japanese run.
+pub(super) fn japanese_toggle_in(app: &PhotocraftApp, preview: Option<&Document>, tag: &str) -> Option<bool> {
+    let doc = preview.filter(|doc| target_doc(app).is_some_and(|st| st.doc.id == doc.id))?;
+    let range = target(app).and_then(|(_, range)| range);
+    // The layers `formatting_params` names, in its order.
+    let layers = match &app.ui.text_edit {
+        Some(ed) => vec![LayerId(ed.layer)],
+        None => app.session.active().map_or_else(Vec::new, |st| st.selected_layers().to_vec()),
+    };
+    let on = layers.into_iter().filter_map(|id| text_layer(doc, id)).find_map(|t| {
+        let [a, b] = range.unwrap_or([0, t.text.chars().count()]);
+        photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag)
+    });
+    Some(on.unwrap_or(false))
 }
 
 /// The bottommost selected type layer's anti-aliasing method for an ordinary multi-layer selection.

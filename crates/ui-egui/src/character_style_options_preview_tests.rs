@@ -220,3 +220,28 @@ fn automation_reads_and_sets_preview() {
     assert!(reply.get("error").is_some(), "only true and false: {reply}");
     assert!(!preview(&h));
 }
+
+#[test]
+fn preview_of_a_duotone_document_keeps_its_inks() {
+    let (mut h, layers, style) = window();
+    h.state_mut().run("image.mode.grayscale", json!({})).unwrap();
+    h.state_mut().run("image.mode.duotone", json!({"type": "monotone", "inks": [{"name": "Red", "color": "#ff0000"}]})).unwrap();
+    h.run_steps(4);
+    open(&mut h, style);
+    set(&mut h, "attrs", json!({"size_pt": 44.0}));
+    let (doc, _) = crate::canvas::display_doc(h.state_mut(), 0);
+    assert_eq!(layers.map(|layer| size_in(&doc, layer)), [44.0; 2], "the pending size");
+    assert_eq!(doc.layers.len(), document(&h).layers.len() + 1, "the ink layer is added");
+    assert!(matches!(doc.layers.last().unwrap().content, LayerContent::Adjustment(_)), "on top");
+}
+
+#[test]
+fn deleting_the_style_under_the_dialog_reports_no_error() {
+    let (mut h, _, style) = window();
+    open(&mut h, style);
+    set(&mut h, "attrs", json!({"size_pt": 44.0}));
+    h.state_mut().run("type.characterStyle.delete", json!({"id": style})).unwrap();
+    h.run_steps(4);
+    assert!(options_dialog::current(h.state()).is_none(), "the dialog is cancelled");
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+}

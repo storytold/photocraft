@@ -175,14 +175,17 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 }
 
 /// The `set` parameters whose look the canvas shows, with the document and whether they are a paragraph style's: the
-/// pending style of the options dialog and the open picker's colour. `None` while both are the document's own.
+/// pending style of the options dialog and the open picker's colour. `None` while both are the document's own. A dialog
+/// or picker whose target no longer holds shows nothing: it is cancelled only after the panels and canvas are drawn.
 fn shown(app: &PhotocraftApp) -> Option<(DocId, bool, Value)> {
-    let target = app.ui.type_panels.color_target.as_ref();
+    let target = app.ui.type_panels.color_target.as_ref().filter(|t| valid(app, t));
     let picked = target.and_then(|t| {
         let color = app.framework.dialogs.get_by_id::<ColorPickerDialog>(t.dialog)?.current()?.color;
         (!t.domain.same_rgb(color, t.color)).then(|| (t, t.color_params(color)))
     });
-    let pending = options_dialog::current(app).and_then(|open| Some((open.document(), false, open.shown_params()?)));
+    let pending = options_dialog::current(app)
+        .filter(|open| options_dialog::holds(app, open.document(), open.style()))
+        .and_then(|open| Some((open.document(), false, open.shown_params()?)));
     match (pending, picked) {
         (Some((document, paragraph, mut params)), Some((_, picked))) => {
             params["attrs"]["color"] = picked["attrs"]["color"].clone();
@@ -211,7 +214,7 @@ pub(crate) fn pending_doc(app: &mut PhotocraftApp) -> Option<Arc<Document>> {
     display_doc(app, active).map(|(doc, _)| doc)
 }
 
-/// CPU and GPU canvases use the same isolated document; unchanged frames reuse its Arc.
+/// CPU and GPU canvases use the same isolated document, a Duotone one through its inks; unchanged frames reuse its Arc.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let Some((document, paragraph, params)) = shown(app) else {
         app.text_style_preview = None;
@@ -220,7 +223,9 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let st = app.session.documents().get(idx).filter(|st| st.doc.id == document)?;
     let key = (egui::Id::unique((document.0, st.revision, paragraph, params.to_string())).value() & ((1 << 60) - 1)) | (1 << 60);
     if app.text_style_preview.as_ref().map(|p| p.key) != Some(key) {
-        let shown = photocraft_engine::type_styles_cmds::preview_options(&st.doc, &params, paragraph).map(Arc::new).map_err(|e| e.to_string());
+        let shown = photocraft_engine::type_styles_cmds::preview_options(&st.doc, &params, paragraph)
+            .map(|doc| Arc::new(photocraft_engine::mode_cmds::display_document(&doc).unwrap_or(doc)))
+            .map_err(|e| e.to_string());
         if let Err(error) = &shown {
             app.ui.status = error.clone();
             app.ui.status_error = true;

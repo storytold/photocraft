@@ -375,11 +375,16 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
     Ok(app.framework.dialogs.open(dialog))
 }
 
+/// Whether `document` is the active one and still has character style `style`: what an open dialog stands on.
+pub(super) fn holds(app: &PhotocraftApp, document: DocId, style: u32) -> bool {
+    app.session.active().is_some_and(|st| st.doc.id == document && st.doc.text_styles.char_style(style).is_some())
+}
+
 /// Once per pass before the host runs: hands the dialog the font picker's settings and the type unit, or cancels it
 /// when its document is no longer the active one or its style is gone.
 pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some((document, style)) = current(app).map(|open| (open.document, open.style())) else { return };
-    if !app.session.active().is_some_and(|st| st.doc.id == document && st.doc.text_styles.char_style(style).is_some()) {
+    if !holds(app, document, style) {
         app.framework.dialogs.cancel_by_id(ctx, dialog_id(KEY));
         return;
     }
