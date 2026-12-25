@@ -554,18 +554,20 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
 
 /// Edit › Menus as the menus apply it: the hidden items and submenus (submenu ids, "Edit > Paste Special", #14338)
 /// that can be hidden, and the colours while Show Menu Colors is on. A submenu's colour is for its own row
-/// ([`Customization::tint_submenus`]).
+/// ([`Customization::tint_submenus`]). A mark stored for a recent file's id has no effect: the id names a place in the
+/// list, so the mark would move to another file, and the Menus tab has no row to take it back (#27031).
 pub(crate) fn menu_customization(app: &PhotocraftApp) -> Customization {
     use photocraft_engine::prefs::MenuCustomization;
     let prefs = app.session.prefs();
     let path = |id: &String| MenuCustomization::submenu_path(id).map(|p| p.into_iter().map(str::to_owned).collect::<Vec<_>>());
-    let hideable = prefs.menus.hidden.iter().filter(|id| MenuCustomization::hideable(id));
+    let fixed = |id: &str| !id.starts_with("file.openRecent.");
+    let hideable = prefs.menus.hidden.iter().filter(|id| fixed(id) && MenuCustomization::hideable(id));
     let hidden = hideable.clone().filter(|id| path(id).is_none()).cloned();
     let hidden_submenus = hideable.filter_map(path);
     let mut colors = Vec::new();
     let mut submenu_colors = Vec::new();
     if prefs.interface.show_menu_colors {
-        for (id, name) in &prefs.menus.colors {
+        for (id, name) in prefs.menus.colors.iter().filter(|(id, _)| fixed(id)) {
             let Some(tint) = menu_tint(name) else { continue };
             match path(id) {
                 Some(path) => submenu_colors.push((path, tint.into())),
