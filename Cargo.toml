@@ -362,6 +362,8 @@ opt-level = 3
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 
 [patch.crates-io]
+# Stroker fixes for NaN outlines (kurbo 0.13 only; 0.11 stays on crates.io).
+kurbo = { git = "https://github.com/storytold/craft-libs", rev = "1e872cb47ad5b32bf2d2e3c5aa30e2b9eec913f3" }
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "1e872cb47ad5b32bf2d2e3c5aa30e2b9eec913f3" }
 hayro = { git = "https://github.com/storytold/craft-libs", rev = "1e872cb47ad5b32bf2d2e3c5aa30e2b9eec913f3" }
 hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "1e872cb47ad5b32bf2d2e3c5aa30e2b9eec913f3" }

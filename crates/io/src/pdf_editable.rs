@@ -1812,4 +1812,19 @@ mod tests {
         let imported = import_with_options_and_interrupt("thick-outline.pdf", &bytes, &options, &Interrupt::NONE).unwrap();
         assert!(children(&imported.document).iter().all(|l| matches!(l.content, LayerContent::Raster(_))));
     }
+
+    /// Guards the workspace's kurbo patch: without it these strokes have NaN outlines.
+    #[test]
+    fn degenerate_curves_stroke_to_finite_outlines() {
+        // A collinear cubic that runs back and forth, then a very small closed loop.
+        for svg in [
+            "M342.22660294061905,5 C342.22654190545893,5 342.22660294061905,5 342.22654190545893,5",
+            "M10,10 C10.0000001,10 10.0000001,10.0000001 10,10 L10,20",
+        ] {
+            let path = BezPath::from_svg(svg).unwrap();
+            let outline = kurbo::stroke(&path, &kurbo::Stroke::new(3.0), &kurbo::StrokeOpts::default(), 0.25);
+            assert!(!outline.elements().is_empty(), "{svg}");
+            assert!(outline.is_finite(), "{svg}: {outline:?}");
+        }
+    }
 }
