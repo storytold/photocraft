@@ -1617,8 +1617,8 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             clear_indexed_only_locks(doc, mode);
             if let Some(command) = flatten {
                 flatten_for_conversion(doc, active, command)?;
-            } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
-                crate::image_cmds::discard_mode_vibrance(doc, active);
+            } else if let Some(target) = crate::image_cmds::DiscardingMode::of(mode).filter(|target| target.discards_from(doc)) {
+                crate::image_cmds::discard_mode_adjustments(doc, active, target, true);
             }
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         })?;
