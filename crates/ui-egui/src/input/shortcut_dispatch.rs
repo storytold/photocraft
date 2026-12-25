@@ -1239,7 +1239,7 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;
-    crate::spring_tools::pressed(app, letter, before, plain, at);
+    crate::spring_tools::pressed(app, letter, before, leaving, plain, at);
     if app.ui.spring.is_none() {
         // Permanent key choices own the tool; held-key switches keep the pen marker.
         app.stylus.tool_before_eraser = None;

@@ -299,6 +299,7 @@ fn a_letter_held_through_the_close_gives_back_the_tool_from_before_the_picker() 
         up: None,
         used: true,
         released: false,
+        commits_pencil_normal: false,
     });
     h.run_steps(2);
     assert_eq!(h.state().ui.tool, Tool::Move, "the held letter's tool while the picker is open");
@@ -343,6 +344,7 @@ fn a_letter_held_when_the_picker_opens_gives_back_the_selected_tool() {
             up: None,
             used: true,
             released: false,
+            commits_pencil_normal: false,
         });
         open(h.state_mut(), "foreground");
         h.run_steps(4);

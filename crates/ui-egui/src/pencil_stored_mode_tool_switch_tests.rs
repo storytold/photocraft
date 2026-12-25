@@ -1,7 +1,9 @@
 //! #28572: leaving the Pencil, or closing the document, while the target refuses a stored Behind or Clear commits the
 //! shown Normal; the pixel layer, a held tool letter and a target change without a tool switch keep the stored mode.
 
-use egui::{Key, Modifiers, vec2};
+use craft::keymap::Key as HostKey;
+use craft::ui::runtime::windows::{Released, WindowHost};
+use egui::{Key, Modifiers, ViewportId, vec2};
 use photocraft_doc::BlendMode;
 use serde_json::json;
 
@@ -38,6 +40,29 @@ fn back_on_the_pencil(app: &mut PhotocraftApp) -> Option<Item> {
     crate::tool_memory::select(app, Tool::Pencil);
     crate::paint_mouse::sync_tool_brush(app);
     stored(app, Tool::Pencil)
+}
+
+/// Runs the passes that take a queued key event, and the one after them that runs the command it fired.
+fn deliver(app: &mut PhotocraftApp) {
+    for _ in 0..4 {
+        testing::frame(app);
+    }
+}
+
+/// Presses `letter` and leaves it down. Its release is a tap however many frames pass in between.
+fn press_letter(app: &mut PhotocraftApp, letter: HostKey) {
+    app.session.edit_prefs(|p| p.tools.spring_loaded_timing_ms = 10_000);
+    testing::window(app, vec2(900.0, 650.0));
+    testing::shown(app);
+    WindowHost::of(app.ctx()).inject_key(ViewportId::ROOT, letter, Default::default(), true);
+    deliver(app);
+    assert!(app.ui.spring.is_some(), "the letter is held");
+}
+
+fn release_letter(app: &mut PhotocraftApp, letter: HostKey) {
+    WindowHost::of(app.ctx()).inject_release(ViewportId::ROOT, None, Released::Key(letter));
+    deliver(app);
+    assert!(app.ui.spring.is_none(), "the letter came up");
 }
 
 #[test]
@@ -80,6 +105,43 @@ fn a_tapped_letter_commits_normal_and_a_held_one_keeps_the_mode() {
     }
 }
 
+/// The pen's eraser end stands in for the Pencil, so a tapped letter gives up the Pencil, not the Eraser.
+#[test]
+fn a_tap_from_the_pen_eraser_over_the_pencil_commits_normal() {
+    let mut app = app(Item::Behind);
+    open(&mut app, "image.mode.indexedColor");
+    app.stylus.feed.set(Some(crate::stylus::PenSample { eraser: true, ..Default::default() }));
+    testing::window(&mut app, vec2(900.0, 650.0));
+    testing::shown(&mut app);
+    assert_eq!((app.ui.tool, app.stylus.tool_before_eraser), (Tool::Eraser, Some(Tool::Pencil)));
+    press_letter(&mut app, HostKey::V);
+    release_letter(&mut app, HostKey::V);
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(back_on_the_pencil(&mut app), Some(Item::Blend(BlendMode::Normal)));
+}
+
+/// The target at the press decides, not the one at the release.
+#[test]
+fn quick_mask_toggled_while_a_tapped_letter_is_down_changes_nothing() {
+    for masked_at_press in [true, false] {
+        let mut app = app(Item::Behind);
+        if masked_at_press {
+            app.run(crate::panels::QUICK_MASK, json!({})).unwrap();
+        }
+        press_letter(&mut app, HostKey::V);
+        app.run(crate::panels::QUICK_MASK, json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.quick_mask.is_some(), !masked_at_press);
+        release_letter(&mut app, HostKey::V);
+        assert_eq!(app.ui.tool, Tool::Move);
+        // Back on the pixel layer, so picking the Pencil again shows what the tap left stored.
+        if !masked_at_press {
+            app.run(crate::panels::QUICK_MASK, json!({})).unwrap();
+        }
+        let wanted = if masked_at_press { Item::Blend(BlendMode::Normal) } else { Item::Behind };
+        assert_eq!(back_on_the_pencil(&mut app), Some(wanted), "Quick Mask at the press: {masked_at_press}");
+    }
+}
+
 /// The committed Normal changes the session brush, which the Move tool leaves with the Pencil: the saved last brush
 /// has to follow, or Behind comes back after a restart.
 #[test]
@@ -108,4 +170,20 @@ fn closing_the_active_indexed_document_commits_normal() {
         let wanted = if commits { Item::Blend(BlendMode::Normal) } else { Item::Clear };
         assert_eq!(stored(&app, Tool::Pencil), Some(wanted), "document {active} active, {convert}");
     }
+}
+
+/// A Pencil only its held letter picked is not the tool in hand, so closing the document commits nothing.
+#[test]
+fn closing_an_indexed_document_while_the_pencil_letter_is_held_keeps_the_mode() {
+    let mut app = app(Item::Behind);
+    // B picks its group's last-used tool.
+    app.ui.remember_group_tool(Tool::Pencil);
+    crate::tool_memory::select(&mut app, Tool::Move);
+    open(&mut app, "image.mode.indexedColor");
+    press_letter(&mut app, HostKey::B);
+    assert_eq!(app.ui.tool, Tool::Pencil);
+    app.run("file.close", json!({"document": 1, "save": "discard"})).unwrap();
+    assert_eq!(app.session.documents().len(), 1);
+    release_letter(&mut app, HostKey::B);
+    assert_eq!(back_on_the_pencil(&mut app), Some(Item::Behind));
 }

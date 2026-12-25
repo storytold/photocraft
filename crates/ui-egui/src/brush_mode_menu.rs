@@ -309,14 +309,20 @@ pub(crate) fn pencil_shows_normal(app: &PhotocraftApp) -> bool {
 /// or Bitmap document, Quick Mask or an alpha channel. The Background, a layer mask and locked transparency are not
 /// measured and keep the stored mode. `leaving` is the tool given up, whatever `ui.tool` is by now.
 pub(crate) fn commit_pencil_mode(app: &mut PhotocraftApp, leaving: Tool) {
-    let refused = app.session.active().is_some_and(|st| {
-        matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
-            || st.doc.quick_mask.is_some()
-            || crate::panels::color::alpha_target(app)
-    });
-    if leaving == Tool::Pencil && refused {
+    if leaving_commits_normal(app, leaving) {
         set_pencil_normal(app);
     }
+}
+
+/// Whether giving up `leaving` on the current target commits Normal ([`commit_pencil_mode`]). A tool letter asks at its
+/// press and commits once its tap stands.
+pub(crate) fn leaving_commits_normal(app: &PhotocraftApp, leaving: Tool) -> bool {
+    leaving == Tool::Pencil
+        && app.session.active().is_some_and(|st| {
+            matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+                || st.doc.quick_mask.is_some()
+                || crate::panels::color::alpha_target(app)
+        })
 }
 
 /// Turns a stored Pencil Behind or Clear into Normal; any other mode stays. The Pencil's brush is the session brush
