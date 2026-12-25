@@ -276,6 +276,9 @@ mod transform_presets_background_alert_tests;
 mod wia_no_device_tests;
 
 #[cfg(test)]
+mod workspace_saved_order_tests;
+
+#[cfg(test)]
 mod workspace_alternate_shortcuts_tests;
 
 #[cfg(test)]
