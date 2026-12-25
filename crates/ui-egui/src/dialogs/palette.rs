@@ -88,7 +88,7 @@ pub(crate) fn toggle(app: &mut PhotocraftApp) {
 /// What the panel shows of the app besides the document, for its replay (`region_versions::search_panel`).
 pub(crate) fn shown(app: &PhotocraftApp) -> impl std::hash::Hash + '_ {
     let state = &app.ui.palette;
-    (state.search.query.as_str(), state.search.selected, state.recents.iter().map(|c| c.id.as_str()).collect::<Vec<_>>())
+    (state.search.query.as_str(), state.search.selected, state.search.results_hidden, state.recents.iter().map(|c| c.id.as_str()).collect::<Vec<_>>())
 }
 
 /// Shows the panel at the end edge of `ui`'s room, at its full height, while it is open; returns the room it leaves. It
@@ -244,6 +244,10 @@ mod tests {
 #[cfg(test)]
 #[path = "palette_screen_mode_tests.rs"]
 mod palette_screen_mode_tests;
+
+#[cfg(test)]
+#[path = "search_escape_tests.rs"]
+mod search_escape_tests;
 
 #[cfg(test)]
 #[path = "search_query_kept_tests.rs"]

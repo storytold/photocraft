@@ -70,8 +70,11 @@ fn a_tool_pick_keeps_the_query_and_clearing_it_shows_the_start_view() {
     reopen(&mut h, query);
     h.get_by_label("Search commands").click();
     h.run_steps(2);
-    h.key_press(Key::Escape);
-    h.run_steps(4);
+    // The first Escape hides the results, the second clears the field (#26539).
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+    }
     assert_eq!(h.get_by_label("Search commands").value().as_deref(), Some(""));
     assert!(h.query_all_by_role(Role::ListBoxOption).next().is_none(), "the start view lists nothing (#26535)");
 }
