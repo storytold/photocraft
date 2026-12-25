@@ -497,12 +497,14 @@ fn duplicating_a_new_type_layer_while_editing_names_the_copy_from_its_text() {
 }
 
 /// Dragging the text frame's corner in a full app frame resizes the paragraph box in one history
-/// step, and the edit session survives it.
+/// step, and the edit session survives it. The keyboard stays with the text: typing goes on after the drag and after a
+/// plain click on a handle, and Ctrl+Enter commits (#33032).
 #[test]
 fn dragging_a_box_handle_resizes_the_paragraph_box() {
     let mut app = app();
     drag(&mut app, [10.0, 10.0], [110.0, 60.0]);
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    super::commit_tests::type_keys(&mut app, "A");
     let before = box_shape(&app, id).expect("a drag makes paragraph text");
     let steps = app.session.active().unwrap().history.entries().len();
     // Top-left corner: the box keeps its bottom-right corner.
@@ -514,6 +516,14 @@ fn dragging_a_box_handle_resizes_the_paragraph_box() {
     assert!(after.2 < before.2 && after.3 < before.3, "the box shrank: {before:?} -> {after:?}");
     assert_eq!(app.session.active().unwrap().history.entries().len(), steps, "the whole drag is one history step");
     assert!(app.ui.text_edit.is_some(), "the edit session survives the drag");
+    super::commit_tests::type_keys(&mut app, "B");
+    assert_eq!(layer_text(&app), "AB", "typing goes on after the drag");
+    click(&mut app, 110.0, 60.0, Modifiers::NONE);
+    super::commit_tests::type_keys(&mut app, "C");
+    assert_eq!(layer_text(&app), "ABC", "and after a click on a handle");
+    click(&mut app, 110.0, 60.0, Modifiers::NONE);
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, Modifiers::COMMAND);
+    assert!(app.ui.text_edit.is_none(), "Ctrl+Enter commits right after a press on a handle");
 }
 
 #[test]
