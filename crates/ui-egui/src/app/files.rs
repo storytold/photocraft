@@ -843,9 +843,12 @@ impl PhotocraftApp {
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
         if (copy || !arm)
-            && let Some(st) = self.session.document_mut(doc)
+            && let Some(st) = self.session.document_mut(doc).filter(|st| st.revision == revision)
         {
-            st.copied_to(path);
+            // Over the document's own file, Revert goes back to the canvas that was written. The live canvas is that one
+            // unless an edit came since: then none is known.
+            let written = st.doc.canvas_state;
+            st.copied_to(path, written);
         }
         if !copy {
             // A background save may finish while another document is active (or after its

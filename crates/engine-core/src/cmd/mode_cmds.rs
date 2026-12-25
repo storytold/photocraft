@@ -188,7 +188,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
     }
     let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
     let flush = image_rotation && s.active().is_some_and(|d| turn_sits_flush(&d.doc));
-    s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation });
+    s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation, keep_guides });
     let size = s.edit("Rotate Canvas", |doc, _| turn_document(doc, deg, flush, interp, bg, image_rotation, keep_guides))?;
     Ok(json!({"width": size.width, "height": size.height}))
 }

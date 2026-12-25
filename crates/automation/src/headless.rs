@@ -562,7 +562,7 @@ impl Headless {
                 Ok(())
             })?;
         } else if let Some(st) = self.session.document_mut(doc.id) {
-            st.copied_to(&target.to_string_lossy());
+            st.copied_to(&target.to_string_lossy(), doc.canvas_state);
         }
         Ok(json!({ "path": target.to_string_lossy(), "warnings": warnings }))
     }

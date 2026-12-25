@@ -323,6 +323,31 @@ pub fn render_fill_content_in(layer: &Layer, f: &Fill, canvas: Rect, patterns: &
     render_fill(f, canvas, fill_frame(layer, canvas), &prepared, None)
 }
 
+/// [`render_fill_content_in`] one band of rows at a time, each of about [`crate::BAND_PIXELS`] pixels, so a large canvas
+/// needs no buffer of its own size. `sink` gets the rows of each band and its pixels; the layout is that of the whole
+/// `canvas`.
+pub fn render_fill_content_bands(
+    layer: &Layer,
+    f: &Fill,
+    canvas: Rect,
+    patterns: &[Pattern],
+    space: pattern::PatternSpace,
+    sink: &mut dyn FnMut(Rect, &Buffer),
+) {
+    if canvas.is_empty() {
+        return;
+    }
+    let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
+    let frame = fill_frame(layer, canvas);
+    let rows = (crate::BAND_PIXELS / u64::from(canvas.width().max(1))).clamp(1, u64::from(canvas.height().max(1))) as i32;
+    let mut y = canvas.y0;
+    while y < canvas.y1 {
+        let band = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(rows).min(canvas.y1));
+        sink(band, &render_fill(f, band, frame, &prepared, None));
+        y = band.y1;
+    }
+}
+
 /// `quantum`: the document depth's levels, which a dithered gradient is rounded to
 /// ([`gradient_fill::render_quantized`]); `None` keeps it in float.
 pub(crate) fn render_fill(f: &Fill, rect: Rect, canvas: Rect, patterns: &pattern::PreparedPatterns<'_>, quantum: Option<f32>) -> Buffer {
