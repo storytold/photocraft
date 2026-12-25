@@ -38,8 +38,8 @@ pub(crate) struct VectorTools {
     pub(crate) path_selection: PathSelectionTool,
     /// The modifiers held at the last press, which can pick a Shape-tool drag's path operation (#13320).
     pub(crate) press_mods: Mods,
-    /// The active shape layer whose anchors Convert Point has drawn (`direct_select::shape_anchors_undrawn`). Kept apart
-    /// from the anchor selection, which an undo drops.
+    /// The active shape layer whose anchors Convert Point or Direct Selection has drawn
+    /// (`direct_select::shape_anchors_undrawn`). Kept apart from the anchor selection, which an undo drops.
     pub(crate) drawn_shape: Option<(DocId, u64)>,
 }
 

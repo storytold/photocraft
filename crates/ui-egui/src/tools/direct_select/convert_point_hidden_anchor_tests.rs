@@ -59,9 +59,11 @@ fn a_click_on_empty_canvas_hides_the_anchors_and_the_next_drag_moves_one() {
     assert_eq!(added(&mut app, |a| click(a, [360.0, 325.0], Modifiers::NONE)), ["Change Anchor Point"]);
     assert_moved_to(&app, path, 1, [360.0, 325.0]);
 
-    // The click between them does not make the second Escape a first one again.
-    testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    // Hidden anchors stay hidden through an undo, and Escape then leaves the path.
     click(&mut app, EMPTY, Modifiers::NONE);
+    assert!(app.session.undo());
+    testing::modifiers(&mut app, Modifiers::NONE);
+    assert!(!anchors_drawn(&app, path));
     testing::key(&mut app, Key::Escape, Modifiers::NONE);
     assert_eq!(app.ui.selected_path, None);
 }

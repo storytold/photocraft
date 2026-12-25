@@ -221,6 +221,21 @@ fn known(key: u64, refs: &[PathRef]) -> Option<PathRef> {
     PathRef::from_key(key).filter(|r| refs.contains(r))
 }
 
+/// A Convert Point click on empty canvas hides the anchors of `target` (#12743): a saved path's as the first Escape
+/// does, a shape layer's as they were before the tool drew them. Both outlast an undo and end with the tool. False for
+/// any other path, whose selection keeps the hidden state.
+fn hide_convert_anchors(app: &mut PhotocraftApp, target: Option<PathRef>) -> bool {
+    let escape_hidden = match target {
+        Some(PathRef::Saved(index)) => Some(index),
+        Some(PathRef::Layer(id)) if super::is_active_shape(app, id) => None,
+        _ => return false,
+    };
+    app.canvas_tools.vector.drawn_shape = None;
+    let escape_tool = escape_hidden.map(|_| Tool::ConvertPoint);
+    app.ui.direct_selection = DirectSelection { escape_hidden, escape_tool, ..Default::default() };
+    true
+}
+
 /// The overlay's selection replaces this one and its owner; a running gesture stays.
 fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     let owner = Owner::current(app);
@@ -230,15 +245,15 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     if app.ui.direct_selection.target != target || app.ui.direct_selection.anchors != anchors {
         app.nudge_bundle.reset();
     }
-    let hides_all = selection.shown.as_ref().is_some_and(Vec::is_empty);
-    if app.ui.tool == Tool::ConvertPoint
+    if app.ui.tool == Tool::ConvertPoint && selection.shown.as_ref().is_some_and(Vec::is_empty) && hide_convert_anchors(app, target) {
+        return;
+    }
+    if super::owns(app.ui.tool)
         && let Some(PathRef::Layer(id)) = target
     {
-        app.canvas_tools.vector.drawn_shape = app.session.active().filter(|_| !hides_all).map(|st| (st.doc.id, id));
+        app.canvas_tools.vector.drawn_shape = app.session.active().map(|st| (st.doc.id, id));
     }
     let ds = &mut app.ui.direct_selection;
-    // A click on empty canvas after the first Escape leaves the anchors hidden: the next Escape is still the second.
-    let (escape_hidden, escape_tool) = if hides_all { (ds.escape_hidden, ds.escape_tool) } else { (None, None) };
     let editing = ds.editing.take();
     let editing_mods = ds.editing_mods;
     let editing_overlay = ds.editing_overlay;
@@ -253,8 +268,6 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
         editing_mods,
         editing_overlay,
         press_at,
-        escape_hidden,
-        escape_tool,
         ..Default::default()
     };
 }

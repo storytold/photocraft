@@ -298,11 +298,18 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
 /// anchor moves it (#12743).
 pub(crate) fn shape_anchors_undrawn(app: &PhotocraftApp, path: PathRef) -> bool {
     let (PathRef::Layer(id), Some(st)) = (path, app.session.active()) else { return false };
-    let shape = st.active_layer == Some(LayerId(id)) && st.doc.layer(LayerId(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
-    shape && app.canvas_tools.vector.drawn_shape != Some((st.doc.id, id))
+    is_active_shape(app, id) && app.canvas_tools.vector.drawn_shape != Some((st.doc.id, id))
 }
 
-/// Forgets the shape whose anchors Convert Point drew once another layer or tool is active.
+/// Whether layer `id` is the active one and a shape layer.
+fn is_active_shape(app: &PhotocraftApp, id: u64) -> bool {
+    app.session
+        .active()
+        .is_some_and(|st| st.active_layer == Some(LayerId(id)) && st.doc.layer(LayerId(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
+}
+
+/// Forgets the shape whose anchors were drawn once another layer is active, or a tool other than Direct Selection and
+/// Convert Point.
 fn clear_stale_drawn_shape(app: &mut PhotocraftApp) {
     let active = app.session.active().and_then(|st| Some((st.doc.id, st.active_layer?.0)));
     if !owns(app.ui.tool) || app.canvas_tools.vector.drawn_shape != active {
@@ -427,7 +434,10 @@ pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelectio
     if app.ui.tool == Tool::PathSelection && bezier == BezierTool::Direct {
         return PathSelection::new(target, Vec::new(), None).shown(ds.shown.clone());
     }
-    PathSelection::new(target, ds.anchors.iter().map(knot).collect(), ds.segment.as_ref().map(knot)).shown(ds.shown.clone())
+    // The anchors a Convert Point click hid (#12743) are drawn for Direct Selection, the tool or its ⌘.
+    let hidden_by_convert = bezier == BezierTool::Direct && owns(app.ui.tool);
+    let shown = ds.shown.clone().filter(|shown| !(hidden_by_convert && shown.is_empty()));
+    PathSelection::new(target, ds.anchors.iter().map(knot).collect(), ds.segment.as_ref().map(knot)).shown(shown)
 }
 
 /// The paths the overlay edits with `bezier`, back to front, and their refs in the same order. A
