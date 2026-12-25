@@ -433,3 +433,45 @@ fn escape_keeps_the_pencil_stroke_like_a_release_there() {
     assert!(alpha(&app, 90, 80) > 0.5, "the line starts where Escape ended the stroke");
     assert!(alpha(&app, 130, 80) < 0.1, "not where the button came up");
 }
+
+/// #33310: Escape ends a Color Replacement stroke as a release there does, the rest of the drag paints nothing and one
+/// Undo takes the kept part back. A Build-up setting does not count: this tool has no Airbrush.
+#[test]
+fn escape_keeps_the_color_replacement_stroke_like_a_release_there() {
+    let replacing = || {
+        let mut app = app();
+        app.run("edit.fill", json!({"contents": "color", "color": "#dc1e1e"})).unwrap();
+        app.run("tools.setColors", json!({"foreground": "#0000ff", "background": "#ffffff"})).unwrap();
+        app.ui.tool = Tool::ColorReplacement;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+        app.session.tools.brush.build_up = true;
+        press(&mut app, [30.0, 40.0], NONE);
+        move_to(&mut app, [90.0, 40.0], NONE);
+        app
+    };
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        (0..150).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| surface.rgba(x, y)).collect::<Vec<_>>()
+    };
+    let at = |x: usize, y: usize| y * 200 + x;
+    let mut released = replacing();
+    release(&mut released, [90.0, 40.0], NONE);
+
+    let mut app = replacing();
+    let (before, unpainted) = (steps(&app), pixels(&app));
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&app), "Color Replacement Tool");
+    move_to(&mut app, [170.0, 40.0], NONE);
+    release(&mut app, [170.0, 40.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    let kept = pixels(&app);
+    assert!(kept[at(60, 40)][2] > unpainted[at(60, 40)][2] + 0.3, "the replaced colour stays");
+    assert_eq!(kept[at(150, 40)], unpainted[at(150, 40)], "the rest of the drag replaces nothing");
+    assert!(kept == pixels(&released), "the same pixels as a release at that point");
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(pixels(&app) == unpainted, "one Undo takes the kept part back");
+}
