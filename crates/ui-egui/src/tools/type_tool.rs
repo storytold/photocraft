@@ -55,6 +55,8 @@ pub(crate) use editing::{
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
+pub(crate) use editing::{record_text_edit_open, text_edit_open};
+#[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
 #[cfg(test)]

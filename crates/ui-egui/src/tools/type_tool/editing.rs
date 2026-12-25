@@ -96,15 +96,21 @@ fn text_edit_open_key() -> egui::Id {
 
 /// Notes whether a type edit is open with no dialog in front, for [`WindowKeypadEnter`]'s [`drop_ctrl_shift_deletes`]:
 /// the main window's hook reads the app's state, a document window's plugin has only the context. The edit and the
-/// dialogs are the app's, not a window's, so one record serves every window. Each pass notes it when it ends (the main
-/// window's `ui`, a document window's canvas), after the pass has started or ended an edit, so the input that arrives
-/// before the next pass reads the state that pass left.
+/// dialogs are the app's, not a window's, so one record serves every window, the editor's and the others alike. A
+/// document window is an immediate viewport: its input hook runs as its pass begins, inside the main window's pass, after
+/// whatever that pass has done to the edit or the dialogs so far (the logic tick, the canvas, the dialogs, an earlier
+/// window). So `canvas::extra_windows` notes it right before it shows each window.
 pub(crate) fn note_text_edit_open(app: &PhotocraftApp, ctx: &egui::Context) {
     record_text_edit_open(ctx, app.ui.text_edit.is_some() && !app.dialog_open());
 }
 
-pub(super) fn record_text_edit_open(ctx: &egui::Context, open: bool) {
+pub(crate) fn record_text_edit_open(ctx: &egui::Context, open: bool) {
     ctx.data_mut(|d| d.insert_temp(text_edit_open_key(), open));
+}
+
+/// What [`note_text_edit_open`] last noted.
+pub(crate) fn text_edit_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(text_edit_open_key())) == Some(true)
 }
 
 /// Drops the record of [`note_editor_keyboard`]: the edit has ended, in whatever window it had the keyboard.
@@ -130,7 +136,7 @@ impl egui::Plugin for WindowKeypadEnter {
         if ctx.data(|d| d.get_temp::<egui::ViewportId>(editor_keyboard_key())) == Some(viewport) {
             keypad_enter_as_commit(ctx, input);
         }
-        if ctx.data(|d| d.get_temp::<bool>(text_edit_open_key())) == Some(true) {
+        if text_edit_open(ctx) {
             drop_ctrl_shift_deletes(ctx, input);
         }
     }

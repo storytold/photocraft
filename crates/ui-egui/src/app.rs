@@ -432,8 +432,6 @@ impl eframe::App for PhotocraftApp {
         show_scratch_status(&mut self.ui, &mut self.shown_scratch_error, &mut self.blocked_scratch_status, integrity, last_error);
         self.ui_frame(ui, frame);
         crate::menus::forget_clipboard_kinds_after_copy(self);
-        // The document windows' input hook reads this before their next pass (#28596).
-        crate::type_tool::note_text_edit_open(self, ui.ctx());
     }
 }
 
