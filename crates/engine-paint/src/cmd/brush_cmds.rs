@@ -2082,7 +2082,7 @@ fn name_param<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
     p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))
 }
 
-/// Replace the preset of that name, or append it at the end of the list.
+/// Replace the first preset of that name, or append it at the end of the list.
 fn upsert(s: &mut Session, preset: BrushPreset) {
     match std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name.eq_ignore_ascii_case(&preset.name)) {
         Some(x) => *x = preset,
@@ -2103,6 +2103,11 @@ fn library_pattern_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<Str
 fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.save";
     let name = name_param(p, cmd)?.to_string();
+    // Checked before anything is stored: read as false, a wrong type would replace a preset.
+    let new_preset = match p.get("newPreset").filter(|v| !v.is_null()) {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`newPreset` must be true or false"))?,
+    };
     let mut brush = match p.get("brush").filter(|v| v.is_object()) {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
@@ -2119,12 +2124,22 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     if captures.color {
         brush.color = s.tools.foreground;
     }
-    upsert(s, BrushPreset { name: name.clone(), brush, builtin: false, group: String::new(), folder: Vec::new(), captures });
+    let preset = BrushPreset { name: name.clone(), brush, builtin: false, group: String::new(), folder: Vec::new(), captures };
+    let occurrence = if new_preset {
+        // Added after the presets that have its name already, which stay as they are (#28233).
+        let same_name = s.tools.presets.iter().filter(|x| x.name.eq_ignore_ascii_case(&name)).count();
+        std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
+        s.brush_presets_changed();
+        same_name
+    } else {
+        upsert(s, preset);
+        0
+    };
     // The saved brush is the current brush now (Photoshop selects the brush it just saved). When the save
     // named the tool's own sampled tip (a `tipName` in the patch), the tool's brush keeps that name too:
     // `brush.presets.update` saves the tool's brush over the preset and must not clear the name.
     let tool = &s.tools.brush;
-    let saved_name = s.tools.presets.iter().find(|x| x.name.eq_ignore_ascii_case(&name)).and_then(|x| {
+    let saved_name = s.tools.presets.iter().filter(|x| x.name.eq_ignore_ascii_case(&name)).nth(occurrence).and_then(|x| {
         let b = &x.brush;
         let named = b.tip_name.as_deref().is_some_and(|n| !n.trim().is_empty());
         let unnamed_here = tool.tip_name.as_deref().is_none_or(|n| n.trim().is_empty());
@@ -2134,7 +2149,7 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.brush.tip_name = tip_name;
     }
     s.tools.current_preset = Some(name.clone());
-    s.tools.current_preset_occurrence = 0;
+    s.tools.current_preset_occurrence = occurrence;
     s.tools.pending_preset_entry = None;
     s.tools.brush_changed();
     Ok(json!({ "name": name, "count": s.tools.presets.len() }))
@@ -3049,7 +3064,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.save",
             "Save Brush Preset",
-            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"pattern":string? (id or name of a library pattern; picking it with the Pattern Stamp makes that the tool's pattern; default: the tool keeps its own)}"##,
+            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"pattern":string? (id or name of a library pattern; picking it with the Pattern Stamp makes that the tool's pattern; default: the tool keeps its own),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one)}"##,
             always,
             presets_save,
             true
@@ -3400,6 +3415,9 @@ mod define_brush_working_gray_tests;
 #[cfg(test)]
 mod filter_mask_stroke_tests;
 
+#[cfg(test)]
+#[path = "brush_preset_same_name_tests.rs"]
+mod brush_preset_same_name_tests;
 #[cfg(test)]
 mod define_brush_duplicate_name_tests;
 #[cfg(test)]

@@ -62,8 +62,8 @@ fn same_tip(a: &BrushSettings, b: &BrushSettings) -> bool {
 }
 
 /// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name and one
-/// above the highest number in use for it, so OK never overwrites a preset. Gaps are not filled: with
-/// only "... 2" left it is "... 3" (#28228). A round tip also has the brush's size in px
+/// above the highest number in use for it, so names only repeat when the user types one in use. Gaps are
+/// not filled: with only "... 2" left it is "... 3" (#28228). A round tip also has the brush's size in px
 /// ("Hard Round 40 1"), a sampled one does not ("Chalk 1", #28227). It comes from the brush's tip,
 /// whether or not the brush was picked from a preset, so saving again suggests "Hard Round 40 2" (#20457).
 pub fn suggested_name(presets: &[BrushPreset], brush: &BrushSettings) -> String {
@@ -143,10 +143,6 @@ fn current_pattern(app: &PhotocraftApp) -> Option<String> {
     (app.ui.tool == Tool::PatternStamp).then(|| crate::retouch_ui::pattern_stamp_pattern_id(app)).flatten()
 }
 
-fn preset_names(app: &PhotocraftApp) -> Vec<String> {
-    app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
-}
-
 /// How the checkbox `key` opens: as the last OK left it, with any tool and after a restart, else as on a fresh profile.
 fn opens_with(app: &PhotocraftApp, key: &str) -> bool {
     let kept = app.session.prefs().dialogs.get(KEY).and_then(|boxes| boxes.get(key)).and_then(Value::as_bool);
@@ -165,7 +161,6 @@ fn remember_boxes(app: &mut PhotocraftApp, confirmed: &DialogFields) {
 /// may be ahead of the tool's by a frame). Returns the dialog's id.
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
     let tools = &app.session.tools;
-    let names = preset_names(app);
     let with_color = offers_color(app.ui.tool);
     let [capture_size, tool_settings, color] = BOXES.map(|(key, _)| opens_with(app, key));
     // The Pattern Stamp has Include Pattern in its place (#28230), as long as there is a pattern to keep.
@@ -182,7 +177,7 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
         // Before the first pass opens the values the name is the suggestion.
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.trim().to_string() };
         // OK stays clickable without a name: `check` then says that one is needed (#28231).
-        let why = if typed.trim().is_empty() { None } else { problem(&names, &typed) };
+        let why = if typed.trim().is_empty() { None } else { problem(&typed) };
         let tip = shown.clone();
         let mut rows = vec![
             Param::custom("tip", tl!("Tip"), move |ui, _fields, _cx| tip_row(ui, &tip)),
@@ -240,14 +235,12 @@ fn name(f: &DialogFields) -> &str {
     f.text("name").filter(|n| !n.trim().is_empty()).unwrap_or("")
 }
 
-/// Why OK is refused, if it is.
-fn problem(names: &[String], typed: &str) -> Option<&'static str> {
+/// Why OK is refused, if it is. A name in use is fine: OK adds another preset of that name (#28233).
+fn problem(typed: &str) -> Option<&'static str> {
     if typed.trim().is_empty() {
         Some(tl!("Enter a name for the brush preset"))
     } else if !brush_name_fits(typed) {
         Some(tl!(BRUSH_NAME_TOO_LONG))
-    } else if taken(names.iter().map(String::as_str), typed) {
-        Some(tl!("A brush preset with this name already exists"))
     } else {
         None
     }
@@ -265,7 +258,7 @@ fn pending_brush(app: &PhotocraftApp) -> Result<BrushSettings, String> {
 /// the boxes and the supplied brush for a correction. The form closes only once the preset can be saved.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let typed = name(&result.fields);
-    if let Some(why) = problem(&preset_names(app), typed) {
+    if let Some(why) = problem(typed) {
         if typed.is_empty() {
             super::alerts::show(app, Alert::new(tl!("New Brush"), why));
         }
@@ -280,7 +273,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 /// once the preset it came from is gone.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
-    if let Some(why) = problem(&preset_names(app), name(f)) {
+    if let Some(why) = problem(name(f)) {
         return super::alerts::report(app, Err(why.into()));
     }
     let tool_settings = on(f, "toolSettings");
@@ -289,6 +282,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         "captureSize": on(f, "captureSize"),
         "toolSettings": tool_settings,
         "color": tool_settings && on(f, "color"),
+        "newPreset": true,
     });
     if tool_settings
         && on(f, "pattern")
