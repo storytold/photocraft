@@ -30,16 +30,22 @@ fn home() -> H {
     h
 }
 
-/// How many of the 15 files have a row; a row is named by its file name.
+/// Whether the file named `stem` has a card. A card is named by the file name without its extension, which it shows
+/// as a type badge (#19553).
+fn shown(h: &H, stem: &str) -> bool {
+    h.query_all_by_label_contains(stem).next().is_some()
+}
+
+/// How many of the 15 files have a row.
 fn listed(h: &H) -> usize {
-    (1..=15).filter(|i| h.query_by_label(&format!("file{i:02}.psd")).is_some()).count()
+    (1..=15).filter(|i| shown(h, &format!("file{i:02}"))).count()
 }
 
 #[test]
 fn home_recent_list_follows_the_recent_file_count() {
     let mut h = home();
     assert_eq!(listed(&h), 15, "all 15 under the default of 20");
-    assert!(h.query_by_label("file01.psd").is_some(), "the oldest is listed too");
+    assert!(shown(&h, "file01"), "the oldest is listed too");
 
     h.state_mut().0.run("prefs.set", serde_json::json!({"values": {"fileHandling.recentFileCount": 12}})).unwrap();
     // The app's frame mirrors the stored list into the UI state; this harness draws only the
@@ -47,7 +53,7 @@ fn home_recent_list_follows_the_recent_file_count() {
     h.state_mut().0.sync_recent();
     h.run_steps(3);
     assert_eq!(listed(&h), 12, "the preference caps the list");
-    assert!(h.query_by_label("file03.psd").is_none(), "the oldest drop off first");
+    assert!(!shown(&h, "file03"), "the oldest drop off first");
 }
 
 /// A full history of 100 files on a desktop-sized window: most of the cards are below the fold.
@@ -89,7 +95,7 @@ fn home_stats_a_bounded_number_of_recent_files_per_pass() {
     assert!(!first.iter().any(|p| p.ends_with("full001.psd")), "the oldest card, far below the fold, waits");
     h.run_steps(20);
     assert_eq!(statted(&h).len(), 100, "later passes stat the rest");
-    assert_eq!((1..=100).filter(|i| h.query_by_label(&format!("full{i:03}.psd")).is_some()).count(), 100, "all 100 are listed");
+    assert_eq!((1..=100).filter(|i| shown(&h, &format!("full{i:03}"))).count(), 100, "all 100 are listed");
 }
 
 /// A focus gain makes every card due a new stat, also those past the first pass's stats: they stay due in the
@@ -106,6 +112,21 @@ fn home_restats_every_recent_file_after_a_focus_gain() {
     assert!(stale > 0, "one pass does not stat all 100 again");
     h.run_steps(20);
     assert_eq!(h.state().0.thumbnail_cache.lock().unwrap().stale_since_focus(), 0, "later passes stat the rest after the focus gain");
+}
+
+/// Home comes to rest although every stat is old again before the list is through, as on a PC without a GPU, where a
+/// frame takes long: also after a focus gain, which still stats every file again.
+#[test]
+fn home_rests_when_stats_are_old_before_the_list_is_through() {
+    let mut h = full_history();
+    h.state().0.thumbnail_cache.lock().unwrap().set_recheck(std::time::Duration::ZERO);
+    h.run_steps(40);
+    assert_eq!(statted(&h).len(), 100);
+    assert!(!h.ctx.has_requested_repaint(), "an old stat alone asks for no frame");
+    h.event(egui::Event::WindowFocused(true));
+    h.run_steps(40);
+    assert_eq!(h.state().0.thumbnail_cache.lock().unwrap().stale_since_focus(), 0, "every file is statted after the focus gain");
+    assert!(!h.ctx.has_requested_repaint(), "Home rests again after the focus gain");
 }
 
 /// With Recent File List Contains at 0, Home lists no files but keeps the drop card, as with Show

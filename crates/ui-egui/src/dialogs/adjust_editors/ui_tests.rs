@@ -1,7 +1,8 @@
-//! UI tests for the adjustment editors: the whole app (eframe harness, CPU canvas) with an
-//! adjustment layer on a new document, edited through the Properties panel with real pointer and
-//! key input (issue #12: "add an adjustment layer to a new document, edit it, crash"). The
-//! editors' own gestures are the framework's tests; these cover what the app wires around them.
+//! Tests for the adjustment editors (issue #12: "add an adjustment layer to a new document, edit
+//! it, crash"). Most run the whole app (eframe harness, CPU canvas) with an adjustment layer on a
+//! new document, edited through the Properties panel with real pointer and key input; the checks
+//! that run per kind and document setting use a bare engine session, without the app. The editors'
+//! own gestures are the framework's tests; these cover what the app wires around them.
 
 use craft::behavior::dock::Action;
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
@@ -15,14 +16,41 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "black_white_layer_history_merge_tests.rs"]
+mod black_white_layer_history_merge_tests;
+#[path = "clarity_dehaze_ui_tests.rs"]
+mod clarity_dehaze_ui_tests;
+#[path = "../color_balance_layer_reset_tests.rs"]
+mod color_balance_layer_reset_tests;
+#[path = "grain_controls_tests.rs"]
+mod grain_controls_tests;
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
+#[path = "../../panels/invert_layer_properties_text_tests.rs"]
+mod invert_layer_properties_text_tests;
+#[path = "levels_auto_history_tests.rs"]
+mod levels_auto_history_tests;
+#[path = "photo_filter_layer_history_merge_tests.rs"]
+mod photo_filter_layer_history_merge_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
 mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
 mod vibrance_white_balance_ui_tests;
 
-const ALL_KINDS: [&str; 16] = [
+/// Whether the engine refuses the adjustment layer `kind` in a document of `mode` (the spelling `file.new` takes) at
+/// `depth`. Vibrance is made in 8- and 16-bit RGB only (#26728); Invert and Threshold are refused in RGB 32-bit.
+fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
+    matches!(
+        (mode, kind),
+        ("gray", "photoFilter" | "colorBalance" | "channelMixer")
+            | ("lab", "channelMixer")
+            | ("cmyk" | "lab", "exposure")
+            | ("gray" | "cmyk" | "lab", "vibrance")
+    ) || (matches!(kind, "invert" | "threshold") && mode == "rgb" && depth == 32)
+        || (kind == "vibrance" && depth == 32)
+}
+
+const ALL_KINDS: [&str; 18] = [
     "brightnessContrast",
     "levels",
     "curves",
@@ -39,10 +67,12 @@ const ALL_KINDS: [&str; 16] = [
     "gradientMap",
     "selectiveColor",
     "colorLookup",
+    "clarityDehaze",
+    "grain",
 ];
 
-/// Kinds whose Properties editor has a slider the first drag of `every_adjustment_layer_edits_through_properties` moves.
-const SLIDER_KINDS: [&str; 11] = [
+/// Kinds whose Properties editor has a slider; `every_adjustment_control_family_edits_through_properties` drags the first one.
+const SLIDER_KINDS: [&str; 13] = [
     "brightnessContrast",
     "exposure",
     "vibrance",
@@ -54,6 +84,8 @@ const SLIDER_KINDS: [&str; 11] = [
     "posterize",
     "threshold",
     "selectiveColor",
+    "clarityDehaze",
+    "grain",
 ];
 
 fn app_harness(kind: &str, mode: &str, depth: u32) -> Harness<'static, Box<PhotocraftApp>> {
@@ -66,6 +98,7 @@ fn app_harness_with(kind: &str, mode: &str, depth: u32, step_dt: f32, services: 
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(step_dt).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut s = photocraft_engine::Session::new();
+        s.edit_prefs(|p| p.general.automatically_check_updates = false);
         s.execute("file.new", json!({"width": 96, "height": 64, "mode": mode, "depth": depth})).unwrap();
         // Two tones so histograms (and Levels' Auto) have something to work with.
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 48, "height": 64})).unwrap();
@@ -139,74 +172,206 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
     rects
 }
 
-/// Issue #12: every adjustment kind, on a new document at 8/16/32 bits and in RGB, Grayscale,
-/// CMYK and Lab, opens its Properties editor and takes an edit through real input without
-/// panicking; slider kinds commit exactly one history step per gesture and end the preview with it.
-///
-/// One test per document setting: the 96 cases in one test ran serially for 100 to 240 s on the
-/// loaded Linux gate and hit the 600 s kill when the pod was slower (main runs 46778374176,
-/// 47023295213). Split, the settings run in parallel and each fits; every case still runs.
-mod every_adjustment_layer_edits_through_properties {
-    use super::*;
+/// Non-default `layer.setAdjustment` parameters for every adjustment kind with editable fields.
+fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
+    Some(match kind {
+        "brightnessContrast" => json!({"brightness": 25}),
+        "levels" => json!({"inBlack": 12, "gamma": 1.25, "inWhite": 240}),
+        "curves" => json!({"points": [[0, 0], [128, 168], [255, 255]]}),
+        "exposure" => json!({"exposure": 0.5}),
+        "vibrance" => json!({"vibrance": 35}),
+        "hueSaturation" => json!({"hue": 18}),
+        "colorBalance" => json!({"midtones": [12, 0, -12]}),
+        "blackWhite" => json!({"tint": true}),
+        "photoFilter" => json!({"density": 45}),
+        "channelMixer" if mode == "cmyk" => json!({"cyan": [80, 20, 0, 0, 0]}),
+        "channelMixer" => json!({"red": [80, 20, 0, 0]}),
+        "invert" => return None,
+        "posterize" => json!({"levels": 6}),
+        "threshold" => json!({"level": 110}),
+        "gradientMap" => json!({"reverse": true}),
+        "selectiveColor" => json!({"reds": [15, -10, 5, 0]}),
+        "colorLookup" => json!({"lut": "warm"}),
+        "clarityDehaze" => json!({"clarity": 30, "dehaze": 20}),
+        "grain" => json!({"amount": 40}),
+        other => panic!("unhandled adjustment kind: {other}"),
+    })
+}
 
-    macro_rules! settings {
-        ($($name:ident: $mode:literal, $depth:literal;)*) => {$(
-            #[test]
-            fn $name() {
-                every_kind_edits_through_properties($mode, $depth);
+/// Engine-level check (#15940): every adjustment kind, across 8/16/32 bits and RGB, Grayscale,
+/// CMYK and Lab, creates its adjustment layer. Each kind with editable fields (all but Invert)
+/// then takes a non-default `layer.setAdjustment`: the layer changes, with one history step that
+/// Undo takes back. An unregistered kind's command and an edit of a missing layer are refused.
+#[test]
+fn every_adjustment_layer_edits_through_engine_commands() {
+    use photocraft_engine::adjust_params;
+
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("gray", 8), ("cmyk", 8), ("lab", 16)] {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "depth": depth})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+        s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let mut created: Option<LayerId> = None;
+        for kind in ALL_KINDS {
+            if let Some(prev) = created.take() {
+                s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
             }
-        )*};
-    }
-
-    settings! {
-        rgb_8: "rgb", 8;
-        rgb_16: "rgb", 16;
-        rgb_32: "rgb", 32;
-        gray_8: "gray", 8;
-        cmyk_8: "cmyk", 8;
-        lab_16: "lab", 16;
-    }
-
-    fn every_kind_edits_through_properties(mode: &str, depth: u32) {
-        // One app per document setting, not one per kind: each kind deletes the previous kind's layer and adds its
-        // own over the same two-tone background, so its editor opens on the stack a fresh app had (the Properties
-        // session is per layer, `PropertiesAdjust::new`). Every kind still runs in every mode and depth: the
-        // composite of each adjustment differs per mode and depth, and no other test runs all of them.
-        let mut h = app_harness(ALL_KINDS[0], mode, depth);
-        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
-            if i > 0 {
-                let (previous, _) = layer(&h);
-                h.state_mut().run("layer.delete", json!({"layer": previous.0})).unwrap();
-                h.state_mut().run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
-                // The Properties panel shows the new layer's editor on the next frame; the second leaves its widgets
-                // laid out for the queries below.
-                h.run_steps(2);
-            }
-            assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "{kind} {mode}: the background and this kind's layer");
-            let (_, before) = layer(&h);
-            let steps = history_len(&h);
-            if kind == "channelMixer" && mode == "cmyk" {
-                // No framework editor for ink outputs yet (#8047): `cmyk_channel_mixer_is_kept_out_of_the_rgb_editor`.
-                let why = crate::adjust_editors::values::CMYK_MIXER_UNAVAILABLE;
-                assert!(label_rect(&h, why).is_some(), "{kind} {mode}: the Properties panel says why");
-                assert_ne!(h.state().ui.status, why, "{kind} {mode}: not in the status bar");
+            let steps_before_add = s.active().unwrap().history.past_len();
+            if refused_layer(mode, depth, kind) {
+                assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}: refused");
+                assert_eq!(s.active().unwrap().history.past_len(), steps_before_add, "{kind} {mode}: refusal adds no history step");
                 continue;
             }
-            let slider = sliders(&h).first().copied();
-            if SLIDER_KINDS.contains(&kind) {
-                let r = slider.unwrap_or_else(|| panic!("{kind} {mode}: no slider in the Properties editor"));
-                drag(&mut h, r.center() - vec2(r.width() * 0.2, 0.0), r.center() + vec2(r.width() * 0.2, 0.0));
-            } else if kind == "gradientMap" {
-                let r = label_rect(&h, "Reverse").unwrap_or_else(|| panic!("{kind} {mode}: Reverse"));
-                click(&mut h, r.center());
+            s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            assert_eq!(s.active().unwrap().history.past_len(), steps_before_add + 1, "{kind} {mode}: add adds 1 history step");
+            let id = s.active().unwrap().active_layer.unwrap();
+            created = Some(id);
+            let color_mode = s.active().unwrap().doc.mode;
+            let _ = adjust_params::default_for(kind, color_mode).unwrap_or_else(|e| panic!("{kind} {mode}@{depth}: default_for failed: {e}"));
+            let before = match &s.active().unwrap().doc.layer(id).unwrap().content {
+                LayerContent::Adjustment(a) => a.clone(),
+                other => panic!("{kind} {mode}: expected adjustment layer, got {other:?}"),
+            };
+            if let Some(mut params) = non_default_edit(kind, mode) {
+                let steps = s.active().unwrap().history.past_len();
+                params.as_object_mut().unwrap().insert("layer".into(), json!(id.0));
+                s.execute("layer.setAdjustment", params).unwrap();
+                let after = match &s.active().unwrap().doc.layer(id).unwrap().content {
+                    LayerContent::Adjustment(a) => a.clone(),
+                    other => panic!("{other:?}"),
+                };
+                if kind == "channelMixer" && mode == "cmyk" {
+                    let Adjustment::ChannelMixer { cmyk: Some(inks), .. } = &after else { panic!("{mode}: ink mixer must remain CMYK") };
+                    assert!((inks[0][0] - 0.8).abs() < 1e-6 && (inks[0][1] - 0.2).abs() < 1e-6, "cyan output takes the edited ink weights");
+                }
+                assert_ne!(after, before, "{kind} {mode}@{depth}: non-default edit changed layer");
+                assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{kind} {mode}@{depth}: 1 history step");
+                s.execute("edit.undo", json!({})).unwrap();
+                let undone = match &s.active().unwrap().doc.layer(id).unwrap().content {
+                    LayerContent::Adjustment(a) => a.clone(),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(undone, before, "{kind} {mode}@{depth}: undo restored prior adjustment");
             }
-            h.run_steps(4);
-            let (_, after) = layer(&h);
-            assert!(h.state().live_adjust.is_none(), "{kind} {mode}: preview ended with the gesture");
-            if SLIDER_KINDS.contains(&kind) || kind == "gradientMap" {
-                assert_ne!(after, before, "{kind} {mode}@{depth}: the edit reached the layer");
-                assert_eq!(history_len(&h), steps + 1, "{kind} {mode}: one history step");
+        }
+        let st = s.active().unwrap();
+        let (layers, steps) = (st.doc.layers.len(), st.history.past_len());
+        assert!(s.execute("layer.newAdjustmentLayer.nonexistent", json!({})).is_err(), "{mode}@{depth}: unknown kind");
+        assert!(s.execute("layer.setAdjustment", json!({"layer": u64::MAX, "brightness": 25})).is_err(), "{mode}@{depth}: missing layer");
+        let st = s.active().unwrap();
+        assert_eq!((st.doc.layers.len(), st.history.past_len()), (layers, steps), "{mode}@{depth}: refusals change nothing");
+    }
+}
+
+/// The parts of a Properties edit that depend on the document, for every adjustment kind across
+/// 8/16/32 bits and RGB, Grayscale, CMYK and Lab, without booting the app (#15940): the edited
+/// adjustment is read into the editor's value and written back as a Properties commit writes it,
+/// that commit changes the layer in one history step, and the document composites. Invert, Color
+/// Lookup and the CMYK Channel Mixer (refused by the conversion) have no such value; they composite
+/// as created or as edited by the command.
+#[test]
+fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
+    use crate::adjust_editors::values::{self, CMYK_MIXER_UNAVAILABLE, ValueCx};
+    use photocraft_engine::{Session, adjust_params};
+
+    fn adjustment(s: &Session, id: LayerId) -> Adjustment {
+        match &s.active().unwrap().doc.layer(id).unwrap().content {
+            LayerContent::Adjustment(a) => a.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("gray", 8), ("cmyk", 8), ("lab", 16)] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "depth": depth})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+        s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let mut created: Option<LayerId> = None;
+        for kind in ALL_KINDS {
+            if let Some(previous) = created.take() {
+                s.execute("layer.delete", json!({"layer": previous.0})).unwrap();
             }
+            if refused_layer(mode, depth, kind) {
+                let steps = s.active().unwrap().history.past_len();
+                assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}: refused");
+                assert_eq!(s.active().unwrap().history.past_len(), steps, "{kind} {mode}: refusal adds no history step");
+                continue;
+            }
+            s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            let id = s.active().unwrap().active_layer.unwrap();
+            created = Some(id);
+            let before = adjustment(&s, id);
+            let committed = adjust_params::to_params(&before);
+            let cx = ValueCx::new(s.active().unwrap().doc.mode, committed.clone());
+            let ink_mixer = kind == "channelMixer" && mode == "cmyk";
+            if ink_mixer {
+                assert_eq!(values::from_params(kind, &committed, &cx).err().as_deref(), Some(CMYK_MIXER_UNAVAILABLE));
+            }
+            if let Some(mut params) = non_default_edit(kind, mode) {
+                params["layer"] = json!(id.0);
+                s.execute("layer.setAdjustment", params).unwrap();
+                if crate::adjust_editors::has_editor(kind) && !ink_mixer {
+                    let edited = adjust_params::to_params(&adjustment(&s, id));
+                    s.execute("edit.undo", json!({})).unwrap();
+                    let value = values::from_params(kind, &edited, &cx).unwrap_or_else(|e| panic!("{kind} {mode}@{depth}: to the editor's value: {e}"));
+                    let mut written = values::to_params(&value, &cx, true);
+                    written["layer"] = json!(id.0);
+                    let steps = s.active().unwrap().history.past_len();
+                    s.execute("layer.setAdjustment", written).unwrap_or_else(|e| panic!("{kind} {mode}@{depth}: commit: {e}"));
+                    assert_ne!(adjustment(&s, id), before, "{kind} {mode}@{depth}: the converted edit changed the layer");
+                    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{kind} {mode}@{depth}: one history step");
+                }
+            }
+            let shown = photocraft_compose::flatten(&s.active().unwrap().doc);
+            assert!(!shown.px.is_empty() && shown.px.iter().flatten().all(|c| c.is_finite()), "{kind} {mode}@{depth}: composites");
+        }
+    }
+}
+
+/// Issue #12 / #15940: every adjustment kind opens in the Properties panel on an `rgb@8` document.
+/// The 13 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
+/// change, one history step and the end of the preview. The other kinds are only checked for what
+/// their editor shows: `levels` (Set White Point), `curves` (`Input`/`Output`), `colorLookup`
+/// (`3D LUT File`) and `invert` (its no-options note, adjustment header and actions). Other modes and depths do not boot the app:
+/// see `every_adjustment_layer_converts_and_composites_in_every_document_setting`.
+#[test]
+fn every_adjustment_control_family_edits_through_properties() {
+    let mut h = app_harness(ALL_KINDS[0], "rgb", 8);
+    // The kinds share one document: past the default limit the oldest state would go and the count stay.
+    h.state_mut().session.active_mut().unwrap().history.max_states = 200;
+    for (i, kind) in ALL_KINDS.into_iter().enumerate() {
+        if i > 0 {
+            let (previous, _) = layer(&h);
+            h.state_mut().run("layer.delete", json!({"layer": previous.0})).unwrap();
+            h.state_mut().run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "{kind}: background and adjustment");
+        let (_, before) = layer(&h);
+        let steps = history_len(&h);
+        if SLIDER_KINDS.contains(&kind) {
+            let r = sliders(&h).first().copied().unwrap_or_else(|| panic!("{kind}: slider in Properties editor"));
+            drag(&mut h, r.center() - vec2(r.width() * 0.2, 0.0), r.center() + vec2(r.width() * 0.2, 0.0));
+        } else if kind == "gradientMap" {
+            let r = label_rect(&h, "Reverse").expect("Reverse button");
+            click(&mut h, r.center());
+        } else if kind == "levels" {
+            assert!(h.query_all_by_label("Set White Point").next().is_some(), "Levels editor in Properties");
+        } else if kind == "invert" {
+            assert!(label_rect(&h, "No options for Invert").is_some(), "Invert's translated note is in Properties");
+        } else if kind == "curves" {
+            assert!(label_rect(&h, "Input").is_some() && label_rect(&h, "Output").is_some(), "Curves point controls in Properties");
+        } else if kind == "colorLookup" {
+            assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.accesskit_node().label().as_deref() == Some("3D LUT File")), "Color Lookup LUT picker");
+        }
+        h.run_steps(4);
+        let (_, after) = layer(&h);
+        assert!(h.state().live_adjust.is_none(), "{kind}: preview ended with the gesture");
+        if SLIDER_KINDS.contains(&kind) || kind == "gradientMap" {
+            assert_ne!(after, before, "{kind}: the edit reached the layer");
+            assert_eq!(history_len(&h), steps + 1, "{kind}: one history step");
         }
     }
 }
@@ -320,10 +485,8 @@ fn shown_tone(h: &Harness<'_, Box<PhotocraftApp>>) -> Option<&'static str> {
     ["Shadows", "Midtones", "Highlights"].into_iter().find(|name| h.query_all_by_label(name).any(|n| n.accesskit_node().toggled() == Some(Toggled::True)))
 }
 
-/// Photoshop 25.4, Color Balance in the Properties panel: edits that follow each other make one
-/// history step; Reset first returns to the settings the layer had when the panel started showing
-/// it (Tone choice kept), then to the defaults (every tone 0, Midtones, Preserve Luminosity kept),
-/// within that step.
+/// Color Balance in Properties: consecutive edits and Reset share one History step.
+/// Reset clears every tone, shows Midtones and keeps Preserve Luminosity (#25609).
 #[test]
 fn color_balance_properties_history_and_reset_like_photoshop() {
     let mut h = app_harness("colorBalance", "rgb", 8);
@@ -354,7 +517,7 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
     assert!(h.state_mut().session.undo());
     h.run_steps(3);
     assert_eq!(cb(&h), start, "one Undo returns to the settings before them");
-    // Edit with Highlights shown; Reset returns to the settings the panel started with.
+    // Edit with Highlights shown; one Reset clears all the tones.
     let hl = label_rect(&h, "Highlights").expect("Highlights radio");
     click(&mut h, hl.center());
     assert_eq!(shown_tone(&h), Some("Highlights"));
@@ -363,19 +526,16 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
     let reset = h.get_by_label("Reset to defaults").rect();
     let before = history_len(&h);
     click(&mut h, reset.center());
-    assert_eq!(cb(&h), start, "first Reset: the settings the panel started with");
-    assert_eq!(shown_tone(&h), Some("Highlights"), "Tone choice kept");
-    click(&mut h, reset.center());
-    assert_eq!(cb(&h), ([0.0; 3], [0.0; 3], [0.0; 3], false), "second Reset: defaults, Preserve Luminosity kept");
+    assert_eq!(cb(&h), ([0.0; 3], [0.0; 3], [0.0; 3], false), "one Reset: defaults, Preserve Luminosity kept");
     assert_eq!(shown_tone(&h), Some("Midtones"), "defaults show Midtones");
     click(&mut h, reset.center());
-    assert_eq!(cb(&h), ([0.0; 3], [0.0; 3], [0.0; 3], false), "third Reset: still the defaults");
-    assert_eq!(history_len(&h), before, "the edit and the Resets share one history step");
+    assert_eq!(cb(&h), ([0.0; 3], [0.0; 3], [0.0; 3], false), "another click: still the defaults");
+    assert_eq!(history_len(&h), before, "the edit and Reset share one history step");
 }
 
 /// #19660: consecutive Properties edits of a Vibrance layer make one history state, one Undo
 /// returns to the values before them, and Reset is a state of its own, "Reset Vibrance", after
-/// which the next edit starts a new "Modify Vibrance Layer" state.
+/// which the next edit starts a new "Modify Color and vibrance Layer" state.
 #[test]
 fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
     let mut h = app_harness("vibrance", "rgb", 8);
@@ -406,7 +566,7 @@ fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
     assert_eq!(entries(&h).last().map(String::as_str), Some("Reset Vibrance"));
     click(&mut h, at(0.25));
     assert_eq!(history_len(&h), before + 2, "the edit after Reset starts a new state");
-    assert_eq!(entries(&h).last().map(String::as_str), Some("Modify Vibrance Layer"));
+    assert_eq!(entries(&h).last().map(String::as_str), Some("Modify Color and vibrance Layer"));
 }
 
 /// #19660: a change of the active layer ends a run of Vibrance edits, so an edit after showing
@@ -623,12 +783,16 @@ fn curves_properties_edit_of_red_keeps_an_imported_master_exact() {
         let mut edited_params = committed_params.clone();
         edited_params["red"] = json!([[0, 0], [128, 160], [255, 255]]);
         let edited = values::from_params("curves", &edited_params, &vcx).unwrap();
+        let live = values::to_params(&edited, &vcx, true);
+        let opening = h.state().session.active().unwrap().opening;
+        let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, &imported, photocraft_doc::ColorMode::Rgb, (opening, id)).unwrap();
         let mut p = super::session::commit_params(&committed, &edited, &vcx).unwrap();
         assert!(p.get("points").is_none(), "{name}: the untouched composite curve is not sent: {p}");
         p["layer"] = json!(id.0);
         h.state_mut().run("layer.setAdjustment", p).unwrap();
         let (_, after) = layer(&h);
         let Adjustment::Curves { master, per_channel, .. } = &after else { panic!("{after:?}") };
+        assert_eq!(preview, after, "{name}: the live preview matches the committed edit");
         assert_eq!(per_channel[0].len(), 3, "{name}: the Red curve got its new point");
         assert_eq!(*master, file_master, "{name}: the composite curve is exactly the file's");
         assert_eq!(history_len(&h), steps + 1, "{name}: one history step");
@@ -694,6 +858,7 @@ fn black_white_presets_apply_the_authored_weights_and_keep_tint() {
     h.run_steps(4);
     let (_, original) = layer(&h);
     let Adjustment::BlackWhite { tint: original_tint, .. } = &original else { panic!("{original:?}") };
+    let history = history_len(&h);
 
     for (name, expected) in [
         ("Darker", [22.0, 38.0, 25.0, 36.0, 10.0, 50.0]),
@@ -710,18 +875,29 @@ fn black_white_presets_apply_the_authored_weights_and_keep_tint() {
         ("Infrared Foliage", [58.0, 89.0, 97.0, 38.0, 8.0, 33.0]),
         ("Default", [40.0, 60.0, 40.0, 60.0, 20.0, 80.0]),
     ] {
-        let history = history_len(&h);
         h.get_by_role_and_label(Role::ComboBox, "Preset").click();
-        h.run_steps(3);
+        for _ in 0..3 {
+            h.run_steps(1);
+            if h.query_by_role_and_label(Role::ListBoxOption, name).is_some() {
+                break;
+            }
+        }
         h.get_by_role_and_label(Role::ListBoxOption, name).click();
-        h.run_steps(4);
+        for _ in 0..4 {
+            h.run_steps(1);
+            let shows_preset =
+                h.query_by_role_and_label(Role::ComboBox, "Preset").is_some_and(|preset| preset.accesskit_node().value().as_deref() == Some(name));
+            if shows_preset && history_len(&h) == history + 1 && h.state().live_adjust.is_none() {
+                break;
+            }
+        }
 
         let (_, applied) = layer(&h);
         let Adjustment::BlackWhite { weights, tint } = applied else { panic!("{applied:?}") };
         assert_eq!(weights, expected, "{name} applies the authored mix");
         assert_black_white_preset(&h, name);
         assert_eq!(&tint, original_tint, "{name} preserves Tint");
-        assert_eq!(history_len(&h), history + 1, "{name} is one history step");
+        assert_eq!(history_len(&h), history + 1, "{name} joins the preset edits in one history step");
         assert!(h.state().live_adjust.is_none(), "{name} finishes the preview");
     }
     assert_eq!(layer(&h).1, original, "Default restores the original mix");
@@ -766,15 +942,10 @@ fn black_white_presets_apply_through_properties_and_undo() {
     crate::dialogs::confirm(h.state_mut(), &ctx, picker).expect("OK is enabled");
     h.run_steps(4);
     assert_black_white_preset(&h, "Custom");
-    assert_eq!(history_len(&h), history + 2);
-
+    assert_eq!(history_len(&h), history + 1, "the tint pick merges with the preset pick");
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.run_steps(4);
-    assert_eq!(layer(&h).1, after);
-    assert_black_white_preset(&h, "Darker");
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    h.run_steps(4);
-    assert_eq!(layer(&h).1, before);
+    assert_eq!(layer(&h).1, before, "one Undo restores both the preset and the tint");
     assert_black_white_preset(&h, "Default");
 }
 
@@ -889,4 +1060,24 @@ fn levels_handles_in_properties_follow_a_drag() {
         assert_eq!(history_len(&h), steps + 1, "{name}: one history step");
         assert!(h.state().live_adjust.is_none(), "{name}: the preview ended with the gesture");
     }
+}
+
+/// #25677: Invert has no editable fields, but Properties shows its note and retains shared actions.
+#[test]
+fn invert_properties_shows_note_and_keeps_header_and_bottom_actions() {
+    let mut h = app_harness("invert", "rgb", 8);
+    assert!(label_rect(&h, "Invert").is_some(), "Invert adjustment header remains visible");
+    assert_eq!(h.query_all_by_role(Role::Tab).filter(|tab| tab.accesskit_node().label().as_deref() == Some("Adjustment")).count(), 1);
+    assert_eq!(h.query_all_by_role(Role::Tab).filter(|tab| tab.accesskit_node().label().as_deref() == Some("Mask")).count(), 1);
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "exactly one translated body note is visible");
+    for action in ["Clip to layer below", "View previous state", "Reset to defaults", "Layer visibility", "Delete layer"] {
+        assert!(h.query_all_by_label(action).next().is_some(), "shared bottom action {action} remains available");
+    }
+    h.query_all_by_role(Role::Tab).find(|tab| tab.accesskit_node().label().as_deref() == Some("Mask")).unwrap().click();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Density").next().is_some(), "Mask tab shows the existing pixel-mask page");
+    assert!(h.query_all_by_label("Feather").next().is_some(), "Mask tab retains the existing feather control");
+    h.query_all_by_role(Role::Tab).find(|tab| tab.accesskit_node().label().as_deref() == Some("Adjustment")).unwrap().click();
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "Adjustment tab returns to the note");
 }

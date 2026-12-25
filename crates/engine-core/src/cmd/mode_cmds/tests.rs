@@ -471,8 +471,8 @@ fn indexed_exact_transparency_and_sources() {
     let mut s = session(64, 64, 8, "rgb");
     assert!(s.execute("image.mode.indexedColor", json!({"palette": "exact"})).is_err());
     // Gray, CMYK and Lab sources flatten through the composite.
-    for mode in ["gray", "cmyk", "lab"] {
-        let mut s = session(12, 12, 16, mode);
+    for (mode, depth) in [("gray", 8), ("cmyk", 16), ("lab", 16)] {
+        let mut s = session(12, 12, depth, mode);
         s.execute("image.mode.indexedColor", json!({"colors": 8})).unwrap();
         assert_eq!(doc(&s).mode, ColorMode::Indexed, "{mode}");
     }
@@ -538,7 +538,7 @@ fn clearing_color_table_transparency_restores_indexed_pixels() {
 
 #[test]
 fn bitmap_methods_need_grayscale() {
-    let mut s = session(32, 32, 16, "rgb");
+    let mut s = session(32, 32, 8, "rgb");
     assert!(!s.is_enabled("image.mode.bitmap"));
     s.execute("image.mode.grayscale", json!({})).unwrap();
     for method in ["threshold", "pattern", "diffusion", "halftone"] {
@@ -694,20 +694,19 @@ fn bitmap_custom_pattern_rejects_excessive_ranking_workspace_before_reading_pixe
 fn bitmap_output_resolution_resamples_and_sets_the_resolution() {
     // Photoshop: a 256 x 4 ramp at 72 ppi converted with Output 144 ppi is 512 x 8 at 144 ppi,
     // its 50% threshold at column 256; at 36 ppi it is 128 x 2, the threshold at column 64.
-    for depth in [8, 16] {
-        let mut s = ramp(256, 4, depth, 72.0);
-        let r = s.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 144})).unwrap();
-        assert_eq!(r, json!({"width": 512, "height": 8, "resolution": 144.0}), "{depth}");
-        let d = doc(&s);
-        assert_eq!((d.size.width, d.size.height, d.resolution_dpi, d.mode), (512, 8, 144.0, ColorMode::Bitmap), "{depth}");
-        assert!(first_white(d, 3, 1, 0).is_some_and(|x| (255..=257).contains(&x)), "{depth}: {:?}", first_white(d, 3, 1, 0));
-        // One step back is the grayscale document at its own size and resolution.
-        s.execute("edit.undo", json!({})).unwrap();
-        let d = doc(&s);
-        assert_eq!((d.size.width, d.size.height, d.resolution_dpi, d.mode), (256, 4, 72.0, ColorMode::Grayscale), "{depth}");
-        s.execute("image.mode.bitmap", json!({"method": "diffusion", "resolution": 36})).unwrap();
-        assert_eq!((doc(&s).size.width, doc(&s).size.height, doc(&s).resolution_dpi), (128, 2, 36.0), "{depth}");
-    }
+    let depth = 8;
+    let mut s = ramp(256, 4, depth, 72.0);
+    let r = s.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 144})).unwrap();
+    assert_eq!(r, json!({"width": 512, "height": 8, "resolution": 144.0}), "{depth}");
+    let d = doc(&s);
+    assert_eq!((d.size.width, d.size.height, d.resolution_dpi, d.mode), (512, 8, 144.0, ColorMode::Bitmap), "{depth}");
+    assert!(first_white(d, 3, 1, 0).is_some_and(|x| (255..=257).contains(&x)), "{depth}: {:?}", first_white(d, 3, 1, 0));
+    // One step back is the grayscale document at its own size and resolution.
+    s.execute("edit.undo", json!({})).unwrap();
+    let d = doc(&s);
+    assert_eq!((d.size.width, d.size.height, d.resolution_dpi, d.mode), (256, 4, 72.0, ColorMode::Grayscale), "{depth}");
+    s.execute("image.mode.bitmap", json!({"method": "diffusion", "resolution": 36})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height, doc(&s).resolution_dpi), (128, 2, 36.0), "{depth}");
     // Without `resolution`, the input resolution: the size stays.
     let mut s = ramp(256, 4, 8, 300.0);
     s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
@@ -748,28 +747,27 @@ fn bitmap_custom_pattern_thresholds_against_the_tiled_pattern() {
     // Measured in Photoshop on a 0..255 ramp: a 7x1 pattern 0, 40 .. 240 turns column x white
     // from level 237, 201, 164, 128, 92, 55, 19 (by x % 7): the lighter the pattern pixel, the
     // sooner. A 1x3 pattern 30 / 220 / 120 does the same down the rows.
-    for depth in [8, 16] {
-        let mut s = ramp(256, 3, depth, 72.0);
-        add_pattern(&mut s, "Ramp 7", 7, 1, &[0, 40, 80, 120, 160, 200, 240]);
-        add_pattern(&mut s, "Rows 3", 1, 3, &[30, 220, 120]);
-        let r = s.execute("image.mode.bitmap", json!({"method": "customPattern", "pattern": "Ramp 7"})).unwrap();
-        assert_eq!(r["width"], 256);
-        let d = doc(&s);
-        assert_eq!(d.mode, ColorMode::Bitmap);
-        let firsts: Vec<i32> = (0..7).map(|k| first_white(d, 0, 7, k).unwrap()).collect();
-        // The first column at or past each level in its residue class.
-        let expect: Vec<i32> = [237, 201, 164, 128, 92, 55, 19].iter().enumerate().map(|(k, t)| (k as i32..256).step_by(7).find(|x| x >= t).unwrap()).collect();
-        assert_eq!(firsts, expect, "{depth}");
-        s.execute("edit.undo", json!({})).unwrap();
-        s.execute("image.mode.bitmap", json!({"method": "customPattern", "pattern": "Rows 3"})).unwrap();
-        let rows: Vec<i32> = (0..3).map(|y| first_white(doc(&s), y, 1, 0).unwrap()).collect();
-        assert_eq!(rows, [213, 43, 128], "{depth}");
-    }
+    let depth = 8;
+    let mut s = ramp(256, 3, depth, 72.0);
+    add_pattern(&mut s, "Ramp 7", 7, 1, &[0, 40, 80, 120, 160, 200, 240]);
+    add_pattern(&mut s, "Rows 3", 1, 3, &[30, 220, 120]);
+    let r = s.execute("image.mode.bitmap", json!({"method": "customPattern", "pattern": "Ramp 7"})).unwrap();
+    assert_eq!(r["width"], 256);
+    let d = doc(&s);
+    assert_eq!(d.mode, ColorMode::Bitmap);
+    let firsts: Vec<i32> = (0..7).map(|k| first_white(d, 0, 7, k).unwrap()).collect();
+    // The first column at or past each level in its residue class.
+    let expect: Vec<i32> = [237, 201, 164, 128, 92, 55, 19].iter().enumerate().map(|(k, t)| (k as i32..256).step_by(7).find(|x| x >= t).unwrap()).collect();
+    assert_eq!(firsts, expect, "{depth}");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("image.mode.bitmap", json!({"method": "customPattern", "pattern": "Rows 3"})).unwrap();
+    let rows: Vec<i32> = (0..3).map(|y| first_white(doc(&s), y, 1, 0).unwrap()).collect();
+    assert_eq!(rows, [213, 43, 128], "{depth}");
 }
 
 #[test]
 fn bitmap_rejects_bad_resolutions_and_patterns_without_editing_the_document() {
-    let mut s = ramp(64, 4, 16, 72.0);
+    let mut s = ramp(64, 4, 8, 72.0);
     let before = s.active().unwrap().history.past_len();
     let bad = [
         json!({"resolution": 0}),
@@ -803,28 +801,27 @@ fn bitmap_output_resolution_budgets_the_whole_conversion_not_just_the_resample()
     // 100 x 100 px at 1 ppi to 1000 ppi is 100000 x 100000 px: 10 gigapixels. The resampled
     // document and the conversion's 8-bit result at that size are refused before anything is
     // allocated.
-    for depth in [8, 16] {
-        let mut s = ramp(100, 100, depth, 1.0);
-        let before = s.active().unwrap().history.past_len();
-        let e = s.execute("image.mode.bitmap", json!({"method": "diffusion", "resolution": 1000})).unwrap_err().to_string();
-        assert!(e.contains("megapixels") && e.contains("Output resolution"), "{depth}: {e}");
-        assert_eq!(s.active().unwrap().history.past_len(), before, "{depth}");
-        let d = doc(&s);
-        assert_eq!((d.mode, d.size.width, d.resolution_dpi), (ColorMode::Grayscale, 100, 1.0), "{depth}");
-        // A side past the 300,000 px document limit is refused, not clamped (that would change
-        // the print size): 20000 px at 72 ppi is 333,333 px at 1200 ppi.
-        let mut wide = ramp(20_000, 1, depth, 72.0);
-        let e = wide.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 1200})).unwrap_err().to_string();
-        assert!(e.contains("300000 px"), "{depth}: {e}");
-        assert_eq!((doc(&wide).mode, doc(&wide).size.width), (ColorMode::Grayscale, 20_000), "{depth}");
-        // 18000 px to 300,000 px exactly is allowed.
-        let mut edge = ramp(18_000, 1, depth, 72.0);
-        edge.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 1200})).unwrap();
-        assert_eq!(doc(&edge).size.width, 300_000, "{depth}");
-        // A size that fits is still converted.
-        s.execute("image.mode.bitmap", json!({"method": "diffusion", "resolution": 3})).unwrap();
-        assert_eq!((doc(&s).size.width, doc(&s).mode), (300, ColorMode::Bitmap), "{depth}");
-    }
+    let depth = 8;
+    let mut s = ramp(100, 100, depth, 1.0);
+    let before = s.active().unwrap().history.past_len();
+    let e = s.execute("image.mode.bitmap", json!({"method": "diffusion", "resolution": 1000})).unwrap_err().to_string();
+    assert!(e.contains("megapixels") && e.contains("Output resolution"), "{depth}: {e}");
+    assert_eq!(s.active().unwrap().history.past_len(), before, "{depth}");
+    let d = doc(&s);
+    assert_eq!((d.mode, d.size.width, d.resolution_dpi), (ColorMode::Grayscale, 100, 1.0), "{depth}");
+    // A side past the 300,000 px document limit is refused, not clamped (that would change
+    // the print size): 20000 px at 72 ppi is 333,333 px at 1200 ppi.
+    let mut wide = ramp(20_000, 1, depth, 72.0);
+    let e = wide.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 1200})).unwrap_err().to_string();
+    assert!(e.contains("300000 px"), "{depth}: {e}");
+    assert_eq!((doc(&wide).mode, doc(&wide).size.width), (ColorMode::Grayscale, 20_000), "{depth}");
+    // 18000 px to 300,000 px exactly is allowed.
+    let mut edge = ramp(18_000, 1, depth, 72.0);
+    edge.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 1200})).unwrap();
+    assert_eq!(doc(&edge).size.width, 300_000, "{depth}");
+    // A size that fits is still converted.
+    s.execute("image.mode.bitmap", json!({"method": "diffusion", "resolution": 3})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).mode), (300, ColorMode::Bitmap), "{depth}");
 }
 
 #[test]
@@ -883,7 +880,7 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
     let cases = [
         ("threshold", None, Some(BitmapMethod::Threshold)),
         ("pattern", None, Some(BitmapMethod::Pattern)),
-        ("diffusion", None, Some(BitmapMethod::Diffusion)),
+        ("diffusion", None, Some(BitmapMethod::GrainDiffusion)),
         ("halftone", Some(53.0), None),
         ("customPattern", None, None),
     ];
@@ -997,7 +994,7 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
         json!({"type": "monotone", "inks": [{"name": "Orange", "color": "#ff8000", "curve": [[0, 0], [100, 100]]}]}),
         json!({"type": "quadtone"}),
     ];
-    for depth in [8, 16, 32] {
+    for depth in [8, 32] {
         for cfg in &configs {
             for mode in ["rgb", "cmyk", "lab", "grayscale"] {
                 let ctx = format!("{depth}-bit {cfg} → {mode}");

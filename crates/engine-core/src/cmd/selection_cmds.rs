@@ -146,6 +146,25 @@ pub fn sample_rgba8(s: &Session, all_layers: bool) -> Result<(Rect, Vec<[u8; 4]>
     }
 }
 
+/// The colour channels targeted in the Channels panel (one or several, never all of them), which
+/// are the only ones the wand compares; the others are hidden on the canvas.
+fn selected_wand_colors(s: &Session) -> Option<crate::color_channels::ColorChannels> {
+    let st = s.active()?;
+    st.channel_view.color_selection(crate::channel_cmds::color_count(&st.doc))
+}
+
+/// Zero every colour component of interleaved `pixels` (`stride` values each, the colour
+/// components first) that is not in `colors`, so only the targeted ones can tell pixels apart.
+fn keep_wand_colors(pixels: &mut [u8], stride: usize, components: usize, colors: crate::color_channels::ColorChannels) {
+    for pixel in pixels.chunks_exact_mut(stride) {
+        for (c, value) in pixel.iter_mut().enumerate().take(components) {
+            if !colors.contains(c) {
+                *value = 0;
+            }
+        }
+    }
+}
+
 /// The Magic Wand's picture in a document's own colour channels (#11785): the stored levels of
 /// the active layer, `channels` of them per pixel with the alpha last.
 struct DocumentChannels {
@@ -267,6 +286,15 @@ fn group_target(s: &Session) -> bool {
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let size = wand_sample_size(p)?;
+    // A new selection from a point beside the document selects nothing and records "Deselect", also when nothing was
+    // selected before (#12572).
+    if mode(p) == SelectionMode::Replace && s.active().is_some_and(|st| !st.doc.bounds().contains(x, y)) {
+        s.edit("Deselect", |doc, _| {
+            doc.selection = None;
+            Ok(())
+        })?;
+        return Ok(json!({ "selected": false }));
+    }
     let all_layers = b(p, "sampleAllLayers", false);
     // What the Tolerance is measured on: a mask or alpha plane shown as the picture, else the
     // document's own channels where the reference measures them there (#11785), else the 8-bit
@@ -284,9 +312,20 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(EngineError::Other(WAND_GROUP_TARGET_ERROR.into()));
             }
             match wand_document_channels(s, all_layers) {
-                Some(d) => WandPicture::Channels(d),
+                Some(mut d) => {
+                    // A Lab or CMYK document compares only the targeted components of its own channels.
+                    if let Some(colors) = selected_wand_colors(s) {
+                        let components = d.alpha.unwrap_or(d.channels);
+                        keep_wand_colors(&mut d.levels, d.channels, components, colors);
+                    }
+                    WandPicture::Channels(d)
+                }
                 None => {
-                    let (area, img) = sample_rgba8(s, all_layers)?;
+                    let (area, mut img) = sample_rgba8(s, all_layers)?;
+                    if let Some(colors) = selected_wand_colors(s).filter(|_| s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)) {
+                        // The wand compares the targeted components while retaining the sample's alpha.
+                        keep_wand_colors(img.as_flattened_mut(), 4, 3, colors);
+                    }
                     WandPicture::Rgba(area, img)
                 }
             }
@@ -657,7 +696,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, at_bounds) };
     let out = match op {
         "expand" => sel::expand(&padded, pw, ph, r),
-        "contract" => sel::contract(&padded, pw, ph, r),
+        "contract" => sel::contract_octagon(&padded, pw, ph, r),
         "border" => sel::border(&padded, pw, ph, r),
         "smooth" => sel::smooth(&padded, pw, ph, r),
         _ => sel::feather(&padded, pw, ph, r),
@@ -668,7 +707,8 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "contract" => "Contract Selection",
         "border" => "Border Selection",
         "smooth" => "Smooth Selection",
-        _ => "Feather Selection",
+        // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
+        _ => "Feather",
     };
     set_selection(s, label, area, out, SelectionMode::Replace)
 }
@@ -990,7 +1030,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step)"##,
             has_doc,
             magic_wand
         ),
@@ -1044,5 +1084,11 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod wand_rgb_channel_tests;
+
+#[cfg(test)]
 #[path = "polygon_lasso_off_canvas_selection_tests.rs"]
 mod polygon_lasso_off_canvas_selection_tests;
+
+#[cfg(test)]
+mod feather_history_name_tests;

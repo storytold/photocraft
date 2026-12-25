@@ -112,11 +112,27 @@ fn selection_mask(sel: Option<&photocraft_raster::Surface>, rect: Rect) -> Optio
     Some(v)
 }
 
+/// White in a colour mode's own channels, which Tolerance also measures from (#28459); `None` for
+/// the modes that were not measured.
+fn mode_white(mode: photocraft_color::ColorMode) -> Option<&'static [f32]> {
+    use photocraft_color::ColorMode;
+    match mode {
+        ColorMode::Rgb => Some(&[1.0; 3]),
+        ColorMode::Grayscale => Some(&[1.0]),
+        // No ink.
+        ColorMode::Cmyk => Some(&[0.0; 4]),
+        // L 100, a 0, b 0.
+        ColorMode::Lab => Some(&[1.0, 128.0 / 255.0, 128.0 / 255.0]),
+        ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Duotone => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stamp_region(
     dest: &mut Region,
     src: &Region,
     dabs: &[Dab],
+    strokes: &[art_history::Stroke],
     hardness: f32,
     opacity: f32,
     flow: f32,
@@ -124,6 +140,7 @@ fn stamp_region(
     sel: Option<&[f32]>,
     lock: bool,
     alpha: Option<usize>,
+    white: Option<&[f32]>,
     blend: Option<NativeBlend>,
 ) -> Result<u32> {
     if dest.ch != src.ch {
@@ -155,8 +172,9 @@ fn stamp_region(
         selection: sel,
         lock_transparent: lock,
         alpha,
+        white,
     };
-    match art_history::stamp_blended(&mut p, blend) {
+    match art_history::stamp_strokes(&mut p, strokes, blend) {
         Ok(n) => Ok(n),
         Err(StampError::Empty) => Err(err("no stroke points")),
         Err(StampError::Mismatched) => Err(err("source and destination do not match")),
@@ -336,6 +354,13 @@ fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Docume
     Err(EngineError::Other(format!("Could not use the art history brush because {why}")))
 }
 
+/// The modes the Art History Brush's Mode list greys in an 8-bit Grayscale document, where a
+/// stored one paints exactly like Normal (#18329, measured).
+const GRAYSCALE_PAINTS_AS_NORMAL: [BlendMode; 4] = [BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity];
+
+/// The modes the Mode list greys in a Lab document; the stroke refuses them (#18329, measured).
+const LAB_REFUSES: [BlendMode; 2] = [BlendMode::Darken, BlendMode::Lighten];
+
 /// Run `paint.artHistoryBrush`.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let _ = object(p)?;
@@ -373,14 +398,35 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = blend_param(p, CMD)?;
     let blend = s.active().and_then(|st| NativeBlend::new(mode, st.doc.mode));
     if mode != BlendMode::Normal && blend.is_none() {
-        return Err(err("only the Normal mode is supported"));
+        // #18329, measured: in an 8-bit Grayscale document the Mode list greys the four
+        // colour-only modes, and a stroke stored with one of them gives the same pixels as
+        // Normal. The stamp already mixes by coverage, which is Normal, so the mode is simply
+        // taken as Normal there. In a Lab document the rows the list greys (Darken, Lighten)
+        // are refused with a message that names the mode; what they would paint is not measured.
+        // The measured documents are both 8-bit: a 16-bit Lab document keeps today's refusal.
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let eight_bit = st.doc.depth == photocraft_color::SampleType::U8;
+        if eight_bit && st.doc.mode == photocraft_color::ColorMode::Grayscale && GRAYSCALE_PAINTS_AS_NORMAL.contains(&mode) {
+            // Paint as Normal: nothing else to do.
+        } else if eight_bit && st.doc.mode == photocraft_color::ColorMode::Lab && LAB_REFUSES.contains(&mode) {
+            return Err(err(format!("{} is unavailable for the Art History Brush in this color mode", mode.label())));
+        } else {
+            return Err(err("only the Normal mode is supported"));
+        }
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
     let _ = stroke;
     // The four modes mix a pixel's channels together: a mask or one targeted channel has nothing
     // to mix, and was not measured, so it refuses instead of painting as Normal.
     // A single selected colour component (`target: {"color": i}` or one component of the Channels panel) is one channel too.
-    let one_component = crate::color_channels::target(s, p)?.is_some_and(|c| c.len() == 1);
+    let components = crate::color_channels::target(s, p)?;
+    let one_component = components.as_ref().is_some_and(|c| c.len() == 1);
+    // Masks, alpha channels, the Quick Mask and strokes on some of the colour channels were not
+    // measured: Tolerance compares them with the source alone.
+    let white = s
+        .active()
+        .filter(|st| pixel_target(p) && components.as_ref().is_none_or(|c| c.len() == crate::channel_cmds::color_count(&st.doc)))
+        .and_then(|st| mode_white(st.doc.mode));
     if blend.is_some() && (!pixel_target(p) || one_component) {
         return Err(err("only the Normal mode is supported on a single channel or a mask"));
     }
@@ -393,20 +439,40 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let src_surface = source_surface(s, id, p)?;
     // Truncating a huge row index only changes the seed.
     let seed = RNG_SEED ^ p.get("state").and_then(Value::as_u64).map_or(0, |i| i as u32);
-    let dabs = art_history::place_dabs_with_pressure_for(&pts, size, area, style, seed, pressure_for).map_err(|e| match e {
+    // The generator follows the level lines of the source's brightness inside the canvas (#18336).
+    let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
+    let light = |x: f32, y: f32| {
+        let (px, py) = (x.floor(), y.floor());
+        if !(px.is_finite() && py.is_finite()) {
+            return None;
+        }
+        let (px, py) = (px as i32, py as i32);
+        if px < canvas.x0 || py < canvas.y0 || px >= canvas.x1 || py >= canvas.y1 {
+            return None;
+        }
+        let [r, g, b, _] = src_surface.rgba(px, py);
+        Some(0.299 * r + 0.587 * g + 0.114 * b)
+    };
+    let generated = art_history::generate_strokes(&pts, size, area, style, seed, pressure_for, light).map_err(|e| match e {
         StampError::TooLarge => err("stroke too large"),
         _ => err("no stroke points"),
     })?;
-    if dabs.is_empty() {
+    let (dabs, strokes) = (generated.dabs, generated.strokes);
+    if dabs.is_empty() || strokes.is_empty() {
         return Err(err("no stroke points"));
     }
-    let bounds = union_bounds(&dabs)?;
-    // The stamp reads each dab's bounds plus one pixel for bilinear sampling,
-    // so only that margin counts against the coverage limit.
-    let outer = bounds.inflate(1);
-    let area_px = (outer.width() as u64).saturating_mul(outer.height() as u64);
-    if outer.is_empty() || area_px > MAX_COVERAGE {
-        return Err(err("stroke too large"));
+    let mut bounds = union_bounds(&dabs)?;
+    // The stamp reads each dab's bounds plus one pixel for bilinear sampling, and a stroke's
+    // colour a few pixels around its start, so only that margin counts against the coverage limit.
+    let mut outer = bounds.inflate(4);
+    let too_large = |r: Rect| r.is_empty() || (r.width() as u64).saturating_mul(r.height() as u64) > MAX_COVERAGE;
+    if too_large(outer) {
+        // Strokes reach out from a large tip: what lies beyond the canvas is not painted.
+        outer = outer.intersect(&canvas);
+        bounds = bounds.intersect(&outer);
+        if too_large(outer) || bounds.is_empty() {
+            return Err(err("stroke too large"));
+        }
     }
 
     // A stroke that writes nothing even at tolerance 0 (wholly outside the selection, locked
@@ -420,16 +486,26 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(err("source and destination do not match"));
         }
         let mut dest = Region::read(surf, outer);
-        let src_reg = Region::read(&src, outer);
-        if dest.ch != src_reg.ch || dest.width() != src_reg.width() || dest.height() != src_reg.height() {
+        // A stroke's colour is averaged from the source's pixels on the canvas only: a stroke
+        // that starts beyond its edge takes the colour of the canvas pixels near it, and one with
+        // none near it paints nothing (#18336, not measured).
+        let src_rect = outer.intersect(&canvas);
+        if src_rect.is_empty() {
+            nothing_written = true;
+            return Err(err("the stroke changed no pixel"));
+        }
+        let src_reg = Region::read(&src, src_rect);
+        if dest.ch != src_reg.ch {
             return Err(err("source and destination do not match"));
         }
         let sel_mask = selection_mask(sel, outer);
-        let n = stamp_region(&mut dest, &src_reg, &dabs, hardness, opacity, flow, tolerance, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)?;
+        let n =
+            stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, tolerance, sel_mask.as_deref(), lock, alpha_index(&fmt), white, blend)?;
         if n == 0 {
             // `dest` is unchanged, so the same stroke at tolerance 0 tells whether it would paint.
             if tolerance > 0.0
-                && stamp_region(&mut dest, &src_reg, &dabs, hardness, opacity, flow, 0.0, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)? > 0
+                && stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, 0.0, sel_mask.as_deref(), lock, alpha_index(&fmt), white, blend)?
+                    > 0
             {
                 return Ok(Rect::EMPTY);
             }
@@ -600,7 +676,9 @@ mod tests {
         s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
         let steps = s.active().unwrap().history.past_len();
-        let r = stroke(&mut s, json!({"state": 1})).unwrap();
+        // One dab far from the selection: a burst of generated strokes reaches across this small
+        // document (#18336).
+        let r = stroke(&mut s, json!({"state": 1, "points": [[40, 16]], "area": 0, "style": "dab"})).unwrap();
         assert!(r["damage"].is_null(), "{r}");
         assert_eq!(s.active().unwrap().history.past_len(), steps);
         assert!(rgba(&s, 24, 16)[2] > 0.9, "still blue");
@@ -632,6 +710,86 @@ mod tests {
         assert!((rgba(&s, 24, 16)[0] - 0.5).abs() < 0.01);
         stroke(&mut s, json!({"state": 1, "mode": "normal"})).unwrap();
         assert!(rgba(&s, 24, 16)[0] > 0.9, "{:?}", rgba(&s, 24, 16));
+    }
+
+    /// #18329 (measured): in an 8-bit Grayscale document the four colour-only modes are greyed in
+    /// the tool's Mode list, and a stroke stored with one of them paints exactly like Normal. The
+    /// reference application leaves 199 for a base of 60 with a source of 200 and 129 for a base of
+    /// 70 with a source of 129; this stamp restores the source there, as its Normal stroke does.
+    #[test]
+    fn a_grayscale_stroke_paints_the_four_colour_modes_as_normal() {
+        let row = |mode: &str| {
+            let mut s = session(48, 32, 8, "gray");
+            paint_layer(&mut s, |_, _| [200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 1.0]);
+            paint_layer(&mut s, |_, _| [60.0 / 255.0, 60.0 / 255.0, 60.0 / 255.0, 1.0]);
+            let extra = if mode == "normal" { json!({ "state": 1 }) } else { json!({ "state": 1, "mode": mode }) };
+            stroke(&mut s, extra).unwrap();
+            (8..41).map(|x| (rgba(&s, x, 16)[0] * 255.0).round() as u8).collect::<Vec<u8>>()
+        };
+        let normal = row("normal");
+        for mode in ["hue", "saturation", "color", "luminosity"] {
+            assert_eq!(row(mode), normal, "{mode} paints the same pixels as Normal");
+        }
+        // The reference application's stroke leaves 199 there; this stamp's coverage restores the
+        // source exactly, which is what its Normal stroke does on main and what this change keeps.
+        assert!(normal.iter().take(30).all(|v| *v == 200), "the covered pixels read back the source: {normal:?}");
+    }
+
+    /// #18329 (measured): the same as Normal for a lighter source inside the stroke.
+    #[test]
+    fn a_grayscale_colour_mode_stroke_matches_normal_with_a_milder_source() {
+        let row = |mode: &str| {
+            let mut s = session(48, 32, 8, "gray");
+            paint_layer(&mut s, |_, _| [129.0 / 255.0, 129.0 / 255.0, 129.0 / 255.0, 1.0]);
+            paint_layer(&mut s, |_, _| [70.0 / 255.0, 70.0 / 255.0, 70.0 / 255.0, 1.0]);
+            let extra = if mode == "normal" { json!({ "state": 1 }) } else { json!({ "state": 1, "mode": mode }) };
+            stroke(&mut s, extra).unwrap();
+            (8..41).map(|x| (rgba(&s, x, 16)[0] * 255.0).round() as u8).collect::<Vec<u8>>()
+        };
+        let normal = row("normal");
+        for mode in ["hue", "luminosity"] {
+            assert_eq!(row(mode), normal, "{mode} paints the same pixels as Normal");
+        }
+        assert!(normal.contains(&129), "base 70 with a source of 129 gives 129: {normal:?}");
+    }
+
+    /// #18329 (measured): the automation interface matches the greyed list — in a Lab document
+    /// Darken and Lighten are refused with a message naming the mode.
+    #[test]
+    fn a_lab_document_refuses_darken_and_lighten() {
+        let mut s = session(48, 32, 8, "lab");
+        paint_layer(&mut s, |_, _| [0.6, 0.4, 0.5, 1.0]);
+        paint_layer(&mut s, |_, _| [0.3, 0.2, 0.7, 1.0]);
+        for mode in ["darken", "lighten"] {
+            let r = stroke(&mut s, json!({ "state": 1, "mode": mode }));
+            let e = r.err().unwrap_or_else(|| panic!("{mode} is refused in Lab"));
+            let text = format!("{e}");
+            assert!(text.contains(mode_capitalised(mode)), "{mode} names the refused mode: {text}");
+            assert!(text.contains("color mode"), "{mode} says why: {text}");
+        }
+        // The rows the Lab list keeps enabled are still refused as they are today.
+        assert!(stroke(&mut s, json!({ "state": 1, "mode": "multiply" })).is_err(), "an unpainted mode stays refused");
+    }
+
+    fn mode_capitalised(mode: &str) -> &'static str {
+        match mode {
+            "darken" => "Darken",
+            _ => "Lighten",
+        }
+    }
+
+    /// Not measured cases keep today's refusal: a blend mode the Grayscale list keeps enabled, a
+    /// Grayscale document that is not 8-bit, a Lab document that is not 8-bit (Lab was only
+    /// measured at 8 bits), and RGB. The mode check runs before the depth alert either way.
+    #[test]
+    fn other_documents_and_rows_keep_the_normal_only_message() {
+        for (depth, mode, blend) in [(8u64, "gray", "darken"), (16, "gray", "hue"), (8, "rgb", "luminosity"), (16, "lab", "darken")] {
+            let mut s = session(48, 32, depth, mode);
+            paint_layer(&mut s, |_, _| [0.8, 0.8, 0.8, 1.0]);
+            paint_layer(&mut s, |_, _| [0.2, 0.2, 0.2, 1.0]);
+            let text = format!("{}", stroke(&mut s, json!({ "state": 1, "mode": blend })).expect_err("refused"));
+            assert!(text.contains("only the Normal mode is supported"), "{mode} {depth} {blend}: {text}");
+        }
     }
 
     /// Total absolute difference of the layer from `before` (a row of pixels across the stroke).
@@ -769,3 +927,7 @@ mod art_history_mask_refusal_tests;
 #[cfg(test)]
 #[path = "art_history_hsl_lab_cmyk_tests.rs"]
 mod art_history_hsl_lab_cmyk_tests;
+
+#[cfg(test)]
+#[path = "art_history_near_white_tests.rs"]
+mod art_history_near_white_tests;

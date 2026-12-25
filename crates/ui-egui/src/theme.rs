@@ -329,14 +329,14 @@ impl Tokens {
             text_dim: c(ColorToken::TextMuted),
             text_faint: c(ColorToken::TextFaint),
             icon: c(ColorToken::TextNormal),
-            accent: c(ColorToken::AccentSolid),
+            accent: c(ColorToken::AccentIndicator),
             accent_soft: c(ColorToken::AccentSoft),
             accent_border: c(ColorToken::AccentBorder),
             accent_text: c(ColorToken::AccentText),
             separator: c(ColorToken::LineDivider),
             shadow: c(ColorToken::SurfaceShadow),
-            primary_bg: c(ColorToken::AccentStrong),
-            primary_text: c(ColorToken::TextOnStrong),
+            primary_bg: c(ColorToken::AccentFill),
+            primary_text: c(ColorToken::TextOnAccentFill),
             danger: c(ColorToken::StatusBadSolid),
             warning: c(ColorToken::StatusWarnSolid),
             radius_sm: radius.sm,
@@ -346,7 +346,11 @@ impl Tokens {
             pro: false,
             tab_strip: c(ColorToken::SurfaceChrome),
             row_selected: c(ColorToken::StateSelected),
-            histogram_bg: c(ColorToken::DataBackdrop),
+            // A curve graph's tone backdrop: `text.muted` at half strength, as craft-imaging draws it.
+            histogram_bg: {
+                let [r, g, b, a] = t.color(ColorToken::TextMuted).with_alpha(0x80).0;
+                Color32::from_rgba_unmultiplied(r, g, b, a)
+            },
             histogram_level: 225,
             caption_close: c(ColorToken::CaptionCloseHover),
             caption_close_text: c(ColorToken::CaptionCloseText),
@@ -360,6 +364,7 @@ impl Tokens {
             Palette::ProMedium => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(83, 83, 83),
+                canvas: Color32::from_rgb(40, 40, 40),
                 dock: Color32::from_rgb(66, 66, 66),
                 card: Color32::from_rgb(83, 83, 83),
                 card_border: Color32::from_rgb(66, 66, 66),
@@ -381,8 +386,8 @@ impl Tokens {
             Palette::ProLightGray => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(184, 184, 184),
-                canvas: Color32::from_rgb(160, 160, 160),
-                dock: Color32::from_rgb(168, 168, 168),
+                canvas: Color32::from_rgb(108, 108, 108),
+                dock: Color32::from_rgb(163, 163, 163),
                 card: Color32::from_rgb(184, 184, 184),
                 card_border: Color32::from_rgb(160, 160, 160),
                 field: Color32::from_rgb(214, 214, 214),
@@ -405,8 +410,8 @@ impl Tokens {
             Palette::ProLight => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(240, 240, 240),
-                canvas: Color32::from_rgb(214, 214, 214),
-                dock: Color32::from_rgb(226, 226, 226),
+                canvas: Color32::from_rgb(147, 147, 147),
+                dock: Color32::from_rgb(219, 219, 219),
                 card: Color32::from_rgb(240, 240, 240),
                 card_border: Color32::from_rgb(214, 214, 214),
                 field: Color32::WHITE,
@@ -428,8 +433,8 @@ impl Tokens {
             Palette::Pro => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(50, 50, 50),
-                canvas: Color32::from_rgb(40, 40, 40),
-                dock: Color32::from_rgb(30, 30, 30),
+                canvas: Color32::from_rgb(25, 25, 25),
+                dock: Color32::from_rgb(38, 38, 38),
                 card: Color32::from_rgb(50, 50, 50),
                 card_border: Color32::from_rgb(30, 30, 30),
                 field: Color32::from_rgb(36, 36, 36),
@@ -999,12 +1004,18 @@ fn ui_fonts(ctx: &egui::Context, ui_language: &str) -> UiFonts<'static> {
 
 /// Installs the craft runtime on `ctx` with the font stack (see [`install_fonts`]), the root
 /// window's `frame` decision (`None` where the platform has none, as on the web; the frame is part
-/// of this install, never set afterwards) and the settings folder `settings` its windows' placement
-/// is saved in (`None`: not saved). It runs once, from `PhotocraftApp::setup_window` or
-/// `setup_context`, when the window or headless context is created.
-pub fn install_runtime(ctx: &egui::Context, frame: Option<craft::window::policy::Decision>, settings: Option<&std::path::Path>) {
+/// of this install, never set afterwards), the settings folder `settings` its windows' placement
+/// is saved in (`None`: not saved) and the window system `windows` (`None`: the platform's own). It
+/// runs once, from `PhotocraftApp::setup_window` or `setup_context`, when the window or headless
+/// context is created.
+pub fn install_runtime(
+    ctx: &egui::Context,
+    frame: Option<craft::window::policy::Decision>,
+    settings: Option<&std::path::Path>,
+    windows: Option<std::sync::Arc<dyn craft::window::system::WindowSystem>>,
+) {
     let fonts = ui_fonts(ctx, crate::i18n::current().code());
-    crate::app::framework::install(ctx, &fonts, frame, settings);
+    crate::app::framework::install(ctx, &fonts, frame, settings, windows);
     install_font_stack(ctx, &fonts);
 }
 
@@ -1056,7 +1067,7 @@ fn ui_font_size(ctx: &egui::Context) -> UiFontSize {
     ctx.data(|d| d.get_temp::<UiFontSize>(ui_fonts_id())).unwrap_or_default()
 }
 
-fn font_scale(size: UiFontSize) -> f32 {
+pub(crate) fn font_scale(size: UiFontSize) -> f32 {
     match size {
         UiFontSize::Tiny => 10.0 / 12.0,
         UiFontSize::Small => 1.0,
@@ -1255,6 +1266,8 @@ pub fn canvas_bg(t: &Tokens) -> Color32 {
     t.canvas
 }
 
+#[cfg(test)]
+mod pasteboard_per_theme_tests;
 #[cfg(test)]
 mod tests;
 

@@ -200,7 +200,12 @@ impl Headless {
 
     /// Open a file with optional high-memory approval and make it the active document.
     pub fn open_with_approval(&mut self, path: &Path, approve_high_memory: bool) -> Result<Value, AutomationError> {
-        let opts = photocraft_io::ImportOptions { psd_high_memory_approved: approve_high_memory, ..Default::default() };
+        let opts = photocraft_io::ImportOptions {
+            psd_high_memory_approved: approve_high_memory,
+            // As File › Open and Revert read it, so a Revert keeps the shape the file opened in (#25913).
+            ignore_rotation: self.session.prefs().file_handling.ignore_rotation_metadata,
+            ..Default::default()
+        };
         self.open_with_options(path, &opts)
     }
 
@@ -224,15 +229,19 @@ impl Headless {
                 "alreadyOpen": true,
             }));
         }
-        let (mut o, save_path) = match &self.filesystem {
+        let (mut o, save_path, document_fonts) = match &self.filesystem {
             Filesystem::Denied => {
                 return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
             }
-            Filesystem::TrustedLocal => (files::open_with_options(path, opts)?, Some(requested.to_string())),
+            Filesystem::TrustedLocal => {
+                let fonts = photocraft_engine::document_fonts::activate(path);
+                (files::open_with_options(path, opts)?, Some(requested.to_string()), fonts)
+            }
             Filesystem::Workspace(workspace) => {
                 let (bytes, save_path) = workspace.read_with_save_path(requested)?;
+                let fonts = workspace.activate_document_fonts(requested);
                 let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
-                (files::open_bytes_with_options(name, &bytes, opts)?, save_path)
+                (files::open_bytes_with_options(name, &bytes, opts)?, save_path, fonts)
             }
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
@@ -253,6 +262,7 @@ impl Headless {
             self.sources.insert(d.doc.id.0, source);
         }
         let mut warnings = o.warnings;
+        warnings.extend(document_fonts.warnings);
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&d.doc));
         Ok(json!({
             "index": index,
@@ -261,6 +271,7 @@ impl Headless {
             "height": d.doc.size.height,
             "layers": d.doc.layer_count(),
             "warnings": warnings,
+            "documentFonts": document_fonts.families,
         }))
     }
 
@@ -282,6 +293,13 @@ impl Headless {
             Filesystem::Workspace(workspace) => workspace.write_location(requested)?,
         };
         Some(std::fs::canonicalize(&location).unwrap_or(location))
+    }
+
+    fn replaces_source(&self, requested: &str, source: &Path) -> bool {
+        if let Filesystem::Workspace(workspace) = &self.filesystem {
+            return workspace.replaces_file(requested, source);
+        }
+        self.saved_source_of(requested).is_some_and(|target| target == source)
     }
 
     /// The index of the open document read from `source`, if one is open.
@@ -318,7 +336,7 @@ impl Headless {
 
     /// Replace a smart object's contents with a file from the read root: the capability-scoped
     /// `layer.smartObjects.replaceContents`, which takes an ambient `path` and is refused in
-    /// automation (#8061). `params` is the command's own (`layer`).
+    /// automation (#8061). `params` is the command's own (`layer`, `fit`).
     pub fn replace_smart_object(&mut self, index: Option<usize>, path: &str, params: &Value) -> Result<Value, AutomationError> {
         self.on_doc(index, |this| {
             let mut opts = params.as_object().cloned().unwrap_or_default();
@@ -326,6 +344,8 @@ impl Headless {
             if matches!(&this.filesystem, Filesystem::TrustedLocal) {
                 return this.command_run("layer.smartObjects.replaceContents", Value::Object(opts));
             }
+            // A bad `fit` is refused before the file is read, as the command itself does.
+            photocraft_engine::smart_cmds::Fit::from_params("layer.smartObjects.replaceContents", params)?;
             let bytes = match &this.filesystem {
                 Filesystem::Workspace(workspace) => workspace.read(path)?,
                 _ => {
@@ -462,6 +482,13 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        let effective =
+            format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()));
+        if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref())
+            && (stored_path.as_deref() == Some(target_text) || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source)))
+        {
+            return Err(AutomationError::BadRequest("Export the mockup to a different file to preserve the editable original.".into()));
+        }
         // Headless edits and saves often run back to back, before the idle pool drains.
         // Free unused filter buffers before allocating the encoder's working set (#1637).
         photocraft_raster::scratch::release();
@@ -505,6 +532,12 @@ impl Headless {
             }
         };
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&doc));
+        // Copy or not, another document that was read from the file just replaced no longer is
+        // that file: opening it reads what was written.
+        let written = self.saved_source_of(target_text);
+        if let Some(written) = &written {
+            self.sources.retain(|id, other| *id == doc.id.0 || other != written);
+        }
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
@@ -519,11 +552,9 @@ impl Headless {
                 // The document is now the file it was written to, not the one it was read from:
                 // opening the original again reads it afresh, and opening the new file returns
                 // this document (#19193).
-                // The write target names it, not the read roots (a write-only root has none), and
-                // a document that was read from the file just replaced no longer is that file.
+                // The write target names it, not the read roots (a write-only root has none).
                 this.sources.remove(&doc.id.0);
-                if let Some(source) = this.saved_source_of(target_text) {
-                    this.sources.retain(|_, other| *other != source);
+                if let Some(source) = written {
                     this.sources.insert(doc.id.0, source);
                 }
                 // History Options › Automatically Create New Snapshot When Saving (#2966).

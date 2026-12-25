@@ -6,6 +6,7 @@ use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{
     Bind, EditResponse, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked,
 };
+use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog, dialog_id};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
@@ -20,8 +21,8 @@ use crate::PhotocraftApp;
 use crate::option_cells::number;
 use crate::state::Tool;
 
-/// The Blur and Smudge tools' Painting Modes in the reference application's order (#12642, #12959),
-/// a separator between its groups.
+/// The Blur, Sharpen and Smudge tools' Painting Modes in the reference application's order
+/// (#12642, #12943, #12959), a separator between its groups.
 fn painting_modes() -> Vec<Entry<BlendMode>> {
     let mode = |m: BlendMode| Entry::new(m, m.label());
     vec![
@@ -45,10 +46,10 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
     // Whole numbers 1..100 with the range alert and a slider arrow; Dodge shares the field (#12669).
     let exposure =
         number(tl!("Exposure"), exposure, 1.0..=100.0).whole().unit("%").popup_slider().tooltip(tl!("Set exposure for stroke")).show(ui).out_of_range;
-    // Dodge's Airbrush toggle, right after Exposure (#12682): the Build-up of the tool's own brush,
-    // as the Brush bar's Airbrush button writes it, so Reset Tool turns it off with the rest of that
-    // brush. Burn's toggle is #12665.
-    if app.ui.tool == Tool::Dodge {
+    // The Airbrush toggle, right after Exposure (#12682, #12665): the Build-up of the tool's own
+    // brush, as the Brush bar's Airbrush button writes it, so Reset Tool turns it off with the rest
+    // of that brush.
+    if matches!(app.ui.tool, Tool::Dodge | Tool::Burn) {
         brush_toggle(ui, app, BrushToggle::Airbrush);
     }
     let before = (*app.session.tools.brush).clone();
@@ -142,7 +143,8 @@ pub(super) fn edit_truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, v
                 .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
                 .unit("°")
                 .handle_ink(if app.ui.tool == Tool::ColorReplacement { TextInk::Normal } else { TextInk::Muted })
-                .scrub_by_label()
+                // Only the icon scrubs; a drag on the field selects its text (#16814).
+                .label_scrub_only()
                 .tooltip(tl!("Set the brush angle"))
                 .show(ui)
         })
@@ -178,13 +180,16 @@ fn invalid_angle_entry<T>(ui: &egui::Ui, app: &mut PhotocraftApp, edit: &EditRes
 
 /// Shows the shared invalid-entry message for a whole angle in -180..180 degrees.
 pub(super) fn show_invalid_angle_alert(ui: &egui::Ui, app: &mut PhotocraftApp) {
+    crate::dialogs::alerts::alert(app, invalid_angle_message(ui));
+}
+
+fn invalid_angle_message(ui: &egui::Ui) -> String {
     let env = Env::of(ui);
     let end = |n: f64| env.words::<TextWords>().range_end.fill(&[("n", env.units().number(n, 0..=0).as_str()), ("unit", "°")]);
-    let message = crate::i18n::fmt(
+    crate::i18n::fmt(
         tl!("Invalid numeric entry. An integer between {low} and {high} is required. Restored last valid value."),
         &[("low", end(-180.0).as_str()), ("high", end(180.0).as_str())],
-    );
-    crate::dialogs::alerts::alert(app, message);
+    )
 }
 
 /// The pressure-for-size switch of Smudge, Blur (#12648) and Color Replacement edits the active
@@ -202,12 +207,23 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     if tool == Tool::Blur {
         choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => blur_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
     }
+    if tool == Tool::Sharpen {
+        choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => sharpen_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
+    }
     if tool == Tool::Smudge {
         choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => smudge_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
     }
     // The cell writes only on a commit, so a shared fraction is not rounded (#12650).
     let strength = number(tl!("Strength"), bind_tracked!(app.ui.tool_options => strength), 1.0..=100.0).whole().unit("%").show(ui).out_of_range;
     let angle = match tool {
+        Tool::Blur => {
+            let _ = app.framework.dialogs.take::<BlurAngleAlert>();
+            if brush_angle(ui, app).is_some() {
+                let alert = Alert::new(tl!("PhotoCraft"), invalid_angle_message(ui));
+                app.framework.dialogs.open(BlurAngleAlert(HostedAlert::new(alert)));
+            }
+            None
+        }
         Tool::Smudge => truncated_angle(ui, app, false),
         Tool::Sharpen => brush_angle(ui, app),
         _ => None,
@@ -239,16 +255,38 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
 pub(super) fn brush_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
-    let out = number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0)
-        .whole()
-        .unit("°")
-        .icon(IconSpec::svg(IconId::new("rotate_cw")))
-        .tooltip(tl!("Set the brush angle"))
-        .show(ui);
+    let out = crate::eraser_ui::brush_angle_field(&mut brush.angle).show(ui);
     // One scrub is one gesture, so one history step.
     let key = out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
     crate::brush_panel::commit_keyed(app, &before, &brush, key);
     out.out_of_range
+}
+
+/// The Blur angle alert can stay open when another field opens a standard range alert.
+struct BlurAngleAlert(HostedAlert);
+
+impl StackDialog for BlurAngleAlert {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("blurAngleAlert")
+    }
+
+    fn key(&self) -> Option<&str> {
+        self.0.key()
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<()>> {
+        self.0.show(ui, stack)
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<()> {
+        self.0.confirm(ctx)
+    }
+
+    fn json_fields(&self) -> Option<serde_json::Value> {
+        self.0.json_fields()
+    }
 }
 
 /// The options of Color Replacement.
@@ -285,5 +323,13 @@ pub(super) fn color_replacement(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> O
 mod sharpen_bar_angle_tests;
 
 #[cfg(test)]
+#[path = "../../../blur_bar_angle_tests.rs"]
+mod blur_bar_angle_tests;
+
+#[cfg(test)]
 #[path = "../../../color_replacement_bar_angle_tests.rs"]
 mod color_replacement_bar_angle_tests;
+
+#[cfg(test)]
+#[path = "../../../sharpen_mode_bar_tests.rs"]
+mod sharpen_mode_bar_tests;

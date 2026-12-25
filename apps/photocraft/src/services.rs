@@ -11,12 +11,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clipboard_reads::{Answer, Request};
+use craft::platform::clipboard::{Clipboard, ClipboardError, ClipboardLimits, SVG, SystemClipboard};
 
 // Built everywhere so it is tested everywhere; only Linux and the BSDs read through its worker.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 mod clipboard_reads;
 #[cfg(test)]
 mod recovery_tests;
+mod type_clipboard;
 #[cfg(any(target_os = "windows", test))]
 mod windows_dib;
 
@@ -276,6 +278,10 @@ fn guarded_clipboard_svg(mut read: impl FnMut() -> Result<Option<Vec<u8>>, Strin
     Box::new(move || crate::crash_guard::guard("Paste", &mut read))
 }
 
+fn guarded_clipboard_text(mut read: impl FnMut() -> Result<Option<String>, String>) -> impl FnMut() -> Result<Option<String>, String> {
+    move || crate::crash_guard::guard("Paste", &mut read)
+}
+
 fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), String> + 'static) -> photocraft_ui_egui::ClipboardSetFn {
     Box::new(move |w: u32, h: u32, px: &[u8]| crate::crash_guard::guard("Copy", || write(w, h, px)))
 }
@@ -288,6 +294,13 @@ fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), St
 /// paste's error rather than a quiet "nothing to paste" (#17999): in a Flatpak, a file outside
 /// the folders the sandbox shares (such as one on a second drive) can't be opened at all.
 fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    image_from_files_within(paths, MAX_CLIPBOARD_IMAGE_BYTES)
+}
+
+/// [`image_from_files`], reading no file larger than `max` bytes. The copied files are anyone's:
+/// only a regular file is opened (a FIFO would block the open, on the UI thread on Windows and
+/// macOS), and a file over `max` is the paste's error rather than read whole (#25471).
+fn image_from_files_within(paths: &[PathBuf], max: u64) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     use std::io::Read;
     let mut unreadable: Option<(PathBuf, std::io::Error)> = None;
     for path in paths {
@@ -303,13 +316,39 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
                 unreadable = Some((path.clone(), error));
             }
         };
-        let mut head = Vec::with_capacity(256);
-        match std::fs::File::open(&path).and_then(|file| file.take(256).read_to_end(&mut head)) {
+        // Opened once, without waiting (a FIFO opens at once instead of blocking until a
+        // writer comes), and judged on that handle, so nothing swapped in after the check is
+        // read: what the path leads to (links are followed, so a copied shortcut to a picture
+        // pastes it) must be a regular file of a bounded size (#25471).
+        let policy = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, why);
+        let too_large = || policy(format!("it is larger than {} MB", max >> 20));
+        let mut file = match open_without_waiting(&path) {
+            Ok(file) => file,
+            Err(error) => {
+                note(error);
+                continue;
+            }
+        };
+        match file.metadata() {
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(meta) if !meta.is_file() => {
+                note(policy("it is not a regular file".into()));
+                continue;
+            }
+            Ok(meta) if meta.len() > max => {
+                note(too_large());
+                continue;
+            }
             Ok(_) => {}
             Err(error) => {
                 note(error);
                 continue;
             }
+        }
+        let mut head = Vec::with_capacity(256);
+        if let Err(error) = (&file).take(256).read_to_end(&mut head) {
+            note(error);
+            continue;
         }
         // TGA has no magic number and is only guessed from the header, so trust the extension
         // too before reading what may be a large non-image file.
@@ -318,13 +357,19 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
             Some(photocraft_codecs::Format::Tga) if photocraft_codecs::from_extension(ext) != Some(photocraft_codecs::Format::Tga) => continue,
             Some(_) => {}
         }
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
+        // Bounded again as it is read: the file may have grown since it was measured.
+        let mut bytes = Vec::new();
+        match std::io::Seek::rewind(&mut file).and_then(|()| (&file).take(max + 1).read_to_end(&mut bytes)) {
+            Ok(_) if bytes.len() as u64 > max => {
+                note(too_large());
+                continue;
+            }
+            Ok(_) => {}
             Err(error) => {
                 note(error);
                 continue;
             }
-        };
+        }
         if let Ok(img) = photocraft_codecs::decode(&bytes) {
             return Ok(Some((img.width(), img.height(), img.to_rgba8())));
         }
@@ -335,6 +380,20 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
     }
 }
 
+/// Open a copied file for reading without waiting: on Unix with `O_NONBLOCK`, so a FIFO opens at
+/// once (and is then refused as not a regular file) instead of blocking until a writer comes.
+/// Links are followed. A regular file reads the same either way.
+fn open_without_waiting(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    options.open(path)
+}
+
 /// The paste's error for a copied image file that couldn't be read. Inside a Flatpak
 /// (`flatpak_id` is `FLATPAK_ID`), a file outside the shared folders reads as missing, so the
 /// message says how to reach it: File › Open goes through the file-chooser portal, and an
@@ -342,6 +401,11 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
 fn unreadable_file_message(path: &std::path::Path, error: &std::io::Error, flatpak_id: Option<&str>) -> String {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
     let message = format!("Can't read {name}: {error}");
+    // A file refused for what it is (not a regular file, too large) isn't a matter of access:
+    // sharing its folder with the Flatpak wouldn't change that.
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        return message;
+    }
     let Some(app_id) = flatpak_id.filter(|id| !id.is_empty()) else { return message };
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path);
     format!(
@@ -474,9 +538,9 @@ fn read_file_list(offers_uri_list: Option<bool>, read: impl FnOnce() -> Result<V
     if should_read_file_list(offers_uri_list) { clipboard_read(read()) } else { Ok(None) }
 }
 
-/// Largest clipboard image payload read on Wayland (1 GiB, a 16K × 16K RGBA BMP), so no real
-/// screenshot is turned away, while a broken or hostile source can't make us allocate without end.
-#[cfg(target_os = "linux")]
+/// Largest clipboard image payload read (1 GiB, a 16K × 16K RGBA BMP), on Wayland and from a
+/// copied file, so no real screenshot is turned away, while a broken or hostile source can't make
+/// us allocate without end.
 const MAX_CLIPBOARD_IMAGE_BYTES: u64 = 4 * 16384 * 16384;
 
 /// The clipboard image arboard can't read on Wayland (#2546): arboard 3.6 asks for `image/png`
@@ -497,10 +561,10 @@ fn wayland_clipboard_image() -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// The first clipboard offer, in the source's order, that `fetch` returns as a decodable image,
-/// upright as RGBA8. Only `image/*` types are fetched, so text offers are never transferred.
+/// upright as RGBA8. SVG and text offers are left for their own readers.
 #[cfg(any(target_os = "linux", test))]
 fn image_from_offers(offers: &[String], mut fetch: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<(u32, u32, Vec<u8>)> {
-    offers.iter().filter(|mime| mime.starts_with("image/")).find_map(|mime| {
+    offers.iter().filter(|mime| mime.starts_with("image/") && !mime.eq_ignore_ascii_case(SVG)).find_map(|mime| {
         let bytes = fetch(mime)?;
         // TGA has no magic number (see `image_from_files`), so trust it only when the type says so.
         if photocraft_codecs::detect(&bytes)? == photocraft_codecs::Format::Tga && !mime.contains("tga") {
@@ -514,13 +578,12 @@ fn image_from_offers(offers: &[String], mut fetch: impl FnMut(&str) -> Option<Ve
 /// Largest SVG markup a paste reads from clipboard text (128 MiB, the size an `.svgz` may inflate
 /// to).
 const MAX_CLIPBOARD_SVG_BYTES: u64 = photocraft_io::svg::MAX_INFLATED_BYTES;
+const MAX_VECTOR_CLIPBOARD_SVG_BYTES: u64 = 16 << 20;
+const SVG_CLIPBOARD_TOO_LARGE: &str = "SVG clipboard data exceeds the 16 MiB limit";
 
-/// The pixels of a drawing copied as SVG markup (on macOS and Linux, VectorCraft's Copy leaves
-/// only the markup, as text): one pixel per SVG unit, scaled down to the SVG import's pixel limit,
-/// as RGBA8. `None` for text that isn't SVG, markup longer than [`MAX_CLIPBOARD_SVG_BYTES`], and
-/// markup that doesn't parse.
+/// Rasterize clipboard SVG within the SVG import's size and pixel limits.
 fn image_from_svg_text(text: &str) -> Option<(u32, u32, Vec<u8>)> {
-    if u64::try_from(text.len()).ok()? > MAX_CLIPBOARD_SVG_BYTES || !text.trim_start_matches('\u{feff}').trim_start().starts_with('<') {
+    if text.len() as u64 > MAX_CLIPBOARD_SVG_BYTES || !text.trim_start_matches('\u{feff}').trim_start().starts_with('<') {
         return None;
     }
     crate::crash_guard::guard("Paste", || photocraft_io::svg::rasterize_rgba8(text.as_bytes()).map_err(|e| e.to_string())).ok()
@@ -536,7 +599,7 @@ fn clipboard_image<C>(
     clipboard: &mut C,
     files: impl FnOnce(&mut C) -> Result<Option<Vec<PathBuf>>, String>,
     image: impl FnOnce(&mut C) -> Result<Option<(u32, u32, Vec<u8>)>, String>,
-    text: impl FnOnce(&mut C) -> Result<Option<String>, String>,
+    svg_image: impl FnOnce(&mut C) -> Result<Option<(u32, u32, Vec<u8>)>, String>,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     if let Some(paths) = files(clipboard)?
         && let Some(img) = image_from_files(&paths)?
@@ -546,7 +609,7 @@ fn clipboard_image<C>(
     if let Some(img) = image(clipboard)? {
         return Ok(Some(img));
     }
-    Ok(text(clipboard)?.and_then(|text| image_from_svg_text(&text)))
+    svg_image(clipboard)
 }
 
 /// arboard's X11 backend reports this when the clipboard owner answers a request for a format
@@ -612,14 +675,85 @@ fn clipboard_text(read: Result<String, arboard::Error>) -> Result<Option<String>
 
 /// Keep SVG source for Paste As without accepting an unbounded clipboard string as a new copy.
 fn svg_clipboard_source(text: Option<String>) -> Result<Option<Vec<u8>>, String> {
-    let Some(text) = text else { return Ok(None) };
-    if !photocraft_io::svg::is_svg(text.as_bytes()) {
+    text.map(String::into_bytes).map_or(Ok(None), checked_clipboard_svg)
+}
+
+fn checked_clipboard_svg(bytes: Vec<u8>) -> Result<Option<Vec<u8>>, String> {
+    if !photocraft_io::svg::is_svg(&bytes) {
         return Ok(None);
     }
-    if text.len() > 16 << 20 {
-        return Err("SVG clipboard data exceeds the 16 MiB limit".into());
+    bounded_clipboard_svg(bytes).map(Some)
+}
+
+fn bounded_clipboard_svg(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > MAX_VECTOR_CLIPBOARD_SVG_BYTES {
+        return Err(SVG_CLIPBOARD_TOO_LARGE.into());
     }
-    Ok(Some(text.into_bytes()))
+    Ok(bytes)
+}
+
+fn read_native_svg(clipboard: &mut Clipboard) -> Result<Option<Vec<u8>>, String> {
+    clipboard.read(&[SVG]).map(|flavor| flavor.map(|flavor| flavor.data)).map_err(|error| match error {
+        ClipboardError::TooLarge { .. } => SVG_CLIPBOARD_TOO_LARGE.into(),
+        error => error.to_string(),
+    })
+}
+
+fn with_svg_fallback<T>(native: Result<Option<T>, String>, fallback: impl FnOnce() -> Result<Option<T>, String>) -> Result<Option<T>, String> {
+    if matches!(native, Ok(Some(_))) {
+        return native;
+    }
+    match (native, fallback()) {
+        (_, found @ Ok(Some(_))) => found,
+        (error @ Err(_), _) => error,
+        (_, fallback) => fallback,
+    }
+}
+
+/// Prefer the system SVG flavor and try SVG text if it is unavailable or rejected.
+fn clipboard_svg(native: Result<Option<Vec<u8>>, String>, read_text: impl FnOnce() -> Result<Option<String>, String>) -> Result<Option<Vec<u8>>, String> {
+    let native = native.and_then(|bytes| {
+        let svg = bytes.map_or(Ok(None), checked_clipboard_svg)?;
+        if let Some(bytes) = svg.as_deref() {
+            photocraft_io::svg::check_svg_xml(bytes).map_err(|error| error.to_string())?;
+        }
+        Ok(svg)
+    });
+    with_svg_fallback(native, || svg_clipboard_source(read_text()?))
+}
+
+fn clipboard_svg_image(
+    native: Result<Option<Vec<u8>>, String>,
+    read_text: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    let native = native.and_then(|bytes| {
+        let bytes = bytes.map(bounded_clipboard_svg).transpose()?;
+        bytes
+            .as_deref()
+            .map(|bytes| crate::crash_guard::guard("Paste", || photocraft_io::svg::rasterize_rgba8(bytes).map_err(|error| error.to_string())))
+            .transpose()
+    });
+    with_svg_fallback(native, || Ok(read_text()?.as_deref().and_then(image_from_svg_text)))
+}
+
+thread_local! {
+    static NATIVE_SVG_CLIPBOARD: RefCell<Option<Clipboard>> = const { RefCell::new(None) };
+}
+
+fn native_svg_answer(request: Request, open: impl FnOnce() -> SystemClipboard) -> Answer {
+    NATIVE_SVG_CLIPBOARD.with(|clipboard| {
+        let mut clipboard = clipboard.borrow_mut();
+        let clipboard = clipboard.get_or_insert_with(|| {
+            let mut limits = ClipboardLimits::DEFAULT;
+            limits.text_bytes = MAX_VECTOR_CLIPBOARD_SVG_BYTES;
+            Clipboard::new(open()).limits(limits)
+        });
+        match request {
+            Request::Svg => Answer::Svg(read_native_svg(clipboard)),
+            Request::HasSvg => Answer::HasSvg(Ok(clipboard.has(&[SVG]))),
+            _ => Answer::failed(request, "the clipboard answered another read".into()),
+        }
+    })
 }
 
 /// `request` read through `cb`, as a paste takes it ([`clipboard_read`], [`clipboard_text`]). A
@@ -656,6 +790,7 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
             Answer::Image(read)
         }
         Request::Text => Answer::Text(clipboard_text(cb.get_text())),
+        Request::Svg | Request::HasSvg => Answer::failed(request, "the clipboard answered another read".into()),
     }
 }
 
@@ -701,12 +836,10 @@ fn clipboard_reader(unopened: Arc<std::sync::atomic::AtomicBool>, finish: clipbo
     }
 }
 
-/// The OS clipboard's arboard handles, opened on first use. On Linux and the BSDs paste reads run
-/// on a worker with a handle of its own ([`clipboard_reads`]): a text or file-list read waits 2 s
-/// at most for the app that copied, a bitmap read 10 s, and while one has no answer later reads
-/// fail at once, until a copy in PhotoCraft replaces the clipboard's contents (with at most
-/// [`clipboard_reads::MAX_RETIRED`] workers left unanswered). Elsewhere reads use
-/// the write handle.
+/// The clipboard handles, opened on first use. Linux and the BSDs read arboard on a worker.
+/// Text and file lists wait at most 2 s, and bitmaps wait at most 10 s.
+/// Windows, Linux, and the BSDs read native SVG on a separate worker with a 2 s deadline.
+/// A native SVG read that times out is retired within the worker limit.
 #[derive(Default)]
 struct OsClipboard {
     /// Dropped before `cb`, and waits for its worker's handle to go, on X11 up to 25 s after an
@@ -714,6 +847,15 @@ struct OsClipboard {
     /// clipboard manager.
     #[cfg(all(unix, not(target_os = "macos")))]
     reads: Option<clipboard_reads::Loads<Request, Answer>>,
+    /// A native SVG transfer leaves the text and bitmap reads available.
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    svg_reads: Option<clipboard_reads::Loads<Request, Answer>>,
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    svg_retired: Vec<clipboard_reads::Loads<Request, Answer>>,
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    forget_svg: bool,
+    #[cfg(target_os = "linux")]
+    window: Option<Arc<winit::window::Window>>,
     /// Workers taken out of use by a copy while their read was unanswered, kept until they end:
     /// also dropped before `cb`, with the same wait.
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -731,6 +873,45 @@ struct OsClipboard {
 }
 
 impl OsClipboard {
+    fn read_native_svg(&mut self, request: Request) -> Answer {
+        #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+        {
+            if self.forget_svg {
+                self.forget_unanswered_svg();
+            }
+            if self.svg_reads.is_none() {
+                #[cfg(target_os = "linux")]
+                let window = self.window.clone();
+                let load = move |request| {
+                    native_svg_answer(request, || {
+                        let clipboard = SystemClipboard::new();
+                        #[cfg(target_os = "linux")]
+                        let clipboard = clipboard.with_wayland_display(window.clone());
+                        clipboard
+                    })
+                };
+                self.svg_reads = clipboard_reads::Loads::spawn("clipboard-svg", std::time::Duration::ZERO, load);
+            }
+            let Some(reader) = self.svg_reads.as_mut() else { return Answer::failed(request, "the clipboard's reader didn't start".into()) };
+            let answer = clipboard_reads::read_on(reader, request, clipboard_reads::wait_for(request));
+            self.finish_svg_read(&answer);
+            answer
+        }
+        #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+        native_svg_answer(request, SystemClipboard::new)
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    fn finish_svg_read(&mut self, answer: &Answer) {
+        if let Answer::Svg(Err(why)) | Answer::HasSvg(Err(why)) = answer {
+            if why == clipboard_reads::GONE {
+                self.svg_reads = None;
+            } else if clipboard_reads::owner_has_not_answered(why) {
+                self.forget_unanswered_svg();
+            }
+        }
+    }
+
     /// The write handle, opened when it isn't yet.
     fn writer(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
         match &mut self.cb {
@@ -744,6 +925,11 @@ impl OsClipboard {
     #[cfg(all(unix, not(target_os = "macos")))]
     fn forget_unanswered(&mut self) {
         self.forget = !clipboard_reads::forget_unanswered(&mut self.reads, &mut self.retired);
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    fn forget_unanswered_svg(&mut self) {
+        self.forget_svg = !clipboard_reads::forget_unanswered(&mut self.svg_reads, &mut self.svg_retired);
     }
 
     /// Whether the reads' worker last failed to open its handle.
@@ -774,6 +960,9 @@ impl OsClipboard {
     /// `request` read as [`clipboard_answer`] reads it. On Linux and the BSDs this opens no
     /// handle on the calling thread.
     fn read(&mut self, request: Request) -> Answer {
+        if matches!(request, Request::Svg | Request::HasSvg) {
+            return self.read_native_svg(request);
+        }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             if self.forget {
@@ -796,6 +985,48 @@ impl OsClipboard {
             Err(error) => Answer::failed(request, error.to_string()),
         }
     }
+}
+
+fn native_clipboard_pixels(os: &mut OsClipboard, read_files: bool, unreadable: &Cell<bool>) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    let mut tried_svg = false;
+    let pixels = clipboard_image(
+        os,
+        |os| if read_files { os.read(Request::Files).files() } else { Ok(None) },
+        |os| {
+            let bitmap = os.read(Request::Image).image();
+            if bitmap.is_err() {
+                tried_svg = true;
+                if os.read(Request::HasSvg).has_svg()
+                    && let Ok(Some(svg)) = clipboard_svg_image(os.read(Request::Svg).svg(), || Ok(None))
+                {
+                    return Ok(Some(svg));
+                }
+            }
+            bitmap
+        },
+        |os| clipboard_svg_image(os.read(Request::Svg).svg(), || os.read(Request::Text).text()),
+    );
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let unopened = os.unopened();
+        if !tried_svg && pixels.as_ref().is_err_and(|error| unopened || clipboard_reads::owner_has_not_answered(error)) && os.read(Request::HasSvg).has_svg() {
+            let svg = clipboard_svg_image(os.read(Request::Svg).svg(), || Ok(None));
+            if svg.as_ref().is_ok_and(Option::is_some) || (unopened && svg.is_err()) {
+                unreadable.set(false);
+                return svg;
+            }
+        }
+        unreadable.set(unopened && !pixels.as_ref().is_ok_and(Option::is_some));
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let _ = (tried_svg, unreadable);
+    pixels
+}
+
+fn native_clipboard_has_image(os: &mut OsClipboard, read_files: bool) -> bool {
+    os.read(Request::HasSvg).has_svg()
+        || (read_files && os.read(Request::Files).files().ok().flatten().is_some_and(|paths| !paths.is_empty()))
+        || os.read(Request::Text).text().ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes()))
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1031,6 +1262,14 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
     let locate = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| workspace.location(path).map(|location| location.to_string_lossy().into_owned())) as photocraft_ui_egui::AutomationLocateFn
     });
+    let write_location = workspace.clone().map(|workspace| {
+        // Not lossy: a location that isn't UTF-8 would name another file, so the document records no file then.
+        Box::new(move |path: &str| workspace.write_location(path).and_then(|location| location.to_str().map(str::to_owned)))
+            as photocraft_ui_egui::AutomationLocateFn
+    });
+    let replaces_file = workspace
+        .clone()
+        .map(|workspace| Box::new(move |path: &str, source: &str| workspace.replaces_file(path, Path::new(source))) as photocraft_ui_egui::SameFileFn);
     let save = workspace.clone().map(|workspace| {
         std::sync::Arc::new(move |doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings, ctl: &photocraft_ui_egui::jobs_ui::SaveCtl| {
             save_through(doc, path, settings, ctl, |p, encoded, _| {
@@ -1044,7 +1283,7 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
         Box::new(|id: &str, params: &serde_json::Value| photocraft_automation::workspace::authorize_desktop_engine_step(id, params))
             as photocraft_ui_egui::AutomationCommandFn
     });
-    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, save, command, authorize }
+    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, write_location, replaces_file, save, command, authorize }
 }
 
 /// What agent requests may read, write and run with the agent settings' folders
@@ -1056,6 +1295,28 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
     match crate::automation_workspace(&no_flags, settings) {
         Ok((workspace, warning)) => (automation(Some(workspace)), warning.map(|w| format!("Agents can connect, but without file access there: {w}"))),
         Err(e) => (automation(Some(photocraft_automation::AuthorizedWorkspace::default())), Some(format!("Agents can connect, but without file access: {e}"))),
+    }
+}
+
+/// The in-app agent's tools (Window › Agent, `Services::agent_tools`): PhotoCraft's MCP tool set on
+/// a thread of its own, through the agent link to this window, with the agent folders the link applies
+/// (the person's own, else this launch's default agent folder).
+pub fn agent_tools() -> photocraft_ui_egui::AgentToolsService {
+    photocraft_ui_egui::AgentToolsService {
+        serve: Box::new(|bridge, settings| {
+            let Some(dir) = config_dir() else {
+                log::warn!("the agent's tools need PhotoCraft's settings folder, and there is none");
+                return;
+            };
+            let folders = settings.folders_with(crate::agent_default_folder().as_deref());
+            let (read, write): (Vec<_>, Vec<_>) = (folders.read.into_iter().collect(), folders.write.into_iter().collect());
+            let roots = craft::agent::Roots::new(&read, &write).unwrap_or_else(|e| {
+                log::warn!("the agent gets no file access: {e}");
+                craft::agent::Roots::default()
+            });
+            photocraft_automation::in_app::serve(bridge, roots, dir);
+        }),
+        instructions: photocraft_automation::in_app::INSTRUCTIONS,
     }
 }
 
@@ -1072,11 +1333,18 @@ pub fn native(
     automation: Option<photocraft_automation::AuthorizedWorkspace>,
     wake: craft::dialogs::Wake,
     settings: (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport),
+    #[cfg(target_os = "linux")] window: Option<Arc<winit::window::Window>>,
 ) -> Services {
     let (files, file_panels) = craft::dialogs::service::FileService::new(wake);
-    let clip: Rc<RefCell<OsClipboard>> = Rc::default();
+    let clip = Rc::new(RefCell::new(OsClipboard {
+        #[cfg(target_os = "linux")]
+        window,
+        ..Default::default()
+    }));
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
     let automation = self::automation(automation);
+    // Off in the preferences, the launch leaves the haptic mouse alone.
+    let haptic_feedback = settings.0.get().prefs.enhanced_controls.haptic_feedback;
     Services {
         import: Some(Box::new(|name, bytes, opts| import_native(name, bytes, opts).map_err(|error| error.to_string()))),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
@@ -1101,12 +1369,15 @@ pub fn native(
         automation_write: automation.write,
         automation_open_pcraft: automation.open_pcraft,
         automation_locate: automation.locate,
+        automation_write_location: automation.write_location,
+        automation_replaces_file: automation.replaces_file,
         automation_save: automation.save,
         automation_command: automation.command,
         automation_authorize: automation.authorize,
         inbox: None,
         open_url: Some(Box::new(|url: &str| open::that(url).map_err(|e| e.to_string()))),
         beep: Some(platform_beep),
+        haptics: Some(craft_haptics::Haptics::start_enabled(haptic_feedback)),
         clipboard_set_image: Some({
             let clip = clip.clone();
             guarded_clipboard_set(move |w: u32, h: u32, px: &[u8]| {
@@ -1116,6 +1387,8 @@ pub fn native(
                 // A read of what the clipboard held before has no bearing on this copy.
                 #[cfg(all(unix, not(target_os = "macos")))]
                 os.forget_unanswered();
+                #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+                os.forget_unanswered_svg();
                 Ok(())
             })
         }),
@@ -1138,33 +1411,52 @@ pub fn native(
                 let file_list = x11_clipboard_has_uri_list();
                 #[cfg(not(target_os = "linux"))]
                 let file_list = None;
-                let image = clipboard_image(
-                    &mut *os,
-                    |os| if should_read_file_list(file_list) { os.read(Request::Files).files() } else { Ok(None) },
-                    |os| os.read(Request::Image).image(),
-                    |os| os.read(Request::Text).text(),
-                );
-                // On Linux and the BSDs the reads' worker opens the handle, off this thread.
-                #[cfg(all(unix, not(target_os = "macos")))]
-                unreadable.set(os.unopened());
-                image
+                native_clipboard_pixels(&mut os, should_read_file_list(file_list), &unreadable)
             })
         }),
         clipboard_get_svg: Some({
             let clip = clip.clone();
             guarded_clipboard_svg(move || {
                 let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
-                svg_clipboard_source(os.read(Request::Text).text()?)
+                clipboard_svg(os.read(Request::Svg).svg(), || os.read(Request::Text).text())
             })
         }),
+        type_clipboard: Some(Box::new(type_clipboard::Native::new())),
         clipboard_get_text: Some({
             let clip = clip.clone();
-            Box::new(move || {
+            Box::new(guarded_clipboard_text(move || {
                 let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
                 os.read(Request::Text).text()
-            })
+            }))
         }),
         clipboard_unreadable: Some(Box::new(move || clip_unreadable.get())),
+        // Menu enablement probes (#18253). The menu reads them when the window gains focus or the app copies, not
+        // every frame (`menus::state::clipboard_kinds`). Text decides type-edit Paste; the image hint names the
+        // content the image getter pastes although the clipboard holds text too: copied files and SVG source.
+        clipboard_has_text: Some({
+            let clip = clip.clone();
+            Box::new(move || {
+                (|| {
+                    let mut os = clip.try_borrow_mut().ok()?;
+                    os.read(Request::Text).text().ok().flatten().filter(|t| !t.is_empty())
+                })()
+                .is_some()
+            })
+        }),
+        clipboard_has_image: Some({
+            let clip = clip.clone();
+            Box::new(move || {
+                (|| {
+                    let mut os = clip.try_borrow_mut().ok()?;
+                    #[cfg(target_os = "linux")]
+                    let file_list = x11_clipboard_has_uri_list();
+                    #[cfg(not(target_os = "linux"))]
+                    let file_list = None;
+                    Some(native_clipboard_has_image(&mut os, should_read_file_list(file_list)))
+                })()
+                .unwrap_or(false)
+            })
+        }),
         photoshop_shortcuts: Some(Box::new(|| crate::photoshop_settings::live_keyboard_shortcuts(&|k| std::env::var_os(k)))),
         load_gpu_memo: Some(Box::new(load_gpu_memo_text)),
         save_gpu_memo: Some(Box::new(|text: &str| {

@@ -18,7 +18,10 @@ const DOCUMENT: &str = "photocraft://document";
 const DOCUMENT_INDEX_PREFIX: &str = "photocraft://document/";
 const DOCUMENT_TEMPLATE: &str = "photocraft://document/{index}";
 const COMMANDS: &str = "photocraft://commands";
-const INSTRUCTIONS: &str = "PhotoCraft image editor. Start with doc_new/doc_open. Discover command ids with command_list {\"compact\":true}, then pass the exact id to command_list for parameters and the disabled reason. Edit with command_run or command_batch (one history step per command). Inspect with doc_inspect and render_preview; doc_save writes native .pcraft or exports by extension. File paths are relative to the read/write roots granted at launch; agent_folders tells where they are. ui_* tools and control_call, where listed, need the open app (bridge mode). Read photocraft://document and photocraft://commands for live JSON state.";
+pub const INSTRUCTIONS: &str = "PhotoCraft image editor. Start with doc_new/doc_open. Discover command ids with command_list {\"compact\":true}, then pass the exact id to command_list for parameters and the disabled reason. Edit with command_run or command_batch. \
+    Inspect the actual history with doc_inspect before undoing edits or recovering from a failed batch. Use command_run with edit.undo once per undoable history entry added, not once per command. Undo does not roll back files written to disk. \
+    Inspect with doc_inspect and render_preview; doc_save writes native .pcraft or exports by extension. File paths are relative to the read/write roots granted at launch; agent_folders tells where they are. \
+    ui_* tools and control_call, where listed, need the open app (bridge mode). Read photocraft://document and photocraft://commands for live JSON state.";
 
 fn invalid_tool_parameters(message: impl Into<std::borrow::Cow<'static, str>>) -> McpError {
     McpError::invalid_params(message, Some(json!({"code": AutomationErrorCode::InvalidParameters})))

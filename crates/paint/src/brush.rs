@@ -232,6 +232,9 @@ pub enum PatternStyle {
     Paper,
     /// Halftone-like dots.
     Dots,
+    /// A dried watercolour wash: lighter backrun blooms rimmed by darker dried lines over a gentle
+    /// mottle, with fine paper tooth and granulation specks.
+    Wash,
 }
 
 /// A texture pattern: a procedural generator or an explicit grayscale tile (tiled infinitely).
@@ -574,6 +577,35 @@ impl Default for Smoothing {
     }
 }
 
+/// A conversion into the colour a stroke's target takes, such as the grey the Pencil writes onto a mask.
+/// It is set once when a stroke's brush is prepared.
+#[derive(Clone)]
+pub struct TargetColor(std::sync::Arc<dyn Fn([f32; 4]) -> [f32; 4] + Send + Sync>);
+
+impl TargetColor {
+    /// `convert` takes and returns straight RGBA and must give the same result every time.
+    pub fn new(convert: impl Fn([f32; 4]) -> [f32; 4] + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(convert))
+    }
+
+    pub fn apply(&self, c: [f32; 4]) -> [f32; 4] {
+        (self.0)(c)
+    }
+}
+
+impl std::fmt::Debug for TargetColor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TargetColor")
+    }
+}
+
+/// Equal only to its own clones: two conversions can't be compared.
+impl PartialEq for TargetColor {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// A complete brush: tip shape, dynamics, and stroke-level options.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
@@ -594,11 +626,18 @@ pub struct BrushSettings {
     /// Shortcut for Shape Dynamics › Size › Pen Pressure (the options-bar button).
     #[serde(alias = "pressure_size")]
     pub pressure_size: bool,
-    /// Transient Background Eraser preparation: retain its pre-Pencil-floor dab sizes.
+    /// Transient preparation of the Background Eraser, and of the Brush in Indexed Color and Bitmap
+    /// documents: retain the pre-Pencil-floor dab sizes.
     /// Never persisted in a brush preset or exposed as a user setting.
     #[doc(hidden)]
     #[serde(skip)]
     pub pencil_pressure_floor_disabled: bool,
+    /// Transient Pencil preparation: the tip's Hardness from before the Pencil made it hard. It
+    /// only picks the measured rim of the aliased round tip (#17699); `None` takes `hardness`.
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pencil_rim_hardness: Option<f32>,
     /// Shortcut for Transfer › Opacity › Pen Pressure.
     #[serde(alias = "pressure_opacity")]
     pub pressure_opacity: bool,
@@ -611,6 +650,12 @@ pub struct BrushSettings {
     pub color_cmyk: Option<([f32; 3], [f32; 4])>,
     /// Background colour for Color Dynamics' foreground/background jitter.
     pub background: [f32; 4],
+    /// Transient: converts each Color Dynamics colour after `color` and `background` are mixed and
+    /// jittered as picked. Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[plain_data(assume = "a pure conversion that captures only immutable values, set once per stroke")]
+    pub target_color: Option<TargetColor>,
     /// Erase instead of paint.
     pub erase: bool,
     /// Paint beneath existing pixels; opaque pixels and transparency-locked layers are unchanged.
@@ -623,6 +668,11 @@ pub struct BrushSettings {
     /// tip changed, without comparing bitmaps. `tools.setBrush` keeps the tip's revision when it leaves the tip as it
     /// is.
     pub tip: Tracked<TipShape>,
+    /// The sampled tip's own name (built-in sampled tip, defined brush, or imported tip), kept
+    /// apart from [`BrushPreset::name`] so user presets preserve the tip's name (#20184). `None`
+    /// for computed round tips (named from hardness) and unnamed sampled tips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_name: Option<String>,
     /// Degrees, counter-clockwise.
     pub angle: f32,
     /// 0..1 (1 = circle).
@@ -636,10 +686,14 @@ pub struct BrushSettings {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub square: bool,
     /// Opacity works as a 50 % switch: a pixel whose coverage × opacity × selection is below
-    /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil in
-    /// Indexed Color and Bitmap documents (#17557).
+    /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil and
+    /// the Brush in Indexed Color and Bitmap documents (#17557, #19259).
     #[serde(skip)]
     pub threshold_opacity: bool,
+    /// Pixels the stroke covers fully in Normal mode take [`photocraft_color::lab8`]'s stored levels in an 8-bit Lab
+    /// target (#28550). Set for the Pencil; the other tools were not measured.
+    #[serde(skip)]
+    pub lab8_levels: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -679,14 +733,17 @@ impl Default for BrushSettings {
             // Off, as the reference application leaves it after Reset Tool (#11809).
             pressure_size: false,
             pencil_pressure_floor_disabled: false,
+            pencil_rim_hardness: None,
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
             background: [1.0, 1.0, 1.0, 1.0],
+            target_color: None,
             erase: false,
             behind: false,
             mode: BlendMode::Normal,
             tip: Tracked::new(TipShape::Round),
+            tip_name: None,
             angle: 0.0,
             roundness: 1.0,
             flip_x: false,
@@ -694,6 +751,7 @@ impl Default for BrushSettings {
             aliased: false,
             square: false,
             threshold_opacity: false,
+            lab8_levels: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
@@ -716,6 +774,36 @@ impl Default for BrushSettings {
 }
 
 impl BrushSettings {
+    /// `c` as the stroke's target takes it: converted by `target_color`, or unchanged without one.
+    pub fn on_target(&self, c: [f32; 4]) -> [f32; 4] {
+        self.target_color.as_ref().map_or(c, |t| t.apply(c))
+    }
+
+    /// The brush tip's own name, apart from any preset name (#20184).
+    ///
+    /// Computed tips are Hard (hardness >= 50 %) or Soft, and Round or, below full roundness,
+    /// Elliptical (#25427). Sampled tips return their recorded tip name, or `"Sampled Brush"` when
+    /// unnamed.
+    pub fn tip_display_name(&self) -> &str {
+        match &*self.tip {
+            TipShape::Round => match (self.hardness >= 0.5, self.roundness < 1.0) {
+                (true, false) => "Hard Round",
+                (true, true) => "Hard Elliptical",
+                (false, false) => "Soft Round",
+                (false, true) => "Soft Elliptical",
+            },
+            TipShape::Sampled(_) | TipShape::Stored(_) => self.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Sampled Brush"),
+        }
+    }
+
+    /// Forget the tip's name once a patch gave the brush another tip without one (`replaced`). A
+    /// computed tip never keeps a name: it goes by its settings.
+    pub fn drop_stale_tip_name(&mut self, replaced: bool) {
+        if replaced || matches!(*self.tip, TipShape::Round) {
+            self.tip_name = None;
+        }
+    }
+
     /// Resize the primary tip and keep an enabled Dual Brush tip at the same relative size.
     /// An explicit Dual Brush size edit should bypass this and retain the requested diameter.
     ///

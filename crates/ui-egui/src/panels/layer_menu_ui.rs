@@ -58,9 +58,9 @@ pub(crate) fn hidden_while_off(id: &str) -> bool {
 }
 
 /// Entries a single layer's name menu keeps, greyed, while their command is off (#18482).
-/// The reference lists Mask All Objects on the Background row (#18483) and Copy CSS on eligible layer rows (#18302).
+/// Keep Mask All Objects on the Background row (#18483) and Copy CSS and Copy SVG on eligible layer rows (#18302).
 pub(crate) fn listed_while_off(id: &str) -> bool {
-    id == "layer.maskAllObjects" || id == photocraft_engine::layer_css_cmds::ID
+    matches!(id, "layer.maskAllObjects" | photocraft_engine::layer_css_cmds::ID | photocraft_engine::layer_svg_cmds::ID)
 }
 
 /// The untranslated label of a layer row that names one layer or several: Duplicate, Delete and
@@ -87,11 +87,11 @@ pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static s
 /// A plain group's row, and a selection of several layers with a plain group among them
 /// (`selection_has_group`), get the group menus instead ([`group_row_menu`]).
 pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode, selection_has_group: bool) -> Vec<Entry> {
-    // #18165 measured these single Background rows only; other rows and multi-selections
-    // retain the ordinary menu, including the existing command routing.
-    if short_background_menu(mode, background, multi) {
+    // Single Bitmap/Multichannel Backgrounds and the transparent Indexed Index row have
+    // short menus; opaque Indexed Backgrounds and multi-selections keep the ordinary menu.
+    if short_background_menu(mode, background, multi, l.is_group()) {
         let mut v = Vec::new();
-        if mode == ColorMode::Bitmap {
+        if matches!(mode, ColorMode::Bitmap | ColorMode::Indexed) {
             v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
             v.push(Some((tl!("Export As…"), "layer.exportAs")));
             v.push(None);
@@ -115,6 +115,64 @@ pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool
         *merge = (tl!("Merge Clipping Mask"), "layer.mergeLayers");
     }
     v
+}
+
+/// The short menu of layer `id` (Preferences › Interface › Show Simplified Right Click And Flyout Menus, #25952), for
+/// its row and the panel menu; `None` where the full menus show: with the option off (`on` false), and for what was not measured,
+/// which is every layer but a pixel layer without a mask, a style or links to other layers.
+pub(crate) fn simplified_entries(on: bool, doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> Option<Vec<Entry>> {
+    let l = doc.layer(id).filter(|_| on)?;
+    let plain = matches!(l.content, LayerContent::Raster(_))
+        && !keeps_today_common_menu(l)
+        && l.mask.is_none()
+        && l.vector_mask.is_none()
+        && l.effects.items.is_empty()
+        && l.link_group.is_none();
+    let short = short_background_menu(doc.mode, menu_background(doc, id), false, false);
+    if !plain || short || doc.is_background(id) {
+        return None;
+    }
+    let merge = if photocraft_engine::layer_multi_cmds::merges_clipping_mask(doc, id) {
+        (tl!("Merge Clipping Mask"), "layer.mergeLayers")
+    } else {
+        (tl!("Merge Down"), "layer.mergeDown")
+    };
+    // The reference leads with Layer Cleanup, which PhotoCraft has no command for.
+    Some(vec![
+        Some((tl!("New Layer…"), "layer.new.layer")),
+        Some((tl!("New Group…"), "layer.new.group")),
+        Some((tl!("Duplicate Layer…"), "layer.duplicate")),
+        Some((tl!("Delete Layer"), "layer.delete")),
+        None,
+        Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")),
+        Some((tl!("Export As…"), "layer.exportAs")),
+        None,
+        Some(merge),
+        Some((tl!("Merge Visible"), "layer.mergeVisible")),
+        Some((tl!("Flatten Image"), "layer.flattenImage")),
+        None,
+        Some((tl!("Lock Layers…"), "layer.lockLayers")),
+        Some((tl!("Rename Layer…"), RENAME)),
+        Some(if l.visible { (tl!("Hide Layers"), "layer.hideLayers") } else { (tl!("Show Layers"), "layer.showLayers") }),
+        None,
+        Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions")),
+        // The reference's Harmonize, right after Blending Options… as in the full menus (#19634).
+        Some((tl!("AI Blend into Scene"), photocraft_engine::layer_menu_cmds::blend_into_scene::ID)),
+        None,
+        Some((tl!("New Group from Layers…"), "layer.new.groupFromLayers")),
+        Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")),
+        None,
+        Some((tl!("New Artboard…"), "layer.new.artboard")),
+        Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")),
+        None,
+        Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")),
+        Some((tl!("Mask All Objects"), "layer.maskAllObjects")),
+        None,
+        Some(if l.clipped { (tl!("Release Clipping Mask"), "layer.releaseClippingMask") } else { (tl!("Create Clipping Mask"), "layer.createClippingMask") }),
+        None,
+        Some((tl!("Copy CSS"), photocraft_engine::layer_css_cmds::ID)),
+        Some((tl!("Copy SVG"), photocraft_engine::layer_svg_cmds::ID)),
+    ])
 }
 
 /// A group of layers: not an artboard or a frame, which keep the layer menu.
@@ -236,8 +294,14 @@ fn multi_group_entries() -> Vec<Entry> {
 }
 
 /// The measured short row menu excludes the host's Rename and Label Color additions too.
-pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bool) -> bool {
-    background && !multi && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel)
+pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bool, group: bool) -> bool {
+    !multi && !group && if mode == ColorMode::Indexed { !background } else { background && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel) }
+}
+
+/// Whether `id` counts as a Background for the menus: the transparent Indexed document's Index layer has the
+/// Background's traits (#20026) but the Index layer's short menus (#20029), so it does not.
+pub(crate) fn menu_background(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> bool {
+    doc.is_background(id) && !(doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()))
 }
 
 /// Frame, artboard and video rows were not measured for the common entries (#18483); they keep today's menu.
@@ -254,12 +318,23 @@ fn mask_all_objects(v: &mut Vec<Entry>, offered: bool) {
     }
 }
 
+/// Whether a layer menu lists AI Blend into Scene (#19634) for `l`: the reference's panel and row menus list its
+/// Harmonize for one pixel layer or smart object, not for type, shape, adjustment or group layers or several layers.
+pub(crate) fn offers_blend_into_scene(l: &Layer, multi: bool) -> bool {
+    !multi && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_))
+}
+
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
 pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     // #18483: single rows (except frames, artboards and video) gain New Layer/Group, Collapse All
     // Groups, New Artboard, Lock/Hide and (on some kinds) Mask All Objects.
     let common = !multi && !keeps_today_common_menu(l);
     let mut v: Vec<Entry> = vec![Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions"))];
+    // Right after Blending Options…, as the reference application's Harmonize (#19634): offered on a single pixel
+    // layer or smart object only; type, shape and adjustment rows and a selection of several layers leave it out.
+    if offers_blend_into_scene(l, multi) {
+        v.push(Some((tl!("AI Blend into Scene"), photocraft_engine::layer_menu_cmds::blend_into_scene::ID)));
+    }
     v.push(None);
     if common {
         v.push(Some((tl!("New Layer…"), "layer.new.layer")));
@@ -313,7 +388,7 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     // One frame entry, as in the reference (#17327): type and shape rows convert to a frame,
     // other rows make one from the layers.
     if !multi && matches!(l.content, LayerContent::Shape(_) | LayerContent::Text(_)) {
-        // No dialog from the row, so no ellipsis; the catalogs have the "…" form only.
+        // The measured row label has no ellipsis (#17327). Both menu routes still open the Add Frame to Layer dialog (#20040).
         v.push(Some((tl!("Convert to Frame…").trim_end_matches('…'), "layer.frame.convert")));
     } else {
         v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
@@ -445,7 +520,14 @@ pub(crate) fn color_name(color: LabelColor) -> &'static str {
 }
 
 #[cfg(test)]
+#[path = "layer_menu_indexed_tests.rs"]
+mod layer_menu_indexed_tests;
+
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod simplified_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_artboard_group_tests.rs"]

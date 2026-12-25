@@ -1,4 +1,4 @@
-//! #19087: mixed-parity cursor registration follows the supported painted hotspot.
+//! #19087, #19337: cursor registration follows the painted hotspot on each axis.
 
 use craft::behavior::{Cursor, PaintedCursor};
 use craft::ui::canvas_controls::brush::{BrushTipOutline, TipRings};
@@ -44,7 +44,7 @@ fn center(rings: &[Vec<egui::Pos2>]) -> [f32; 2] {
 }
 
 #[test]
-fn real_cursor_and_native_stroke_share_both_axes_for_mixed_and_all_even_tips() {
+fn real_cursor_and_native_stroke_share_both_axes_for_odd_even_and_mixed_tips() {
     for depth in [8, 16] {
         let mut app = app(depth);
         app.ui.extras.rulers = false;
@@ -54,8 +54,8 @@ fn real_cursor_and_native_stroke_share_both_axes_for_mixed_and_all_even_tips() {
         h.state_mut().ui.views[0].zoom = 4.0;
         h.state_mut().ui.views[0].center = [32.0, 32.0];
         h.state_mut().ui.views[0].clear_pending();
-        for (w, height) in [(10, 9), (9, 10), (10, 10)] {
-            *h.state_mut().session.tools.brush = patch(w, height, 10.0);
+        for (w, height) in [(10, 9), (9, 10), (10, 10), (9, 9), (9, 11)] {
+            *h.state_mut().session.tools.brush = patch(w, height, w.max(height) as f32);
             h.state_mut().session.tools.brush_changed();
             for painting in [PaintingCursor::NormalTip, PaintingCursor::FullSizeTip] {
                 h.state_mut().session.prefs.edit(|prefs| prefs.cursors.painting = painting);
@@ -80,26 +80,89 @@ fn real_cursor_and_native_stroke_share_both_axes_for_mixed_and_all_even_tips() {
 }
 
 #[test]
-fn cache_reuses_enlarged_rings_but_invalidates_at_the_native_size_boundary() {
+fn resizing_reuses_the_registered_rings_at_every_size() {
+    for (w, h) in [(10, 9), (9, 9)] {
+        let mut app = app(8);
+        *app.session.tools.brush = patch(w, h, w.max(h) as f32);
+        sync_tip(&mut app);
+        let native = normal(&app);
+        // Reduced tips are painted on the same hotspot (#19087), so their outline is the same too.
+        for size in [15.0, 5.0, 6.0] {
+            app.session.tools.brush.size = size;
+            sync_tip(&mut app);
+            assert!(native.same(&normal(&app)), "{w}x{h}@{size}: resizing updates the diameter without retracing the bitmap");
+            assert_eq!(app.brush_tip.as_ref().unwrap().1.diameter, f64::from(size));
+            assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
+            assert_ne!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None), "{w}x{h}@{size}: registered on the hotspot");
+        }
+    }
+}
+
+#[test]
+fn a_fractional_reduced_size_shows_the_whole_pixel_diameter_the_dab_paints() {
+    for (w, h) in [(10, 10), (9, 9)] {
+        let mut app = app(8);
+        *app.session.tools.brush = patch(w, h, 7.0);
+        let mut diameter = |size: f32| {
+            app.session.tools.brush.size = size;
+            // The second pass takes the cached tip.
+            sync_tip(&mut app);
+            sync_tip(&mut app);
+            app.brush_tip.as_ref().unwrap().1.diameter
+        };
+        assert_eq!(diameter(7.5), diameter(8.0), "{w}x{h}");
+        assert_eq!(diameter(7.4), diameter(7.0), "{w}x{h}");
+        assert!(diameter(15.5) > diameter(15.0), "{w}x{h}: enlarged tips are painted at their fractional size");
+        // The unmeasured 32-bit path paints the fractional size.
+        assert_eq!(build(&patch(w, h, 7.5), Some(PixelFormat::RGBA32F)).diameter, 7.5);
+    }
+}
+
+#[test]
+fn a_thin_tip_rebuilds_its_outline_when_shrinking_makes_it_rounder() {
     let mut app = app(8);
-    *app.session.tools.brush = patch(10, 9, 10.0);
+    *app.session.tools.brush = BrushSettings { roundness: 0.1, ..patch(10, 9, 15.0) };
     sync_tip(&mut app);
-    let native = normal(&app);
-    app.session.tools.brush.size = 15.0;
+    let wide = normal(&app);
+    app.session.tools.brush.size = 12.0;
     sync_tip(&mut app);
-    assert!(native.same(&normal(&app)), "enlargement updates diameter, without retracing or reclassifying the bitmap");
-    assert_eq!(app.brush_tip.as_ref().unwrap().1.diameter, 15.0);
+    assert!(wide.same(&normal(&app)), "the drawn roundness is the same, so the rings are reused");
     app.session.tools.brush.size = 5.0;
     sync_tip(&mut app);
-    let reduced = normal(&app);
-    assert!(!native.same(&reduced));
-    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None), "the unmeasured downscaled path stays legacy");
-    app.session.tools.brush.size = 6.0;
+    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
+}
+
+#[test]
+fn a_sub_pixel_tip_takes_the_registration_of_the_roundness_as_set() {
+    let mut app = app(8);
+    *app.session.tools.brush = BrushSettings { roundness: 0.5, ..patch(9, 9, 0.75) };
     sync_tip(&mut app);
-    assert!(reduced.same(&normal(&app)));
-    app.session.tools.brush.size = 10.0;
+    // Both settings are drawn at full roundness here, but only the second is painted reduced.
+    app.session.tools.brush.roundness = 1.0;
     sync_tip(&mut app);
     assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
+}
+
+#[test]
+fn the_ring_of_a_tip_too_small_to_trace_follows_the_size() {
+    let mut app = app(8);
+    for size in [10.0, 50.0, 0.75, 0.5] {
+        *app.session.tools.brush = patch(1, 1, size);
+        sync_tip(&mut app);
+        assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)), "{size}");
+    }
+}
+
+#[test]
+fn a_tip_too_small_to_trace_shows_the_whole_pixel_size_it_is_painted_at() {
+    let corner = |size| {
+        let tile = GrayTile::from_fn(2, 2, |x, y| if x == 0 && y == 0 { 1.0 } else { 0.0 });
+        BrushSettings { size, tip: TipShape::Sampled(tile).into(), ..Default::default() }
+    };
+    let ring = build(&corner(1.5), Some(PixelFormat::RGBA8));
+    assert!(matches!(ring.outline, BrushTipOutline::Round { .. }), "{ring:?}");
+    assert_eq!(ring, build(&corner(2.0), Some(PixelFormat::RGBA8)));
+    assert_ne!(ring, build(&corner(1.5), Some(PixelFormat::RGBA32F)), "a float target is painted at the size as set");
 }
 
 #[test]
@@ -142,7 +205,6 @@ fn all_even_and_excluded_settings_keep_their_exact_legacy_rings() {
     let grey = GrayTile::from_fn(10, 9, |_, _| 0.75);
     for brush in [
         patch(10, 10, 15.0),
-        BrushSettings { size: 5.0, ..b.clone() },
         BrushSettings { angle: 33.0, ..b.clone() },
         BrushSettings { roundness: 0.4, ..b.clone() },
         BrushSettings { flip_x: true, ..b.clone() },

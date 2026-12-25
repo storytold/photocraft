@@ -96,7 +96,7 @@ pub(super) fn list_files(dir: &str, _include_non_images: bool) -> Result<Vec<Str
 
 /// The web has no folder entries to filter: every name passes, as before.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn openable_name(_path: &str) -> bool {
+pub fn openable_name(_path: &str) -> bool {
     true
 }
 
@@ -104,7 +104,7 @@ pub(crate) fn openable_name(_path: &str) -> bool {
 /// of a format `photocraft-codecs` reads in this build, or GIMP's gzipped `.xcf.gz`, whose last
 /// extension alone says nothing.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn openable_name(path: &str) -> bool {
+pub fn openable_name(path: &str) -> bool {
     let lower = file_name(path).to_ascii_lowercase();
     lower.ends_with(".xcf.gz")
         || lower.rsplit_once('.').is_some_and(|(_, ext)| OPENABLE.contains(&ext) || photocraft_codecs::from_extension(ext).is_some_and(|f| f.caps().read))
@@ -147,13 +147,15 @@ pub fn layered_extension(ext: &str) -> bool {
 }
 
 /// Whether a file in format `ext` (lower-case) holds the whole of `doc`, so it can be the
-/// document's own file: PSD, PSB and .pcraft always; OpenRaster only when it drops nothing (no
+/// document's own file: .pcraft always; PSD and PSB unless they drop a layer kind only .pcraft
+/// keeps (surface mockups, Clarity and dehaze layers); OpenRaster only when it drops nothing (no
 /// adjustment layers, styles, masks…, [`photocraft_io::ora_losses`]). A save to a format that
 /// doesn't hold the document is a copy, and File › Save goes through Save As, so an editable
 /// original is never overwritten with less than it had (#3806).
 pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
     match ext {
-        "psd" | "psb" | "pcraft" => true,
+        "pcraft" => true,
+        "psd" | "psb" => layered_losses(doc).is_empty(),
         "ora" => photocraft_io::ora_losses(doc).is_empty(),
         _ => false,
     }
@@ -165,12 +167,115 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 }
 
 /// What a save of `doc` to `path` would leave out when its format can't hold it: OpenRaster's
-/// [`photocraft_io::ora_losses`]; empty for other formats.
+/// [`photocraft_io::ora_losses`], and what PSD, PSB and layered TIFF have no block for; empty for
+/// other formats.
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     match extension(path).as_deref() {
         Some("ora") => photocraft_io::ora_losses(doc),
+        Some("psd" | "psb" | "tif" | "tiff") => layered_losses(doc),
         _ => Vec::new(),
     }
+}
+
+/// What PSD's layer blocks (also a layered TIFF's) can't keep of `doc`.
+fn layered_losses(doc: &photocraft_doc::Document) -> Vec<String> {
+    let mut out = Vec::new();
+    if has_surface_mockups(doc) {
+        out.push("editable surface mockups".into());
+    }
+    let lost = ContentsScan::default().document(doc, NESTED_CONTENTS);
+    // Written without their settings until a file shows the block's layout (#22746).
+    if lost.clarity_dehaze {
+        out.push("Clarity and dehaze adjustment layers".into());
+    }
+    if lost.too_deep {
+        out.push(format!("smart objects nested more than {NESTED_CONTENTS} deep"));
+    }
+    out
+}
+
+/// How deep the PSD export converts native smart object contents; deeper ones become pixels.
+const NESTED_CONTENTS: u32 = 8;
+
+/// What a PSD can't keep of a document and of the native contents of its smart objects.
+#[derive(Clone, Copy, Default)]
+struct NestedLoss {
+    clarity_dehaze: bool,
+    /// Contents nested past [`NESTED_CONTENTS`], which are written as pixels.
+    too_deep: bool,
+}
+
+/// Looks for [`NestedLoss`]es. A PSD holds native smart object contents converted, so they lose
+/// what the document would. Linked files are left alone: they keep their own.
+#[derive(Default)]
+struct ContentsScan {
+    hasher: std::hash::RandomState,
+    /// Contents already looked at, by hash, length and remaining depth: instances share them.
+    seen: std::collections::HashMap<(u64, usize, u32), NestedLoss>,
+}
+
+impl ContentsScan {
+    fn document(&mut self, doc: &photocraft_doc::Document, depth: u32) -> NestedLoss {
+        use photocraft_doc::{Adjustment, LayerContent, SmartSource};
+        let mut lost = NestedLoss::default();
+        for (_, _, l) in doc.walk() {
+            match &l.content {
+                LayerContent::Adjustment(Adjustment::ClarityDehaze { .. }) => lost.clarity_dehaze = true,
+                LayerContent::Smart(sm) => {
+                    if let SmartSource::Embedded { bytes, .. } = &sm.source
+                        && photocraft_format::is_pcraft(bytes)
+                    {
+                        let inside = self.contents(bytes, depth);
+                        lost.clarity_dehaze |= inside.clarity_dehaze;
+                        lost.too_deep |= inside.too_deep;
+                    }
+                }
+                _ => {}
+            }
+        }
+        lost
+    }
+
+    fn contents(&mut self, bytes: &[u8], depth: u32) -> NestedLoss {
+        use std::hash::BuildHasher;
+        if depth == 0 {
+            return NestedLoss { too_deep: true, ..Default::default() };
+        }
+        let key = (self.hasher.hash_one(bytes), bytes.len(), depth);
+        if let Some(known) = self.seen.get(&key) {
+            return *known;
+        }
+        let lost = self.read_contents(bytes, depth);
+        self.seen.insert(key, lost);
+        lost
+    }
+
+    /// From the manifest; the file is loaded only when it holds smart objects of its own.
+    fn read_contents(&mut self, bytes: &[u8], depth: u32) -> NestedLoss {
+        use photocraft_format::manifest::{ContentM, LayerM, SmartSourceM};
+        fn any(layers: &[LayerM], test: fn(&ContentM) -> bool) -> bool {
+            layers.iter().any(|l| test(&l.content) || matches!(&l.content, ContentM::Group { children, .. } if any(children, test)))
+        }
+        let Ok(manifest) = photocraft_format::read_manifest(bytes) else { return NestedLoss::default() };
+        let layers = &manifest.document.layers;
+        let clarity_dehaze = any(layers, |c| matches!(c, ContentM::Adjustment { adjustment: photocraft_doc::Adjustment::ClarityDehaze { .. } }));
+        let own = NestedLoss { clarity_dehaze, ..Default::default() };
+        if !any(layers, |c| matches!(c, ContentM::Smart { source: SmartSourceM::Embedded { .. }, .. })) {
+            return own;
+        }
+        photocraft_format::load_from_bytes(bytes).map_or(own, |d| self.document(&d, depth - 1))
+    }
+}
+
+/// A surface mockup remains editable only in the native format.
+pub fn mockup_export_loses_editability(doc: &photocraft_doc::Document, ext: Option<&str>) -> bool {
+    ext != Some(photocraft_format::EXTENSION) && has_surface_mockups(doc)
+}
+
+fn has_surface_mockups(doc: &photocraft_doc::Document) -> bool {
+    doc.walk().iter().any(|(_, _, layer)| {
+        matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.params["__mockupSurface"] == true))
+    })
 }
 
 /// Whether `path` names a document template (.psdt). A template opens as a new untitled document
@@ -289,11 +394,35 @@ fn identical_resolved_paths_conflict_on_a_case_sensitive_volume() {
     assert!(!resolved_paths_match(path, std::path::Path::new("/future/other.png"), || panic!("unrelated names must not probe the volume")));
 }
 
+/// [`same_destination`] for two paths [`destination_identity`] has already resolved, which are not
+/// resolved again: a destination kept from when a save started stays the file that save writes,
+/// even after a link in its spelling is retargeted. Files not written yet still match by name
+/// under their folder's case rules.
+pub fn same_kept_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    let (a, b) = (a.as_ref(), b.as_ref());
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        same_file(a, b) || resolved_paths_match(a, b, || case_sensitive_destination(a))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        same_file(a, b)
+    }
+}
+
 /// Whether two paths would name the same destination even before the file exists. This is used
 /// when a batch error log must not be allowed to replace a result that will be written later.
 pub fn same_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
     let (a, b) = (a.as_ref(), b.as_ref());
-    if same_file(a, b) {
+    same_file(a, b) || same_resolved_destination(a, b)
+}
+
+/// [`same_destination`] without the file identity: two paths that resolve (symlinks followed) to
+/// one path name the same destination, but a hard link under another name does not, as an atomic
+/// write replaces the name and leaves the other link as it was.
+pub fn same_resolved_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    let (a, b) = (a.as_ref(), b.as_ref());
+    if a == b {
         return true;
     }
     #[cfg(not(target_arch = "wasm32"))]

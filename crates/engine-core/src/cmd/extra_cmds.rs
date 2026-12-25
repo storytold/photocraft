@@ -4,6 +4,8 @@
 //! Delete Hidden / Empty Layers, Ungroup, Hide/Show Layers, Show Only This Layer (⌥-click an eye),
 //! Average and Clouds.
 
+use std::collections::HashSet;
+
 use photocraft_algo::selection as sel;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
@@ -312,7 +314,7 @@ pub(crate) fn equalize_pixels(px: &mut [[f32; 4]], cover: &[f32]) {
 // ---------- transform presets ----------
 
 /// The presets' params: like Free Transform, they follow the Channels and Layers panel target.
-const TRANSFORM_TARGET: &str = r#"{"layer":id? (selects a layer or its mask; unused for document-wide alpha channels and Quick Mask),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, a vector mask, an alpha channel or the Quick Mask turns alone)}"#;
+const TRANSFORM_TARGET: &str = r#"{"layer":id? (selects a layer or its mask; unused for document-wide alpha channels and Quick Mask),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, a vector mask, an alpha channel or the Quick Mask turns alone; a linked mask too with a selection or on an adjustment layer)}"#;
 
 /// The named or active layer's vector mask when targeted, with its path's control bounds.
 /// The path tools' Free Transform and `path.transform` reuse those bounds, so a flip mirrors
@@ -329,6 +331,31 @@ fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64;
     let vm = l.vector_mask.as_ref().ok_or_else(|| EngineError::Other("the layer has no vector mask".into()))?;
     let (x0, y0, x1, y1) = vm.path.control_bounds().ok_or_else(|| EngineError::Other("nothing to transform".into()))?;
     Ok(Some((id, [x0, y0, x1, y1])))
+}
+
+/// What Edit › Transform's rotations and flips say when the Background is one of several selected layers (#28315).
+pub const ROTATE_LOCKED: &str = "Could not rotate because the layer is locked.";
+pub const FLIP_LOCKED: &str = "Could not flip because the layer is locked.";
+
+/// The `admit` hook that refuses a rotation or flip of several selected layers with the Background among them
+/// (#28315). `edit.transform` doesn't: [`transform_preset`] hands it a list. Refused here, before a floating
+/// selection drops, so that nothing changes. A named layer or a target that turns by itself runs.
+pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if !crate::transform_cmds::PRESETS.contains(&id) {
+        return Ok(());
+    }
+    let Some(d) = s.active() else { return Ok(()) };
+    let p = &crate::channel_cmds::inject_target(s, id, p.clone());
+    // Params or a target the command can't take fail as they do in the command.
+    if crate::commands::explicit_layer(s, p)?.is_some()
+        || !matches!(targeted_vector_mask(s, p), Ok(None))
+        || !matches!(crate::transform_cmds::selection_lone_target(d, None, p), Ok(None))
+        || crate::transform_cmds::background_among(&d.doc, &crate::transform_cmds::selection_targets(d)).is_none()
+    {
+        return Ok(());
+    }
+    let flip = matches!(id, "edit.transform.flipHorizontal" | "edit.transform.flipVertical");
+    Err(EngineError::Other(if flip { FLIP_LOCKED } else { ROTATE_LOCKED }.into()))
 }
 
 /// Flips and turns about the centre of the box Free Transform would open: with a selection
@@ -352,7 +379,7 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let explicit = if crate::channel_cmds::is_channel_target(p) { None } else { crate::commands::explicit_layer(s, p)? };
     // A targeted alpha channel, the Quick Mask or an unlinked layer mask turns by itself (#2835).
-    let (b, mut params, centre) = match crate::transform_cmds::lone_target(&d.doc, explicit.or(d.active_layer), p)? {
+    let (b, mut params, centre) = match crate::transform_cmds::selection_lone_target(d, explicit, p)? {
         Some(surf) => {
             let mut params = json!({"target": p.get("target")});
             if let Some(id) = explicit {
@@ -467,6 +494,9 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
+    // Whole copied layers (#29650) are pasted by `paste_layers`, which names its step "Paste"; that name stays.
+    let whole_layers =
+        s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
     params["target"] = json!("pixels");
@@ -483,6 +513,11 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     // Three revisions: `Session::dispatch` reports what the whole command changed, so only where
     // the masked paste draws is recomposited (#2901).
     r2?;
+    // The one step keeps the name of its first edit, the paste's: name it after the command (#29685),
+    // unless whole layers were pasted.
+    if !whole_layers && let Some(st) = s.active_mut() {
+        st.history.set_current_label(label);
+    }
     Ok(r)
 }
 
@@ -551,9 +586,13 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         // An empty Name gets the default name, as in the dialog.
         let (old_id, name) = (bg.id, opts.name.clone().unwrap_or_else(|| lowest_free_layer_name(doc, bg.id)));
+        let clear_artboard = is_transparent_index(doc);
         // The name is read before the layer is unlocked, from the other layers' names.
         let l = doc.background_mut().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         unlock_background(l);
+        if clear_artboard {
+            l.locks.artboard = false;
+        }
         // The explicit conversion makes a different layer for the History Brush (#12621): a new id.
         // The implicit conversions (`background_to_layer`) keep the id.
         let id = LayerId::fresh();
@@ -699,6 +738,7 @@ pub(crate) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId
     }
     doc.variables.defs.iter_mut().filter(|def| def.layer == from).for_each(|def| def.layer = to);
     doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)).for_each(|slice| slice.layer = Some(to));
+    crate::smart_cmds::mockup::retarget_inputs(doc, from, to);
 }
 
 /// Points the saved ⌥-click solo state (the layer shown alone and the visibilities from before) at `to` where it
@@ -787,6 +827,12 @@ pub(crate) fn unlock_background(l: &mut Layer) {
     l.locks.position = false;
 }
 
+/// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only
+/// Background trait, so it goes with them (an RGB Background keeps one it was given itself).
+fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
+    doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+}
+
 /// Before `id` gets a layer mask: the Background can't have one, so it becomes a normal layer
 /// first ("Layer 0"), as when adding a mask to it in Photoshop. Other layers are left alone.
 pub fn background_to_layer_for_mask(doc: &mut photocraft_doc::Document, id: photocraft_doc::LayerId) {
@@ -797,8 +843,12 @@ pub fn background_to_layer_for_mask(doc: &mut photocraft_doc::Document, id: phot
 /// it into a normal layer ("Layer 0"), as Photoshop does before an edit the Background can't
 /// take (moving, transforming, exposing transparency, a style). Other layers are left alone.
 pub fn background_to_layer(doc: &mut photocraft_doc::Document, id: photocraft_doc::LayerId) {
+    let clear_artboard = is_transparent_index(doc);
     if let Some(l) = doc.background_mut().filter(|l| l.id == id) {
         unlock_background(l);
+        if clear_artboard {
+            l.locks.artboard = false;
+        }
     }
 }
 
@@ -815,10 +865,14 @@ fn toggle_mask(s: &mut Session, p: &Value, key: &str) -> Result<Value> {
         (_, None) => "Link/Unlink Layer Mask",
     };
     let v = s.edit(label, |doc, _| {
+        // Disabling or enabling the mask of a Pattern Fill leaves its tiles where they are (#19912).
+        let anchor = crate::pattern_cmds::fill_anchor(doc, id);
         let m = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or(EngineError::Other("the layer has no layer mask".into()))?;
         let slot = if key == "enabled" { &mut m.enabled } else { &mut m.linked };
         *slot = p.get(key).and_then(Value::as_bool).unwrap_or(!*slot);
-        Ok(*slot)
+        let v = *slot;
+        crate::pattern_cmds::keep_tiles_in_place(doc, id, anchor);
+        Ok(v)
     })?;
     Ok(json!({ key: v }))
 }
@@ -841,16 +895,16 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Remove every layer matching `pred` (whole subtrees), keeping at least one layer.
-fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool) -> Result<Value> {
+/// Remove every layer `find` names (whole subtrees), keeping at least one layer.
+fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>) -> Result<Value> {
     let n = s.edit(label, |doc, active| {
-        fn rec(ls: &mut Vec<Layer>, pred: fn(&Layer) -> bool) -> usize {
+        fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) -> usize {
             let before = ls.len();
-            ls.retain(|l| !pred(l));
+            ls.retain(|l| !doomed.contains(&l.id));
             let mut n = before - ls.len();
             for l in ls.iter_mut() {
                 if let Some(ch) = l.children_mut() {
-                    n += rec(ch, pred);
+                    n += rec(ch, doomed);
                 }
             }
             n
@@ -858,14 +912,16 @@ fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool) -> Resul
         let backup = doc.layers.clone();
         // The clip groups of the doomed layers, read before they go (clip_group rule 3: layers
         // clipped to a deleted base are released).
-        let doomed: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| pred(l)).map(|(_, _, l)| l.id).collect();
+        let doomed = find(doc);
         let before = crate::clip_group::Before::read(doc, &doomed);
-        let n = rec(&mut doc.layers, pred);
+        let bound = crate::variables_cmds::bound_layers(doc);
+        let n = rec(&mut doc.layers, &doomed.into_iter().collect());
         if doc.layers.is_empty() {
             doc.layers = backup;
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
         crate::clip_group::settle(doc, &[], &before, false);
+        crate::variables_cmds::drop_unbound(doc, &bound);
         if active.is_none_or(|id| doc.layer(id).is_none()) {
             *active = doc.top_layer();
         }
@@ -874,10 +930,34 @@ fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool) -> Resul
     Ok(json!({"deleted": n}))
 }
 
+fn hidden_layers(doc: &Document) -> Vec<LayerId> {
+    doc.walk().into_iter().filter(|(_, _, l)| !l.visible).map(|(_, _, l)| l.id).collect()
+}
+
+/// The layers Delete All Empty Layers removes. Lock All on a group protects everything in it (#30018).
+fn empty_layers(doc: &Document) -> Vec<LayerId> {
+    fn rec(ls: &[Layer], out: &mut Vec<LayerId>) {
+        for l in ls {
+            if is_empty_layer(l) {
+                out.push(l.id);
+            }
+            if let LayerContent::Group(g) = &l.content
+                && !l.locks.all
+            {
+                rec(&g.children, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    rec(&doc.layers, &mut out);
+    out
+}
+
+/// Nothing in the layer, and no Lock All that keeps it (#30018). A group without any layer goes even when locked.
 fn is_empty_layer(l: &Layer) -> bool {
     match &l.content {
-        LayerContent::Raster(s) => s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
-        LayerContent::Group(g) => g.children.iter().all(is_empty_layer),
+        LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
+        LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(is_empty_layer)),
         _ => false,
     }
 }
@@ -1033,7 +1113,10 @@ fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
 
 pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
     let d = s.active()?;
-    Some(match &d.doc.layer(id)?.content {
+    let l = d.doc.layer(id)?;
+    Some(match &l.content {
+        // A generative layer: Rasterize › Layer keeps its pixels, drops its variations.
+        _ if l.generative.is_some() => "generative",
         LayerContent::Text(_) => "type",
         LayerContent::Shape(_) => "shape",
         LayerContent::Fill(_) => "fill",
@@ -1071,6 +1154,16 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
         }
         "shape" => {
             s.execute("layer.rasterize.shape", json!({"layer": id.0, "coalesce": key}))?;
+        }
+        "generative" => {
+            s.coalesce_request = Some(key.to_string());
+            let r = s.edit("Rasterize Layer", |doc, _| {
+                // The pixels showing stay; the prompt and the other variations go (#17243).
+                doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.generative = None;
+                Ok(())
+            });
+            s.coalesce_request = None;
+            r?;
         }
         "smart" => {
             s.coalesce_request = Some(key.to_string());
@@ -1124,6 +1217,11 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
 /// rasterize"), every selected layer the command applies to, in one history step.
 pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) -> Result<Value> {
     let ids = crate::layer_multi_cmds::targets(s, p)?;
+    if only == Some("smart") {
+        // Refused before a step starts: a smart object under Lock All keeps its contents, as in
+        // the reference application (#18460). Rasterize > Layer and All Layers were not measured.
+        crate::smart_cmds::lock_all(s, &crate::smart_cmds::rasterize_targets(s, p)?)?;
+    }
     rasterize_layers(s, ids, only, rasterize_one)
 }
 
@@ -1486,12 +1584,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             |s, p| rasterize(s, p, Some("smart"))
         ),
-        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_where(s, "Delete Hidden Layers", |l| !l
-            .visible)),
+        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_where(
+            s,
+            "Delete Hidden Layers",
+            hidden_layers
+        )),
         spec!("file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", &["File", "Scripts"], None, "{}", has_doc, |s, _| delete_where(
             s,
             "Delete All Empty Layers",
-            is_empty_layer
+            empty_layers
         )),
         spec!(
             "layer.ungroupLayers",
@@ -1536,6 +1637,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod delete_empty_locked_tests;
 #[cfg(test)]
 #[path = "layer_from_background_modes_tests.rs"]
 mod layer_from_background_modes_tests;

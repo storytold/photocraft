@@ -102,18 +102,21 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
         return Some(alert);
     }
     let st = app.session.active()?;
-    let LayerContent::Fill(Fill::Pattern { scale, id, angle, link, phase, .. }) = &st.doc.layer(layer)?.content else { return None };
+    let l = st.doc.layer(layer)?;
+    let LayerContent::Fill(Fill::Pattern { scale, id, angle, link, phase, .. }) = &l.content else { return None };
     let mut options = PatternFillOptions::bitmap(id.clone());
     options.scale = f64::from(*scale) * 100.0;
     options.angle = f64::from(*angle);
     options.link = *link;
-    options.phase = [f64::from(phase.0), f64::from(phase.1)];
+    // The dialog and `SET` take the phase from the document origin; the layer stores it from its anchor.
+    let anchor = photocraft_engine::pattern_cmds::phase_anchor(&st.doc, l, *link);
+    options.phase = [f64::from(phase.0) + f64::from(anchor.0), f64::from(phase.1) + f64::from(anchor.1)];
     let document = st.doc.id;
     Some(start(app, idx, document, Target::Edit(layer), options))
 }
 
 /// Layer › New Fill Layer › Pattern…: the dialog in front of creating the layer, starting from
-/// the Patterns panel's pattern at 100 %, 0° and linked, as in Photoshop.
+/// the library's first pattern at 100 %, 0° and linked, as in Photoshop.
 pub(crate) fn open_new(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     if let Some(Err(why)) = photocraft_engine::commands::find(cmds::CREATE).map(|c| (c.enabled)(&app.session)) {
         return Err(why);
@@ -121,7 +124,7 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let idx = app.session.active_index().ok_or("no document open")?;
     let st = app.session.active().ok_or("no document open")?;
     let (document, insert) = (st.doc.id, st.active_layer);
-    let pattern = photocraft_engine::pattern_cmds::resolve_id(&app.session, "").ok_or("no patterns")?;
+    let pattern = photocraft_engine::pattern_cmds::default_new_fill_id(&app.session).ok_or("no patterns")?;
     // The command inserts above the active layer. It is frozen here so a later layer change cannot
     // silently move the insertion point.
     Ok(start(app, idx, document, Target::Create { insert }, PatternFillOptions::bitmap(pattern)))
