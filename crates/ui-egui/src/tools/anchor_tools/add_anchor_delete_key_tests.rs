@@ -84,10 +84,24 @@ fn delete_right_after_adding_an_anchor_removes_that_anchor_not_the_layer() {
 }
 
 #[test]
-fn without_a_selected_anchor_delete_keeps_its_usual_route() {
-    let mut app = app();
-    let before = path1(&app);
-    press(&mut app, egui::Key::Delete);
-    assert_eq!(path1(&app), before, "no anchor selected: the path stays");
-    assert_ne!(app.session.active().unwrap().history.undo_label(), Some("Delete Anchor Point"));
+fn without_a_selected_anchor_delete_edits_the_targeted_path_not_the_layer() {
+    // #33040: with only a segment or nothing selected the key edits the targeted path, never the layer.
+    for tool in [Tool::AddAnchorPoint, Tool::DeleteAnchorPoint] {
+        let mut app = app();
+        app.ui.tool = tool;
+        let (n, count) = (steps(&app), layers(&app));
+        ctrl_click(&mut app, [200.0, 300.0]);
+        assert_eq!((app.ui.direct_selection.segment, app.ui.direct_selection.anchors.len()), (Some([0, 0]), 0), "{tool:?}: the top edge");
+        press(&mut app, egui::Key::Delete);
+        assert_eq!(layers(&app), count, "{tool:?}: every layer is still there");
+        let p = path1(&app);
+        assert_eq!((p.subpaths[0].closed, anchors(&p).len()), (false, 4), "{tool:?}: only the segment goes");
+        assert!(app.session.undo());
+
+        press(&mut app, egui::Key::Delete);
+        let st = app.session.active().unwrap();
+        assert!(st.doc.paths.is_empty(), "{tool:?}: Path 1 is deleted");
+        assert_eq!((st.history.past_len(), st.history.undo_label()), (n + 1, Some("Delete Path")), "{tool:?}");
+        assert_eq!(layers(&app), count, "{tool:?}: every layer is still there");
+    }
 }

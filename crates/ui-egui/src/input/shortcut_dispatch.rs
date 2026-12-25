@@ -1403,7 +1403,8 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         return;
     }
     if delete {
-        // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
+        // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection or an
+        // anchor tool targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((path, anchors)) = crate::vector_ui::delete_key_deletes_anchors(app) {
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
