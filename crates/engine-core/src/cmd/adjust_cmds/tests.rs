@@ -523,7 +523,12 @@ fn selective_color_and_color_lookup_reject_wrong_typed_params() {
                 if !(*kind == "selectiveColor" && mode == "lab" && matches!(run, Err(EngineError::Disabled(..)))) {
                     named(run, key, &what);
                 }
-                named(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone()), key, &what);
+                let layer = s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone());
+                if *kind == "selectiveColor" && mode == "lab" {
+                    assert!(matches!(layer, Err(EngineError::Disabled(..))), "{what}: {layer:?}");
+                } else {
+                    named(layer, key, &what);
+                }
                 assert_eq!(doc(&s).layers.len(), layers, "{what}: no layer added");
                 assert_eq!(s.active().unwrap().history.past_len(), steps, "{what}: no history step");
                 assert_eq!(rgba(&s, 3, 3), px, "{what}: pixels unchanged");
