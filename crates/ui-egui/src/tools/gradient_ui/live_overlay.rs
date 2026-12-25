@@ -133,6 +133,19 @@ pub(crate) fn keep_selection(app: &PhotocraftApp, layer: LayerId, selection: Opt
     }
 }
 
+/// Selects the last colour stop of the fill layer a drag on the canvas just made, the one at 100 % in most gradients, as
+/// the reference application does (#27169). With Reverse on (not measured) it is the same stop, drawn towards the start of
+/// the line. With the opacity stops shown (not measured) nothing is selected.
+pub(super) fn select_end_stop(app: &PhotocraftApp, layer: LayerId) {
+    if app.ui.gradient_opacity_stops {
+        return;
+    }
+    let last = app.session.active().and_then(|state| state.doc.layer(layer)).and_then(fill_of).and_then(|fill| stops::of_fill(fill).color.len().checked_sub(1));
+    if let Some(last) = last {
+        keep_selection(app, layer, Some(StopRef::Color(last)));
+    }
+}
+
 /// Keeps `selection` as the stop shared for `document`/`layer` (or none), bound to the exact stop counts and revision
 /// that produced it.
 pub(crate) fn set_shared_selection(ctx: &egui::Context, document: DocId, layer: LayerId, selection: Option<StopRef>, stops: &GradientStops, revision: u64) {

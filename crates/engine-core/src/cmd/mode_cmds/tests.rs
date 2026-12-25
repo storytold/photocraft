@@ -92,6 +92,40 @@ fn rotate_arbitrary_keeps_the_background_opaque_with_a_translucent_background_co
 }
 
 #[test]
+fn rotate_arbitrary_turns_a_generative_backgrounds_variations() {
+    let mut s = session(40, 20, 8, "rgb");
+    s.edit("Generative Fill", |doc, _| {
+        let fmt = doc.pixel_format();
+        let shown = doc.layers[0].surface().unwrap().clone();
+        let mut hidden = Surface::new(fmt);
+        hidden.fill_rect(Rect::new(0, 0, 40, 20), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        // An asymmetric marker on the right, so the turn's direction and angle show in the result.
+        hidden.fill_rect(Rect::new(30, 5, 40, 15), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
+        doc.layers[0].generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown, hidden])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("tools.setColors", json!({"background": "#00ff00"})).unwrap();
+    s.execute("image.rotation.arbitrary", json!({"angle": 30})).unwrap();
+    s.execute("layer.generative.selectVariation", json!({"index": 1})).unwrap();
+    let d = doc(&s);
+    let (w, h) = (d.size.width as i32, d.size.height as i32);
+    let surf = d.layers[0].surface().unwrap();
+    assert_eq!(surf.rgba(0, 0), [0.0, 1.0, 0.0, 1.0], "the uncovered corner is background colour");
+    assert_eq!(surf.rgba(w - 1, h - 1), [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(surf.rgba(w / 2, h / 2), [1.0, 0.0, 0.0, 1.0], "the variation's own pixels, turned");
+    // The marker's centre (35, 10) is 15 px right of the old centre. Turned 30° clockwise it lands
+    // 15·cos30 right of and 15·sin30 below the new centre. A -30° turn would put it above, a 210°
+    // turn on the left and no turn at all near the middle row.
+    let (sn, cs) = 30f64.to_radians().sin_cos();
+    let at = |dx: f64, dy: f64| surf.rgba((f64::from(w) / 2.0 + dx).floor() as i32, (f64::from(h) / 2.0 + dy).floor() as i32);
+    assert_eq!(at(15.0 * cs, 15.0 * sn), [0.0, 0.0, 1.0, 1.0], "the marker turned 30° clockwise");
+    assert_eq!(at(15.0 * cs, -15.0 * sn), [0.0, 1.0, 0.0, 1.0], "not turned the other way: background colour there");
+    assert_eq!(at(-15.0 * cs, -15.0 * sn), [1.0, 0.0, 0.0, 1.0], "not turned 210°: the variation's red there");
+    assert_eq!(at(15.0, 0.0), [1.0, 0.0, 0.0, 1.0], "not left unturned: red where the marker was");
+}
+
+#[test]
 fn straighten_keeps_the_full_precision_angle() {
     // Rounded to f32 this angle crosses a whole pixel: 1003 px instead of 1002, so a rotated crop
     // that sized its canvas with `rotated_size` at f64 would land 1 px off.
@@ -390,6 +424,16 @@ fn indexed_exact_reserves_transparency_only_when_needed_and_available() {
 
 #[test]
 fn indexed_exact_failure_restores_a_floating_copy_and_redo() {
+    assert_refused_exact_restores_the_float(Session::execute);
+}
+
+/// The desktop app starts commands: a refusal must not come from a job, after the float was dropped.
+#[test]
+fn started_indexed_exact_failure_restores_a_floating_copy_and_redo() {
+    assert_refused_exact_restores_the_float(Session::start);
+}
+
+fn assert_refused_exact_restores_the_float<T: std::fmt::Debug>(run: fn(&mut Session, &str, serde_json::Value) -> crate::Result<T>) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 258, "height": 1, "background": "transparent"})).unwrap();
     paint(&mut s, |x, _| if x < 256 { [x as f32 / 255.0, x as f32 / 255.0, x as f32 / 255.0, 1.0] } else { [0.0; 4] });
@@ -406,7 +450,7 @@ fn indexed_exact_failure_restores_a_floating_copy_and_redo() {
     let piece = crate::float_cmds::floating(&before).unwrap();
     let pixels = before.doc.layers[0].surface().unwrap().to_interleaved(before.doc.bounds());
 
-    let error = s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap_err();
+    let error = run(&mut s, "image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap_err();
     assert!(error.to_string().contains("255"), "{error}");
     let after = s.active().unwrap();
     let restored = crate::float_cmds::floating(after).unwrap();
@@ -880,7 +924,7 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
     let cases = [
         ("threshold", None, Some(BitmapMethod::Threshold)),
         ("pattern", None, Some(BitmapMethod::Pattern)),
-        ("diffusion", None, Some(BitmapMethod::Diffusion)),
+        ("diffusion", None, Some(BitmapMethod::GrainDiffusion)),
         ("halftone", Some(53.0), None),
         ("customPattern", None, None),
     ];
