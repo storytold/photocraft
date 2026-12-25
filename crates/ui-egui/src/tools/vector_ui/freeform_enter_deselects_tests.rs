@@ -97,6 +97,21 @@ fn escape_keeps_the_work_path_selected_and_the_next_stroke_joins_it() {
     assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "a second subpath");
 }
 
+/// #22326: the stroke leaves the canvas focused, which used to swallow ⌘↩ (Ctrl+Enter off the Mac).
+#[test]
+fn command_enter_right_after_a_stroke_makes_a_selection() {
+    let mut h = harness(Tool::FreeformPen);
+    drag(&mut h, &sine(), None);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the canvas is focused");
+    let steps = state(&h).2;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run_steps(3);
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc.selection.is_some(), "{}", h.state().ui.status);
+    assert_eq!((st.history.past_len(), st.history.undo_label()), (steps + 1, Some("Selection Change")));
+    assert_eq!(work_starts(&h), [[30.0, 50.0]], "the Work Path stays");
+}
+
 /// Delete right after ↩ reaches Delete Layer, as after ↩ with the Pen (#12892), instead of
 /// deleting the Work Path as after Esc (#5702).
 #[test]
