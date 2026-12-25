@@ -41,7 +41,7 @@ pub(crate) fn option(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Option<
 /// The shape tools' checkbox, at the options bar's right end: enabled in Shape mode only, where it
 /// also edits the selected shape layer.
 pub(super) fn shape_tool_option(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let shape_mode = app.ui.tool_options.shape_mode == super::VectorMode::Shape;
+    let shape_mode = super::options::drawing_mode(app) == super::VectorMode::Shape;
     let target = if shape_mode { super::options::selected_shape(&app.session) } else { None };
     option(app, ui, target, true, shape_mode);
 }

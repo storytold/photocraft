@@ -148,7 +148,7 @@ fn triangle_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> Cre
 pub(crate) fn click_inside_active_rectangle(app: &PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> bool {
     use photocraft_doc::{LayerContent, LiveShape};
 
-    if kind != ShapeKind::Rectangle || !matches!(app.ui.tool_options.shape_mode, craft::draw::ui::VectorMode::Shape) {
+    if kind != ShapeKind::Rectangle || crate::vector_ui::drawing_mode(app) != craft::draw::ui::VectorMode::Shape {
         return false;
     }
     let Some(layer) = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))) else { return false };
@@ -172,7 +172,7 @@ pub(crate) fn click_inside_active_rectangle(app: &PhotocraftApp, kind: ShapeKind
 pub(crate) fn click_inside_active_ellipse(app: &PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> bool {
     use photocraft_doc::{LayerContent, LiveShape};
 
-    if kind != ShapeKind::Ellipse || !matches!(app.ui.tool_options.shape_mode, craft::draw::ui::VectorMode::Shape) {
+    if kind != ShapeKind::Ellipse || crate::vector_ui::drawing_mode(app) != craft::draw::ui::VectorMode::Shape {
         return false;
     }
     let Some(layer) = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))) else { return false };
