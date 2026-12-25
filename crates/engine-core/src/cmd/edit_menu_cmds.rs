@@ -181,6 +181,18 @@ pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<La
     Ok(id)
 }
 
+/// `id` if Content-Aware Scale can scale it: an unlocked pixel layer, and on the Background only selected pixels, as the
+/// Edit menu has it (#30946). A run is refused by this. The command's `enabled` check leaves the Background's selection
+/// out: the app greys the entry itself, and tells by that check that a selection or a normal layer is all that is missing.
+pub(crate) fn content_aware_scale_layer(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
+    let id = pixel_layer_id(s, id)?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if doc.is_background(id) && doc.selection.is_none() {
+        return Err("the Background needs a selection to scale".into());
+    }
+    Ok(id)
+}
+
 /// `id` if it is a pixel layer of the active document, locked or not.
 fn any_pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
     let d = s.active().ok_or("no document open")?;

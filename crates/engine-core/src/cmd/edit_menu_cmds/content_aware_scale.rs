@@ -1,7 +1,7 @@
 use super::content_aware::channel_mask;
 use super::{
-    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, f32_or, json, pixel_layer, pixel_layer_id, to_rgba,
-    writable_surface,
+    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, content_aware_scale_layer, f32_or, json, pixel_layer,
+    to_rgba, writable_surface,
 };
 
 // ------------------------------------------------------------------ Content-Aware Scale
@@ -27,11 +27,12 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let cmd = "edit.contentAwareScale";
     // A call naming its `"layer"` (the open box's commit) scales that layer whatever else is selected.
     let id = if crate::distort_cmds::names_layer(p) {
-        pixel_layer_id(s, crate::commands::layer_param(s, p)?).map_err(EngineError::Other)?
+        crate::commands::layer_param(s, p)?
     } else {
         crate::distort_cmds::one_layer_distort(s).map_err(EngineError::Other)?;
         pixel_layer(s).map_err(EngineError::Other)?
     };
+    let id = content_aware_scale_layer(s, id).map_err(EngineError::Other)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     let surf = doc.layer(id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(id))?;
@@ -213,3 +214,7 @@ impl ContentAwareScalePreview {
         Ok(s)
     }
 }
+
+#[cfg(test)]
+#[path = "content_aware_scale_background_tests.rs"]
+mod content_aware_scale_background_tests;
