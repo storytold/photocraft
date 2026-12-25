@@ -67,8 +67,9 @@ pub(crate) fn opening_recorded_step<T>(app: &mut PhotocraftApp, open: impl FnOnc
     opened
 }
 
-/// Keeps the chosen method for the next opening however the dialog closes (#28997). Only the method: the other values
-/// are remembered at OK alone, so it goes into the dialog's saved values beside them.
+/// Keeps the chosen method for the next opening however the dialog closes (#28997), except in the editor of a recorded
+/// step (see [`opening_recorded_step`]). Only the method: the other values are remembered at OK alone, so it goes into
+/// the dialog's saved values beside them.
 pub(crate) fn keep_method_on_close(ctx: &egui::Context, dialog: HostedParamDialog) -> HostedParamDialog {
     if ctx.data(|data| data.get_temp::<bool>(recorded_step_flag())).unwrap_or(false) {
         return dialog;
