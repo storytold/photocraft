@@ -365,9 +365,9 @@ const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
 
-/// The share of a full dab that each dab of a held Airbrush Dodge deposits (#17182). Fitted to the
-/// one hold measured in the reference: 3 s at Exposure 10 % take grey 128 to 179, which full dabs at
-/// the brush's 10 a second pass within half that time.
+/// The share of a full dab that each dab of a held Airbrush Dodge deposits on a pixel the stroke has
+/// covered fully (#17182). Fitted to the one hold measured in the reference, at the default rate of
+/// 10 dabs a second: 3 s at Exposure 10 % take grey 128 to 179, which full dabs pass within 2 s.
 const HELD_DODGE_SHARE: f32 = 0.475;
 
 /// How far a held tone stroke may take a pixel, from its original colour ([`tone_stroke`]).
@@ -599,7 +599,7 @@ impl DabTool {
     /// cap. Burn's stop at what one dab at 100 % Exposure does, the limit the reference's held Burn
     /// reaches; Dodge's limit wasn't measured, so its build-up keeps the tone curve's own, except
     /// that Highlights with Protect Tones on RGB colour stops darkening
-    /// ([`held_highlights_dodge`]).
+    /// ([`held_highlights_dodge`]). Each held Dodge dab deposits [`HELD_DODGE_SHARE`] of a full one.
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         let limit = match *self {
