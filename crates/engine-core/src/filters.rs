@@ -623,6 +623,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // A lock of the transparency does not keep a layer from the clear pixels Offset leaves (#31292).
             let uncovered = uncovered_by_offset(&fp, frame);
             let before = (locks.transparency && (uncovered.is_empty() || is_background)).then(|| surf.clone());
+            let unselected = (is_background && selection.is_some() && !uncovered.is_empty()).then(|| surf.clone());
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer
             // pixel far off the canvas widens the frame but not what it reads.
@@ -631,8 +632,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 keep_alpha(before, surf, &|| ctx.cancelled())?;
             }
             if is_background {
-                // A Background can't hold clear pixels: they take the background colour (#31290).
-                for area in uncovered {
+                // A Background can't hold clear pixels: they take the background colour (#31290), mixed with the old pixels
+                // where the selection is soft.
+                for area in uncovered.into_iter().flat_map(tile_rows) {
+                    ctx.check()?;
+                    if let Some(old) = &unselected {
+                        surf.write_region(area, &old.read_region(area));
+                    }
                     crate::pixels::try_fill_surface(surf, area, background, selection.as_ref(), true)?;
                 }
             }
@@ -654,6 +660,13 @@ fn uncovered_by_offset(filter: &FilterParams, frame: Rect) -> Vec<Rect> {
     let (row, _) = split(vertical, (frame.y0, frame.y1));
     let areas = [Rect::new(column.0, frame.y0, column.1, frame.y1), Rect::new(rest.0, row.0, rest.1, row.1)];
     areas.into_iter().filter(|area| !area.is_empty()).collect()
+}
+
+/// `area` cut at the rows of tiles, so that a cancelled job can stop between two of them.
+fn tile_rows(area: Rect) -> impl Iterator<Item = Rect> {
+    use photocraft_geom::TILE_SIZE;
+    (area.y0.div_euclid(TILE_SIZE)..=(area.y1 - 1).div_euclid(TILE_SIZE))
+        .map(move |row| Rect::new(area.x0, area.y0.max(row * TILE_SIZE), area.x1, area.y1.min((row + 1) * TILE_SIZE)))
 }
 
 /// Lock transparency: put the layer's alpha back after a filter, in the tiles it changed.
