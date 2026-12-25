@@ -27,7 +27,7 @@ pub(crate) use stage::STAGE_DOCUMENTS_FROM;
 pub(crate) use document::document_to_psd_interruptible;
 #[cfg(test)]
 use document::document_to_psd_sized;
-pub use document::{document_to_psd, document_to_psd_with};
+pub use document::{document_to_psd, document_to_psd_with, psd_always_has_merged_image};
 use document::{document_to_psd_nested, mask_parameters};
 pub(crate) use estimate::{fit_psd_size, psd_version, sign_global_blocks};
 pub(crate) use resources::{
@@ -1467,6 +1467,8 @@ impl Ex<'_> {
     }
 }
 
+#[cfg(test)]
+mod merged_image_flag_tests;
 #[cfg(test)]
 mod tests;
 

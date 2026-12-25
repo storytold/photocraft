@@ -164,7 +164,22 @@ impl crate::DocState {
         renamed
     }
 
-    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.
+    /// A finished save to `path`, the document's own file, asked for the real merged image
+    /// (`merged`) or for none: a PSD keeps what the file holds now for its later plain Saves
+    /// (#28449), and a PSB follows the preference. Like [`Self::saved_to`], no history step.
+    pub fn note_merged_image(&mut self, path: &str, merged: bool) {
+        let own = match extension(path).as_deref() {
+            Some("psd") => Some(merged || photocraft_io::psd_always_has_merged_image(&self.doc)),
+            Some("psb") => None,
+            _ => return,
+        };
+        if self.doc.file_encoding.psd_merged_image != own {
+            Arc::make_mut(self.doc_mut()).file_encoding.psd_merged_image = own;
+        }
+    }
+
+    /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] and
+    /// [`Self::note_merged_image`] change outside history.
     pub(crate) fn keep_file_identity(&self, restored: &mut Arc<Document>) {
         if restored.name != self.doc.name {
             Arc::make_mut(restored).name.clone_from(&self.doc.name);
@@ -172,6 +187,10 @@ impl crate::DocState {
         let source_images = self.doc.file_encoding.source_images;
         if restored.file_encoding.source_images != source_images {
             Arc::make_mut(restored).file_encoding.source_images = source_images;
+        }
+        let merged = self.doc.file_encoding.psd_merged_image;
+        if restored.file_encoding.psd_merged_image != merged {
+            Arc::make_mut(restored).file_encoding.psd_merged_image = merged;
         }
     }
 }
@@ -530,6 +549,10 @@ mod place_selection_centre_tests;
 #[cfg(test)]
 #[path = "file_cmds/new_document_xmp_tests.rs"]
 mod new_document_xmp_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/save_psd_keeps_merged_choice_tests.rs"]
+mod save_psd_keeps_merged_choice_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
