@@ -389,6 +389,11 @@ pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 pub(super) mod raw_workflow_presets;
 
 impl PrefPages {
+    /// The Interface page's settings.
+    pub(super) fn interface(&self) -> &prefs::Interface {
+        &self.interface
+    }
+
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
         PrefPages {
