@@ -271,7 +271,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: R
     let (rect, w, h, proxy) = snapshot_plan(rect);
     let (tx, rx) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new().name("photocraft-drag-snapshot".into()).spawn(move || {
-        // On a small pool of its own: in the shared one its tiles queued ahead of the redraw
+        // On a small pool apart: in the shared one its tiles queued ahead of the redraw
         // thread's uploads, and the canvas blocks drawn meanwhile took 100–260 ms each.
         let picture = match snapshot_pool() {
             Some(pool) => pool.install(|| snapshot_picture(&only, rect, (w, h), proxy)),
@@ -382,14 +382,16 @@ impl Drop for SnapshotSlot {
     }
 }
 
-/// The thread pool drag snapshots render on: half the cores, so the redraw thread's work on the
-/// shared pool goes on meanwhile. `None` if it couldn't be built (the shared pool is used).
+/// The thread pool drag snapshots render on, and drag steps during a redraw: half the cores, so the
+/// redraw thread's work on the shared pool goes on meanwhile. `None` if it couldn't be built (the
+/// shared pool is used).
 #[cfg(not(target_arch = "wasm32"))]
 fn snapshot_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         let n = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1));
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
+        // The stack of the main thread, on which a drag step runs otherwise.
+        rayon::ThreadPoolBuilder::new().num_threads(n).stack_size(8 << 20).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
     })
     .as_ref()
 }
@@ -657,8 +659,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
     // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
     // in view of its change) lands, which asks for the next frame. The wait is sized on what the canvas
-    // would redraw for the step, as `damage` and `damage_since` size it: where the layers are shown and
-    // would be, widened by the effects' reach, not on one position alone.
+    // would redraw for the step, as `damage`, `damage_since` and the refresh size it: where the layers are
+    // shown and would be, widened by the effects' reach and cut at the canvas, not on one position alone.
     if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
         && step_redraw(p, last, offset, crate::canvas::textures::effect_reach(&doc.layers)).is_none_or(|r| r.size().area() >= limit)
     {
@@ -668,12 +670,26 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let t0 = crate::gpu_canvas::now_ms();
         let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
-        let moved = if p.whole.is_empty() {
-            moved_wrapping(&doc, &p.alone, offset.0, offset.1, aim, wrap)
-        } else {
-            moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap)
-                .and_then(|d| if p.alone.is_empty() { Ok(d) } else { moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap) })
+        let (whole, alone) = (&p.whole, &p.alone);
+        let shift = || {
+            if whole.is_empty() {
+                return moved_wrapping(&doc, alone, offset.0, offset.1, aim, wrap);
+            }
+            let d = moved_wrapping(&doc, whole, offset.0, offset.1, MoveAim::Layer, wrap)?;
+            if alone.is_empty() { Ok(d) } else { moved_wrapping(&d, alone, offset.0, offset.1, aim, wrap) }
         };
+        // A running redraw, of any document, keeps the shared pool full, and the UI thread would wait
+        // behind its blocks. The slot: nor may it wait behind a snapshot still rendering.
+        #[cfg(not(target_arch = "wasm32"))]
+        let moved = {
+            let slot = if app.redraws.is_empty() { None } else { SnapshotSlot::take() };
+            match slot.as_ref().and_then(|_| snapshot_pool()) {
+                Some(pool) => pool.install(shift),
+                None => shift(),
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let moved = shift();
         match moved {
             Ok(d) => {
                 // Duotone documents display through their inks.
@@ -904,7 +920,8 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
 
 /// The region the canvas redraws for a step of the drag from the layers at offset `from` to the ones at
 /// `to`: the union of where they are at both (an empty side skipped, as in [`damage`]), widened by
-/// `reach` unless empty (as `damage_since` does). `None` when the area is not known.
+/// `reach` unless empty (as `damage_since` does) and cut at the canvas (as `GpuCanvas::refresh_with` does).
+/// `None` when the area is not known.
 fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) -> Option<Rect> {
     let (a, b) = (p.area(from)?, p.area(to)?);
     let r = if a.is_empty() {
@@ -914,7 +931,7 @@ fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) ->
     } else {
         a.union(&b)
     };
-    Some(if r.is_empty() { r } else { r.inflate(reach) })
+    Some(if r.is_empty() { r } else { r.inflate(reach).intersect(&p.canvas) })
 }
 
 /// What changed between preview (or document) key `seen` and `now` of the current Move drag on
