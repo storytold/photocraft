@@ -497,6 +497,8 @@ mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
+mod minimum_radius_limits_tests;
+#[cfg(test)]
 mod new_group_name_counter_tests;
 #[cfg(test)]
 mod new_group_open_group_tests;
