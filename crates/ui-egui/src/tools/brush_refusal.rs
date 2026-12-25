@@ -451,13 +451,14 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 }
 
 /// Whether `locks` refuse `tool`: Lock All, and for the Blur, Sharpen, Sponge, Smudge, Dodge (#12685) and Burn tools, the
-/// Art History Brush, the Magic Eraser, the Paint Bucket (#12537) and the Color Replacement tool (#17787)
-/// Lock Image Pixels as well (measured for them; the Brush keeps today's behaviour there).
+/// Art History Brush, the Magic Eraser, the Paint Bucket (#12537), the Color Replacement tool (#17787)
+/// and the Brush (#32201) Lock Image Pixels as well.
 fn locked(locks: photocraft_doc::Locks, tool: Tool) -> bool {
     locks.all
         || (matches!(
             tool,
-            Tool::Blur
+            Tool::Brush
+                | Tool::Blur
                 | Tool::Sharpen
                 | Tool::Sponge
                 | Tool::Smudge
