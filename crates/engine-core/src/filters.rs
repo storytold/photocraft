@@ -53,7 +53,7 @@ fn preserve(p: &Value) -> Preserve {
 /// algorithm's) and the fixed parameters, tuned to match the reference app's fixed-strength filters.
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
     Some(match id {
-        "filter.blur.blur" => ("Blur", FilterParams::GaussianBlur { radius: 0.6 }),
+        "filter.blur.blur" => ("Blur", FilterParams::Blur { transparency_locked: false }),
         // Photoshop 27.11's Blur More is the 3×3 kernel [1 2 1; 2 2 2; 1 2 1] / 14 (its response
         // to a single white pixel, exactly).
         "filter.blur.blurMore" => (
@@ -625,6 +625,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 }
                 _ => return Err(EngineError::Other("not a pixel layer".into())),
             };
+            if let FilterParams::Blur { transparency_locked } = &mut fp {
+                *transparency_locked = locks.transparency;
+            }
             prepare_kernel(&mut fp)?;
             if let Some(colors) = colors {
                 if changes_alpha {
