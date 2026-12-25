@@ -169,3 +169,42 @@ fn unknown_choice_names_are_bad_params_without_editing() {
     }
     assert!(checked >= 16, "{checked}");
 }
+
+#[test]
+fn gallery_checks_the_document_before_editing_but_still_lists_effects() {
+    for (mode, depth, why) in
+        [("rgb", 16, "16-bit"), ("rgb", 32, "32-bit"), ("gray", 16, "16-bit"), ("cmyk", 8, "CMYK"), ("lab", 8, "Lab"), ("rgb", 8, "Multichannel")]
+    {
+        let mut s = session(depth, mode);
+        if why == "Multichannel" {
+            s.execute("image.mode.multichannel", json!({})).unwrap();
+        }
+        let doc = s.active().unwrap().doc.clone();
+        let before = s.active().unwrap().history.past_len();
+        let journaled = s.journal.len();
+        let cmd = "filter.filterGallery";
+        let reason = s.disabled_reason(cmd).unwrap();
+        assert!(reason.contains(why), "{reason}");
+        let err = s.execute(cmd, json!({"effects":[{"filter":"cutout"}]})).unwrap_err();
+        assert!(err.to_string().contains(&reason));
+        assert!(s.execute(cmd, json!({"list":true})).unwrap()["filters"].is_array());
+        assert_eq!(s.active().unwrap().history.past_len(), before);
+        assert_eq!(s.journal.len(), journaled, "neither the refusal nor the query is a step to repeat");
+        assert!(s.active().unwrap().doc == doc);
+    }
+}
+
+#[test]
+fn repeating_the_gallery_checks_depth_before_offering_to_rasterize_type() {
+    for mode in ["gray", "rgb"] {
+        let mut s = session(8, mode);
+        s.execute("filter.filterGallery", json!({"effects":[{"filter":"cutout"}]})).unwrap();
+        s.execute("image.mode.bits16", json!({})).unwrap();
+        assert!(!s.is_enabled("filter.lastFilter"));
+        assert!(s.execute("filter.lastFilter", json!({})).is_err());
+        s.execute("filter.gallery.cutout", json!({})).unwrap();
+        assert!(s.is_enabled("filter.lastFilter"));
+        s.execute("type.create", json!({"text":"A","x":2,"y":16,"size":12})).unwrap();
+        assert!(s.disabled_reason("filter.filterGallery").unwrap().contains("16-bit"));
+    }
+}
