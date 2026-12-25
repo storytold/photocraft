@@ -157,6 +157,23 @@ fn styles_survive_typing_and_save() {
 }
 
 #[test]
+fn a_bare_caret_between_two_runs_reads_the_following_runs_style() {
+    let (mut s, id) = session("Hello world");
+    let styled = |s: &mut Session, range: [usize; 2]| {
+        let r = s.execute("type.characterStyle.new", json!({"fromSelection": false, "attrs": {"size": 30}})).unwrap();
+        s.execute("type.characterStyle.apply", json!({"id": r["id"], "layer": id, "range": range})).unwrap();
+        r["id"].as_u64()
+    };
+    let (first, second) = (styled(&mut s, [0, 5]), styled(&mut s, [5, 11]));
+    let at = |s: &mut Session, caret: usize| {
+        s.execute("type.characterStyle.list", json!({"layer": id, "range": [caret, caret]})).unwrap()["current"]["character"].as_u64()
+    };
+    assert_eq!(at(&mut s, 0), first);
+    assert_eq!(at(&mut s, 5), second);
+    assert_eq!(at(&mut s, 11), second, "the end of the text reads the last run");
+}
+
+#[test]
 fn disabled_states() {
     let mut s = crate::session();
     assert!(!s.is_enabled("type.characterStyle.new"));

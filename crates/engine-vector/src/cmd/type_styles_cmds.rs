@@ -506,7 +506,7 @@ fn current(s: &Session, p: &Value) -> Option<Value> {
         for x in t.char_runs() {
             let (s0, e0) = (at, at + x.len);
             at = e0;
-            if (s0 < b && e0 > a) || (a == b && a >= s0 && a <= e0) || t.text.is_empty() {
+            if (s0 < b && e0 > a) || (a == b && a >= s0 && (a < e0 || e0 == t.text.len())) || t.text.is_empty() {
                 let pref = para_spans.iter().rev().find(|p| p.0 <= s0).and_then(|p| p.2);
                 chars.push(x.style.style_sheet.unwrap_or(0));
                 c_over |= !styles.char_overrides(&x.style, pref, FAMILY).is_empty();
