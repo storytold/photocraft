@@ -1660,14 +1660,17 @@ impl Document {
         };
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
         let first = format!("{root} copy");
-        // A number too large to count on from starts over at "copy".
-        let next = number.and_then(|n| n.checked_add(1)).filter(|n| n.checked_add(names.len() as u64).is_some());
-        if next.is_none() && !names.contains(first.as_str()) {
+        // At most `names.len() + 1` candidates are needed, fewer only where the numbers run out at `u64::MAX`.
+        let free = |from: u64| (from..=from.saturating_add(names.len() as u64)).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str()));
+        if let Some(counted_on) = number.and_then(|n| n.checked_add(1)).and_then(free) {
+            return counted_on;
+        }
+        // No number to count on from, or none left above it: start over at "copy".
+        if !names.contains(first.as_str()) {
             return first;
         }
-        // At most `names.len() + 1` candidates are needed, so the search always succeeds.
-        let from = next.unwrap_or(2);
-        (from..=from.saturating_add(names.len() as u64)).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str())).unwrap_or(first)
+        // The search from 2 has all its candidates, so it always succeeds.
+        free(2).unwrap_or(first)
     }
 
     /// Top-most layer id, useful as the default active layer.

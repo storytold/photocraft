@@ -49,6 +49,10 @@ fn duplicates_are_numbered_not_stacked() {
     }
     // A number that leaves no room to count on starts over instead of failing.
     assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551615"), "C copy");
+    // The last number is still counted on to; once it is taken, the copy starts over.
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551614"), "C copy 18446744073709551615");
+    s.execute("layer.new.layer", json!({"name": "C copy 18446744073709551615"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551614"), "C copy");
 }
 
 fn session(depth: u32) -> Session {
