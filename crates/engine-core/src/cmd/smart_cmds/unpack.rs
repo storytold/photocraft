@@ -48,7 +48,7 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
         }
     }
     if src.depth != doc.depth {
-        crate::image_cmds::convert_layers_depth(&mut src.layers, doc.depth);
+        crate::image_cmds::convert_layers_depth(&mut src.layers, doc.depth)?;
     }
     let background_id = src.background().map(|l| l.id);
     let mut layers = std::mem::take(&mut *src.layers);

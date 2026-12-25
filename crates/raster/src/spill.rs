@@ -1565,6 +1565,30 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_depth_change_reads_spilled_tiles_back_or_is_refused() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-depth-unreadable-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut s = crate::Surface::new(crate::PixelFormat::RGBA8);
+        s.fill_rect(photocraft_geom::Rect::new(10, 20, 600, 70), &[0.2, 0.4, 0.6, 1.0]);
+        let want = s.convert(crate::PixelFormat::RGBA16);
+        let tile = s.tiles.values().next().unwrap().clone();
+        assert!(tile.cell.evict(&file).unwrap() > 0);
+        assert!(s.try_with_depth(crate::SampleType::U16, crate::DepthTone::None).unwrap() == want, "a spilled tile is read back");
+
+        assert!(tile.cell.evict(&file).unwrap() > 0);
+        let good = tile.cell.slot.lock().unwrap().as_ref().unwrap().1;
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1.crc32 ^= 1;
+        let refused = s.try_with_depth(crate::SampleType::U16, crate::DepthTone::None);
+        assert!(matches!(refused, Err(crate::AllocationError::ScratchRead(_))), "an unreadable tile is an error, not blank pixels");
+
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1 = good;
+        assert!(s.try_with_depth(crate::SampleType::U16, crate::DepthTone::None).unwrap() == want);
+        drop((refused, want, tile, s, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // #22716: the reload got its buffer from the infallible `scratch::take_exact`, so an
     // allocation that failed there aborted the process.
     #[test]

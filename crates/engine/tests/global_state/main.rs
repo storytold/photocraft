@@ -5,6 +5,7 @@
 mod artboard_export_scratch;
 mod color_settings_presets;
 mod color_settings_text_gamma;
+mod convert_surface_scratch;
 mod define_brush_scratch;
 mod haze_release;
 mod image_assets_scratch;

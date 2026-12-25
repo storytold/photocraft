@@ -103,12 +103,32 @@ fn drop_fill_caches(layers: &mut [Layer]) {
     }
 }
 
-/// Converts every pixel surface of a layer tree (masks included) to `depth`.
-pub(crate) fn convert_layers_depth(layers: &mut [Layer], depth: SampleType) {
-    for_each_surface(layers, true, &mut |surf, _| {
-        let f = surf.format().with_sample(depth);
-        *surf = surf.convert(f);
+/// [`for_each_surface`], replacing each surface with what `f` makes of it and stopping at the first
+/// failure. The surfaces before that one are replaced already: the caller drops the layers.
+fn try_map_surfaces(layers: &mut [Layer], masks: bool, f: &mut dyn FnMut(&Surface, bool) -> Result<Surface>) -> Result<()> {
+    let mut result = Ok(());
+    for_each_surface(layers, masks, &mut |surf, is_mask| {
+        if result.is_ok() {
+            match f(surf, is_mask) {
+                Ok(new) => *surf = new,
+                Err(e) => result = Err(e),
+            }
+        }
     });
+    result
+}
+
+const CHANGING_DEPTH: &str = "changing the bit depth";
+
+/// `surf` at `depth`, its colours taken through `tone`.
+fn surface_with_depth(surf: &Surface, depth: SampleType, tone: photocraft_raster::DepthTone<'_>) -> Result<Surface> {
+    crate::allocation::checkpoint(CHANGING_DEPTH)?;
+    Ok(surf.try_with_depth(depth, tone)?)
+}
+
+/// Converts every pixel surface of a layer tree (masks included) to `depth`.
+pub(crate) fn convert_layers_depth(layers: &mut [Layer], depth: SampleType) -> Result<()> {
+    try_map_surfaces(layers, true, &mut |surf, _| surface_with_depth(surf, depth, photocraft_raster::DepthTone::None))
 }
 
 pub fn for_each_layer(layers: &mut [Layer], f: &mut dyn FnMut(&mut Layer)) {
@@ -1619,8 +1639,7 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
                 discard_mode_vibrance(doc, active);
             }
         }
-        change_depth_with(doc, depth, &working);
-        Ok(())
+        change_depth_with(doc, depth, &working)
     })?;
     Ok(Value::Null)
 }
@@ -1809,13 +1828,15 @@ fn convert_gray_model_colours(doc: &mut Document, target: &craft_cms::Profile) {
     }
 }
 
-pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
+pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) -> Result<()> {
     let working = crate::color_cmds::working_profile(doc.mode);
-    change_depth_with(doc, depth, &working);
+    change_depth_with(doc, depth, &working)
 }
 
-/// [`change_depth`] with the working profile Color Settings holds for the document's mode.
-fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms::Profile) {
+/// [`change_depth`] with the working profile Color Settings holds for the document's mode. After an
+/// error `doc` is partly converted, so the caller must drop it (an edit does).
+fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms::Profile) -> Result<()> {
+    use photocraft_raster::DepthTone as Curve;
     let current = doc.depth;
     // 32-bit documents hold linear light (as Photoshop's do: grey 128 becomes 0.2159, measured
     // in Photoshop 27.11), so the colour samples cross the document's tone curve when the
@@ -1824,10 +1845,28 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
     let to_linear = depth == SampleType::F32;
     let doc_mode = doc.mode;
     let (tone, next_icc) = plan_depth_crossing(doc, current, depth, working);
+    try_map_surfaces(&mut doc.layers, true, &mut |surf, is_mask| {
+        let curve = |tone| surface_with_depth(surf, depth, tone);
+        match &tone {
+            _ if is_mask => curve(Curve::None),
+            DepthTone::DefaultTransfer(t) if to_linear => curve(Curve::After(&|v| t.decode(v))),
+            DepthTone::DefaultTransfer(t) => curve(Curve::Before(&|v| t.encode(v).clamp(0.0, 1.0))),
+            DepthTone::DecodeCurve(c) if to_linear => curve(Curve::After(&|v| c.eval64(f64::from(v.max(0.0))) as f32)),
+            DepthTone::EncodeCurve(c) if !to_linear => curve(Curve::Before(&|v| c.eval_inverse(v.max(0.0)).clamp(0.0, 1.0))),
+            DepthTone::None | DepthTone::DecodeCurve(_) | DepthTone::EncodeCurve(_) => curve(Curve::None),
+            DepthTone::Transform(t) if to_linear => {
+                let wide = curve(Curve::None)?;
+                crate::color_cmds::try_convert_surface(&wide, doc_mode, wide.format(), t)
+            }
+            DepthTone::Transform(t) => {
+                let encoded = crate::color_cmds::try_convert_surface(surf, doc_mode, surf.format(), t)?;
+                surface_with_depth(&encoded, depth, Curve::None)
+            }
+        }
+    })?;
     if !to_linear {
         match &tone {
-            DepthTone::DefaultTransfer(transfer) => {
-                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.encode(v).clamp(0.0, 1.0)));
+            DepthTone::DefaultTransfer(_) => {
                 // A linear gray document narrowing to a tagged gray: its model colours convert
                 // like the pixels, as in the encode-curve case below.
                 if doc_mode == ColorMode::Grayscale
@@ -1837,15 +1876,8 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
                     convert_gray_model_colours(doc, &target);
                 }
             }
-            DepthTone::EncodeCurve(curve) => {
-                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| curve.eval_inverse(v.max(0.0)).clamp(0.0, 1.0)));
-                convert_gray_model_colours(doc, working);
-            }
-            DepthTone::Transform(t) => {
-                for_each_surface(&mut doc.layers, false, &mut |surf, _| {
-                    let fmt = surf.format();
-                    *surf = crate::color_cmds::convert_surface(surf, doc_mode, fmt, t);
-                });
+            DepthTone::EncodeCurve(_) => convert_gray_model_colours(doc, working),
+            DepthTone::Transform(_) => {
                 // Fill, text, shape and effect colours are retagged with the pixels, so they
                 // convert too (no cache to rebuild them from).
                 if let Some(ct) = encoded_colour_transform(doc.icc_profile.as_deref().map(Vec::as_slice), working) {
@@ -1855,28 +1887,8 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
             DepthTone::None | DepthTone::DecodeCurve(_) => {}
         }
     }
-    convert_layers_depth(&mut doc.layers, depth);
-    if to_linear {
-        match tone {
-            DepthTone::None => {}
-            DepthTone::DefaultTransfer(transfer) => {
-                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.decode(v)));
-            }
-            DepthTone::DecodeCurve(curve) => {
-                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| curve.eval64(f64::from(v.max(0.0))) as f32));
-            }
-            DepthTone::EncodeCurve(_) => {}
-            DepthTone::Transform(t) => {
-                for_each_surface(&mut doc.layers, false, &mut |surf, _| {
-                    let fmt = surf.format();
-                    *surf = crate::color_cmds::convert_surface(surf, doc_mode, fmt, &t);
-                });
-            }
-        }
-    }
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
-        let f = ch.surface.format().with_sample(depth);
-        ch.surface = ch.surface.convert(f);
+        ch.surface = surface_with_depth(&ch.surface, depth, Curve::None)?;
     }
     if current != SampleType::F32 && to_linear {
         // Widening a gray document: remember the gray its model colours are in.
@@ -1893,6 +1905,7 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
         doc.icc_profile = Some(icc);
     }
     doc.depth = depth;
+    Ok(())
 }
 
 /// Image → Duplicate.
@@ -2045,6 +2058,10 @@ mod duplicate_selection_tests;
 #[cfg(test)]
 #[path = "mode_indexed_bit_depth_tests.rs"]
 mod mode_indexed_bit_depth_tests;
+
+#[cfg(test)]
+#[path = "mode_bits_per_channel_tests.rs"]
+mod mode_bits_per_channel_tests;
 
 #[cfg(test)]
 #[path = "mode_change_vibrance_layer_tests.rs"]

@@ -503,26 +503,66 @@ fn write_tile(t: &mut Tile, tc: TileCoord, r: Rect, data: &[f32], w: usize, n: u
         let base = (((y - tc.ty * TILE_SIZE) as usize) * TILE_SIZE as usize + (tr.x0 - tc.tx * TILE_SIZE) as usize) * n;
         let src = &data[o..o + span];
         let bytes = sample.bytes();
-        let dst = &mut target[base * bytes..(base + span) * bytes];
-        match sample {
-            SampleType::U8 => {
-                for (d, v) in dst.iter_mut().zip(src) {
-                    *d = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                }
+        encode_samples(sample, src, &mut target[base * bytes..(base + span) * bytes]);
+    }
+}
+
+/// [`write_sample`] for a run of samples, matching the sample type once instead of per sample.
+fn encode_samples(sample: SampleType, src: &[f32], dst: &mut [u8]) {
+    match sample {
+        SampleType::U8 => {
+            for (d, v) in dst.iter_mut().zip(src) {
+                *d = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             }
-            SampleType::U16 => {
-                for (d, v) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src) {
-                    let q = (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
-                    d.copy_from_slice(&q.to_ne_bytes());
-                }
+        }
+        SampleType::U16 => {
+            for (d, v) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src) {
+                let q = (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+                d.copy_from_slice(&q.to_ne_bytes());
             }
-            SampleType::F32 => {
-                for (d, v) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
-                    d.copy_from_slice(&v.to_ne_bytes());
-                }
+        }
+        SampleType::F32 => {
+            for (d, v) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
+                d.copy_from_slice(&v.to_ne_bytes());
             }
         }
     }
+}
+
+/// Converts whole rows of pixels from one format to another (colour models via [`convert_pixel`]).
+fn convert_bytes(from: &PixelFormat, source: &[u8], to: &PixelFormat, out: &mut [u8]) {
+    let (from_n, to_n) = (from.channels(), to.channels());
+    let row = TILE_SIZE as usize;
+    let mut src = vec![0.0f32; row * from_n];
+    let mut dst = vec![0.0f32; row * to_n];
+    for (y, out) in out.chunks_exact_mut(row * to.bytes_per_pixel()).enumerate() {
+        photocraft_color::read_samples(source, from.sample, y * src.len(), &mut src);
+        if from.mode == to.mode && from.alpha == to.alpha {
+            encode_samples(to.sample, &src, out);
+            continue;
+        }
+        for (px, out) in src.chunks_exact(from_n).zip(dst.chunks_exact_mut(to_n)) {
+            convert_pixel_into(from, to, px, out);
+        }
+        encode_samples(to.sample, &dst, out);
+    }
+}
+
+/// A tone curve for the colour samples (not alpha) of a surface that changes depth.
+#[derive(Clone, Copy)]
+pub enum DepthTone<'a> {
+    None,
+    /// Applied at the old depth, before converting.
+    Before(&'a (dyn Fn(f32) -> f32 + Sync)),
+    /// Applied at the new depth, after converting.
+    After(&'a (dyn Fn(f32) -> f32 + Sync)),
+}
+
+/// `v` as a sample of this type holds it.
+fn stored(sample: SampleType, v: f32) -> f32 {
+    let mut bytes = [0u8; 4];
+    write_sample(&mut bytes, sample, 0, v);
+    read_sample(&bytes, sample, 0)
 }
 
 /// Converts the tiles of a region write. A tile holds no state another tile reads, so the tiles
@@ -1806,12 +1846,10 @@ impl Surface {
     /// Convert to another pixel format (depth and/or model; colour models via [`convert_pixel`]).
     pub fn convert(&self, to: PixelFormat) -> Surface {
         let mut out = self.converted_empty(to);
-        let from_n = self.channels();
-        let mut src = vec![0.0f32; from_n];
         // Each distinct tile converts once; coordinates sharing it share the result (#4531).
         let mut done: std::collections::HashMap<*const Tile, Arc<Tile>> = std::collections::HashMap::new();
         for (c, t) in &self.tiles {
-            self.convert_tile(&mut out, *c, t, &mut src, &mut done);
+            self.convert_tile(&mut out, *c, t, &mut done);
         }
         out
     }
@@ -1823,28 +1861,14 @@ impl Surface {
     }
 
     /// Convert tile `t` (at `c`) into `out`, sharing the result with earlier coordinates that
-    /// shared the source tile (`done`); `src` is a one-pixel scratch buffer.
-    fn convert_tile(&self, out: &mut Surface, c: TileCoord, t: &Arc<Tile>, src: &mut [f32], done: &mut std::collections::HashMap<*const Tile, Arc<Tile>>) {
+    /// shared the source tile (`done`).
+    fn convert_tile(&self, out: &mut Surface, c: TileCoord, t: &Arc<Tile>, done: &mut std::collections::HashMap<*const Tile, Arc<Tile>>) {
         if let Some(converted) = done.get(&Arc::as_ptr(t)) {
             out.tiles.insert(c, converted.clone());
             return;
         }
         let to = out.format;
-        let from_n = self.channels();
-        let source = t.bytes();
-        let mut px = vec![0.0f32; to.channels()];
-        let mut dst = out.tile_mut(c).bytes_mut();
-        let px_count = (TILE_SIZE * TILE_SIZE) as usize;
-        for i in 0..px_count {
-            for (k, v) in src.iter_mut().enumerate() {
-                *v = read_sample(&source, self.format.sample, i * from_n + k);
-            }
-            convert_pixel_into(&self.format, &to, src, &mut px);
-            for (k, v) in px.iter().enumerate() {
-                write_sample(&mut dst, to.sample, i * to.channels() + k, *v);
-            }
-        }
-        drop(dst);
+        convert_bytes(&self.format, &t.bytes(), &to, &mut out.tile_mut(c).bytes_mut());
         if let Some(converted) = out.tiles.get(&c) {
             done.insert(Arc::as_ptr(t), converted.clone());
         }
@@ -1883,23 +1907,17 @@ impl Surface {
             }
             return;
         }
-        let mut src = vec![0.0f32; self.channels()];
         let mut done: std::collections::HashMap<*const Tile, Arc<Tile>> = std::collections::HashMap::new();
         for c in coords {
             if let Some(t) = self.tiles.get(&c) {
-                self.convert_tile(out, c, t, &mut src, &mut done);
+                self.convert_tile(out, c, t, &mut done);
             }
         }
     }
 
     /// Convert a surface while reserving each replacement tile fallibly.
     pub fn try_convert(&self, to: PixelFormat) -> Result<Surface, AllocationError> {
-        let mut px = convert_pixel(&self.format, &to, &self.default_pixel());
-        let mut out = Surface::with_default(to, &px);
-        let from_n = self.channels();
-        let mut src = Vec::new();
-        src.try_reserve_exact(from_n).map_err(|_| AllocationError::NotEnoughMemory { bytes: from_n * std::mem::size_of::<f32>() })?;
-        src.resize(from_n, 0.0f32);
+        let mut out = self.converted_empty(to);
         let mut done: std::collections::HashMap<*const Tile, Arc<Tile>> = std::collections::HashMap::new();
         for (c, t) in &self.tiles {
             if let Some(converted) = done.get(&Arc::as_ptr(t)) {
@@ -1908,22 +1926,84 @@ impl Surface {
             }
             let dst = out.try_tile_mut(*c)?;
             let source_bytes = t.try_bytes().map_err(AllocationError::ScratchRead)?;
-            let mut dest_bytes = dst.bytes_mut();
-            let px_count = (TILE_SIZE * TILE_SIZE) as usize;
-            for i in 0..px_count {
-                for (k, v) in src.iter_mut().enumerate() {
-                    *v = read_sample(&source_bytes, self.format.sample, i * from_n + k);
-                }
-                convert_pixel_into(&self.format, &to, &src, &mut px);
-                for (k, v) in px.iter().enumerate() {
-                    write_sample(&mut dest_bytes, to.sample, i * to.channels() + k, *v);
-                }
-            }
-            drop(dest_bytes);
+            convert_bytes(&self.format, &source_bytes, &to, &mut dst.bytes_mut());
             if let Some(converted) = out.tiles.get(c) {
                 done.insert(Arc::as_ptr(t), converted.clone());
             }
         }
+        Ok(out)
+    }
+
+    /// This surface at another depth, its colour samples taken through `tone` on the way: the same
+    /// samples as [`Surface::map_color`] and [`Surface::convert`] one after the other, without the
+    /// surface between them. A tile shared by several coordinates stays shared.
+    ///
+    /// Tiles convert on all cores, so don't call this while holding a lock another tile's job may
+    /// want. One that can't be read or allocated is an error.
+    pub fn try_with_depth(&self, sample: SampleType, tone: DepthTone<'_>) -> Result<Surface, AllocationError> {
+        let from = self.format;
+        let to = from.with_sample(sample);
+        let (n, colors) = (from.channels(), from.mode.color_channels());
+        let toned = |v: f32| match tone {
+            DepthTone::None => v,
+            DepthTone::Before(f) => stored(from.sample, f(v)),
+            DepthTone::After(f) => f(stored(sample, v)),
+        };
+        let mut default = self.default_pixel();
+        default.iter_mut().take(colors).for_each(|v| *v = toned(*v));
+        let mut out = Surface::with_default(to, &default);
+        // Each distinct tile converts once; coordinates sharing it share the result (#4531).
+        let mut distinct: Vec<&Arc<Tile>> = Vec::new();
+        let mut seen: std::collections::HashMap<*const Tile, usize> = std::collections::HashMap::new();
+        let coords: Vec<(TileCoord, usize)> = self
+            .tiles
+            .iter()
+            .map(|(c, t)| {
+                let i = *seen.entry(Arc::as_ptr(t)).or_insert_with(|| {
+                    distinct.push(t);
+                    distinct.len() - 1
+                });
+                (*c, i)
+            })
+            .collect();
+        // An integer sample has few values: the curve is worked out once for each.
+        let top = match from.sample {
+            SampleType::U8 => 255u16,
+            SampleType::U16 => u16::MAX,
+            SampleType::F32 => 0,
+        };
+        let plain = matches!(tone, DepthTone::None);
+        let levels: Vec<f32> =
+            if plain || top == 0 || distinct.is_empty() { Vec::new() } else { (0..=top).map(|i| toned(f32::from(i) / f32::from(top))).collect() };
+        let convert = |t: &&Arc<Tile>| -> Result<Arc<Tile>, AllocationError> {
+            let side = TILE_SIZE as usize;
+            let bytes = side * side * to.bytes_per_pixel();
+            let mut data = scratch::try_take_exact(bytes, 0u8).ok_or(AllocationError::NotEnoughMemory { bytes })?;
+            let source = t.try_bytes().map_err(AllocationError::ScratchRead)?;
+            let mut row = vec![0.0f32; side * n];
+            for (y, out) in data.chunks_exact_mut(side * to.bytes_per_pixel()).enumerate() {
+                photocraft_color::read_samples(&source, from.sample, y * row.len(), &mut row);
+                if !plain {
+                    for px in row.chunks_exact_mut(n) {
+                        for v in px.iter_mut().take(colors) {
+                            // Rounded, a sample read from an integer is that integer again.
+                            *v = levels.get((*v * f32::from(top) + 0.5) as usize).copied().unwrap_or_else(|| toned(*v));
+                        }
+                    }
+                }
+                encode_samples(sample, &row, out);
+            }
+            drop(source);
+            Ok(Arc::new(Tile::from_vec(data)))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let tiles: Vec<Arc<Tile>> = {
+            use rayon::prelude::*;
+            distinct.par_iter().map(convert).collect::<Result<_, _>>()?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let tiles: Vec<Arc<Tile>> = distinct.iter().map(convert).collect::<Result<_, _>>()?;
+        out.tiles = coords.into_iter().filter_map(|(c, i)| Some((c, tiles.get(i)?.clone()))).collect();
         Ok(out)
     }
 
