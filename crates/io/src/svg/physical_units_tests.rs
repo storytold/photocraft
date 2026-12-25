@@ -53,6 +53,7 @@ fn the_unit_is_read_from_the_root_tag_only() {
             (144, 72),
         ),
         (r#"<svg xmlns="http://www.w3.org/2000/svg" data-width="2in" stroke-width="1pt" width="192" height="96">"#, (192, 96)),
+        (r#"<svg xmlns="http://www.w3.org/2000/svg" width="2&#105;n" height="1&#x69;n">"#, (144, 72)),
         // One side of each kind was not measured, so it stays as it was.
         (r#"<svg xmlns="http://www.w3.org/2000/svg" width="2in" height="96px">"#, (192, 96)),
     ] {

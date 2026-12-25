@@ -866,7 +866,9 @@ fn scan(xml: &[u8], limit: usize) -> Result<(usize, Option<std::ops::Range<usize
 /// only one that has a length.
 fn has_physical_size(tag: &str) -> bool {
     let physical = |side: &str| {
-        let length = attribute(tag, side)?.trim();
+        let length = craft_xml::unescape(attribute(tag, side)?);
+        let length = length.trim();
+        // The whole page is also what a side without a length means.
         (!length.ends_with('%')).then(|| ["in", "cm", "mm", "pt", "pc"].iter().any(|unit| length.ends_with(unit)))
     };
     let sides = [physical("width"), physical("height")];
