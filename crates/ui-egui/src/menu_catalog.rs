@@ -13,7 +13,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File"], "Close", Some("Cmd+W"), "file.close"),
     (&["File"], "Close All", Some("Cmd+Alt+W"), "file.closeAll"),
     (&["File"], "Close Others", Some("Cmd+Alt+P"), "file.closeOthers"),
-    (&["File"], "---", None, "---"),
+    // Close and Save form one block, as in the reference (#29999).
     (&["File"], "Save", Some("Cmd+S"), "file.save"),
     (&["File"], "Save As…", Some("Cmd+Shift+S"), "file.saveAs"),
     (&["File"], "Save a Copy…", Some("Cmd+Alt+S"), "file.saveACopy"),

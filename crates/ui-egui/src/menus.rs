@@ -501,3 +501,6 @@ mod view_snap_per_document_tests;
 
 #[cfg(test)]
 mod view_show_per_document_tests;
+
+#[cfg(test)]
+mod file_menu_close_save_block_tests;
