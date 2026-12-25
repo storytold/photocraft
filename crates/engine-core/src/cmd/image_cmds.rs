@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 
 use photocraft_algo::resample::{
-    Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_surface_in_canvas, scaled_rect, translate_surface,
+    Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_output_bounds, resize_surface_in_canvas, scaled_rect, translate_surface,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size};
@@ -43,51 +43,70 @@ fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
 /// a generative layer's variations, and (if `masks`) masks.
 pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     for l in layers {
-        if masks && let Some(m) = &mut l.mask {
-            f(&mut m.surface, true);
+        for_each_layer_surface(l, masks, f);
+        if let Some(children) = l.children_mut() {
+            for_each_surface(children, masks, f);
         }
-        if let Some(fc) = &mut l.fill_cache {
-            f(&mut fc.surface, false);
+    }
+}
+
+// Visit only this node, so Image Size can choose its noise policy once per layer without
+// changing the traversal or sampling policy of existing callers.
+fn for_each_layer_surface(l: &mut Layer, masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
+    if masks && let Some(m) = &mut l.mask {
+        f(&mut m.surface, true);
+    }
+    if let Some(fc) = &mut l.fill_cache {
+        f(&mut fc.surface, false);
+    }
+    // The displayed content is only a copy of the frame at the playhead; the other frames
+    // would keep the old geometry and depth and come back stale when scrubbing (#4956).
+    if let Some(v) = &mut l.video {
+        for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+            f(frame, false);
         }
-        // The displayed content is only a copy of the frame at the playhead; the other frames
-        // would keep the old geometry and depth and come back stale when scrubbing (#4956).
-        if let Some(v) = &mut l.video {
-            for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
-                f(frame, false);
+    }
+    // A generative layer's stored variations resize with the pixels it currently shows.
+    if let Some(g) = &mut l.generative {
+        for v in &mut std::sync::Arc::make_mut(g).variations {
+            f(v, false);
+        }
+    }
+    match &mut l.content {
+        LayerContent::Raster(s) => f(s, false),
+        LayerContent::Text(t) => {
+            if let Some(c) = &mut t.cache {
+                f(c, false)
             }
         }
-        // Likewise a generative layer's variations: picking another one shows it (#17243).
-        if let Some(g) = &mut l.generative {
-            for v in &mut std::sync::Arc::make_mut(g).variations {
-                f(v, false);
+        LayerContent::Shape(sh) => {
+            if let Some(c) = &mut sh.cache {
+                f(c, false)
             }
         }
-        match &mut l.content {
-            LayerContent::Raster(s) => f(s, false),
-            LayerContent::Text(t) => {
-                if let Some(c) = &mut t.cache {
-                    f(c, false)
-                }
+        LayerContent::Smart(sm) => {
+            if let Some(c) = &mut sm.cache {
+                f(c, false)
             }
-            LayerContent::Shape(sh) => {
-                if let Some(c) = &mut sh.cache {
-                    f(c, false)
-                }
+            // Selection-derived smart-filter masks live in document coordinates. Every
+            // canvas resize/translation must carry them with the smart object's cache;
+            // otherwise toggling a filter recomputes its coverage at stale positions (#3077).
+            if masks && let Some(mask) = &mut sm.filter_mask {
+                f(&mut mask.surface, true);
             }
-            LayerContent::Smart(sm) => {
-                if let Some(c) = &mut sm.cache {
-                    f(c, false)
-                }
-                // Selection-derived smart-filter masks live in document coordinates. Every
-                // canvas resize/translation must carry them with the smart object's cache;
-                // otherwise toggling a filter recomputes its coverage at stale positions (#3077).
-                if masks && let Some(mask) = &mut sm.filter_mask {
-                    f(&mut mask.surface, true);
-                }
-            }
-            LayerContent::Group(g) => for_each_surface(&mut g.children, masks, f),
-            _ => {}
         }
+        _ => {}
+    }
+}
+
+// Refresh::All redraws shapes and generated text after resizing. Only imported text
+// whose original face is unavailable keeps its mapped pixels. Smart caches are taken
+// before traversal and receive noise only in restore_unrendered when fallback is used.
+fn keeps_resized_noise_pixels(layer: &Layer) -> bool {
+    match &layer.content {
+        LayerContent::Shape(_) => false,
+        LayerContent::Text(text) => crate::canvas_geom::keeps_own_pixels(text),
+        _ => true,
     }
 }
 
@@ -361,6 +380,10 @@ fn scaled_dimension(p: &Value, key: &str, scale: f64, cmd: &str) -> Result<Optio
 /// Image → Image Size.
 fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    let noise = match p.get("noise") {
+        None => 0,
+        Some(value) => value.as_u64().filter(|&amount| amount <= 100).ok_or_else(|| bad("image.imageSize", "`noise` must be an integer from 0 to 100"))? as u8,
+    };
     let (ow, oh) = (d.doc.size.width, d.doc.size.height);
     let resample = parse_resample(p.get("resample").and_then(Value::as_str).unwrap_or("bicubic"));
     // An Indexed Color document holds only its colour table's colours, and a save quantises to
@@ -423,13 +446,31 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         check_resample_budget("image.imageSize", &d.doc, nw, nh, ", or turn Resample off to change only the resolution")?;
     }
     let scale_styles = p.get("scaleStyles").and_then(Value::as_bool).unwrap_or(true);
+    // Only the explicit Preserve Details enlargement exposes this control. Zero and
+    // inactive authored values use exactly the existing resampling path.
+    let noise = if noise > 0 && matches!(resample, Method::Filter(Resample::PreserveDetails)) && (nw > ow || nh > oh) {
+        Some((noise, image_size_noise_peak(&d.doc, nw, nh)?))
+    } else {
+        None
+    };
     if !matches!(resample, Method::None) && (nw, nh) != (ow, oh) {
         // Before the sampler map or the document change: a resize that doesn't fit would trap on the web (#10024).
-        crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), crate::memory_gate::image_size_need(&d.doc, nw, nh))?;
+        let need = crate::memory_gate::image_size_need(&d.doc, nw, nh);
+        // An unknown embedded-source estimate deliberately uses MAX: native admission
+        // permits its cached fallback, while wasm refuses it. Preserve that sentinel;
+        // overflow of an otherwise finite estimate must still refuse before mutation.
+        let need = if need == u64::MAX {
+            need
+        } else {
+            need.checked_add(noise.as_ref().map_or(0, |(_, peak)| peak.forecast_extra))
+                .ok_or_else(|| bad("image.imageSize", "the resize workspace is too large"))?
+        };
+        crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), need)?;
         // Color Sampler points scale with the pixels (same map `transform_geometry` applies).
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
+    let noise = noise.map(|(amount, peak)| (amount, peak.worker_bytes));
     s.edit("Image Size", |doc, _| {
         // Image Size clears the active Ruler Tool line for both resampled and resolution-only
         // changes, while keeping the measurement scale and logged rows (#16545).
@@ -450,7 +491,7 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         if (nw, nh) != (ow, oh) {
             doc.selection = None;
         }
-        crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc_with_styles(doc, "image.imageSize", nw, nh, filter, scale_styles))
+        crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc_with_noise(doc, "image.imageSize", nw, nh, filter, scale_styles, noise))
     })?;
     // The size the document has now: without resampling `width`/`height` are ignored (#1815).
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
@@ -493,6 +534,11 @@ pub(crate) fn resample_doc(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filt
 
 /// Resize document content while optionally retaining layer-effect sizes in pixels.
 fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filter: Resample, scale_styles: bool) -> Result<()> {
+    resample_doc_with_noise(doc, cmd, nw, nh, filter, scale_styles, None)
+}
+
+/// Image Size's positive-noise route; shared Crop and other resizing callers keep None.
+fn resample_doc_with_noise(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filter: Resample, scale_styles: bool, noise: Option<(u8, usize)>) -> Result<()> {
     let (ow, oh) = (doc.size.width, doc.size.height);
     let (sx, sy) = (nw as f64 / ow.max(1) as f64, nh as f64 / oh.max(1) as f64);
     if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
@@ -502,13 +548,37 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     // Content that reaches the canvas edge keeps it: a Background stays opaque to the border.
     let canvas = Rect::from_xywh(0, 0, ow, oh);
     let taken = crate::smart_cmds::take_caches(&mut doc.layers);
-    for_each_surface(&mut doc.layers, true, &mut |surf, is_mask| {
-        *surf = if cmd == "image.imageSize" && !is_mask {
-            resize_image_layer_in_canvas(surf, sx, sy, filter, canvas)
-        } else {
-            resize_surface_in_canvas(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas)
-        };
-    });
+    if noise.is_some() {
+        let mut failure = None;
+        for_each_layer(&mut doc.layers, &mut |layer| {
+            let content_noise = keeps_resized_noise_pixels(layer);
+            let content = layer.surface().map(std::ptr::from_ref);
+            for_each_layer_surface(layer, true, &mut |surf, is_mask| {
+                if failure.is_some() {
+                    return;
+                }
+                // Masks keep Bilinear without smoothing, and this layer's generated content cache is
+                // skipped because Refresh::All replaces it. Fill caches, video frames and variations are
+                // smoothed, as `image_size_noise_peak` forecasts.
+                let noise = if is_mask || (!content_noise && content == Some(std::ptr::from_ref(surf))) { None } else { noise };
+                match resize_image_surface(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas, noise) {
+                    Ok(resized) => *surf = resized,
+                    Err(error) => failure = Some(error),
+                }
+            });
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+    } else {
+        for_each_surface(&mut doc.layers, true, &mut |surf, is_mask| {
+            *surf = if cmd == "image.imageSize" && !is_mask {
+                resize_image_layer_in_canvas(surf, sx, sy, filter, canvas)
+            } else {
+                resize_surface_in_canvas(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas)
+            };
+        });
+    }
     let k = ((sx + sy) / 2.0) as f32;
     // Each side rounds by up to half a pixel, so the factors may differ by that much per side.
     let proportional = (sx - sy).abs() <= 0.5 / f64::from(ow.max(1)) + 0.5 / f64::from(oh.max(1));
@@ -537,11 +607,115 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     doc.size = Size::new(nw, nh);
     crate::canvas_geom::refresh_before_mockups(doc);
-    let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c, _| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
+    if noise.is_some() {
+        crate::smart_cmds::restore_unrendered(doc, taken, |c, _| resize_image_surface(c, sx, sy, filter, canvas, noise))?;
+    } else {
+        let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c, _| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
+    }
     for id in crate::layer_multi_cmds::affected_mockups(doc, &[], true) {
         crate::smart_cmds::refresh(doc, id)?;
     }
     Ok(())
+}
+
+fn resize_noise_error(error: photocraft_algo::resize_noise::Error) -> EngineError {
+    use photocraft_algo::resize_noise::Error;
+    match error {
+        Error::Allocation(error) => error.into(),
+        Error::Cancelled => EngineError::Cancelled,
+        Error::InvalidAmount | Error::BudgetExceeded { .. } => bad("image.imageSize", error.to_string()),
+    }
+}
+
+fn resize_image_surface(source: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Rect, noise: Option<(u8, usize)>) -> Result<Surface> {
+    let resized = resize_surface_in_canvas(source, sx, sy, filter, canvas);
+    match noise {
+        Some((amount, budget)) => {
+            let area = scaled_rect(source.content_bounds().union(&canvas), sx, sy);
+            photocraft_algo::resize_noise::reduce_noise(resized, area, amount, budget, &photocraft_raster::Interrupt::NONE).map_err(resize_noise_error)
+        }
+        None => Ok(resized),
+    }
+}
+
+// Bound the actual resampler's stored support, not the empty span between it and
+// the canvas. The sparse worker plans neighbours of complete stored tiles, so align
+// before adding its one-pixel halo and clipping to the unchanged smoothing domain.
+fn noise_surface_tiles(surface: &Surface, sx: f64, sy: f64, canvas: Rect) -> Result<(usize, usize)> {
+    let support = resize_output_bounds(surface, sx, sy, Resample::PreserveDetails);
+    if support.is_empty() {
+        return Ok((0, 0));
+    }
+    let first = photocraft_geom::TileCoord::containing(support.x0, support.y0).rect();
+    let last = photocraft_geom::TileCoord::containing(support.x1.saturating_sub(1), support.y1.saturating_sub(1)).rect();
+    let domain = scaled_rect(surface.content_bounds().union(&canvas), sx, sy);
+    let candidates = first.union(&last).inflate(1).intersect(&domain);
+    let count = |rect: Rect| usize::try_from(rect.tile_count()).map_err(|_| bad("image.imageSize", "the noise workspace is too large"));
+    Ok((count(support)?, count(candidates)?))
+}
+
+#[derive(Default)]
+struct NoisePeak {
+    worker_bytes: usize,
+    forecast_extra: u64,
+}
+
+/// Forecast the largest extra cost of the one surface being smoothed over the
+/// existing resize estimate. This is not a bound on the whole operation: it does
+/// not revise the baseline for previously finalized surfaces or reserve native memory.
+fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<NoisePeak> {
+    let sx = f64::from(nw) / f64::from(doc.size.width.max(1));
+    let sy = f64::from(nh) / f64::from(doc.size.height.max(1));
+    let surface_credit = crate::memory_gate::image_size_surface_need(doc, nw, nh);
+    let mut peak = NoisePeak::default();
+    let mut visit = |surface: &Surface, baseline_credit: u64| -> Result<()> {
+        if surface.tile_count() == 0 {
+            return Ok(());
+        }
+        let (source_tiles, output_tiles) = noise_surface_tiles(surface, sx, sy, doc.bounds())?;
+        if source_tiles == 0 {
+            return Ok(());
+        }
+        let bytes = photocraft_algo::resize_noise::workspace_bytes(source_tiles, output_tiles, surface.format())
+            .map_err(|error| bad("image.imageSize", error.to_string()))?;
+        if bytes as u64 > MAX_RESAMPLE_BYTES {
+            return Err(bad("image.imageSize", "the noise workspace is too large; choose a smaller size"));
+        }
+        let source_bytes = photocraft_raster::stored_tiles_bytes(source_tiles as u64, &surface.format());
+        if source_bytes == u64::MAX {
+            return Err(bad("image.imageSize", "the noise workspace is too large"));
+        }
+        let packed =
+            photocraft_algo::resize_noise::packed_reload_bytes(source_tiles, surface.format()).map_err(|error| bad("image.imageSize", error.to_string()))?;
+        let extra = (bytes as u64)
+            .checked_add(source_bytes.saturating_sub(baseline_credit))
+            .and_then(|need| need.checked_add(packed))
+            .ok_or_else(|| bad("image.imageSize", "the noise workspace is too large"))?;
+        peak.worker_bytes = peak.worker_bytes.max(bytes);
+        peak.forecast_extra = peak.forecast_extra.max(extra);
+        Ok(())
+    };
+    for (_, _, layer) in doc.walk() {
+        if keeps_resized_noise_pixels(layer)
+            && let Some(surface) = layer.surface()
+        {
+            let credit = surface_credit(surface.tile_count(), false);
+            visit(surface, credit)?;
+        }
+        for variation in layer.generative.iter().flat_map(|g| &g.variations) {
+            visit(variation, surface_credit(variation.tile_count(), true))?;
+        }
+        // The baseline estimates layer.surface() and masks, not these separate caches.
+        if let Some(cache) = &layer.fill_cache {
+            visit(&cache.surface, 0)?;
+        }
+        if let Some(video) = &layer.video {
+            for surface in video.frames.iter().chain(video.original_frames.iter().flatten()) {
+                visit(surface, 0)?;
+            }
+        }
+    }
+    Ok(peak)
 }
 
 /// [`check_resample_budget`] for the largest surface [`resample_doc`] stores while scaling by
@@ -1966,7 +2140,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.imageSize",
             "Image Size…",
             ["Image"],
-            r##"{"width":number,"height":number,"units":"px|pt"="px" (points use the document's current resolution),"percent":%? (both sides; an explicit side wins),"resolution":ppi,"keepPrintSize":bool=false (with only a resolution: resample the pixels to keep the print size),"scaleStyles":bool=true (scale layer effects with the pixels),"resample":"automatic|preserveDetails|bicubicSmoother|bicubicSharper|bicubicAutomatic|bicubic|nearest|bilinear|lanczos|none"="bicubic"} → {width,height} (the document's size after the command; "none" changes the resolution only)"##,
+            r##"{"width":number,"height":number,"units":"px|pt"="px" (points use the document's current resolution),"percent":%? (both sides; an explicit side wins),"resolution":ppi,"keepPrintSize":bool=false (with only a resolution: resample the pixels to keep the print size),"scaleStyles":bool=true (scale layer effects with the pixels),"noise":0..100=0 (integer; Reduce Noise, explicit Preserve Details enlargement only),"resample":"automatic|preserveDetails|bicubicSmoother|bicubicSharper|bicubicAutomatic|bicubic|nearest|bilinear|lanczos|none"="bicubic"} → {width,height} (the document's size after the command; "none" changes the resolution only)"##,
             has_doc,
             image_size
         ),
@@ -2068,6 +2242,10 @@ mod duplicate_history_tests;
 #[cfg(test)]
 #[path = "image_size_drops_selection_tests.rs"]
 mod image_size_drops_selection_tests;
+
+#[cfg(test)]
+#[path = "image_size_reduce_noise_tests.rs"]
+mod image_size_reduce_noise_tests;
 
 #[cfg(test)]
 mod canvas_size_noop_history_tests;

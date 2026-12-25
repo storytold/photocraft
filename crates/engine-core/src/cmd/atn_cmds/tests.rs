@@ -7627,6 +7627,62 @@ fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
 const ENGINE_COMMAND_IDS: &str = include_str!("../../../../engine/src/install/command_ids.txt");
 
 #[test]
+fn image_size_atn_records_and_replays_reduce_noise() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    session.execute("actions.record", json!({"name":"Resize"})).unwrap();
+    session.execute("image.imageSize", json!({"resample":"preserveDetails","percent":200,"noise":40})).unwrap();
+    session.execute("actions.stop", json!({})).unwrap();
+    let saved = session.execute("actions.save", json!({"action":"Resize"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let file = atn::parse(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    let descriptor = file.actions[0].items[0].descriptor.as_ref().unwrap();
+    assert_eq!(descriptor.get("Nose"), Some(&pct(40.0)));
+
+    let mut playback = crate::session();
+    playback.execute("file.new", json!({"width":6,"height":6})).unwrap();
+    playback.execute("actions.load", json!({"data":saved["data"]})).unwrap();
+    let step = playback.execute("actions.get", json!({"action":"Resize"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(step["noise"], 40);
+    assert_eq!(step["resample"], "preserveDetails");
+    playback.execute("actions.play", json!({"action":"Resize"})).unwrap();
+    assert_eq!(playback.active().unwrap().doc.size.width, 12);
+}
+
+#[test]
+fn image_size_atn_keeps_noise_independent_of_playback_size() {
+    for params in [
+        json!({"width":4,"percent":50,"resample":"preserveDetails","noise":1}),
+        json!({"height":2,"units":"pt","resample":"preserveDetails","noise":100}),
+        json!({"resolution":72,"keepPrintSize":true,"resample":"preserveDetails","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":40}),
+        json!({"percent":100,"resample":"preserveDetails","noise":40}),
+        json!({"percent":200,"resample":"bicubic","noise":40}),
+        json!({"width":80,"resolution":72,"resample":"none","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":0}),
+    ] {
+        assert_eq!(image_size_round_trip(&params).unwrap()["noise"], params["noise"]);
+    }
+}
+
+#[test]
+fn image_size_atn_does_not_silently_drop_malformed_noise() {
+    let params = json!({"percent":200,"resample":"preserveDetails"});
+    assert!(image_size_round_trip(&params).unwrap().get("noise").is_none());
+    for bad in [json!(-1), json!(101), json!(0.5), json!("40"), Value::Null] {
+        let mut invalid = params.clone();
+        invalid["noise"] = bad;
+        assert!(image_size_round_trip(&invalid).is_none());
+    }
+    let item = export_item("image.imageSize", &params, "S").unwrap();
+    let event = event_for(&item.event).unwrap();
+    let descriptor = item.descriptor.unwrap();
+    for bad in [pct(-1.0), pct(101.0), pct(0.5), pct(f64::NAN), px(40.0), D::Boolean(true)] {
+        assert!(matches!((event.from)(&descriptor.clone().with("Nose", bad)), Mapped::Unsupported { harmless: false }));
+    }
+}
+
+#[test]
 fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {
     let id = "image.adjustments.hueSaturation";
     let mut p = json!({"masterValues": {"hue": -30, "lightness": 12}, "colorizeValues": {"hue": 200, "saturation": 50}});
