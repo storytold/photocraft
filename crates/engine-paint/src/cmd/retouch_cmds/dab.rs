@@ -229,8 +229,9 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 /// The dabs the airbrush's clock lays while the pointer is held still ([`photocraft_paint::Dab::timed`],
 /// #12665) build up in the same way. Any other dab on the centre of the one before (the second dab
 /// an airbrush press starts with, the stamps of Scattering's Count with Scatter 0) only adds the
-/// coverage the stroke doesn't have there yet, so where the tip covers a pixel fully a click tones
-/// the same with Airbrush on or off.
+/// coverage the stroke doesn't have there yet, at the share the pixel's dab before it used (the
+/// first dab's, for a click), so where the tip covers a pixel fully a click tones the same with
+/// Airbrush on or off, and a channel the first dab leaves alone stays alone on the rest of the tip.
 ///
 /// `later`, when given, is the curve that sets the share of the dabs after a pixel's first, where it
 /// is more than `toned` gives: `toned` may leave a channel (almost) alone that the limit moves, and
@@ -244,9 +245,12 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
         cov: f32,
         now: [f32; 3],
         limit: [f32; 3],
+        /// The share of the dabs after the pixel's first.
         step: [f32; 3],
+        /// The share the pixel's latest dab used, which a repeat dab on the same centre carries on.
+        last: [f32; 3],
     }
-    const UNTOUCHED: Px = Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3] };
+    const UNTOUCHED: Px = Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3], last: [0.0; 3] };
     let mut cells: std::collections::HashMap<(i32, i32), Vec<Px>> = std::collections::HashMap::new();
     // Closer to the limit than this is at the limit, so later dabs have nothing to do there: less
     // than a 16-bit level, and nothing in a float document, which stores finer steps.
@@ -278,12 +282,20 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
                     let cov = p.cov;
                     p.cov += add * (1.0 - cov);
                     let from = p.now;
+                    // A repeat dab goes on with the share the pixel's dab before it used (the first
+                    // dab's, where that was its first), so the two together are one dab of their
+                    // combined coverage.
+                    if !repeat || cov == 0.0 {
+                        p.last = step;
+                    }
+                    let used = p.last;
                     for c in 0..3 {
-                        // Also keeps an infinite channel of a float document as it is.
-                        if from[c] == p.limit[c] {
+                        // Also keeps a non-finite channel of a float document as it is, whatever the
+                        // limit is (a colour scaled past f32::MAX gives an infinite limit or NaN).
+                        if from[c] == p.limit[c] || !from[c].is_finite() || !p.limit[c].is_finite() {
                             continue;
                         }
-                        let share = if repeat { step[c] * (p.cov - cov) / (1.0 - step[c] * cov).max(1e-6) } else { step[c] * add };
+                        let share = if repeat { used[c] * (p.cov - cov) / (1.0 - used[c] * cov).max(1e-6) } else { step[c] * add };
                         p.now[c] = from[c] + (p.limit[c] - from[c]) * share;
                         if share >= 1.0 || (p.limit[c] - p.now[c]).abs() < done {
                             p.now[c] = p.limit[c];
