@@ -175,3 +175,19 @@ fn new_text_converted_before_its_first_commit_is_named_after_the_text() {
         }
     }
 }
+
+/// A later step that fails takes the rasterize back with the layer's provisional name, so the text still typed into it
+/// doesn't rename it before the commit.
+#[test]
+fn a_rasterize_taken_back_leaves_the_new_text_under_its_provisional_name() {
+    let (mut s, _, _) = scene();
+    let new = json!({"x": 20, "y": 90, "text": "Brand new", "size": 24, "name": "Layer 1", "provisionalName": true, "coalesce": "k"});
+    let id = LayerId(s.execute("type.create", new).unwrap()["layer"].as_u64().unwrap());
+    let failed: crate::Result<()> = crate::analysis_cmds::compound(&mut s, "Failing", |s| {
+        s.execute("layer.rasterize.type", json!({}))?;
+        Err(crate::EngineError::Other("a later step fails".into()))
+    });
+    assert!(failed.is_err());
+    s.execute("type.edit", json!({"layer": id.0, "text": "Brand newer", "coalesce": "k"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "Layer 1");
+}
