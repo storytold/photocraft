@@ -167,3 +167,35 @@ fn a_mode_that_does_not_exist_or_cannot_run_changes_nothing() {
     fill(&mut s, json!("multiply"), 100.0).unwrap();
     assert_eq!(at(&s, 50, 20)[3], 0.0, "the other modes keep the lock as before");
 }
+
+/// The panel sends the mask or the channel that is targeted there. The layer must not lose its transparency for it.
+#[test]
+fn behind_and_clear_leave_the_layer_alone_while_a_mask_or_a_channel_is_the_target() {
+    for target in ["mask", "channel"] {
+        let mut s = session(false, |_| {});
+        if target == "mask" {
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            s.execute("channel.target.layerMask", json!({})).unwrap();
+        } else {
+            s.execute("channel.new", json!({})).unwrap();
+        }
+        assert!(crate::channel_cmds::inject_target(&s, "path.fill", json!({})).get("target").is_some(), "{target}");
+        let before = doc(&s);
+        for mode in ["behind", "clear"] {
+            assert!(fill(&mut s, json!(mode), 100.0).is_err(), "{mode} with a {target}");
+        }
+        assert!(doc(&s) == before, "{target}");
+    }
+}
+
+#[test]
+fn a_refused_mode_leaves_a_floating_selection_floating() {
+    let mut s = session(false, |_| {});
+    s.execute("select.rect", json!({"x": 6, "y": 6, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 20, "dy": 5})).unwrap();
+    let before = doc(&s);
+    assert!(fill(&mut s, json!("behnid"), 100.0).is_err());
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some() && doc(&s) == before);
+    fill(&mut s, json!("normal"), 100.0).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none(), "a fill that runs drops it first");
+}

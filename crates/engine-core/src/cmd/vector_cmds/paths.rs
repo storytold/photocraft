@@ -671,10 +671,10 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// How Fill Path takes Behind and Clear on the layer `id` (#29232): as Edit › Fill, except on a Background layer, where
 /// Behind is Normal and Clear takes the opaque pixels' alpha away.
-fn alpha_paint_on(doc: &Document, id: LayerId, paint: AlphaPaint) -> Result<Option<AlphaPaint>> {
+fn alpha_paint_on(doc: &Document, id: LayerId, p: &Value, paint: AlphaPaint) -> Result<Option<AlphaPaint>> {
     let alpha = doc.layer(id).and_then(|l| l.surface()).is_none_or(|surf| surf.format().alpha);
-    if normal_is_threshold(doc.mode) || !alpha {
-        return Err(bad("path.fill", "Behind and Clear need a layer with transparency; Indexed Color and Bitmap documents have none"));
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || normal_is_threshold(doc.mode) || !alpha {
+        return Err(bad("path.fill", "Behind and Clear need a layer with transparency; a mask, a channel and Indexed Color and Bitmap documents have none"));
     }
     if doc.is_background(id) {
         return Ok((paint == AlphaPaint::Clear).then_some(paint));
@@ -702,7 +702,7 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
     let alpha_paint = match (alpha_paint, s.active()) {
-        (Some(paint), Some(st)) => alpha_paint_on(&st.doc, id, paint)?,
+        (Some(paint), Some(st)) => alpha_paint_on(&st.doc, id, p, paint)?,
         _ => None,
     };
     s.edit("Fill Path", |doc, _| {
