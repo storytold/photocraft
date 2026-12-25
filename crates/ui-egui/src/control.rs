@@ -40,6 +40,9 @@
 //! - `ui.focus`: bring the main window to the front
 //! - `app.open {path}` / `app.save {path}`: relative file I/O under the automation roots; reply with `warnings`
 //! - `app.quit`
+//! - `host.events {after?}`: what was chosen in the host menu (`--host-menu`) and is still queued, oldest first, as
+//!   `{events: [{seq, id, label}], last}`. Without `after` the call empties the queue; with it, only the events up to
+//!   that `seq` are dropped, so a reply that was lost can be asked for again (`menus/host_menu.rs`)
 //! - `jobs.list` / `jobs.cancel {job?}`: background jobs (#210) with progress; cancel one (or all).
 //!   `engine.execute`, `ui.menu.invoke` and `ui.dialog.confirm` wait for a command that runs as a
 //!   job unless `wait: false` (then the reply is `{job, pending: true}`)
@@ -90,10 +93,12 @@ fn run_waiting_command(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mu
     }
 }
 
-/// The methods that only hand the window input (it reaches a region as a hand's does) or only read: every other method
-/// may change what a settling region shows, so it counts as a command run (`PhotocraftApp::commands_run`).
+/// The methods that only hand the window input (it reaches a region as a hand's does), only read, or (`host.events`)
+/// only take the host menu's choices, a queue no region shows: every other method may change what a settling region
+/// shows, so it counts as a command run (`PhotocraftApp::commands_run`).
 const INPUT_OR_READ: &[&str] = &[
     "engine.commands",
+    "host.events",
     "jobs.list",
     "ui.capsLock",
     "ui.click",
@@ -152,6 +157,7 @@ pub(super) const METHODS: &[&str] = &[
     "app.save",
     "engine.commands",
     "engine.execute",
+    "host.events",
     "jobs.cancel",
     "jobs.list",
     "ui.capsLock",

@@ -59,6 +59,7 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
         // Background jobs (#210): running ones with progress, then the last few that ended.
         "jobs.list" => Reply::from_result(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
         "jobs.cancel" => jobs_cancel(app, &req.params),
+        "host.events" => host_events(app, &req.params),
         "ui.menu.list" => {
             // Report the same enablement the native menu shows, so a listed item is invokable.
             let rows = crate::menus::model(app, ctx).rows().to_vec();
@@ -67,6 +68,24 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
         "ui.inspect" => ok(inspect(app, ctx)),
         _ => return None,
     })
+}
+
+/// `host.events {after?}`: the host menu's choices that are still queued ([`PhotocraftApp::host_events`]). The program
+/// that started PhotoCraft polls this: it answers whatever is open, and changes only the app's own queue.
+fn host_events(app: &mut PhotocraftApp, p: &Value) -> Reply {
+    let after = match p.get("after") {
+        None | Some(Value::Null) => None,
+        Some(handled) => {
+            let Some(handled) = handled.as_u64() else {
+                return control_error(EngineError::Automation {
+                    code: AutomationErrorCode::InvalidParameters,
+                    message: "`after` must be a whole number from 0: the `seq` of the last event handled".into(),
+                });
+            };
+            Some(handled)
+        }
+    };
+    ok(app.host_events(after))
 }
 
 /// `engine.commands {filter?}`: the command list, only the rows matching `filter` when one is given, as headless `serve` (#26174).

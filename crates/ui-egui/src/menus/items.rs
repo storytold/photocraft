@@ -25,6 +25,7 @@ pub fn is_live(id: &str) -> bool {
     photocraft_engine::commands::find(id).is_some()
         || UI_IDS.get_or_init(|| UI_COMMANDS.iter().map(|c| c.0).collect()).contains(id)
         || id.starts_with(super::DOCUMENT_ITEM)
+        || id.starts_with(super::host_menu::PREFIX)
         || id.starts_with(SHOW_ALL_ITEM)
         || id == "view.proofSetup.custom"
         || id == "type.convertTextShape"
@@ -696,6 +697,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
     // Window › Agent.
     crate::agent_panel::offered(app).hash(&mut hasher);
+    // The host menu (`--host-menu`).
+    app.host_menu.revision().hash(&mut hasher);
     hasher.finish()
 }
 
@@ -778,6 +781,8 @@ fn build(app: &PhotocraftApp) -> Built {
     let options = LayoutOptions::new(crate::native_menu::APP_NAME).label(&label).keys(&keys);
     let align_to_selection = app.session.active().and_then(|state| state.doc.selection.as_ref()).is_some_and(|mask| !mask.content_bounds().is_empty());
     translate_titles(&mut bar, lang, align_to_selection);
+    // The host menu (`--host-menu`) keeps the host's text: it joins once everything else is translated.
+    super::host_menu::add(app, &mut rows, &mut bar);
     let laid = layout(&bar, target(app.ctx()), &options).bar;
     Built { rows, source: bar, bar: laid }
 }

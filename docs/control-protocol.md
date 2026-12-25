@@ -105,6 +105,7 @@ The transport is the framework's control server (`craft::automation::server` in 
   - `misspelledWords` is the words Check Spelling as You Type underlined in the last canvas pass, as `[start, end]` character ranges of the edited text in text order (end exclusive); a misspelled word with nothing drawn under it (on an overset line of a paragraph box, or past the end of a path) is not listed; empty without a type edit, with the preference off, or when the last pass drew for another layer, document or edit. Ignore All removes a word from it.
   - `typeTransform` is `null` outside a temporary Ctrl/Cmd Type-tool drag. During a drag it reports its source document/revision, original affine, oriented `frame` (layer, local bounds, document-space corners and pivot), and captured `gesture`. Drive it with `ui.pointer` and `command: true` at `down`; `move`/`up` may release the modifier. The document/history remain unchanged during preview, and `up` applies one `type.edit` within `textEdit`'s session. Pressing Escape during the drag cancels only the preview. This pointer state is never restored from saved UI state.
 - `ui.menu.invoke {id, params?, wait?}` / `ui.menu.list`: activate a menu item by id; list the menu tree. A menu item that starts a background job (a filter without a dialog, such as Blur More) replies with the job's result once it has been applied; with `"wait": false` the reply is `{job, pending: true}` at once. Window ends with the open documents as `window.document.<index>` (tab order, the active one checked, #2991); invoking one brings that document to the front and replies `{document: index}`. Camera Raw and the full-window workspaces (Liquify, Content-Aware Fill, Filter Gallery, Adaptive Wide Angle) are modal: while one is open, `ui.menu.invoke` refuses every other menu item ("menu command is unavailable while a modal dialog is open") and accepts only that workspace's own `{"ui": {...}}` requests (`filter.liquify`, `edit.contentAwareFill`, `filter.filterGallery`, `filter.adaptiveWideAngle`, `filter.cameraRaw`; `params` must hold only the `ui` object), so finish it with `{"ui":{"commit":true}}` or `{"ui":{"cancel":true}}` first. Those requests are refused too while a dialog, an unsaved-changes prompt or a crop that blocks the command is open: resolve that first, then commit or cancel the workspace. `ui.menu.list` reports the same gate: an item the modal state refuses is listed with `enabled: false`. A click without `params` on an item `ui.menu.list` lists with `enabled: false` is refused with `errorCode: "command_disabled"` and the reason the menu greys it, as a click on the greyed row does nothing; it opens no dialog (#26187). A check item's `checked` is `true` or `false` (`null` for a plain item); an item that draws the dash in place of its check (a View › Show item that is on while Extras is off hides it; Guides and Pattern Preview Tile Bounds keep their check) is listed with `checked: true` and `mixed: true`. `engine.execute` is not a menu click and is not gated
+- `host.events {after?}`: the choices made in the host menu, the menu a launch adds with `--host-menu`, as `{events: [{seq, id, label}], last}`. Desktop app only; see [Host menu](#host-menu)
 - `ui.set` also accepts `gradientBlendMode` (a layer blend mode name, such as `Difference`) and `gradientClassic` (boolean) for the Gradient tool options bar.
 - `ui.set {useAlignedRendering: bool}` sets the shape tools' and the Pen's one Align Edges checkbox (on by default and after Reset Tool): a drag lands on whole pixels and the next shape layer gets Align Edges. `ui.inspect` reports it as `toolOptions.useAlignedRendering`; that is the tool option, not the selected layer's flag, which the options bar shows and edits while a shape layer is selected. A layer's own flag is read with `shape.info` and changed with `shape.edit {layer, useAlignedRendering}` (through `engine.execute`); see [Align Edges](pixel-aligned-strokes.md).
 - `ui.set` also accepts `statusInfo` (the status bar item next to the zoom field), `marqueeStyle` (`normal`, `fixedRatio`, `fixedSize`; the size stays as the options bar's Style dropdown leaves it) and `marqueeSize` (`[width, height]` within the style's range), `actionsPanel` (an object patching `buttonMode` and `collapsed`), `presetBrowsers` (`{<panel>: {view, zoom}}`, each patching that preset panel's browser), `toolbarColumns` (1 up to the number of toolbar cells: the toolbar column's width in tool columns), `recentView` (`grid` or `list`, the Home screen's recent files) and `toolPresetPicker` (`true` opens the tool preset picker under the options bar's tool icon and is refused while the options bar is off or the Home screen is up, `false` closes it). `ui.inspect` reports `statusInfo` and `toolPresetPicker` (`open`, `currentToolOnly`, the `presets` it lists, each `{name, tool}`, and `size`, `{width, height}` in points the last time it was shown, or `null`); a row is applied with `ui.click {"label": "<preset>, <tool>"}`, its accessible name (e.g. `Radial Gradient, Gradient Tool`). The Tool Presets panel names its rows the same way, so close that panel first: a label more than one shown control has is refused.
@@ -450,6 +451,123 @@ Set `general.automaticallyCheckUpdates` with `prefs.set` to enable or disable th
 desktop startup's single check (enabled by default). Manual checks still work when automatic checks are off.
 `ui.inspect` includes `updates` and `updatesOpen`; `ui.set {"updatesOpen": false}` closes
 the non-modal update window.
+
+## Host menu
+
+A program that starts PhotoCraft (a launcher, a pipeline's integration, a script) can add one menu of
+its own to the menu bar, after Window. Choosing one of its items runs nothing in PhotoCraft: the
+choice is queued, and the program reads the queue over the control channel and does the work itself.
+
+Give the menu with `--host-menu <file>`, or with `PHOTOCRAFT_HOST_MENU=<file>`:
+
+```json
+{
+  "title": "Pipeline",
+  "items": [
+    {"id": "open", "label": "Open…"},
+    {"id": "save_version", "label": "Save Version"},
+    {"separator": true},
+    {"id": "publish", "label": "Publish…"}
+  ]
+}
+```
+
+The file is UTF-8 JSON without a byte order mark, at most 256 KiB, and is read once at start-up, so
+it may be deleted once the window is up. The rules:
+
+- `title`: 1 to 32 characters, none of them a control character. It may not be the name of a menu
+  the bar already has, whatever the case: PhotoCraft's own menus by their English titles and by
+  their titles in the language the interface starts in, and `PhotoCraft`, the application menu.
+- `items`: 1 to 64 entries, at least one of them an item. `{"separator": true}` is a separator.
+  A separator before the first item, after the last one or right after another separator is
+  left out, in the menu and in `ui.menu.list` alike.
+- An item's `id`: 1 to 64 of `A-Z a-z 0-9 . _ -`, used once in the file. Its `label`: 1 to 80
+  characters, none of them a control character, and not `---`.
+- The title and the labels lose the spaces around them and are shown as given, never translated.
+  Keys the rules don't name are ignored.
+
+The title is checked once, at start-up; a later change of the interface language leaves the menu
+in place.
+
+The menu is shown only when the launch also starts the control server (`--control <port>`), since
+nothing else reads the choices. Without the server (no `--control`, Preferences › AI Integrations ›
+Allow Agent Control off, or PhotoCraft Nightly, which has none) the file is not read, no menu is
+added and a notice in the window says why. A server the agents switch starts later does not
+count. A file that breaks a rule, is missing, is not a regular file or is over the size limit
+also adds no menu and posts a notice naming the file and the reason. Neither stops the launch.
+
+### Reading the choices
+
+Each choice gets the next sequence number of this run of PhotoCraft, `seq`, from 1.
+`host.events` replies `{events: [{seq, id, label}], last}`: the queued choices, oldest first,
+and in `last` the number of the newest choice made in this run (0 before the first).
+
+- `host.events {"after": n}` drops the choices up to `n`, the `seq` of the last one the caller
+  finished, and returns the later ones, which stay queued. A caller whose reply was lost asks
+  again with the same `n` and gets the same choices again, so none is lost.
+- `host.events` without `after` (or with `"after": null`) returns every queued choice and
+  empties the queue. A reply that is lost on the way takes its choices with it; use `after`
+  unless that is acceptable.
+
+A polling loop keeps the `seq` of the last choice it handled, and starts again from 0 for every
+PhotoCraft it starts, since the numbers belong to one run:
+
+```text
+after = 0
+a few times a second:
+    reply = host.events {"after": after}
+    for event in reply.events:
+        handle(event.id)
+        after = event.seq
+```
+
+An `after` greater than `last` is a number this run has not issued (one kept from an earlier
+run): it drops nothing, and everything queued is returned. A kept number that is not greater
+than `last` cannot be told from this run's own, so it does drop choices: that is why the loop
+starts from 0. A caller that finds `last` below its own `after` is talking to a new run: it takes
+its next `after` from the events of that reply, as the loop does, and does not keep the larger
+number, or it would get the same choices again on every call. An `after` that is given must be a
+whole number from 0, or the call is an `invalid_parameters` error and drops nothing.
+
+A program that queues a choice itself (`ui.menu.invoke` or `engine.execute` with a host row's id)
+and loses the reply does not send it again at once. It keeps the `last` that
+`host.events {"after": 0}` replied before the call (an `after` of 0 drops nothing) and asks the
+same again: a `last` that has grown means a choice was queued since, its own unless a person
+chose a row in the meantime. PhotoCraft only queues a choice; whether the host carried it out,
+and whether a second one for the same row is a repeat, only the host can say.
+
+PhotoCraft keeps the 64 newest choices nobody acknowledged; one more drops the oldest, which
+shows as a gap in `seq`. One program should read the queue: a second caller's `after`, or its
+call without one, drops choices the first has not seen.
+
+### In the window
+
+- The click is reported in the status line and announced to assistive technology: the menu's
+  title, the item's label, and that the program that started PhotoCraft carries it out. Nothing
+  in the document changes and no history step is added.
+- The rows are `host.menu.<id>` in `ui.menu.list`, and `ui.menu.invoke {"id": "host.menu.<id>"}`
+  is the click: it queues the choice and replies `{queued: "<id>", seq}`. An id of no item is an
+  `unknown_command` error. They are not engine commands: `engine.commands` does not list them,
+  and Edit › Keyboard Shortcuts and Edit › Menus have no rows for them. `engine.execute` with a
+  row's id still queues the choice, as it runs any menu id that is no engine command.
+- A choice does not have to come from a person. Any client of the control channel can send
+  `ui.menu.invoke {"id": "host.menu.<id>"}` or `engine.execute` with that id (over MCP:
+  `ui_menu_invoke`, `command_run`, `command_batch`). PhotoCraft queues such a choice like a click
+  and reports it in the status line the same way, and `host.events` does not tell the two apart,
+  so the action of the program that started PhotoCraft then starts without anybody having
+  clicked. That program decides what its entries may do: one that publishes, overwrites or
+  deletes should ask the person in the program's own window before it acts. The agent in
+  Window › Agent is held to more while its panel's "Ask before actions outside the document" is
+  ticked, as it is at every start: a host row counts as acting outside the document, so a tool
+  call that names one waits for the person's Allow. With the box unticked that agent queues a
+  choice like any other client.
+- While a modal dialog or a full-window workspace is open, a shortcut is being recorded, or a
+  crop is waiting to be applied (the Crop tool's box, not a Perspective Crop), the rows are
+  greyed as most of PhotoCraft's own are, and a click is refused with `command_disabled`, so no
+  choice is queued then. `host.events` still answers, as it does during a brush stroke, so the
+  loop keeps running.
+- Only the desktop app has a host menu. The headless server (`photocraft-cli serve`) does not
+  serve `host.events`.
 
 ## Snapping
 

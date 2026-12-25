@@ -54,6 +54,12 @@ pub(crate) struct LaunchArgs {
     /// Start the localhost JSON-lines control server on this port
     #[arg(long, value_name = "PORT", env = "PHOTOCRAFT_CONTROL_PORT", value_parser = control_port, allow_negative_numbers = true)]
     pub(crate) control: Option<u16>,
+    /// Show one more menu, after Window, for the program that starts PhotoCraft: a JSON file
+    /// {"title", "items": [{"id", "label"} or {"separator": true}]}. Choosing an item runs nothing
+    /// here; that program reads the choices over the control channel (host.events), so the menu
+    /// is shown only together with --control
+    #[arg(long, value_name = "FILE", env = "PHOTOCRAFT_HOST_MENU")]
+    pub(crate) host_menu: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) auth: ControlArgs,
     #[command(flatten)]
@@ -79,6 +85,8 @@ pub(crate) enum PerProcess {
     PresentMode,
     FrameLatency,
     StrokeTrace,
+    /// The menu is the launching program's: the PhotoCraft already running has its own, or none.
+    HostMenu,
     /// PHOTOCRAFT_GPU_ADAPTER, when startup will act on it (`gpu_startup`). Not a flag.
     GpuAdapterEnv,
 }
@@ -87,8 +95,16 @@ impl PerProcess {
     /// The flags, in the order a log line lists them. A flag's variable asks for the same thing, so
     /// it counts too (#7242); the variables that aren't a flag's fallback are counted by
     /// `single_instance::env_launch_options`.
-    pub(crate) const FLAGS: [PerProcess; 7] =
-        [Self::AutomationReadRoot, Self::AutomationWriteRoot, Self::SafeGpu, Self::InWindowMenus, Self::PresentMode, Self::FrameLatency, Self::StrokeTrace];
+    pub(crate) const FLAGS: [PerProcess; 8] = [
+        Self::AutomationReadRoot,
+        Self::AutomationWriteRoot,
+        Self::SafeGpu,
+        Self::InWindowMenus,
+        Self::PresentMode,
+        Self::FrameLatency,
+        Self::StrokeTrace,
+        Self::HostMenu,
+    ];
 
     /// The flag's clap argument id.
     fn id(self) -> Option<&'static str> {
@@ -100,6 +116,7 @@ impl PerProcess {
             Self::PresentMode => "present_mode",
             Self::FrameLatency => "frame_latency",
             Self::StrokeTrace => "stroke_trace",
+            Self::HostMenu => "host_menu",
             Self::GpuAdapterEnv => return None,
         })
     }
@@ -115,6 +132,7 @@ impl fmt::Display for PerProcess {
             Self::PresentMode => "--present-mode",
             Self::FrameLatency => "--frame-latency",
             Self::StrokeTrace => "--stroke-trace",
+            Self::HostMenu => "--host-menu",
             Self::GpuAdapterEnv => "PHOTOCRAFT_GPU_ADAPTER",
         })
     }
@@ -318,6 +336,8 @@ mod tests {
             "Mailbox",
             "--frame-latency",
             "1",
+            "--host-menu",
+            "menu.json",
             "photo.psd",
         ])
         .unwrap();

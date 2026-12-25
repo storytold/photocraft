@@ -192,6 +192,8 @@ struct ShownFacts<'a> {
     pixel_aspects: u64,
     /// The menu shown with every row for this open (#14333).
     show_all: Option<&'a str>,
+    /// The host menu (`--host-menu`), by the revision that moves when it is set.
+    host_menu: u64,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -233,6 +235,7 @@ impl<'a> MenuFacts<'a> {
                 free_transform_path: super::items::free_transform_reads_path(app),
                 pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
                 show_all: app.menu_show_all.full.as_deref(),
+                host_menu: app.host_menu.revision(),
             },
         }
     }

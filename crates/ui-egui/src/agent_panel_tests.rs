@@ -135,6 +135,8 @@ fn ask_holds_what_acts_outside_the_document() {
         // Playing an action runs its recorded steps, which the request doesn't name.
         ("command_run", json!({"id": "actions.play", "params": {"set": "Default Actions", "name": "Close"}})),
         ("ui_menu_invoke", json!({"id": "actions.conditional"})),
+        // A host menu row starts an action of the program that launched PhotoCraft.
+        ("ui_menu_invoke", json!({"id": "host.menu.publish"})),
     ] {
         assert!(context.approval(tool, &args).is_some(), "{tool} {args}");
     }
