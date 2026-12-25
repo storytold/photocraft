@@ -853,8 +853,9 @@ impl BrushSettings {
     }
 
     /// This brush (a preset) picked while `current` is the tool's brush: Smoothing is a tool
-    /// option, so it stays the tool's (Photoshop), a protected texture stays too, and so does every
-    /// section `current` has locked (the locks themselves are tool state and carry over).
+    /// option, so it stays the tool's ([`BrushPreset::picked_over`] restores a captured amount). A
+    /// protected texture stays too, and so does every section `current` has locked (the locks
+    /// themselves are tool state and carry over).
     pub fn picked_over(self, current: &BrushSettings) -> Self {
         let mut b = self.with_protected_texture(current);
         b.smoothing = current.smoothing.clone();
@@ -964,8 +965,8 @@ pub struct BrushPreset {
 pub struct PresetCaptures {
     /// Capture Brush Size in Preset. Off: picking the preset keeps the tool's size.
     pub size: bool,
-    /// Include Tool Settings: the options bar's mode, opacity, flow and pressure buttons. Off:
-    /// picking the preset keeps the tool's.
+    /// Include Tool Settings: the options bar's mode, opacity, flow, Smoothing amount and pressure
+    /// buttons. Off: picking the preset keeps the tool's.
     pub tool_settings: bool,
     /// Include Color: picking the preset sets the foreground colour to the brush's `color`.
     pub color: bool,
@@ -996,6 +997,9 @@ impl BrushPreset {
         let mut b = b.picked_over(current);
         if !self.captures.tool_settings {
             b.keep_tool_settings(current);
+        } else if !current.locks.smoothing {
+            // Only the amount comes back; the other Smoothing options stay the tool's (#28235).
+            b.smoothing.amount = self.brush.smoothing.amount;
         }
         b
     }
@@ -1016,3 +1020,7 @@ impl BrushSettings {
 #[cfg(test)]
 #[path = "brush_preset_keeps_tool_options_tests.rs"]
 mod brush_preset_keeps_tool_options_tests;
+
+#[cfg(test)]
+#[path = "brush_preset_smoothing_tests.rs"]
+mod brush_preset_smoothing_tests;
