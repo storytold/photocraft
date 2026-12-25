@@ -941,7 +941,8 @@ by ID or label, and `onto` is accepted for `anchor`.
 - `window.panel.activate {panel}` reveals and selects a panel, restoring its saved
   position when possible. `window.panel.close {panel}` hides it; `window.panel.closeGroup` and
   `window.panel.closeOthers` close its group or the group's other panels.
-- `window.panel.minimize {panel, minimized?}` minimizes the panel's group to its tab strip, or restores it.
+- `window.panel.minimize {panel, minimized?}` minimizes the panel's group to its tab strip, or restores it. Of the rows
+  below the documents only one with another row below it minimizes.
 - `window.panel.iconic {panel, iconic?}` collapses the column holding the panel, docked or floating, to icons,
   or expands it; without `iconic` it toggles. The Toolbar never collapses. `window.panel.<id>` on a panel in a
   collapsed column opens or closes its flyout and leaves the layout as it is.
