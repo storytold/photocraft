@@ -2,7 +2,7 @@
 //! a slot, and PhotoCraft's views a panel body or the document area, while its version holds and no input reaches it:
 //! the frame adds its last run again instead of running every control in it. The title and options bars are the shell's
 //! versioned slots ([`title_bar`], [`options_bar`]); the status bar ([`status_bar`]) is a `MemoView` at the bottom of
-//! the document area, or the shell's status slot in n-up layouts; each panel body and the document area is a `MemoView`
+//! the document area, or part of the canvas in n-up layouts, where each pane has its own; each panel body and the document area is a `MemoView`
 //! whose key is its version. A version covers the app data its region shows that
 //! can change while no input reaches the region: the preferences and the active document in every version
 //! (`settings`); the active layer, the targets and the tool in the versions of the regions that may show them
@@ -574,7 +574,7 @@ pub(crate) fn show_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: fn(&
 
 /// The dock's document group includes the status bar, but its memoized tabs and canvas do not.
 pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
-    let status = (super::status_bar::shown(app) && !super::status_bar::uses_shell_slot(app)).then(|| status_bar(app));
+    let status = (super::status_bar::shown(app) && !crate::canvas::document_area::panes_show(app)).then(|| status_bar(app));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (canvas(app), status).hash(&mut hasher);
     hasher.finish()
@@ -670,6 +670,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let gpu = app.gpu.as_ref().map(|gpu| gpu.canvas_budget());
     // The arranged panes' status bars show the item picked in any status bar's menu, the window's own included.
     let status_item = MemoKey::of(&super::chrome_ui::status_item(&ui.chrome));
+    // One of those bars also shows the status message and the running jobs, as the window's single bar does.
+    let pane_status = (super::status_bar::shown(app) && crate::canvas::document_area::panes_show(app)).then(|| status_bar(app));
     // The canvas shows a stroke at once, so its version never waits with the panels' (`finish_stroke`).
     version_at(
         app,
@@ -677,7 +679,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (
             documents,
             views,
-            (windows, ui.tool_options.revision(), tools, picker, shape_picker_frame, app.session.prefs().artboard_names_hidden, status_item),
+            (windows, ui.tool_options.revision(), tools, picker, shape_picker_frame, app.session.prefs().artboard_names_hidden, status_item, pane_status),
             sessions,
             editing,
             previews(app),

@@ -256,7 +256,6 @@ impl PhotocraftApp {
         if !options_shown {
             self.ui.tool_preset_picker = false;
         }
-        let shell_status = panels::status_bar::shown(self) && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
         let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
@@ -271,7 +270,7 @@ impl PhotocraftApp {
         }
         // Track whether a Properties › Transform field click holds Enter during an open transform (#18645).
         panels::layer_props_ui::sync_transform_panel_focus(self, &ctx);
-        // The body is the dock layout whose canvas panel draws the document area, or Home.
+        // The body is the dock layout whose canvas panel draws the document area and its status bars, or Home.
         AppShell::new(WindowKey::main())
             .window_title(window_title)
             .screen_mode(Bind::bound(&mut mode))
@@ -293,7 +292,6 @@ impl PhotocraftApp {
             .options_place(Bind::bound(&mut options_place))
             .options_bottom_dock(false)
             .fixed_floating_options_bar(1100, 14, 34)
-            .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
