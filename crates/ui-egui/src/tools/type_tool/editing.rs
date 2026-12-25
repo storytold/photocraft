@@ -629,6 +629,9 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         app.ui.tool = tool;
     }
     if projects_glyphs {
+        // #28617: the reference application leaves the Type tool at None after this commit, and the
+        // next text in any document starts with it.
+        app.ui.tool_options.type_aa = "none".into();
         return;
     }
     let Some(text) = text else { return };
@@ -1123,8 +1126,10 @@ mod indexed_commit_tests {
             type_text(&mut app, "Hi");
             assert!(app.ui.text_edit.is_some(), "{mode}: the session is open");
             assert_eq!(text_layers(&app), 1, "{mode}: the text is edited on a layer");
+            assert_eq!(app.ui.tool_options.type_aa, "sharp", "{mode}: typing leaves the tool's anti-aliasing alone");
 
             commit(&mut app);
+            assert_eq!(app.ui.tool_options.type_aa, "none", "{mode}: the commit sets the tool's anti-aliasing to None (#28617)");
             assert!(app.ui.text_edit.is_none(), "{mode}: the commit ends the session");
             assert_eq!(text_layers(&app), 0, "{mode}: committing leaves no type layer");
             assert_eq!(layers(&app), layers_before, "{mode}: the working layer went with it");
@@ -1220,6 +1225,8 @@ mod indexed_commit_tests {
             commit(&mut app);
             assert!(app.ui.text_edit.is_none(), "{mode}: the commit ends the session");
             assert_eq!(text_layers(&app), keeps_layer, "{mode}: the commit does what it did before");
+            let aa = if mode == "multichannel" { "sharp" } else { "none" };
+            assert_eq!(app.ui.tool_options.type_aa, aa, "{mode}: only Indexed Color and Bitmap change the tool's anti-aliasing (#28617)");
         }
     }
 
@@ -1296,6 +1303,7 @@ mod indexed_commit_tests {
             assert!(app.ui.status_error, "{mode}: the refusal is still shown after the session ends");
             assert_eq!(layers(&app), 1, "{mode}: the refused conversion keeps the typed layer");
             assert_eq!(text_layers(&app), 1, "{mode}: and it is still a type layer");
+            assert_eq!(app.ui.tool_options.type_aa, "sharp", "{mode}: a refused commit leaves the tool's anti-aliasing alone (#28617)");
             assert!(selection(&app).is_none(), "{mode}: and selects nothing");
             assert_eq!(name_of(&app), "Hi", "{mode}: the retained layer follows its text, like any first commit");
             // The refused conversion makes no history state of its own; the delete and the
