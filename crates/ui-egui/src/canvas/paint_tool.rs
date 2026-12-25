@@ -70,6 +70,9 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// The pressure an Eraser tap ended with, set at its release: the next ⇧-click line starts from it, while the tap's
+    /// dab has the peak pressure (#28526).
+    pub(super) tap_end_pressure: Option<f64>,
 }
 
 impl PaintStroke {
@@ -91,6 +94,7 @@ impl PaintStroke {
             background_mouse_line: false,
             pointer_at: None,
             pen: false,
+            tap_end_pressure: None,
         }
     }
 

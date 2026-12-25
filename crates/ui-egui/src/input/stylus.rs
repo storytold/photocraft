@@ -144,6 +144,10 @@ fn feed_id() -> egui::Id {
     egui::Id::unique("photocraft::stylus::feed")
 }
 
+/// How long before a tap's release its pressure may already be falling because the pen lifts, in milliseconds: a few
+/// frames of readings at 60 a second.
+const LIFT_MS: f64 = 100.0;
+
 /// Per-app stylus state.
 #[derive(Clone, Debug)]
 pub struct Stylus {
@@ -165,6 +169,9 @@ pub struct Stylus {
     time_ms: f64,
     /// The highest pen pressure (before the curve) since the drag began, for a tap's one dab.
     peak: f32,
+    /// The latest pen readings of the drag, each with its time in milliseconds and its pressure before the curve: those
+    /// of the last [`LIFT_MS`] and the one in effect when that time began, for [`Self::tap_end_pressure`].
+    recent: Vec<(f64, f32)>,
     /// The pen's touch contacts in the raw input, so a held pen is no press-and-hold right click.
     pub(crate) pen_contacts: PenContacts,
     /// Pen presses made with the barrel button become right presses (`pen_barrel`).
@@ -199,6 +206,7 @@ impl Stylus {
             pose: None,
             time_ms: 0.0,
             peak: 0.0,
+            recent: Vec::new(),
             pen_contacts: PenContacts::default(),
             barrel: Default::default(),
             stroke: Vec::new(),
@@ -219,6 +227,9 @@ impl Stylus {
         self.pose = sample.map(PenSample::of_pointer);
         if let Some(p) = self.pose {
             self.peak = self.peak.max(p.pressure);
+            self.recent.push((time_ms, p.pressure));
+            let old = self.recent.iter().take_while(|(time, _)| *time <= time_ms - LIFT_MS).count();
+            self.recent.drain(..old.saturating_sub(1));
         }
     }
 
@@ -337,11 +348,24 @@ impl Stylus {
         if self.peak > 0.0 { peak.max(s.pressure) } else { s.pressure }
     }
 
+    /// The pressure a tap ended with (through the pressure curve), read at its release: where the next Shift-click line
+    /// starts (#28526). A pen's pressure falls to nothing while it lifts, so this is the highest pressure of the last
+    /// [`LIFT_MS`] before the release, the one held when that time began included. The release's own reading is no
+    /// contact and does not count. 1 for a mouse.
+    pub(crate) fn tap_end_pressure(&self) -> f32 {
+        let Some(s) = self.sample() else { return 1.0 };
+        let contact = self.recent.split_last().map_or(&[][..], |(_, contact)| contact);
+        let Some(end) = contact.iter().map(|(_, pressure)| *pressure).reduce(f32::max) else { return s.pressure };
+        self.pressure_curve.as_ref().map_or(end, |curve| curve.eval(end))
+    }
+
     /// Start recording a drag's tilt/rotation, from the press's pointer ([`Self::record_pointer`]
     /// is called for it first). The tap peak restarts at that pointer's pressure, so a new stroke
     /// never starts from an earlier stroke's.
     pub(crate) fn begin_stroke(&mut self) {
         self.peak = self.pose.map_or(0.0, |p| p.pressure);
+        self.recent.clear();
+        self.recent.extend(self.pose.map(|p| (self.time_ms, p.pressure)));
         self.stroke.clear();
         self.pressure_present.clear();
         self.rotation_available.clear();
