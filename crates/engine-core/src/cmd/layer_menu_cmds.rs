@@ -126,6 +126,32 @@ fn write_rgba(surf: &mut Surface, r: Rect, px: &[[f32; 4]]) {
     surf.write_region(r, &out);
 }
 
+/// Rewrites the RGBA of `surf` over `r` a row of tiles at a time, for an edit that needs nothing but
+/// the pixel itself: it holds one band's pixels, never the whole layer's. `f` gets each band and its
+/// area. Not enough memory for a band is an error, and the caller's edit is then dropped.
+fn edit_rows(surf: &mut Surface, r: Rect, purpose: &str, mut f: impl FnMut(&mut [[f32; 4]], Rect) -> Result<()>) -> Result<()> {
+    let fmt = surf.format();
+    let n = fmt.channels();
+    let tile = photocraft_geom::TILE_SIZE;
+    let mut y = r.y0;
+    while y < r.y1 {
+        let end = (y.div_euclid(tile) + 1).saturating_mul(tile).min(r.y1);
+        let band = Rect::new(r.x0, y, r.x1, end);
+        let mut raw = crate::allocation::read_region(surf, band, purpose)?;
+        let mut px = crate::allocation::capacity(raw.len() / n.max(1), purpose)?;
+        px.extend(raw.chunks_exact(n).map(|q| to_rgba(&fmt, q)));
+        f(&mut px, band)?;
+        let mut enc = [0.0f32; 8];
+        for (q, out) in px.iter().zip(raw.chunks_exact_mut(n)) {
+            from_rgba_into(&fmt, *q, &mut enc);
+            out.copy_from_slice(&enc[..n]);
+        }
+        surf.write_region(band, &raw);
+        y = end;
+    }
+    Ok(())
+}
+
 /// One history step editing the active raster layer's RGBA (content bounds grown by `grow`).
 fn edit_rgba(s: &mut Session, label: &str, grow: i32, f: impl FnOnce(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
     let id = layer_param(s, &Value::Null)?;
@@ -156,7 +182,8 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
             let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             // The pixels are read over their content bounds (distant tiles span the gaps between
             // them) as native samples, straight RGBA, the mask's coverage and the re-encoded
-            // output; a feathered mask is also rendered over the canvas and those bounds.
+            // output; a feathered mask is also rendered over the canvas and those bounds. The pixels
+            // are held a band at a time ([`edit_rows`]), but the budget still counts them all.
             if let Some(surf) = layer.surface() {
                 let r = surf.content_bounds();
                 let n = surf.channels() as u64;
@@ -181,17 +208,18 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let r = surf.content_bounds();
         if !r.is_empty() {
-            let mut px = read_rgba(surf, r);
             let mut m = Vec::new();
-            if let Some(ref softened) = feathered {
-                softened.read_region_into(r, &mut m);
-            } else {
-                mask.values_into(r, &mut m);
-            }
-            for (q, k) in px.iter_mut().zip(&m) {
-                q[3] *= k;
-            }
-            write_rgba(surf, r, &px);
+            edit_rows(surf, r, "applying the layer mask", |px, band| {
+                if let Some(ref softened) = feathered {
+                    softened.read_region_into(band, &mut m);
+                } else {
+                    mask.values_into(band, &mut m);
+                }
+                for (q, k) in px.iter_mut().zip(&m) {
+                    q[3] *= k;
+                }
+                Ok(())
+            })?;
             surf.prune();
         }
         Ok(Value::Null)
@@ -209,14 +237,16 @@ fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
         let r = surf.content_bounds();
         let mut mask = crate::commands::mask_at_depth(LayerMask::hide_all(), depth)?;
         if !r.is_empty() {
-            let mut px = read_rgba(surf, r);
-            let alpha: Vec<f32> = px.iter().map(|q| q[3]).collect();
-            mask.surface.write_region(r, &alpha);
+            let purpose = "making a layer mask from transparency";
+            // Every pixel of the area turns opaque, the gaps between distant parts too.
+            crate::allocation::check_layer_tiles(r, &surf.format(), purpose)?;
+            edit_rows(surf, r, purpose, |px, band| {
+                let mut alpha = crate::allocation::capacity(px.len(), purpose)?;
+                alpha.extend(px.iter_mut().map(|q| std::mem::replace(&mut q[3], 1.0)));
+                mask.surface.write_region(band, &alpha);
+                Ok(())
+            })?;
             mask.surface.prune();
-            for q in &mut px {
-                q[3] = 1.0;
-            }
-            write_rgba(surf, r, &px);
         }
         crate::extra_cmds::background_to_layer_for_mask(doc, id);
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask = Some(mask);
@@ -340,13 +370,24 @@ fn matting_defringe(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Remove Black / White Matte: un-premultiply colours that were composited over black or white.
 fn remove_matte(s: &mut Session, white: bool) -> Result<Value> {
-    edit_rgba(s, if white { "Remove White Matte" } else { "Remove Black Matte" }, 0, |px, _| {
-        for q in px.iter_mut().filter(|q| q[3] > 0.0 && q[3] < 1.0) {
-            let a = q[3];
-            for v in &mut q[..3] {
-                *v = if white { (*v - (1.0 - a)) / a } else { *v / a }.clamp(0.0, 1.0);
-            }
+    let id = layer_param(s, &Value::Null)?;
+    s.edit(if white { "Remove White Matte" } else { "Remove Black Matte" }, |doc, _| {
+        let bounds = doc.bounds();
+        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let r = surf.content_bounds().intersect(&bounds);
+        if !r.is_empty() {
+            edit_rows(surf, r, "removing the matte", |px, _| {
+                for q in px.iter_mut().filter(|q| q[3] > 0.0 && q[3] < 1.0) {
+                    let a = q[3];
+                    for v in &mut q[..3] {
+                        *v = if white { (*v - (1.0 - a)) / a } else { *v / a }.clamp(0.0, 1.0);
+                    }
+                }
+                Ok(())
+            })?;
+            surf.prune();
         }
+        Ok(Value::Null)
     })
 }
 
@@ -1474,6 +1515,8 @@ mod export_clipping_tests;
 mod global_light_background_only_tests;
 #[cfg(test)]
 mod global_light_new_document_default_tests;
+#[cfg(test)]
+mod mask_and_matte_memory_tests;
 #[cfg(test)]
 #[path = "scale_effects_multi_select_tests.rs"]
 mod scale_effects_multi_select_tests;
