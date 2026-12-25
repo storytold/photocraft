@@ -1316,7 +1316,7 @@ pub fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
 
     let original_active = st.active_layer;
     let add_copy = crate::commands::layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
-    let (count, copies) = s.edit(if copy { "Duplicate Layer" } else { "Reorder Layers" }, |doc, active| {
+    let (count, copies) = s.edit(if copy { "Duplicate Layer" } else { "Layer Order" }, |doc, active| {
         let copies = apply_move(doc, &moved_ids, target, pos, copy, add_copy)?;
         *active = if copy {
             copies.last().copied()

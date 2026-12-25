@@ -807,8 +807,10 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
                 actions.push((cmd.into(), Value::Null));
             } else if below {
                 actions.push(("layer.new.group".into(), json!({"position": "below"})));
+            } else if groups {
+                actions.push(("layer.groupLayers".into(), json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true})));
             } else {
-                actions.push((if groups { "layer.groupLayers" } else { "layer.new.group" }.into(), json!({})));
+                actions.push(("layer.new.group".into(), json!({})));
             }
         }
         LayersFooterAction::Delete { confirm, .. } => {
