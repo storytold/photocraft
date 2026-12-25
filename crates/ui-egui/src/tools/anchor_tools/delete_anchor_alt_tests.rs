@@ -1,5 +1,5 @@
 //! #12770: ⌥-click with Delete Anchor Point on an anchor of the targeted path selects its whole
-//! subpath and edits nothing; on a segment ⌥ still adds an anchor (Add Anchor Point).
+//! subpath and edits nothing, and an ⌥-drag from one copies the subpath (#33470); on a segment ⌥ still adds an anchor (Add Anchor Point).
 
 use egui::Modifiers;
 use serde_json::json;
@@ -48,14 +48,24 @@ fn alt_click_on_a_segment_still_adds_an_anchor() {
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Add Anchor Point"));
 }
 
+/// #33470: the drag did nothing.
 #[test]
-fn alt_drag_from_an_anchor_selects_nothing() {
+fn alt_drag_from_an_anchor_copies_its_subpath_in_one_duplicate_paths_step() {
     let mut app = square();
-    let n = steps(&app);
+    let (before, n) = (app.session.active().unwrap().doc.paths[0].path.clone(), steps(&app));
+    // Clear of every edge and centre the drag would snap to.
     testing::press(&mut app, [300.0, 500.0], Modifiers::ALT);
     testing::move_to(&mut app, [360.0, 560.0], Modifiers::ALT);
     testing::release(&mut app, [360.0, 560.0], Modifiers::ALT);
-    assert!(app.ui.direct_selection.anchors.is_empty());
-    assert_eq!(knots(&app), 4);
-    assert_eq!(steps(&app), n);
+    app.sync_views();
+    let st = app.session.active().unwrap();
+    let path = &st.doc.paths[0].path;
+    assert_eq!(path.subpaths.len(), 2);
+    assert_eq!(path.subpaths[0], before.subpaths[0], "the original stays");
+    for (copy, source) in path.subpaths[1].knots.iter().zip(&before.subpaths[0].knots) {
+        let by = copy.anchor - source.anchor;
+        assert!((by.x - 60.0).abs() < 0.5 && (by.y - 60.0).abs() < 0.5, "{by:?}");
+    }
+    assert_eq!((steps(&app), st.history.undo_label()), (n + 1, Some("Duplicate Paths")));
+    assert_eq!(app.ui.direct_selection.anchors, vec![[1, 0], [1, 1], [1, 2], [1, 3]], "the copy is selected");
 }

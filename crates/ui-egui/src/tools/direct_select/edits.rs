@@ -352,8 +352,8 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             }
             command_ask(app, r, tool, "path.moveAnchors", params);
         }
-        // An ⌥ drag on a segment (#13211), or on an anchor with Add Anchor Point (#33085): a copy of the subpath moves,
-        // the source stays. The reference names the two steps differently.
+        // An ⌥ drag on a segment (#13211), or on an anchor with Add Anchor Point (#33085) or Delete Anchor Point
+        // (#33470): a copy of the subpath moves, the source stays. The reference names the two steps differently.
         PathEdit::DuplicateSubpath { subpath, by, grabbed, .. } if moved(by.x, by.y) => {
             let knots = super::path_of(app, &r).and_then(|path| path.subpaths.get(*subpath).map(|sub| sub.knots.len())).unwrap_or(0);
             let anchors: Vec<[usize; 2]> = (0..knots).map(|k| [*subpath, k]).collect();
