@@ -8,8 +8,8 @@ use super::{
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma,
-    sponge_rgb, sponge_single_channel, tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain,
+    sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -336,7 +336,8 @@ fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool) -> Tone
     }
 }
 
-/// Dodge or Burn of a 32-bit colour with the curve the other bit depths use, except that light above
+/// Dodge or Burn of a 32-bit colour with the gamma curve, moving luma for Protect Tones: the
+/// reference's Protect Tones curves for Burn (#12663) were measured in 8 bits only. Light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
 /// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't
 /// positive (a negative channel outweighs it) can't be scaled by luma, so it takes the per-channel
@@ -352,7 +353,7 @@ fn dodge_burn_float(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect: 
         }
         return dodge_burn(c, e, range, burn, false);
     }
-    dodge_burn(c, e, range, burn, protect)
+    if protect { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, false) }
 }
 
 /// [`sponge`] for a float colour: one with a channel above white keeps it above white (the gamut

@@ -1,8 +1,8 @@
 //! Burn in a 32-bit document tones the linear values it holds, with the reference's curve
-//! (#12674); 8- and 16-bit documents keep their results.
+//! (#12674); 8- and 16-bit documents take the Protect Tones curve (#12663).
 
 use crate::Session;
-use photocraft_algo::retouch::{ToneRange, dodge_burn};
+use photocraft_algo::retouch::{ToneRange, dodge_burn, dodge_burn_by_luma};
 use photocraft_color::convert::linear_to_srgb;
 use serde_json::{Value, json};
 
@@ -74,14 +74,18 @@ fn burn_tones_linear_values_in_32_bit() {
 }
 
 #[test]
-fn burn_keeps_8_and_16_bit_results() {
-    // Pinned from main 406ac677e1: this change only adds the 32-bit path.
-    let mut s = patches(8);
-    let got: Vec<_> = burn_each(&mut s, json!({})).into_iter().map(|c| c.map(|v| (v * 255.0).round() as u16)).collect();
-    assert_eq!(got, [[23, 23, 23], [91, 91, 91], [218, 218, 218], [125, 25, 25], [192, 148, 122], [165, 183, 211]]);
-    let mut s = patches(16);
-    let got: Vec<_> = burn_each(&mut s, json!({})).into_iter().map(|c| c.map(|v| (v * 65535.0).round() as u16)).collect();
-    assert_eq!(got, [[5893, 5893, 5893], [23307, 23307, 23307], [56025, 56025, 56025], [32222, 6444, 6444], [49291, 38089, 31367], [42377, 47085, 54148]]);
+fn burn_in_8_and_16_bit_matches_the_reference() {
+    // Measured in the reference: one default click in an 8-bit (#12663) and a 16-bit RGB document.
+    let expected = [
+        (8, [[30, 30, 30], [111, 111, 111], [218, 218, 218], [190, 37, 37], [214, 157, 122], [166, 190, 225]]),
+        (16, [[31, 31, 31], [111, 111, 111], [218, 218, 218], [189, 37, 37], [213, 156, 122], [166, 190, 225]]),
+    ];
+    for (depth, expected) in expected {
+        let got: Vec<_> = burn_each(&mut patches(depth), json!({})).into_iter().map(|c| c.map(|v| (v * 255.0).round() as i32)).collect();
+        for ((g, e), p) in got.iter().zip(expected).zip(PATCHES) {
+            assert!(g.iter().zip(e).all(|(g, e)| (g - e).abs() <= 2), "{depth}-bit Burn of {p:?}: got {g:?}, expected {e:?} (+-2)");
+        }
+    }
 }
 
 /// Fill the first patch with light above white (4.0, 1.5, 0.2, linear).
@@ -114,7 +118,7 @@ fn burn_keeps_todays_curve_at_unmeasured_exposures_in_32_bit() {
         let before: Vec<_> = (0..PATCHES.len() as i32).map(|i| rgb(&s, i * SIDE + SIDE / 2, SIDE / 2)).collect();
         let got = burn_each(&mut s, json!({"exposure": exposure}));
         for (g, o) in got.iter().zip(before) {
-            let e = dodge_burn(o, exposure as f32 / 100.0, ToneRange::Midtones, true, true);
+            let e = dodge_burn_by_luma(o, exposure as f32 / 100.0, ToneRange::Midtones, true);
             assert!(g.iter().zip(e).all(|(g, e)| (g - e).abs() < 1e-5), "{exposure} % Burn of {o:?}: got {g:?}, today's curve gives {e:?}");
         }
     }

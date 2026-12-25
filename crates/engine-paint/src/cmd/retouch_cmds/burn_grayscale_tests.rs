@@ -4,7 +4,7 @@
 
 use super::LiveDab;
 use crate::Session;
-use photocraft_algo::retouch::{ToneRange, dodge_burn, single_channel_midtones};
+use photocraft_algo::retouch::{ToneRange, dodge_burn, dodge_burn_by_luma, single_channel_midtones};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -103,8 +103,11 @@ pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {
         let tol = if depth == 16 { 0.05 } else { 0.01 };
-        assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &mid(0.5, true), tol, &format!("{cmd} gray {depth}-bit"));
-        assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &mid(0.5, true), tol, &format!("{cmd} mask {depth}-bit"));
+        // 32-bit documents keep moving luma.
+        let by_luma = |g: u8| dodge_burn_by_luma([f32::from(g) / 255.0; 3], 0.5, ToneRange::Midtones, burn)[0] * 255.0;
+        let want = if depth == 32 { GREYS.map(by_luma).to_vec() } else { mid(0.5, true) };
+        assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &want, tol, &format!("{cmd} gray {depth}-bit"));
+        assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &want, tol, &format!("{cmd} mask {depth}-bit"));
     }
     let cases = [
         (json!({"range": "shadows"}), rgb_curve(0.5, ToneRange::Shadows, burn, true)),
@@ -196,16 +199,16 @@ fn burn_on_a_layer_mask_matches_grayscale() {
 }
 
 #[test]
-fn burn_keeps_rgb_results() {
-    // Pinned from main d5582062a0: neutral greys and a colour in an 8-bit RGB document.
+fn burn_in_rgb_does_not_take_the_grayscale_curve() {
+    // Measured in the reference (#12663): greys 32, 128 and 224 and a colour in an 8-bit RGB document.
     let got = click_each(&mut doc("rgb", 8), "paint.burn", &json!({}));
-    assert_near(&got, &[23.0, 69.0, 91.0, 156.0, 180.0, 218.0], 0.0, "Burn, RGB greys");
+    assert_near(&[got[0], got[2], got[5]], &[30.0, 111.0, 218.0], 2.0, "Burn, RGB greys");
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 60, "height": 60, "background": "backgroundColor", "backgroundColor": [0.7843137, 0.15686275, 0.15686275]})).unwrap();
     s.execute("paint.burn", json!({"points": [[30, 30]], "size": 40, "hardness": 100})).unwrap();
     let d = s.active().unwrap();
     let px = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 30);
-    assert_eq!([px[0], px[1], px[2]].map(|v| (v * 255.0).round()), [125.0, 25.0, 25.0]);
+    assert_near(&[px[0], px[1], px[2]].map(|v| v * 255.0), &[190.0, 37.0, 37.0], 2.0, "Burn, RGB red");
 }
 
 #[test]

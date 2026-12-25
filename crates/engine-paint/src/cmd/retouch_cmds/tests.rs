@@ -440,7 +440,8 @@ fn dodge_brightens_midtones_more_than_shadows_and_burn_darkens() {
     // Grayscale document too.
     let mut s = session(20, 20, 8, "gray");
     s.execute("paint.burn", json!({"points": [[10, 10]], "size": 6, "hardness": 100, "range": "highlights"})).unwrap();
-    assert!(rgba(&s, 10, 10)[0] < 0.9);
+    // One default dab takes white to about 0.9 (#12663).
+    assert!(rgba(&s, 10, 10)[0] < 0.95);
     assert_eq!(s.active().unwrap().doc.mode, ColorMode::Grayscale);
 }
 
