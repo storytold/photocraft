@@ -24,6 +24,7 @@ use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::color_cmds::ColorExt;
 
 /// One action on [`ActionRecording::playback_stack`]: its name, and its row (index in the playable
 /// list and set) where known, so an action calling another of the same name (another set's, or
@@ -415,7 +416,19 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 }
 
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
+/// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
+/// three as the document has them now, after the command (#27409).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
+    if s.recording.target.is_some()
+        && id == "view.thirtyTwoBitPreviewOptions"
+        && let Some(h) = s.active().and_then(|st| s.color().hdr.get(&st.doc.id))
+    {
+        return json!({
+            "method": if h.highlight_compression { "highlightCompression" } else { "exposureGamma" },
+            "exposure": h.exposure,
+            "gamma": h.gamma,
+        });
+    }
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
         return p;
     }
