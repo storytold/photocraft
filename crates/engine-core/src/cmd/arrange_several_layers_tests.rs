@@ -134,10 +134,17 @@ fn the_background_and_artboards_keep_their_place() {
     choose(&mut s, &["B", "Background"]);
     assert!(s.execute("layer.arrange.bringToFront", json!({})).is_err());
 
+    // A layer alone in an artboard leaves it, one level out per press; an artboard goes to the end of the document.
     let (boards, swapped) = ("Right{ R } Left{ L } Background", "Left{ L } Right{ R } Background");
-    for (select, to_back) in [(["L", "R"], boards), (["Left", "Right"], swapped), (["L", "Right"], swapped), (["Left", "L"], boards)] {
+    let cases = [
+        (["L", "R"], "Right{  } Left{ L } R Background", "R Right{  } Left{ L } Background"),
+        (["Left", "Right"], swapped, boards),
+        (["L", "Right"], swapped, boards),
+        (["Left", "L"], "Right{ R } Left{  } L Background", "L Right{ R } Left{  } Background"),
+    ];
+    for (select, to_back, to_front) in cases {
         assert_only_the_active_layer_moves(two_artboards, &select, "sendToBack", to_back);
-        assert_only_the_active_layer_moves(two_artboards, &select, "bringToFront", boards);
+        assert_only_the_active_layer_moves(two_artboards, &select, "bringToFront", to_front);
     }
     assert_only_the_active_layer_moves(two_artboards, &["R", "Left"], "bringToFront", swapped);
 }

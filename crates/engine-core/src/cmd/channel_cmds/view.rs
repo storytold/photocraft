@@ -610,7 +610,7 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing:
     }
     let (Some(left), Some(id)) = (left, st.history.row_id(st.history.past_len())) else { return };
     let (from, to) = if undoing { (id, left) } else { (left, id) };
-    let Some((_, _, before, redo)) = st.undo_channel_views.iter().find(|(f, t, ..)| *f == from && *t == to) else { return };
+    let Some((_, _, Some(before), redo)) = st.undo_channel_views.iter().find(|(f, t, ..)| *f == from && *t == to) else { return };
     let v = &mut st.channel_view;
     // A step kept without a view (`None`) leaves the view alone.
     let was_inactive = before.as_ref().is_some_and(|view| view.quick_mask_inactive);
