@@ -7,17 +7,17 @@ use serde_json::json;
 use super::{CREATE, GET, LayerId, SET};
 use crate::Session;
 
-/// An 800x600 white document with a black to white live drag from (100,300) to (700,300).
+/// An 800x20 white document with a black to white live drag from (100,10) to (700,10).
 fn dragged() -> (Session, LayerId) {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 800, "height": 600, "depth": 8, "background": "white"})).unwrap();
-    let r = s.execute(CREATE, json!({"from": [100, 300], "to": [700, 300], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
+    s.execute("file.new", json!({"width": 800, "height": 20, "depth": 8, "background": "white"})).unwrap();
+    let r = s.execute(CREATE, json!({"from": [100, 10], "to": [700, 10], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
     (s, LayerId(r["layer"].as_u64().unwrap()))
 }
 
-/// Red (0..255) of the flattened document at (x, 300).
-fn red(doc: &Document, x: usize) -> f32 {
-    photocraft_compose::flatten(doc).px[300 * doc.size.width as usize + x][0] * 255.0
+/// Red (0..255) of the rendered document at (x, 10).
+fn red(doc: &Document, x: i32) -> f32 {
+    photocraft_compose::render(doc, photocraft_geom::Rect::new(x, 10, x + 1, 11)).px[0][0] * 255.0
 }
 
 fn fill(doc: &Document, id: LayerId) -> &Fill {
@@ -79,8 +79,8 @@ fn pcraft_keeps_the_method() {
 fn psd_keeps_the_method_and_the_pixels() {
     for mode in ["rgb", "gray", "cmyk"] {
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": 800, "height": 600, "depth": 8, "mode": mode, "background": "white"})).unwrap();
-        s.execute(CREATE, json!({"from": [100, 300], "to": [700, 300], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
+        s.execute("file.new", json!({"width": 800, "height": 20, "depth": 8, "mode": mode, "background": "white"})).unwrap();
+        s.execute(CREATE, json!({"from": [100, 10], "to": [700, 10], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
         let doc = &s.active().unwrap().doc;
         let out = photocraft_io::export(doc, "x.psd", &photocraft_io::ExportOptions::default()).unwrap();
         let back = photocraft_io::import("x.psd", &out.bytes).unwrap().document;
@@ -100,8 +100,8 @@ fn psd_keeps_the_method_and_the_pixels() {
 fn other_modes_keep_the_method_in_the_document_mode() {
     for (mode, want) in [("gray", photocraft_color::ColorMode::Grayscale), ("cmyk", photocraft_color::ColorMode::Cmyk)] {
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": 800, "height": 600, "depth": 8, "mode": mode, "background": "white"})).unwrap();
-        let r = s.execute(CREATE, json!({"from": [100, 300], "to": [700, 300], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
+        s.execute("file.new", json!({"width": 800, "height": 20, "depth": 8, "mode": mode, "background": "white"})).unwrap();
+        let r = s.execute(CREATE, json!({"from": [100, 10], "to": [700, 10], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
         let id = LayerId(r["layer"].as_u64().unwrap());
         let doc = &s.active().unwrap().doc;
         let Fill::Gradient { stops, interpolation, .. } = fill(doc, id) else { panic!("not a gradient fill") };
