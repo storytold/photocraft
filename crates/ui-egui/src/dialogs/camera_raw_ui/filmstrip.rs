@@ -153,6 +153,11 @@ pub(super) fn sync_marks(app: &mut PhotocraftApp) {
         let index = shelf.iter().position(|h| h.raw.document == shown.document).unwrap_or(shelf.len());
         if let Some(item) = items.get(index) {
             mark(shown, item);
+            // The tile shows the filmstrip raw's marks, also where Ignore cleared the shown copy's: a change is one
+            // from what the tile came with.
+            if let Some(held) = shelf.get(index) {
+                shown.read_marks = held.raw.read_marks.clone();
+            }
         }
     }
 }
@@ -649,6 +654,9 @@ fn reopen_without(app: &mut PhotocraftApp, shown: &RawOpen, settings: &CameraRaw
         app.raw_shelf.push(held);
     }
     close_raws(app, gone);
+    // The next raw shown takes the status line for its sidecar.
+    let status = app.ui.status.clone();
+    crate::notices::error(app, status);
     let ctx = app.ctx().clone();
     super::dismiss(app, &ctx);
 }
