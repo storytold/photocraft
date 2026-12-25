@@ -23,7 +23,7 @@ use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::in_place::InPlaceSource;
-use super::options_bar::{hides_interpolation_menu, transforms_smart_object};
+use super::options_bar::hides_interpolation_menu;
 use super::preview::StackSource;
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
@@ -757,10 +757,12 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 /// The document columns the open session's layer keeps once committed, when the commit drops edge
 /// columns: a turned, skewed or distorted box with smooth interpolation keeps those from its rounded
 /// leftmost to its rounded rightmost corner (#17885). `None` when it keeps every column it covers:
-/// an axis-aligned box, Nearest Neighbor, a smart object (rendered from its source).
+/// an axis-aligned box, Nearest Neighbor, a smart object over its source (a placed box, rendered from its source).
+/// A smart object with no placed box (its source can't be read, or its stored warp gives it none) is warped from its
+/// cached pixels with the method the commit sends, so it follows the session's interpolation like a pixel layer.
 pub(crate) fn committed_columns(app: &PhotocraftApp) -> Option<(f64, f64)> {
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
-    if t.placed.is_some() || transforms_smart_object(app, t) || t.session.interpolation() == Interpolation::NearestNeighbor {
+    if t.placed.is_some() || t.session.interpolation() == Interpolation::NearestNeighbor {
         return None;
     }
     let quad = texture_quad(t, pv);
