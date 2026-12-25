@@ -165,7 +165,8 @@ pub(crate) fn poll(app: &mut PhotocraftApp) {
 pub(crate) fn open(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64) -> DialogId {
     let layout = RawLayout::defaults_for(len);
     let describe = describe(name, len);
-    params::open_param_unsaved(app, KIND, fields_of(&layout), asked, move |fields: &mut DialogFields| {
+    let captured = json!({"asked": asked, "bytes": len});
+    params::open_param_unsaved(app, KIND, fields_of(&layout), captured, move |fields: &mut DialogFields| {
         ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout)).values(Bind::bound(fields))
     })
 }
@@ -200,10 +201,27 @@ fn rows(describe: &str, layout: &RawLayout) -> Vec<Param> {
     ]
 }
 
-/// OK: opens the file with the fields as set, reporting a refusal (a size the file can't fill,
-/// a layout not read yet) on the status line. The dialog closes either way.
+/// OK is held while the width or height is missing (0) or the image and its header take more bytes than the file has.
+/// An image smaller than the file is left to [`run`] (#29370).
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let opened = params::captured(app, &result.key);
+    let layout = answer(&json!({}), &result.fields);
+    let value = |key: &str| u128::from(layout[key].as_u64().unwrap_or(0));
+    let (width, height) = (value("width"), value("height"));
+    if width == 0 || height == 0 {
+        return Err(Label::from(tl!("Enter both a width and a height.")));
+    }
+    let needed = value("header") + width * height * value("channels") * (value("depth") / 8);
+    if opened["bytes"].as_u64().is_some_and(|len| needed > u128::from(len)) {
+        return Err(Label::from(tl!("The image is larger than the file. Enter a smaller size or header.")));
+    }
+    Ok(())
+}
+
+/// OK: opens the file with the fields as set, reporting what [`check`] let through and the engine refuses (an image
+/// smaller than the file, a file that changed meanwhile) on the status line. The dialog has closed by then.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let params = answer(&params::captured(app, &result.key), &result.fields);
+    let params = answer(&params::captured(app, &result.key)["asked"], &result.fields);
     let outcome = app.run("file.openAs", params);
     crate::dialogs::alerts::report(app, outcome);
 }
@@ -211,3 +229,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
 #[cfg(test)]
 #[path = "raw_options_ui_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "raw_options_stays_open_tests.rs"]
+mod stays_open_tests;

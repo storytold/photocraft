@@ -1430,8 +1430,13 @@ fn delete_layer_neighbours_follow_group_row_order() {
     let child = LayerId(s.execute("layer.new.layer", json!({"name":"Child"})).unwrap()["layer"].as_u64().unwrap());
     let group = LayerId(s.execute("layer.groupLayers", json!({"name":"Group"})).unwrap()["layer"].as_u64().unwrap());
     s.execute("layer.select", json!({"layer":child.0})).unwrap();
+    let upper = LayerId(s.execute("layer.new.layer", json!({"name":"Upper child"})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.select", json!({"layer":child.0})).unwrap();
     s.execute("layer.delete", json!({})).unwrap();
     assert_eq!(s.active().unwrap().active_layer, Some(lower), "the next row below a group's final child is outside the group");
+    s.execute("layer.select", json!({"layer":upper.0})).unwrap();
+    s.execute("layer.delete", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(group), "the emptied group, not the row below it (#32055)");
     s.undo();
     s.execute("layer.delete", json!({"layer":background.0})).unwrap();
     s.execute("layer.setExpanded", json!({"layer":group.0,"expanded":false})).unwrap();
