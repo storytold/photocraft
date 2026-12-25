@@ -98,6 +98,7 @@ impl PhotocraftApp {
         let selected = crate::layer_filter_ui::settle::before_command(self, id, &params);
         let result = self.run_command_typed_with_target(id, params, target);
         crate::layer_filter_ui::settle::after_command(self, selected, result.is_ok());
+        crate::type_tool::follow_foreground(self);
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
