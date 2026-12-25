@@ -11,6 +11,8 @@
 
 use std::time::Duration;
 
+use craft::behavior::geometry::{SnapKind, SnapKinds};
+use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton, PointerKind};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
@@ -198,6 +200,16 @@ fn brush_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPoin
         }
     }
     doc_point(cx, pos)
+}
+
+/// `at` on the guide within View › Snap To's reach for a Pencil point, as in the reference application (#33047).
+/// Guides only: the grid and the other targets were not measured, nor were the other painting tools.
+fn guide_snapped(cx: &ToolContext<'_>, tool: Tool, at: [f64; 2]) -> [f64; 2] {
+    if tool != Tool::Pencil {
+        return at;
+    }
+    let p = cx.snap_to(Point::new(at[0], at[1]), SnapKinds::only(SnapKind::Guide));
+    [p.x, p.y]
 }
 
 /// Ends the running stroke without a commit.
@@ -447,6 +459,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
+    let at = guide_snapped(cx, tool, at);
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
     // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
@@ -584,6 +597,7 @@ impl CanvasTool for PaintTool<'_> {
             state.discard_background_connection_on_drag(pointer.pos, cx.slop);
             let Some(stroke) = state.stroke.as_mut() else { return };
             let Some(at) = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen) else { return };
+            let at = guide_snapped(cx, stroke.tool, at);
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
@@ -655,6 +669,7 @@ impl CanvasTool for PaintTool<'_> {
                 tap_at_peak_pressure(app, &mut stroke);
             }
             if let Some(at) = at {
+                let at = guide_snapped(cx, stroke.tool, at);
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
                 let start = stroke.constraint_start();
@@ -866,6 +881,10 @@ mod tests;
 #[cfg(test)]
 #[path = "pencil_auto_erase_chain_tests.rs"]
 mod pencil_auto_erase_chain_tests;
+
+#[cfg(test)]
+#[path = "pencil_snaps_to_guides_tests.rs"]
+mod pencil_snaps_to_guides_tests;
 
 #[cfg(test)]
 #[path = "paint_bucket_release_tests.rs"]
