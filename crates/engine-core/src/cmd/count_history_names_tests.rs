@@ -60,27 +60,30 @@ fn a_single_field_change_uses_that_fields_name() {
     }
 }
 
-/// With no group yet, a colour or size makes the first group in one step with that field's name (#33358); other fields
-/// still need a group.
+/// With no group yet, a colour or size makes the first group in one step with that field's name, also when it is the
+/// remembered value (#33358). Anything else still needs a group.
 #[test]
 fn a_size_or_colour_makes_the_first_group() {
-    for (p, want) in [
-        (json!({"markerSize": 5}), "Set Count Marker Size"),
-        (json!({"labelSize": 20}), "Set Count Font Size"),
-        (json!({"group": 0, "color": "#204080"}), "Set Count Draw Color"),
+    let remembered = ([255, 0, 0], 10, 12);
+    for (p, want, style) in [
+        (json!({"markerSize": 5}), "Set Count Marker Size", ([255, 0, 0], 5, 12)),
+        (json!({"labelSize": 20}), "Set Count Font Size", ([255, 0, 0], 10, 20)),
+        (json!({"group": 0, "color": "#204080"}), "Set Count Draw Color", ([0x20, 0x40, 0x80], 10, 12)),
+        (json!({"color": "#ff0000"}), "Set Count Draw Color", remembered),
     ] {
-        let mut s = crate::session();
+        let mut s = session();
+        s.execute("count.setGroup", json!({"color": "#ff0000", "markerSize": 10, "labelSize": 12})).unwrap();
         s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
-        for refused in [json!({"visible": false}), json!({"group": 1, "markerSize": 5})] {
-            assert!(s.execute("count.setGroup", refused.clone()).is_err(), "{refused}");
+        for refused in [json!({"visible": false}), json!({"group": 1, "markerSize": 5}), json!({"group": -1, "markerSize": 5})] {
+            let err = s.execute("count.setGroup", refused.clone()).unwrap_err().to_string();
+            assert!(err.contains("no such count group"), "{refused}: {err}");
         }
         assert_eq!(named(&mut s, "count.setGroup", p.clone()), want, "{p}");
-        let set = s.active().unwrap().doc.measurement.count_groups.clone();
-        assert_eq!((set.len(), set[0].name.as_str(), set[0].points.len()), (1, "Count Group 1", 0), "{p}");
         s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
-        let marked = &s.active().unwrap().doc.measurement.count_groups;
-        assert_eq!(marked.len(), 1, "{p}: the marker joins the group");
-        assert_eq!((marked[0].color, marked[0].marker_size, marked[0].label_size), (set[0].color, set[0].marker_size, set[0].label_size), "{p}");
+        let groups = &s.active().unwrap().doc.measurement.count_groups;
+        let [g] = groups.as_slice() else { panic!("{p}: one group, the marker joins it: {groups:?}") };
+        assert_eq!((g.name.as_str(), g.points.len()), ("Count Group 1", 1), "{p}");
+        assert_eq!((g.color.to_rgb().map(|v| (v * 255.0).round() as u8), g.marker_size, g.label_size), style, "{p}");
     }
 }
 

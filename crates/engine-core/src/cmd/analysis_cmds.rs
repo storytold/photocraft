@@ -1376,8 +1376,9 @@ fn whole_size(cmd: &str, p: &Value, key: &str, lo: u32, hi: u32) -> Result<Optio
 fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "count.setGroup";
     let d = doc(s)?;
-    let styles = ["color", "markerSize", "labelSize"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()));
-    let first = d.measurement.count_groups.is_empty() && styles && p.get("group").and_then(Value::as_u64).unwrap_or(0) == 0;
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let styled = ["color", "markerSize", "labelSize"].iter().any(|key| given(key).is_some());
+    let first = d.measurement.count_groups.is_empty() && styled && given("group").is_none_or(|v| v.as_u64() == Some(0));
     let (g, old) = if first {
         (0, new_group(&d, None, None, s.prefs().count_group))
     } else {
@@ -1405,12 +1406,14 @@ fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
     if first || grp != old || switches {
         // One field changed: Photoshop's name for it (#11763). Several fields, or a switch of the
         // current group (not measured), keep "Count Group Options".
+        // A first group made with the values it would have anyway is named after the field given.
+        let as_is = first && grp == old;
         let fields = [
             (grp.name != old.name, "Set Count Group Name"),
             (grp.visible != old.visible, "Set Count Group Visibility"),
-            (grp.color != old.color, "Set Count Draw Color"),
-            (grp.marker_size != old.marker_size, "Set Count Marker Size"),
-            (grp.label_size != old.label_size, "Set Count Font Size"),
+            (grp.color != old.color || as_is && given("color").is_some(), "Set Count Draw Color"),
+            (grp.marker_size != old.marker_size || as_is && given("markerSize").is_some(), "Set Count Marker Size"),
+            (grp.label_size != old.label_size || as_is && given("labelSize").is_some(), "Set Count Font Size"),
         ];
         let mut one = fields.iter().filter(|(c, _)| *c).map(|(_, l)| *l);
         let label = match (one.next(), one.next()) {
