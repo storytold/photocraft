@@ -161,7 +161,9 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
                 continue;
             }
             for (v, (a, b)) in mixed.iter_mut().zip(p.into_iter().zip(target)) {
-                *v = a + (b - a) * k;
+                // At full coverage, subtracting and adding back the original can
+                // round the same mean differently at each pixel, or lose it entirely.
+                *v = if k == 1.0 { b } else { a + (b - a) * k };
                 if !v.is_finite() {
                     let precise = f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(k);
                     if !precise.is_finite() || precise.abs() > f64::from(f32::MAX) {
@@ -364,6 +366,27 @@ mod tests {
         assert_eq!(s.pixel(0, 0), vec![1., 0., 0., 0.5]);
         assert!(apply_with(&s, Rect::new(0, 0, 100000, 100000), Rect::new(0, 0, 100000, 100000), None, &Interrupt::NONE).is_err());
     }
+    #[test]
+    fn full_coverage_publishes_one_mean_even_at_rounding_boundaries() {
+        let pair = Rect::new(0, 0, 2, 1);
+        let mut bytes = Surface::new(PixelFormat::RGBA8);
+        bytes.write_region(pair, &[1.0 / 255.0, 0.0, 0.0, 1.0, 6.0 / 255.0, 0.0, 0.0, 1.0]);
+        let triple = Rect::new(0, 0, 3, 1);
+        let mut hdr = Surface::new(PixelFormat::RGBA32F);
+        hdr.write_region(triple, &[1e8, 0.0, 0.0, 1.0, -1e8, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0]);
+        for average in [apply_with, apply_preserving_alpha_with] {
+            // The same half-level mean must round the same way at both pixels.
+            let out = average(&bytes, pair, pair, None, &Interrupt::NONE).unwrap();
+            assert_eq!(out.pixel(0, 0), out.pixel(1, 0));
+            assert_eq!(out.pixel(0, 0)[0], 4.0 / 255.0);
+            // The opposite HDR samples cancel, leaving one unit across three pixels.
+            let out = average(&hdr, triple, triple, None, &Interrupt::NONE).unwrap();
+            for x in 0..3 {
+                assert_eq!(out.pixel(x, 0)[0], 1.0 / 3.0);
+            }
+        }
+    }
+
     #[test]
     /// Cover opaque HDR, empty alpha support and delayed cancellation under the existing native Average policy.
     fn opaque_hdr_empty_alpha_and_mid_pass_cancel_keep_native_rules() {
