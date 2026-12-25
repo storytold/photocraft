@@ -99,6 +99,22 @@ fn neighbours_move_independently_only_at_the_lowest_smoothness() {
 }
 
 #[test]
+fn the_last_coordinates_of_a_document_work() {
+    for start in [i32::MIN, i32::MAX - 16] {
+        for area in [Rect::new(0, start, 16, start + 16), Rect::new(start, 0, start + 16, 16)] {
+            let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+            s.write_region(area, &[0.5; 16 * 16 * 4]);
+            for texture in ["blocks", "frosted"] {
+                let mut e = GalleryEffect::new(GalleryFilter::Glass);
+                assert!(e.set_choice("texture", texture));
+                let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, area, area, None, 256, Some(area));
+                assert_eq!(out.read_region(area), s.read_region(area), "{texture} at {area:?}: a flat area stays");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_shift_does_not_depend_on_the_tiles() {
     for (settings, texture) in [(&[("distortion", 20.0)][..], "frosted"), (&[("smoothness", 15.0)], "frosted"), (&[("smoothness", 9.0)], "tinyLens")] {
         let (whole, tiled) = (shifts(settings, texture, false, 256), shifts(settings, texture, false, 40));

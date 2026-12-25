@@ -244,8 +244,10 @@ fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
     let (tx, ty) = (x - ix as f32, y - iy as f32);
     let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
     let h = |a: i32, b: i32| hash01(a, b, 0, seed);
-    let top = h(ix, iy) + (h(ix + 1, iy) - h(ix, iy)) * sx;
-    let bot = h(ix, iy + 1) + (h(ix + 1, iy + 1) - h(ix, iy + 1)) * sx;
+    // There is a lattice behind the last coordinate as well.
+    let (nx, ny) = (ix.wrapping_add(1), iy.wrapping_add(1));
+    let top = h(ix, iy) + (h(nx, iy) - h(ix, iy)) * sx;
+    let bot = h(ix, ny) + (h(nx, ny) - h(ix, ny)) * sx;
     top + (bot - top) * sy
 }
 
@@ -983,13 +985,15 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
     };
     let gain = if e.flag("invert") { -gain } else { gain };
     let limit = glass_limit(e);
-    // Below Smoothness 3 the finest detail comes back, and at 1 neighbouring pixels move independently.
+    // Below Smoothness 3 the finest detail comes back, and at 1 neighbouring grains move independently. Up to Scaling 100 a
+    // grain is a pixel, and above it grows with the texture (the two together were not measured).
     let fine = ((3.0 - smoothness) / 2.0).max(0.0);
 
-    let margin = gs(blur) + step as i32;
-    let grid = r.inflate(margin);
-    let (w, h) = (grid.width() as usize, grid.height() as usize);
-    let raw: Vec<f32> = (0..w * h).map(|i| texture(kind, (grid.x0 + (i % w) as i32) as f32, (grid.y0 + (i / w) as i32) as f32, scale)).collect();
+    // The grid goes `margin` pixels beyond `r` on every side, also where the coordinates of a document end.
+    let margin = gs(blur) as usize + step;
+    let (w, h) = (r.width() as usize + 2 * margin, r.height() as usize + 2 * margin);
+    let place = |start: i32, i: usize| (i64::from(start) - margin as i64 + i as i64) as f32;
+    let raw: Vec<f32> = (0..w * h).map(|i| texture(kind, place(r.x0, i % w), place(r.y0, i / w), scale)).collect();
     let mut soft = raw.clone();
     if blur >= 0.3 {
         blur1(&mut soft, w, h, blur);
@@ -999,8 +1003,8 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
         let near = (raw[i + stride] - raw[i - stride]) * step as f32;
         ((far + (near - far) * fine) * gain).clamp(-limit, limit)
     };
-    let at = |x: i32, y: i32| (y - grid.y0) as usize * w + (x - grid.x0) as usize;
-    (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))).map(|(x, y)| (shift(at(x, y), 1), shift(at(x, y), w))).collect()
+    let inside = (margin..h - margin).flat_map(|row| (margin..w - margin).map(move |column| row * w + column));
+    inside.map(|i| (shift(i, 1), shift(i, w))).collect()
 }
 
 /// Distort filters.
