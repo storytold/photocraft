@@ -278,15 +278,20 @@ def commit_id(base, cwd=None):
     return resolved.decode('ascii')
 
 
+def _git_paths(data):
+    """Read Git's -z output without splitting whitespace or interpreting quoted filenames."""
+    return [os.fsdecode(path) for path in data.split(b'\0') if path]
+
+
 def changed_files(base, cwd=None):
     """The files changed between `base` and HEAD. `--no-renames` lists both sides of a move: by
     default git names only the destination, so moving a file out of photocraft-gpu would look like a
     change in the package it moved to."""
     out = subprocess.run(
-        ['git', 'diff', '--name-only', '--no-renames', commit_id(base, cwd), 'HEAD', '--'],
-        check=True, capture_output=True, text=True, cwd=cwd,
+        ['git', 'diff', '--name-only', '-z', '--no-renames', commit_id(base, cwd), 'HEAD', '--'],
+        check=True, capture_output=True, cwd=cwd,
     )
-    return out.stdout.split()
+    return _git_paths(out.stdout)
 
 
 def main(argv):
@@ -301,10 +306,10 @@ def main(argv):
     changed = changed_files(args[0])
     meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1'], check=True, capture_output=True, text=True).stdout)
     packages, root = meta['packages'], meta['workspace_root']
-    files = subprocess.run(['git', 'ls-files', '-z'], check=True, capture_output=True, text=True, cwd=root).stdout.split('\0')
+    files = subprocess.run(['git', 'ls-files', '-z'], check=True, capture_output=True, cwd=root).stdout
     # A read of a file the pull request deletes or moves still counts: the reader's test fails
     # without it, so the changed paths join the tracked ones.
-    reads = member_reads(packages, root, sorted({f for f in files if f} | set(changed)))
+    reads = member_reads(packages, root, sorted(set(_git_paths(files)) | set(changed)))
     if skip_linux:
         print(' '.join(linux_to_skip(changed, packages, root, reads)))
     elif skip_neutral:

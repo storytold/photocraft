@@ -90,13 +90,16 @@ class Selection(unittest.TestCase):
             git('init', '-q')
             git('add', '-A')
             git('commit', '-q', '-m', 'base')
-            dst = Path(repo, 'crates/ui-egui/tests/fixtures/reference.bin')
+            # Git quotes non-ASCII paths by default, and a space must not split the destination.
+            moved = 'crates/ui-egui/tests/fixtures/référence image.bin'
+            dst = Path(repo, moved)
             dst.parent.mkdir(parents=True)
             src.rename(dst)
             git('add', '-A')
             git('commit', '-q', '-m', 'move')
             changed = select.changed_files('HEAD~1', cwd=repo)
         self.assertIn('crates/gpu/tests/fixtures/reference.bin', changed)
+        self.assertIn(moved, changed)
         self.assertTrue(needs(*changed))
 
     def test_a_missing_gpu_package_is_an_error(self):
