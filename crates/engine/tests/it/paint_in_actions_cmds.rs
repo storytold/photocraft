@@ -130,7 +130,7 @@ fn recorded_layer_drag_replays_on_another_document() {
         s.execute("layer.new.layerViaCopy", json!({})).unwrap();
         let layer2 = s.active().unwrap().active_layer.unwrap();
         s.execute("layer.select", json!({"layer": layer1.0, "mode": "replace"})).unwrap();
-        s.execute("filter.noise.median", json!({"radius": 6})).unwrap();
+        s.execute("filter.blur.gaussianBlur", json!({"radius": 6})).unwrap();
         s.execute("layer.new.layerViaCopy", json!({})).unwrap();
         let copy = s.active().unwrap().active_layer.unwrap();
         s.execute("layer.moveTo", json!({"layer": copy.0, "target": layer2.0, "position": "above"})).unwrap();
