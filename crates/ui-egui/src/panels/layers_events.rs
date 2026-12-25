@@ -797,8 +797,10 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
                 actions.push((cmd.into(), Value::Null));
             } else if below {
                 actions.push(("layer.new.group".into(), json!({"position": "below"})));
+            } else if groups {
+                actions.push(("layer.groupLayers".into(), json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true})));
             } else {
-                actions.push((if groups { "layer.groupLayers" } else { "layer.new.group" }.into(), json!({})));
+                actions.push(("layer.new.group".into(), json!({})));
             }
         }
         LayersFooterAction::Delete { confirm, .. } => {
@@ -1039,10 +1041,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             }
             continue;
         }
-        // A row click commits even when it selects the layer already being edited (#5584); a
-        // multi-row selection that leaves the edited layer out is a layer switch (#6483).
+        // A plain row click commits (#19595); toggles and multi-row selections that leave the
+        // edited layer out are selection changes (#6483).
         if id == "layer.select" && app.ui.text_edit.is_some() {
-            crate::type_tool::commit_before_selecting(app, &param_layer_ids(&p));
+            crate::type_tool::commit_before_selecting(app, &param_layer_ids(&p), p.get("mode").and_then(Value::as_str) == Some("toggle"));
         }
         if id == LOAD_BLANK_VIDEO_SELECTION {
             if app.run("select.loadSelection", p).is_ok_and(|result| result["selected"] == false) {

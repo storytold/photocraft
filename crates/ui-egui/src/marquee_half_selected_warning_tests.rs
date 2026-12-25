@@ -64,8 +64,8 @@ fn soft_nonempty_ellipse_drags_warn_and_keep_one_history_state() {
         for anti_alias in [false, true] {
             for size in [2.0, 4.0] {
                 let mut app = app(depth);
-                app.ui.tool_options.anti_alias = anti_alias;
-                app.ui.tool_options.feather = 2.0;
+                app.ui.tool_options.set_selection_anti_alias(Tool::EllipseMarquee, anti_alias);
+                app.ui.tool_options.set_feather(Tool::EllipseMarquee, 2.0);
                 let before = steps(&app);
                 drag(&mut app, size);
                 assert!((1..128).contains(&max_level(&app)), "actual soft mask, size={size}, depth={depth}, AA={anti_alias}");
@@ -82,7 +82,7 @@ fn soft_nonempty_ellipse_drags_warn_and_keep_one_history_state() {
 fn stronger_final_masks_do_not_warn() {
     for (size, feather) in [(8.0, 2.0), (2.0, 0.0)] {
         let mut app = app(8);
-        app.ui.tool_options.feather = feather;
+        app.ui.tool_options.set_feather(Tool::EllipseMarquee, feather);
         drag(&mut app, size);
         assert!(max_level(&app) >= 128);
         assert!(!warning(&app));
@@ -121,7 +121,7 @@ fn default_pixels_and_outside_canvas_high_samples_are_handled() {
 #[test]
 fn ok_is_accessible_and_enter_preserves_the_exact_selection() {
     let mut app = app(8);
-    app.ui.tool_options.feather = 2.0;
+    app.ui.tool_options.set_feather(Tool::EllipseMarquee, 2.0);
     let before = steps(&app);
     drag(&mut app, 2.0);
     let selected = mask(&app);
@@ -149,7 +149,7 @@ fn automation_reports_the_soft_result_without_a_dialog() {
 fn other_tools_and_modify_feather_keep_their_warning_behavior() {
     let mut rect = app(8);
     rect.ui.tool = Tool::RectMarquee;
-    rect.ui.tool_options.feather = 2.0;
+    rect.ui.tool_options.set_feather(Tool::RectMarquee, 2.0);
     drag(&mut rect, 2.0);
     assert!(!warning(&rect), "Rectangular Marquee was not measured");
 
