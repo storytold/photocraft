@@ -693,6 +693,10 @@ mod toning_mode_cursor_tests;
 mod background_eraser_target_cursor_tests;
 
 #[cfg(test)]
+#[path = "hand_cursor_stays_open_tests.rs"]
+mod hand_cursor_stays_open_tests;
+
+#[cfg(test)]
 #[path = "marquee_ctrl_shift_inside_cursor_tests.rs"]
 mod marquee_ctrl_shift_inside_cursor_tests;
 
