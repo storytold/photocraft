@@ -83,6 +83,8 @@ impl PhotocraftApp {
         if !shortcuts::measuring(self) {
             crate::brush_picker::note_recent(self);
         }
+        // A preset picked while Brush Settings is closed or on another page still scrolls its grid later (#28355).
+        crate::brush_sections::note_preset_change(self);
         // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
         crate::retouch_ui::settle_selection_brush_mode(self);
         // An Enter that asked for the Selection Brush's Opacity field lapses with the tool (#20341).
