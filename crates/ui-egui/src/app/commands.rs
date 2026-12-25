@@ -1071,9 +1071,10 @@ fn loaded_type_styles_status(reply: &Value) -> String {
 }
 
 /// The status line of a failed command run: the refusal in the interface language (see [`translated_refusal`], which
-/// leaves out the engine's wrapper), and any other error as the engine gave it.
+/// leaves out the engine's wrapper), and any other error as the engine gave it, but for the wrapper of a Revert
+/// refusal: a file found missing when Revert runs gives its reason alone (#30124).
 pub(crate) fn refusal_status(error: &str) -> String {
-    translated_refusal(error).unwrap_or_else(|| error.to_string())
+    translated_refusal(error).unwrap_or_else(|| error.replacen("command `file.revert` is not available right now: ", "", 1))
 }
 
 /// `before` (the text ahead of a refusal) without the engine's "command `id` is not available right now: " wrapper
