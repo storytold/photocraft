@@ -473,12 +473,29 @@ fn import_warnings_reach_status_notice_and_control_response() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An inline open shows the fonts it left out, not only returns them.
+#[test]
+fn skipped_document_fonts_reach_the_notice_of_an_inline_open() {
+    let (dir, paths) = files("skipped-fonts", &["flat.png"], b"x");
+    let folder = dir.join(photocraft_engine::document_fonts::FOLDER);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("broken.ttf"), b"not a font").unwrap();
+    let (mut app, _) = app_with(Vec::new());
+    app.background_jobs = false;
+    let warnings = app.open_path(&paths[0]).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let skipped = |w: &String| w.contains(photocraft_engine::document_fonts::FOLDER);
+    assert!(warnings.iter().any(skipped), "{warnings:?}");
+    assert!(app.ui.notices.iter().any(|n| n.lines.iter().any(skipped)), "{:?}", app.ui.notices);
+}
+
 #[test]
 fn export_warnings_reach_status_notice_and_control_response() {
     let (mut app, _) = app_with(Vec::new());
     let ctx = egui::Context::default();
     app.open_file("/pics/cat.psd", b"x").unwrap();
-    let r = menus::invoke(&mut app, &ctx, "file.saveAs", json!({ "path": "/pics/cat.png" })).unwrap();
+    // File › Save with a path: Save As refuses a PNG that can't keep the document (#26060).
+    let r = menus::invoke(&mut app, &ctx, "file.save", json!({ "path": "/pics/cat.png" })).unwrap();
     assert_eq!(r["path"], "/pics/cat.png");
     assert_eq!(r["warnings"][0], "Layers were flattened");
     assert!(app.ui.status.contains("Saved cat.png"), "{}", app.ui.status);
@@ -1619,7 +1636,8 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     app.jobs.opens.remove(1);
     let index = app.session.add_document(Document::new("f1.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     assert_eq!(index, 1);
-    jobs_ui::opened_in_order(&mut app.jobs, OpenOrder { batch, seq: 1 });
+    let id = app.session.documents()[index].doc.id;
+    jobs_ui::opened_in_order(&mut app, OpenOrder { batch, seq: 1 }, id);
     jobs_ui::end_batch(&mut app);
     assert_eq!(app.jobs.batches.len(), 1, "kept while members are opening");
     // The rest finish out of order: last, first, third.

@@ -116,10 +116,15 @@ pub(super) fn match_color_from(d: &Descriptor) -> Mapped {
 }
 
 fn match_color_params(d: &Descriptor) -> Option<serde_json::Map<String, Value>> {
-    if !only_keys(d, &["Lght", "ClrR", "Fade", "noReference"]) || !setting(d, "noReference", boolean, true)? {
+    if !only_keys(d, &["Lght", "ClrR", "Fade", "noReference", "selection"]) || !setting(d, "noReference", boolean, true)? {
         return None;
     }
     let mut p = serde_json::Map::new();
+    // `selection` true is Ignore Selection when Applying Adjustment unchecked (the command's
+    // default); a step without it had the box checked (#25767). Another value keeps the step.
+    if !setting(d, "selection", |v| matches!(v, D::Boolean(true)).then_some(true), false)? {
+        p.insert("ignoreSelection".into(), Value::Bool(true));
+    }
     for (key, param, default, range) in MATCH_COLOR {
         let integer = |v: &D| match v {
             D::Integer(n) if range.contains(n) => Some(Value::from(*n)),
@@ -130,9 +135,10 @@ fn match_color_params(d: &Descriptor) -> Option<serde_json::Map<String, Value>> 
     Some(p)
 }
 
-/// Every key in recorded order. A source document or layer, Neutralize or a selection option
-/// has no key in the event, so such a step is refused; the integers refuse a fraction or a
-/// value outside the command's range, which it plays clamped. A negative `source` is the
+/// Every key in recorded order. A source document or layer, Neutralize or a Use Selection option
+/// has no key in the event, so such a step is refused; Ignore Selection when Applying Adjustment
+/// is written as `selection` true when it is off and as no key when it is on. The integers refuse
+/// a fraction or a value outside the command's range, which it plays clamped. A negative `source` is the
 /// dialog's Source "None", which the command plays without a source, so it is written as one
 /// (as is a `sourceLayer` with it, which the command then ignores).
 pub(super) fn match_color_to(_: &str, p: &Value) -> Option<Descriptor> {
@@ -140,7 +146,21 @@ pub(super) fn match_color_to(_: &str, p: &Value) -> Option<Descriptor> {
     let no_source = p.get("source").is_none_or(|v| v.is_null() || v.as_i64().is_some_and(|i| i < 0));
     if !no_source
         || !pixel_target(p)
-        || !sets_only(p, &["target", "source", "sourceLayer", "luminance", "intensity", "fade", "neutralize", "useSelectionInSource", "useSelectionInTarget"])
+        || !sets_only(
+            p,
+            &[
+                "target",
+                "source",
+                "sourceLayer",
+                "luminance",
+                "intensity",
+                "fade",
+                "neutralize",
+                "useSelectionInSource",
+                "useSelectionInTarget",
+                "ignoreSelection",
+            ],
+        )
         || !["neutralize", "useSelectionInSource", "useSelectionInTarget"].iter().all(|k| off(k))
     {
         return None;
@@ -156,5 +176,11 @@ pub(super) fn match_color_to(_: &str, p: &Value) -> Option<Descriptor> {
         }
         d = d.with(key, D::Integer(n as i32));
     }
-    Some(d.with("noReference", D::Boolean(true)))
+    let d = d.with("noReference", D::Boolean(true));
+    // Ignore Selection when Applying Adjustment: written as no `selection` key when on (#25767).
+    match p.get("ignoreSelection") {
+        Some(Value::Bool(true)) => Some(d),
+        None | Some(Value::Null | Value::Bool(false)) => Some(d.with("selection", D::Boolean(true))),
+        Some(_) => None,
+    }
 }
