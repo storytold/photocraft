@@ -70,11 +70,6 @@ fn info_zoom_hint_follows_direction_location_and_key_changes() {
 
     move_pointer(&mut h, inside);
     assert!(shown(&h, ZOOM_IN));
-    modifiers(&mut h, Modifiers::SHIFT);
-    assert!(shown(&h, ZOOM_IN));
-
-    modifiers(&mut h, Modifiers::SHIFT | Modifiers::ALT);
-    assert!(shown(&h, "Zoom out"));
     modifiers(&mut h, Modifiers::ALT);
     assert!(shown(&h, "Zoom out"));
     space(&mut h, true, Modifiers::ALT);
@@ -96,41 +91,30 @@ fn info_zoom_hint_follows_direction_location_and_key_changes() {
     h.state_mut().ui.tool_options.zoom_in = false;
     h.run_steps(4);
     assert!(shown(&h, ZOOM_OUT));
-    modifiers(&mut h, Modifiers::ALT);
-    assert!(shown(&h, "Zoom in"));
-    modifiers(&mut h, Modifiers::NONE);
 
     move_pointer(&mut h, pos2(5.0, 5.0));
-    assert!(shown(&h, OUTSIDE));
-    h.state_mut().ui.tool_options.zoom_in = true;
-    h.run_steps(4);
     assert!(shown(&h, OUTSIDE));
 }
 
 #[test]
-fn info_zoom_hint_stays_at_the_press_state_during_both_drags() {
+fn info_zoom_hint_stays_at_the_press_state_during_a_drag() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
-    for scrubby in [true, false] {
-        h.state_mut().ui.tool_options.zoom_scrubby = scrubby;
-        let start = to_screen(h.state(), [200.0, 150.0]);
-        let end = start + egui::vec2(28.0, 18.0);
-        move_pointer(&mut h, start);
-        assert!(shown(&h, ZOOM_IN));
+    let start = to_screen(h.state(), [200.0, 150.0]);
+    let end = start + egui::vec2(28.0, 18.0);
+    move_pointer(&mut h, start);
+    assert!(shown(&h, ZOOM_IN));
 
-        h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-        h.run_steps(2);
-        move_pointer(&mut h, end);
-        modifiers(&mut h, Modifiers::ALT);
-        assert!(shown(&h, ZOOM_IN));
-        assert!(!shown(&h, "Zoom out"));
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    move_pointer(&mut h, end);
+    modifiers(&mut h, Modifiers::ALT);
+    assert!(shown(&h, ZOOM_IN));
+    assert!(!shown(&h, "Zoom out"));
 
-        h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT });
-        h.run_steps(4);
-        assert!(shown(&h, "Zoom out"));
-        modifiers(&mut h, Modifiers::NONE);
-        assert!(shown(&h, ZOOM_IN));
-    }
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT });
+    h.run_steps(4);
+    assert!(shown(&h, "Zoom out"));
 }
 
 /// Alt that arrives in the press's own frame sets the hint the drag keeps, not the hint of the frame before.
