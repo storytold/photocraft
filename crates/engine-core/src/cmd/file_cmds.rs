@@ -572,6 +572,10 @@ mod layers_to_files_single_layer_tests;
 mod layers_to_files_png_names_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/open_as_smart_object_unsaved_tests.rs"]
+mod open_as_smart_object_unsaved_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/layers_to_files_adjustment_tests.rs"]
 mod layers_to_files_adjustment_tests;
 
@@ -590,10 +594,6 @@ mod place_linked_history_names_tests;
 #[cfg(test)]
 #[path = "file_cmds/open_as_smart_object_tests.rs"]
 mod open_as_smart_object_tests;
-
-#[cfg(test)]
-#[path = "file_cmds/open_as_smart_object_unsaved_tests.rs"]
-mod open_as_smart_object_unsaved_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/batch_serial_skip_failed_tests.rs"]
