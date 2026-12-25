@@ -4,6 +4,7 @@
 
 use super::super::close_window;
 use super::*;
+use photocraft_engine::color_cmds::ColorExt;
 use std::sync::Arc;
 
 const RED: [f32; 3] = [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0];
@@ -17,13 +18,17 @@ fn drawn(b: bool, x: usize, y: usize) -> egui::Color32 {
 impl Desktop {
     /// Answers every frame the app asked for, as the renderer would after the pass.
     fn answer_screenshots(&mut self) {
+        self.answer_screenshots_with(drawn);
+    }
+    /// [`Self::answer_screenshots`] with `pixel` giving each window's colours, told whether the window is B's.
+    fn answer_screenshots_with(&mut self, pixel: impl Fn(bool, usize, usize) -> egui::Color32) {
         let asked = std::mem::take(&mut self.host.borrow_mut().screenshots);
         for (id, callback) in asked {
             let info = self.host.borrow().infos()[&id].clone();
             let size = info.inner_rect.unwrap().size() * info.native_pixels_per_point.unwrap();
             let (w, h) = (size.x as usize, size.y as usize);
             let b = id == self.viewport(true);
-            let pixels = (0..w * h).map(|i| drawn(b, i % w, i / w)).collect();
+            let pixels = (0..w * h).map(|i| pixel(b, i % w, i / w)).collect();
             callback.complete(Arc::new(egui::ColorImage::new([w, h], pixels)));
         }
     }
@@ -106,6 +111,41 @@ fn a_drag_over_another_window_never_takes_the_document_it_covers() {
     near(desktop.h.state().session.tools.foreground, shown_in_b(b));
     desktop.button(false, from_a, false);
     near(desktop.h.state().session.tools.foreground, shown_in_b(b));
+}
+
+/// A window's picture holds the monitor's values. On a Display P3 screen a drag takes the sRGB colour they stand for,
+/// whether Color Settings names the profile or only the sampled window's own display has it.
+#[test]
+fn a_drag_on_a_display_p3_screen_takes_the_colour_in_srgb() {
+    use photocraft_engine::display_color::Display;
+    // sRGB (200, 100, 60) as Display P3 shows it.
+    let in_p3 = |_, _, _| egui::Color32::from_rgb(187, 105, 69);
+    let srgb = [200.0 / 255.0, 100.0 / 255.0, 60.0 / 255.0];
+    let profile = |name| Some(photocraft_engine::color_cmds::resolve_profile(name, None, None).unwrap().to_bytes());
+    let display = |id, x, width, name| Display { id, name: String::new(), frame: [x, 0.0, width, 900.0], profile_name: None, icc: profile(name) };
+    for (own_display, quick) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut desktop = Desktop::new();
+        let color = desktop.h.state_mut().session.color_mut();
+        if own_display {
+            // The main window is on the sRGB display, B on the other one.
+            color.set_displays(Ok(vec![display(1, 0.0, 750.0, "srgb"), display(2, 750.0, 750.0, "display-p3")]));
+        } else {
+            color.settings.monitor_profile = "display-p3".into();
+        }
+        desktop.steps(4);
+        desktop.press_a();
+        let from_a = desktop.in_a(desktop.at(true, [150.0, 150.0]));
+        desktop.event(false, Event::PointerMoved(from_a));
+        if !quick {
+            desktop.answer_screenshots_with(in_p3);
+            desktop.event(false, Event::PointerMoved(from_a));
+            near(desktop.h.state().session.tools.foreground, srgb);
+        }
+        desktop.button(false, from_a, false);
+        desktop.answer_screenshots_with(in_p3);
+        desktop.steps(2);
+        near(desktop.h.state().session.tools.foreground, srgb);
+    }
 }
 
 /// A quick flick ends before B's frame arrives, or just as it does. A's view fits its window, so the release scrolls

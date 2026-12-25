@@ -17,12 +17,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::behavior::{CancelReason, Cursor, IconId, PaintedCursor, PointerButton};
+use craft::cms::{Builtin, Transform};
 use craft::color_ui::ui::{ColorSamplerPass, EyedropperRing, EyedropperTool, SampleSize, SampleSource};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHost, ToolHostResponse, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::windows::{ScreenshotSlot, WindowHost};
+use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::display_color::{DISPLAY_BPC, DISPLAY_INTENT};
 use serde_json::json;
 
 use super::cursor_policy::shape_alt_sets_fill;
@@ -100,6 +103,8 @@ struct Landing {
     /// The release point in that window.
     at: egui::Pos2,
     pixels_per_point: f32,
+    /// The display that window was on, whose monitor profile its frame is in.
+    display: Option<u32>,
     /// The foreground at the release: one changed since then is left alone.
     foreground: [f32; 4],
 }
@@ -203,7 +208,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut EyedropperState, _respo
     if app.session.tools.foreground != landing.foreground {
         return;
     }
-    if let Some(c) = grabbed.ok().and_then(|frame| frame_pixel(&frame, landing.pixels_per_point, landing.at))
+    if let Some(c) = grabbed.ok().and_then(|frame| frame_pixel(app, landing.display, &frame, landing.pixels_per_point, landing.at))
         && let Err(e) = app.run("tools.setColors", json!({ "foreground": [c.r, c.g, c.b, 1.0] }))
     {
         app.ui.status = e;
@@ -347,7 +352,7 @@ impl<'a> PcEyedropper<'a> {
         (top != own).then_some((top, at))
     }
 
-    /// The colour `viewport`'s window shows at its point `at`: the last grabbed frame's pixel there. Each call asks for
+    /// The colour `viewport`'s window shows at its point `at`: the last grabbed frame's pixel there, in sRGB. Each call asks for
     /// a newer frame, which arrives in a later pass, so the first call in a window finds none, and the sample follows
     /// the window as it changes.
     fn window_pixel(&mut self, viewport: egui::ViewportId, at: egui::Pos2, cx: &mut ToolContext<'_>) -> Option<Srgba> {
@@ -369,7 +374,9 @@ impl<'a> PcEyedropper<'a> {
             self.state.frame_slot = Some(windows.screenshot(viewport, FRAME_BYTES));
         }
         cx.request_repaint();
-        frame_pixel(self.state.frame.as_deref()?, facts.pixels_per_point, at)
+        let frame = self.state.frame.as_deref()?;
+        let ctx = self.scope.ctx();
+        self.scope.with_app(|app| frame_pixel(app, crate::monitor_status::window_display(app, ctx, viewport), frame, facts.pixels_per_point, at))
     }
 
     /// Ends a drag at the point `at` of another window (#27171): the release takes the colour shown there, once that
@@ -384,10 +391,14 @@ impl<'a> PcEyedropper<'a> {
             self.set_color(c, false, None);
         }
         let scale = WindowHost::of(self.scope.ctx()).screenshot_facts(viewport).map(|facts| facts.pixels_per_point);
-        self.state.landing = scale.filter(|_| color.is_none() && self.state.frame.is_none()).map(|pixels_per_point| Landing {
-            at,
-            pixels_per_point,
-            foreground: self.scope.with_app(|app| app.session.tools.foreground),
+        let ctx = self.scope.ctx();
+        self.state.landing = scale.filter(|_| color.is_none() && self.state.frame.is_none()).map(|pixels_per_point| {
+            self.scope.with_app(|app| Landing {
+                at,
+                pixels_per_point,
+                display: crate::monitor_status::window_display(app, ctx, viewport),
+                foreground: app.session.tools.foreground,
+            })
         });
         self.state.landing.is_some()
     }
@@ -587,15 +598,27 @@ fn reads_window(app: &PhotocraftApp, source: SampleSource) -> bool {
     !sampling::has_inactive_source(app) && !sampling::samples_mask(app, source)
 }
 
-/// The colour of `frame` (the window's pixels at `pixels_per_point`) under the window point `at`.
-fn frame_pixel(frame: &egui::ColorImage, pixels_per_point: f32, at: egui::Pos2) -> Option<Srgba> {
+/// The sRGB colour of `frame` (the window's pixels at `pixels_per_point`) under the window point `at`. The window shows
+/// on `display` (`None`: the main window's) and its pixels are that monitor's values, as the canvas draws documents, so
+/// they are converted from its profile, as the screen colour pick converts its picture.
+fn frame_pixel(app: &PhotocraftApp, display: Option<u32>, frame: &egui::ColorImage, pixels_per_point: f32, at: egui::Pos2) -> Option<Srgba> {
     let [w, h] = frame.size;
     let (x, y) = (at.x * pixels_per_point, at.y * pixels_per_point);
     if !(x >= 0.0 && y >= 0.0 && x < w as f32 && y < h as f32) {
         return None;
     }
     let c = frame.pixels.get(y as usize * w + x as usize)?;
-    Some(Srgba::rgb(f32::from(c.r()) / 255.0, f32::from(c.g()) / 255.0, f32::from(c.b()) / 255.0))
+    let shown = [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
+    let color = app.session.color();
+    let monitor = color.monitor_for(display.or(color.main_display));
+    let srgb = Builtin::Srgb.profile();
+    let mut rgb = shown;
+    // A profile with no transform back keeps the value as shown, as the screen colour pick does.
+    if !monitor.same_colors(srgb) && Transform::new(&monitor, srgb, DISPLAY_INTENT, DISPLAY_BPC).and_then(|t| t.apply(&mut rgb, 3)).is_err() {
+        rgb = shown;
+    }
+    let [r, g, b] = rgb.map(|v| v.clamp(0.0, 1.0));
+    Some(Srgba::rgb(r, g, b))
 }
 
 /// Whether the pointer is on a colour sampler, by the Color Sampler tool's hit test.
