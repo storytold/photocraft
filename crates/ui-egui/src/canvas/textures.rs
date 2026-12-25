@@ -177,7 +177,7 @@ pub(crate) fn damage_since(
         && let Some(st) = app.session.documents().get(idx)
         && let Some(r) = crate::transform_tool::live_mask_damage(app, st.doc.id, now.0, seen.1 ^ display_key, now.1)
     {
-        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc)).intersect(&st.doc.bounds()) });
+        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc, None)).intersect(&st.doc.bounds()) });
     }
     // Between an adjustment dialog's previews (and the document): the target's area.
     if seen.0 == now.0
