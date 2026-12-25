@@ -634,8 +634,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
     // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
     // in view of its change) lands, which asks for the next frame. The wait is sized on what the canvas
-    // would redraw for the step, as `damage` and `damage_since` size it: where the layers are shown and
-    // would be, widened by the effects' reach, not on one position alone.
+    // would redraw for the step, as `damage`, `damage_since` and the refresh size it: where the layers are
+    // shown and would be, widened by the effects' reach and cut at the canvas, not on one position alone.
     if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
         && step_redraw(p, last, offset, crate::canvas::textures::effect_reach(&doc.layers)).is_none_or(|r| r.size().area() >= limit)
     {
@@ -895,7 +895,8 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
 
 /// The region the canvas redraws for a step of the drag from the layers at offset `from` to the ones at
 /// `to`: the union of where they are at both (an empty side skipped, as in [`damage`]), widened by
-/// `reach` unless empty (as `damage_since` does). `None` when the area is not known.
+/// `reach` unless empty (as `damage_since` does) and cut at the canvas (as `GpuCanvas::refresh_with` does).
+/// `None` when the area is not known.
 fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) -> Option<Rect> {
     let (a, b) = (p.area(from)?, p.area(to)?);
     let r = if a.is_empty() {
@@ -905,7 +906,7 @@ fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) ->
     } else {
         a.union(&b)
     };
-    Some(if r.is_empty() { r } else { r.inflate(reach) })
+    Some(if r.is_empty() { r } else { r.inflate(reach).intersect(&p.canvas) })
 }
 
 /// What changed between preview (or document) key `seen` and `now` of the current Move drag on
