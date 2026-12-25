@@ -22,7 +22,11 @@ const TOOL: Tool = Tool::AddAnchorPoint;
 /// The Add Anchor Point tool with ⌘ held (its temporary Direct Selection) clicks `anchors`: the
 /// first with ⌘, the rest with ⌘⇧.
 fn with_selected(anchors: &[[f64; 2]]) -> Box<PhotocraftApp> {
-    let mut app = setup(TOOL);
+    select(setup(TOOL), anchors)
+}
+
+/// [`with_selected`] on an app already set up: a document change after the clicks would drop the selection.
+fn select(mut app: Box<PhotocraftApp>, anchors: &[[f64; 2]]) -> Box<PhotocraftApp> {
     for (i, at) in anchors.iter().copied().enumerate() {
         let mods = if i == 0 { Modifiers::COMMAND } else { Modifiers::COMMAND | Modifiers::SHIFT };
         testing::click(&mut app, at, mods);
@@ -126,24 +130,31 @@ fn with_anchors_of_two_subpaths_selected_the_rows_name_the_subpaths() {
     assert_rows(&h, ["Fill Subpaths…", "Stroke Subpaths…", "Free Transform Points"]);
 }
 
-/// #33081: with a corner of the square selected, Fill Subpath… and Stroke Subpath… paint the square and leave the
-/// path's line and curve alone.
+/// #33081: Fill and Stroke Subpath(s)… paint the subpaths with selected anchors and leave the others alone. The
+/// right-click is on the square's edge, which selects nothing: the rows act on the selection made before it.
 #[test]
 fn fill_and_stroke_subpath_act_on_the_selected_subpath_only() {
-    // The row, a point of the square it paints, and the points of the line and the curve the whole path would paint.
-    let cases = [("Fill Subpath…", (200, 400), [(465, 435), (630, 465)]), ("Stroke Subpath…", (100, 400), [(550, 300), (401, 450)])];
-    for (row, painted, untouched) in cases {
-        let mut app = with_selected(&[[300.0, 300.0]]);
+    // The selected anchors, the row, points it paints, and points of the other subpaths the whole path would paint.
+    type Case = (&'static [[f64; 2]], &'static str, &'static [(i32, i32)], &'static [(i32, i32)]);
+    let cases: [Case; 3] = [
+        (&[[300.0, 300.0]], "Fill Subpath…", &[(200, 400)], &[(465, 435), (630, 465)]),
+        (&[[300.0, 300.0]], "Stroke Subpath…", &[(100, 400)], &[(550, 300), (401, 450)]),
+        (&[[300.0, 300.0], [400.0, 300.0]], "Stroke Subpaths…", &[(100, 400), (550, 300)], &[(401, 450)]),
+    ];
+    for (selected, row, painted, untouched) in cases {
+        let mut app = setup(TOOL);
         app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
-        let mut h = right_click_at(app, [300.0, 300.0]);
+        let mut h = right_click_at(select(app, selected), [300.0, 400.0]);
         menu_row(&h, row).unwrap().click();
         h.run_steps(2);
         let ctx = h.ctx.clone();
         confirm_hosted(h.state_mut(), &ctx);
         let st = h.state().session.active().unwrap();
         let paint = st.doc.layers.iter().find(|l| l.name == "Paint").unwrap().surface().unwrap();
-        assert!(paint.rgba(painted.0, painted.1)[3] > 0.5, "{row}: the square is painted");
-        for (x, y) in untouched {
+        for &(x, y) in painted {
+            assert!(paint.rgba(x, y)[3] > 0.5, "{row}: ({x},{y}) is on a selected subpath");
+        }
+        for &(x, y) in untouched {
             assert_eq!(paint.rgba(x, y)[3], 0.0, "{row}: ({x},{y}) is on another subpath");
         }
     }
