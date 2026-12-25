@@ -1313,22 +1313,45 @@ fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec
 /// The components selected on the path the engine calls `name` (`saved`: a saved path called "layer").
 fn components_selected_on(app: &PhotocraftApp, name: &str, saved: bool) -> Option<Vec<std::ops::Range<usize>>> {
     let (target, path, heads) = crate::path_components::selected(app)?;
-    let st = app.session.active()?;
-    let same = match target {
+    let components: Vec<_> = path.components().into_iter().filter(|c| heads.contains(&c.start)).collect();
+    (engine_name_is(app, target, name, saved) && !components.is_empty()).then_some(components)
+}
+
+/// Is `target` the path the engine calls `name` (`saved`: a saved path called "layer")?
+fn engine_name_is(app: &PhotocraftApp, target: PathRef, name: &str, saved: bool) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    match target {
         PathRef::Work => name == "work",
         PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name && (name != "layer" || saved)),
         // Without a Work Path, "work" is the layer's path too, as in the engine.
         PathRef::Layer(id) => (name == "layer" && !saved || name == "work" && st.doc.work_path.is_none()) && st.active_layer.is_some_and(|a| a.0 == id),
         _ => false,
-    };
-    let components: Vec<_> = path.components().into_iter().filter(|c| heads.contains(&c.start)).collect();
-    (same && !components.is_empty()).then_some(components)
+    }
 }
 
-/// The subpath indices Fill Subpath… and Stroke Subpath… act on: every subpath of the selected components.
+/// The subpaths with anchors selected in the Add Anchor Point tool, on the path the menu was opened for (#33081);
+/// `None` for another tool, with no current anchor selection, with the anchors on another path, or while a Pen path is
+/// being drawn (the menu's rows then act on the whole path).
+fn anchor_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
+    let ds = &app.ui.direct_selection;
+    if menu.tool != Tool::AddAnchorPoint || ds.anchors.is_empty() || pen_pending(app) || !crate::direct_select::still_valid(app, ds) {
+        return None;
+    }
+    if !engine_name_is(app, ds.target?, menu.path_name.as_deref()?, menu.path_saved) {
+        return None;
+    }
+    let subpaths: std::collections::BTreeSet<usize> = ds.anchors.iter().map(|&[subpath, _]| subpath).collect();
+    Some(subpaths.into_iter().collect())
+}
+
+/// The subpath indices Fill Subpath… and Stroke Subpath… act on: every subpath of the selected components, or
+/// those with selected anchors.
 fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
     if let Some(subpath) = direct_menu_subpath(menu) {
         return Some(vec![subpath]);
+    }
+    if menu.tool == Tool::AddAnchorPoint {
+        return anchor_subpaths(app, menu);
     }
     selected_components(app, menu).map(|components| components.into_iter().flatten().collect())
 }
@@ -1420,29 +1443,24 @@ fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, doc: [f64; 2], ta
 /// The Add Anchor Point menu's Fill, Stroke and transform rows, labelled as measured (#12710): with
 /// anchors of the targeted path selected they read **Fill Subpath…** / **Stroke Subpath…** for one
 /// subpath, **Fill Subpaths…** / **Stroke Subpaths…** for several, and **Free Transform Points**.
-/// With no path targeted the transform row reads **Free Transform**. Only the labels follow the
-/// selection: `path.fill`, `path.stroke` and `path.transform` take no subpath or anchor selection
-/// yet, so the rows still act on the whole path.
+/// With no path targeted the transform row reads **Free Transform**. Fill and Stroke act on the
+/// subpaths they name (#33081). Of the transform row only the label follows the selection:
+/// `path.transform` takes no anchor selection yet, so it still acts on the whole path.
 fn add_anchor_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'static str, command: &str) -> &'static str {
     if !menu.has_path {
         return if command == "path.transform" { "Free Transform" } else { label };
     }
-    // The other rows keep their label: return before looking at the selection, once per row.
-    if !matches!(command, "path.fill" | "path.stroke" | "path.transform") {
-        return label;
-    }
-    let ds = &app.ui.direct_selection;
-    let Some([first, _]) = ds.anchors.first() else { return label };
-    if !crate::direct_select::still_valid(app, ds) {
-        return label;
-    }
-    let several = ds.anchors.iter().any(|[s, _]| s != first);
     match command {
-        "path.fill" if several => "Fill Subpaths…",
-        "path.fill" => "Fill Subpath…",
-        "path.stroke" if several => "Stroke Subpaths…",
-        "path.stroke" => "Stroke Subpath…",
-        "path.transform" => "Free Transform Points",
+        "path.fill" | "path.stroke" => {
+            let Some(subpaths) = anchor_subpaths(app, menu) else { return label };
+            match (command, subpaths.len() > 1) {
+                ("path.fill", false) => "Fill Subpath…",
+                ("path.fill", true) => "Fill Subpaths…",
+                (_, false) => "Stroke Subpath…",
+                (_, true) => "Stroke Subpaths…",
+            }
+        }
+        "path.transform" if anchor_subpaths(app, menu).is_some() => "Free Transform Points",
         _ => label,
     }
 }
@@ -2882,7 +2900,8 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     }
     let name = if pending { Some(if pending_layer { "layer" } else { "work" }.to_string()) } else { menu.path_name.clone() }
         .ok_or_else(|| "No path is available for this action".to_string())?;
-    // Fill Subpath… and Stroke Subpath… act on the selected components only (#13289).
+    // Fill Subpath… and Stroke Subpath… act on the selected components (#13289) or the subpaths with
+    // selected anchors (#33081) only.
     if matches!(command, "path.fill" | "path.stroke")
         && !pending
         && let Some(subpaths) = selected_subpaths(app, menu)
