@@ -15,7 +15,7 @@ use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, Show
 use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, PresetView};
+use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetRowMenu, PresetState, PresetView};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, UnitKind};
@@ -253,8 +253,8 @@ impl Pane<'_> {
     }
 
     /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. Returns the clicked preset's
-    /// key.
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<BrushKey> {
+    /// key. With `right_click_picks` a right-click picks the tip as a left click does and there is no menu (#27464).
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>, right_click_picks: bool) -> Option<BrushKey> {
         let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
         let source = brush_source(&self.app.session.tools.presets, parts);
         let mut state = PresetState::<BrushKey>::new();
@@ -263,6 +263,9 @@ impl Pane<'_> {
             .view_lock(PresetView::Grid)
             .toolbar(false)
             .room_height(GRID_HEIGHT);
+        if right_click_picks {
+            browser = browser.row_menu(PresetRowMenu::Off).secondary_picks(true);
+        }
         if let Some(key) = selected {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
@@ -456,7 +459,7 @@ impl Pane<'_> {
     /// current; the fields are also copied into the working brush so this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
         let selected = current_key(&self.app.session.tools);
-        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected)
+        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, true)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             let tip_name = key.preset_in(&self.app.session.tools.presets).and_then(|p| p.brush.tip_name.clone());
@@ -586,7 +589,8 @@ impl Pane<'_> {
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None)
+        // Its right-click is not measured in the reference and keeps the menu.
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None, false)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
@@ -743,3 +747,7 @@ mod brush_sections_sampled_hardness_tests;
 #[cfg(test)]
 #[path = "brush_settings_spacing_off_tests.rs"]
 mod brush_settings_spacing_off_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_right_click_tests.rs"]
+mod brush_settings_right_click_tests;
