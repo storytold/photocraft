@@ -188,15 +188,15 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
         "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
         // The Ruler and Count tools record their own data: with none stored there is nothing to record (#16543).
-        // With the Rectangular Marquee active it measures the selection and nothing else: greyed without one (#16542).
+        // Every other tool measures the selection and nothing else: greyed without one, whatever ruler line or
+        // Count markers the document retains (#16542, #30790). The panel button asks the same question.
         RECORD => {
             let doc = &app.session.active()?.doc;
             let measurement = &doc.measurement;
             let empty = match app.ui.tool {
                 Tool::Ruler => measurement.ruler.is_none(),
                 Tool::Count => measurement.count_total() == 0,
-                Tool::RectMarquee => doc.selection.is_none(),
-                _ => return None,
+                _ => doc.selection.is_none(),
             };
             empty.then_some(false)
         }
@@ -452,6 +452,8 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
 
 #[cfg(test)]
 mod record_empty_source_tests;
+#[cfg(test)]
+mod record_enabled_rule_tests;
 #[cfg(test)]
 mod record_marquee_source_tests;
 #[cfg(test)]
