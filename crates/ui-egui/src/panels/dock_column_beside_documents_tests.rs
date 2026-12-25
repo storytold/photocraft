@@ -54,7 +54,7 @@ fn beside_documents(h: &AppHarness, left: bool) -> Pos2 {
     pos2(x, middle.y)
 }
 
-/// Drags the tab of `panel` to `to` and releases it there.
+/// Drags the tab labelled `label` to `to` and releases it there.
 fn drag_tab(h: &mut AppHarness, label: &str, to: Pos2) {
     let from =
         h.query_all_by_label(label).find(|node| node.accesskit_node().role() == egui::accesskit::Role::Tab).expect("the panel's tab shows").rect().center();

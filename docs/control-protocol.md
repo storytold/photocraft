@@ -934,6 +934,7 @@ by ID or label, and `onto` is accepted for `anchor`.
 - `window.panel.move {panel, anchor, zone?, before?, group?, placement?}` moves a panel into the
   target group. `zone` is `tab` (default), `center`, `left`, `right`, `top`, `bottom`, `above`
   or `below`; `before` reorders tabs by panel ID; `group: true` moves the panel's whole group.
+  `placement: {"Edge":"Start"}` or `"End"` puts a panel in a dock column at that side of the documents.
 - `window.panel.float {panel, x?, y?, width?, height?, group?, column?}` detaches a panel (at
   400, 140 and 300x400 by default) or its group.
 - `window.panel.dock {panel, anchor?, zone?, before?, group?, side?}` returns a floating panel to
