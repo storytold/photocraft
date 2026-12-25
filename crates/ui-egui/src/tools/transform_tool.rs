@@ -692,10 +692,22 @@ mod sharp_type_tests;
 mod reference_point_pref_tests;
 
 #[cfg(test)]
+mod off_centre_reference_point_tests;
+
+#[cfg(test)]
 mod smart_object_bar_tests;
 
 #[cfg(test)]
 mod smart_object_mode_bar_tests;
+
+#[cfg(test)]
+mod smart_object_reopen_bar_tests;
+
+#[cfg(test)]
+mod position_decimals_tests;
+
+#[cfg(test)]
+mod distorted_box_position_tests;
 
 #[cfg(test)]
 mod bar_mode_key_tests;
