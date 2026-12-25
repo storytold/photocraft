@@ -216,6 +216,13 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Replace Color greys RGB 32-bit, multi-selection and a hidden pixel layer, a named one
+    // included (#26054).
+    if id == crate::adjust_cmds::REPLACE_COLOR_ID
+        && let Some(r) = crate::adjust_cmds::replace_color_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Selective Color greys some modes, a layer mask, a single colour channel and a hidden pixel
     // layer (#26545).
     if id == crate::adjust_cmds::SELECTIVE_COLOR_ID
