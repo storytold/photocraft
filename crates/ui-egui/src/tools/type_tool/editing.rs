@@ -230,9 +230,8 @@ pub(super) fn selected_styles(t: &TextLayer, a: usize, b: usize) -> Vec<photocra
 }
 
 /// The character range the type editor's formatting keys act on: the selection, or the empty
-/// text's typing style. `None` for a collapsed caret in non-empty text: Photoshop would style the
-/// next characters typed, which the document model can't hold apart from the text, so the keys
-/// do nothing there (rather than restyle a word the user didn't select).
+/// text's typing style. `None` for a collapsed caret in non-empty text, where a key may only set the
+/// style of the characters typed next (`insertion_style`), never restyle a word the user didn't select.
 fn format_range(app: &PhotocraftApp, ed: &TextEdit) -> Option<(usize, usize)> {
     let t = text_layer(&app.session.active()?.doc, LayerId(ed.layer))?;
     let n = t.text.chars().count();
@@ -315,7 +314,10 @@ fn real_style(which: CharToggle, styles: &[photocraft_doc::text::CharStyle]) -> 
 /// then leave the faux flags alone ([`real_style`]).
 pub(crate) fn toggle_char_style(app: &mut PhotocraftApp, which: CharToggle) {
     let Some(ed) = app.ui.text_edit.clone() else { return };
-    let Some(range) = format_range(app, &ed) else { return };
+    let Some(range) = format_range(app, &ed) else {
+        super::insertion_style::toggle(app, |style| char_param(which, !char_on(which, style)));
+        return;
+    };
     let Some(styles) = app.session.active().and_then(|s| text_layer(&s.doc, LayerId(ed.layer))).map(|t| selected_styles(t, range.0, range.1)) else {
         return;
     };
