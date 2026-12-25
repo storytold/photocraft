@@ -256,6 +256,10 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
         return;
     }
     let lum: Vec<f32> = px.iter().map(|q| (q[0].max(q[1]).max(q[2]) + luma([q[0], q[1], q[2]])) / 2.0).collect();
+    // The clips stretch the image the curves then lift; the neighbourhood above keeps the brightness it had (#26554).
+    if amounts {
+        clip_levels(px, p.black_clip, p.white_clip);
+    }
     let ls = (sa > 0.0).then(|| neighbourhood(&lum, w, h, p.shadow_radius));
     let share_neighbourhood = ls.is_some() && (p.highlight_radius - p.shadow_radius).abs() < 1e-3;
     let highlight = (ha > 0.0 && !share_neighbourhood).then(|| neighbourhood(&lum, w, h, p.highlight_radius));
@@ -285,9 +289,6 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             *out = midtone(luma(adj).clamp(0.0, 1.0));
         }
     });
-    if amounts {
-        clip_levels(&mut y2, px, p.black_clip, p.white_clip);
-    }
     let color = if amounts { p.color } else { 0.0 };
     let positive_color = color >= 0.0;
     let color_gain = if positive_color { interp(&COLOR_UP, color) } else { interp(&COLOR_DOWN, -color) };
@@ -318,40 +319,81 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     });
 }
 
-/// Black and White Clip: stretches the new luma so `black`% of pixels reach 0 and `white`% reach 1.
-fn clip_levels(y2: &mut [f32], px: &[[f32; 4]], black: f32, white: f32) {
+/// Black and White Clip: one levels mapping for all three channels, so grays stay gray. It is set from every channel
+/// value of the opaque pixels together, so that `black`% of those values reach 0 and `white`% reach 1, and stretches
+/// the image before the curves lift it, as the reference application does (#26554). Clips of 50 % each leave no
+/// range to stretch and threshold the image instead. Levels closer than a thousandth are left alone, which with
+/// both clips set covers an image of one level; a single clip maps such an image to the end it moves, unless the
+/// image lies within a thousandth of the other end.
+fn clip_levels(px: &mut [[f32; 4]], black: f32, white: f32) {
     if black <= 0.0 && white <= 0.0 {
         return;
     }
-    let mut hist = vec![0u32; 4096];
-    let mut n = 0u32;
-    for (&y, q) in y2.iter().zip(px) {
-        if q[3] > 0.0 {
-            hist[(y.clamp(0.0, 1.0) * 4095.0).round() as usize] += 1;
+    if black.min(white) >= 50.0 {
+        threshold_at_median(px);
+        return;
+    }
+    let bin = |v: f32| (v.clamp(0.0, 1.0) * 4095.0).round() as usize;
+    let mut hist = vec![0u64; 4096];
+    let mut n = 0u64;
+    for q in px.iter().filter(|q| q[3] > 0.0) {
+        for &v in &q[..3] {
+            hist[bin(v)] += 1;
             n += 1;
         }
     }
     if n == 0 {
         return;
     }
-    let find = |pct: f32, rev: bool| -> f32 {
-        let target = (pct.clamp(0.0, 50.0) / 100.0 * n as f32) as u32;
+    let find = |pct: f32, rev: bool| -> usize {
+        let target = (f64::from(pct.clamp(0.0, 50.0)) / 100.0 * n as f64) as u64;
         let mut acc = 0;
         for k in 0..4096 {
             let i = if rev { 4095 - k } else { k };
             acc += hist[i];
             if acc > target {
-                return i as f32 / 4095.0;
+                return i;
             }
         }
-        if rev { 0.0 } else { 1.0 }
+        if rev { 0 } else { 4095 }
     };
-    let (lo, hi) = (if black > 0.0 { find(black, false) } else { 0.0 }, if white > 0.0 { find(white, true) } else { 1.0 });
+    let (a, b) = (if black > 0.0 { find(black, false) } else { 0 }, if white > 0.0 { find(white, true) } else { 4095 });
+    let (lo, hi) = (a as f32 / 4095.0, b as f32 / 4095.0);
     if hi - lo < 1e-3 {
         return;
     }
-    for y in y2.iter_mut() {
-        *y = ((*y - lo) / (hi - lo)).clamp(0.0, 1.0);
+    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+        for v in &mut q[..3] {
+            *v = ((*v - lo) / (hi - lo)).clamp(0.0, 1.0);
+        }
+    }
+}
+
+/// Clips of 50 % each: half of the channel values of the opaque pixels go to 0 and half to 1. The median is taken
+/// from the values themselves, not from histogram bins, so two levels are told apart however close they are. The
+/// median level joins the smaller side, which is the split nearest to half and half; an image of one level has no
+/// side to send anywhere and is left alone.
+fn threshold_at_median(px: &mut [[f32; 4]]) {
+    let level = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    let opaque = px.iter().filter(|q| q[3] > 0.0).count();
+    let mut values: Vec<f32> = Vec::with_capacity(opaque * 3);
+    values.extend(px.iter().filter(|q| q[3] > 0.0).flat_map(|q| [q[0], q[1], q[2]]).map(level));
+    if values.is_empty() {
+        return;
+    }
+    let middle = values.len() / 2;
+    let median = *values.select_nth_unstable_by(middle, f32::total_cmp).1;
+    let below = values.iter().filter(|&&v| v < median).count();
+    let above = values.iter().filter(|&&v| v > median).count();
+    if below == 0 && above == 0 {
+        return;
+    }
+    let median_is_white = below >= above;
+    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+        for v in &mut q[..3] {
+            let l = level(*v);
+            *v = if l > median || (median_is_white && l == median) { 1.0 } else { 0.0 };
+        }
     }
 }
 
@@ -480,3 +522,7 @@ mod tests {
 #[cfg(test)]
 #[path = "shadows_highlights_clip_gate_tests.rs"]
 mod clip_gate_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_clip_stretch_tests.rs"]
+mod clip_stretch_tests;
