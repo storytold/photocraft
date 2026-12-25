@@ -952,18 +952,27 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 Tool::SingleColumnMarquee => (params["line"], params["antiAlias"]) = (json!("column"), json!(false)),
                 _ => {}
             }
-            // A Rectangular Marquee intersect drag that leaves nothing of a selection warns (#18125); with no
-            // selection to intersect (not measured) it stays quiet, as before.
-            let rect_intersect =
-                tool == Tool::RectMarquee && op == SelectionOperation::Intersect && app.session.active().is_some_and(|state| state.doc.selection.is_some());
+            // A gesture that leaves nothing of a selection warns: a Rectangular Marquee intersect (#18125) and a
+            // single-line marquee subtract or intersect (#33061). With no selection before it, it stays quiet.
+            let no_pixels_pref = match (tool, op) {
+                (Tool::RectMarquee, SelectionOperation::Intersect) => Some(RECT_MARQUEE_NO_PIXELS_PREF),
+                (Tool::SingleRowMarquee | Tool::SingleColumnMarquee, SelectionOperation::Subtract | SelectionOperation::Intersect) => {
+                    Some(LINE_MARQUEE_NO_PIXELS_PREF)
+                }
+                _ => None,
+            }
+            .filter(|_| app.session.active().is_some_and(|state| state.doc.selection.is_some()));
             match app.run("select.rect", params) {
                 Ok(reply) if ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
                     // Only a completed tool gesture warns. The engine keeps its one History state;
                     // scripted select.rect and the other selection tools remain non-modal.
                     let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
                 }
-                Ok(reply) if rect_intersect && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
-                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), RECT_MARQUEE_NO_PIXELS_PREF);
+                Ok(reply)
+                    if let Some(pref) = no_pixels_pref
+                        && reply.get("noPixels").and_then(Value::as_bool) == Some(true) =>
+                {
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), pref);
                 }
                 Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
                     // The engine checks the final combined mask once; the warning keeps both
@@ -1021,6 +1030,9 @@ mod marquee_intersect_empty_alert_tests;
 
 /// The "Don't show again" key of the Rectangular Marquee's "No pixels are selected." alert (#18125).
 pub(crate) const RECT_MARQUEE_NO_PIXELS_PREF: &str = "rectMarquee.noPixelsSelected";
+
+/// The "Don't show again" key of the Single Row and Single Column Marquee's "No pixels are selected." alert (#33061).
+pub(crate) const LINE_MARQUEE_NO_PIXELS_PREF: &str = "lineMarquee.noPixelsSelected";
 
 /// The "Don't show again" key of the Polygonal Lasso's "No pixels are selected." alert (#18113).
 pub(crate) const POLYGON_LASSO_NO_PIXELS_PREF: &str = "polygonLasso.noPixelsSelected";
