@@ -94,6 +94,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     if output.pressed_empty && tool == Tool::DeleteAnchorPoint && !mods.cmd {
         hide_anchors(app);
     }
+    // The overlay reports no press off the paths under Convert Point: one that reached no part of a path and did nothing.
+    let off_paths = pointer.press.is_some() && output.hover.is_none() && output.select.is_none() && output.edit.events.is_empty();
+    if off_paths && tool == Tool::ConvertPoint && !mods.cmd {
+        deselect_anchors(app);
+    }
     if output.pressed_empty && mods.cmd && app.ui.pen.is_some() {
         // A ⌘-press off the path being drawn ends it, which becomes editable, as in Photoshop; a
         // refused commit keeps the draft and says why.
@@ -177,6 +182,16 @@ fn hide_anchors(app: &mut PhotocraftApp) {
     if let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app) {
         let owner = Owner::current(app);
         app.ui.direct_selection = DirectSelection { target: Some(PathRef::Saved(index)), shown: Some(Vec::new()), owner, ..Default::default() };
+    }
+}
+
+/// A Convert Point press on empty canvas deselects the anchors and the segment; the path stays targeted (#33113).
+fn deselect_anchors(app: &mut PhotocraftApp) {
+    let ds = &mut app.ui.direct_selection;
+    if ds.editing.is_none() && (!ds.anchors.is_empty() || ds.segment.is_some()) {
+        ds.anchors.clear();
+        ds.segment = None;
+        app.nudge_bundle.reset();
     }
 }
 
