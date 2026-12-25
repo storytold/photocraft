@@ -127,6 +127,9 @@ pub fn queue_open_dialog(
     super::resident::trim(app);
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
+    // A photo reopened to get back what an earlier review left unsaved is given that.
+    let joined = app.raw_shelf.len().saturating_sub(1);
+    super::recovery::joined(app, joined);
     Ok(())
 }
 

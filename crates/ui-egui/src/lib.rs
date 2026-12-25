@@ -698,6 +698,8 @@ pub struct PhotocraftApp {
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
     /// The sidecar saves an earlier run left cut off have been gone through, as is done once at the start.
     pub(crate) raw_saves_checked: bool,
+    /// What an open RAW Develop review has not saved, as kept for the next start, and what an earlier run left so.
+    pub(crate) raw_recovery: camera_raw_ui::recovery::Recovery,
     /// What RAW Develop's last Open still owes once it has wholly succeeded.
     pub(crate) raw_after_open: camera_raw_ui::AfterOpen,
     /// The files (path and identity) whose delete mark was not applied. Nothing moves them and no mark comes back: the

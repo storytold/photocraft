@@ -825,6 +825,14 @@ still marked for deletion: `ui.inspect.cameraRaw.openedStillMarked` holds their 
 alone, takes one mark off; `x` is a `docId`, or a file name that only one listed photo has (a
 shared name is refused and changes nothing).
 
+While the open-time dialog is open, the settings, ratings, labels and delete marks it has not saved
+are kept in a private folder of the settings directory (`raw-review-recovery`), written at most once
+a second. Done, Open and Cancel remove that record; a crash or a quit leaves it. The next start asks
+once whether to reopen those photos: Reopen opens them and puts the changes back as unsaved changes,
+Discard removes the record, Not Now keeps it. Nothing is written beside a photo and no file moves
+until Done or Open. A photo whose file, or whose saved settings, rating or label, changed since gets
+nothing back and keeps its record. A control or MCP request is never asked.
+
 Imported PSD Camera Raw filters whose processing settings are all mapped or neutral use this
 same editor. `params.__cameraRawPsd` is reserved import/export metadata: preserve it when editing
 stored parameters. Other processing fields or versions remain opaque Photoshop filters. See

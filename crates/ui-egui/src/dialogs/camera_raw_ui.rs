@@ -53,6 +53,26 @@ mod filmstrip;
 mod menu;
 mod open;
 pub(crate) mod proxy;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod recovery;
+/// The web build keeps no files of its own: nothing is recorded or offered there.
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod recovery {
+    use crate::PhotocraftApp;
+
+    #[derive(Default)]
+    pub(crate) struct Recovery;
+
+    pub(crate) fn offer(_: &mut PhotocraftApp) {}
+
+    pub(crate) fn answer(_: &mut PhotocraftApp, _: &egui::Context, _: &mut craft::ui::dialog::PromptAnswer) -> bool {
+        false
+    }
+
+    pub(super) fn sync(_: &mut PhotocraftApp, _: &egui::Context) {}
+
+    pub(super) fn joined(_: &mut PhotocraftApp, _: usize) {}
+}
 pub(crate) mod resident;
 mod save_images;
 mod sidecar;
@@ -825,6 +845,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         Some(_) => app.raw = None,
         None => {}
     }
+    recovery::sync(app, ctx);
     reply
 }
 

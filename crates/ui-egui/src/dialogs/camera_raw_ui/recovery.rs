@@ -1,0 +1,422 @@
+//! What an open RAW Develop review has not saved, kept for the next start.
+//!
+//! While the open-time dialog is open, the settings, ratings, labels and delete marks that differ from what the photos
+//! opened with are written to the app's private folder ([`crate::Services::raw_review_recovery`]), at most once a
+//! second. Done, Open and Cancel remove that record: the user has acted on the changes. A crash or a quit leaves it.
+//!
+//! The next start asks once whether to reopen those photos. Reopen opens them as File › Open does and puts the recorded
+//! changes back into the dialog as unsaved changes; Discard removes the record; Not Now keeps it for the next start.
+//! Nothing here writes a sidecar or moves a file: only Done and Open do, once the user chooses them. A photo whose file
+//! or saved settings changed since the record was made gets nothing back, and the user is told.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use serde::{Deserialize, Serialize};
+
+use super::filmstrip::{marks_differ, same_path, tile_marks};
+use super::{CameraRaw, PhotocraftApp, RawOpen, Target, hosted};
+use photocraft_io::camera_raw_xmp::Marks;
+
+/// The open review's record.
+const LIVE: &str = "review.json";
+/// The record of earlier runs, waiting for the user's answer.
+const OFFERED: &str = "offered.json";
+/// A record longer than this is not read.
+const MAX_BYTES: u64 = 64 << 20;
+/// The record is written at most this often.
+const EVERY: Duration = Duration::from_secs(1);
+const VERSION: u32 = 1;
+
+/// One photo's unsaved changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Photo {
+    pub(super) path: String,
+    pub(super) name: String,
+    /// The photo file's length and modification time (seconds and nanoseconds) when it joined the dialog.
+    pub(super) len: u64,
+    pub(super) modified: (u64, u32),
+    /// The edited settings with the settings they were made from; `None` when the settings are as the photo opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) settings: Option<Edited>,
+    /// The rating and label the photo opened with, and the ones the dialog showed.
+    pub(super) read_rating: u8,
+    pub(super) read_label: Option<String>,
+    pub(super) rating: u8,
+    pub(super) label: Option<String>,
+    /// Marked for deletion.
+    pub(super) delete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Edited {
+    pub(super) from: CameraRaw,
+    pub(super) to: CameraRaw,
+}
+
+#[derive(Deserialize)]
+struct Record {
+    version: u32,
+    photos: Vec<Photo>,
+}
+
+#[derive(Serialize)]
+struct RecordRef<'a> {
+    version: u32,
+    photos: &'a [Photo],
+}
+
+/// The app's side of the record.
+#[derive(Default)]
+pub(crate) struct Recovery {
+    /// An earlier run's record has been taken in, as is done once.
+    adopted: bool,
+    /// The record can't be kept in this run: an earlier one could not be read or set aside, and is not written over.
+    blocked: bool,
+    /// The question has been asked in this run.
+    asked: bool,
+    /// What earlier runs left unsaved and the user has not settled.
+    pub(super) offered: Vec<Photo>,
+    /// The user chose Reopen: an offered photo that joins the dialog gets its changes back.
+    restoring: bool,
+    /// The offered photos that got theirs back and are not yet in a newer record or acted on.
+    applied: Vec<String>,
+    /// The open review's record as last written; `None` while there is no such file.
+    written: Option<Vec<Photo>>,
+    /// When the record was last compared.
+    at: Option<Instant>,
+    /// A failed write has been reported.
+    failed: bool,
+}
+
+/// The prompt's tag.
+struct Offer;
+
+fn read(path: &Path) -> Result<Vec<Photo>, String> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    if meta.len() > MAX_BYTES {
+        return Err("the record is too large".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let record: Record = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if record.version != VERSION {
+        return Err(format!("record version {} is not known", record.version));
+    }
+    Ok(record.photos)
+}
+
+/// Writes `photos` at `path`, or removes the file when there are none.
+fn write(path: &Path, photos: &[Photo]) -> Result<(), String> {
+    if photos.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec(&RecordRef { version: VERSION, photos }).map_err(|e| e.to_string())?;
+    photocraft_format::atomic_write(path, &bytes).map_err(|e| e.to_string())
+}
+
+/// The private folder, once what an earlier run left there has joined the offered record: the open review's record is
+/// then free to be written. `None` where nothing is kept, or when the earlier record could not be set aside.
+fn folder(app: &mut PhotocraftApp) -> Option<PathBuf> {
+    let dir = app.services.raw_review_recovery.clone()?;
+    if app.raw_recovery.blocked {
+        return None;
+    }
+    if app.raw_recovery.adopted {
+        return Some(dir);
+    }
+    app.raw_recovery.adopted = true;
+    let adopted = (|| {
+        let mut offered = read(&dir.join(OFFERED))?;
+        let left = read(&dir.join(LIVE))?;
+        if !left.is_empty() {
+            // The later record of a photo is the one kept.
+            offered.retain(|old| !left.iter().any(|new| same_path(&new.path, &old.path)));
+            offered.extend(left);
+            write(&dir.join(OFFERED), &offered)?;
+            write(&dir.join(LIVE), &[])?;
+        }
+        Ok::<_, String>(offered)
+    })();
+    match adopted {
+        Ok(offered) => {
+            app.raw_recovery.offered = offered;
+            Some(dir)
+        }
+        Err(error) => {
+            log::warn!("{}: the unsaved RAW Develop changes of an earlier run could not be read: {error}", dir.display());
+            app.raw_recovery.blocked = true;
+            let message = crate::i18n::fmt(
+                tl!("The unsaved RAW Develop changes of an earlier run could not be read, and are left as they are: {error}"),
+                &[("error", &error)],
+            );
+            crate::notices::error(app, message);
+            None
+        }
+    }
+}
+
+/// One photo's unsaved changes: `raw` with its tile and, where it has been edited, its settings now and the settings
+/// they started from. `None` when nothing differs from what it opened with, or when it has no file that can be told
+/// from another.
+fn photo(raw: &RawOpen, item: Option<&craft::imaging::ui::raw_develop::RawFilmItem>, settings: Option<(&CameraRaw, &CameraRaw)>) -> Option<Photo> {
+    let path = raw.path.as_deref()?;
+    let file = raw.file.as_ref()?;
+    let modified = file.modified.duration_since(UNIX_EPOCH).ok()?;
+    let marks = item.map_or_else(|| raw.marks.clone(), |item| tile_marks(&raw.marks, item));
+    let delete = item.map_or(raw.trash, |item| item.delete);
+    let settings = settings.filter(|&(to, from)| to != raw.initial_auto.as_deref().unwrap_or(from));
+    if settings.is_none() && !delete && !marks_differ(&marks, &raw.read_marks) {
+        return None;
+    }
+    Some(Photo {
+        path: path.to_owned(),
+        name: raw.name.clone(),
+        len: file.len,
+        modified: (modified.as_secs(), modified.subsec_nanos()),
+        settings: settings.map(|(to, from)| Edited { from: from.clone(), to: to.clone() }),
+        read_rating: raw.read_marks.rating,
+        read_label: raw.read_marks.label.clone(),
+        rating: marks.rating,
+        label: marks.label,
+        delete,
+    })
+}
+
+/// The unsaved changes of the open-time dialog's photos; `None` while that dialog is not open.
+pub(super) fn snapshot(app: &PhotocraftApp) -> Option<Vec<Photo>> {
+    let session = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw)?;
+    let workspace = hosted(app)?.workspace();
+    let items = workspace.items();
+    let shown = session.raw_open.as_ref();
+    let shown_settings = Some((workspace.session(), &session.original));
+    let mut photos = Vec::new();
+    let mut shown_has_tile = false;
+    // Each tile is a raw of the shelf, in order (`filmstrip::sync_marks`).
+    for (at, (held, item)) in app.raw_shelf.iter().zip(items).enumerate() {
+        let found = match shown.filter(|shown| shown.document == held.raw.document) {
+            Some(shown) => {
+                shown_has_tile = true;
+                photo(shown, Some(item), shown_settings)
+            }
+            None => photo(&held.raw, Some(item), held.kept.as_ref().map(|(kept, from)| (workspace.item_settings(at).unwrap_or(kept), from))),
+        };
+        photos.extend(found);
+    }
+    if let Some(shown) = shown.filter(|_| !shown_has_tile) {
+        photos.extend(photo(shown, items.get(app.raw_shelf.len()), shown_settings));
+    }
+    Some(photos)
+}
+
+/// Keeps the open review's unsaved changes in the private folder, and removes them once the review has closed. Called
+/// every pass; the record is compared at most once a second and written when it differs.
+pub(super) fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if app.services.raw_review_recovery.is_none() {
+        return;
+    }
+    let open = app.raw.as_ref().is_some_and(|session| session.target == Target::OpenRaw);
+    if open && let Some(left) = app.raw_recovery.at.and_then(|at| EVERY.checked_sub(at.elapsed())) {
+        // An edit made now is written when the second is over, also if nothing else draws a frame.
+        ctx.request_repaint_after(left);
+        return;
+    }
+    if open || app.raw_recovery.written.is_some() || !app.raw_recovery.applied.is_empty() {
+        save(app);
+    }
+}
+
+/// [`sync`] now, whenever the record was last written.
+pub(super) fn save(app: &mut PhotocraftApp) {
+    let Some(dir) = folder(app) else { return };
+    let photos = snapshot(app);
+    app.raw_recovery.at = photos.is_some().then(Instant::now);
+    let now = photos.filter(|photos| !photos.is_empty());
+    if now != app.raw_recovery.written {
+        match write(&dir.join(LIVE), now.as_deref().unwrap_or_default()) {
+            Ok(()) => app.raw_recovery.written = now,
+            Err(error) => {
+                log::warn!("{}: the unsaved RAW Develop changes could not be kept: {error}", dir.display());
+                if !app.raw_recovery.failed {
+                    app.raw_recovery.failed = true;
+                    let message = crate::i18n::fmt(tl!("The unsaved RAW Develop changes could not be kept for the next start: {error}"), &[("error", &error)]);
+                    crate::notices::error(app, message);
+                }
+                return;
+            }
+        }
+    }
+    settle_applied(app, &dir);
+}
+
+/// Takes out of the offered record the photos that got their changes back and are now in the open review's record, or
+/// are no longer waiting for the dialog (Done, Open or Cancel acted on them).
+fn settle_applied(app: &mut PhotocraftApp, dir: &Path) {
+    if app.raw_recovery.applied.is_empty() {
+        return;
+    }
+    let shown = app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).and_then(|raw| raw.path.clone());
+    let waiting: Vec<&str> = app.raw_shelf.iter().filter_map(|held| held.raw.path.as_deref()).chain(shown.as_deref()).collect();
+    let written = app.raw_recovery.written.as_deref().unwrap_or_default();
+    let settled: Vec<String> = app
+        .raw_recovery
+        .applied
+        .iter()
+        .filter(|path| written.iter().any(|photo| same_path(&photo.path, path)) || !waiting.iter().any(|at| same_path(at, path)))
+        .cloned()
+        .collect();
+    if settled.is_empty() {
+        return;
+    }
+    let mut offered = app.raw_recovery.offered.clone();
+    offered.retain(|photo| !settled.iter().any(|path| same_path(&photo.path, path)));
+    match write(&dir.join(OFFERED), &offered) {
+        Ok(()) => {
+            app.raw_recovery.offered = offered;
+            app.raw_recovery.applied.retain(|path| !settled.contains(path));
+        }
+        // Still offered at the next start: nothing is lost.
+        Err(error) => log::warn!("{}: the record of unsaved RAW Develop changes could not be updated: {error}", dir.display()),
+    }
+}
+
+/// At the start of the app: asks once whether to reopen the photos an earlier run left with unsaved RAW Develop changes.
+/// Never for a control or MCP request, and not while RAW Develop or another question is open: it is asked after.
+pub(crate) fn offer(app: &mut PhotocraftApp) {
+    if app.raw_recovery.asked || app.automation_input || app.session.authorize.is_some() {
+        return;
+    }
+    if folder(app).is_none() || app.raw_recovery.offered.is_empty() {
+        app.raw_recovery.asked = true;
+        return;
+    }
+    if app.raw.is_some() || !app.raw_shelf.is_empty() {
+        return;
+    }
+    let count = app.raw_recovery.offered.len();
+    let message = if count == 1 {
+        tl!("RAW Develop closed with unsaved changes to 1 photo. Reopen it with those changes? Nothing is saved until you choose Done or Open.").to_owned()
+    } else {
+        crate::i18n::fmt(
+            tl!("RAW Develop closed with unsaved changes to {count} photos. Reopen them with those changes? Nothing is saved until you choose Done or Open."),
+            &[("count", &count.to_string())],
+        )
+    };
+    let prompt = StandardPrompt::custom(message)
+        .title(tl!("RAW Develop").to_owned())
+        .button(PromptChoice::Proceed, tl!("Reopen").to_owned())
+        .button(PromptChoice::Alternate, tl!("Discard").to_owned())
+        .button(PromptChoice::Cancel, tl!("Not Now").to_owned())
+        .tag(Offer);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_ok() {
+        app.raw_recovery.asked = true;
+    }
+}
+
+/// The `PROMPTS` entry of [`offer`]'s question. `false` when the answer is another family's.
+pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if answer.take_tag::<Offer>().is_none() {
+        return false;
+    }
+    match answer.choice {
+        PromptChoice::Proceed => reopen(app),
+        PromptChoice::Alternate => discard(app),
+        // Not Now, and Escape: the record waits for the next start.
+        _ => {}
+    }
+    true
+}
+
+/// Reopen: opens the offered photos as File › Open does. Each gets its changes back as it joins the dialog
+/// ([`joined`]). A photo that is not found keeps its record.
+pub(super) fn reopen(app: &mut PhotocraftApp) {
+    app.raw_recovery.restoring = true;
+    let (found, missing): (Vec<&Photo>, Vec<&Photo>) = app.raw_recovery.offered.iter().partition(|photo| Path::new(&photo.path).is_file());
+    let paths: Vec<String> = found.iter().map(|photo| photo.path.clone()).collect();
+    let mut lines: Vec<String> = missing.iter().take(10).map(|photo| photo.path.clone()).collect();
+    if missing.len() > lines.len() {
+        lines.push("…".to_owned());
+    }
+    if !lines.is_empty() {
+        let title = tl!("Photos with unsaved RAW Develop changes were not found. Their changes are kept and offered again at the next start").to_owned();
+        crate::notices::post(app, title, lines, crate::notices::Tone::Bad, None);
+    }
+    app.open_paths(&paths);
+}
+
+/// Discard: removes what earlier runs left unsaved.
+pub(super) fn discard(app: &mut PhotocraftApp) {
+    let Some(dir) = folder(app) else { return };
+    match write(&dir.join(OFFERED), &[]) {
+        Ok(()) => {
+            app.raw_recovery.offered.clear();
+            app.raw_recovery.applied.clear();
+            app.raw_recovery.restoring = false;
+        }
+        Err(error) => {
+            let message = crate::i18n::fmt(tl!("The unsaved RAW Develop changes could not be discarded: {error}"), &[("error", &error)]);
+            crate::notices::error(app, message);
+        }
+    }
+}
+
+/// The waiting raw `index` has just joined the dialog's queue: after Reopen, it gets back the changes the offered record
+/// holds for it, as unsaved changes. When its file or what its changes started from is no longer as recorded, it gets
+/// nothing, its record stays and a notice says so.
+pub(super) fn joined(app: &mut PhotocraftApp, index: usize) {
+    if !app.raw_recovery.restoring {
+        return;
+    }
+    let Some(path) = app.raw_shelf.get(index).and_then(|held| held.raw.path.clone()) else { return };
+    if app.raw_recovery.applied.iter().any(|applied| same_path(applied, &path)) {
+        return;
+    }
+    let Some(photo) = app.raw_recovery.offered.iter().find(|photo| same_path(&photo.path, &path)).cloned() else { return };
+    if give_back(app, index, &photo) {
+        app.raw_recovery.applied.push(photo.path);
+        // Its record is taken out of the offered one as soon as the dialog's own holds it.
+        app.raw_recovery.at = None;
+    } else {
+        let message = crate::i18n::fmt(
+            tl!("{name} or its saved settings changed since RAW Develop closed: its unsaved changes were not put back"),
+            &[("name", &photo.name)],
+        );
+        crate::notices::error(app, message);
+    }
+}
+
+/// Puts `photo`'s changes on the waiting raw `index`; `false`, with nothing changed, unless the raw is the file the
+/// record was made for and starts from the settings, rating and label the changes were made from.
+fn give_back(app: &mut PhotocraftApp, index: usize, photo: &Photo) -> bool {
+    let Some(held) = app.raw_shelf.get(index) else { return false };
+    let raw = &held.raw;
+    let same_file = raw.file.as_ref().is_some_and(|file| {
+        file.len == photo.len && file.modified.duration_since(UNIX_EPOCH).is_ok_and(|at| (at.as_secs(), at.subsec_nanos()) == photo.modified)
+    });
+    let read = Marks { rating: photo.read_rating, label: photo.read_label.clone() };
+    if !same_file || raw.sidecar_unread.is_some() || raw.read_marks != read {
+        return false;
+    }
+    if let Some(edited) = &photo.settings
+        && !super::filmstrip::give_settings(app, index, edited.to.clone(), &edited.from)
+    {
+        return false;
+    }
+    let Some(held) = app.raw_shelf.get_mut(index) else { return false };
+    held.raw.marks = Marks { rating: photo.rating.min(5), label: photo.label.clone() };
+    held.raw.trash = photo.delete;
+    true
+}
+
+#[cfg(test)]
+mod tests;

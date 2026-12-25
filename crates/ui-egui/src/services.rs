@@ -636,6 +636,9 @@ pub struct Services {
     /// A private folder for the backups made while an existing XMP sidecar is rewritten in place;
     /// `None` leaves existing sidecars unwritten.
     pub sidecar_backups: Option<std::path::PathBuf>,
+    /// A private folder for what an open RAW Develop review has not saved yet, offered back at the next start after a
+    /// crash or a quit; `None` keeps nothing.
+    pub raw_review_recovery: Option<std::path::PathBuf>,
     /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
     /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,

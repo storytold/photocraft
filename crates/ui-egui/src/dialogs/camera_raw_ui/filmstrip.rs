@@ -147,11 +147,7 @@ pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
 pub(super) fn sync_marks(app: &mut PhotocraftApp) {
     let Some(items) = hosted(app).map(|shown| shown.workspace().items().to_vec()) else { return };
     let mark = |raw: &mut RawOpen, item: &RawFilmItem| {
-        raw.marks.rating = item.rating.min(5);
-        // A label the tile has no colour for shows as none there: it stays until another one is chosen.
-        if raw.marks.label.as_deref().and_then(RawLabel::from_xmp) != item.label {
-            raw.marks.label = item.label.map(|label| label.xmp_name().to_owned());
-        }
+        raw.marks = tile_marks(&raw.marks, item);
         raw.trash = item.delete;
     };
     for (held, item) in app.raw_shelf.iter_mut().zip(&items) {
@@ -164,6 +160,39 @@ pub(super) fn sync_marks(app: &mut PhotocraftApp) {
             mark(shown, item);
         }
     }
+}
+
+/// The rating and label tile `item` gives a raw that has `marks`.
+pub(super) fn tile_marks(marks: &photocraft_io::camera_raw_xmp::Marks, item: &RawFilmItem) -> photocraft_io::camera_raw_xmp::Marks {
+    let mut marks = marks.clone();
+    marks.rating = item.rating.min(5);
+    // A label the tile has no colour for shows as none there: it stays until another one is chosen.
+    if marks.label.as_deref().and_then(RawLabel::from_xmp) != item.label {
+        marks.label = item.label.map(|label| label.xmp_name().to_owned());
+    }
+    marks
+}
+
+/// Gives the waiting raw `index` the edited `settings`, as an edit made in the dialog leaves them, when they were made
+/// from `from` and the raw still starts from that. `false`, with nothing changed, when it starts from something else.
+pub(super) fn give_settings(app: &mut PhotocraftApp, index: usize, settings: CameraRaw, from: &CameraRaw) -> bool {
+    let Some(held) = app.raw_shelf.get(index) else { return false };
+    let mut raw = held.raw.clone();
+    let original = first_settings(app, &mut raw).1.unwrap_or_default();
+    if &original != from {
+        return false;
+    }
+    let thumb = held.thumb_px.clone().and_then(|base| synced_thumb(app, raw.document, &base, &settings));
+    let Some(held) = app.raw_shelf.get_mut(index) else { return false };
+    held.kept = Some((settings, original));
+    held.raw.crop = raw.crop;
+    held.raw.initial_auto = raw.initial_auto;
+    held.raw.original_from_sidecar = raw.original_from_sidecar;
+    if let Some(thumb) = thumb {
+        held.thumb = Some(thumb);
+        held.tex = None;
+    }
+    true
 }
 
 /// Hands each held raw's thumbnail to the workspace's tile, with whether the raw is edited.
@@ -517,7 +546,7 @@ fn set_aside(app: &mut PhotocraftApp, mark: &RawOpen) {
 }
 
 /// Whether two paths are spelled alike (Windows paths ignore case).
-fn same_path(a: &str, b: &str) -> bool {
+pub(super) fn same_path(a: &str, b: &str) -> bool {
     let fold = |p: &str| if cfg!(windows) { p.replace('/', "\\").to_lowercase() } else { p.to_string() };
     fold(a) == fold(b)
 }
@@ -1258,8 +1287,13 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 /// Whether the rating or label differs from what the raw opened with, clearing included. Labels are
 /// compared as the filmstrip shows them, so one it has no swatch for does not count as a change.
 fn marks_changed(raw: &RawOpen) -> bool {
+    marks_differ(&raw.marks, &raw.read_marks)
+}
+
+/// [`marks_changed`] of any two ratings and labels.
+pub(super) fn marks_differ(a: &photocraft_io::camera_raw_xmp::Marks, b: &photocraft_io::camera_raw_xmp::Marks) -> bool {
     let shown = |marks: &photocraft_io::camera_raw_xmp::Marks| (marks.rating.min(5), marks.label.as_deref().and_then(RawLabel::from_xmp));
-    shown(&raw.marks) != shown(&raw.read_marks)
+    shown(a) != shown(b)
 }
 
 /// Whether `held` has something of the user's that only its place in the filmstrip keeps: an edit, a changed rating or

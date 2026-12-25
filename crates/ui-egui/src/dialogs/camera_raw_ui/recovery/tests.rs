@@ -1,0 +1,394 @@
+//! The record of an open review's unsaved changes: what is kept, when it goes, and what a later start gives back.
+//! A "crash" here is an app dropped with its dialog open; the next start is a new app over the same private folder.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, UNIX_EPOCH};
+
+use photocraft_io::camera_raw_xmp::{self as xmp, Marks};
+use serde_json::{Value, json};
+
+use super::super::sync_tests::{kept, shown, ui};
+use super::super::tests::raw_app;
+use super::super::{filmstrip, menu, sidecar_path};
+use super::{CameraRaw, Edited, LIVE, OFFERED, Offer, Photo, PhotocraftApp, hosted};
+
+/// Raws in a folder of their own beside the app's private folder.
+struct Shoot {
+    dir: PathBuf,
+    raws: Vec<String>,
+    dng: Vec<u8>,
+}
+
+impl Drop for Shoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Shoot {
+    fn new(tag: &str, photos: usize) -> (Self, Box<PhotocraftApp>, egui::Context) {
+        let (app, dng) = raw_app();
+        let dir = std::env::temp_dir().join(format!("photocraft-review-recovery-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("photos")).unwrap();
+        let raws: Vec<String> = (0..photos).map(|i| dir.join("photos").join(format!("IMG_{i:04}.nef")).to_string_lossy().into_owned()).collect();
+        for path in &raws {
+            std::fs::write(path, &dng).unwrap();
+            set_modified(path, 1_000_000_000);
+        }
+        let shoot = Shoot { dir, raws, dng };
+        let (app, ctx) = shoot.started(app);
+        (shoot, app, ctx)
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.dir.join("private")
+    }
+
+    /// A start of the app over this shoot's private folder.
+    fn start(&self) -> (Box<PhotocraftApp>, egui::Context) {
+        self.started(raw_app().0)
+    }
+
+    fn started(&self, mut app: Box<PhotocraftApp>) -> (Box<PhotocraftApp>, egui::Context) {
+        app.services.raw_review_recovery = Some(self.folder());
+        app.services.write_new = Some(Box::new(|path: &str, bytes: &[u8]| photocraft_format::atomic_write(Path::new(path), bytes).map_err(|e| e.to_string())));
+        let ctx = app.ctx().clone();
+        (app, ctx)
+    }
+
+    /// Opens every raw in the dialog, the first one shown.
+    fn review(&self, app: &mut PhotocraftApp, ctx: &egui::Context) {
+        for path in &self.raws {
+            app.open_file(path, &self.dng).unwrap();
+        }
+        assert_eq!(app.raw_shelf.len(), self.raws.len());
+        filmstrip::open_held(app, ctx, 0).unwrap();
+    }
+
+    /// Exposure +0.5 on the first photo, four stars and a label on the second, a delete mark on the third, then the
+    /// record written as the next pass after a second would.
+    fn edit(&self, app: &mut PhotocraftApp, ctx: &egui::Context) {
+        ui(app, ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+        ui(app, ctx, json!({"set": {"show": 1}})).unwrap();
+        ui(app, ctx, json!({"set": {"rating": 4}})).unwrap();
+        ui(app, ctx, json!({"set": {"label": "approved"}})).unwrap();
+        ui(app, ctx, json!({"set": {"show": 2}})).unwrap();
+        ui(app, ctx, json!({"set": {"markedForDeletion": true}})).unwrap();
+        ui(app, ctx, json!({"set": {"show": 0}})).unwrap();
+        super::save(app);
+    }
+
+    /// A review with the three changes of [`Self::edit`], left open as a crash leaves it.
+    fn crashed(tag: &str) -> Self {
+        let (shoot, mut app, ctx) = Self::new(tag, 3);
+        shoot.review(&mut app, &ctx);
+        shoot.edit(&mut app, &ctx);
+        assert_eq!(shoot.record(LIVE).len(), 3);
+        shoot
+    }
+
+    fn record(&self, file: &str) -> Vec<Photo> {
+        super::read(&self.folder().join(file)).unwrap()
+    }
+
+    /// Nothing was written beside the photos, and each photo is as it was put there.
+    fn untouched(&self) {
+        let files: Vec<String> = std::fs::read_dir(self.dir.join("photos")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(files.len(), self.raws.len(), "only the photos are in their folder: {files:?}");
+        for path in &self.raws {
+            assert_eq!(std::fs::read(path).unwrap(), self.dng, "{path}");
+        }
+    }
+}
+
+fn set_modified(path: &str, seconds: u64) {
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+}
+
+fn frames(app: &mut PhotocraftApp, count: usize) {
+    for _ in 0..count {
+        crate::canvas::testing::frame(app);
+    }
+}
+
+fn done(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    menu(app, ctx, "filter.cameraRaw", &json!({"ui": {"done": true}})).unwrap()?;
+    for _ in 0..50 {
+        crate::canvas::testing::frame(app);
+        if let Some(reply) = app.raw_reply.take() {
+            frames(app, 3);
+            return reply;
+        }
+    }
+    panic!("Done was never answered")
+}
+
+fn asked(app: &PhotocraftApp) -> bool {
+    crate::dialogs::alerts::prompt_tagged::<Offer>(app).is_some()
+}
+
+fn exposure(value: f32) -> CameraRaw {
+    let mut settings = CameraRaw::default();
+    settings.exposure = value;
+    settings
+}
+
+#[test]
+fn the_unsaved_changes_of_an_open_review_are_recorded_and_nothing_else_is_written() {
+    let (shoot, mut app, ctx) = Shoot::new("recorded", 4);
+    shoot.review(&mut app, &ctx);
+    super::save(&mut app);
+    assert!(!shoot.folder().join(LIVE).exists(), "a review without changes leaves no record");
+    shoot.edit(&mut app, &ctx);
+    let record = shoot.record(LIVE);
+    assert_eq!(record.iter().map(|photo| photo.path.as_str()).collect::<Vec<_>>(), shoot.raws[..3].iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(record[0].settings, Some(Edited { from: CameraRaw::default(), to: exposure(0.5) }), "settings survive the file as they were");
+    assert!(record[0].rating == 0 && !record[0].delete);
+    assert!(record[1].settings.is_none() && record[1].rating == 4 && record[1].label.is_some() && record[1].read_rating == 0);
+    assert!(record[2].settings.is_none() && record[2].delete);
+    shoot.untouched();
+    // An edit taken back leaves the record without that photo.
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.0}})).unwrap();
+    super::save(&mut app);
+    assert_eq!(shoot.record(LIVE).len(), 2);
+}
+
+#[test]
+fn cancel_and_done_remove_the_record() {
+    let (shoot, mut app, ctx) = Shoot::new("acted", 2);
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+    super::save(&mut app);
+    assert!(shoot.folder().join(LIVE).exists());
+    assert_eq!(ui(&mut app, &ctx, json!({"cancel": true})).unwrap()["cancelled"], true);
+    frames(&mut app, 2);
+    assert!(!shoot.folder().join(LIVE).exists(), "Cancel discards the changes, the record with them");
+    shoot.untouched();
+
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+    super::save(&mut app);
+    assert!(shoot.folder().join(LIVE).exists());
+    done(&mut app, &ctx).unwrap();
+    assert!(!shoot.folder().join(LIVE).exists(), "Done saved the changes: nothing is left to offer");
+    assert!(Path::new(&sidecar_path(&shoot.raws[0])).exists(), "Done wrote the sidecar");
+    // The next start has nothing to ask.
+    let (mut next, _) = shoot.start();
+    super::offer(&mut next);
+    assert!(!asked(&next) && next.raw_recovery.offered.is_empty());
+}
+
+#[test]
+fn the_next_start_offers_the_changes_and_reopen_puts_them_back_unsaved() {
+    let shoot = Shoot::crashed("reopen");
+    let (mut app, ctx) = shoot.start();
+    let trashed: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = trashed.clone();
+    app.services.trash = Some(Box::new(move |path: &str| {
+        log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+        Ok(())
+    }));
+    super::offer(&mut app);
+    assert!(asked(&app), "the start asks");
+    assert_eq!(shoot.record(OFFERED).len(), 3, "the record waits for the answer");
+    assert!(!shoot.folder().join(LIVE).exists());
+    assert!(app.raw_shelf.is_empty() && app.session.documents().is_empty(), "nothing opens before the user answers");
+    shoot.untouched();
+
+    super::reopen(&mut app);
+    assert_eq!(app.raw_shelf.len(), 3, "the photos open as File > Open opens them");
+    assert_eq!(kept(&app, 0), Some(exposure(0.5)));
+    assert_eq!(app.raw_shelf[1].raw.marks.rating, 4);
+    assert!(app.raw_shelf[1].raw.marks.label.is_some());
+    assert!(app.raw_shelf[2].raw.trash);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    frames(&mut app, 3);
+    assert_eq!(shown(&app).exposure, 0.5, "the dialog shows the edit");
+    let tiles = hosted(&app).unwrap().workspace().items().to_vec();
+    assert!(tiles[1].rating == 4 && tiles[1].label.is_some() && tiles[2].delete && !tiles[0].delete, "the tiles show the marks");
+    shoot.untouched();
+    assert!(trashed.lock().unwrap().is_empty(), "no file moves until the user acts");
+
+    // They are unsaved changes of this review now: its own record holds them, and the offered one is settled.
+    super::save(&mut app);
+    assert_eq!(shoot.record(LIVE).len(), 3);
+    assert!(!shoot.folder().join(OFFERED).exists());
+
+    // Done saves them as it saves any change.
+    done(&mut app, &ctx).unwrap();
+    let mut loaded = CameraRaw::default();
+    xmp::load(&mut loaded, &std::fs::read(sidecar_path(&shoot.raws[0])).unwrap()).unwrap();
+    assert_eq!(loaded.exposure, 0.5);
+    let mut rated = CameraRaw::default();
+    let report = xmp::load(&mut rated, &std::fs::read(sidecar_path(&shoot.raws[1])).unwrap()).unwrap();
+    assert_eq!(report.marks.rating, 4);
+    assert_eq!(trashed.lock().unwrap().iter().filter(|path| !path.ends_with(".xmp")).cloned().collect::<Vec<_>>(), vec![shoot.raws[2].clone()]);
+    assert!(!shoot.folder().join(LIVE).exists());
+}
+
+#[test]
+fn the_question_is_answered_through_the_dialog_host() {
+    let shoot = Shoot::crashed("host");
+    let (mut app, ctx) = shoot.start();
+    frames(&mut app, 2);
+    let id = crate::dialogs::alerts::prompt_tagged::<Offer>(&app).expect("the first frames ask");
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    frames(&mut app, 3);
+    assert!(!asked(&app));
+    assert_eq!(app.session.documents().len(), 3, "Reopen is the default answer and opens the photos");
+    assert_eq!(shown(&app).exposure, 0.5);
+    shoot.untouched();
+}
+
+#[test]
+fn discard_removes_the_record_and_an_unanswered_question_keeps_it() {
+    let shoot = Shoot::crashed("discard");
+    // Not answered (or Not Now): the next start asks again.
+    let (mut first, _) = shoot.start();
+    super::offer(&mut first);
+    assert!(asked(&first));
+    drop(first);
+    assert_eq!(shoot.record(OFFERED).len(), 3);
+
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert!(asked(&app));
+    super::discard(&mut app);
+    assert!(!shoot.folder().join(OFFERED).exists() && app.raw_recovery.offered.is_empty());
+    assert!(app.raw_shelf.is_empty() && app.session.documents().is_empty());
+    shoot.untouched();
+
+    // A photo opened afterwards is as its file and sidecar say.
+    app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+    assert!(kept(&app, 0).is_none() && !app.raw_shelf[0].raw.trash);
+}
+
+#[test]
+fn opening_a_photo_without_choosing_reopen_gives_nothing_back() {
+    let shoot = Shoot::crashed("not-chosen");
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    shoot.review(&mut app, &ctx);
+    assert_eq!(shown(&app).exposure, 0.0);
+    assert!(app.raw_shelf[1].raw.marks.is_empty() && !app.raw_shelf[2].raw.trash);
+    assert_eq!(shoot.record(OFFERED).len(), 3, "the record stays");
+}
+
+#[test]
+fn a_photo_or_sidecar_changed_since_gets_nothing_back_and_keeps_its_record() {
+    let shoot = Shoot::crashed("changed");
+    // The first photo was rewritten, and the second got a rating from elsewhere.
+    set_modified(&shoot.raws[0], 1_000_000_777);
+    std::fs::write(sidecar_path(&shoot.raws[1]), xmp::save_sidecar(&CameraRaw::default(), None, &Marks { rating: 2, label: None })).unwrap();
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert_eq!(app.raw_shelf.len(), 3);
+    assert!(kept(&app, 0).is_none(), "a rewritten photo is not given the edit");
+    assert_eq!(app.raw_shelf[1].raw.marks.rating, 2, "the rating saved since stays");
+    assert!(app.raw_shelf[2].raw.trash, "the unchanged photo gets its mark back");
+    let said = app.ui.notices.iter().filter(|notice| notice.title.contains("were not put back")).count();
+    assert_eq!(said, 2, "each refusal is said: {:?}", app.ui.notices);
+    // While the photos wait for the dialog, the offered record is whole; the dialog's own record then takes over
+    // what was put back.
+    super::save(&mut app);
+    assert_eq!(shoot.record(OFFERED).len(), 3);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    super::save(&mut app);
+    let offered: Vec<String> = shoot.record(OFFERED).into_iter().map(|photo| photo.path).collect();
+    assert_eq!(offered, shoot.raws[..2].to_vec(), "what was not put back is still offered");
+    assert_eq!(shoot.record(LIVE).into_iter().map(|photo| photo.path).collect::<Vec<_>>(), shoot.raws[2..].to_vec());
+}
+
+#[test]
+fn an_edit_is_not_put_over_settings_saved_since() {
+    let (shoot, mut app, ctx) = Shoot::new("settings-changed", 1);
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+    super::save(&mut app);
+    drop(app);
+    let mut elsewhere = CameraRaw::default();
+    elsewhere.contrast = 30.0;
+    std::fs::write(sidecar_path(&shoot.raws[0]), xmp::save_sidecar(&elsewhere, None, &Marks::default())).unwrap();
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert!(kept(&app, 0).is_none());
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert_eq!((shown(&app).exposure, shown(&app).contrast), (0.0, 30.0), "the dialog shows what was saved since");
+}
+
+#[test]
+fn a_later_record_of_a_photo_replaces_the_offered_one() {
+    let shoot = Shoot::crashed("merge");
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    // This run is not answered and crashes with another edit of the first photo.
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
+    super::save(&mut app);
+    assert_eq!((shoot.record(OFFERED).len(), shoot.record(LIVE).len()), (3, 1));
+    drop(app);
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    let offered = shoot.record(OFFERED);
+    assert_eq!(offered.len(), 3);
+    let first = offered.iter().find(|photo| photo.path == shoot.raws[0]).unwrap();
+    assert_eq!(first.settings.as_ref().map(|edited| edited.to.exposure), Some(1.0));
+    assert!(!shoot.folder().join(LIVE).exists());
+}
+
+#[test]
+fn an_unreadable_record_is_left_as_it_is() {
+    let (shoot, mut app, ctx) = Shoot::new("unreadable", 1);
+    std::fs::create_dir_all(shoot.folder()).unwrap();
+    std::fs::write(shoot.folder().join(LIVE), b"{ not a record").unwrap();
+    super::offer(&mut app);
+    assert!(!asked(&app));
+    assert!(app.ui.notices.len() == 1 && app.raw_recovery.blocked, "the user is told");
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+    super::save(&mut app);
+    assert_eq!(std::fs::read(shoot.folder().join(LIVE)).unwrap(), b"{ not a record", "it is not written over");
+}
+
+#[test]
+fn a_control_request_is_not_asked_and_no_folder_keeps_nothing() {
+    let shoot = Shoot::crashed("control");
+    let (mut app, _) = shoot.start();
+    app.automation_input = true;
+    super::offer(&mut app);
+    assert!(!asked(&app), "a control request is not asked");
+    app.automation_input = false;
+    super::offer(&mut app);
+    assert!(asked(&app), "the user is");
+
+    let (mut bare, bare_ctx) = shoot.start();
+    bare.services.raw_review_recovery = None;
+    shoot.review(&mut bare, &bare_ctx);
+    ui(&mut bare, &bare_ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+    super::save(&mut bare);
+    super::offer(&mut bare);
+    assert!(!asked(&bare) && !shoot.folder().join(LIVE).exists());
+}
+
+#[test]
+fn a_pass_writes_the_record_at_most_once_a_second() {
+    let (shoot, mut app, ctx) = Shoot::new("passes", 1);
+    shoot.review(&mut app, &ctx);
+    let a_while_ago = |app: &mut PhotocraftApp| app.raw_recovery.at = std::time::Instant::now().checked_sub(Duration::from_secs(2));
+    let recorded = |shoot: &Shoot| shoot.record(LIVE).first().and_then(|photo| photo.settings.as_ref().map(|edited| edited.to.exposure));
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+    a_while_ago(&mut app);
+    frames(&mut app, 1);
+    assert_eq!(recorded(&shoot), Some(0.5), "the pass after an edit keeps it");
+    // The record was just compared: the next edit waits for the second to be over.
+    app.raw_recovery.at = Some(std::time::Instant::now());
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
+    assert_eq!(recorded(&shoot), Some(0.5));
+    a_while_ago(&mut app);
+    frames(&mut app, 1);
+    assert_eq!(recorded(&shoot), Some(1.0));
+}
