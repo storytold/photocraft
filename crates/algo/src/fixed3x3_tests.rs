@@ -158,6 +158,30 @@ fn alpha_changes_like_a_colour_and_empty_pixels_do_not_tint() {
     }
 }
 
+/// The sums of the kernels are larger than what a 32-bit picture holds, their results are not.
+#[test]
+fn huge_values_stay_finite() {
+    let huge = 1e38f32;
+    for alpha in [false, true] {
+        let surface = |middle: f32| {
+            let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, alpha));
+            s.fill_rect(AREA, &[huge, huge, huge, 1.0][..if alpha { 4 } else { 3 }]);
+            s.write_pixel(9, 5, &[middle, middle, middle, 1.0][..if alpha { 4 } else { 3 }]);
+            s
+        };
+        for filter in [Sharpen, SharpenMore, SharpenEdges, Despeckle] {
+            assert_eq!(run(&filter, &surface(huge)).read_region(AREA), surface(huge).read_region(AREA), "{filter:?}: a flat area stays");
+        }
+        for (filter, want) in [(Sharpen, -1.0), (SharpenMore, -2.0)] {
+            let got = run(&filter, &surface(0.0)).pixel(9, 5)[0] / huge;
+            assert!((got - want).abs() < 1e-5, "{filter:?}: {got}");
+        }
+        for filter in [SharpenEdges, Despeckle] {
+            assert!(run(&filter, &surface(0.0)).read_region(AREA).iter().all(|v| v.is_finite()), "{filter:?}");
+        }
+    }
+}
+
 /// A soft selection mixes with what the file can hold, not with a value past white.
 #[test]
 fn a_soft_selection_mixes_the_limited_result() {
