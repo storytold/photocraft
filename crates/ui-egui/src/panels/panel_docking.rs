@@ -19,7 +19,7 @@ use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use craft::ui::runtime::env::{Env, Label, PaneEdge, RevealEdge, ShellEntry};
+use craft::ui::runtime::env::{Env, Label, PaneEdge, RevealEdge, ShellCx, ShellEntry};
 use craft::ui::runtime::{
     focus::{self, FocusTarget},
     measure, overlay,
@@ -82,6 +82,20 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
     let panel = id.to_owned();
     let layout = app.ui.docking.layout();
     layout.panel_state(&panel) == PanelState::Front || (layout.opens_in_flyout(&panel) && app.ui.flyout.as_ref() == Some(&panel))
+}
+
+/// Whether panel `id` draws under `shell`: [`is_front`], in a dock the shell shows in this pass. The dock at the start
+/// or end edge shows by its own edge's reveal too; Tab, Shift+Tab and Full Screen Mode hide it without a change of the
+/// layout.
+pub(crate) fn draws(app: &PhotocraftApp, shell: &ShellCx, id: &str) -> bool {
+    let layout = app.ui.docking.layout();
+    let edge = match layout.place(&id.to_owned()) {
+        Some(PanelPlace::Dock { path, .. }) if layout.dock_path(DockEdge::Start).as_ref() == Some(&path) => PaneEdge::Start,
+        Some(PanelPlace::Dock { path, .. }) if layout.dock_path(DockEdge::End).as_ref() == Some(&path) => PaneEdge::End,
+        // Outside both docks, floating too: the shell shows these together.
+        _ => PaneEdge::Top,
+    };
+    shell.dock_visible(edge) && is_front(app, id)
 }
 
 /// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it.
@@ -931,7 +945,11 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crat
 /// Draws panel `id`'s body in `ui`, the group's body room. Each body fills that room and scrolls itself.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let Some(entry) = registry::entry(id) else { return };
+    let room = ui.max_rect();
     (entry.body)(app, ui);
+    if id == "properties" && !ui.is_sizing_pass() && !measure::active(ui.ctx()) {
+        super::properties_callout::show(app, ui, room);
+    }
     // A body can start or end a type edit (the canvas is one): the panel windows shown after it read the new state (#28596).
     crate::type_tool::note_text_edit_open(app, ui.ctx());
 }

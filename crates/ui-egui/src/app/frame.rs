@@ -318,6 +318,11 @@ impl PhotocraftApp {
                     let room = crate::palette::dock(app, ui);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| crate::panel_docking::show(app, ui, panels_hidden));
                 }
+                // The callout points at a panel that shows. Where the panel does not draw, nothing runs the callout's
+                // dismissal, so it ends here and does not wait for the panel to come back (#17451).
+                if home || !cx.shell().is_some_and(|shell| crate::panel_docking::draws(app, &shell, "properties")) {
+                    app.properties_callout = false;
+                }
                 transform_tool::apply_waiting_warp(app);
                 notices::show(app, ui);
                 smart_svg_ui::host(app, &ui.ctx().clone());
