@@ -77,11 +77,6 @@ fn rows(h: &H, point: &str, enabled: bool, selected: bool) {
     }
 }
 
-fn alpha(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
-    let st = app.session.active().unwrap();
-    st.doc.layers.iter().find(|layer| layer.name == "Red").unwrap().surface().unwrap().rgba(x, y)[3]
-}
-
 fn close_and_nudge(h: &mut H) {
     if h.state().ui.canvas_tool_menu.is_some() {
         h.key_press(Key::Escape);

@@ -34,7 +34,7 @@ pub(super) fn setup(tool: Tool) -> Box<PhotocraftApp> {
 }
 
 /// A harness over [`setup`] with the right-click at document point `at` done.
-fn right_clicked(tool: Tool, at: [f32; 2]) -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn right_clicked(tool: Tool, at: [f32; 2]) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = harness(setup(tool));
     let p = screen_of(h.state(), at);
     right_click(&mut h, p, Modifiers::NONE);

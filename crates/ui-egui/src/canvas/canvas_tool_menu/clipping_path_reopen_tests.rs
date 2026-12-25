@@ -92,9 +92,9 @@ fn reopening_in_another_document_uses_its_own_flatness() {
 /// field still opens at that decimal.
 #[test]
 fn a_flatness_read_back_from_a_psd_is_kept() {
-    // 99.9 as import reads it.
-    let h = confirm(app(6_547_046.0 / 65536.0));
-    assert_eq!(flatness(h.state()), Some(99.9));
+    // 0.2, the smallest value the field takes, as import reads it: a little under the minimum.
+    let h = confirm(app(13_107.0 / 65536.0));
+    assert_eq!(flatness(h.state()), Some(0.2));
 }
 
 /// A value exactly one 16.16 step below or above its decimal is still within the step.
@@ -109,6 +109,9 @@ fn a_flatness_one_psd_step_from_its_decimal_is_kept() {
 /// Values the one-decimal field does not take from the document still open at 0.
 #[test]
 fn a_flatness_the_field_cannot_show_opens_at_zero() {
-    let h = confirm(app(1.25));
-    assert_eq!(flatness(h.state()), Some(0.0));
+    let mut h = confirm(app(1.25));
+    assert_eq!(flatness(h.state()), Some(0.0), "two decimals");
+    set_flatness(h.state_mut(), 0.1);
+    reopen(&mut h);
+    assert_eq!(flatness(h.state()), Some(0.0), "under the minimum");
 }

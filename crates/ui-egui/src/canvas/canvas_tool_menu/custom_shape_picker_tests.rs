@@ -1,5 +1,5 @@
 //! #13463: a right-click on the canvas with the Custom Shape tool opens the Shape picker at the pointer, never a
-//! context menu, whatever the layer, the mode or Shift (measured; the code asks for none of them). Escape closes it.
+//! context menu, also in Path mode and with Shift held. Escape closes it.
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -75,7 +75,10 @@ fn a_pick_in_the_popover_sets_the_tools_shape() {
         .find(|(_, name)| *name != current)
         .expect("another shape");
     let p = screen_of(h.state(), [150.0, 100.0]);
-    right_click(&mut h, p, Modifiers::NONE);
+    // Path mode and Shift open the same picker.
+    h.state_mut().ui.tool_options.shape_mode = craft::draw::ui::VectorMode::Path;
+    right_click(&mut h, p, Modifiers::SHIFT);
+    assert!(!menu_open(&h), "no context menu");
     // This is thumbnail-selection setup, so use the grid's explicit Expand action on its actual header.
     let headers: Vec<_> = h
         .query_all_by_label(&group)
