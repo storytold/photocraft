@@ -1,8 +1,10 @@
 # Editing selected colour channels
 
 Shift-click colour rows in the Channels panel to add or remove them from the editing
-set. Only native colour channels can be combined. Selecting every colour channel
-returns to the composite. Selecting a channel shows it alone; Shift-clicking another
+set. While the Background is the active layer of an RGB or Lab document, Shift-click also
+adds one alpha channel to the composite or to the selected colour channels, in either
+order. On any other layer, and in other colour modes, the last clicked row is the target.
+Selecting every colour channel returns to the composite. Selecting a channel shows it alone; Shift-clicking another
 shows exactly the selected set. The eye controls can then change visibility without
 changing the editing target. A subsequent row selection resets visibility to its set.
 
@@ -11,6 +13,11 @@ stamps, Mixer Brush, retouching tools, Bucket, Gradient and raster Fill/Stroke P
 destructive adjustments, and the supported native raster filters. Erasing paints
 the toolbox background colour into the selected components, preserving transparency.
 Copy, Cut, Paste, Paste Into and Paste Outside carry the selected component planes.
+With an alpha channel in the set, a Brush, Pencil or Eraser stroke also paints that
+channel, in the same undo step. The alpha channel does not take the colours the swatches
+show: it takes the pair kept for several targeted channels, black over white. The live
+preview shows the colour channels; the alpha channel follows on release. Every other
+command edits the colour channels only.
 Each committed operation records one undo step. Live drawing previews protect the
 same components as the committed edit.
 
@@ -51,7 +58,9 @@ document colour mode: RGB 0–2, CMYK 0–3 and Lab 0–2.
 ```
 
 `extend` toggles a colour row; from the composite it toggles that row out of the full
-set. Alpha channels, masks and Quick Mask cannot join a colour set. An explicit
+set. On the Background of an RGB or Lab document it also toggles one alpha channel, or the
+composite while an alpha channel is targeted; the reply names that alpha channel as
+`jointAlpha`. Spot channels, masks and Quick Mask cannot join a colour set. An explicit
 `target` overrides the panel selection. Without it, applicable pixel commands follow
 the selected set. The channels reply exposes `selectedColors` in addition to the
 legacy primary `target`. Dialogs capture their target when opened; changing the panel

@@ -978,9 +978,46 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
     })
 }
 
+/// The colour pair an alpha channel takes while it is targeted together with colour channels (#28560):
+/// the one of several targeted inks or alpha channels, not the pair the swatches show. Nothing sets that
+/// pair yet (#28469), so it holds its defaults.
+const SEVERAL_CHANNELS_COLORS: [[f32; 4]; 2] = crate::ToolState::PIXEL_COLORS;
+
+/// Run `paint` for the stroke `p`, then once more on the alpha channel targeted together with the colour
+/// channels, if there is one. Both are one history step; when the second fails the first is taken back.
+fn with_joint_alpha(s: &mut Session, p: &Value, paint: impl Fn(&mut Session, &Value) -> Result<Value>) -> Result<Value> {
+    let Some(alpha) = crate::channel_cmds::joint_alpha_of_stroke(s, p) else { return paint(s, p) };
+    let checkpoint = s.active().cloned().ok_or(EngineError::NoDocument)?;
+    let key = s.coalesce_request.clone();
+    s.coalesce_request = Some(key.clone().unwrap_or_else(|| format!("joint-alpha:{:?}:{}", checkpoint.doc.id, checkpoint.revision)));
+    let result = paint(s, p).and_then(|mut painted| {
+        let mut on_alpha = p.clone();
+        on_alpha["target"] = json!({ "channel": alpha });
+        let shown = ([s.tools.foreground, s.tools.background], s.tools.cmyk_roles[0]);
+        [s.tools.foreground, s.tools.background] = SEVERAL_CHANNELS_COLORS;
+        s.tools.cmyk_roles[0] = [None; 2];
+        let second = paint(s, &on_alpha);
+        ([s.tools.foreground, s.tools.background], s.tools.cmyk_roles[0]) = shown;
+        second?;
+        painted["jointAlpha"] = json!(alpha);
+        Ok(painted)
+    });
+    s.coalesce_request = key;
+    if result.is_err()
+        && let Some(st) = s.active_mut()
+    {
+        *st = checkpoint;
+    }
+    result
+}
+
 /// `paint.stroke`: the Brush (and Eraser) tool. When the spacing left the stroke with its first
 /// dab only, the result also has the dab `pitch` in pixels and `warnings` saying so (#8389).
 pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
+    with_joint_alpha(s, p, paint_stroke_on_target)
+}
+
+fn paint_stroke_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
     let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, "paint.stroke")?, p));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
@@ -1398,6 +1435,10 @@ impl LiveStroke {
 }
 
 fn pencil(s: &mut Session, p: &Value) -> Result<Value> {
+    with_joint_alpha(s, p, pencil_on_target)
+}
+
+fn pencil_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.pencil")?;
     let mut brush = pencil_brush(s, p)?;
     // #17557: in Indexed Color and Bitmap documents the Pencil's Opacity is a 50 % switch.
@@ -2826,6 +2867,10 @@ mod brush_indexed_transparent_slot_tests;
 #[cfg(test)]
 #[path = "brush_bitmap_threshold_tests.rs"]
 mod brush_bitmap_threshold_tests;
+
+#[cfg(test)]
+#[path = "../color_and_alpha_target_tests.rs"]
+mod color_and_alpha_target_tests;
 
 #[cfg(test)]
 #[path = "../pencil_color_channel_grey_tests.rs"]

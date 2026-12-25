@@ -37,6 +37,9 @@ pub struct ChannelView {
     /// the composite is targeted in RGB (#19850). `target` is then the first ink, and pixel commands
     /// run on each ink plate in turn (`ink_fan_out`). Targeting a row clears it.
     pub all_inks: bool,
+    /// The alpha channel targeted together with the colour channels `target` names (#28560). Read it
+    /// through [`joint_alpha`]: it applies only while the Background is the active layer.
+    pub joint_alpha: Option<usize>,
     /// The ink channel targeted when a Multichannel document entered Quick Mask, targeted
     /// again on exit (#19853).
     #[serde(skip)]
@@ -117,6 +120,7 @@ impl ChannelView {
             ChannelTarget::Alpha(t) if t > i => ChannelTarget::Alpha(t - 1),
             t => t,
         };
+        self.joint_alpha = self.joint_alpha.filter(|t| *t != i).map(|t| if t > i { t - 1 } else { t });
         self.before_quick_mask = match self.before_quick_mask {
             Some(ChannelTarget::Alpha(t)) if t == i => None,
             Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
@@ -143,6 +147,7 @@ impl ChannelView {
         if let ChannelTarget::Alpha(t) = self.target {
             self.target = ChannelTarget::Alpha(remap(t));
         }
+        self.joint_alpha = self.joint_alpha.map(remap);
         if let Some(ChannelTarget::Alpha(t)) = self.before_quick_mask {
             self.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
         }
@@ -158,6 +163,7 @@ impl ChannelView {
             self.target = ChannelTarget::Composite;
         }
         self.selected_colors.clear();
+        self.joint_alpha = None;
         self.color_hidden = if hidden { vec![true; after] } else { Vec::new() };
     }
     /// The layer mask shown on the canvas (#196) and how, if its layer still has a mask.
@@ -169,8 +175,24 @@ impl ChannelView {
 
 pub use crate::state::QuickMaskOptions;
 
+/// Whether alpha channel `i` can be targeted together with colour channels: only while the Background is
+/// the active layer, in the RGB and Lab documents this was measured in (#28560).
+pub(super) fn can_join_colors(st: &DocState, i: usize) -> bool {
+    matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab)
+        && st.doc.quick_mask.is_none()
+        && st.active_layer.is_some_and(|id| st.doc.is_background(id))
+        && st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none())
+}
+
+/// The alpha channel targeted together with the composite or colour channels, if any.
+pub fn joint_alpha(st: &DocState) -> Option<usize> {
+    let view = &st.channel_view;
+    view.joint_alpha.filter(|i| matches!(view.target, ChannelTarget::Composite | ChannelTarget::Color(_)) && can_join_colors(st, *i))
+}
+
 /// Keep the view valid after the document changed (undo, deleted channels, mode changes).
 pub(crate) fn fix_view(st: &mut DocState) {
+    st.channel_view.joint_alpha = joint_alpha(st);
     let n = st.doc.channels.len();
     let colors = color_count(&st.doc);
     let quick = st.doc.quick_mask.is_some();

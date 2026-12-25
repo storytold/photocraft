@@ -1,8 +1,8 @@
 use super::manage::fix_view_now;
 use super::planes::{GraySurface, color_count, materialize};
 use super::refs::{ChanRef, bad, parse_ref};
-use super::view::{ChannelTarget, color_names, display_mode, touch};
-use super::{ColorMode, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
+use super::view::{ChannelTarget, can_join_colors, color_names, display_mode, joint_alpha, touch};
+use super::{ColorMode, DocState, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
 use photocraft_paint::BrushSettings;
 
 #[cfg(test)]
@@ -481,6 +481,18 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
     (inks.len() > 1).then_some(inks)
 }
 
+/// The alpha channel a stroke with `params` paints besides the colour channels (#28560): the one targeted
+/// with them, when the call names no other target or layer. The canvas sends the colour target it shows.
+pub fn joint_alpha_of_stroke(s: &Session, params: &Value) -> Option<usize> {
+    let st = s.active()?;
+    let alpha = joint_alpha(st)?;
+    let same_target = target_of(params) == Target::Pixels
+        && crate::color_channels::target(s, params).is_ok_and(|colors| colors == crate::color_channels::selected(s))
+        && !params.get("target").is_some_and(|t| t.as_str().is_some_and(|name| name != "pixels"));
+    let same_layer = crate::commands::layer_param(s, params).ok() == st.active_layer;
+    (same_target && same_layer).then_some(alpha)
+}
+
 /// The smart object whose filter mask command `id` with `params` edits (`"target":"filterMask"`):
 /// its `"layer"` param, else the active layer. None for a command that doesn't edit the filter
 /// mask, so moving the smart object doesn't re-render its filters.
@@ -619,6 +631,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         let v = &mut st.channel_view;
         v.target = first_ink.map_or(t, ChannelTarget::Alpha);
         v.all_inks = first_ink.is_some();
+        v.joint_alpha = None;
         v.selected_colors.clear();
         v.adjustment_icon = icon;
         match t {
@@ -671,6 +684,76 @@ fn parse_target(s: &Session, p: &Value, cmd: &str) -> Result<ChannelTarget> {
     }
 }
 
+/// Whether `t` can be added to (or taken out of) the current target, as Shift-click asks: a colour channel
+/// always; the composite and an alpha channel only together with each other or with colour channels, on the
+/// Background (#28560). Otherwise a Shift-click targets the clicked row alone.
+pub fn can_extend_target(st: &DocState, t: ChannelTarget) -> bool {
+    match (t, st.channel_view.target) {
+        (ChannelTarget::Color(_), _) => true,
+        (ChannelTarget::Composite, ChannelTarget::Alpha(i)) => can_join_colors(st, i),
+        (ChannelTarget::Composite, _) => joint_alpha(st).is_some(),
+        (ChannelTarget::Alpha(i), ChannelTarget::Composite | ChannelTarget::Color(_)) => {
+            can_join_colors(st, i) && joint_alpha(st).is_none_or(|joint| joint == i)
+        }
+        _ => false,
+    }
+}
+
+/// Add `t` to the targeted channels, or take it out when it is one of them.
+fn extend_target(s: &mut Session, t: ChannelTarget, count: usize) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if !can_extend_target(st, t) {
+        return Err(bad(
+            "channel.target",
+            "only colour channels can be selected together, or one alpha channel with them while the Background of an RGB or Lab document is active",
+        ));
+    }
+    let view = &st.channel_view;
+    let mut alpha = match view.target {
+        ChannelTarget::Alpha(i) => Some(i).filter(|i| can_join_colors(st, *i)),
+        _ => joint_alpha(st),
+    };
+    let mut indices: Vec<usize> = match crate::color_channels::selected(s) {
+        Some(colors) => colors.indices().collect(),
+        None if view.target == ChannelTarget::Composite => (0..count).collect(),
+        None => Vec::new(),
+    };
+    match t {
+        ChannelTarget::Alpha(i) => alpha = if alpha == Some(i) { None } else { Some(i) },
+        ChannelTarget::Color(k) if !indices.contains(&k) => indices.push(k),
+        // The last targeted channel stays.
+        ChannelTarget::Color(k) if indices.len() > 1 || alpha.is_some() => indices.retain(|i| *i != k),
+        ChannelTarget::Composite if indices.len() == count => indices.clear(),
+        ChannelTarget::Composite => indices = (0..count).collect(),
+        _ => {}
+    }
+    if let (true, Some(i)) = (indices.is_empty(), alpha) {
+        target(s, ChannelTarget::Alpha(i));
+        return Ok(list(s));
+    }
+    target_colors(s, crate::color_channels::ColorChannels::from_indices(indices, count)?, count);
+    if let (Some(i), Some(st)) = (alpha, s.active_mut()) {
+        st.channel_view.joint_alpha = Some(i);
+        st.channel_view.set_alpha_visible(i, true);
+        touch(st);
+    }
+    Ok(list(s))
+}
+
+/// Target a set of colour channels; all of them are the composite.
+fn target_colors(s: &mut Session, colors: crate::color_channels::ColorChannels, count: usize) {
+    if colors.len() == count {
+        target(s, ChannelTarget::Composite);
+    } else if let Some(first) = colors.indices().next() {
+        target(s, ChannelTarget::Color(first));
+        if let Some(st) = s.active_mut() {
+            st.channel_view.selected_colors = colors.indices().collect();
+            st.channel_view.color_hidden = (0..count).map(|i| !colors.contains(i)).collect();
+            touch(st);
+        }
+    }
+}
+
 pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let count = s.active().map_or(0, |st| color_count(&st.doc));
     let colors = p.get("colors").or_else(|| p.get("channel").and_then(|c| c.get("colors")));
@@ -678,40 +761,17 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("channel.target", "extend must be a boolean"))?,
     };
-    let selected = if let Some(indices) = colors {
-        crate::color_channels::explicit(&json!({"target":{"colors":indices}}), count)?
-    } else {
-        let t = parse_target(s, p, "channel.target")?;
-        if extend {
-            let ChannelTarget::Color(k) = t else { return Err(bad("channel.target", "only colour channels can be selected together")) };
-            let mut indices: Vec<_> = crate::color_channels::selected(s).map(|c| c.indices().collect()).unwrap_or_else(|| {
-                if s.active().is_some_and(|st| st.channel_view.target == ChannelTarget::Composite) { (0..count).collect() } else { Vec::new() }
-            });
-            if indices.contains(&k) {
-                if indices.len() > 1 {
-                    indices.retain(|i| *i != k);
-                }
-            } else {
-                indices.push(k);
-            }
-            Some(crate::color_channels::ColorChannels::from_indices(indices, count)?)
-        } else {
-            target(s, t);
-            return Ok(list(s));
+    if let Some(indices) = colors {
+        if let Some(colors) = crate::color_channels::explicit(&json!({"target":{"colors":indices}}), count)? {
+            target_colors(s, colors, count);
         }
-    };
-    if let Some(colors) = selected {
-        if colors.len() == count {
-            target(s, ChannelTarget::Composite);
-        } else if let Some(first) = colors.indices().next() {
-            target(s, ChannelTarget::Color(first));
-            if let Some(st) = s.active_mut() {
-                st.channel_view.selected_colors = colors.indices().collect();
-                st.channel_view.color_hidden = (0..count).map(|i| !colors.contains(i)).collect();
-                touch(st);
-            }
-        }
+        return Ok(list(s));
     }
+    let t = parse_target(s, p, "channel.target")?;
+    if extend {
+        return extend_target(s, t, count);
+    }
+    target(s, t);
     Ok(list(s))
 }
 

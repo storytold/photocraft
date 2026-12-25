@@ -64,6 +64,8 @@ struct RowPresentationContext<'a> {
     quick: bool,
     mask_targeted: bool,
     masked: Option<&'a photocraft_doc::Layer>,
+    /// The alpha channel targeted together with the colour channels (#28560).
+    joint_alpha: Option<usize>,
 }
 
 struct RowPresentation {
@@ -101,7 +103,9 @@ fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible
             let channel = &context.doc.channels[i];
             // The engine's real target: one row, or every ink while a Multichannel document has all
             // its inks targeted, as the colour rows are while the composite is (#19850).
-            let targeted = context.view.target == ChannelTarget::Alpha(i) || (context.view.all_inks && !context.quick && channel.spot.is_some());
+            let targeted = context.view.target == ChannelTarget::Alpha(i)
+                || context.joint_alpha == Some(i)
+                || (context.view.all_inks && !context.quick && channel.spot.is_some());
             (channel.name.clone(), context.view.alpha_shown(i), targeted)
         }
         Row::QuickMask => ("Quick Mask".to_string(), !context.view.quick_mask_hidden, context.view.target == ChannelTarget::Composite),
@@ -155,7 +159,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     let quick = doc.quick_mask.is_some();
     let masked = st.active_layer.and_then(|id| doc.layer(id)).filter(|l| l.mask.is_some());
     let mask_targeted = mask_row_targeted(masked.is_some(), app.ui.mask_target, view.target, quick);
-    let context = RowPresentationContext { doc, view, mode, colors, gray_view: gray_view(st), quick, mask_targeted, masked };
+    let context =
+        RowPresentationContext { doc, view, mode, colors, gray_view: gray_view(st), quick, mask_targeted, masked, joint_alpha: channel_cmds::joint_alpha(st) };
     // Multichannel images are their ink channels only (no composite or colour rows).
     let multichannel = doc.mode == photocraft_doc::ColorMode::Multichannel;
     let mut keys = if multichannel { Vec::new() } else { vec![Row::Composite] };
@@ -376,7 +381,15 @@ fn target(app: &mut PhotocraftApp, key: Row, extend: bool) {
         if matches!(key, Row::Composite | Row::Color(_)) {
             app.ui.mask_target = false;
         }
-        let _ = app.run("channel.target", json!({ "channel": key.target_reference(mode), "extend": extend && matches!(key, Row::Color(_)) }));
+        // Where the engine cannot combine the row with the targeted ones, the last click wins.
+        let clicked = match key {
+            Row::Composite => Some(ChannelTarget::Composite),
+            Row::Color(k) => Some(ChannelTarget::Color(k)),
+            Row::Alpha(i) => Some(ChannelTarget::Alpha(i)),
+            Row::QuickMask | Row::LayerMask => None,
+        };
+        let extend = extend && clicked.zip(app.session.active()).is_some_and(|(t, st)| channel_cmds::can_extend_target(st, t));
+        let _ = app.run("channel.target", json!({ "channel": key.target_reference(mode), "extend": extend }));
     }
     app.sync_mask_targets();
 }
@@ -610,3 +623,7 @@ mod channels_multichannel_shortcuts_tests;
 #[cfg(test)]
 #[path = "channels_mask_row_shortcut_tests.rs"]
 mod channels_mask_row_shortcut_tests;
+
+#[cfg(test)]
+#[path = "channels_color_and_alpha_target_tests.rs"]
+mod channels_color_and_alpha_target_tests;
