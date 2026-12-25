@@ -10,6 +10,9 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 #[path = "paste_enabled_by_clipboard_tests.rs"]
 mod paste_enabled_by_clipboard_tests;
 #[cfg(test)]
+#[path = "type_load_default_styles_tests.rs"]
+mod type_load_default_styles_tests;
+#[cfg(test)]
 #[path = "type_menu_editing_greyed_tests.rs"]
 mod type_menu_editing_greyed_tests;
 #[cfg(test)]
@@ -260,9 +263,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     // These commands already dispatch to the editor's working layer. A Type Mask keeps that
     // layer inactive, so checking the selected pixel layer would disable its formatting controls.
     if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask) && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id)) {
-        return crate::type_tool::target_text(app).is_some()
-            && app.session.active_job().is_none()
-            && (id != "type.loadDefaultTypeStyles" || app.session.type_defaults.is_some());
+        return crate::type_tool::target_text(app).is_some() && app.session.active_job().is_none();
     }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
@@ -272,9 +273,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if crate::view_cmds::needs_document(id) {
         return app.session.active().is_some();
     }
-    // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
-    // preview the layer's pixels and can't open there yet (#10457).
-    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_can_open(app, id).is_err() {
+    // The full-window preview needs a readable source, which can be a mask on a layer without pixels.
+    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_source(app, id).is_err() {
         return false;
     }
     // Grid, Guides and Show Extras Options… are not `view_cmds::handles` ids (#18528).
@@ -390,6 +390,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
             Some(t) => t.session.warp().is_none(),
             None => app.session.active().and_then(|s| s.active_layer).is_some(),
         },
+        // `enable_rules::disabled` greys it with no Warp grid drawn.
+        "edit.transform.toggleWarpGuides" => true,
         "edit.defineCustomShape" => define_custom_shape_enabled(app),
         // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
         i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),

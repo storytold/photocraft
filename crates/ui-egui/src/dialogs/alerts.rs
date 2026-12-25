@@ -127,7 +127,7 @@ pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp) {
 fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
     use super::{
         assign_profile_layers_alert, convert_layers_filters_prompt, convert_layers_prompt, delete_layer_prompt, live_shape_prompt, mask_trash_prompt,
-        replace_layer_mask_prompt, video_transform_prompt,
+        replace_layer_mask_prompt, video_transform_prompt, warp_grid_prompt,
     };
     use crate::analysis::note_alerts::{DELETE_NOTE_PREF, NoteQuestion};
 
@@ -141,10 +141,14 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(convert_layers_prompt::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {
         Some(delete_layer_prompt::PREF)
+    } else if prompt.tag_as::<super::delete_character_styles_prompt::DeleteStyles>().is_some() {
+        Some(super::delete_character_styles_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
         Some(live_shape_prompt::PREF)
     } else if prompt.tag_as::<video_transform_prompt::VideoTransform>().is_some() {
         Some(video_transform_prompt::PREF)
+    } else if prompt.tag_as::<warp_grid_prompt::WarpGridAsk>().is_some() {
+        Some(warp_grid_prompt::PREF)
     } else if prompt.tag_as::<assign_profile_layers_alert::AssignProfileAsk>().is_some() {
         Some(assign_profile_layers_alert::PREF)
     } else if prompt.tag_as::<convert_layers_filters_prompt::ConvertLayersFilters>().is_some() {
