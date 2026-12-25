@@ -172,6 +172,32 @@ fn a_wheel_picks_the_clockwise_angle_and_space_freezes_it() {
     assert!(close(hue, 180.0), "its release picks at 6 o'clock: {hue}");
 }
 
+/// Black holds no hue, so the HUD has to be given the one that was picked.
+#[test]
+fn a_hue_picked_for_black_stays_while_space_is_down_and_when_the_hud_opens_again() {
+    let mut h = canvas("hueWheelSmall");
+    h.state_mut().run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    let shown = |h: &H| {
+        let hud = h.query_all_by_label("Hue").filter(|node| node.accesskit_node().role() == Role::Slider);
+        let ring = hud.max_by(|a, b| a.rect().width().total_cmp(&b.rect().width())).expect("the ring");
+        ring.accesskit_node().numeric_value().expect("a hue") as f32
+    };
+    let at = open(&mut h);
+    // Black lies in the square's bottom left corner: straight down and off the square keeps it.
+    let (square, ring) = parts(&h);
+    move_to(&mut h, ring.center() + vec2(0.0, ring.width() / 2.0 - 20.0));
+    assert!(square.bottom() < ring.bottom() && hsb(&h)[2] < 1.0, "still black: {:?}", hsb(&h));
+    assert!(close(shown(&h), 180.0), "6 o'clock: {}", shown(&h));
+    h.event(Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(close(shown(&h), 180.0), "while Space is down: {}", shown(&h));
+    h.event(Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    release(&mut h, at);
+    open(&mut h);
+    assert!(close(shown(&h), 180.0), "opened again: {}", shown(&h));
+}
+
 #[test]
 fn the_setting_is_validated_and_defaults_for_files_without_it() {
     let mut s = photocraft_engine::Session::new();
@@ -208,7 +234,7 @@ fn the_dropdown_lists_the_seven_shapes_and_only_ok_stores_the_choice() {
         h.run_steps(5);
         let mut tops = Vec::new();
         for entry in ENTRIES {
-            let row = h.query_all_by_label(entry).filter(|node| node.accesskit_node().role() != Role::ComboBox).next_back();
+            let row = h.query_all_by_label(entry).rfind(|node| node.accesskit_node().role() != Role::ComboBox);
             tops.push(row.unwrap_or_else(|| panic!("the list has {entry}")).rect().top());
         }
         assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "in the reference order: {tops:?}");

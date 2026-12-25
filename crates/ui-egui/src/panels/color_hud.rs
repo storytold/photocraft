@@ -129,6 +129,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         |ui| {
             let picker = ColorHud::new(tl!("Color"), pos2(hud.anchor[0], hud.anchor[1]), Bind::bound(&mut color))
                 .start(Srgba::rgb(hud.start[0], hud.start[1], hud.start[2]))
+                .hue(app.ui.color_hud_hue)
                 .geometry(geometry)
                 .unframed()
                 .held(held);
@@ -136,6 +137,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if is_wheel(shape) { picker.with_edge_crossing() } else { picker }.show(ui)
         },
     );
+    // Kept on every frame: a hue picked while the colour stays black changes no colour, so no event reports it.
+    app.ui.color_hud_hue = out.hue;
     for event in out.events.iter() {
         if let Some(picked) = event.value() {
             set_foreground(app, [picked.r, picked.g, picked.b, hud.start[3]], event);
