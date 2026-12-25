@@ -372,7 +372,7 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
         }
         *midpoints = mids;
     }
-    Ok(source::rebake(out, &view, f))
+    Ok(source::rebake_layer(out, &view, f))
 }
 
 fn aspect_ratio_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
@@ -457,14 +457,14 @@ pub(crate) fn default_method_in_mode(f: Fill, doc: &Document) -> Fill {
 }
 
 /// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
-/// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
-/// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
+/// baked. Smoothness stays 0: neither Smooth's colour curve nor its opacity curve in a fill layer
+/// depends on it (#27126), and another method picked later starts without smoothing.
 fn with_default_method(f: Fill) -> Fill {
     let mut edited = f.clone();
     if let Fill::Gradient { stops, interpolation, .. } = &mut edited {
         *interpolation = Some(Box::new(GradientInterpolation::new(gradient_bake::Method::Smooth.name(), 0.0, stops.clone())));
     }
-    source::rebake(edited, &f, &f)
+    source::rebake_layer(edited, &f, &f)
 }
 
 /// Invalid ratios and refused tool draws leave a pending floating selection and its History untouched.
@@ -853,7 +853,7 @@ fn unpair(v: Vec<(f32, Color, f32)>) -> (Vec<(f32, Color)>, Vec<f32>) {
 pub fn apply_stop(f: &Fill, p: &Value, fg: [f32; 4], bg: [f32; 4]) -> Result<Fill> {
     let view = source_view(f);
     let edited = apply_stop_to(&view, f, p, fg, bg)?;
-    Ok(source::rebake(edited, &view, f))
+    Ok(source::rebake_layer(edited, &view, f))
 }
 
 /// [`apply_stop`] on `view`; `rendered` is the fill as it renders, which a new stop takes its
@@ -1121,6 +1121,10 @@ mod gradient_fill_method_tests;
 #[cfg(test)]
 #[path = "gradient_fill_mode_refusal_tests.rs"]
 mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_smooth_transparency_tests.rs"]
+mod gradient_fill_smooth_transparency_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_history_names_tests.rs"]
