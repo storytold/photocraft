@@ -372,14 +372,21 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         PathEdit::BendSegment { segment, t, by, .. } if moved(by.x, by.y) => {
             command_ask(app, r, tool, "path.bendSegment", json!({"subpath": segment.subpath, "knot": segment.knot, "t": t, "move": [by.x, by.y]}));
         }
-        PathEdit::Convert { knot, out, .. } => {
+        PathEdit::Convert { knot, by, out, .. } => {
             let mut params = json!({"subpath": knot.subpath, "knot": knot.knot});
             if let Some(out) = out {
-                let out = if lock { shift_lock(app, r, *knot, *out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(*out) } else { *out };
+                // Space moved the anchor by `by` during the drag, and `out` includes that move; the lock is about the
+                // anchor where the document has it.
+                let from = *out - *by;
+                let locked = if lock { shift_lock(app, r, *knot, from, crate::stroke_constraint::handle_step_keep_x) } else { None };
+                let out = locked.map_or(*out, |p| p + *by);
                 params["out"] = json!([out.x, out.y]);
             }
             if convert_tool {
                 params["stepName"] = json!("Change Anchor Point");
+            }
+            if moved(by.x, by.y) {
+                params["move"] = json!([by.x, by.y]);
             }
             command(app, r, "path.convertPoint", params);
         }

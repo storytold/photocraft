@@ -11,6 +11,8 @@
 //! framework turns every ⇧ handle drag itself (a diagonal keeping the SHORTER offset), so the
 //! Convert Point handle lock reads the pointer's own move instead of the turned handle.
 
+use craft::keymap::{Key, Mods};
+use craft::ui::runtime::windows::{Released, WindowHost};
 use egui::Modifiers;
 use photocraft_geom::Point;
 use serde_json::json;
@@ -249,4 +251,29 @@ fn direct_selection_shift_handle_drag_keeps_todays_turn() {
     assert!(close(k.in_ctrl, p(622.0, 528.0)), "the dragged handle takes the framework's turn: {k:?}");
     assert!(close(k.out_ctrl, p(700.0, 450.0)), "the retracted other handle stays put: {k:?}");
     assert!(k.smooth, "and the point stays smooth: {k:?}");
+}
+
+/// #33377: Space held during the drag moves the anchor with its handles, in the same step.
+#[test]
+fn space_during_the_drag_moves_the_anchor_with_its_handles() {
+    let mut app = app(Tool::ConvertPoint);
+    let before = work(&app);
+    let n = steps(&app);
+    testing::press(&mut app, [300.0, 300.0], Modifiers::NONE);
+    testing::move_to(&mut app, [350.0, 330.0], Modifiers::NONE);
+    let window = WindowHost::of(&testing::ctx(&app));
+    window.inject_key(egui::ViewportId::ROOT, Key::Space, Mods::NONE, true);
+    testing::frame(&mut app);
+    testing::move_to(&mut app, [350.0, 370.0], Modifiers::NONE);
+    window.inject_release(egui::ViewportId::ROOT, None, Released::Key(Key::Space));
+    testing::frame(&mut app);
+    testing::move_to(&mut app, [360.0, 370.0], Modifiers::NONE);
+    testing::release(&mut app, [360.0, 370.0], Modifiers::NONE);
+    window.end_injection();
+    let k = knot(&app, 0, 1);
+    assert!(close(k.anchor, p(300.0, 340.0)) && close(k.out_ctrl, p(360.0, 370.0)) && close(k.in_ctrl, p(240.0, 310.0)) && k.smooth, "{k:?}");
+    let entries = app.session.active().unwrap().history.entries();
+    assert_eq!((entries.len(), entries.last().map(String::as_str)), (n + 1, Some("Change Anchor Point")));
+    assert!(app.session.undo());
+    assert_eq!(work(&app), before);
 }
