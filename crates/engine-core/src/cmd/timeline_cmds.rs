@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use photocraft_doc::Timeline;
+use photocraft_doc::{ColorMode, Timeline};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -18,6 +18,15 @@ const MAX_FPS: f32 = 1000.0;
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
+}
+
+/// A timeline gives every layer a track, and documents in these modes hold no layers (#32230).
+fn can_create(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document")?.doc.mode {
+        ColorMode::Indexed => Err("Create Video Timeline is unavailable in Indexed Color mode".into()),
+        ColorMode::Bitmap => Err("Create Video Timeline is unavailable in Bitmap mode".into()),
+        _ => Ok(()),
+    }
 }
 
 fn has_timeline(s: &Session) -> std::result::Result<(), String> {
@@ -209,7 +218,7 @@ macro_rules! spec {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        spec!("timeline.create", "Create Video Timeline", r#"{duration?:150, fps?:30} → {timeline}"#, has_doc, |s, p| create(s, p)),
+        spec!("timeline.create", "Create Video Timeline", r#"{duration?:150, fps?:30} → {timeline}"#, can_create, |s, p| create(s, p)),
         spec!("timeline.delete", "Delete Timeline", "{} → {timeline:null}", has_timeline, |s, _| delete(s)),
         spec!("timeline.setFrame", "Go to Frame", r#"{frame} → {timeline}"#, has_timeline, |s, p| set_frame(s, p)),
         spec!("timeline.nextFrame", "Next Frame", "{} → {timeline}", has_timeline, |s, _| step(s, 1)),
@@ -226,6 +235,9 @@ mod default_length_tests;
 #[cfg(test)]
 #[path = "timeline_layer_tracks_tests.rs"]
 mod layer_tracks_tests;
+#[cfg(test)]
+#[path = "timeline_modes_tests.rs"]
+mod modes_tests;
 
 #[cfg(test)]
 #[path = "timeline_frame_rate_tests.rs"]
