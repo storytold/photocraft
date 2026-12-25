@@ -693,6 +693,31 @@ fn a_rewrite_with_its_time_put_back_is_not_a_move() {
     assert!(released(&app, app.raw_shelf[0].raw.document));
 }
 
+/// The same, where the other content develops to the same picture: the thumbnail does not tell them apart.
+#[cfg(unix)]
+#[test]
+fn a_rewrite_that_looks_the_same_is_not_a_move() {
+    use std::io::Write;
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    let folder = Folder::new("same-look");
+    let take = |n: u8| [dng.as_slice(), &[n; 16]].concat();
+    let paths: Vec<String> = (0..6).map(|i| folder.write(&format!("IMG_{i:04}.nef"), &take(1))).collect();
+    for path in &paths {
+        app.open_file(path, &take(1)).unwrap();
+    }
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    show(&mut app, &ctx, &[1, 2, 3]);
+    let modified = std::fs::metadata(&paths[0]).unwrap().modified().unwrap();
+    let mut file = std::fs::File::options().write(true).truncate(true).open(&paths[0]).unwrap();
+    file.write_all(&take(2)).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    show(&mut app, &ctx, &[0]);
+    assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
+    assert!(released(&app, app.raw_shelf[0].raw.document));
+}
+
 /// Open develops over nothing done to a raw's document while it waited without its pixels, and saves nothing first.
 #[test]
 fn open_refuses_a_raw_whose_document_was_changed_while_it_waited() {

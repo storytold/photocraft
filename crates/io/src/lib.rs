@@ -308,6 +308,63 @@ impl FileIdentity {
     }
 }
 
+/// BLAKE3 of a file's content.
+pub type ContentDigest = [u8; 32];
+
+/// The digest of `bytes`.
+pub fn content_digest(bytes: &[u8]) -> ContentDigest {
+    *blake3::hash(bytes).as_bytes()
+}
+
+/// The file a document was opened from, as its open read it: which file it was, and what it held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedFile {
+    pub identity: FileIdentity,
+    pub content: ContentDigest,
+}
+
+impl OpenedFile {
+    /// The file `path` leads to now, when it holds `bytes`: for bytes read from it earlier, which another file may have
+    /// taken the place of since. `None` when it holds anything else, or changes while it is read.
+    pub fn holding(path: &std::path::Path, bytes: &[u8]) -> Option<Self> {
+        let content = content_digest(bytes);
+        let (identity, now) = Self::digest(path).ok()??;
+        (now == content).then_some(Self { identity, content })
+    }
+
+    /// Whether the file `path` leads to now is this one with the same content. A change of its change time alone (Unix:
+    /// a second name, other permissions, or a rewrite with the modification time put back) is settled by reading it.
+    pub fn is_at(&self, path: &std::path::Path) -> std::io::Result<bool> {
+        let now = FileIdentity::of_path(path)?;
+        if now == self.identity {
+            return Ok(true);
+        }
+        Ok(self.identity.only_change_time_differs(&now) && Self::digest(path)?.is_some_and(|(read, content)| read == now && content == self.content))
+    }
+
+    /// The identity and content of the file `path` leads to, both from one handle; `None` when it changes meanwhile.
+    fn digest(path: &std::path::Path) -> std::io::Result<Option<(FileIdentity, ContentDigest)>> {
+        // Not opened when it is a pipe or a device, which might never end.
+        if !std::fs::metadata(path)?.is_file() {
+            return Ok(None);
+        }
+        let mut file = std::fs::File::open(path)?;
+        let identity = FileIdentity::of_handle(&file)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut chunk = vec![0; 1 << 16];
+        loop {
+            match std::io::Read::read(&mut file, &mut chunk) {
+                Ok(0) => break,
+                Ok(read) => hasher.update(chunk.get(..read).unwrap_or_default()),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+        }
+        let content = *hasher.finalize().as_bytes();
+        Ok((FileIdentity::of_handle(&file)? == identity).then_some((identity, content)))
+    }
+}
+
 /// Metadata handle pinned to the physical file an ordinary Windows save wrote.
 #[cfg(windows)]
 pub struct FilePublication {
@@ -984,7 +1041,23 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
-    import_verified_file(name, path, expected, None, opts, ctl, identity_out)
+    import_verified_file(name, path, expected, None, opts, ctl, identity_out, &mut None)
+}
+
+/// [`import_file_for_open_verified`] that also gives the digest of the bytes a raw was developed from, when
+/// [`ImportOptions::keep_raw`] asks for what its dialog needs.
+#[cfg(any(unix, windows))]
+#[allow(clippy::too_many_arguments)]
+pub fn import_file_for_open_digested(
+    name: &str,
+    path: &std::path::Path,
+    expected: Option<&FileIdentity>,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    identity_out: &mut Option<FileIdentity>,
+    digest_out: &mut Option<ContentDigest>,
+) -> Result<(ImportResult, bool), IoError> {
+    import_verified_file(name, path, expected, None, opts, ctl, identity_out, digest_out)
 }
 
 /// Opens the claimed file with the native document decoder. The claim must include the Windows
@@ -1001,10 +1074,11 @@ pub fn import_claimed_native_document(
     if claim.windows_file_id.is_none() {
         return Err(IoError::SourceChanged);
     }
-    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None)
+    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None, &mut None)
 }
 
 #[cfg(any(unix, windows))]
+#[allow(clippy::too_many_arguments)]
 fn import_verified_file(
     name: &str,
     path: &std::path::Path,
@@ -1013,6 +1087,7 @@ fn import_verified_file(
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
+    raw_digest: &mut Option<ContentDigest>,
 ) -> Result<(ImportResult, bool), IoError> {
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -1065,6 +1140,9 @@ fn import_verified_file(
             Some(result) => Ok((result, false)),
             None => {
                 let bytes = photocraft_format::read::read_all(&mut file, craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
+                if opts.keep_raw && raw::is_raw(&bytes) {
+                    *raw_digest = Some(*blake3::hash(&bytes).as_bytes());
+                }
                 import_for_open_with(name, &bytes, opts, ctl)
             }
         }
