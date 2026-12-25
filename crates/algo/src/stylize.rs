@@ -57,8 +57,9 @@ pub(crate) fn desaturate(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     res
 }
 
-/// Mosaic cells anchored at the bounds' origin; each cell becomes its
-/// (premultiplied) average over the part inside the bounds.
+/// Mosaic cells anchored at the canvas origin: each cell becomes its (premultiplied) average over
+/// the part of the cell inside the canvas. A selection only masks the output (#31132): a cell
+/// partly selected takes the mean of the whole cell.
 pub(crate) fn mosaic(src: &Image, out: Rect, ctx: &Ctx, cell: f32) -> Vec<f32> {
     let n = src.ch;
     let width = out.width() as usize;

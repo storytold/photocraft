@@ -723,13 +723,15 @@ impl FilterParams {
     }
 
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers), or limits its working area to the canvas (Average). The output
-    /// area is still clipped to the selection; Average also weights its mean by that coverage.
+    /// (Clouds, Fibers, Mosaic, #31132), or limits its working area to the canvas (Average). The
+    /// output area is still clipped to the selection; Average also weights its mean by that
+    /// coverage, and Mosaic averages whole canvas-anchored cells.
     pub fn sizes_by_canvas(&self) -> bool {
         matches!(
             self,
             FilterParams::Clouds { .. }
                 | FilterParams::Fibers { .. }
+                | FilterParams::Mosaic { .. }
                 | FilterParams::SetAlpha { .. }
                 | FilterParams::AlphaCurve { .. }
                 | FilterParams::AlphaToColor
