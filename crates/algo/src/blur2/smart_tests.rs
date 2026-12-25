@@ -1,4 +1,4 @@
-//! The pre-#7921 Smart Blur (every neighbour read per channel through `Image::get`) stays as an
+//! The per-channel Smart Blur (every neighbour read through `Image::get`) stays as an
 //! exact oracle: the offset fast path must give the same bits for every mode, depth and layout.
 use super::{BlurQuality, Ctx, Image, MAXC, Rect, SmartBlurMode, native, ncol, smart_blur, unpremul_px, xy};
 use photocraft_color::ColorMode;
@@ -17,8 +17,8 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
     };
     let stride = ((ri + target - 1) / target).max(1);
     let offs: Vec<(i32, i32)> = (-ri..=ri)
-        .step_by(stride as usize)
-        .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
+        .flat_map(|dy| (-ri..=ri).map(move |dx| (dx, dy)))
+        .filter(|(dx, dy)| dx % stride == 0 && dy % stride == 0)
         .filter(|(dx, dy)| ((dx * dx + dy * dy) as f32) <= r * r + 0.5)
         .collect();
     let white = native(ctx, [1.0, 1.0, 1.0, 1.0]);
@@ -97,6 +97,23 @@ fn exact(a: &[f32], b: &[f32], what: &str) {
     assert_eq!(a.len(), b.len(), "{what}");
     for (i, (a, b)) in a.iter().zip(b).enumerate() {
         assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()), "{what}: sample {i}: {a} != {b}");
+    }
+}
+
+#[test]
+fn coarse_smart_blur_keeps_the_midpoint_of_a_ramp() {
+    let rect = Rect::new(-25, -25, 26, 26);
+    let ctx = Ctx { bounds: rect, mode: ColorMode::Multichannel, alpha: false };
+    let out = Rect::new(0, 0, 1, 1);
+    // Every neighbour passes the threshold. Opposite offsets should cancel even
+    // when the radius is not divisible by the sampling stride.
+    for slope in [-3, 3] {
+        let data = (-25..=25).flat_map(|_| (-25..=25).map(|x| (128 + x * slope) as f32 / 255.0)).collect();
+        let src = Image { rect, ch: 1, data };
+        for quality in [BlurQuality::Low, BlurQuality::Medium, BlurQuality::High] {
+            let mid = smart_blur(&src, out, &ctx, 25.0, 90.0, quality, SmartBlurMode::Normal)[0];
+            assert_eq!((mid * 255.0).round(), 128.0, "{quality:?}, slope {slope}");
+        }
     }
 }
 

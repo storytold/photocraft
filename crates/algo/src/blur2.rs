@@ -207,10 +207,13 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
     let stride = ((ri + target - 1) / target).max(1);
     let win = src.rect;
     let ww = win.width() as isize;
+    // Anchor the grid at the centre. Starting at -ri biases the mean towards
+    // one side when the stride does not divide the radius.
+    let extent = ri / stride * stride;
     // Each offset with its distance in samples within the window.
-    let offs: Vec<(i32, i32, isize)> = (-ri..=ri)
+    let offs: Vec<(i32, i32, isize)> = (-extent..=extent)
         .step_by(stride as usize)
-        .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
+        .flat_map(|dy| (-extent..=extent).step_by(stride as usize).map(move |dx| (dx, dy)))
         .filter(|(dx, dy)| ((dx * dx + dy * dy) as f32) <= r * r + 0.5)
         .map(|(dx, dy)| (dx, dy, (dy as isize * ww + dx as isize) * n as isize))
         .collect();
