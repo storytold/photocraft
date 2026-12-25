@@ -932,10 +932,26 @@ fn web_picked(answer: Option<FileDialogAnswer>) -> Picked {
     }
 }
 
-/// Whether `dir` is a folder on disk. The web has no file system, so nothing is remembered there.
+/// How long a command waits to hear whether the folder its dialog would start in exists.
+#[cfg(not(target_arch = "wasm32"))]
+const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether `dir` is a folder on disk. One that doesn't answer within [`FOLDER_WAIT`] counts as gone:
+/// Windows takes about 21 s to give up on a network share that is off, and this runs on the UI
+/// thread. The web has no file system, so nothing is remembered there.
 #[cfg(not(target_arch = "wasm32"))]
 fn folder_exists(dir: &Path) -> bool {
-    dir.is_dir()
+    let dir = dir.to_path_buf();
+    answers_yes_within(FOLDER_WAIT, move || dir.is_dir())
+}
+
+/// Whether `ask`, run on a thread of its own, says yes within `limit`. One still asking is left to
+/// finish by itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn answers_yes_within(limit: std::time::Duration, ask: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (answer, answered) = std::sync::mpsc::channel();
+    let asking = std::thread::Builder::new().name("start-folder-check".into()).spawn(move || answer.send(ask()));
+    asking.is_ok() && answered.recv_timeout(limit).unwrap_or(false)
 }
 
 #[cfg(target_arch = "wasm32")]
