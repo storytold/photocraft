@@ -411,3 +411,37 @@ fn a_duotone_pdf_jpeg_page_shows_the_inks() {
     let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(warnings.iter().any(|w| w.contains("Duotone (2 inks) written as RGB")), "{warnings:?}");
 }
+
+/// The JPEG page is one 8-bit RGB page, so a comp it would change is written as with ZIP encoding, and the run says so.
+/// A CMYK comp keeps its four channels and its profile.
+#[test]
+fn a_cmyk_comp_with_jpeg_encoding_keeps_its_colours_and_profile() {
+    let mut s = session();
+    s.execute("image.mode.cmyk", json!({})).unwrap();
+    let profile = s.active().unwrap().doc.icc_profile.clone().expect("a CMYK profile");
+    let dir = out_dir();
+    let r =
+        s.execute("file.export.layerCompsToFiles", json!({"dir": dir.0.to_string_lossy(), "format": "pdf", "encoding": "jpeg", "iccProfile": true})).unwrap();
+    let pdf = std::fs::read(r["files"][0].as_str().unwrap()).unwrap();
+    assert!(!contains(&pdf, b"/DCTDecode") && contains(&pdf, b"/N 4 /Alternate"), "a CMYK page");
+    // The PDF writer compresses its streams; the JPEG page writer doesn't.
+    let mut icc = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(pdf_icc(&pdf).expect("a profile")), &mut icc).unwrap();
+    assert!(icc == *profile, "the document's profile");
+    assert!(r["warnings"].to_string().contains("ZIP encoding"), "{r}");
+}
+
+#[test]
+fn an_artboard_comp_with_jpeg_encoding_keeps_its_pages() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 24})).unwrap();
+    for x in [0, 32] {
+        s.execute("layer.new.artboard", json!({"x": x, "y": 0, "width": 24, "height": 24})).unwrap();
+    }
+    s.execute("layerComp.new", json!({"name": "Boards"})).unwrap();
+    let dir = out_dir();
+    let r = s.execute("file.export.layerCompsToFiles", json!({"dir": dir.0.to_string_lossy(), "format": "pdf", "encoding": "jpeg"})).unwrap();
+    let pdf = std::fs::read(r["files"][0].as_str().unwrap()).unwrap();
+    assert_eq!(pdf.windows(14).filter(|w| *w == b"/Subtype /Imag").count(), 2, "one page image for each artboard");
+    assert!(r["warnings"].to_string().contains("ZIP encoding"), "{r}");
+}

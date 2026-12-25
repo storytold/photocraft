@@ -1487,6 +1487,17 @@ pub(crate) fn batch_error_action(app: &mut PhotocraftApp, ctx: &egui::Context, i
     }
 }
 
+/// Layer Comps to Files' recorded step has rows for the params it holds: the schema form would send every other option
+/// at a made-up default, and can't read a Destination. It remembers nothing, so the dialog keeps its own settings.
+pub(crate) fn layer_comps_recorded_editor(app: &mut PhotocraftApp, title: &str, values: &Value) -> DialogId {
+    let step = values.as_object().cloned().unwrap_or_default();
+    let (rows, fields) = layer_comps_export_options::recorded(&step);
+    let title = crate::dialogs::filter_dialog::title_of(title);
+    open_form_values(app, LAYER_COMPS_TO_FILES, fields, Value::Null, false, move |fields: &mut DialogFields| {
+        ParamDialog::command(LAYER_COMPS_TO_FILES, title.clone(), rows.clone()).values(Bind::bound(fields))
+    })
+}
+
 /// Batch's recorded step uses the same rows as its interactive form, not the engine schema; the recorded
 /// settings that form has no row for ride along unchanged.
 pub(crate) fn batch_recorded_editor(app: &mut PhotocraftApp, title: &str, values: &Value) -> Result<DialogId, String> {

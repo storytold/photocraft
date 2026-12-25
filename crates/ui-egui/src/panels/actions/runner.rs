@@ -163,12 +163,15 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
 }
 
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
-/// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
+/// command, Batch and Layer Comps to Files open on `values`; the other editors take theirs from
+/// [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
         crate::dialogs::conditional_mode_change_dialog::open_recorded(app, values)
     } else if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
+    } else if command == crate::menus::view_cmds::dialogs::LAYER_COMPS_TO_FILES {
+        Ok(crate::menus::view_cmds::dialogs::layer_comps_recorded_editor(app, &label_of(command), values))
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if crate::filter_dialog::has_dialog(command)

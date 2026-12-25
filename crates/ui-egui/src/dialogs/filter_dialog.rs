@@ -873,7 +873,7 @@ fn captured_target(app: &PhotocraftApp, command: &str, spec_dialog: bool) -> Opt
 }
 
 /// `value` as the field of `param`, when the row can hold it.
-fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
+pub(crate) fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
     let field = match &param.kind {
         ParamKind::Color { .. } => FieldValue::Color(crate::color_picker_ui::parse_hex(value.as_str()?)?),
         ParamKind::Bool { .. } => FieldValue::Bool(value.as_bool()?),
@@ -894,7 +894,7 @@ fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
 
 /// Writes the JSON `values` into `fields`: a key with a row as that row's field, any other key
 /// (a plug-in id, the formatting a warp edits) as it is, so it reaches the command.
-fn overlay(params: &[Param], values: &Map<String, Value>, fields: &mut DialogFields) {
+pub(crate) fn overlay(params: &[Param], values: &Map<String, Value>, fields: &mut DialogFields) {
     for (key, value) in values {
         let field = match params.iter().find(|p| p.key == *key) {
             Some(param) => field_for(param, value),
@@ -1507,7 +1507,12 @@ fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
     // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy); Layer Comps to
     // Files also for a PDF, whose JPEG encoding takes it (#13949).
     let format = map.get("format").and_then(Value::as_str);
-    let takes_quality = format == Some("jpg") || (command == "file.export.layerCompsToFiles" && format == Some("pdf"));
+    let takes_quality = if command == "file.export.layerCompsToFiles" {
+        // A recorded step may spell the type as the command also takes it (`jpeg`, `.PDF`).
+        format.is_some_and(|f| matches!(f.trim_start_matches('.').to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "pdf"))
+    } else {
+        format == Some("jpg")
+    };
     if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && !takes_quality {
         map.remove("quality");
     }

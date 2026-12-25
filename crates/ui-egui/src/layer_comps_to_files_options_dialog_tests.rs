@@ -315,3 +315,31 @@ fn a_typed_quality_past_the_top_is_12_and_a_non_number_keeps_the_value() {
     type_quality(&mut h, "99");
     assert_eq!(sent(&h, dialog)["quality"], json!(12.0), "past the top lands on 12");
 }
+
+/// The editor of a recorded step (Record Again, and playback with the step's dialog on) opens on the step's own params:
+/// OK runs it, and sends no option the step did not record at some default of the editor's.
+#[test]
+fn a_recorded_steps_editor_runs_and_sends_only_what_was_recorded() {
+    for step in [json!({"format": "png24"}), json!({"format": "bmp"}), json!({"format": "bmp", "bmpBits": 32}), json!({"format": "jpeg", "quality": 3})] {
+        let mut h = harness();
+        h.state_mut().run("layerComp.new", json!({"name": "Other"})).unwrap();
+        let first = h.state().session.active().unwrap().doc.layer_comps[0].id;
+        let (t, dir) = tmp();
+        let mut recorded = step.clone();
+        recorded["dir"] = json!(dir);
+        recorded["comps"] = json!([first]);
+        let dialog = crate::panels::actions::open_recorded_editor(h.state_mut(), COMPS, &recorded).unwrap();
+        h.run_steps(4);
+        let form = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(dialog).unwrap();
+        let mut sent = crate::filter_dialog::command_params(COMPS, form.fields());
+        // A quality comes back as a fraction.
+        if let Some(quality) = sent.get("quality").and_then(Value::as_f64) {
+            assert_eq!(quality, 3.0, "{step}");
+            sent["quality"] = json!(3);
+        }
+        assert_eq!(sent, recorded, "{step}");
+        crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+        h.run_steps(4);
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1, "{step}: the recorded comp's file is written");
+    }
+}

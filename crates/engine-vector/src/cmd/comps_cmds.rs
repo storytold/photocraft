@@ -7,7 +7,7 @@
 //! `"comp": id | name` and default to the comp applied (or created) last.
 
 use photocraft_doc::comps::{capture_states, layer_position, next_comp_id};
-use photocraft_doc::{CompAppearance, CompLayerState, Document, LayerComp, LayerId};
+use photocraft_doc::{ColorMode, CompAppearance, CompLayerState, Document, LayerComp, LayerId};
 use photocraft_engine_core::artboard_cmds;
 use serde_json::{Value, json};
 
@@ -551,16 +551,30 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         options.apply(&mut one, ext);
         let path = join(&dir, name);
         let warned = match png_kind {
-            // PDF with JPEG encoding: one JPEG page, flattened over white. ZIP encoding, or none given, is the PDF writer's
-            // lossless page, as before.
-            // That page holds no spot plates: a document with some is told so.
-            PngKind::Plain if ext == "pdf" && pdf_jpeg == Some(true) => {
-                let mut warned = artboard_cmds::write_jpeg_pdf(&one, &path, save.quality.unwrap_or(PDF_JPEG_QUALITY), save.embed_icc == Some(true), cmd)?;
-                if one.channels.iter().any(|ch| ch.spot.is_some()) {
-                    warned.push("spot channels not written: a PDF with JPEG encoding holds no spot plates".to_owned());
+            // PDF with JPEG encoding: one 8-bit RGB JPEG page, flattened over white. ZIP encoding, or none given, is the PDF
+            // writer's lossless page, as before, and so is a comp the JPEG page would change ([`kept_by_the_pdf_writer`]).
+            // The JPEG page holds no spot plates: a document with some is told so.
+            PngKind::Plain if ext == "pdf" && pdf_jpeg == Some(true) => match kept_by_the_pdf_writer(&one) {
+                Some(kept) => {
+                    let mut warned = save_doc(&one, &path, save)?;
+                    warned.push(format!("written with ZIP encoding, not JPEG, to keep {kept}"));
+                    warned
                 }
-                warned
-            }
+                None => {
+                    let mut warned = artboard_cmds::write_jpeg_pdf(&one, &path, save.quality.unwrap_or(PDF_JPEG_QUALITY), save.embed_icc == Some(true), cmd)?;
+                    // The modes the PDF writer does not take. Duotone's warning comes from the page writer.
+                    if !matches!(one.mode, ColorMode::Rgb | ColorMode::Duotone) {
+                        warned.push(format!("{:?} written as RGB", one.mode));
+                    }
+                    if one.has_artboards() {
+                        warned.push("artboards written as one page: a PDF with JPEG encoding holds one page".to_owned());
+                    }
+                    if one.channels.iter().any(|ch| ch.spot.is_some()) {
+                        warned.push("spot channels not written: a PDF with JPEG encoding holds no spot plates".to_owned());
+                    }
+                    warned
+                }
+            },
             PngKind::Plain => save_doc(&one, &path, save)?,
             // The PNG-8 writer does not interlace; say so, as Artboards to Files does.
             PngKind::Indexed => {
@@ -587,6 +601,18 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The JPEG quality of a Layer Comps to Files PDF with JPEG encoding when the params give none: the dialog's default.
 const PDF_JPEG_QUALITY: f64 = 8.0;
+
+/// What of `doc` a PDF's JPEG page (one 8-bit RGB page) would change and the PDF writer keeps; `None` when there is
+/// nothing, or the PDF writer does not take the document's mode.
+fn kept_by_the_pdf_writer(doc: &Document) -> Option<&'static str> {
+    match doc.mode {
+        ColorMode::Cmyk => Some("the CMYK colours"),
+        ColorMode::Grayscale => Some("the grayscale page"),
+        ColorMode::Multichannel => Some("the channels"),
+        ColorMode::Rgb if doc.has_artboards() => Some("a page for each artboard"),
+        _ => None,
+    }
+}
 
 /// The folder Layer Comps to Files writes to (#13953): `dir` (or `output`), which must be given and exist. The folder is
 /// not created, and the checks come before anything is written.
@@ -713,7 +739,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the last applied comp, or the first comp if none was applied),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12? (JPEG, and PDF with JPEG encoding (default 8); a number outside 0..12 is clamped, anything else is an error that writes nothing),"iccProfile":bool? (Include ICC Profile; true embeds the document's profile, or the working profile of an untagged RGB or Gray document, in every type that holds one, PSD, PNG-8 and PDF included; false embeds none; unset, as before: flat files embed one, a PSD and a PDF only when tagged, PNG-8 and a PDF with JPEG encoding none),"bmpBits":24|32? (BMP depth: 24 composites transparent areas over white, 32 keeps alpha; 16 is not supported and is an error; unset, 32 with transparency, else 24),"tgaBits":24|32? (Targa depth, as bmpBits),"tiffCompression":"none|lzw|zip"? ("jpeg" is not supported yet and is an error; unset, none),"transparency":bool=true (PNG-8, PNG-24 and PNG: false composites over white, no alpha),"pngInterlaced":bool=false (PNG-24 and PNG: Adam7 interlacing, except for a PNG too big to hold whole, which is written without it with a warning; PNG-8 is written without it, with a warning),"maximizeCompatibility":bool? (PSD: write the merged image; unset, the File Handling preference),"encoding":"jpeg|zip"? (PDF: jpeg writes one JPEG page flattened over white at the document's resolution, without spot plates (a warning when the document has spot channels); zip, or unset, the lossless page as before),"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>") (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the last applied comp, or the first comp if none was applied),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12? (JPEG, and PDF with JPEG encoding (default 8); a number outside 0..12 is clamped, anything else is an error that writes nothing),"iccProfile":bool? (Include ICC Profile; true embeds the document's profile, or the working profile of an untagged RGB or Gray document, in every type that holds one, PSD, PNG-8 and PDF included; false embeds none; unset, as before: flat files embed one, a PSD and a PDF only when tagged, PNG-8 and a PDF with JPEG encoding none),"bmpBits":24|32? (BMP depth: 24 composites transparent areas over white, 32 keeps alpha; 16 is not supported and is an error; unset, 32 with transparency, else 24),"tgaBits":24|32? (Targa depth, as bmpBits),"tiffCompression":"none|lzw|zip"? ("jpeg" is not supported yet and is an error; unset, none),"transparency":bool=true (PNG-8, PNG-24 and PNG: false composites over white, no alpha),"pngInterlaced":bool=false (PNG-24 and PNG: Adam7 interlacing, except for a PNG too big to hold whole, which is written without it with a warning; PNG-8 is written without it, with a warning),"maximizeCompatibility":bool? (PSD: write the merged image; unset, the File Handling preference),"encoding":"jpeg|zip"? (PDF: jpeg writes one JPEG page flattened over white at the document's resolution, without spot plates (a warning when the document has spot channels); a CMYK, Grayscale or Multichannel comp, or an RGB one with artboards, is written as with zip instead, with a warning; a Lab, Indexed or Bitmap one is written as RGB, with a warning; zip, or unset, the lossless page as before),"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>") (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),

@@ -1552,6 +1552,8 @@ pub fn write_png8(one: &Document, path: &str, embed_icc: bool, cmd: &str) -> Res
 /// `embed_icc` the page keeps the document's colours and the PDF holds their profile (ICCBased). Without, the page is
 /// untagged DeviceRGB, which viewers read as sRGB: a tagged document's colours are converted to sRGB first. A Duotone
 /// document's page shows its inks, written as RGB as the flat exporter writes it; the returned warnings say so.
+/// The page is one 8-bit RGB page: Layer Comps to Files sends a CMYK, Grayscale or Multichannel document, and an RGB one
+/// with artboards, to the PDF writer instead.
 pub fn write_jpeg_pdf(one: &Document, path: &str, quality: f64, embed_icc: bool, cmd: &str) -> Result<Vec<String>> {
     let guard = ScratchGuard::new(one)?;
     let save = SaveOpts { quality: Some(quality), embed_icc: Some(false), ..SaveOpts::default() };
