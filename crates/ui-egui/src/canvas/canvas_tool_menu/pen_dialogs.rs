@@ -344,7 +344,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
 /// A new selection is the History step Selection Change. The combining operations keep the
 /// engine's Make Selection (not measured). Only a step this run added is renamed: `revision` is from
 /// before it.
-fn name_make_selection_step(app: &mut PhotocraftApp, params: &Value, revision: Option<u64>) {
+pub(crate) fn name_make_selection_step(app: &mut PhotocraftApp, params: &Value, revision: Option<u64>) {
     if params.get("mode").and_then(Value::as_str).is_some_and(|m| m != "replace") {
         return;
     }

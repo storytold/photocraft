@@ -84,7 +84,10 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
     if active_path_is_saved(app) {
         p.insert("saved".into(), json!(true));
     }
-    let r = app.run("path.toSelection", Value::Object(p))?;
+    let params = Value::Object(p);
+    let revision = app.session.active().map(|st| st.revision);
+    let r = app.run("path.toSelection", params.clone())?;
+    crate::canvas_tool_menu::pen_dialogs::name_make_selection_step(app, &params, revision);
     deselect_loaded_path(app, &name);
     Ok(r)
 }
