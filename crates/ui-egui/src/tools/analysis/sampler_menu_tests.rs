@@ -25,10 +25,11 @@ fn samplers(app: &PhotocraftApp) -> Vec<[f64; 2]> {
     app.session.active().unwrap().color_samplers.clone()
 }
 
-/// The mouse opens the same ordered menu the control channel sees, and only a hit can be deleted.
+/// The mouse opens the same ordered menu the control channel sees, and its rows act on a hit only: a readout row
+/// sets that sampler's mode (#11735), Delete removes it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_sampler_menu_only_deletes_the_point_under_the_pointer() {
+fn the_sampler_menu_only_acts_on_the_point_under_the_pointer() {
     use crate::canvas::testing::{control, key};
 
     let (mut app, _) = app();
@@ -58,6 +59,16 @@ fn the_sampler_menu_only_deletes_the_point_under_the_pointer() {
 
     for ((x, y), can_delete) in [((70.0, 40.0), false), ((120.0, 60.0), true)] {
         right_click(&mut app, x, y);
+        let reply = control(&mut app, "ui.context.choose", json!({"id": "colorSampler.readout.gray16"}));
+        assert_eq!(reply["ok"], can_delete, "right-click at ({x}, {y}): {reply}");
+        if !can_delete {
+            key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        }
+        let list = app.run("view.colorSamplers.list", json!({})).unwrap();
+        let modes: Vec<_> = list["samplers"].as_array().unwrap().iter().map(|p| (p["mode"].as_str().unwrap(), p["range"].as_u64())).collect();
+        assert_eq!(modes, [("actual", Some(8)), (if can_delete { "gray" } else { "actual" }, Some(8)), ("actual", Some(8))]);
+
+        right_click(&mut app, x, y);
         assert_eq!(samplers(&app), before, "a right-click never places a sampler");
         let inspected = control(&mut app, "ui.inspect", json!({}));
         let rows = inspected.pointer("/result/canvasToolMenu/entries").and_then(serde_json::Value::as_array).expect("the open sampler menu");
@@ -65,7 +76,7 @@ fn the_sampler_menu_only_deletes_the_point_under_the_pointer() {
             rows.iter().map(|row| if row["separator"] == true { None } else { Some(row["id"].as_str().expect("expected a menu item id")) }).collect();
         assert_eq!(order, expected_rows);
         let enabled: Vec<_> = rows.iter().filter(|row| row["enabled"] == true).map(|row| row["id"].as_str().unwrap()).collect();
-        let expected_enabled: &[&str] = if can_delete { &[SAMPLER_DELETE] } else { &[] };
+        let expected_enabled: Vec<&str> = if can_delete { expected_rows.iter().flatten().copied().collect() } else { Vec::new() };
         assert_eq!(enabled, expected_enabled, "right-click at ({x}, {y})");
 
         let reply = control(&mut app, "ui.context.choose", json!({"id": SAMPLER_DELETE}));
@@ -113,6 +124,31 @@ fn delete_never_removes_another_sampler_after_the_list_changes_under_the_menu() 
     crate::canvas_tool_menu::close_stale(&mut app);
     crate::canvas_tool_menu::choose(&mut app, &ctx, SAMPLER_DELETE);
     assert_eq!(samplers(&app).len(), 2, "another document's sampler is not deleted");
+}
+
+/// A perspective crop that drops the menu's sampler leaves another one at its index and spot: still not this menu's
+/// sampler, so no readout row or Delete acts on it.
+#[test]
+fn a_readout_row_never_changes_another_sampler_that_took_the_menus_index_and_spot() {
+    let (mut app, ctx) = app();
+    app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
+    for x in [5, 55] {
+        app.run("view.colorSamplers.add", json!({"x": x, "y": 5})).unwrap();
+    }
+    right_click(&mut app, 5.0, 5.0);
+    assert_eq!(app.ui.canvas_tool_menu.as_ref().and_then(|m| m.sampler), Some(0));
+    let original_menu = app.ui.canvas_tool_menu.clone().unwrap();
+    assert!(crate::canvas_tool_menu::entry_enabled(&app, &original_menu, "colorSampler.readout.hsl"));
+    app.run("image.perspectiveCrop", json!({"corners": [[50, 0], [100, 0], [100, 100], [50, 100]]})).unwrap();
+    assert_eq!(samplers(&app), [[5.5, 5.5]], "the other sampler stands where the first did");
+    for row in ["colorSampler.readout.hsl", SAMPLER_DELETE] {
+        assert!(!crate::canvas_tool_menu::entry_enabled(&app, &original_menu, row), "{row}");
+    }
+    crate::canvas_tool_menu::close_stale(&mut app);
+    assert!(app.ui.canvas_tool_menu.is_none(), "the menu closes");
+    crate::canvas_tool_menu::choose(&mut app, &ctx, "colorSampler.readout.hsl");
+    let listed = app.run("view.colorSamplers.list", json!({})).unwrap();
+    assert_eq!(listed["samplers"][0]["mode"], "actual", "the kept sampler's readout is not changed");
 }
 
 /// A stale index, a non-finite point, or no document at all: `sampler_at` answers `None`, and a

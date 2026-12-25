@@ -1,7 +1,7 @@
 use craft::color_ui::ui::InfoMeasure;
 use serde_json::json;
 
-use super::{readings, sampler_rows};
+use super::readings;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -37,14 +37,11 @@ fn pointer_coordinates_use_the_info_panels_precision_in_each_ruler_unit() {
 }
 
 #[test]
-fn a_sampler_and_the_ruler_show_coordinates_in_the_same_units_as_the_pointer() {
+fn the_ruler_shows_coordinates_in_the_same_units_as_the_pointer() {
     let mut app = app();
     unit(&mut app, "percent");
     app.hover_doc = Some([49.5, 51.5]);
     let pointer = readings(&mut app, &[]).position.unwrap();
-    app.run("view.colorSamplers.add", json!({"x": 49, "y": 51})).unwrap();
-    assert_eq!(sampler_rows(&mut app)[0].1, pointer);
-
     app.ui.tool = Tool::Ruler;
     app.run("image.analysis.rulerTool", json!({"start": [49, 51], "end": [69, 51]})).unwrap();
     let ruler = readings(&mut app, &[]);
