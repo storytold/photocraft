@@ -1,6 +1,7 @@
 //! #28468: a hidden spot channel or ink that is the only target refuses the Brush, the Eraser and Fill.
 
 use photocraft_engine::Session;
+use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::hidden_target::{BRUSH_CHANNEL_HIDDEN, ERASER_ALPHA_HIDDEN, FILL_CHANNEL_HIDDEN};
 use serde_json::{Value, json};
 
@@ -55,4 +56,41 @@ fn a_hidden_spot_or_ink_is_refused_alone_and_painted_with_every_ink() {
             }
         }
     }
+}
+
+/// The plate steps a recorded all-inks stroke leaves are played one plate at a time: a hidden ink is still painted,
+/// where the same step without the mark of its run is refused like a stroke on one hidden ink.
+#[test]
+fn a_recorded_all_inks_stroke_is_played_on_a_hidden_ink() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("tools.setColors", json!({"foreground": "#404040", "background": "#a0a0a0"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": 1, "visible": false})).unwrap();
+    s.execute("actions.allowToolRecording", json!({"enabled": true})).unwrap();
+    s.execute("actions.record", json!({"name": "Plates"})).unwrap();
+    s.execute("paint.stroke", json!({"points": [[4, 8], [12, 8]], "size": 6})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(s.actions().list.actions()[0].steps.len(), 3, "one step per ink");
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": 0})).unwrap();
+    let before = [0, 1, 2].map(|ink| plane(&s, ink));
+
+    let played = s.execute("actions.play", json!({"action": "Plates"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(!s.active().unwrap().channel_view.alpha_shown(1), "its eye stays off");
+    for (ink, before) in before.iter().enumerate() {
+        assert!(plane(&s, ink) != *before, "the played step writes ink {ink}");
+    }
+
+    s.execute("history.undo", json!({})).unwrap();
+    for index in 0..3 {
+        let mut step = s.actions().list.actions()[0].steps[index].clone();
+        step.params.as_object_mut().unwrap().remove("coalesce");
+        s.actions_mut().list.replace_step(0, index, step).unwrap();
+    }
+    let played = s.execute("actions.play", json!({"action": "Plates"})).unwrap();
+    assert_eq!(played["failed"]["error"], BRUSH_CHANNEL_HIDDEN, "{played}");
+    assert_eq!(played["failed"]["step"], 1, "{played}");
 }

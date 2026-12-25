@@ -135,8 +135,10 @@ fn erases(params: &Value) -> bool {
 /// Eraser stroke the hidden ordinary alpha channel (#17707). The other tools were not measured there and keep painting.
 fn hidden_channel_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let fill = id == "edit.fill" || crate::channel_cmds::FILL_KEY_IDS.contains(&id);
-    // One command over every ink is not a stroke on a single hidden one.
-    if s.on_each_ink || !(fill || matches!(id, "paint.stroke" | "paint.pencil")) {
+    // One command over every ink is not a stroke on a single hidden one, and neither is a plate step of it recorded
+    // in an action (its history key tells), which is played one plate at a time.
+    let plate_step = s.recording.playing > 0 && params.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::jobs::INK_RUN_KEY));
+    if s.on_each_ink || plate_step || !(fill || matches!(id, "paint.stroke" | "paint.pencil")) {
         return None;
     }
     let params = crate::channel_cmds::inject_target(s, id, params.clone());

@@ -41,6 +41,10 @@ use crate::{EngineError, Result, Session};
 
 const MAX_BACKGROUND_JOBS: usize = 16;
 
+/// What the history key of the runs over every targeted ink starts with (`dispatch_on_each_ink`). The plate steps
+/// a recording keeps carry it, so playing them back can tell them from a stroke on one ink (#28468).
+pub(crate) const INK_RUN_KEY: &str = "inks:";
+
 type Authorization = fn(&str, &Value) -> Result<()>;
 
 thread_local! {
@@ -2247,8 +2251,10 @@ impl Session {
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
-        let key =
-            params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
+        let key = params
+            .get("coalesce")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("{INK_RUN_KEY}{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
         let mut last = Value::Null;
         // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
         if let Some(st) = self.active_mut() {
