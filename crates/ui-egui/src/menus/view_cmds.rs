@@ -234,8 +234,13 @@ impl ViewOptions {
         // `ui.set` can store any string; only the dialog's 0.1–10 range is drawn.
         if self.pixel_aspect_correction && r.is_finite() { r.clamp(0.1, 10.0) } else { 1.0 }
     }
-    /// Photoshop's full screen modes show no scroll bars.
+    /// Whether the screen mode shows the canvas's scroll bars: only Standard Screen Mode does (#31565).
     pub fn shows_scrollbars(&self) -> bool {
+        self.screen_mode.tabs_visible()
+    }
+    /// Whether the screen mode shows the documents' status bar, where Window › Status Bar has it on: only Standard
+    /// Screen Mode does (#31565).
+    pub fn shows_status_bar(&self) -> bool {
         self.screen_mode.tabs_visible()
     }
 }
