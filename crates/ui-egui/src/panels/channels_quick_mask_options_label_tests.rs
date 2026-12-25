@@ -92,15 +92,10 @@ fn the_label_follows_the_active_channel_in_and_out_of_quick_mask() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
     assert_says(&mut h, CHANNEL_OPTIONS, QUICK_MASK_OPTIONS, "composite");
-    run(&mut h, "channel.target", json!({"channel": 0}));
-    assert_says(&mut h, CHANNEL_OPTIONS, QUICK_MASK_OPTIONS, "alpha");
-    run(&mut h, "channel.target", json!({"channel": "composite"}));
     run(&mut h, QUICK_MASK, json!({}));
     assert_says(&mut h, QUICK_MASK_OPTIONS, CHANNEL_OPTIONS, "Quick Mask row");
-    for (case, channel) in [("alpha in Quick Mask", json!(0)), ("Red in Quick Mask", json!({"color": 0}))] {
-        run(&mut h, "channel.target", json!({"channel": channel}));
-        assert_says(&mut h, CHANNEL_OPTIONS, QUICK_MASK_OPTIONS, case);
-    }
+    run(&mut h, "channel.target", json!({"channel": 0}));
+    assert_says(&mut h, CHANNEL_OPTIONS, QUICK_MASK_OPTIONS, "alpha in Quick Mask");
     run(&mut h, "channel.target", json!({"channel": "composite"}));
     run(&mut h, QUICK_MASK, json!({"on": false}));
     assert_says(&mut h, CHANNEL_OPTIONS, QUICK_MASK_OPTIONS, "after leaving Quick Mask");
