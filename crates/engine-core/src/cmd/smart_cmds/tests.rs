@@ -1827,6 +1827,20 @@ fn a_corner_point_on_a_placed_smart_object_opens_again_as_one() {
         assert_eq!(commit_warp(&mut s, id, &shown)["changed"], false, "{name}: untouched");
         commit_warp(&mut s, id, &shown.with_converted_anchor(24).unwrap());
         assert!(!reopen(&s).is_corner(24), "{name}: smooth again");
+
+        // Replace Contents rebases the warp onto the new contents: the corner point is kept.
+        commit_warp(&mut s, id, &corner);
+        let other = Document::with_background(
+            "p",
+            Size::new(100, 75),
+            photocraft_color::ColorMode::Rgb,
+            photocraft_color::SampleType::U8,
+            photocraft_color::Color::rgba(1.0, 1.0, 0.0, 1.0),
+        );
+        let bytes = photocraft_io::export(&other, "png", &Default::default()).unwrap().bytes;
+        super::replace_contents_bytes(&mut s, LayerId(id), "other.png", bytes).unwrap();
+        assert!(!active_smart(&s).warp.unwrap().corners.is_empty(), "{name}: the stored warp keeps its corner point");
+        assert!(reopen(&s).is_corner(24), "{name}: a corner point after Replace Contents");
     }
 }
 
