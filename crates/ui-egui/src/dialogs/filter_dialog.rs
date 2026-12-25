@@ -536,6 +536,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "background" | "color") {
                 return false;
             }
+            // The library shape of a recorded action or a smart filter. The form would send zeros for it (#31907).
+            if command == rows::SHAPE_BLUR && rows::LIBRARY_SHAPE_KEYS.contains(&p.key.as_str()) {
+                return false;
+            }
             !(matches!(
                 command,
                 "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers"
@@ -934,6 +938,10 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
+/// The filters whose Reset goes back to the values the dialog opened with, as in the reference application (#31918): the
+/// last confirmed ones, or those of the smart filter.
+const RESETS_TO_OPENING: &[&str] = &[rows::SHAPE_BLUR];
+
 /// Fade's Opacity and Mode, what its Reset decides on.
 type FadeKey = (Option<f64>, Option<FieldValue>);
 
@@ -1062,6 +1070,8 @@ fn builder(
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
     let preview = preview && !global_light_without_document(app, command);
+    // A key that Reset has no value for goes back to its opening value.
+    let reset = if RESETS_TO_OPENING.contains(&command) { DialogFields::new() } else { reset };
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
@@ -1476,7 +1486,8 @@ pub(crate) fn radial_center_percent(recorded: &Map<String, Value>) -> Option<[f6
 /// `{layer, index, guard}` as the dialog's captured value. It remembers nothing.
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
-    let params = params(app, command, spec.params);
+    let mut params = params(app, command, spec.params);
+    let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
     let reset = reset_values(&params, &base);
     let mut opening = base;
@@ -1494,6 +1505,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         && let Some(center) = radial_center_percent(recorded)
     {
         opening.set("center", FieldValue::Point(center));
+    }
+    if library_shape {
+        opening.set("shape", rows::LIBRARY_SHAPE);
     }
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
@@ -1533,6 +1547,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
+    rows::library_shape_params(command, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
