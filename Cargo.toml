@@ -241,9 +241,16 @@ opt-level = 0
 [profile.test.package.photocraft-automation]
 opt-level = 0
 
-# Only the exhaustive rounding proof needs maximum optimization; algo stays at its usual level.
+# Only the exhaustive rounding proof needs maximum optimization.
 [profile.test.package.photocraft-oil-round-proof]
 opt-level = 3
+
+# photocraft-algo has no entry here on purpose. It is a workspace member, so `package."*"` above
+# (which covers only crates from outside the workspace) does not apply to it: its test builds use
+# the level 1 of `[profile.dev]`. Raising it to 2 would likely make every crate that depends on
+# it wait longer in the build all test jobs wait for, as it did with photocraft-compose and
+# photocraft-text (about 10% more processor time for those two and what depends on them). Level 2
+# for algo has not been timed, so it stays at 1 until someone measures it.
 
 # Test builds compile the craft UI framework (the `craft` facade and the craft-libs crates behind
 # it) below the opt-level 2 of `package."*"` above, except three crates named below. The workspace
