@@ -873,12 +873,13 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             // Explicit radii on a plain rectangle keep it a (now rounded) rectangle.
             let kind = if kind == "rect" && radii(p).is_some_and(|r| r.iter().any(|v| *v > 0.0)) { "roundedRect".to_string() } else { kind };
             let l = live_from_params(CMD, &kind, p, sh.live.as_ref())?;
-            // A new radius is limited to what fits, as measured (#31383). A new size leaves the radii as they are.
-            let l = if ["radii", "radius", "cornerRadius"].iter().any(|k| p.get(*k).is_some()) { vector::shapes::fit_radii(l) } else { l };
             // A transformed live shape's path may carry nonuniform corner scaling
             // that its scalar radii cannot represent. Re-entering unchanged values
             // must not regenerate the outline and silently discard that geometry.
-            if sh.live.as_ref() != Some(&l) {
+            let unchanged = sh.live.as_ref() == Some(&l);
+            // A new radius is limited to what fits, as measured (#31383). A new size leaves the radii as they are.
+            let l = if ["radii", "radius", "cornerRadius"].iter().any(|k| p.get(*k).is_some()) { vector::shapes::fit_radii(l) } else { l };
+            if !unchanged && sh.live.as_ref() != Some(&l) {
                 sh.path = vector::shapes::live_path(&l);
                 sh.live = Some(l);
                 sh.psd_raw = None;

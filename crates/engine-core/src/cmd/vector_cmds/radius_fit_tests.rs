@@ -49,6 +49,18 @@ fn the_radii_of_a_rectangle_shrink_together() {
     assert!(matches!(shape(&s).live, Some(LiveShape::Rect { radii: kept, .. }) if kept == radii));
 }
 
+/// Squeezed, the corners are no longer round and the radius it keeps no longer fits. The same radius again changes neither.
+#[test]
+fn the_radius_a_shape_has_leaves_its_outline_alone() {
+    let mut s = session(json!({"kind": "roundedRect", "rect": [50, 50, 160, 80], "radius": 40}));
+    s.execute("edit.transform", json!({"scaleX": 100, "scaleY": 50})).unwrap();
+    let squeezed = shape(&s);
+    let Some(LiveShape::Rect { rect, radii }) = squeezed.live else { panic!("a rectangle") };
+    assert!(radii[0] > rect[3] / 2.0, "{radii:?} in {rect:?}");
+    s.execute("shape.edit", json!({"radii": radii})).unwrap();
+    assert_eq!(shape(&s), squeezed);
+}
+
 #[test]
 fn a_triangle_a_polygon_and_a_star_take_the_largest_radius_that_fits() {
     let shapes = [
