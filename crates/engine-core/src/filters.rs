@@ -472,6 +472,16 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     Ok(false)
 }
 
+/// The history step of a filter that has another name on a layer's own pixels than elsewhere, as in the reference
+/// application (#30460, #31528, #32088, #32198, #30203). On a smart object, a mask or a channel the step keeps the filter's name.
+fn step_on_pixels(id: &str) -> Option<&'static str> {
+    match id {
+        "filter.blurGallery.irisBlur" | "filter.blurGallery.pathBlur" | "filter.blurGallery.spinBlur" | "filter.blurGallery.tiltShift" => Some("Blur Gallery"),
+        "filter.filterGallery" => Some("Filter Gallery"),
+        _ => None,
+    }
+}
+
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
@@ -498,7 +508,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
-    let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
+    let mut label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
@@ -507,6 +517,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let colors = crate::color_channels::target(s, p)?;
     if id == "filter.pixelate.crystallize" {
         crystallize_refusal(s, p)?;
+    }
+    if let Some(name) = step_on_pixels(id)
+        && colors.is_none()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+    {
+        label = name.to_string();
     }
     let id = id.to_string();
     let p = p.clone();
