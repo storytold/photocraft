@@ -775,9 +775,19 @@ mod gradient_classic_lock_pixels_alert_tests {
 
         app.run("layer.lockLayers", json!({"pixels": false, "transparency": true})).unwrap();
         let before = steps(&app);
+        let pixels = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+            match &layer.content {
+                photocraft_doc::LayerContent::Raster(surface) => surface.read_region(st.doc.bounds()),
+                _ => panic!("a pixel layer"),
+            }
+        };
+        let before_pixels = pixels(&app);
         stroke(&mut app);
         assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
         assert_eq!(steps(&app), before + 1, "the gradient was painted");
+        assert_ne!(pixels(&app), before_pixels, "the gradient changed the layer's pixels");
     }
 }
 
