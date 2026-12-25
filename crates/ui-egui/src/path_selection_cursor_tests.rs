@@ -3,7 +3,7 @@
 //! the target path or of a shape layer). Driven through real egui input on the real canvas; the
 //! assertions read the cursor the tool asked the tool host for.
 
-use craft::behavior::{Cursor, PaintedCursor};
+use craft::behavior::{Cursor, CursorBadge, PaintedCursor};
 use craft::keymap::Mods;
 use craft::ui::runtime::windows::WindowHost;
 use egui::{Modifiers, PointerButton};
@@ -15,6 +15,7 @@ use crate::guide_cursor_tests::{harness, hover, screen};
 use crate::state::Tool;
 
 const LIGHT: Option<Cursor> = Some(Cursor::Painted(PaintedCursor::arrow(true)));
+const PLUS: Option<Cursor> = Some(Cursor::Painted(PaintedCursor::hollow_arrow_badged(CursorBadge::Add)));
 const SOLID: Option<Cursor> = Some(Cursor::Painted(PaintedCursor::arrow(false)));
 const CROSSHAIR: Option<Cursor> = Some(Cursor::Painted(PaintedCursor::Crosshair));
 
@@ -57,7 +58,7 @@ fn alt_over_a_component_is_the_solid_arrow() {
     h.state_mut().ui.shell.latched = Mods { alt: true, ..Mods::NONE };
     assert_eq!(pointer(&mut h, 110.0, 110.0, Modifiers::NONE), SOLID, "latched ⌥ inside the component");
     h.state_mut().ui.shell.latched = Mods::NONE;
-    assert_eq!(pointer(&mut h, 110.0, 110.0, Modifiers::ALT | Modifiers::COMMAND), LIGHT, "⌘⌥ was not measured: the light arrow");
+    assert_eq!(pointer(&mut h, 110.0, 110.0, Modifiers::ALT | Modifiers::COMMAND), PLUS, "⌘⌥: the light arrow with a plus");
 }
 
 /// An ⌥-drag that starts on the component keeps the solid arrow once the pointer leaves the

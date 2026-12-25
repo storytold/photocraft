@@ -898,6 +898,9 @@ mod direct_selection_cursor_tests;
 mod pen_gesture_owner_tests;
 
 #[cfg(test)]
+#[path = "path_selection_ctrl_alt_cursor_tests.rs"]
+mod path_selection_ctrl_alt_cursor_tests;
+#[cfg(test)]
 #[path = "path_selection_cursor_tests.rs"]
 mod path_selection_cursor_tests;
 
