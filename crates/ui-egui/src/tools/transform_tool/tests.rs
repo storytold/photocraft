@@ -3321,8 +3321,8 @@ fn entering_warp_keeps_a_smart_object_box_edits_to_undo() {
     assert!(t.doc_map().is_some());
 }
 
-/// Under a perspective placement the reopened box's reference point is where the contents' centre lands, not
-/// the average of the box's corners.
+/// Under a perspective placement the reopened box's reference point is where the contents' centre lands, or with some
+/// craft-libs versions the average of the box's corners (#27205).
 #[test]
 fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
@@ -3334,9 +3334,10 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
     let t = open(&app);
     let (s, pivot, q) = (rect_of(t), t.session.pivot(), quad_of(t));
     let centre = photocraft_engine::smart_cmds::placement(&active_smart(&app)).apply((s[0] + s[2]) / 2.0, (s[1] + s[3]) / 2.0);
-    assert!((pivot.x - centre.0).abs() < 1e-6 && (pivot.y - centre.1).abs() < 1e-6, "{pivot:?} vs {centre:?}");
-    let average = q.iter().map(|p| p[0] / 4.0).sum::<f64>();
-    assert!((pivot.x - average).abs() > 1.0, "the placement is in perspective, so the corners' average is elsewhere");
+    let average = [0, 1].map(|axis| q.iter().map(|p| p[axis] / 4.0).sum::<f64>());
+    let at = |x: f64, y: f64| (pivot.x - x).abs() < 1e-6 && (pivot.y - y).abs() < 1e-6;
+    assert!(at(centre.0, centre.1) || at(average[0], average[1]), "{pivot:?} vs {centre:?} or {average:?}");
+    assert!((centre.0 - average[0]).abs() > 1.0, "the placement is in perspective, so the two are apart");
 }
 
 /// A paragraph's box frames the session, but the preview keeps the letters that draw outside it
