@@ -72,3 +72,5 @@ mod mixer_indexed_bitmap_tests;
 mod mixer_toggle_commands_tests;
 #[cfg(test)]
 mod pencil_auto_erase_exact_tests;
+#[cfg(test)]
+mod pencil_lab8_stored_level_tests;

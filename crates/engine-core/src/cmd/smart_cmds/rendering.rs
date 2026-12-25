@@ -930,7 +930,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     Ok(true)
 }
 
-fn require_refresh(doc: &Document, id: LayerId, refreshed: bool) -> Result<()> {
+pub(crate) fn require_refresh(doc: &Document, id: LayerId, refreshed: bool) -> Result<()> {
     if refreshed {
         return Ok(());
     }

@@ -299,15 +299,18 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // The Transform fields show a changed Free Transform box's bounds: a type layer's, greyed (#20037), and
                 // a pixel layer's or smart object's as it is dragged (#17888).
                 crate::layer_props_ui::changed_box_key(app),
+                // A unit picked from a Transform field's menu runs no command (#25388).
+                app.ui.properties_field_units,
                 // The Character size of several type layers follows their changed box (#25390, #26497).
                 crate::type_tool::box_size_key(app),
             ),
         ),
-        // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode, and its Texture section picks
-        // from the library's patterns.
+        // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode and whether the document is in
+        // Bitmap mode, and its Texture section picks from the library's patterns.
         "brushSettings" => {
             let eraser_mode = app.ui.tool_options.eraser_mode.as_str();
-            settings(app, (brush(app), app.ui.tool, eraser_mode, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
+            let bitmap = super::brush_panel::bitmap_document(app);
+            settings(app, (brush(app), app.ui.tool, eraser_mode, bitmap, app.ui.brush_section, super::preset_browser::pattern_picker_key(app)))
         }
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
@@ -507,7 +510,12 @@ fn colours(app: &PhotocraftApp) -> [u32; 8] {
 /// canvas changes: in the canvas version and the Navigator's, whose thumbnail composites the same display document.
 fn previews(app: &PhotocraftApp) -> u64 {
     let shown = (
-        (crate::transform_tool::preview_ready(app), crate::transform_tool::preview_texels(app), crate::transform_tool::vacated_colour(app)),
+        (
+            crate::transform_tool::preview_ready(app),
+            crate::transform_tool::preview_texels(app),
+            crate::transform_tool::vacated_colour(app),
+            crate::transform_tool::live_mask_key(app),
+        ),
         adjustment_preview(app),
         crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),

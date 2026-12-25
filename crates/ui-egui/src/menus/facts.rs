@@ -113,9 +113,12 @@ struct PrefFacts<'a> {
 #[derive(MemoProps)]
 struct UiRuleFacts<'a> {
     tool: u64,
-    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count, a
-    /// running commit and whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942).
-    transform: Option<(u64, bool, usize, bool, bool)>,
+    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count and a
+    /// running commit.
+    transform: Option<(u64, bool, usize, bool)>,
+    /// Whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942) and whether it is any split point
+    /// (Convert Warp Anchor Point, #28381).
+    warp_pick: (bool, bool),
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
@@ -285,15 +288,11 @@ impl<'a> RuleFacts<'a> {
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
-                transform: ui.transform.as_ref().map(|t| {
-                    (
-                        t.session.revision(),
-                        t.content_aware.is_some(),
-                        t.layers.len(),
-                        crate::transform_tool::committing(app).is_some(),
-                        crate::transform_tool::picked_inner_anchor(app),
-                    )
-                }),
+                transform: ui
+                    .transform
+                    .as_ref()
+                    .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
+                warp_pick: (crate::transform_tool::picked_inner_anchor(app), crate::transform_tool::picked_split_point(app)),
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),

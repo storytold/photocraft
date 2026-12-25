@@ -425,7 +425,7 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 
 // ---------- flatten helpers ----------
 
-/// The flattened image as straight RGBA (over white when `opaque`), or `cmd`'s refusal of a
+/// The flattened image as straight RGBA (hard-edged over white when `opaque`), or `cmd`'s refusal of a
 /// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
 /// whose four floats a pixel are past the working-memory budget.
 fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
@@ -436,12 +436,12 @@ fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
     let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
     crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")?;
     let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
-    // Over white in place: a composited copy beside the flatten would double the budget charged.
+    // In place: a second copy beside the flatten would double the budget charged.
+    // No blending: from half alpha up a pixel keeps its full colour, below it is white (#29061).
     if opaque {
         for p in &mut px {
-            let a = p[3];
-            for c in &mut p[..3] {
-                *c = *c * a + (1.0 - a);
+            if p[3] < 0.5 {
+                p[..3].fill(1.0);
             }
             p[3] = 1.0;
         }
@@ -599,6 +599,7 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
     let (pal_len, transparent) = s.edit("Indexed Color", |doc, active| {
+        crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         if let Some(matte) = matte {
             for pixel in &mut px {
@@ -615,6 +616,14 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let has_clear = transparency && px.iter().any(|q| q[3] < 0.5);
+        // With no clear pixel there is no transparent entry, and every pixel is on the solid side
+        // of the half-way split: make it solid, as it would be next to a clear one (#29062).
+        // Only measured for 8-bit images; other depths keep their alpha.
+        if transparency && !has_clear && doc.depth == SampleType::U8 {
+            for pixel in &mut px {
+                pixel[3] = 1.0;
+            }
+        }
         let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
@@ -876,7 +885,7 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
     let method = match str_or(p, "method", "diffusion") {
         "threshold" | "threshold50" => BitmapMethod::Threshold,
         "pattern" => BitmapMethod::Pattern,
-        "diffusion" => BitmapMethod::Diffusion,
+        "diffusion" => BitmapMethod::GrainDiffusion,
         "halftone" => {
             // Photoshop's Halftone Screen: frequency 1..999 lines/inch, angle -180..180 degrees.
             let freq = finite_num(p, CMD, "frequency", 53.0)?.clamp(1.0, 999.0) as f32;
@@ -903,6 +912,10 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
     }
     s.set_canvas_step(CanvasStep::Resize { resolution: Some(dpi), resample: Some((Size::new(nw, nh), Resample::Bicubic)), scale_styles: true });
     s.edit("Bitmap", |doc, active| {
+        // The whole image converts and the selection goes with this step (#29000). Quick Mask is left as it was.
+        if doc.quick_mask.is_none() {
+            doc.selection = None;
+        }
         if (nw, nh) != (doc.size.width, doc.size.height) {
             crate::image_cmds::resample_doc(doc, CMD, nw, nh, Resample::Bicubic)?;
         }
@@ -1099,6 +1112,9 @@ pub fn display_document(doc: &Document) -> Option<Document> {
 }
 
 #[cfg(test)]
+#[path = "bitmap_selection_tests.rs"]
+mod bitmap_selection_tests;
+#[cfg(test)]
 #[path = "rotate_canvas_right_angle_tests.rs"]
 mod rotate_canvas_right_angle_tests;
 #[cfg(test)]
@@ -1124,10 +1140,17 @@ mod crop_32bit_turn_tests;
 #[cfg(test)]
 #[path = "image_mode_gray16_special_modes_tests.rs"]
 mod image_mode_gray16_special_modes_tests;
+#[cfg(test)]
+#[path = "mode_indexed_partial_alpha_tests.rs"]
+mod mode_indexed_partial_alpha_tests;
 
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
 mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_matte_none_tests.rs"]
+mod mode_indexed_matte_none_tests;
 
 #[cfg(test)]
 #[path = "duotone_ink_count_tests.rs"]
