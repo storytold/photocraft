@@ -637,6 +637,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
+    quit_exports_prompt::answer,
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
     crate::tools::perspective_crop_ui::switch_answer,
@@ -1174,6 +1175,7 @@ mod paths_export_default_tests;
 mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
 pub mod preset_group_prompt;
+pub(crate) mod quit_exports_prompt;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
 #[cfg(test)]

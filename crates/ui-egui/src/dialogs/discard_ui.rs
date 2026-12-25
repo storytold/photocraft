@@ -164,6 +164,11 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     if closes_the_active_view(id, params) && app.discard.is_none() && crate::canvas::document_windows::close_active_view(app) {
         return true;
     }
+    // A quit already at its unsaved-changes question had its answer about exports: it keeps that question (below).
+    let quitting = app.discard.as_ref().is_some_and(|open| open.id == EXIT);
+    if id == EXIT && !quitting && crate::dialogs::quit_exports_prompt::ask_before_quit(app) {
+        return true;
+    }
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {
         // Closing a tab cancels its jobs. Even a clean document can have a save in progress.
@@ -229,6 +234,11 @@ impl PhotocraftApp {
     pub fn has_unsaved_work(&self) -> bool {
         !self.allow_close && (self.session.documents().iter().any(|d| d.is_dirty()) || crate::transform_tool::unsaved_transform(self).is_some())
     }
+}
+
+/// Whether a question about quitting or closing is on screen: Escape and the clicks are its own.
+pub(crate) fn asking(app: &PhotocraftApp) -> bool {
+    crate::dialogs::quit_exports_prompt::open(app) || app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>()
 }
 
 /// The close decision for the craft runtime's close path (`embed::logic`), asked when the window
