@@ -15,6 +15,8 @@ use crate::{EngineError, Result, Session};
 mod modify_window;
 
 #[cfg(test)]
+mod border_off_canvas_tests;
+#[cfg(test)]
 mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
@@ -678,7 +680,15 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // Keep both mask conversion and tiled replacement within the affected region. The
     // zero halo makes internal window edges inert; nonzero edges can only be canvas edges,
     // so the existing Apply effect at canvas bounds padding still has the same meaning.
-    let area = modify_window::area(doc, reach as f32);
+    // Border alone may reach past the canvas, where its selection does (border_area).
+    let area = match op {
+        "border" => modify_window::border_area(doc, reach as f32).unwrap_or_else(|| modify_window::area(doc, reach as f32)),
+        _ => modify_window::area(doc, reach as f32),
+    };
+    // Checked before the mask is read: a window past the limit is refused, not allocated.
+    if area.size().area() > MAX_MODIFY_PIXELS as u64 {
+        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
+    }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the
