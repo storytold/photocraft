@@ -53,11 +53,30 @@ fn other_edits_and_both_together_keep_the_command_name() {
     assert_eq!(edit_label(&mut s, json!({"enabled": false, "density": 20})), "Edit Vector Mask");
 }
 
-#[test]
-fn a_shape_layer_keeps_the_command_name() {
+fn shape_session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
     s.execute("shape.create", json!({"kind": "rect", "rect": [2, 2, 20, 20], "fill": "#000000"})).unwrap();
-    assert_eq!(edit_label(&mut s, json!({"density": 50})), "Edit Vector Mask");
-    assert_eq!(edit_label(&mut s, json!({"feather": 2})), "Edit Vector Mask");
+    s
+}
+
+#[test]
+fn a_shape_layers_density_and_feather_are_named_after_the_property() {
+    let mut s = shape_session();
+    assert_eq!(edit_label(&mut s, json!({"density": 50})), "Vector Mask Density Change");
+    assert_eq!(edit_label(&mut s, json!({"feather": 2})), "Vector Mask Feather Change");
+    assert_eq!(edit_label(&mut s, json!({"density": 30, "feather": 4})), "Edit Vector Mask");
+}
+
+/// The Properties panel adds `coalesce` to every slider edit of a shape layer's path too.
+#[test]
+fn a_shape_layers_slider_drag_is_one_named_step() {
+    let mut s = shape_session();
+    let past = s.active().unwrap().history.past_len();
+    for value in [10, 20, 30] {
+        s.execute("layer.vectorMask.edit", json!({"feather": value, "coalesce": "shape-mask:1:1:feather:3"})).unwrap();
+    }
+    let history = &s.active().unwrap().history;
+    assert_eq!(history.past_len(), past + 1);
+    assert_eq!(history.undo_label(), Some("Vector Mask Feather Change"));
 }
