@@ -1073,6 +1073,29 @@ fn histograms(surf: &Surface, area: Rect) -> [[u64; 256]; 3] {
     h
 }
 
+/// Histogram of colour component `k` of a pixel layer, as tone, counted as [`histograms`] counts.
+fn component_histogram(surf: &Surface, k: usize, area: Rect) -> Result<[u64; 256]> {
+    let fmt = surf.format();
+    let n = fmt.channels();
+    let mut h = [0u64; 256];
+    let step = (((area.width() as u64 * area.height() as u64) / 4_000_000).max(1) as usize).isqrt().max(1);
+    for y in (area.y0..area.y1).step_by(step) {
+        let row = crate::allocation::read_region(surf, Rect::new(area.x0, y, area.x1, y + 1), "measuring a channel")?;
+        for p in row.chunks_exact(n).step_by(step) {
+            if fmt.alpha && p.last().is_some_and(|a| *a <= 0.0) {
+                continue;
+            }
+            let v = p.get(k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            // CMYK stores ink; the adjustment works on tone.
+            let tone = if fmt.mode == ColorMode::Cmyk { 1.0 - v } else { v };
+            if let Some(bin) = h.get_mut((tone * 255.0).round() as usize) {
+                *bin += 1;
+            }
+        }
+    }
+    Ok(h)
+}
+
 /// Black and white points with `clip` (fraction) clipped at each end.
 fn clip_points(h: &[u64; 256], clip: f64) -> (f32, f32) {
     let total: u64 = h.iter().sum();
@@ -1105,14 +1128,112 @@ fn median(h: &[u64; 256]) -> f32 {
     0.5
 }
 
-/// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults).
-fn auto_adjust(s: &mut Session, kind: &str) -> Result<Value> {
+/// Fraction of the pixels the Auto items leave out at each end.
+const AUTO_CLIP: f64 = 0.001;
+
+/// Image › Auto Color's id.
+const AUTO_COLOR: &str = "image.autoColor";
+
+/// Image › Auto Tone, Auto Contrast and Auto Color.
+pub(crate) fn is_auto_item(id: &str) -> bool {
+    matches!(id, "image.autoTone" | "image.autoContrast" | AUTO_COLOR)
+}
+
+/// The colour channels `p` (or the Channels panel) limits an Auto item to. All of them are the composite: `None`.
+fn auto_colors(s: &Session, p: &Value) -> Result<Option<crate::color_channels::ColorChannels>> {
+    let count = s.active().map_or(0, |st| crate::channel_cmds::color_count(&st.doc));
+    Ok(crate::color_channels::target(s, p)?.filter(|c| c.len() < count))
+}
+
+/// The precondition of an Auto item whose call `p` (its target filled in from the Channels panel) aims at a mask or a
+/// channel (#30420): Auto Color needs the composite, the others only that the channel exists, whatever the active
+/// layer is, or that the active layer is a pixel layer with a mask: the reference application greys them on an adjustment,
+/// type or group layer. `None` for the composite, for colour channels and for other commands: the command's own check applies.
+pub(crate) fn auto_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    if !is_auto_item(id) {
+        return None;
+    }
+    let target = crate::channel_cmds::target_of(p);
+    if id == AUTO_COLOR && (target != Target::Pixels || matches!(auto_colors(s, p), Ok(Some(_)))) {
+        return Some(Err("Auto Color needs the composite channel".into()));
+    }
+    let st = s.active()?;
+    let (exists, why) = match target {
+        Target::Pixels => return None,
+        Target::Mask => {
+            if let Err(why) = has_pixels(s) {
+                return Some(Err(why));
+            }
+            (active_layer(s).is_ok_and(|l| l.mask.is_some()), "the active layer has no layer mask")
+        }
+        Target::FilterMask => (false, "not available while a filter mask is targeted"),
+        Target::Alpha(i) => (i < st.doc.channels.len(), "the targeted channel doesn't exist"),
+        Target::QuickMask => (st.doc.quick_mask.is_some(), "not in Quick Mask mode"),
+    };
+    Some(if exists { Ok(()) } else { Err(why.into()) })
+}
+
+/// Levels that stretch `ends` to black and white in every channel.
+fn stretch((in_black, in_white): (f32, f32)) -> Adjustment {
+    let master = LevelsChannel { in_black, in_white, ..Default::default() };
+    Adjustment::Levels { master, per_channel: Default::default(), space: Default::default(), black: LevelsChannel::default() }
+}
+
+/// Auto Tone and Auto Contrast on the mask or channel `p` targets: its own ends are stretched, and nothing else changes.
+fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value) -> Result<Value> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let surf = crate::channel_cmds::read_target_surface(&d.doc, d.active_layer, p)?;
+    let [gray, ..] = histograms(surf, auto_area(&d.doc));
+    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, AUTO_CLIP)), p)
+}
+
+/// Auto Tone and Auto Contrast on some colour channels of layer `id`: Auto Tone stretches each of them to its own ends,
+/// Auto Contrast all of them to their common ends. The other channels neither count nor change.
+fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, colors: crate::color_channels::ColorChannels) -> Result<Value> {
+    s.edit(label, |doc, _| {
+        let (bounds, area, sel) = (doc.bounds(), auto_area(doc), doc.selection.clone());
+        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let mut planes = Vec::new();
+        let mut all = [0u64; 256];
+        for k in colors.indices() {
+            let h = component_histogram(surf, k, area)?;
+            all.iter_mut().zip(&h).for_each(|(a, v)| *a += v);
+            planes.push((k, h));
+        }
+        let extent = bounds.union(&surf.content_bounds());
+        for (k, own) in &planes {
+            let ends = clip_points(if kind == "contrast" { &all } else { own }, AUTO_CLIP);
+            let one = crate::color_channels::ColorChannels::from_indices([*k], k + 1)?;
+            crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent)?;
+        }
+        Ok(Value::Null)
+    })
+}
+
+/// Where the Auto items take their statistics: the selection's bounds, else the canvas.
+fn auto_area(doc: &Document) -> Rect {
+    doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()).intersect(&doc.bounds())
+}
+
+/// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults), on the target of `p`.
+fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
+    let label = match kind {
+        "contrast" => "Auto Contrast",
+        "color" => "Auto Color",
+        _ => "Auto Tone",
+    };
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return auto_adjust_gray(s, label, p);
+    }
     let id = active_id(s)?;
+    if let Some(colors) = auto_colors(s, p)? {
+        return auto_adjust_colors(s, label, kind, id, colors);
+    }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
-    let area = d.doc.selection.as_ref().map_or(d.doc.bounds(), |m| m.content_bounds()).intersect(&d.doc.bounds());
-    let h = histograms(surf, area);
-    let clip = 0.001;
+    let h = histograms(surf, auto_area(&d.doc));
+    let clip = AUTO_CLIP;
     let mut per = [LevelsChannel::default(), LevelsChannel::default(), LevelsChannel::default()];
     match kind {
         "contrast" => {
@@ -1146,11 +1267,6 @@ fn auto_adjust(s: &mut Session, kind: &str) -> Result<Value> {
         }
     }
     let adj = Adjustment::Levels { master: LevelsChannel::default(), per_channel: per, space: Default::default(), black: LevelsChannel::default() };
-    let label = match kind {
-        "contrast" => "Auto Contrast",
-        "color" => "Auto Color",
-        _ => "Auto Tone",
-    };
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
@@ -1605,9 +1721,9 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", layer_new_mode_enabled, |s, _| layer_via(s, false)),
         spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
-        spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "tone")),
-        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "contrast")),
-        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_pixels, |s, _| auto_adjust(s, "color")),
+        spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "tone", p)),
+        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "contrast", p)),
+        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_pixels, |s, p| auto_adjust(s, "color", p)),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", has_doc, |s, _| toggle_last_state(s)),
         spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
@@ -1685,6 +1801,10 @@ mod transform_again_background_among_tests;
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "image_auto_channel_target_tests.rs"]
+mod image_auto_channel_target_tests;
 
 #[cfg(test)]
 #[path = "layer_new_special_modes_tests.rs"]
