@@ -131,6 +131,10 @@ fn a_changed_brush_leaves_the_start_link_of_its_tool_behind() {
     let healing = after(Tool::Dodge, json!({"transfer": {"opacity": {"jitter": 0.5}}}), Tool::SpotHealing);
     assert_eq!((healing.transfer.opacity.jitter, healing.transfer.flow.control), (0.5, Control::Off), "the jitter goes along");
     assert!(healing.transfer.enabled);
+    let healing = after(Tool::Dodge, json!({"transfer": {"flow": {"jitter": 0.4}}}), Tool::SpotHealing);
+    assert_eq!((healing.transfer.flow.jitter, healing.transfer.flow.control), (0.4, Control::Off), "also that of Flow");
+    let healing = after(Tool::PatternStamp, json!({"shapeDynamics": {"angle": {"jitter": 0.3}}}), Tool::SpotHealing);
+    assert_eq!((healing.shape_dynamics.angle.jitter, healing.shape_dynamics.size.control), (0.3, Control::Off), "and of the angle");
     let mixer = after(Tool::Brush, json!({"pressureSize": true}), Tool::MixerBrush);
     assert!(!mixer.pressure_size, "the Mixer Brush starts at its full size");
 }

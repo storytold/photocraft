@@ -122,21 +122,32 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
             let pressure_size = !matches!(tool, Tool::Blur | Tool::Sharpen | Tool::Remove | Tool::MixerBrush) && current.pressure_size;
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
-            // The Pen Pressure size of the Healing Brush and the Pattern Stamp is likewise their own (#23765, #29324).
+            // The Healing Brush's Pen Pressure size is likewise its own (#23765).
+            let mut shape_dynamics = current.shape_dynamics.clone();
+            let mut linked = pen_sized_dynamics();
+            let start = BrushSettings::default().shape_dynamics;
             let untouched_preset = match outgoing_tool {
-                Tool::Brush => current.shape_dynamics == brush_preset_dynamics(),
-                Tool::Healing | Tool::PatternStamp => current.shape_dynamics == pen_sized_dynamics(),
+                Tool::Brush => shape_dynamics == brush_preset_dynamics(),
+                Tool::Healing => shape_dynamics == linked,
                 _ => false,
             };
-            let shape_dynamics = if untouched_preset { BrushSettings::default().shape_dynamics } else { current.shape_dynamics.clone() };
-            // So is the link of Flow to pen pressure that the toning, focus, Smudge and Mixer brushes start with (#29324).
-            // What else was set in Transfer goes along.
+            if untouched_preset {
+                shape_dynamics = start;
+            } else if outgoing_tool == Tool::PatternStamp && shape_dynamics.size.control == linked.size.control {
+                // So is the one of the Pattern Stamp (#29324), and what else was set in Shape Dynamics goes along.
+                (shape_dynamics.size.control, linked.size.control) = (start.size.control, start.size.control);
+                if shape_dynamics == linked {
+                    shape_dynamics = start;
+                }
+            }
+            // So is the link of Flow to pen pressure that the toning, focus, Smudge and Mixer brushes start with (#29324), and
+            // here as well the rest of Transfer goes along.
             let mut linked = BrushSettings::default();
             link_flow_to_pressure(&mut linked);
             let mut transfer = current.transfer.clone();
-            if flow_starts_on_pressure(outgoing_tool) && transfer.flow == linked.transfer.flow {
-                transfer.flow.clone_from(&fresh.transfer.flow);
-                linked.transfer.flow.clone_from(&fresh.transfer.flow);
+            if flow_starts_on_pressure(outgoing_tool) && transfer.flow.control == linked.transfer.flow.control {
+                let control = fresh.transfer.flow.control;
+                (transfer.flow.control, linked.transfer.flow.control) = (control, control);
                 if transfer == linked.transfer {
                     transfer = fresh.transfer;
                 }
