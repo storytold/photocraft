@@ -51,6 +51,11 @@ const BATCH: usize = 4;
 /// Finished redraws kept: a state and the one before it (a solo and its restore).
 const KEEP: usize = 2;
 
+/// How long an edit has to be the last one before the redraw it restarted goes on. During a stroke
+/// every step restarts it: without the pause each worker did work the next step threw away, and
+/// the step waited behind it for the thread pool.
+const EDIT_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// [`GpuCanvas::refresh`] kind of a redraw served from a [`Kept`] composite.
 pub(crate) const KEPT: &str = "kept";
 
@@ -499,6 +504,7 @@ pub(crate) fn start(
             gpu_attempt_ms,
             keep,
             prefix,
+            after_edit: region.is_empty(),
         },
     );
 }
@@ -695,6 +701,8 @@ struct Spawn {
     keep: (Vec<Option<Vec<u8>>>, u64, u64),
     /// The GPU canvas's CPU prefix cache the blocks composite through.
     prefix: Arc<photocraft_compose::PrefixCache>,
+    /// Only going on after an edit ([`restart`]): waits [`EDIT_PAUSE`] for the next one.
+    after_edit: bool,
 }
 
 fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
@@ -714,6 +722,7 @@ fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
         gpu_attempt_ms,
         keep: (collected, collected_bytes, cap),
         prefix,
+        after_edit,
     } = s;
     let id = doc.id;
     let kept_doc = doc.clone();
@@ -731,6 +740,13 @@ fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
     let work = (blocks.clone(), stop.clone(), ctx.clone());
     let spawned = std::thread::Builder::new().name("canvas-redraw".into()).spawn(move || {
         let (blocks, stop, ctx) = work;
+        // In short sleeps: a replaced worker soon lets go of its document.
+        for _ in 0..if after_edit { 10 } else { 0 } {
+            std::thread::sleep(EDIT_PAUSE / 10);
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+        }
         // A panic stops the redraw: the receiver sees the worker gone and drops it.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
