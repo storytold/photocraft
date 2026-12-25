@@ -23,6 +23,9 @@ pub type Admit = fn(&Session, &str, &Value) -> Result<()>;
 /// Runs once the params are valid, before the command: `Some` is the command's result, and the
 /// command itself doesn't run.
 pub type BeforeCommand = fn(&mut Session, &str, &CommandSpec, &Value) -> Result<Option<Value>>;
+/// Runs just before an admitted command: `Some` replaces the params a job or the journal takes if the
+/// command succeeds, not the ones it runs with. For names that need the session as the command finds it.
+pub type StartParams = fn(&Session, &str, &Value) -> Option<Value>;
 /// Rewrites the params of a command that ran, before a job or the journal takes them.
 pub type RunParams = fn(&Session, &str, &mut Value);
 /// Runs after every command or job apply that succeeded, with the params it ran with.
@@ -62,6 +65,8 @@ pub struct Hooks {
     pub admit: Vec<Admit>,
     /// Before the command runs; the first `Some` finishes it.
     pub before_command: Vec<BeforeCommand>,
+    /// Before the command runs, after `before_command`; the first `Some` is what a successful run keeps.
+    pub start_params: Vec<StartParams>,
     /// After a successful run, each in turn.
     pub run_params: Vec<RunParams>,
     /// After a successful command or job apply, each in turn.
