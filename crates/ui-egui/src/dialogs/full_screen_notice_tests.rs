@@ -144,6 +144,20 @@ fn suppressed_notice_keeps_native_cycles_and_reset_restores_it() {
 }
 
 #[test]
+fn cancelling_before_the_first_dialog_pass_still_uses_up_the_reset_tick() {
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, true));
+    h.state_mut().run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    assert!(alerts::restored(h.state(), PREF));
+    let id = ask(h.state_mut()).expect("the notice opens");
+    assert_eq!(control(&mut h, "ui.dialog.cancel", json!({"dialog":id}))["ok"], true);
+    assert!(!alerts::restored(h.state(), PREF), "Cancel uses up the remembered tick");
+    h.run_steps(4);
+    click(&mut h, Modifiers::NONE);
+    let id = pending(&h);
+    assert_eq!(h.state().framework.dialogs.get_by_id::<StandardPrompt>(id).unwrap().json_fields().unwrap()["skip"], false);
+}
+
+#[test]
 fn only_confirmed_dont_show_again_suppresses_later_toolbar_notices() {
     let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
     click(&mut h, Modifiers::NONE);
