@@ -787,7 +787,7 @@ pub(crate) fn begin_content_aware(
         placed: None,
         free_transform_warp: false,
         drag: None,
-        canvas_focus_pending: false,
+        canvas_focus_pending: true,
     });
     Ok(())
 }
