@@ -1118,7 +1118,8 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     if let Some(n) = named {
         // The Type tool's commit names its provisional layer after the text (#12047): that name is
         // the text's, not one the user typed, so the layer keeps following its text.
-        if !provisional {
+        // Its "Layer N" for a layer left without text (#33088) is not the user's either.
+        if !provisional && p.get("provisionalName").and_then(Value::as_bool) != Some(true) {
             note_typed_name(s, id, &n);
         }
         if let Some(d) = s.active_mut() {
@@ -1282,7 +1283,7 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
 /// starts under the document's generic "Layer N" name instead, which is *not* an automatic name:
 /// it keeps it while its text is still being edited (`DocState::provisional_names`, also when the
 /// text reads "Layer 1"), and takes the name of the text only when the commit sends `type.edit`
-/// with `name` (#12047).
+/// with `name` (#12047). On a layer without text "Layer N" is automatic: the tool gives it to one left empty (#33088).
 pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     let LayerContent::Text(t) = &l.content else { return false };
     let auto = layer_name(&t.text);
@@ -1290,7 +1291,13 @@ pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     // Duplicate Layer names a copy of "Title copy" "Title copy 2", not "Title copy copy". A saved copy of a
     // name an earlier rule gave counts too (#12047, #32910).
     let is_copy_of = |root: &str| copy_root(&l.name).is_some_and(|r| r == copy_root(root).unwrap_or(root));
-    typed != Some(l.name.as_str()) && (l.name == auto || previous.contains(&l.name) || is_copy_of(&auto) || previous.iter().any(|p| is_copy_of(p)))
+    // The Type tool's name for a layer left without text (#33088), and its duplicate's.
+    let is_numbered = || {
+        t.text.is_empty()
+            && copy_root(&l.name).unwrap_or(&l.name).strip_prefix("Layer ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    typed != Some(l.name.as_str())
+        && (l.name == auto || previous.contains(&l.name) || is_copy_of(&auto) || previous.iter().any(|p| is_copy_of(p)) || is_numbered())
 }
 
 /// Whether a type layer reads the provisional "Layer N" name the Type tool gave it (`given`) again,
@@ -1304,7 +1311,7 @@ pub(crate) fn is_restored_provisional(l: &Layer, given: Option<&str>, typed: Opt
 /// provisional one), and not the Type tool's provisional "Layer N" while its first edit is still open.
 /// The same test `type.edit` makes before it changes the text. After the edit succeeds, pass the result to
 /// [`forget_typed_name`].
-pub(crate) fn follows_text(s: &Session, id: LayerId) -> bool {
+pub fn follows_text(s: &Session, id: LayerId) -> bool {
     let Some(d) = s.active() else { return false };
     let Some(l) = d.doc.layer(id) else { return false };
     let typed = typed_name(s, id);
@@ -1361,7 +1368,8 @@ const LAYER_NAME_MAX_CHARS: usize = 63;
 /// "Hello\nB CA" is "Hello B CA" (#32910), cut at [`LAYER_NAME_MAX_CHARS`] characters. A line's
 /// leading and trailing spaces are trimmed and a blank line adds nothing, as they always did;
 /// empty (or all-space) text falls back to "Type Layer". The Type tool gives a new layer the
-/// document's next "Layer N" name instead until its first commit (#12047), and names a layer
+/// document's next "Layer N" name instead until its first commit (#12047), gives one to an existing
+/// layer that still follows its text and is committed without it (#33088), and names a layer
 /// whose text was already set (a script's `type.create`) with this.
 pub fn layer_name(text: &str) -> String {
     let name = joined_lines(text, " ");
@@ -1678,7 +1686,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"?,"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N" for a layer left without text; the next text names the layer),"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
