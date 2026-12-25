@@ -111,8 +111,7 @@ fn sampler_mark(shape: &Shape, at: Pos2) -> bool {
 }
 
 fn shows_marker(h: &AppHarness) -> bool {
-    // The engine stores the pixel centre, but the shared ColorSamplers collection uses the pixel index to paint.
-    let at = to_screen(h.state(), POINT.map(f64::floor));
+    let at = to_screen(h.state(), POINT);
     h.output().shapes.iter().any(|clipped| clipped.clip_rect.contains(at) && sampler_mark(&clipped.shape, at))
 }
 

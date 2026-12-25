@@ -368,6 +368,35 @@ fn close_alerts(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
+/// #33272: zoomed in, the marker was grabbed around its pixel's top-left corner, so a second click on the pixel's
+/// middle placed a second sampler there.
+#[test]
+fn a_zoomed_in_click_on_a_color_sampler_takes_it_from_every_side() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::ColorSampler;
+    app.sync_views();
+    let point = [25.5, 30.5];
+    for zoom in [1.0_f32, 16.0, 32.0] {
+        app.ui.views[0].zoom = zoom;
+        app.ui.views[0].center = point.map(|v| v as f32);
+        app.ui.views[0].clear_pending();
+        app.run("view.colorSamplers.clear", json!({})).unwrap();
+        for label in ["New Color Sampler", "Drag Color Sampler"] {
+            down(&mut app, point[0], point[1], egui::Modifiers::NONE);
+            up(&mut app, point[0], point[1]);
+            let st = app.session.active().unwrap();
+            assert_eq!((st.color_samplers.as_slice(), st.history.undo_label()), ([point].as_slice(), Some(label)), "zoom {zoom}");
+        }
+        // The reach is the same to every side.
+        for (part, hit) in [(0.9, Some(0)), (1.1, None)] {
+            let off = app.tool_reach() * part;
+            for [x, y] in [[off, 0.0], [-off, 0.0], [0.0, off], [0.0, -off]] {
+                assert_eq!(super::sampler_at(&app, [point[0] + x, point[1] + y]), hit, "zoom {zoom}: {x},{y} off the centre");
+            }
+        }
+    }
+}
+
 #[test]
 fn color_sampler_canvas_gestures_make_one_undoable_history_step_each() {
     let (mut app, _) = app();
