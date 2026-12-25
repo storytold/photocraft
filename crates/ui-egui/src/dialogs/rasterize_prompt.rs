@@ -300,10 +300,10 @@ pub fn intercept_content_aware_move(app: &mut PhotocraftApp, offset: [i32; 2]) -
         return false;
     }
     let Some((kind @ (Kind::Type | Kind::SmartObject), layer)) = target(app) else { return false };
-    let refusal = if needed(app).is_none() {
-        Some(tl!("Could not use the Content-Aware Move tool because the layer is locked."))
-    } else if photocraft_engine::hidden_target::refusal(&app.session, "paint.patch", &json!({"target": "pixels"})).is_some() {
+    let refusal = if photocraft_engine::hidden_target::refusal(&app.session, "paint.patch", &json!({"target": "pixels"})).is_some() {
         Some(tl!("Could not use the Content-Aware Move tool because the target layer is hidden."))
+    } else if needed(app).is_none() {
+        Some(tl!("Could not use the Content-Aware Move tool because the layer is locked."))
     } else {
         None
     };
@@ -480,7 +480,7 @@ fn rasterize_then_patch(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u6
 /// OK on the Content-Aware Move prompt: rasterize the layer, then drop the selection by the offset the
 /// drag worked out (#12187). Whatever changed since the drop (the document, the active layer, the
 /// selection) refuses the answer before anything is rasterized and asks the question again with the
-/// reason. A move that fails afterwards, with Transform On Drop off, is undone with the rasterizing so
+/// reason. A move that the engine refuses right away, without the box, is undone with the rasterizing so
 /// the layer stays as it was.
 fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64, drop: CamDrop) -> Result<Value, String> {
     if let Some(why) = stale_document(app, doc) {
