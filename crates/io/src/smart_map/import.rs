@@ -13,7 +13,7 @@ pub(super) struct Known {
     pub(super) filter_id: i32,
     /// `Nm  ` as Photoshop writes it (the menu item, with its ellipsis and mnemonic).
     pub(super) name: &'static str,
-    command: &'static str,
+    pub(super) command: &'static str,
 }
 
 /// A four-character PSD code as the big-endian integer Photoshop stores it as.
@@ -21,7 +21,7 @@ pub(crate) const fn code(c: &[u8; 4]) -> i32 {
     i32::from_be_bytes(*c)
 }
 
-const KNOWN: [Known; 53] = [
+const KNOWN: [Known; 55] = [
     Known { class: "GsnB", filter_id: code(b"GsnB"), name: "Gaussian Blur...", command: "filter.blur.gaussianBlur" },
     Known { class: "boxblur", filter_id: 840, name: "Box Blur...", command: "filter.blur.boxBlur" },
     Known { class: "MtnB", filter_id: code(b"MtnB"), name: "Motion Blur...", command: "filter.blur.motionBlur" },
@@ -50,6 +50,9 @@ const KNOWN: [Known; 53] = [
     Known { class: "Extr", filter_id: code(b"Extr"), name: "Extrude...", command: "filter.stylize.extrude" },
     Known { class: "Tls ", filter_id: code(b"Tls "), name: "Tiles...", command: "filter.stylize.tiles" },
     Known { class: "Lvls", filter_id: code(b"Lvls"), name: "Levels...", command: "image.adjustments.levels" },
+    // Levels saved with Auto: the same filter, holding a flag instead of values (#28028).
+    Known { class: "Lvls", filter_id: code(b"Lvls"), name: "Levels...", command: "image.autoTone" },
+    Known { class: "Lvls", filter_id: code(b"Lvls"), name: "Levels...", command: "image.autoContrast" },
     Known { class: "Crvs", filter_id: code(b"Crvs"), name: "Curves...", command: "image.adjustments.curves" },
     // Shadows/Highlights at its defaults stores no `Fltr` (`hasoptions` false).
     Known { class: "adaptCorrect", filter_id: 781, name: "Shado&ws/Highlights...", command: "image.adjustments.shadowsHighlights" },
@@ -299,6 +302,36 @@ pub(super) fn adjustment_list(d: &Descriptor) -> Option<Vec<&Descriptor>> {
             _ => None,
         })
         .collect()
+}
+
+/// The flags a Levels entry carries in place of values when it was saved with Auto (#28028).
+const AUTO_FLAGS: [&str; 6] = ["auto", "autoContrast", "autoNeutrals", "autoBlackWhite", "autoMachineLearning", "autoFaces"];
+
+/// The flags that alone stand for an algorithm PhotoCraft has, and the command that runs it.
+pub(super) const AUTO_COMMANDS: [(&str, &str); 2] = [("auto", "image.autoTone"), ("autoContrast", "image.autoContrast")];
+
+/// The Auto flags that are on in a Levels entry holding no values of its own; values beside a flag are its result.
+fn auto_flags(entry: &Descriptor) -> Vec<&'static str> {
+    if ["Inpt", "Gmm ", "Otpt"].iter().any(|k| entry.get(k).is_some()) {
+        return Vec::new();
+    }
+    AUTO_FLAGS.into_iter().filter(|k| matches!(entry.get(k), Some(Value::Boolean(true)))).collect()
+}
+
+/// A Levels filter's command and parameters. `None`, which keeps the filter as the file has it, for Auto settings
+/// PhotoCraft can't compute: read as values they would be a Levels that changes nothing. So does a key beside the flags
+/// that PhotoCraft doesn't know, which the Auto command has no place for.
+fn levels_filter(f: &Descriptor) -> Option<(&'static str, J)> {
+    let entries = adjustment_list(f)?;
+    if entries.iter().all(|entry| auto_flags(entry).is_empty()) {
+        return Some(("image.adjustments.levels", levels_params(f)?));
+    }
+    let [entry] = entries[..] else { return None };
+    let [flag] = auto_flags(entry)[..] else { return None };
+    if !channel_key(entry)?.is_empty() || entry.items.iter().any(|(k, _)| !k.is("Chnl") && !AUTO_FLAGS.iter().any(|flag| k.is(flag))) {
+        return None;
+    }
+    AUTO_COMMANDS.iter().find(|(name, _)| *name == flag).map(|(_, command)| (*command, json!({})))
 }
 
 fn levels_params(f: &Descriptor) -> Option<J> {
@@ -610,7 +643,6 @@ fn other_filter_params(class: &str, f: &Descriptor) -> Option<J> {
             let lens = enum_name(f, "Lns ", "Lns ", &LENSES)?;
             json!({"brightness": int(f, "Brgh")?, "centerX": double(centre, "Hrzn")?, "centerY": double(centre, "Vrtc")?, "lens": lens})
         }
-        ("Lvls", Some(f)) => levels_params(f)?,
         ("Crvs", Some(f)) => curves_params(f)?,
         _ => return None,
     })
@@ -870,6 +902,7 @@ pub fn filter_from_item(item: &Descriptor) -> SmartFilter {
         Some(puppet::CLASS) => puppet::import_params(item).map(|p| (puppet::COMMAND, p)),
         Some(GALLERY_CLASS) => fltr.and_then(|f| gallery_params(item, f)).map(|p| (GALLERY_COMMAND, p)),
         Some(c @ ("Fbrs" | "Clds" | "DfrC")) => fltr.and_then(|f| coloured_params(c, item, f)),
+        Some("Lvls") => fltr.and_then(levels_filter),
         // A `Fltr` that is there but not a descriptor is settings we can't read: kept verbatim
         // rather than taken for a filter stored without options (which would drop it on save).
         _ if fltr.is_none() && item.get("Fltr").is_some() => None,
