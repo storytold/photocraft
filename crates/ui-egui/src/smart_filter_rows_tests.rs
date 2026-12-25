@@ -1,6 +1,7 @@
 //! Layers panel Smart Filters rows (#4271) and the Delete key with a filter row selected (#4751).
 //! The click, drop and double-click rows are `panels/layers_events/tests.rs`'s.
 
+use craft::layers::ui::filter::FilterBy;
 use egui::Pos2;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -129,6 +130,43 @@ fn the_delete_key_and_a_selected_filter() {
         if !gone {
             assert_eq!(filters(&h, a).len(), left, "{case}: filters left");
         }
+    }
+}
+
+/// A panel filter lists what a closed group holds, so a Smart Filter row selected there is what Delete removes, not
+/// its smart object (#27796).
+#[test]
+fn delete_removes_a_filter_row_listed_from_a_closed_group() {
+    for (filter, by) in [(json!({"by": "selected"}), FilterBy::Selected), (json!({"by": "name", "name": "Smart A"}), FilterBy::Name)] {
+        let (mut h, a, _, _) = panel();
+        let app = h.state_mut();
+        app.run("layer.select", json!({"layer": a})).unwrap();
+        app.run("layer.groupLayers", json!({"name": "Closed"})).unwrap();
+        let group = crate::layers_panel_nodes::layer_id(app, "Closed");
+        app.session
+            .edit("close", |doc, _| {
+                if let Some(LayerContent::Group(g)) = doc.layer_mut(group).map(|l| &mut l.content) {
+                    g.expanded = false;
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.run("layer.select", json!({"layer": group.0})).unwrap();
+        let ctx = h.ctx.clone();
+        let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"layerFilter": filter}));
+        crate::control::handle(h.state_mut(), &ctx, &r);
+        h.run_steps(4);
+        assert_eq!(h.state().ui.layer_filter.by, by, "{filter}: the filter mode is active");
+
+        let p = at(&h, "Gaussian Blur");
+        click_at(&mut h, p);
+        let doc = &h.state().session.active().unwrap().doc;
+        assert!(matches!(&doc.layer(group).unwrap().content, LayerContent::Group(g) if !g.expanded), "{filter}: the group is still closed");
+        assert!(selected(&h, "Gaussian Blur"), "{filter}: the click selects the row");
+        h.key_press(egui::Key::Delete);
+        h.run_steps(4);
+        assert!(h.state().session.active().unwrap().doc.layer(LayerId(a)).is_some(), "{filter}: the smart object stays");
+        assert_eq!(filters(&h, a), ["filter.other.offset"], "{filter}: the selected Gaussian Blur is gone and Offset remains");
     }
 }
 

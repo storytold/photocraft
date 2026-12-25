@@ -361,6 +361,18 @@ fn more_menu_disable_mask_toggles_the_mask() {
     assert!(mask(&h, id).enabled, "the same row turns it back on");
 }
 
+/// #23457: the row runs while the bar is drawn; the selection's bar, which shares its id, takes over a pass later.
+#[test]
+fn more_menu_load_as_selection_hands_over_to_the_selection_bar() {
+    let (mut h, _) = harness();
+    open_more(&mut h);
+    h.get_by_label("Load as selection").click();
+    settle(&mut h, |h| h.state().session.active().unwrap().doc.selection.is_some());
+    assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the mask is loaded as the selection");
+    assert!(!shown(&h), "the bar gives way");
+    assert!(h.query_by_label("Modify selection").is_some(), "the selection bar takes its place");
+}
+
 #[test]
 fn more_menu_invert_and_more_properties() {
     let (mut h, id) = harness();

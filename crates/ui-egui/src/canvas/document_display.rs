@@ -2,6 +2,7 @@
 //! pasteboard, the canvas controls of the body in their order, the document's picture (a GPU picture or the CPU
 //! composite, and the Channels panel's view over it), and the tool host that runs between the controls and the picture.
 
+use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
@@ -10,12 +11,13 @@ use craft::host::target::{Caps, WindowChrome, WindowState};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
     Autoscroll, Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard,
-    PasteboardColor, PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space,
-    easing_view, ruler_guide, tool_pass,
+    PasteboardColor, PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewCommands, ViewRequest, ViewTarget,
+    WheelScheme, canvas_space, easing_view, ruler_guide, tool_pass,
 };
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, grip_band};
 use craft::ui::primitives::Checker;
+use craft::ui::runtime::commands::{CommandChain, take_around};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, Rank};
@@ -23,12 +25,17 @@ use craft::ui::runtime::windows::WindowHost;
 use craft::ui::style::{DataColor, StyleCx};
 use egui::{Color32, Pos2, Rect};
 
+use super::display::BakedChecker;
 use super::gpu_picture::{GpuPicture, GpuRequest, gpu_picture};
 use super::raster_source::{CompositePrep, OverlayPrep};
 use super::{Document, PhotocraftApp, View, tools};
+use crate::gpu_canvas::CheckerUnder;
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
+#[cfg(test)]
+#[path = "checker_alpha_linear_gpu_tests.rs"]
+mod checker_alpha_linear_gpu_tests;
 #[cfg(test)]
 #[path = "checkerboard_screen_pixels_tests.rs"]
 mod checkerboard_screen_pixels_tests;
@@ -41,6 +48,10 @@ mod image_scroll_bounds_tests;
 #[cfg(test)]
 #[path = "layer_edges_drawing_tests.rs"]
 mod layer_edges_drawing_tests;
+
+#[cfg(test)]
+#[path = "line_border_color_tests.rs"]
+mod line_border_color_tests;
 
 #[cfg(test)]
 #[path = "zoom_fit_margin_tests.rs"]
@@ -251,13 +262,17 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
 
 /// The transparency checkerboard of Preferences › Transparency & Gamut, `None` when it is off.
 pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
-    let preview = crate::prefs_ui::transparency_grid_preview(app);
-    let grid = preview.as_ref().unwrap_or(&app.session.prefs().transparency_and_gamut);
-    grid.square().map(|square| {
-        let [light, dark] = grid.colors();
+    checker_cells(app).map(|(square, [light, dark])| {
         let color = |c: [u8; 3]| DataColor::new(Color32::from_rgb(c[0], c[1], c[2]));
         Checker::new().size(square).colors(color(light), color(dark))
     })
+}
+
+/// The [`checkerboard`]'s cell side in screen pixels, and its light and dark colours.
+fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
+    let preview = crate::prefs_ui::transparency_grid_preview(app);
+    let grid = preview.as_ref().unwrap_or(&app.session.prefs().transparency_and_gamut);
+    grid.square().map(|square| (square, grid.colors()))
 }
 
 /// The room Fit on Screen leaves around the document on each side, in screen pixels: 11, and 10 in a Bitmap document,
@@ -291,7 +306,7 @@ pub(super) fn autoscroll_view(view: &mut CanvasView, step: egui::Vec2, size: Siz
 /// What the view commands fit and fill: the document, its artboard (the active board, else the last, production's
 /// Fit Artboard), and the resolutions Print Size and Actual Pixels read. Fit Layers asks [`layer_bounds`] itself. Fit
 /// on Screen fits inside the part of the canvas the scroll bars, `bars` points thick, leave, with a margin of whole
-/// screen pixels at `pixels_per_point`.
+/// screen pixels at `pixels_per_point`, and enlarges a small document up to the greatest zoom.
 pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32, bars: f32) -> ViewTarget {
     let doc = &app.session.documents()[idx].doc;
     let margin_px = fit_margin_px(app, idx);
@@ -305,11 +320,32 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
         .ppi(f64::from(doc.resolution_dpi))
         .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi })
         .fit_margin(f64::from(margin_px / pixels_per_point))
+        .fit_ceiling(ZoomScheme::PHOTOSHOP.max_device())
         .covered(CoveredEdges::new(0.0, 0.0, bars, bars));
     if let Some(page) = pages.iter().find(|p| p.active == Some(true)).or_else(|| pages.last()) {
         target = target.artboard(page.rect);
     }
     target
+}
+
+/// The greatest zoom of a fit the app places a view with.
+const PLACED_FIT_CEILING: f64 = 1.0;
+
+/// Whether the last Fit on Screen `pending` asks for is the app placing the view (a new, floating or cropped document),
+/// which stops at 100 %, and not the user's command, which enlarges a small document to fill the view.
+fn places_fit(pending: &[ViewRequest]) -> bool {
+    pending.iter().rev().find(|request| request.command() == ViewCommands::FitOnScreen).is_some_and(|request| matches!(request, ViewRequest::Place(_)))
+}
+
+/// Queues the view commands routed to canvas `id` (a shortcut's) after the ones the app asked of `view`, and says whether
+/// there were any. The canvas would run them itself without telling the app first.
+pub(super) fn queue_routed_commands(ctx: &egui::Context, id: egui::Id, view: &mut View) -> bool {
+    let mut any = false;
+    while let Some((command, _)) = take_around::<ViewCommands>(ctx, id, &CommandChain::default()) {
+        view.request(command);
+        any = true;
+    }
+    any
 }
 
 /// The bounds Fit Layers shows in `doc`, whose active layer is `active` and selection `selected`: the selected layers'
@@ -358,6 +394,17 @@ pub(crate) struct Shown {
 enum Prepared {
     Gpu(GpuPicture),
     Cpu(CompositePrep),
+}
+
+/// A view that mixes no cells into its texels (`prepared` keeps none) lets the composite kept for document `doc` on
+/// `output` go, unless another view still reads it.
+fn release_unmixed(app: &mut PhotocraftApp, ctx: &egui::Context, (doc, output): (photocraft_doc::DocId, Option<u32>), prepared: Option<&Prepared>) {
+    if matches!(prepared, Some(Prepared::Cpu(prep)) if prep.keeps_unmixed()) {
+        return;
+    }
+    if let Some(logs) = app.raster_logs.get_mut(&super::display::cache_key(doc, output)) {
+        logs.release_unmixed(ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+    }
 }
 
 /// The pasteboard colour of document `idx`: its slot's in Preferences › Interface (the screen mode's, or Artboards for a
@@ -442,15 +489,29 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
     }
     let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
-    let navigation = navigation(app);
+    let mut navigation = navigation(app);
+    // A view told to jump jumps for its queued commands too.
+    navigation.animated_zoom &= !jumped;
     let follows_pointer = view_follows_pointer(app, idx);
     // The document grid uses device pixels, just like 100% zoom. Checker paints in this viewport's points.
     let checker = checkerboard(app).map(|mut checker| {
         checker.size = checker.size.map(|size| size / ppp);
         checker
     });
+    // A press on a ruler strip places a guide, and the rulers report it only inside the canvas's pass, after this snap is
+    // built: a double press commits its guide in that first pass. Say so now, as the guide drag later in the pass does.
+    if !measuring && app.ui.extras.rulers && app.session.active_index() == Some(idx) && super::rulers::strip_pressed(ui, rect) {
+        app.guide_dragging = true;
+    }
     let snap = super::snap_ui::snap(app, idx);
-    let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
+    let mut target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
+    // A shortcut's Fit on Screen in the pass of a placed fit comes after it, so the user's fit decides the ceiling.
+    if !measuring && places_fit(&view.pending) {
+        queue_routed_commands(ctx, id, view);
+    }
+    if places_fit(&view.pending) {
+        target = target.fit_ceiling(PLACED_FIT_CEILING);
+    }
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
@@ -468,6 +529,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
     let mut bound = given;
+    // The centred smart line is measured on the GPU canvas only; over a picture drawn on the CPU it stays opaque (#25436).
+    // A document the GPU canvas gives up on (too large for its textures) shows that only once its picture is prepared,
+    // after the lines: the canvas's last pass tells, and a line shows only while a drag goes on.
+    let cpu_key = id.with("cpu picture");
+    let on_cpu = app.gpu.is_none() || !gpu_ok || ctx.data(|data| data.get_temp::<bool>(cpu_key)).unwrap_or(false);
     let mut canvas = Canvas::new(label.clone())
         .id(id)
         .view(Bind::bound(&mut bound))
@@ -481,6 +547,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .with_rulers(super::rulers::strips(app, host))
         .view_follows_pointer(follows_pointer)
         .precise_cursors(app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise)
+        .whole_pixel_smart_lines(on_cpu)
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
@@ -602,16 +669,24 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                 app.navigator_gpu.remove(&doc.id);
             }
         }
+        // 32-bit documents show other values in the reference application, not measured in full: they keep the blended mix.
+        let cells = checker_cells(app).filter(|_| doc.depth != photocraft_doc::SampleType::F32);
+        // Copies of the picture continue one checkerboard, whose cells the document's own pixels do not repeat.
+        let baked = cells.filter(|_| !pattern).and_then(|(cell, colors)| BakedChecker::of(&space.view, ppp, cell, colors));
         let prepared = match picture {
             Some(picture) => Some(Prepared::Gpu(picture)),
-            None => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
+            None => CompositePrep::over_checker(app, ctx, idx, output, live.as_ref(), baked, cells.is_some()).map(Prepared::Cpu),
         };
-        if prepared.is_some() {
+        release_unmixed(app, ctx, (doc.id, output), prepared.as_ref());
+        if let Some(prepared) = &prepared {
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
+            ctx.data_mut(|data| data.insert_temp(cpu_key, matches!(prepared, Prepared::Cpu(_))));
         }
-        // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
-        let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && matches!(prepared, Some(Prepared::Gpu(_))))
-            .then(|| CompositePrep::new(app, ctx, idx, output, None))
+        // The grid reads the committed composite: with the GPU picture on there is no CPU one yet, and one with the
+        // checkerboard mixed in has the cells' colours, which matters only at the zooms the grid draws at.
+        let baked_grid = baked.is_some() && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
+        let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && (baked_grid || matches!(prepared, Some(Prepared::Gpu(_)))))
+            .then(|| CompositePrep::new(app, ctx, idx, output, live.as_ref().filter(|_| matches!(prepared, Some(Prepared::Cpu(_))))))
             .flatten();
         // A channel view or mask tint composites the drawn value again on the CPU, whatever draws the picture.
         let overlay_started = crate::gpu_canvas::now_ms();
@@ -645,7 +720,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let mapping = (bounds != doc.bounds()).then(|| placement(bounds));
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
         if let Some(picture) = &gpu {
-            frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint())).picture().show_at(ui, body.rect);
+            let under = cells.map(|(cell, [light, dark])| CheckerUnder {
+                // As the raster display places it: a light cell at the picture's top-left corner.
+                origin: space.view.to_screen(Point::new(f64::from(bounds.x0), f64::from(bounds.y0))),
+                cell,
+                light,
+                dark,
+            });
+            frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint(under))).picture().show_at(ui, body.rect);
         } else if let Some(composite) = &composite {
             let started = crate::gpu_canvas::now_ms();
             // View › Pixel Art Preview: one document pixel per screen pixel zoomed out, never an average (#9831).
@@ -666,7 +748,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             picture_cost(ctx, &mut picture_ms, "overlay display", started);
         }
         // The moving pixels over the document, which hides the layer they come from, and under the controls.
-        space.paint_picture(ctx, transform_picture);
+        if !crate::transform_tool::live_mask_drawn(app) {
+            space.paint_picture(ctx, transform_picture);
+        }
         space.paint_picture(ctx, clipping);
         // Layer Edges is above the picture and below the guides and selection controls.
         if let Some(edges) = super::transform_controls::layer_edges(app, idx) {
@@ -675,7 +759,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // The grid is drawn over the picture.
         if app.ui.view.shows(app.ui.view.show.pixel_grid) {
             let own = grid_prep.map(|prep| prep.source(app));
-            let source: Option<&dyn RasterSource> = composite.as_ref().map(|c| c as &dyn RasterSource).or(own.as_ref().map(|c| c as &dyn RasterSource));
+            let source: Option<&dyn RasterSource> = own.as_ref().or(composite.as_ref()).map(|c| c as &dyn RasterSource);
             if let Some(source) = source {
                 // The grid reads the drawn value's pixels again, so its time is part of what a drag step costs.
                 let started = crate::gpu_canvas::now_ms();
@@ -1037,8 +1121,10 @@ fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rec
         drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
         drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
         // The bar after Remove Background takes the mask bar's place (#19674), which takes the image bar's (#16753).
-        let cutout = crate::tools::cutout_task_bar::show(app, ui, bar_area);
-        drawn |= cutout || crate::tools::mask_task_bar::show(app, ui, bar_area);
+        if crate::tools::cutout_task_bar::show(app, ui, bar_area) || crate::tools::mask_task_bar::show(app, ui, bar_area) {
+            // Load as selection makes the selection bar eligible inside show; it shares the id and waits a pass (#23457).
+            return;
+        }
     }
     drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
     drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);
@@ -1051,6 +1137,10 @@ fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rec
 #[cfg(test)]
 #[path = "../tools/perspective_crop_tiled_panes_tests.rs"]
 mod perspective_crop_tiled_panes_tests;
+
+/// The colour of the canvas border under Preferences › Interface › Border: Line, in every theme: black, as measured in
+/// the reference application.
+const LINE_BORDER_COLOR: Color32 = Color32::BLACK;
 
 /// How the document's picture sits on the canvas: the transparency checkerboard under it, its edge, where a reduced or
 /// size-changing picture lies, the pixels past it Crop previews, and View › Pattern Preview's copies around it.
@@ -1070,7 +1160,7 @@ impl Frame<'_> {
             Some(checker) => display.checkerboard(*checker),
             None => display,
         };
-        let display = if self.edge { display.outlined() } else { display };
+        let display = if self.edge { display.outlined().outline_color(LINE_BORDER_COLOR) } else { display };
         let display = match self.mapping {
             Some(frame) => display.mapped(frame, 1),
             None => display,

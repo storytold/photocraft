@@ -599,6 +599,24 @@ fn content_bounds_and_prune() {
 }
 
 #[test]
+fn has_content_sees_one_pixel_and_not_an_erased_one() {
+    for fmt in [PixelFormat::GRAY8, PixelFormat::RGBA8, PixelFormat::RGBA32F] {
+        // White default: a stored pixel counts by its difference from that, not by being non-zero.
+        for default in [0.0, 1.0] {
+            let px = |v: f32| vec![v; fmt.channels()];
+            let mut s = Surface::with_default(fmt, &px(default));
+            assert!(!s.has_content(), "{fmt:?}: nothing stored");
+            // The last pixel of a tile, beside a tile that holds only the default.
+            s.write_pixel(-5, -5, &px(default));
+            s.write_pixel(TILE_SIZE - 1, TILE_SIZE - 1, &px(0.5));
+            assert!(s.has_content(), "{fmt:?}: one pixel");
+            s.write_pixel(TILE_SIZE - 1, TILE_SIZE - 1, &px(default));
+            assert!(s.tile_count() > 0 && !s.has_content(), "{fmt:?}: stored tiles, all default again");
+        }
+    }
+}
+
+#[test]
 fn prune_in_batches_drops_what_prune_drops() {
     let mut whole = Surface::new(PixelFormat::RGBA8);
     whole.fill_rect(Rect::new(300, 10, 310, 20), &[1.0, 1.0, 1.0, 1.0]);

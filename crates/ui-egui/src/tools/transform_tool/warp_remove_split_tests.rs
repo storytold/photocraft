@@ -90,7 +90,7 @@ fn picking_the_only_added_split_restores_the_default_grid() {
     }
 }
 
-fn assert_inner_anchors_restore_default(command: &str, anchors: [(usize, usize); 2]) {
+fn assert_line_ends_restore_default(command: &str, anchors: [(usize, usize); 2]) {
     for (column, row) in anchors {
         let mut h = warp_harness();
         invoke(&mut h, command, json!({"at": [320, 320]}));
@@ -105,13 +105,13 @@ fn assert_inner_anchors_restore_default(command: &str, anchors: [(usize, usize);
 }
 
 #[test]
-fn inner_anchors_remove_the_only_horizontal_split() {
-    assert_inner_anchors_restore_default("edit.transform.splitWarpHorizontally", [(1, 1), (2, 1)]);
+fn either_end_removes_the_only_horizontal_split() {
+    assert_line_ends_restore_default("edit.transform.splitWarpHorizontally", [(0, 1), (1, 1)]);
 }
 
 #[test]
-fn inner_anchors_remove_the_only_vertical_split() {
-    assert_inner_anchors_restore_default("edit.transform.splitWarpVertically", [(1, 1), (1, 2)]);
+fn either_end_removes_the_only_vertical_split() {
+    assert_line_ends_restore_default("edit.transform.splitWarpVertically", [(1, 0), (1, 1)]);
 }
 
 #[test]
@@ -172,6 +172,20 @@ fn a_picked_crossing_removes_both_of_its_lines() {
     }
 }
 
+/// #27820: columns at the thirds are the grid's own lines like any others, so a crossing on them takes both lines too.
+#[test]
+fn a_crossing_on_a_line_at_a_third_removes_both_of_its_lines() {
+    let mut h = warp_harness();
+    invoke(&mut h, "edit.transform.warpGrid", json!({"columns": 3, "rows": 2}));
+    h.run_steps(3);
+    let before = session_warp(h.state()).mesh.clone();
+    pick(&mut h, 2, 1);
+    invoke(&mut h, REMOVE, json!({}));
+    let after = &session_warp(h.state()).mesh;
+    assert_eq!((after.columns(), after.rows()), (2, 1));
+    assert!(after.us.contains(&before.us[1]), "the other column line stays: {:?}", after.us);
+}
+
 #[test]
 fn removing_the_only_crossing_restores_the_default_grid_in_one_undo_step() {
     let mut h = warp_harness();
@@ -195,7 +209,7 @@ fn a_crossing_of_two_added_splits_removes_both() {
     invoke(&mut h, "edit.transform.splitWarpVertically", json!({"at": [344, 320]}));
     h.run_steps(3);
 
-    // The added lines' own knots, whatever other lines the Default grid's split made real.
+    // The added lines' own knots.
     let mesh = session_warp(h.state()).mesh.clone();
     let index = |knots: &[f64], at: f64| knots.iter().position(|k| (k - at).abs() < 1e-6).unwrap();
     pick(&mut h, index(&mesh.us, 0.55), index(&mesh.vs, 0.5));
