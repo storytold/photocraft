@@ -634,9 +634,10 @@ fn a_file_replaced_since_it_was_opened_is_not_moved() {
     let (mut shoot, asked) = shoot_with_trash("replaced", "nef", &[2], &[], None);
     std::fs::write(&shoot.raws[2], b"another photograph").unwrap();
     let reply = shoot.done();
-    assert!(reply.as_ref().is_ok_and(|r| r["done"] == true), "{reply:?}");
-    assert!(calls(&asked).is_empty());
+    assert!(reply.as_ref().is_err_and(|refused| refused.contains("IMG_0002.nef")), "its edit is not saved beside the other photograph: {reply:?}");
+    assert!(calls(&asked).is_empty() && shoot.app.raw.is_some());
     assert_eq!(std::fs::read(&shoot.raws[2]).unwrap(), b"another photograph");
+    assert!(!std::path::Path::new(&sidecar_path(&shoot.raws[2])).exists(), "nothing is written beside it");
 }
 
 /// A mark left pending by a failed Open is not acted on by the Done of a dialog that holds none of its raws.
@@ -1065,9 +1066,10 @@ fn a_same_size_replacement_with_the_same_times_is_not_moved() {
     #[cfg(windows)]
     assert_eq!(new.created().unwrap(), old.created().unwrap());
     let reply = shoot.done();
-    assert!(reply.as_ref().is_ok_and(|r| r["done"] == true), "{reply:?}");
-    assert!(calls(&asked).is_empty());
+    assert!(reply.as_ref().is_err_and(|refused| refused.contains("IMG_0002.nef")), "{reply:?}");
+    assert!(calls(&asked).is_empty() && shoot.app.raw.is_some());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(!std::path::Path::new(&sidecar_path(&shoot.raws[2])).exists(), "nothing is written beside it");
 }
 
 /// A photo with no identity from when it joined is not moved, even if none can be read now either.
@@ -1193,4 +1195,104 @@ fn an_unmarked_demosaic_choice_is_not_lost() {
         assert!(shoot.app.ui.status_error && said.contains("IMG_0001.nef"), "{said}");
         assert!(said.contains("demosaic method") && !said.contains("could not be saved"), "the reason is named: {said}");
     }
+}
+
+/// The demosaic choice of a raw that opens needs no sidecar: its document is developed with it.
+#[test]
+fn a_demosaic_choice_of_a_dng_opens() {
+    let mut shoot = Shoot::new("demosaic-dng", "dng", &[Seed::Nothing]);
+    menu(&mut shoot.app, &shoot.ctx, "filter.cameraRaw", &json!({"ui": {"demosaic": "bilinear"}})).unwrap().unwrap();
+    let reply = open_now(&mut shoot).unwrap();
+    assert_eq!(reply["redeveloped"], json!(true), "{reply}");
+    assert!(shoot.written().is_empty() && shoot.app.raw.is_none());
+}
+
+/// A second photo that can't be saved keeps the dialog open after the first one was.
+fn beside_an_unsaved_dng(tag: &str, seed: Seed) -> Shoot {
+    let mut shoot = Shoot::new(tag, "nef", &[seed]);
+    shoot.app.services.sidecar_backups = Some(shoot.dir.join("backups"));
+    let other = shoot.dir.join("other.dng").to_string_lossy().into_owned();
+    std::fs::write(&other, &shoot.dng).unwrap();
+    shoot.app.open_file(&other, &shoot.dng).unwrap();
+    super::dismiss(&mut shoot.app, &shoot.ctx);
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    shoot.ui(json!({"set": {"show": 1}}));
+    shoot.ui(json!({"set": {"exposure": 1.0}}));
+    shoot.ui(json!({"set": {"show": 0}}));
+    shoot
+}
+
+/// The user's value is in the file already, put there by another program: going back from it is written.
+#[test]
+fn a_value_going_back_from_what_another_program_gave_too_is_saved() {
+    let mut shoot = beside_an_unsaved_dng("held", Seed::Foreign);
+    let path = sidecar_path(&shoot.raws[0]);
+    shoot.ui(json!({"set": {"exposure": 1.0}}));
+    std::fs::write(&path, FOREIGN.replace("+0.50", "+1.00")).unwrap();
+    assert!(shoot.done().is_err());
+    shoot.ui(json!({"set": {"exposure": 0.5}}));
+    assert!(shoot.done().is_err());
+    assert_eq!(shoot.settings_on_disk(0).map(|s| s.exposure), Some(0.5));
+}
+
+/// A sidecar made after the photo opened takes one change, then another of the same setting: only what someone else
+/// did in between is a conflict.
+#[test]
+fn a_sidecar_made_after_opening_takes_the_same_setting_twice() {
+    let mut shoot = beside_an_unsaved_dng("appeared", Seed::Nothing);
+    let path = sidecar_path(&shoot.raws[0]);
+    std::fs::write(&path, FOREIGN.replace("crs:Exposure2012", "crs:Clarity2012")).unwrap();
+    for contrast in [20.0, 30.0] {
+        shoot.ui(json!({"set": {"contrast": contrast}}));
+        assert!(shoot.done().is_err());
+        assert_eq!(shoot.settings_on_disk(0).map(|s| s.contrast), Some(contrast), "{}", shoot.app.ui.status);
+    }
+    let theirs = std::fs::read_to_string(&path).unwrap().replace("+30", "+5");
+    std::fs::write(&path, &theirs).unwrap();
+    shoot.ui(json!({"set": {"contrast": 40.0}}));
+    assert!(shoot.done().is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs, "their contrast stays");
+}
+
+/// The new sidecar is there although its save reported a failure: going back to the start is written over it.
+#[test]
+fn a_new_sidecar_published_by_a_failed_save_can_be_changed_back() {
+    let mut shoot = Shoot::new("published", "nef", &[Seed::Nothing]);
+    shoot.app.services.sidecar_backups = Some(shoot.dir.join("backups"));
+    shoot.app.services.write_new = Some(Box::new(|path: &str, bytes: &[u8]| {
+        std::fs::write(path, bytes).unwrap();
+        Err("the folder could not be flushed".to_string())
+    }));
+    shoot.ui(json!({"set": {"contrast": CONTRAST}}));
+    assert!(shoot.done().is_err());
+    assert_eq!(shoot.settings_on_disk(0).map(|s| s.contrast), Some(CONTRAST));
+    shoot.ui(json!({"set": {"contrast": 0.0}}));
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(shoot.settings_on_disk(0).map(|s| s.contrast), Some(0.0));
+}
+
+/// Beside a sidecar without settings, taking Auto back to the plain defaults is the user's choice and is kept.
+#[test]
+fn defaults_chosen_over_auto_are_kept_in_a_sidecar_without_settings() {
+    const PLACED: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:City="Porto"/></rdf:RDF></x:xmpmeta>"#;
+    let (mut shoot, raw) = auto_shoot("auto-to-defaults", json!({"rawDefaults.applyAutoTone": true}));
+    shoot.app.services.sidecar_backups = Some(shoot.dir.join("backups"));
+    std::fs::write(sidecar_path(&raw), PLACED).unwrap();
+    let off = serde_json::to_value(CameraRaw::default()).unwrap();
+    let auto = serde_json::to_value(shown(&shoot.app)).unwrap();
+    let changed: serde_json::Map<String, Value> = off
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(name, value)| auto.get(name.as_str()) != Some(value))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    shoot.ui(json!({"set": changed}));
+    assert!(shown(&shoot.app).is_identity());
+    let reply = shoot.done();
+    assert!(reply.is_ok(), "{reply:?}");
+    shoot.app.open_file(&raw, &shoot.dng).unwrap();
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    assert!(shown(&shoot.app).is_identity(), "Auto is not applied again");
 }

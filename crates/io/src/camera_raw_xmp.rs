@@ -374,6 +374,24 @@ pub fn merge_sidecar(
     rating: Option<u8>,
     label: Option<Option<&str>>,
 ) -> Result<Vec<u8>, String> {
+    merge_changes(existing, seen, opened, params, rating, label, true)
+}
+
+/// `seen`, what the sidecar held when the photo was opened, with the user's changes in it where the file was found to
+/// hold them already: nothing was written, so it gets none of the marks (`HasSettings`, versions) an edit brings along.
+pub fn note_held(seen: &[u8], opened: Option<&CameraRaw>, params: &CameraRaw, rating: Option<u8>, label: Option<Option<&str>>) -> Result<Vec<u8>, String> {
+    merge_changes(seen, Some(seen), opened, params, rating, label, false)
+}
+
+fn merge_changes(
+    existing: &[u8],
+    seen: Option<&[u8]>,
+    opened: Option<&CameraRaw>,
+    params: &CameraRaw,
+    rating: Option<u8>,
+    label: Option<Option<&str>>,
+    marks: bool,
+) -> Result<Vec<u8>, String> {
     if opened == Some(params) && rating.is_none() && label.is_none() {
         return Ok(existing.to_vec());
     }
@@ -413,7 +431,7 @@ pub fn merge_sidecar(
     // The plain defaults chosen over other starting settings (Auto's) leave no value to write: the file still has to say
     // that it has settings, or the photo would start with those others again.
     let defaults_chosen = have.entries.is_empty() && before.entries.is_empty() && opened.is_some_and(|opened| opened != params);
-    if !changed.is_empty() || defaults_chosen {
+    if marks && (!changed.is_empty() || defaults_chosen) {
         let curve = changed.keys().any(|name| name.starts_with("ToneCurvePV2012"));
         for (name, needed) in [
             ("ToneCurveName2012", curve),

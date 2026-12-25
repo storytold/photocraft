@@ -461,22 +461,26 @@ pub fn recover_raw(raw: &str, backups: &Path) -> io::Result<()> {
     if none {
         return Ok(());
     }
-    let (dir, names) = names(raw);
     // A folder that can't be listed still has its usual names checked.
     let found = find(raw).ok().flatten();
-    // `IMG.xmp` beside a DNG is another raw's while one of that name is there ([`find`]): its write is not this photo's.
-    let others = is_dng(raw) && beside(raw).is_ok_and(|beside| beside.shared);
-    for path in found.into_iter().chain(names.into_iter().skip(usize::from(others)).map(|name| format!("{dir}{name}"))) {
+    for path in found.into_iter().chain(own_names(raw)) {
         recover(Path::new(&path), backups)?;
     }
     Ok(())
 }
 
+/// The usual paths of `raw`'s sidecar. `IMG.xmp` beside a DNG is another raw's while one of that name is there
+/// ([`find`]): a write to it is not this photo's.
+fn own_names(raw: &str) -> Vec<String> {
+    let (dir, names) = names(raw);
+    let others = is_dng(raw) && beside(raw).is_ok_and(|beside| beside.shared);
+    names.into_iter().skip(usize::from(others)).map(|name| format!("{dir}{name}")).collect()
+}
+
 /// Whether [`update`] left a record for a sidecar of `raw` (the one it has, or its usual names) that nothing has
 /// settled yet, under this path or the one the file had before its folder was renamed or moved. Changes nothing.
 pub fn pending_raw(raw: &str, backups: &Path) -> io::Result<bool> {
-    let (dir, names) = names(raw);
-    for path in find(raw)?.into_iter().chain(names.map(|name| format!("{dir}{name}"))) {
+    for path in find(raw)?.into_iter().chain(own_names(raw)) {
         let own = Destination::new(Path::new(&path), backups).backup;
         if own.try_exists()? || identity_at(Path::new(&path)).is_ok_and(|id| strays(id, backups, &own).map_or(true, |moved| !moved.is_empty())) {
             return Ok(true);

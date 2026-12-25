@@ -455,7 +455,9 @@ fn save_session(app: &mut PhotocraftApp, selected: &[Entry], unselected: &[photo
         let result = store_sidecar(app, raw, params, original.as_ref());
         // An automation request moves nothing: a marked raw stays in the dialog with what it has.
         let stays = raw.trash && automation;
-        let lost = !stays && ((marked && (raw.path.is_some() || !opens)) || ((edited || reverted) && (!opens || (!automation && raw.path.is_some()))));
+        // The demosaic choice needs no sidecar where the raw opens: Open develops with it.
+        let to_keep = reverted || if opens { settings_edited(raw, original.as_ref().map(|original| (params, original))) } else { edited };
+        let lost = !stays && ((marked && (raw.path.is_some() || !opens)) || (to_keep && (!opens || (!automation && raw.path.is_some()))));
         // A demosaic choice can't be kept in a sidecar: only the document an Open develops has it.
         let demosaic_lost = !automation && !opens && raw.demosaic != raw.developed_with;
         if result == Stored::Failed || (result == Stored::Skipped && lost) {
@@ -830,7 +832,7 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 
 /// Whether the file at `raw`'s path is no longer the one it was opened from. One that could not be identified then is
 /// not known to be another.
-fn file_replaced(raw: &RawOpen) -> bool {
+pub(super) fn file_replaced(raw: &RawOpen) -> bool {
     raw.file.is_some() && raw.path.as_deref().is_some_and(|path| super::sidecar::file_mark(path) != raw.file)
 }
 
@@ -849,5 +851,10 @@ fn marks_changed(raw: &RawOpen) -> bool {
 }
 
 fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
-    settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original)) || raw.demosaic != raw.developed_with
+    settings_edited(raw, settings) || raw.demosaic != raw.developed_with
+}
+
+/// Whether the settings, which a sidecar keeps, differ from the ones the raw started with.
+fn settings_edited(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
+    settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original))
 }

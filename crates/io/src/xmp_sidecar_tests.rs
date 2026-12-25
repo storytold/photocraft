@@ -695,6 +695,7 @@ fn another_raws_unsettled_sidecar_does_not_stop_a_dng_of_its_name() {
     fs::write(&sidecar, OTHER).unwrap();
     assert!(recover_raw(&raw("IMG.NEF"), &backups).is_err(), "the raw whose sidecar it is waits");
     recover_raw(&raw("IMG.DNG"), &backups).unwrap();
+    assert!(pending_raw(&raw("IMG.NEF"), &backups).unwrap() && !pending_raw(&raw("IMG.DNG"), &backups).unwrap());
     fs::remove_file(raw("IMG.NEF")).unwrap();
     assert!(recover_raw(&raw("IMG.DNG"), &backups).is_err(), "without that raw the sidecar is the DNG's");
     fs::remove_dir_all(&dir).unwrap();
