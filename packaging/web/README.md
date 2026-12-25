@@ -185,6 +185,11 @@ it is picked or a document's text needs it, so starting the app costs one small 
    the weights of its `wght` axis.
 3. Put each font's licence next to it; the SIL Open Font License, for one, requires that.
 
+The `scripts` field (ISO 15924 codes) makes a font the fallback for a script the two bundled fonts
+lack. The interface needs it too: Gujarati (`Gujr`), Kannada (`Knda`), Malayalam (`Mlym`) and Odia
+(`Orya`) are offered only if a font lists their script. Other languages in such scripts, for example
+Hindi (`Deva`), Thai (`Thai`) and Japanese (`Jpan`), are always offered, but show boxes without one.
+
 A craft-fonts checkout is already laid out this way, and so is any folder with a
 `fonts/manifest.txt` and the files it lists: `PHOTOCRAFT_WEB_FONTS_DIR=<that folder>
 packaging/web/package.sh` copies the manifest, the fonts and their licences into the zip, keeping

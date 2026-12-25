@@ -61,6 +61,23 @@ fn a_group_is_active() {
 }
 
 #[test]
+fn quick_mask() {
+    let mut app = app(Tool::MagicEraser);
+    app.run("select.editInQuickMaskMode", json!({})).unwrap();
+    app.sync_views();
+    let before = pixel(&app);
+    refused(&mut app, photocraft_engine::eraser_cmds::MAGIC_ERASER_QUICK_MASK_ERROR);
+    assert_eq!(pixel(&app), before, "the layer behind the mask is unchanged");
+    // Back on the layer the tool erases again.
+    app.run("select.editInQuickMaskMode", json!({})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.sync_views();
+    click(&mut app);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!(pixel(&app)[3], 0.0, "erased");
+}
+
+#[test]
 fn the_alert_is_listed_and_confirmed_over_the_control_channel() {
     let ctx = egui::Context::default();
     let mut app = app(Tool::MagicEraser);

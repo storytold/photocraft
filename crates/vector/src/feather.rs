@@ -173,7 +173,7 @@ fn blur_padded_line(line: &mut [f32], padded: &mut [f32], scratch: &mut [f32], p
 
 /// How many workers blur `lines` lines of `len` samples.
 fn row_workers(lines: usize, len: usize) -> usize {
-    if cfg!(target_arch = "wasm32") || lines.saturating_mul(len) < 1 << 16 {
+    if !photocraft_raster::serial::parallel_allowed() || lines.saturating_mul(len) < 1 << 16 {
         1
     } else {
         std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16).min(lines.max(1))
@@ -299,6 +299,12 @@ fn gaussian_sequential(v: &mut [f32], w: usize, h: usize, pass: BoxPass, halo: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #25961: a caller that asks for its own thread gets one blur worker, whatever the size.
+    #[test]
+    fn a_serial_caller_gets_one_worker() {
+        assert_eq!(photocraft_raster::serial::on_this_thread(|| row_workers(4096, 4096)), 1);
+    }
 
     /// Three passes have the variance sigma² exactly, for whole and fractional sigmas alike (whole
     /// boxes rounded a 6 px feather to 6.48 and a 3 px one to 3.46).
