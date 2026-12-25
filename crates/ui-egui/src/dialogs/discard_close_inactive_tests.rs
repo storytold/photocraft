@@ -102,8 +102,30 @@ fn float_first(app: &mut PhotocraftApp) {
 /// The card of a file still opening covers the document in the canvas, so it must not stay in front.
 #[test]
 fn the_document_asked_about_is_shown_over_an_opening_files_card() {
-    let (h, first, _) = close_first(true, |app| app.jobs.focus = Some(JobId(42)));
+    let (mut h, first, second) = close_first(true, |app| {
+        let open = crate::jobs_ui::OpenTab { job: JobId(42), name: "opening.psd".into(), path: None, error_source: None, slot: None, order: None };
+        app.jobs.opens.push(open);
+        app.jobs.focus = Some(JobId(42));
+    });
     assert_eq!(active(&h), Some(first));
+    assert_eq!(h.state().jobs.focus, None);
+    // Don't Save gives the card back with the tab that was active.
+    answer(&mut h, "dontSave");
+    assert_eq!(active(&h), Some(second));
+    assert_eq!(h.state().jobs.focus, Some(JobId(42)));
+}
+
+/// The open ended while the question was up: there is no card to give back.
+#[test]
+fn dont_save_does_not_bring_back_the_card_of_an_open_that_ended() {
+    let (mut h, _, second) = close_first(true, |app| {
+        let open = crate::jobs_ui::OpenTab { job: JobId(42), name: "opening.psd".into(), path: None, error_source: None, slot: None, order: None };
+        app.jobs.opens.push(open);
+        app.jobs.focus = Some(JobId(42));
+    });
+    h.state_mut().jobs.opens.clear();
+    answer(&mut h, "dontSave");
+    assert_eq!(active(&h), Some(second));
     assert_eq!(h.state().jobs.focus, None);
 }
 

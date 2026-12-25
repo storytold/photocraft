@@ -29,6 +29,8 @@ pub struct Prompt {
     shown: bool,
     /// The tab the main window showed before that: not the active document's while that one floats.
     original_tab: Option<ViewKey>,
+    /// The card of a file still opening that was in front before: `ask` took it away to show the document.
+    original_focus: Option<JobId>,
     docs: Vec<DocId>,
     /// The document the open question was opened for. A prompt that replaced this one (quitting
     /// over a pending close) starts with `None`, so the question still open is recognised as the
@@ -193,6 +195,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         original_active: app.session.active().map(|state| state.doc.id),
         shown: false,
         original_tab: crate::canvas::tabs::main_canvas_key(app),
+        original_focus: app.jobs.focus,
         docs,
         asked: None,
         auto: None,
@@ -263,11 +266,19 @@ fn edit_open(app: &PhotocraftApp) -> bool {
 
 /// Gives the tab `ask` switched away from back, before the tab it showed closes.
 fn show_original(app: &mut PhotocraftApp, doc: DocId) {
-    let Some((active, tab)) = app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").map(|p| (p.original_active, p.original_tab)) else { return };
+    let Some((active, tab, focus)) =
+        app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").map(|p| (p.original_active, p.original_tab, p.original_focus))
+    else {
+        return;
+    };
     if app.session.active().is_none_or(|d| d.doc.id != doc) {
         return;
     }
     show_tab(app, active);
+    // The card that was in front comes back, unless its open has ended meanwhile.
+    if let Some(job) = focus.filter(|job| app.jobs.opens.iter().any(|open| open.job == *job)) {
+        app.jobs.focus = Some(job);
+    }
     if let Some(tab) = tab
         && let Some(group) = app.ui.document_windows.docked.iter_mut().find(|group| group.documents.contains(&tab))
     {
