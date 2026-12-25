@@ -60,6 +60,8 @@ fn both_buttons_need_a_selected_layer() {
 #[test]
 fn a_stroke_without_a_layer_makes_one_on_top() {
     let mut app = app();
+    // On before the layer was deselected: the greyed button must not leave the stroke looking for an object.
+    app.ui.tool_options.adjustment_brush_choose_object = true;
     app.run("select.deselectLayers", json!({})).unwrap();
     let layers = app.session.active().unwrap().doc.layers.len();
     tool_event(&mut app, ToolEvent::Down { x: 80.0, y: 80.0, pressure: 1.0 }, Modifiers::NONE);
@@ -67,4 +69,5 @@ fn a_stroke_without_a_layer_makes_one_on_top() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layers.len(), layers + 1, "{}", app.ui.status);
     assert_eq!(st.active_layer, st.doc.layers.last().map(|layer| layer.id));
+    assert!(!app.ui.tool_options.adjustment_brush_choose_object, "the mode ended with the selection");
 }

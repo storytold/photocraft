@@ -50,8 +50,12 @@ fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
 }
 
 /// Selecting an adjustment layer sets the dropdown to its kind, once per selection, so a later
-/// pick in the dropdown sticks.
+/// pick in the dropdown sticks. Without an active layer "Choose an object" ends: its greyed buttons
+/// could not turn it off, and a stroke then paints a new layer (#28456).
 pub fn follow_active_layer(app: &mut PhotocraftApp) {
+    if !can_choose_object(app) {
+        app.ui.tool_options.adjustment_brush_choose_object = false;
+    }
     let active = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
     if app.ui.tool_options.adjustment_brush_followed == active {
         return;
