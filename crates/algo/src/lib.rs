@@ -46,6 +46,9 @@ pub mod faces;
 pub mod features;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
+mod fixed3x3;
+#[cfg(test)]
+mod fixed3x3_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
@@ -256,6 +259,11 @@ pub enum FilterParams {
         radius: f32,
         threshold: f32,
     },
+    /// The filters without a dialog that mix a pixel with its eight neighbours.
+    Sharpen,
+    SharpenMore,
+    SharpenEdges,
+    Despeckle,
     /// Amount %, radius px, noise reduction % (basic: Gaussian unsharp).
     SmartSharpen {
         amount: f32,
@@ -654,7 +662,9 @@ impl FilterParams {
             FilterParams::MotionBlur { distance, .. } => Halo::Radius(((distance.abs() / 2.0).ceil() as i32).saturating_add(2)),
             FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
             FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
-            FilterParams::FindEdges => Halo::Radius(1),
+            FilterParams::FindEdges | FilterParams::Sharpen | FilterParams::SharpenMore | FilterParams::SharpenEdges | FilterParams::Despeckle => {
+                Halo::Radius(1)
+            }
             FilterParams::AddNoise { .. } | FilterParams::Solarize | FilterParams::Invert | FilterParams::Desaturate => Halo::Radius(0),
             FilterParams::Average
             | FilterParams::RadialBlur { .. }
@@ -758,6 +768,10 @@ impl FilterParams {
             FilterParams::RadialBlur { .. } => "Radial Blur",
             FilterParams::SurfaceBlur { .. } => "Surface Blur",
             FilterParams::UnsharpMask { .. } => "Unsharp Mask",
+            FilterParams::Sharpen => "Sharpen",
+            FilterParams::SharpenMore => "Sharpen More",
+            FilterParams::SharpenEdges => "Sharpen Edges",
+            FilterParams::Despeckle => "Despeckle",
             FilterParams::SmartSharpen { .. } => "Smart Sharpen",
             FilterParams::HighPass { .. } => "High Pass",
             FilterParams::AddNoise { .. } => "Add Noise",
@@ -906,6 +920,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         }
         FilterParams::SurfaceBlur { radius, threshold } => blur::surface(src, out, ctx, *radius, *threshold),
         FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::unsharp(src, out, ctx, *amount, *radius, *threshold),
+        FilterParams::Sharpen | FilterParams::SharpenMore | FilterParams::SharpenEdges | FilterParams::Despeckle => fixed3x3::run(params, src, out, ctx, false),
         FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart(src, out, ctx, *amount, *radius, *reduce_noise),
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
@@ -1492,7 +1507,15 @@ fn apply_tiled_with_impl(
     }
     // The public tile override must not create a zero-step loop or an
     // unbounded scratch buffer for these checked filters. Automatic tiles are unchanged.
-    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::SmartSharpen { .. });
+    let checked_sharpen = matches!(
+        params,
+        FilterParams::UnsharpMask { .. }
+            | FilterParams::SmartSharpen { .. }
+            | FilterParams::Sharpen
+            | FilterParams::SharpenMore
+            | FilterParams::SharpenEdges
+            | FilterParams::Despeckle
+    );
     let tile =
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
@@ -1652,6 +1675,9 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
+                FilterParams::Sharpen | FilterParams::SharpenMore | FilterParams::SharpenEdges | FilterParams::Despeckle => {
+                    Some(fixed3x3::run(params, src, *t, &ctx, fmt.sample != photocraft_color::SampleType::F32))
+                }
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {

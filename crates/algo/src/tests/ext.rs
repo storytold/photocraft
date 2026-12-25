@@ -43,6 +43,10 @@ const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 fn new_filters() -> Vec<FilterParams> {
     vec![
+        FilterParams::Sharpen,
+        FilterParams::SharpenMore,
+        FilterParams::SharpenEdges,
+        FilterParams::Despeckle,
         FilterParams::ColorHalftone { max_radius: 4.0, angles: [108.0, 162.0, 90.0, 45.0] },
         FilterParams::Crystallize { cell_size: 6.0, seed: 1 },
         FilterParams::Facet,
