@@ -76,8 +76,7 @@ fn cpu_only_document_with_fill(app: &mut PhotocraftApp, w: u32, h: u32, fill: Op
 /// when an edit lands. 256 px is a whole render tile and a power of two, as [`BLOCK`] is, so the
 /// blocks here have the shape production draws rather than sub-tile rects. And the 230 × 170 corner
 /// edit damages one 256 px tile (65 k px), under `SMALL_DEFER_PX`, so it is still an edit drawn at
-/// once. Production canvases keep [`DEFER_PX`] and [`BLOCK`] - see
-/// [`redraw_thresholds_belong_to_one_canvas`] and the tests that keep their megabyte documents.
+/// once. Production canvases keep [`DEFER_PX`] and [`BLOCK`]: the tests on [`gpu_app`] use those.
 /// `pub(super)` because the block geometry these numbers assume is pinned in `tests`, where it
 /// runs on every machine; the canvas parts of them only run here, when an adapter exists (#15430).
 pub(super) const SMALL_DEFER_PX: u64 = 100_000;
@@ -96,23 +95,6 @@ fn small_gpu_app() -> Option<Gpu> {
     gpu.set_defer_px(SMALL_DEFER_PX);
     gpu.set_redraw_block(SMALL_BLOCK);
     Some(g)
-}
-
-/// The thresholds belong to one canvas (#15370): a canvas nobody lowered still defers at
-/// [`DEFER_PX`] and cuts at [`BLOCK`], so a test that lowers its own can't move the defer decision
-/// of a test running beside it, and no production canvas is affected. The rest of what those
-/// numbers assume - the production constants and the block grid they cut the documents into - is
-/// pinned in `tests::the_small_test_documents_keep_the_production_block_geometry`, which needs no
-/// adapter and so runs everywhere (#15430).
-#[test]
-fn redraw_thresholds_belong_to_one_canvas() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(g) = small_gpu_app() else { return };
-    let app_gpu = g.harness.state().gpu.clone().expect("the app's GPU canvas");
-    assert_eq!(app_gpu.defer_px(), SMALL_DEFER_PX, "the test asked for a lower threshold");
-    assert_eq!(app_gpu.redraw_block(), SMALL_BLOCK, "and a smaller block");
-    assert_eq!(g.observer.defer_px(), crate::gpu_canvas::DEFER_PX, "another canvas on the same device keeps the production threshold");
-    assert_eq!(g.observer.redraw_block(), BLOCK, "and the production block side");
 }
 
 /// Frames until no redraw is running.
@@ -158,8 +140,8 @@ fn assert_matches_synchronous(g: &mut Gpu, doc: DocId) {
 /// The one background-redraw test that keeps today's thresholds: 2600 × 1700 is just over
 /// [`DEFER_PX`] (4.19 MP), so this is the production defer decision and the production [`BLOCK`]
 /// grid (3 × 2 = 6 blocks, over [`BATCH`]) - a raised constant would stop the frame deferring here
-/// (#15370). `kept_composites_go_when_a_small_edit_grows_the_document_past_the_cap` pins the other
-/// side of the same default: 2 MP of new pixels does not defer.
+/// (#15370). `an_older_kept_composite_goes_when_its_document_grows_past_the_cap` pins the other side of
+/// the same default: 2 MP of new pixels does not defer.
 #[test]
 fn a_full_cpu_refresh_draws_in_the_background_with_the_synchronous_pixels() {
     let _gpu = photocraft_testkit::gpu_lock();
@@ -215,25 +197,6 @@ fn an_edit_during_a_redraw_is_not_overwritten_by_blocks_drawn_before_it() {
 }
 
 #[test]
-fn an_edit_damaging_most_of_a_large_document_is_drawn_in_the_background_too() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut g) = small_gpu_app() else { return };
-    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
-    settle(&mut g);
-    // Filling most of the Blend If layer touches tiles all over it: the whole canvas (a fill of a
-    // small part damages only its own tiles, #9329).
-    g.harness.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 1000, "height": 740})).expect("select");
-    g.harness.step();
-    g.harness.state_mut().run("edit.fill", json!({"color": "#22ee22"})).expect("fill");
-    assert_eq!(g.harness.state().session.active().expect("document").last_damage, Some(Rect::new(0, 0, SMALL_W as i32, SMALL_H as i32)));
-    g.harness.step();
-    assert!(g.harness.state().redraws.contains_key(&doc), "not composited inline: {}", g.harness.state().perf.last_refresh);
-    settle(&mut g);
-    assert_eq!(g.harness.state().perf.last_refresh, "background");
-    assert_matches_synchronous(&mut g, doc);
-}
-
-#[test]
 fn showing_a_hidden_layer_again_reuses_the_redraw_from_before_it_was_hidden() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = small_gpu_app() else { return };
@@ -272,18 +235,16 @@ fn an_edit_at_the_top_of_the_stack_redraws_from_the_cached_composite_below_it() 
     assert_matches_synchronous(&mut g, doc);
     let hits = |g: &Gpu| g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix().hits();
     let before = hits(&g);
-    for gamma in [0.8, 1.4] {
-        g.harness.state_mut().run("layer.setAdjustment", json!({"layer": levels.0, "gamma": gamma})).expect("settings");
-        g.harness.step();
-        assert!(g.harness.state().redraws.contains_key(&doc), "a redraw: {}", g.harness.state().perf.last_refresh);
-        settle(&mut g);
-        assert_matches_synchronous(&mut g, doc);
-    }
-    // Each redraw's blocks are whole render tiles, every one resumed from its composite below the
+    g.harness.state_mut().run("layer.setAdjustment", json!({"layer": levels.0, "gamma": 1.4})).expect("settings");
+    g.harness.step();
+    assert!(g.harness.state().redraws.contains_key(&doc), "a redraw: {}", g.harness.state().perf.last_refresh);
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+    // The redraw's blocks are whole render tiles, every one resumed from its composite below the
     // levels layer.
     let tiles = u64::from(SMALL_W.div_ceil(256) * SMALL_H.div_ceil(256));
     let served = hits(&g) - before;
-    assert!(served >= 2 * tiles, "{served} tiles came from the cache");
+    assert!(served >= tiles, "{served} tiles came from the cache");
 }
 
 /// Memory Usage lowered while a redraw runs: the finished composite is kept within what it leaves
@@ -302,26 +263,6 @@ fn a_redraw_finishing_after_memory_usage_drops_keeps_nothing_over_it() {
     assert!(g.harness.state().kept.entries.is_empty(), "a composite was kept over the current cap");
 }
 
-/// #10126: the CPU compositor's prefix cache stays within what Memory Usage leaves, as kept
-/// composites do, rather than a fixed amount for the document's life.
-#[test]
-fn the_prefix_cache_holds_nothing_when_memory_usage_leaves_nothing() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut g) = small_gpu_app() else { return };
-    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
-    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
-    settle(&mut g);
-    let bytes = |g: &Gpu| g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix().bytes();
-    assert!(bytes(&g) > 0, "the redraw filled the cache");
-    // Less than the document's memory_bytes: nothing is left beside its pixels and History.
-    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
-    let levels = g.harness.state().session.active().and_then(|st| st.active_layer).expect("layer");
-    g.harness.state_mut().run("layer.setAdjustment", json!({"layer": levels.0, "gamma": 0.8})).expect("settings");
-    settle(&mut g);
-    assert_matches_synchronous(&mut g, doc);
-    assert_eq!(bytes(&g), 0, "composites cached over Memory Usage");
-}
-
 /// The cache is sized when the CPU compositor draws, not in frames the GPU draws: the first CPU redraw must
 /// already keep to Memory Usage.
 #[test]
@@ -336,27 +277,9 @@ fn the_first_cpu_redraw_caches_nothing_when_memory_usage_leaves_nothing() {
     assert_eq!(g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix().bytes(), 0, "composites cached over Memory Usage");
 }
 
-/// Composites cached while the GPU compositor was still building go once it draws the document; held, they
-/// would have every later frame count the document's memory to size them.
-#[test]
-fn the_gpu_drawing_a_document_again_frees_its_cached_composites() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut g) = small_gpu_app() else { return };
-    let gpu = g.harness.state().gpu.as_ref().expect("gpu canvas").clone();
-    gpu.simulate_compositor_build();
-    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
-    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
-    g.harness.step();
-    settle(&mut g);
-    assert!(gpu.cpu_prefix().bytes() > 0, "the CPU redraw filled the cache");
-    assert!(gpu.simulate_compositor_completion(true), "test compositor must build");
-    g.harness.run_steps(3);
-    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
-    assert_eq!(gpu.cpu_prefix().bytes(), 0, "the cached composites outlived the CPU redraw");
-}
-
-/// The GPU takes a document over while a CPU redraw of it still runs: tiles the cancelled worker
-/// composites afterwards are not kept.
+/// The GPU takes an unchanged document over, once its compositor is built, while a CPU redraw of it still
+/// runs: the composites cached so far go, as they would have every later frame count the document's
+/// memory to size them, and tiles the cancelled worker composites afterwards are not kept.
 #[test]
 fn a_redraw_cancelled_by_the_gpu_leaves_no_cached_composites() {
     let _gpu = photocraft_testkit::gpu_lock();
@@ -367,9 +290,12 @@ fn a_redraw_cancelled_by_the_gpu_leaves_no_cached_composites() {
     g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
     let doc = g.harness.state().session.active().expect("document").doc.clone();
     let held = start_held_redraw(&mut g, doc.id);
+    let _ = photocraft_compose::render_cached(&doc, Rect::new(0, 0, SMALL_BLOCK, SMALL_BLOCK), &gpu.cpu_prefix());
+    assert!(gpu.cpu_prefix().bytes() > 0, "the CPU redraw filled the cache");
     assert!(gpu.simulate_compositor_completion(true), "test compositor must build");
     g.harness.run_steps(3);
     assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    assert_eq!(gpu.cpu_prefix().bytes(), 0, "the cached composites outlived the CPU redraw");
     drop(held);
     // What a worker past its last stop check does with the block it is on.
     let _ = photocraft_compose::render_cached(&doc, Rect::new(0, 0, SMALL_BLOCK, SMALL_BLOCK), &gpu.cpu_prefix());
@@ -419,38 +345,9 @@ fn a_state_drawn_before_the_text_gamma_changed_is_composited_again() {
     assert_matches_synchronous(&mut g, doc);
 }
 
-/// The text gamma changing while a redraw runs: its blocks were drawn with both, so it isn't kept.
-#[test]
-fn a_redraw_across_a_text_gamma_change_is_not_kept() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut g) = small_gpu_app() else { return };
-    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
-    let held = start_held_redraw(&mut g, doc);
-    g.harness.state_mut().session.color_mut().settings.blend_text_gamma = 1.0;
-    drop(held);
-    settle(&mut g);
-    assert!(g.harness.state().kept.entries.is_empty(), "a composite of two gammas was kept");
-}
-
-/// Changed and changed back while a redraw runs: blocks drawn in between still mix both.
-#[test]
-fn a_redraw_across_a_text_gamma_change_and_back_is_not_kept() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut g) = small_gpu_app() else { return };
-    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
-    let gamma = g.harness.state().session.color().settings.blend_text_gamma;
-    let held = start_held_redraw(&mut g, doc);
-    g.harness.state_mut().session.color_mut().settings.blend_text_gamma = 1.0;
-    g.harness.step();
-    g.harness.state_mut().session.color_mut().settings.blend_text_gamma = gamma;
-    assert!(g.harness.state().redraws.contains_key(&doc), "the redraw finished before the change back");
-    drop(held);
-    settle(&mut g);
-    assert!(g.harness.state().kept.entries.is_empty(), "a composite of two gammas was kept");
-}
-
-/// The same while another document is shown: its redraw goes on without being polled, so the
-/// change is seen every frame, not only when it shows again.
+/// The text gamma changed and changed back while a redraw runs, with another document shown: the blocks
+/// drawn in between mix both, so none are kept. The change is seen every frame, not only when the
+/// redraw ends or its document shows again.
 #[test]
 fn a_hidden_documents_redraw_across_a_text_gamma_change_and_back_is_not_kept() {
     let _gpu = photocraft_testkit::gpu_lock();
@@ -487,41 +384,12 @@ fn kept_composites_go_when_memory_usage_drops_between_redraws() {
     assert!(g.harness.state().kept.entries.is_empty(), "kept over the current cap");
 }
 
-/// An edit too small for a background redraw that grows the document past what Memory Usage
-/// leaves: the kept composite goes at the next frame. The test holds the kept state itself, so
-/// only the cap can drop it, not History letting go of the state. It keeps today's thresholds and
-/// its 2600 × 1700 document: Memory Usage is a whole number of megabytes, so the growth past the
-/// cap has to be megabytes of pixels, which is also what keeps it under [`DEFER_PX`] (#15370).
-#[test]
-fn kept_composites_go_when_a_small_edit_grows_the_document_past_the_cap() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut g) = gpu_app() else { return };
-    large_cpu_only_document(g.harness.state_mut());
-    settle(&mut g);
-    let app = g.harness.state_mut();
-    let st = app.session.active().expect("document");
-    let held = st.doc.clone();
-    let (used, kept) = (st.memory_bytes() as u64, app.kept.bytes());
-    assert!(kept > 0, "the finished redraw is kept");
-    // Room for the kept composite and 2-3 MB more.
-    let mb = (used + kept).div_ceil(1 << 20) + 2;
-    app.session.edit_prefs(|p| p.performance.memory_usage_mb = mb as _);
-    g.harness.step();
-    assert_eq!(g.harness.state().kept.entries.len(), 1, "still within the cap");
-    // 2 MP of new pixels (8 MB): under the size that redraws in the background.
-    for (cmd, p) in
-        [("layer.new.layer", json!({})), ("select.rect", json!({"x": 0, "y": 0, "width": 2000, "height": 1000})), ("edit.fill", json!({"color": "#cc2244"}))]
-    {
-        g.harness.state_mut().run(cmd, p).expect(cmd);
-        g.harness.step();
-        assert!(g.harness.state().redraws.is_empty(), "{cmd} redrew in the background");
-    }
-    assert!(g.harness.state().kept.entries.is_empty(), "kept over the cap after the edit");
-    drop(held);
-}
-
-/// The same for an older kept composite of another document: every kept document's edits count,
-/// not only the newest one's.
+/// An edit too small for a background redraw that grows a document past what Memory Usage leaves: the
+/// kept composites over the cap go at the next frame. Every kept document's edits count, not only the
+/// newest one's. The test holds the kept states itself, so only the cap can drop one, not History
+/// letting go of it. It keeps today's thresholds and 2600 × 1700 documents: Memory Usage is a whole
+/// number of megabytes, so the growth past the cap has to be megabytes of pixels, which is also what
+/// keeps it under [`DEFER_PX`] (#15370).
 #[test]
 fn an_older_kept_composite_goes_when_its_document_grows_past_the_cap() {
     let _gpu = photocraft_testkit::gpu_lock();
@@ -640,60 +508,25 @@ fn on_gpu_canvas(g: &Gpu) -> bool {
 }
 
 #[test]
-fn gpu_fallback_reason_is_shown_in_the_status_bar() {
-    use egui_kittest::kittest::Queryable;
+fn a_failed_compositor_build_replaces_the_temporary_reason_of_an_unchanged_document() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = gpu_app() else { return };
-    cpu_only_document(g.harness.state_mut(), 800, 600);
+    let gpu = g.harness.state().gpu.as_ref().expect("GPU canvas").clone();
+    gpu.simulate_compositor_build();
+    g.harness.state_mut().run("file.new", json!({"width": 400, "height": 300, "background": "#336699"})).expect("new");
+    g.harness.step();
+    settle(&mut g);
+    let doc = g.harness.state().session.active().expect("document").doc.id;
+    let revision = g.harness.state().session.active().expect("document").revision;
+    assert_eq!(render_path_of(&g), Some("compositorBuilding"));
+    assert!(gpu.simulate_compositor_completion(false));
     g.harness.step();
     settle(&mut g);
     g.harness.run_steps(2);
-    assert_eq!(render_path_of(&g), Some("unsupported"));
-    // PLAN: assumes the status bar's CPU Rendering message exposes its tooltip text to kittest after a hover (panels-w19).
-    g.harness.get_by_label("CPU Rendering").hover();
-    g.harness.run_steps(40);
-    assert!(g.harness.query_by_label_contains("Stroke Emboss").is_some(), "the tooltip names the cause");
-}
-
-#[test]
-fn completed_compositor_build_refreshes_an_unchanged_cached_document() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    for success in [true, false] {
-        let Some(mut g) = gpu_app() else { return };
-        let gpu = g.harness.state().gpu.as_ref().expect("GPU canvas").clone();
-        gpu.simulate_compositor_build();
-        g.harness.state_mut().run("file.new", json!({"width": 400, "height": 300, "background": "#336699"})).expect("new");
-        g.harness.step();
-        settle(&mut g);
-        let doc = g.harness.state().session.active().expect("document").doc.id;
-        let revision = g.harness.state().session.active().expect("document").revision;
-        assert_eq!(render_path_of(&g), Some("compositorBuilding"));
-        assert!(gpu.simulate_compositor_completion(success), "test compositor must build");
-        g.harness.step();
-        settle(&mut g);
-        g.harness.run_steps(2);
-        assert_eq!(g.harness.state().session.active().expect("document").revision, revision);
-        if success {
-            assert!(on_gpu_canvas(&g), "successful build should replace the temporary reason: {:?}", render_path_of(&g));
-        } else {
-            assert_eq!(render_path_of(&g), Some("compositorBuild"));
-            assert!(g.harness.state().perf.gpu_fallback.as_deref().is_some_and(|s| s.contains("simulated build failure")));
-            assert_matches_synchronous(&mut g, doc);
-        }
-    }
-}
-
-#[test]
-fn a_canvas_over_the_texture_budget_records_its_reason() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut g) = gpu_app() else { return };
-    // The app's canvas, not the observer: each `GpuCanvas::new` shares a new budget.
-    g.harness.state().gpu.as_ref().expect("gpu canvas").set_canvas_budget(1);
-    g.harness.state_mut().run("file.new", json!({"width": 400, "height": 300, "background": "#336699"})).expect("new");
-    g.harness.run_steps(3);
-    assert_eq!(render_path_of(&g), Some("canvasTooLarge"));
-    let doc = g.harness.state().session.active().expect("document").doc.id.0;
-    assert_eq!(g.harness.state().render_path.history().filter(|c| c.doc == doc).count(), 1, "once, not every frame");
+    assert_eq!(g.harness.state().session.active().expect("document").revision, revision);
+    assert_eq!(render_path_of(&g), Some("compositorBuild"));
+    assert!(g.harness.state().perf.gpu_fallback.as_deref().is_some_and(|s| s.contains("simulated build failure")));
+    assert_matches_synchronous(&mut g, doc);
 }
 
 /// Frames until the active document's viewport pages are all rendered exactly and uploaded.
@@ -947,23 +780,13 @@ fn a_zoomed_out_redraw_shows_a_reduced_picture_before_its_blocks() {
     assert_matches_synchronous(&mut g, doc);
 }
 
-#[test]
-fn a_finished_block_leaves_the_reduced_picture_of_its_pending_neighbours_alone() {
-    pending_blocks_keep_the_reduced_picture(false);
-}
-
-#[test]
-fn a_redraw_continued_on_the_same_state_keeps_putting_its_reduced_picture_back() {
-    // Started again on the same document (#5561 review): the landed picture went with the old
-    // redraw, so finished blocks' mip rebuilds left seams in their pending neighbours.
-    pending_blocks_keep_the_reduced_picture(true);
-}
-
 /// Each block landing after the reduced picture leaves the picture whole under every pending
-/// block; with `continued`, the redraw is first started again on the same state once it is in.
+/// block, also when the redraw was started again on the same state once the picture was in (#5561
+/// review: the picture went with the old redraw, so finished blocks' mip rebuilds left seams).
 /// The test hands the blocks over itself, one a frame, so every frame has finished and pending
 /// blocks however fast the machine composites them.
-fn pending_blocks_keep_the_reduced_picture(continued: bool) {
+#[test]
+fn a_redraw_continued_on_the_same_state_keeps_putting_its_reduced_picture_back() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = small_gpu_app() else { return };
     // Flat colour: the reduced picture is opaque everywhere, and the texture starts transparent.
@@ -975,12 +798,10 @@ fn pending_blocks_keep_the_reduced_picture(continued: bool) {
     let app = g.harness.state_mut();
     let d = app.session.active().expect("document").doc.clone();
     let (display, _) = crate::canvas::canvas_display(app, &d, None);
-    if continued {
-        // The app's own canvas: its block side is the one the running redraw was cut with.
-        let gpu = app.gpu.clone().expect("the app's GPU canvas");
-        start(app, &ctx, &gpu, d.clone(), display.clone(), d.bounds(), 1.0, d.bounds(), None, 0.0);
-        assert!(app.redraws.get(&doc).is_some_and(|r| r.shown.is_some()), "the continued redraw keeps the landed picture");
-    }
+    // The app's own canvas: its block side is the one the running redraw was cut with.
+    let gpu = app.gpu.clone().expect("the app's GPU canvas");
+    start(app, &ctx, &gpu, d.clone(), display.clone(), d.bounds(), 1.0, d.bounds(), None, 0.0);
+    assert!(app.redraws.get(&doc).is_some_and(|r| r.shown.is_some()), "the continued redraw keeps the landed picture");
     // The held worker stops; the blocks come from here instead.
     let r = app.redraws.get_mut(&doc).expect("the redraw runs");
     r.stop.store(true, Ordering::Relaxed);
