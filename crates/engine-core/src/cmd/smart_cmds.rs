@@ -825,6 +825,8 @@ mod history_names_tests;
 #[cfg(test)]
 mod indexed_bitmap_tests;
 #[cfg(test)]
+mod levels_auto_flag_render_tests;
+#[cfg(test)]
 mod menu_enabled_selection_tests;
 #[cfg(test)]
 mod menu_lock_all_tests;
