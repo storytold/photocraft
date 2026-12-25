@@ -35,14 +35,17 @@ pub fn kind(app: &PhotocraftApp) -> &'static str {
     }
 }
 
-/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443).
+/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443, in Lab #28455).
 fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
     use photocraft_doc::{ColorMode, SampleType};
 
     let st = app.session.active()?;
     let (mode, depth) = (st.doc.mode, st.doc.depth);
     let stored = stored_kind(app);
-    let measured = matches!((stored, mode, depth), ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32));
+    let measured = matches!(
+        (stored, mode, depth),
+        ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32) | ("colorVibrance", ColorMode::Lab, _)
+    );
     (measured && !ab::enabled_in(stored, mode, depth)).then_some(stored)
 }
 
@@ -443,6 +446,10 @@ mod adjustment_brush_choose_rect_tests;
 #[cfg(test)]
 #[path = "../adjustment_brush_tool_tests.rs"]
 mod adjustment_brush_tool_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_greyed_in_lab_tests.rs"]
+mod adjustment_brush_greyed_in_lab_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_greyed_entry_tests.rs"]

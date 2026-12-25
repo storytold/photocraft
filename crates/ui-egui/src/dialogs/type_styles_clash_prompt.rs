@@ -30,41 +30,32 @@ impl StyleKind {
     }
 }
 
-/// The question about `counts` styles of `kind`, for any command that loads named styles. The caller adds its tag;
-/// the answers are Proceed (Replace), Alternate (Skip) and Cancel.
-pub(crate) fn question(title: &str, kind: StyleKind, counts: StyleCounts) -> StandardPrompt {
-    let trn = |n: usize, one, other| crate::i18n::trn(crate::i18n::current(), n as u64, one, other);
-    let (existing, new, effect) = match kind {
-        StyleKind::Paragraph => (
-            trn(
-                counts.existing,
-                "{n} paragraph style to load has the name of a style in the document.",
-                "{n} paragraph styles to load have the names of styles in the document.",
-            ),
-            trn(counts.new, "{n} other paragraph style is new.", "{n} other paragraph styles are new."),
-            tl!(
-                "Replace changes the document's paragraph styles and the text that uses them. Skip keeps them. Both add the new styles. Cancel loads no paragraph styles."
-            ),
-        ),
-        StyleKind::Character => (
-            trn(
-                counts.existing,
-                "{n} character style to load has the name of a style in the document.",
-                "{n} character styles to load have the names of styles in the document.",
-            ),
-            trn(counts.new, "{n} other character style is new.", "{n} other character styles are new."),
-            tl!(
-                "Replace changes the document's character styles and the text that uses them. Skip keeps them. Both add the new styles. Cancel loads no character styles."
-            ),
-        ),
-    };
-    StandardPrompt::custom(existing)
+/// The question every load of named styles asks: `duplicates` states how many names the document already has, `unique`
+/// is the number of other styles, `effect` says what the buttons do. The caller adds its tag; the answers are Proceed
+/// (Replace, the default), Alternate (Skip) and Cancel.
+pub(crate) fn question(title: &str, duplicates: String, unique: usize, effect: &str) -> StandardPrompt {
+    let lang = crate::i18n::current();
+    StandardPrompt::custom(duplicates)
         .title(title.to_owned())
-        .paragraph(new)
+        .paragraph(crate::i18n::trn(lang, unique as u64, "{n} style is unique and will be added.", "{n} styles are unique and will be added."))
         .paragraph(effect.to_owned())
         .button(PromptChoice::Proceed, tl!("Replace").to_owned())
         .button(PromptChoice::Alternate, tl!("Skip").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+}
+
+fn duplicates_text(kind: StyleKind, n: usize) -> String {
+    let (one, other) = match kind {
+        StyleKind::Paragraph => (
+            "{n} saved paragraph style is a duplicate: the document already has a style with its name.",
+            "{n} saved paragraph styles are duplicates: the document already has styles with their names.",
+        ),
+        StyleKind::Character => (
+            "{n} saved character style is a duplicate: the document already has a style with its name.",
+            "{n} saved character styles are duplicates: the document already has styles with their names.",
+        ),
+    };
+    crate::i18n::trn(crate::i18n::current(), n as u64, one, other)
 }
 
 /// The tag of an open question: the load it holds back, with the answers given so far in its parameters.
@@ -88,7 +79,9 @@ fn ask(app: &mut PhotocraftApp, params: &Value) -> Option<Result<Value, String>>
     let asks = |kind: StyleKind, n: StyleCounts| (n.existing > 0 && params.get(kind.param()).is_none_or(Value::is_null)).then_some((kind, n));
     let (kind, n) = asks(StyleKind::Paragraph, counts.paragraph).or_else(|| asks(StyleKind::Character, counts.character))?;
     let doc = app.session.active()?.doc.id.0;
-    let prompt = question(tl!("Load Default Type Styles"), kind, n).tag(StylesClash { doc, kind, params: params.clone() });
+    let effect = tl!("Replace gives the document's styles the saved settings. Skip leaves them as they are. Cancel loads none of these styles.");
+    let prompt =
+        question(tl!("Load Default Type Styles"), duplicates_text(kind, n.existing), n.new, effect).tag(StylesClash { doc, kind, params: params.clone() });
     Some(match alerts::open_prompt(app, prompt) {
         Ok(id) => Ok(json!({"dialog": id.value(), "confirmationPending": true})),
         Err(_) => Err(tl!("Answer the open question first, then load the type styles again.").to_owned()),

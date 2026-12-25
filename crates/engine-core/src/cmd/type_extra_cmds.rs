@@ -1925,7 +1925,7 @@ fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
         out["reason"] = json!(if cancelled { "cancelled" } else { "allNamesExist" });
     }
     if adds {
-        add_to_every_state(s, &accepted)?;
+        add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
     }
     if paragraph == Some(Clash::Replace) {
         s.edit("Modify named Paragraph Style", |doc, _| {
@@ -1955,8 +1955,9 @@ fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// Adds the styles of `accepted` to the active document and to every stored state of it, without a history state.
-fn add_to_every_state(s: &mut Session, accepted: &TextStyles) -> Result<()> {
+/// Adds the styles of `accepted` whose names the active document lacks, at the end of its lists and under fresh ids,
+/// without a history state: what loading styles does (`label` names the change).
+pub fn add_styles_outside_history(s: &mut Session, label: &str, accepted: &TextStyles) -> Result<()> {
     // An unrecorded edit ends a run of coalesced steps; a text edit in progress goes on as one state.
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, run) = (st.doc.id, st.coalesce.clone());
@@ -1973,7 +1974,7 @@ fn add_to_every_state(s: &mut Session, accepted: &TextStyles) -> Result<()> {
             with_styles.insert(Arc::as_ptr(doc), Arc::new(new));
         }
     }
-    s.edit_with("Load Default Type Styles", false, |doc, _| add_new_styles(&mut doc.text_styles, accepted))?;
+    s.edit_with(label, false, |doc, _| add_new_styles(&mut doc.text_styles, accepted))?;
     if let Some(st) = s.active_mut() {
         st.coalesce = run;
         with_styles.insert(Arc::as_ptr(&before), st.doc.clone());

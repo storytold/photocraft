@@ -87,7 +87,8 @@ pub use extents::{
 #[cfg(test)]
 use extents::{mask_k, shapeless_stroke_bounds, trim_to_painted};
 pub use fx_cache::{
-    DEFAULT_FX_CACHE_BUDGET, discard_unreadable_pixel_caches, effect_cache_budget, effect_cache_bytes, purge_effect_cache, set_effect_cache_budget,
+    DEFAULT_FX_CACHE_BUDGET, discard_unreadable_pixel_caches, effect_cache_budget, effect_cache_bytes, group_gradient_stroke_frame, purge_effect_cache,
+    set_effect_cache_budget,
 };
 #[cfg(test)]
 use fx_cache::{effect_maps, effect_region, fx_region_bytes};
@@ -105,7 +106,7 @@ pub(crate) use render::visible_layers;
 pub use render::{
     BAND_PIXELS, MAX_RENDER_PIXELS, MAX_SPATIAL_MARGIN, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt,
     flatten, flatten_to_surface, forget_haze, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled,
-    retain_haze, spatial_margin_in, spatial_reach_in, try_render_bands,
+    render_with_proxy_group_strokes, retain_haze, spatial_margin_in, spatial_reach_in, try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.
