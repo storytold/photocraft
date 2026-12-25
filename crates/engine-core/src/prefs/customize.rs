@@ -510,13 +510,13 @@ fn apply_to_all(before: &Preferences, next: &mut Preferences, given: &[&str], re
 /// colours. Stored lower-case, as preferences saved with the first eight still are.
 pub const MENU_COLORS: [&str; 12] = ["none", "red", "orange", "yellow", "green", "seafoam", "blue", "indigo", "magenta", "fuchsia", "violet", "gray"];
 
-/// The ids of the menu catalog's rows (`crates/ui-egui/src/menu_catalog.rs`): the menu bar's items,
+/// The ids of the menu catalog's rows (`crates/ui-base/src/menu_catalog.rs`): the menu bar's items,
 /// live or not yet implemented, as the Menus tab lists them. The catalog belongs to the shell, a
 /// layer above, so its text is read here rather than its table; a row whose id is a constant (no
 /// quoted string) is a registered command, or one of [`STATE_ROWS`].
 fn catalog_ids() -> &'static HashSet<&'static str> {
     static IDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
-        include_str!("../../../ui-egui/src/menu_catalog.rs")
+        include_str!("../../../ui-base/src/menu_catalog.rs")
             .lines()
             .map(str::trim)
             .filter(|line| line.starts_with("(&[") && line.ends_with("\"),"))
