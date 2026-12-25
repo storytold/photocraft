@@ -246,6 +246,7 @@ pub enum FilterParams {
         radius: f32,
         threshold: f32,
     },
+    Despeckle,
     /// Amount %, radius px, threshold levels.
     UnsharpMask {
         amount: f32,
@@ -651,6 +652,7 @@ impl FilterParams {
             FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
             FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
             FilterParams::FindEdges => Halo::Radius(1),
+            FilterParams::Despeckle => Halo::Radius(3),
             FilterParams::AddNoise { .. } | FilterParams::Solarize | FilterParams::Invert | FilterParams::Desaturate => Halo::Radius(0),
             FilterParams::Average
             | FilterParams::RadialBlur { .. }
@@ -753,6 +755,7 @@ impl FilterParams {
             FilterParams::MotionBlur { .. } => "Motion Blur",
             FilterParams::RadialBlur { .. } => "Radial Blur",
             FilterParams::SurfaceBlur { .. } => "Surface Blur",
+            FilterParams::Despeckle => "Despeckle",
             FilterParams::UnsharpMask { .. } => "Unsharp Mask",
             FilterParams::SmartSharpen { .. } => "Smart Sharpen",
             FilterParams::HighPass { .. } => "High Pass",
@@ -900,6 +903,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             blur::radial(src, out, ctx, *amount, *method, *quality, (*center_x, *center_y))
         }
         FilterParams::SurfaceBlur { radius, threshold } => blur::surface(src, out, ctx, *radius, *threshold),
+        FilterParams::Despeckle => blur::despeckle(src, out, ctx),
         FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::unsharp(src, out, ctx, *amount, *radius, *threshold),
         FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart(src, out, ctx, *amount, *radius, *reduce_noise),
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
