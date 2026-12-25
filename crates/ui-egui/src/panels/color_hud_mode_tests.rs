@@ -131,9 +131,13 @@ fn a_press_near_a_corner_of_the_canvas_keeps_the_foreground_under_the_pointer() 
     for shape in ["hueWheelLarge", "hueStripLarge"] {
         h.state_mut().run("prefs.set", json!({"path": "general.hudColorPicker", "value": shape})).unwrap();
         for at in [view.min + vec2(60.0, 60.0), view.max - vec2(60.0, 60.0)].map(Pos2::round) {
+            h.state_mut().run("tools.setColors", json!({"foreground": [START.r, START.g, START.b, 1.0]})).unwrap();
             open_at(&mut h, at);
-            let spot = start_spot(parts(&h).0);
-            assert!(spot.distance(at) <= 3.0, "{shape}: the foreground's spot {spot:?} is under the pointer {at:?}");
+            // The accessible rects end where the HUD is cut off, so the picks tell where the square stands.
+            move_to(&mut h, at + vec2(1.0, 0.0));
+            let [hue, saturation, brightness] = hsb(&h);
+            assert!(close(hue, 210.0) && close(saturation, 50.0) && close(brightness, 80.0), "{shape} at {at:?}: {hue}/{saturation}/{brightness}");
+            assert!(h.state().session.tools.foreground[..3] != [START.r, START.g, START.b], "{shape} at {at:?}: the move picks");
             release(&mut h, at);
         }
     }
