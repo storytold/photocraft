@@ -409,8 +409,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     if let Some((points, straight, owner, target)) = state.freeform.take_finished()
         && target.is_none_or(|t| t.valid(app))
     {
-        if let Some(subpath) = state.freeform.take_continuation() {
-            pen::freeform_finish_continued(app, &points, &straight, owner, Some(subpath));
+        if let Some(end) = state.freeform.take_continuation() {
+            pen::freeform_finish_continued(app, &points, &straight, owner, Some(end));
         } else {
             pen::freeform_finish_owned(app, &points, &straight, owner);
         }
