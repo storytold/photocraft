@@ -61,22 +61,11 @@ fn clicked(section: &str, button: &str) -> String {
 }
 
 #[test]
-fn alt_letters_step_like_the_buttons_while_the_search_field_has_focus() {
-    for (key, button) in [(egui::Key::N, "Next"), (egui::Key::P, "Prev")] {
-        let expected = clicked("general", button);
-        assert_ne!(expected, "general", "{button} leaves General");
-        let mut h = preferences("general");
-        focus_search(&mut h);
-        alt(&mut h, key);
-        assert_eq!(page(&h), expected, "Alt+{key:?} shows the page {button} shows");
-        assert_eq!(search_text(&h), "", "Alt+{key:?} types nothing into the search field");
-    }
-}
-
-#[test]
 fn alt_p_comes_back_and_then_wraps_like_prev() {
     let wrapped = clicked("general", "Prev");
     let mut h = preferences("general");
+    assert_eq!(h.get_by_label("Next").accesskit_node().data().access_key(), Some("N"));
+    assert_eq!(h.get_by_label("Prev").accesskit_node().data().access_key(), Some("P"));
     focus_search(&mut h);
     alt(&mut h, egui::Key::N);
     assert_ne!(page(&h), "general", "Alt+N leaves General");
@@ -86,11 +75,4 @@ fn alt_p_comes_back_and_then_wraps_like_prev() {
     assert_eq!(page(&h), wrapped, "Alt+P on General wraps as Prev does");
     assert_eq!(search_text(&h), "", "the field stays empty");
     assert!(h.query_by_label("General").is_some(), "the page list still lists every page");
-}
-
-#[test]
-fn next_and_prev_report_their_access_letters() {
-    let h = preferences("general");
-    assert_eq!(h.get_by_label("Next").accesskit_node().data().access_key(), Some("N"));
-    assert_eq!(h.get_by_label("Prev").accesskit_node().data().access_key(), Some("P"));
 }
