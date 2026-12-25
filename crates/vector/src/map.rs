@@ -119,24 +119,33 @@ fn off_segment(p: Point, a: Point, b: Point) -> f64 {
     }
 }
 
-// A four-cell mesh can bend between grid lines while leaving every quarter
-// point on the chord. Check those points first, then the middle of each gap.
-const PROBES: [f64; 7] = [0.25, 0.5, 0.75, 0.125, 0.375, 0.625, 0.875];
+const PROBES: [f64; 3] = [0.25, 0.5, 0.75];
 
 fn map_segment(seg: &[Point; 4], f: &impl Fn(Point) -> Point, tol: f64, depth: u32) -> Vec<[Point; 4]> {
     // Keep a straight segment if its mapped probes stay near the chord.
     if seg[1] == seg[0] && seg[2] == seg[3] {
         let (a, b) = (f(seg[0]), f(seg[3]));
         // Collinearity alone loses folds that extend past either mapped endpoint.
-        if PROBES.iter().all(|&t| off_segment(f(lerp(seg[0], seg[3], t)), a, b) <= tol) {
+        let fits = |t| off_segment(f(lerp(seg[0], seg[3], t)), a, b) <= tol;
+        let quarters_fit = PROBES.into_iter().all(fits);
+        // The quarter points can all sit on grid lines. Only pay for four
+        // more probes when we would otherwise return a straight line.
+        if quarters_fit && [0.125, 0.375, 0.625, 0.875].into_iter().all(fits) {
             return vec![[a, a, b, b]];
         }
         // The chord is not a good fit: use an evenly parametrized cubic, then split.
         let line = [seg[0], lerp(seg[0], seg[3], 1.0 / 3.0), lerp(seg[0], seg[3], 2.0 / 3.0), seg[3]];
         let mut out = Vec::new();
-        // A local bend can peak between probes. Keep half the tolerance
-        // in reserve when fitting the newly curved line.
-        split_mapped(&line, f, tol * 0.5, depth, &mut out);
+        if quarters_fit && depth > 0 {
+            // Split once so the probe that found the local bend is sampled
+            // again within a half. Reserve room for error between probes.
+            let (left, right) = halves(&line);
+            for half in [left, right] {
+                split_mapped(&half, f, tol * 0.5, depth - 1, &mut out);
+            }
+        } else {
+            split_mapped(&line, f, tol, depth, &mut out);
+        }
         return out;
     }
     let mut out = Vec::new();
