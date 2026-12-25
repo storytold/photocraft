@@ -1,5 +1,5 @@
 //! #12672: when the Burn tool can't work on the layer (a hidden target layer, Lock All, Lock Image
-//! Pixels, a group's pixels), a press opens the reference application's alert with OK and changes
+//! Pixels, a group's pixels, or several layers selected, #33250), a press opens the reference application's alert with OK and changes
 //! nothing; Lock position still burns. The Brush keeps its alerts, the other tools keep today's
 //! behaviour.
 

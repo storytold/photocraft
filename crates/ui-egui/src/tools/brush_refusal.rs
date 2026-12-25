@@ -384,7 +384,8 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
 
 /// The Brush's (#31937), the Eraser's (#28517) and the Burn tool's (#33250) alert when more than one layer is selected:
 /// there is no single layer to paint, so it comes before the alerts about the active layer, a group's included. An alpha
-/// channel as the target still paints; the Quick Mask and a filter mask were not measured and paint as before.
+/// channel as the target still paints; the Quick Mask and a filter mask were not measured and paint as before. For Burn
+/// only two pixel layers were measured; the order, the layer mask and the alpha channel follow the Eraser.
 fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     let name = match tool {
         Tool::Brush => tl!("brush tool"),
