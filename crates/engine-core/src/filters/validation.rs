@@ -27,6 +27,9 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
+    // A scripted Surface Blur goes past the dialog's range (#32145), see `run_filter` and `validate_stored_params`.
+    ("filter.blur.surfaceBlur", "radius"),
+    ("filter.blur.surfaceBlur", "threshold"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
@@ -94,6 +97,20 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
         if !valid {
             let got = if value.is_array() || value.is_object() { String::new() } else { format!(", not {value}") };
             return Err(bad(format!("`{key}` must be {expected}{got}")));
+        }
+    }
+    Ok(())
+}
+
+/// Surface Blur keeps to its documented ranges where its parameters are stored: a smart filter or a filter layer never holds
+/// a value that its dialog cannot show (#32145).
+pub(crate) fn validate_stored_params(id: &str, params: &Value) -> Result<()> {
+    let Some(schema) = crate::commands::find(id).filter(|_| id == "filter.blur.surfaceBlur").and_then(crate::param_schema::of) else { return Ok(()) };
+    for key in ["radius", "threshold"] {
+        if let (Some(value), Some(param)) = (params.get(key), schema.param(key))
+            && !param.accepts(value)
+        {
+            return Err(EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` must be {}, not {value}", param.expected()) });
         }
     }
     Ok(())
