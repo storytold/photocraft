@@ -1293,6 +1293,11 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         dispatch(app, ctx, boundary);
         return;
     }
+    // With the Gradient tool the Next Brush key steps the gradient layer's preset, not the brush (#32956).
+    if f.source == FireSource::Key && id == "tools.nextBrush" && app.ui.tool == Tool::Gradient {
+        dispatch(app, ctx, "gradient.fill.nextPreset");
+        return;
+    }
     // The Eraser's Block mode ignores the brush size and hardness keys (#17695).
     if crate::eraser_ui::block_mode_ignores_key(app, id) {
         return;

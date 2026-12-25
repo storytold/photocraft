@@ -8,7 +8,7 @@
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use photocraft_doc::effects::GradientInterpolation;
-use photocraft_doc::{BlendMode, Color, Document, Effect, Fill, Gradient, Knockout, Layer, LayerContent, LayerId};
+use photocraft_doc::{BlendMode, Color, DocId, Document, Effect, Fill, Gradient, Knockout, Layer, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -978,6 +978,65 @@ fn replace_gradient_fill_preset(s: &mut Session, id: LayerId, preset: &GradientP
     })
 }
 
+/// The preset the last [`next_preset`] gave a layer. Presets can resolve to the same stops ("Foreground to Background"
+/// and "Black, White" with the default colours), so the layer's stops alone do not say which one it has.
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
+pub struct PresetStep {
+    doc: DocId,
+    layer: LayerId,
+    /// Position in the library's drawing order, valid while `preset` is still there.
+    index: usize,
+    preset: GradientPreset,
+    /// The stops as the layer got them.
+    #[plain_data(assume = "numbers and colours: plain values")]
+    stops: FillStops,
+}
+
+/// Whether two gradients have the same stops, within the rounding of a saved file.
+fn same_ramp(a: &FillStops, b: &FillStops) -> bool {
+    let near = |x: f32, y: f32| (x - y).abs() < 2e-3;
+    a.0.len() == b.0.len()
+        && a.1.len() == b.1.len()
+        && a.0.iter().zip(&b.0).all(|((t, c), (u, d))| near(*t, *u) && c.mode == d.mode && c.c.iter().zip(&d.c).all(|(x, y)| near(*x, *y)))
+        && a.1.iter().zip(&b.1).all(|((t, x), (u, y))| near(*t, *u) && near(*x, *y))
+}
+
+/// Gives the active Gradient Fill layer the preset after its own, in the Gradients panel's order, and leaves the
+/// Gradient tool's gradient alone (#32956). A layer whose gradient is no preset steps from the tool's. Nothing changes
+/// on the last preset, without a gradient layer or on a fully locked one.
+fn next_preset(s: &mut Session, _: &Value) -> Result<Value> {
+    let unchanged = || Ok(json!({"unchanged": true}));
+    let Some(id) = gradient_fill_target(s, true)? else { return unchanged() };
+    let state = s.active().ok_or(EngineError::NoDocument)?;
+    let (doc, mode) = (state.doc.id, state.doc.mode);
+    let layer = state.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let LayerContent::Fill(fill) = &layer.content else { return unchanged() };
+    let Fill::Gradient { stops, opacity_stops, .. } = crate::gradient_fill_cmds::source_view(fill) else { return unchanged() };
+    let held = (stops, opacity_stops);
+    let ramp = |g: &GradientPreset| {
+        let (stops, opacity) = g.fill_stops(s.tools.foreground, s.tools.background);
+        (stops.into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect::<Vec<_>>(), opacity)
+    };
+    let presets = s.presets();
+    let order: Vec<&GradientPreset> = presets.gradients.iter().flat_map(Group::all_items).collect();
+    let tool = &presets.gradient;
+    let current = presets
+        .gradient_step
+        .as_ref()
+        .filter(|step| (step.doc, step.layer) == (doc, id) && order.get(step.index) == Some(&&step.preset) && same_ramp(&step.stops, &held))
+        .map(|step| step.index)
+        .or_else(|| order.iter().position(|g| *g == tool && same_ramp(&ramp(g), &held)))
+        .or_else(|| order.iter().position(|g| same_ramp(&ramp(g), &held)))
+        .or_else(|| order.iter().position(|g| *g == tool));
+    let Some(index) = current.map(|i| i + 1) else { return unchanged() };
+    let Some(preset) = order.get(index).map(|g| (*g).clone()) else { return unchanged() };
+    let stops = ramp(&preset);
+    replace_gradient_fill_preset(s, id, &preset, "Change gradient preset")?;
+    let name = preset.name.clone();
+    s.presets_mut().gradient_step = Some(PresetStep { doc, layer: id, index, preset, stops });
+    Ok(json!({"layer": id.0, "preset": name}))
+}
+
 /// A preset stop colour: `"#rrggbb"`, `"foreground"` or `"background"`.
 fn stop_color_param(v: &Value, cmd: &str) -> Result<StopColor> {
     let s = v.as_str().ok_or_else(|| bad(cmd, "a stop colour is \"#rrggbb\", \"foreground\" or \"background\""))?;
@@ -1416,6 +1475,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"preset":name?=current,"group":name?,"presetPath":[names]? (exact row path),"name":name? (inline gradient name),"stops":[[t,color],…]?,"transparency":[[t,opacity 0..100],…]?,"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id?,"at":[x,y]? (canvas drop)} → {layer}"##,
             enabled: super::has_doc,
             run: apply,
+            journal: true,
+        },
+        CommandSpec {
+            id: "gradient.fill.nextPreset",
+            label: "Next Gradient Preset",
+            menu: &[],
+            shortcut: None,
+            params: r##"{} → {"layer","preset"} or {"unchanged":true} (the active Gradient Fill layer takes the preset after its own; the Gradient tool's gradient stays)"##,
+            enabled: always,
+            run: next_preset,
             journal: true,
         },
         CommandSpec {

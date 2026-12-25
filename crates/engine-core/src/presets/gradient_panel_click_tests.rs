@@ -172,3 +172,28 @@ fn a_click_in_a_32_bit_document_keeps_the_earlier_effect_on_a_shape() {
     assert_eq!(past(&s), steps + 1, "the shape takes the gradient");
     assert_eq!(last_step(&s).as_deref(), Some("Edit Shape"));
 }
+
+/// #32956: the Next Gradient Preset key walks the presets on the layer, past two that look the same with the default
+/// colours, and leaves the Gradient tool's gradient alone.
+#[test]
+fn next_preset_steps_the_active_gradient_layer_only() {
+    let mut s = session();
+    new_layer(&mut s);
+    let steps = past(&s);
+    s.execute("gradient.fill.nextPreset", json!({})).unwrap();
+    assert_eq!(past(&s), steps, "a pixel layer: nothing changes");
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    let tool = s.presets().gradient.clone();
+    let order: Vec<String> = s.presets().gradients.iter().flat_map(|g| g.all_items()).map(|g| g.name.clone()).collect();
+    assert_eq!(tool.name, order[0]);
+    for name in &order[1..5] {
+        let steps = past(&s);
+        let r = s.execute("gradient.fill.nextPreset", json!({})).unwrap();
+        assert_eq!(r["preset"], json!(name));
+        assert_eq!((past(&s), last_step(&s).as_deref()), (steps + 1, Some("Change gradient preset")));
+    }
+    assert_eq!(s.presets().gradient, tool);
+    // Undo takes the layer back a preset, and the next step starts from there.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("gradient.fill.nextPreset", json!({})).unwrap()["preset"], json!(order[4]));
+}
