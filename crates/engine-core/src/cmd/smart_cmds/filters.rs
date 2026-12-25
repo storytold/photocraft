@@ -359,6 +359,14 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
         Some(b) => Some(parse_blend(b).filter(|m| *m != BlendMode::PassThrough).ok_or_else(|| bad(CMD, format!("unknown blend mode `{b}`")))?),
         None => None,
     };
+    // Scripts can still set the modes greyed in Lab and Grayscale at 8 bits.
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if let Some(mode) = blend
+        && doc.mode == super::ColorMode::Rgb
+        && doc.depth == super::SampleType::F32
+    {
+        crate::pixel_fill::check_mode_available(CMD, doc, mode)?;
+    }
     let opacity = p.get("opacity").and_then(Value::as_f64).map(|o| if o > 1.0 { o / 100.0 } else { o } as f32);
     edit_filters(s, p, "Smart Filter Blending Options", |sm| {
         let i = filter_index(CMD, p, sm)?;

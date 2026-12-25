@@ -748,7 +748,10 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
     app.sync_document_show();
+    // A background job is journaled as it ends, after `run` returned: remember its values here (#29517).
+    let journal_from = app.session.journal.len();
     let events = app.session.poll_jobs();
+    crate::filter_dialog::remember_runs(app, journal_from);
     on_events(app, ctx, events);
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
     app.drain_pending_opens();
