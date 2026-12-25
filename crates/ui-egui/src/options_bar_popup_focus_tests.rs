@@ -172,10 +172,11 @@ fn typing_goes_on_in_the_edited_text_after_a_popup_closes() {
         h.event(Event::Text("ab".into()));
         h.run_steps(4);
         assert_eq!(edited_text(&h).as_deref(), Some("ab"), "a click on the canvas starts the text");
+        key(&mut h, Key::ArrowLeft);
         open_and_close(&mut h, popup, Close::Escape, Tool::Type);
         h.event(Event::Text("XY".into()));
         h.run_steps(4);
-        assert_eq!(edited_text(&h).as_deref(), Some("abXY"), "{popup:?}");
+        assert_eq!(edited_text(&h).as_deref(), Some("aXYb"), "{popup:?}: at the caret");
     }
 }
 
@@ -187,18 +188,37 @@ fn edited_text(h: &H) -> Option<String> {
     }
 }
 
-/// The dialog a row opens returns the focus to the button too.
+/// Gives the bar's button `name` the key focus without the pointer.
+fn focus_button(h: &mut H, name: &str) {
+    h.query_all_by_label(name).min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the bar's button").focus();
+    h.run_steps(4);
+    assert!(button_focused(h, name), "{name} takes the focus");
+}
+
+fn button_focused(h: &H, name: &str) -> bool {
+    h.query_all_by_label(name).any(|n| n.accesskit_node().is_focused() && n.rect().top() < 100.0)
+}
+
+/// The dialog a row opens returns the focus to the button too. A row clicked in a menu the keyboard opened counts as
+/// the pointer's.
 #[test]
 fn enter_does_not_reopen_the_switcher_after_its_dialog_is_cancelled() {
-    let mut h = harness(Tool::Brush);
-    press_opener(&mut h, Popup::Switcher, Tool::Brush);
-    let row = h.get_by_label("New Workspace…").rect().center();
-    click(&mut h, row, PointerButton::Primary);
-    assert!(h.state().dialog_open(), "the row opens its dialog");
-    key(&mut h, Key::Escape);
-    assert!(!h.state().dialog_open());
-    key(&mut h, Key::Enter);
-    assert!(!popup_open(&h), "Enter opens nothing");
+    for by_key in [false, true] {
+        let mut h = harness(Tool::Brush);
+        if by_key {
+            focus_button(&mut h, SWITCHER);
+            key(&mut h, Key::Enter);
+        } else {
+            press_opener(&mut h, Popup::Switcher, Tool::Brush);
+        }
+        let row = h.get_by_label("New Workspace…").rect().center();
+        click(&mut h, row, PointerButton::Primary);
+        assert!(h.state().dialog_open(), "the row opens its dialog");
+        key(&mut h, Key::Escape);
+        assert!(!h.state().dialog_open());
+        key(&mut h, Key::Enter);
+        assert!(!popup_open(&h), "Enter opens nothing (menu opened by key: {by_key})");
+    }
 }
 
 /// A button focused without the pointer keeps the focus when its popup closes, so the bar stays usable by keyboard.
@@ -207,16 +227,28 @@ fn a_popup_opened_with_the_keyboard_returns_the_focus_to_its_button() {
     for name in [Tool::Brush.label(), SWITCHER] {
         for open in [Key::Enter, Key::Space] {
             let mut h = harness(Tool::Brush);
-            let focused = |h: &H| h.query_all_by_label(name).any(|n| n.accesskit_node().is_focused() && n.rect().top() < 100.0);
-            h.query_all_by_label(name).min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the bar's button").focus();
-            h.run_steps(4);
-            assert!(focused(&h), "{name} takes the focus");
+            focus_button(&mut h, name);
             for _ in 0..2 {
                 key(&mut h, open);
                 assert!(popup_open(&h), "{open:?} opens {name}");
                 key(&mut h, Key::Escape);
-                assert!(!popup_open(&h) && focused(&h), "Escape closes it and leaves the focus on {name}");
+                assert!(!popup_open(&h) && button_focused(&h, name), "Escape closes it and leaves the focus on {name}");
             }
         }
     }
+}
+
+/// A dialog that is not the button's takes the focus from it and gives it back, whatever the pointer did before.
+#[test]
+fn an_unrelated_dialog_returns_the_focus_to_the_button() {
+    let mut h = harness(Tool::Hand);
+    let canvas = h.ctx.content_rect().center();
+    click(&mut h, canvas, PointerButton::Primary);
+    focus_button(&mut h, SWITCHER);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "image.imageSize", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().dialog_open());
+    key(&mut h, Key::Escape);
+    assert!(!h.state().dialog_open() && button_focused(&h, SWITCHER));
 }
