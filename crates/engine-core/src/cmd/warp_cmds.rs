@@ -181,11 +181,18 @@ fn smart_warp_to_edit_in(doc: &Document, layer: &Layer, ctx: &crate::jobs::JobCt
             let (us, vs) = w.mesh.as_ref().map_or_else(|| (one(), one()), |m| (m.us.clone(), m.vs.clone()));
             return Ok(Some(Warp::custom(BezierMesh::fit(&|s, v| [b[0] + s * (b[2] - b[0]), b[1] + v * (b[3] - b[1])], us, vs), b)));
         }
-        if let Some(grid) = even_grid(w, &place, c, b, ctx)? {
-            return Ok(Some(grid));
-        }
-        ctx.check()?;
-        Ok(fit_through(w, &inv, &place, b, &Homography::IDENTITY))
+        let grid = match even_grid(w, &place, c, b, ctx)? {
+            Some(grid) => Some(grid),
+            None => {
+                ctx.check()?;
+                fit_through(w, &inv, &place, b, &Homography::IDENTITY)
+            }
+        };
+        Ok(grid.map(|grid| {
+            let corners = corners_through(w, &place, b);
+            let corners = grid.mesh.as_ref().map_or_else(Vec::new, |m| on_grid_lines(m, &corners));
+            grid.with_corners(&corners)
+        }))
     };
     Ok(Some(read()?.unwrap_or(shown)))
 }
@@ -351,6 +358,22 @@ fn hull(points: [[f64; 2]; 4]) -> [f64; 4] {
     points.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
 }
 
+/// The corner points of `w` as knots over the box `to`, where the placement `h` puts them.
+fn corners_through(w: &Warp, h: &Homography, to: [f64; 4]) -> Vec<[f64; 2]> {
+    let b = w.bounds;
+    let place = |&[u, v]: &[f64; 2]| {
+        let p = hom_apply(h, [b[0] + u * (b[2] - b[0]), b[1] + v * (b[3] - b[1])]);
+        [(p[0] - to[0]) / (to[2] - to[0]), (p[1] - to[1]) / (to[3] - to[1])]
+    };
+    w.corners.iter().map(place).filter(|at| at.iter().all(|v| v.is_finite())).collect()
+}
+
+/// Those of `corners` that lie on lines of `mesh` up to rounding, at exactly its knots.
+fn on_grid_lines(mesh: &BezierMesh, corners: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let knot = |knots: &[f64], at: f64| knots.iter().copied().find(|k| (k - at).abs() <= 1e-6);
+    corners.iter().filter_map(|&[u, v]| Some([knot(&mesh.us, u)?, knot(&mesh.vs, v)?])).collect()
+}
+
 /// Whether the placement `h` only scales and moves, without a flip: an upright box then stays one, corner for corner.
 fn keeps_upright(h: &Homography) -> bool {
     let m = h.0;
@@ -482,7 +505,9 @@ fn same_warp(shown: &Warp, w: &Warp) -> bool {
     match (w.style, w.mesh.as_ref()) {
         (WarpStyle::Cylinder, _) => shown.style == WarpStyle::Cylinder && near(&shown.bounds, &w.bounds) && near_values(&shown.values, &w.values),
         (WarpStyle::Custom, Some(m)) => {
-            o.us == m.us && o.vs == m.vs && near(&shown.bounds, &w.bounds) && near(o.points.as_flattened(), m.points.as_flattened())
+            // A point made a corner moves nothing, but is an edit; the order they were made in is none.
+            let corners = shown.corners.len() == w.corners.len() && shown.corners.iter().all(|c| w.corners.contains(c));
+            corners && o.us == m.us && o.vs == m.vs && near(&shown.bounds, &w.bounds) && near(o.points.as_flattened(), m.points.as_flattened())
         }
         _ => false,
     }
@@ -717,7 +742,10 @@ fn content_frame_warp(mesh: &BezierMesh, c: [f64; 4], b: [f64; 4]) -> Option<War
 /// warp `w` sends the point it is placed at, expressed back in source space. Storing the mesh over
 /// the bounding box of the skewed warp box instead would cancel the placement (#10325).
 fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> Option<Warp> {
-    fit_through(w, place, inv, sb, place)
+    let mut stored = fit_through(w, place, inv, sb, place)?;
+    // The fit has other lines than `w`, so its corner points are kept by where they are, for `smart_warp_to_edit`.
+    stored.corners = corners_through(w, inv, sb);
+    Some(stored)
 }
 
 /// The mesh over the box `sb` that sends each of its points `x` to `inv(w(place(x)))`, with `inv` the inverse of
@@ -750,7 +778,11 @@ fn fit_through(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4], doc
         let cell = |knots: &[f64], x: f64| knots[1..knots.len() - 1].partition_point(|&q| q < x);
         let (mut worst, mut cols, mut rows) = (0.0f64, vec![0.0f64; mesh.us.len() - 1], vec![0.0f64; mesh.vs.len() - 1]);
         let grid = (0..k).flat_map(|j| (0..k).map(move |i| (i as f64 / (k - 1) as f64, j as f64 / (k - 1) as f64)));
-        for (u, v) in grid.chain(own.iter().copied()) {
+        // Splits leave patches narrower than that grid's spacing, most of all where the box reaches far past the
+        // contents (a strong perspective): each patch of the fit is measured inside as well.
+        let (us, vs) = (patch_quarters(&mesh.us), patch_quarters(&mesh.vs));
+        let inside = vs.iter().flat_map(|&v| us.iter().map(move |&u| (u, v)));
+        for (u, v) in grid.chain(own.iter().copied()).chain(inside) {
             let p = at(u, v);
             let (s, t) = ((p[0] - b[0]) / bw, (p[1] - b[1]) / bh);
             if !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&t) {

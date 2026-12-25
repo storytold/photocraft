@@ -1807,6 +1807,29 @@ fn a_warp_on_a_placed_smart_object_opens_again_as_it_was_left() {
     }
 }
 
+/// A point of the grid made a corner moves nothing, but is kept like any other edit of a placed smart object's warp.
+#[test]
+fn a_corner_point_on_a_placed_smart_object_opens_again_as_one() {
+    for (name, quad) in warp_placements() {
+        let (mut s, id) = placed_smart(quad);
+        let mut left = opened_warp(&s);
+        left.mesh = Some(photocraft_geom::warp::BezierMesh::identity(left.bounds, 2, 2));
+        left.mesh.as_mut().unwrap().points[24][0] += 12.0;
+        commit_warp(&mut s, id, &left);
+        let reopen = |s: &Session| {
+            let doc = &s.active().unwrap().doc;
+            crate::warp_cmds::smart_warp_to_edit(doc, doc.layer(LayerId(id)).unwrap()).unwrap()
+        };
+        let corner = reopen(&s).with_converted_anchor(24).unwrap();
+        assert_eq!(commit_warp(&mut s, id, &corner)["changed"], true, "{name}: an edit");
+        let shown = reopen(&s);
+        assert!(shown.is_corner(24), "{name}: {:?}", shown.corners);
+        assert_eq!(commit_warp(&mut s, id, &shown)["changed"], false, "{name}: untouched");
+        commit_warp(&mut s, id, &shown.with_converted_anchor(24).unwrap());
+        assert!(!reopen(&s).is_corner(24), "{name}: smooth again");
+    }
+}
+
 /// A placement and a warp in the units of a PSD record that stores twice the contents' pixel size (#27064) open the same
 /// grid, also where only the far part of the contents tells it: the contents are measured in those units too (#27072).
 #[test]
