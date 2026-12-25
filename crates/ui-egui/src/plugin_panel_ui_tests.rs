@@ -9,6 +9,7 @@
 //! panel's frames, events and documents belong to this test's own session. The panel is stopped and
 //! removed at the end, so nothing is left installed for the other tests.
 
+use base64::Engine as _;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -16,7 +17,10 @@ use egui_kittest::kittest::Queryable;
 use super::*;
 
 /// The example panel, as its `build.sh` leaves it (see `examples/plugins/panel-rs`).
-const EXAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins/tests/fixtures/panel.wasm");
+///
+/// Embedded rather than read from a path: the Windows test archive is cross-compiled on Linux, so a
+/// compile-time `CARGO_MANIFEST_DIR` path would not exist on the Windows runner.
+const EXAMPLE: &[u8] = include_bytes!("../../plugins/tests/fixtures/panel.wasm");
 const PANEL: &str = "org.photocraft.example.panel";
 const ITEM: &str = "plugin.panel.item.org.photocraft.example.panel";
 /// The note the test types into the panel's field.
@@ -32,7 +36,8 @@ fn harness(new_document: bool) -> Harness<'static, Box<PhotocraftApp>> {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default())
     });
-    h.state_mut().run("plugin.install", json!({"path": EXAMPLE})).unwrap();
+    let example = base64::engine::general_purpose::STANDARD.encode(EXAMPLE);
+    h.state_mut().run("plugin.install", json!({"data": example})).unwrap();
     if new_document {
         h.state_mut().run("file.new", json!({"width": 40, "height": 28})).unwrap();
     }
