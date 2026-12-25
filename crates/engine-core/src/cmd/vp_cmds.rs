@@ -1,7 +1,8 @@
 //! Filter › Vanishing Point: perspective planes (drawn, or torn off an edge of another plane),
 //! pasting an image onto a plane and the perspective clone stamp, as one replayable command
 //! ([`photocraft_algo::vanishing`]). The edit lands on the active pixel layer, or on a new layer
-//! with `"newLayer": true` (Photoshop's advice for non-destructive Vanishing Point work).
+//! with `"newLayer": true` (Photoshop's advice for non-destructive Vanishing Point work). With a
+//! selection only the selected pixels change.
 
 use std::sync::Arc;
 
@@ -186,6 +187,10 @@ pub fn keep_unselected(dst: &mut Surface, after: &Surface, before: &Surface, are
         for ((y, new), old) in (part.y0..part.y1).zip(new.chunks_mut(w * n)).zip(old.chunks(w * n)) {
             selection.sample_row_strided(y, part.x0, 1, 0, &mut coverage);
             for ((a, b), &k) in new.chunks_exact_mut(n).zip(old.chunks_exact(n)).zip(&coverage) {
+                // Rounding must not touch a pixel nothing was painted on.
+                if a == b {
+                    continue;
+                }
                 if k <= 0.0 {
                     a.copy_from_slice(b);
                 } else if k < 1.0 && alpha {

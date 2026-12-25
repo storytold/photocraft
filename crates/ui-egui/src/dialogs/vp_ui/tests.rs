@@ -275,7 +275,6 @@ fn a_paste_alone_shows_cut_to_the_selection_like_ok() {
     set(&mut h, json!({"planes": [full_plane()]}));
     let at: Vec<(i32, i32)> = (50..200).step_by(10).map(|x| (x, 70)).collect();
     let src = source(&h);
-    let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| read(src.image(), x, y)).collect();
     assert_eq!(read(src.paste().unwrap(), 5, 5)[3], 0, "the overlay does not cover the cut paste");
 
     let canvas = h.get_by_role(egui::accesskit::Role::Canvas).rect().center();
@@ -289,6 +288,7 @@ fn a_paste_alone_shows_cut_to_the_selection_like_ok() {
     assert_eq!(read(src.paste().unwrap(), 5, 5)[3], 0, "and is cut again after the drag");
 
     set(&mut h, json!({"pasteAt": [0.25, 0.25]}));
+    let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| read(src.image(), x, y)).collect();
     ok(&mut h);
     let done = committed(h.state(), layer, false);
     for (&(x, y), p) in at.iter().zip(&preview) {

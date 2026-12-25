@@ -263,10 +263,9 @@ impl Preview {
 
     /// Drops the picture of a paste without strokes while the paste or a plane is dragged: the workspace's own overlay
     /// follows the pointer, and the paste is cut to the selection again when the drag ends.
-    fn hide_dragged_paste(&self, session: &VanishingPointSession) {
-        if session.strokes.is_empty() {
-            self.hide(&mut locked(&self.state));
-        }
+    /// True when the picture went.
+    fn hide_dragged_paste(&self, session: &VanishingPointSession) -> bool {
+        session.strokes.is_empty() && self.hide(&mut locked(&self.state))
     }
 
     /// Paints `session`'s strokes with the context the app last saw.
@@ -284,6 +283,8 @@ impl Preview {
         if session.strokes.is_empty() && !cut_paste {
             return self.hide(&mut guard);
         }
+        // Without strokes the paste shows on the layer, as the overlay does, so a drag does not swap what is behind it.
+        let context = PaintContext { new_layer: context.new_layer && !session.strokes.is_empty(), ..context };
         let Some(sc) = self.scene.algo(&session.planes) else { return self.hide(&mut guard) };
         let canvas = self.inputs.canvas;
         let selection = self.inputs.base.selection.as_ref();
@@ -682,7 +683,7 @@ fn apply(app: &mut PhotocraftApp, layer: LayerId, clip: Option<&Clip>, command: 
 
 /// The workspace's pump (a `TAKERS` row): paints the strokes the workspace reported, shows its refusals, answers a held
 /// OK, and drops the app's side once the workspace closed.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(vp) = app.vanishing.as_ref() else { return };
     let (id, layer, source) = (vp.dialog, vp.layer, vp.source.clone());
     let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) else {
@@ -694,7 +695,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let events = hosted.take_events();
     let ok = hosted.take_ok();
     let (mut paint, mut refresh, mut refused) = (false, false, Vec::new());
-    let mut dragging = false;
+    let (mut dragging, mut changed) = (false, false);
     for event in events {
         match &event {
             VanishingPointEvent::Planes(e) => dragging = in_flight(e),
@@ -714,10 +715,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         if refresh {
             *locked(&source.preview.latest) = PaintContext::of(hosted.workspace(), source.has_paste());
         }
-        source.preview.paint_latest(hosted.workspace().session());
+        changed = source.preview.paint_latest(hosted.workspace().session());
     }
     if dragging {
-        source.preview.hide_dragged_paste(hosted.workspace().session());
+        changed |= source.preview.hide_dragged_paste(hosted.workspace().session());
+    }
+    // The workspace was drawn before this: without input after a drop, nothing else would show the new picture.
+    if changed {
+        ctx.request_repaint();
     }
     for message in refused {
         app.ui.status = message.text.as_str().to_string();
