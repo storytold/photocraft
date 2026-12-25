@@ -147,13 +147,16 @@ fn other_tools_and_partial_coverage_round_to_the_nearest_level() {
 }
 
 #[test]
-fn a_deeper_document_keeps_the_exact_colour_and_toggles() {
-    let mut s = session(16, "#ffffff");
-    let exact = photocraft_raster::from_rgba(
-        &photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Lab, photocraft_color::SampleType::U16, true),
-        [1.0, 0.0, 0.0, 1.0],
-    );
-    clicked(&mut s, click([255, 0, 0], true));
-    assert!(samples(&s, 12).iter().zip(&exact).all(|(got, want)| (got - want).abs() < 1e-4));
-    assert_eq!(clicked(&mut s, click([255, 0, 0], true)), [255, 0, 0], "the second click paints the background");
+fn a_deeper_document_keeps_the_exact_colour() {
+    // Auto Erase compares 8-bit levels there (#32220): red's own pixel misses, as in 8 bit, and blue's matches.
+    for (rgb, toggles) in [([255, 0, 0], false), ([0, 0, 255], true)] {
+        let mut s = session(16, "#ffffff");
+        let exact = photocraft_raster::from_rgba(
+            &photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Lab, photocraft_color::SampleType::U16, true),
+            [f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0, 1.0],
+        );
+        clicked(&mut s, click(rgb, true));
+        assert!(samples(&s, 12).iter().zip(&exact).all(|(got, want)| (got - want).abs() < 1e-4));
+        assert_eq!(clicked(&mut s, click(rgb, true)) == [255, 0, 0], toggles, "the second click with {rgb:?}");
+    }
 }

@@ -715,7 +715,8 @@ fn erase_inks(
 /// background colour instead (Photoshop). The match is exact (#11966): the foreground as the
 /// layer would store it (its mode and depth) against the pixel, its alpha aside, so one level
 /// off paints the foreground. In a CMYK layer a foreground picked as CMYK is probed as the inks
-/// the stroke paints (#13060), not as its RGB stand-in converted back.
+/// the stroke paints (#13060), not as its RGB stand-in converted back. An 8- or 16-bit Lab layer
+/// compares 8-bit levels (#28550, #32220).
 fn apply_auto_erase(
     brush: &mut BrushSettings,
     surf: &Surface,
@@ -745,15 +746,24 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     {
         channels.copy_from_slice(&inks);
     }
-    // In an 8-bit Lab layer one exact level matches, the nearest to the foreground. The Pencil may store another one
-    // (`photocraft_color::lab8`), and then its own pixel does not match (#28550). Compared as stored: outside sRGB
-    // two levels can read as the same RGB.
-    if (format.mode, format.sample) == (photocraft_color::ColorMode::Lab, photocraft_color::SampleType::U8)
+    // An 8- or 16-bit Lab layer compares 8-bit levels, with the one nearest to the foreground. In 8 bit the Pencil may
+    // store another level (`photocraft_color::lab8`), and then its own pixel does not match (#28550). In 16 bit about
+    // 128 of the 32768 steps share a level; the pixel's a and b are scaled a little differently from the foreground's
+    // (255 / 256), so there too the Pencil's own pixel misses for some colours (#32220). Compared as stored: outside
+    // sRGB two Lab colours can read as the same RGB.
+    if format.mode == photocraft_color::ColorMode::Lab
+        && format.sample != photocraft_color::SampleType::F32
         && let [l, a, b, ..] = px[..]
     {
+        // The 15-bit steps of a full sample: L x 327.68, (a + 128) x 128.
+        const STEPS: [f32; 3] = [32768.0, 32640.0, 32640.0];
+        let level = |v: f32, steps: f32| match format.sample {
+            photocraft_color::SampleType::U16 => ((v * steps).round() * 255.0 / 32768.0).round(),
+            _ => (v * 255.0).round(),
+        };
         let pixel = surf.pixel(p0.x.floor() as i32, p0.y.floor() as i32);
         let levels = photocraft_color::lab8::compared_levels([l, a, b]);
-        return c[3] > 0.0 && pixel.iter().zip(levels).all(|(v, level)| (v * 255.0).round() == f32::from(level));
+        return c[3] > 0.0 && pixel.iter().zip(STEPS).zip(levels).all(|((v, steps), want)| level(*v, steps) == f32::from(want));
     }
     let mut probe = Surface::new(format);
     probe.write_pixel(0, 0, &px);
