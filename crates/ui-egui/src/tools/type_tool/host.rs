@@ -490,6 +490,19 @@ impl TextEditorHost for LayerHost<'_> {
         }
     }
 
+    fn delete_word(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        // Off the Mac, Ctrl+Backspace at a bare caret deletes the next character and Ctrl+Delete does nothing.
+        let at = selection.caret;
+        if !selection.range().is_empty() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+            return None;
+        }
+        if forward || at >= self.text().chars().count() {
+            return Some(selection);
+        }
+        // A refused edit keeps the caret where it was.
+        Some(self.replace(at..at + 1, "", EditKind::Deleted).map_or(selection, |done| done.selection))
+    }
+
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
         // The formatting functions read their range from the session's selection.
         if let Some(ed) = self.app.ui.text_edit.as_mut() {
@@ -585,3 +598,7 @@ mod ctrl_up_down_paragraph_tests;
 #[cfg(test)]
 #[path = "edit_alignment_keys_tests.rs"]
 mod edit_alignment_keys_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "ctrl_delete_keys_tests.rs"]
+mod ctrl_delete_keys_tests;
