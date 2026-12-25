@@ -132,7 +132,8 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
-                // Black & White works on RGB only: greyed and refused in CMYK, Grayscale, Lab, Indexed, Bitmap and Multichannel (#25553).
+                // Black & White is made in RGB only (#25553, #26584): greyed and refused in CMYK, Grayscale, Lab, Indexed
+                // Color, Bitmap and Multichannel. Duotone keeps today's behaviour (not measured).
                 "blackWhite" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {

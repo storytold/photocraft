@@ -1,5 +1,5 @@
-//! Black & White works on RGB only: greyed and refused in CMYK, Grayscale, Lab, Indexed, Bitmap and Multichannel (#25553): refused, with a reason and no change, in CMYK, Grayscale, Lab, Indexed Color, Bitmap, Multichannel documents; made as
-//! before in the modes that keep it.
+//! Layer › New Adjustment Layer › Black & White is made in RGB only (#25553, #26584): greyed and refused, with a reason
+//! and no change, in CMYK, Grayscale, Lab, Indexed Color, Bitmap and Multichannel documents.
 
 use photocraft_doc::{Adjustment, LayerContent};
 use serde_json::json;
@@ -38,13 +38,13 @@ fn refused_modes_disable_the_layer_and_change_nothing() {
 }
 
 #[test]
-fn the_other_modes_still_make_the_layer() {
-    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32)] {
-        let mut s = document(mode, depth);
-        assert!(s.is_enabled(COMMAND), "{mode} {depth}");
+fn rgb_at_every_depth_still_makes_the_layer() {
+    for depth in [8, 16, 32] {
+        let mut s = document("rgb", depth);
+        assert!(s.is_enabled(COMMAND), "{depth}");
         s.execute(COMMAND, json!({})).unwrap();
         let state = s.active().unwrap();
         let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
-        assert!(matches!(layer.content, LayerContent::Adjustment(Adjustment::BlackWhite { .. })), "{mode} {depth}");
+        assert!(matches!(layer.content, LayerContent::Adjustment(Adjustment::BlackWhite { .. })), "{depth}");
     }
 }
