@@ -336,15 +336,54 @@ fn run_stroke_then(
 ) -> Result<Rect> {
     let dmg = s.edit(label, |doc, _| {
         let pre = doc.clone();
-        let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-        // No prune: retouching only rewrites pixels inside the stroke, and scanning every tile of a
-        // large layer would dominate the cost of a dab.
-        let dmg = f(&pre, surf, pre.selection.as_ref(), lock)?;
+        let dmg = stroke_on(doc, &pre, id, p, f)?;
         after(&pre, doc, dmg);
         Ok(dmg)
     })?;
     s.hint_damage(dmg);
     Ok(dmg)
+}
+
+/// `f` on the targeted surface of `doc`; `pre` is the document before the stroke.
+fn stroke_on(
+    doc: &mut Document,
+    pre: &Document,
+    id: Option<LayerId>,
+    p: &Value,
+    f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect>,
+) -> Result<Rect> {
+    let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+    // No prune: retouching only rewrites pixels inside the stroke, and scanning every tile of a
+    // large layer would dominate the cost of a dab.
+    f(pre, surf, pre.selection.as_ref(), lock)
+}
+
+/// [`run_stroke`] as a background job ([`crate::jobs`]), for the strokes that take long to compute.
+/// `finish` makes the command's result of the damaged area once the stroke is in the document.
+fn run_stroke_job(
+    s: &mut Session,
+    label: &str,
+    id: Option<LayerId>,
+    p: &Value,
+    f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect> + Send + 'static,
+    finish: impl FnOnce(&mut Session, Rect) -> Value + Send + 'static,
+) -> Result<Value> {
+    // A target that can't be painted is refused at once, not when the job ends.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    crate::channel_cmds::target_surface(&mut (*st.doc).clone(), id, p)?;
+    let p = p.clone();
+    crate::jobs::edit_job_then(
+        s,
+        label,
+        move |doc, _, _| {
+            let pre = doc.clone();
+            stroke_on(doc, &pre, id, &p, f)
+        },
+        move |s, dmg| {
+            s.hint_damage(dmg);
+            Ok(finish(s, dmg))
+        },
+    )
 }
 
 fn damage_json(r: Rect) -> Value {

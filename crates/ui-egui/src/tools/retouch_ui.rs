@@ -468,11 +468,9 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     let result = app.run(cmd, p);
     app.retouch_from_live = matches!(&result, Ok(r) if r.get("fromLive").and_then(Value::as_bool) == Some(true));
     match result {
-        Ok(r) if matches!(tool, Tool::Healing | Tool::CloneStamp) => {
-            // Aligned: keep the offset for later strokes; non-aligned: every stroke restarts at the source.
-            let aligned = if tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
-            app.ui.clone_offset = r.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| aligned);
-        }
+        // Healing still being computed: `crate::jobs_ui` ends the stroke when it lands.
+        Ok(r) if crate::jobs_ui::pending_job(&r).is_some() => {}
+        Ok(r) if matches!(tool, Tool::Healing | Tool::CloneStamp) => remember_clone_offset(app, &r),
         Ok(r) if tool == Tool::PatternStamp => {
             app.ui.pattern_stamp_phase = r.get("phase").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| o.pattern_stamp_aligned);
         }
@@ -520,6 +518,12 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         }
     }
     true
+}
+
+/// Aligned: keep the offset for later strokes; non-aligned: every stroke restarts at the source.
+pub(crate) fn remember_clone_offset(app: &mut PhotocraftApp, result: &Value) {
+    let aligned = result.get("aligned").and_then(Value::as_bool) == Some(true);
+    app.ui.clone_offset = result.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| aligned);
 }
 
 /// Whether `e` is the History Brush's refusal of a source state of another colour mode or bit
@@ -1497,3 +1501,7 @@ mod art_history_hold_tests;
 #[cfg(test)]
 #[path = "art_history_move_rate_tests.rs"]
 mod art_history_move_rate_tests;
+
+#[cfg(test)]
+#[path = "healing_job_tests.rs"]
+mod healing_job_tests;

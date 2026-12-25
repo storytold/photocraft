@@ -7,7 +7,7 @@ use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_
 use super::{
     BlendMode, BrushSettings, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface,
     Value, apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke,
-    restore_coverage, run_stroke, run_stroke_then, string,
+    restore_coverage, run_stroke_job, run_stroke_then, string,
 };
 use photocraft_doc::ColorIndices;
 
@@ -122,10 +122,23 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
         // A pattern stroke maps nothing: the tile repeats across the whole canvas.
         HealedSource::Pattern(..) => (0, 0),
     };
-    let dmg = run_stroke(s, "Healing Brush", id, p, |pre, surf, sel, lock| {
+    // Only a sampled stroke pairs a destination with a source; a pattern stroke leaves the
+    // Clone Source slot alone (#12104).
+    let sampled = match &healed_from {
+        HealedSource::Sampled(map) => Some(*map),
+        HealedSource::Pattern(..) => None,
+    };
+    let (params, result_stroke) = (p.clone(), stroke.clone());
+    let finish = move |s: &mut Session, dmg: Rect| {
+        if let Some(map) = &sampled {
+            crate::presets::clone_source::remember_mapping(s, &params, map);
+        }
+        clone_result(dmg, off, aligned, &params, &result_stroke)
+    };
+    let wrap = flag(p, "wrap", false);
+    let work = move |pre: &Document, surf: &mut Surface, sel: Option<&Surface>, lock: bool| {
         // Pattern Preview: source and destination repeat across the canvas edges, so a stroke over
         // a seam heals as one patch and goes on wherever it repeats.
-        let wrap = flag(p, "wrap", false);
         let (bounds, cov) = coverage(CMD, &stroke)?;
         let (g, cov) = pad_coverage(bounds, &cov, 2);
         let fmt = source.sample_format(surf);
@@ -165,13 +178,8 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
         Ok(apply_clone_coverage(surf, g, &cov, stroke.brush.opacity, sel, lock, &healed, mode))
-    })?;
-    // Only a sampled stroke pairs a destination with a source; a pattern stroke leaves the
-    // Clone Source slot alone (#12104).
-    if let HealedSource::Sampled(map) = &healed_from {
-        crate::presets::clone_source::remember_mapping(s, p, map);
-    }
-    Ok(clone_result(dmg, off, aligned, p, &stroke))
+    };
+    run_stroke_job(s, "Healing Brush", id, p, work, finish)
 }
 
 /// The regular History Brush cannot find the masked layer in its selected history state.
@@ -992,8 +1000,14 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
         o => return Err(bad(CMD, format!("unknown type `{o}` (contentAware|createTexture|proximityMatch)"))),
     };
     let options = SpotOptions { kind, mode, sample_all: sample_all_layers(p) };
-    let dmg = run_stroke(s, "Spot Healing Brush", id, p, |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, options, sel, lock))?;
-    Ok(json!({ "damage": damage_json(dmg) }))
+    run_stroke_job(
+        s,
+        "Spot Healing Brush",
+        id,
+        p,
+        move |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, options, sel, lock),
+        |_, dmg| json!({ "damage": damage_json(dmg) }),
+    )
 }
 
 #[cfg(test)]
