@@ -1198,7 +1198,7 @@ fn measurement_log_of_float_samples_reports_them_unclamped_without_a_median() {
             let got = v[field].as_f64().unwrap();
             assert!((got - f64::from(want)).abs() < 1e-3, "{name}: {field} {got}, want {want}");
         }
-        assert!(v.get("grayMedian").is_none(), "{name}: {v}");
+        assert!(v["grayMedian"].is_null(), "{name}: {v}");
     }
 }
 
