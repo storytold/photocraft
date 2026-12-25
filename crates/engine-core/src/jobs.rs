@@ -838,7 +838,7 @@ fn import_path(
     expected: Option<&SourceFingerprint>,
     ctl: &photocraft_raster::Interrupt,
     opened: &mut Option<photocraft_io::FileIdentity>,
-    digest: &mut Option<photocraft_io::ContentDigest>,
+    digest: Option<&mut Option<photocraft_io::ContentDigest>>,
 ) -> std::result::Result<(photocraft_io::ImportResult, bool), photocraft_io::IoError> {
     let expected = match expected {
         None => None,
@@ -858,7 +858,7 @@ fn import_path(
     _: Option<&SourceFingerprint>,
     _: &photocraft_raster::Interrupt,
     _: &mut Option<photocraft_io::FileIdentity>,
-    _: &mut Option<photocraft_io::ContentDigest>,
+    _: Option<&mut Option<photocraft_io::ContentDigest>>,
 ) -> std::result::Result<(photocraft_io::ImportResult, bool), photocraft_io::IoError> {
     Err(photocraft_io::IoError::Read(format!("cannot open paths on the web: {path}")))
 }
@@ -1512,7 +1512,9 @@ impl Session {
                         });
                         ctx.check()?;
                         let (mut opened, mut digest) = (None, None);
-                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened, &mut digest));
+                        // An interactive open saves and moves a raw by what it read, with a dialog or without.
+                        let wanted = confirm_damage.then_some(&mut digest);
+                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened, wanted));
                         match res {
                             // Known from the handle that was read, and only when the file did not change meanwhile.
                             Ok(imported) => {
