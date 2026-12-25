@@ -273,8 +273,47 @@ const NOT_IN_RGB32: [BlendMode; 12] = [
 /// Can the Brush or Pencil paint in this Mode row on the active layer and document (#11815)?
 /// Behind and Clear need an open document with transparency (not the Background). Indexed documents paint only in
 /// Threshold (the Normal row) and Dissolve, Bitmap ones also in Darken and Lighten, and 32-bit
-/// RGB loses Behind, Clear and the [`NOT_IN_RGB32`] modes. Other documents keep every row.
+/// RGB loses Behind, Clear and the [`NOT_IN_RGB32`] modes. Other documents keep every row, except what the Pencil
+/// loses on a mask or on single channels ([`pencil_target_greys`]).
 pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
+    document_enabled(app, item) && !(app.ui.tool == Tool::Pencil && pencil_target_greys(app, item))
+}
+
+/// The modes the Pencil also loses with a + b targeted in Lab (#28559, measured in the reference application).
+const NOT_ON_LAB_AB: [BlendMode; 8] = [
+    BlendMode::Darken,
+    BlendMode::ColorBurn,
+    BlendMode::Lighten,
+    BlendMode::ColorDodge,
+    BlendMode::Difference,
+    BlendMode::Exclusion,
+    BlendMode::Subtract,
+    BlendMode::Divide,
+];
+
+/// Does the target (a layer mask, an alpha channel or some of the colour channels) take this row from the Pencil's list
+/// (#28559)? Only the combinations measured in the reference application count; the others keep the document's list.
+fn pencil_target_greys(app: &PhotocraftApp, item: Item) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(st) = app.session.active() else { return false };
+    let mask = app.layer_mask_targeted();
+    let colors = st.channel_view.color_selection(photocraft_engine::channel_cmds::color_count(&st.doc)).filter(|_| !mask);
+    let count = colors.map_or(0, |c| c.len());
+    let lab_ab = colors.is_some_and(|c| c.indices().eq([1, 2]));
+    let (limited, also): (bool, &[BlendMode]) = match (st.doc.mode, st.doc.depth) {
+        (ColorMode::Rgb, SampleType::U8) => (mask || count > 0, &[]),
+        (ColorMode::Cmyk, SampleType::U8) => (mask || count == 2, &[]),
+        (ColorMode::Lab, SampleType::U8) if lab_ab => (true, &NOT_ON_LAB_AB),
+        (ColorMode::Lab, SampleType::U8) => (mask || colors.is_some_and(|c| c.indices().eq([0])), &[]),
+        (ColorMode::Rgb, SampleType::F32) => (mask || count == 2 || crate::panels::color::alpha_target(app), &NOT_IN_RGB32),
+        (ColorMode::Grayscale, SampleType::F32) => (mask, &NOT_IN_RGB32),
+        _ => (false, &[]),
+    };
+    limited && (!allowed_on_layer_mask(item) || matches!(item, Item::Blend(m) if also.contains(&m)))
+}
+
+/// [`painting_enabled`] without the Pencil's rule for masks and channels.
+fn document_enabled(app: &PhotocraftApp, item: Item) -> bool {
     use photocraft_color::{ColorMode, SampleType};
     let Some(st) = app.session.active() else { return !matches!(item, Item::Behind | Item::Clear) };
     let (mode, depth) = (st.doc.mode, st.doc.depth);
@@ -300,9 +339,10 @@ pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
 }
 
 /// Whether a selected Pencil Behind or Clear mode reads Normal on this target.
-/// Quick Mask and alpha channels change the displayed value without changing their existing menu entries.
+/// Quick Mask and alpha channels change the displayed value without changing their existing menu entries. Colour
+/// channels grey both rows, but a stored Behind or Clear still paints there, so the bar keeps naming it (#28559).
 pub(crate) fn pencil_shows_normal(app: &PhotocraftApp) -> bool {
-    !painting_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
+    !document_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
 }
 
 /// [`painting_enabled`] for an options-bar Mode choice: `(mode, behind)`, `(None, false)` Clear.

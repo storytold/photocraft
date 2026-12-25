@@ -517,6 +517,10 @@ fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {
 mod brush_mode_mask_target_tests;
 
 #[cfg(test)]
+#[path = "../../pencil_mode_list_channel_target_tests.rs"]
+mod pencil_mode_list_channel_target_tests;
+
+#[cfg(test)]
 #[path = "../../mixer_blend_combination_tests.rs"]
 mod mixer_blend_combination_tests;
 

@@ -21,14 +21,14 @@ fn brush_on_a_layer_with_mask() -> Box<PhotocraftApp> {
     app
 }
 
-fn dropdown_rows(app: &PhotocraftApp) -> Vec<(&'static str, bool)> {
+pub(super) fn dropdown_rows(app: &PhotocraftApp) -> Vec<(&'static str, bool)> {
     mode_entries(&disabled_modes(&brush_mode_menu::PaintModes::of(app), brush_mode_menu::limits_layer_mask_modes(app, app.ui.tool)), false)
         .iter()
         .filter_map(|entry| entry.value().map(|mode: &PaintMode| (mode.text(), entry.is_enabled())))
         .collect()
 }
 
-fn canvas_menu_rows(app: &PhotocraftApp) -> Vec<(String, bool)> {
+pub(super) fn canvas_menu_rows(app: &PhotocraftApp) -> Vec<(String, bool)> {
     brush_mode_menu::entries(app, app.ui.tool, false)
         .iter()
         .filter_map(|entry| entry.value().map(|row| (row.clone(), entry.is_enabled())))
@@ -73,7 +73,7 @@ fn brush_blend_step_skips_behind_and_clear_only_while_the_layer_mask_is_targeted
 }
 
 #[test]
-fn brush_alpha_and_quick_mask_keep_their_modes_and_pencil_layer_mask_disables_two() {
+fn brush_alpha_and_quick_mask_keep_their_modes_and_pencil_layer_mask_disables_the_same_eight() {
     let mut app = brush_on_a_layer_with_mask();
     let brush_modes = dropdown_rows(&app);
     app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
@@ -88,7 +88,7 @@ fn brush_alpha_and_quick_mask_keep_their_modes_and_pencil_layer_mask_disables_tw
     app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     app.run("channel.target", json!({"channel": "mask"})).unwrap();
     app.ui.tool = Tool::Pencil;
-    let expected: Vec<_> = brush_modes.iter().map(|&(name, enabled)| (name, enabled && !matches!(name, "Behind" | "Clear"))).collect();
+    let expected: Vec<_> = brush_modes.iter().map(|&(name, enabled)| (name, enabled && !DISABLED.contains(&name))).collect();
     assert_eq!(dropdown_rows(&app), expected);
     assert_eq!(canvas_menu_rows(&app).iter().map(|(name, enabled)| (name.as_str(), *enabled)).collect::<Vec<_>>(), expected);
 
