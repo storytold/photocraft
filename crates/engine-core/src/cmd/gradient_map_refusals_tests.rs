@@ -411,10 +411,14 @@ fn gradient_map_on_an_alpha_channel_ignores_a_named_group() {
 #[test]
 fn gradient_map_disabled_and_refused_on_a_layer_mask_in_indexed_documents() {
     let mut s = new_doc(8, "rgb");
-    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    // No command makes a mask in an Indexed document: the mode is set directly.
+    s.edit("mode", |doc, _| {
+        doc.mode = ColorMode::Indexed;
+        Ok(())
+    })
+    .unwrap();
     let steps = s.active().unwrap().history.past_len();
     assert!(!s.is_enabled("image.adjustments.gradientMap"), "Indexed layer mask must grey out Gradient Map");
     let err = s.execute("image.adjustments.gradientMap", gradient_params()).unwrap_err();
