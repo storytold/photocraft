@@ -155,12 +155,20 @@ mod tests {
 
         assert!(h.state_mut().session.set_active(other));
         let before = h.state().session.active().unwrap().history.past_len();
-        choose_mode(&mut h, "image.mode.bits32");
-        h.get_by_role_and_label(Role::Button, "Flatten").click();
-        h.run_steps(4);
-        let active = h.state().session.active().unwrap();
-        assert_eq!(active.doc.depth, SampleType::F32);
-        assert_eq!(active.doc.layer_count(), 1);
-        assert_eq!(active.history.past_len(), before + 1);
+        // CMYK and Lab ask as well (#28453).
+        for (command, mode, depth) in [
+            ("image.mode.cmyk", ColorMode::Cmyk, SampleType::U8),
+            ("image.mode.lab", ColorMode::Lab, SampleType::U8),
+            ("image.mode.bits32", ColorMode::Rgb, SampleType::F32),
+        ] {
+            choose_mode(&mut h, command);
+            h.get_by_role_and_label(Role::Button, "Flatten").click();
+            h.run_steps(4);
+            let active = h.state().session.active().unwrap();
+            assert_eq!((active.doc.mode, active.doc.depth), (mode, depth), "{command}");
+            assert_eq!(active.doc.layer_count(), 1);
+            assert_eq!(active.history.past_len(), before + 1);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+        }
     }
 }
