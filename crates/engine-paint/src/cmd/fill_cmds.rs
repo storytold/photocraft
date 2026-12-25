@@ -746,6 +746,9 @@ mod fill_dissolve_opacity_rounding_tests;
 mod indexed_palette_tests;
 
 #[cfg(test)]
+mod levels_cmyk_composite_tests;
+
+#[cfg(test)]
 mod multichannel_fill_tests;
 
 #[cfg(test)]
