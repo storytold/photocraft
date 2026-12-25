@@ -2,7 +2,7 @@
 //! Path Operations menu and `+` / `-` change their operation, and the Pen carries on an open
 //! shape path from its endpoint.
 
-use craft::draw::ui::pen::BezierTool;
+use craft::draw::ui::pen::KnotRef;
 use craft::draw::ui::shape::VectorMode;
 use egui::Key;
 use photocraft_doc::vector::PathOp;
@@ -353,8 +353,10 @@ fn the_selection_survives_the_layer_activation_of_the_click() {
     crate::path_components::press(&mut app, [80.0, 80.0], false);
     app.run("layer.select", json!({"layer": id.0})).unwrap();
     assert!(super::selected(&app).is_some(), "activating the shape's layer keeps the selection");
-    let drawn = crate::direct_select::selection(&app, BezierTool::Anchors).anchors;
-    assert!(drawn.len() == 4 && drawn.iter().all(|knot| knot.subpath == 1), "the pressed square's anchors are drawn filled: {drawn:?}");
+    let doc = app.session.active().unwrap().doc.id;
+    let drawn = crate::vector_ui::overlay::overlay_selection_shown(&app, doc).anchors;
+    let square: Vec<KnotRef> = (0..4).map(|knot| KnotRef::new(1, knot)).collect();
+    assert!(drawn.len() == 4 && square.iter().all(|knot| drawn.contains(knot)), "the pressed square's four distinct anchors reach the overlay: {drawn:?}");
 }
 
 /// A same-count reorder, or a same-count edit that merges components (op "join"), still clears
