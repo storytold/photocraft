@@ -655,7 +655,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 // Not in #11940: Pencil Auto Erase keeps the plain background colour.
                 auto_erase_background = Some(apply_auto_erase(
                     &mut brush,
-                    surf,
+                    (surf, sel.is_some()),
                     pts.first(),
                     fg,
                     AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(auto_erase_bg), inks: bg_inks, lab: bg_lab },
@@ -838,16 +838,19 @@ struct AutoEraseBackground {
 /// off paints the foreground. In a CMYK layer a foreground picked as CMYK is probed as the inks
 /// the stroke paints (#13060), not as its RGB stand-in converted back. In a Lab layer one picked
 /// as Lab matches a pixel holding either the picked values, as the Pencil writes them (#28551), or
-/// those of its RGB stand-in, as Fill and the Brush write it.
+/// those of its RGB stand-in, as Fill and the Brush write it. An 8- or 16-bit Lab layer compares
+/// 8-bit levels (#28550, #32220); in 16 bit only for the strokes #32220 measured, so one with a
+/// selection (`selected`), in Behind or Clear mode, or started with a pen below full pressure keeps
+/// the exact match.
 fn apply_auto_erase(
     brush: &mut BrushSettings,
-    surf: &Surface,
+    (surf, selected): (&Surface, bool),
     start: Option<&StrokePoint>,
     fg: [f32; 4],
     bg: AutoEraseBackground,
     background: Option<bool>,
 ) -> bool {
-    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, point, fg)));
+    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, selected, point, fg)));
     if background {
         let rgb = [bg.color[0], bg.color[1], bg.color[2]];
         brush.color = bg.color;
@@ -857,7 +860,7 @@ fn apply_auto_erase(
     background
 }
 
-fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &StrokePoint, fg: [f32; 4]) -> bool {
+fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, selected: bool, p0: &StrokePoint, fg: [f32; 4]) -> bool {
     let c = surf.rgba(p0.x.floor() as i32, p0.y.floor() as i32);
     let format = surf.format();
     let mut px = photocraft_raster::from_rgba(&format, [fg[0], fg[1], fg[2], 1.0]);
@@ -869,20 +872,36 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     {
         channels.copy_from_slice(&inks);
     }
-    // In an 8-bit Lab layer one exact level matches, the nearest to the foreground. The Pencil may store another one
-    // (`photocraft_color::lab8`), and then its own pixel does not match (#28550). Compared as stored: outside sRGB
-    // two levels can read as the same RGB.
-    if (format.mode, format.sample) == (photocraft_color::ColorMode::Lab, photocraft_color::SampleType::U8)
+    // An 8- or 16-bit Lab layer compares 8-bit levels, with the one nearest to the foreground. In 8 bit the Pencil may
+    // store another level (`photocraft_color::lab8`), and then its own pixel does not match (#28550). In 16 bit about
+    // 128 of the 32768 steps share a level; the pixel's a and b are scaled a little differently from the foreground's
+    // (255 / 256), so there too the Pencil's own pixel misses for some colours (#32220). Compared as stored: outside
+    // sRGB two Lab colours can read as the same RGB.
+    // 16-bit strokes outside what was measured keep the exact match below (#32220). A mouse has full pressure.
+    let measured_16 = !selected && !brush.behind && !brush.erase && !(p0.pressure_present && p0.pressure < 1.0);
+    let levelled = match format.sample {
+        photocraft_color::SampleType::U8 => true,
+        photocraft_color::SampleType::U16 => measured_16,
+        photocraft_color::SampleType::F32 => false,
+    };
+    if format.mode == photocraft_color::ColorMode::Lab
+        && levelled
         && let [l, a, b, ..] = px[..]
     {
+        // The 15-bit steps of a full sample: L x 327.68, (a + 128) x 128.
+        const STEPS: [f32; 3] = [32768.0, 32640.0, 32640.0];
+        let level = |v: f32, steps: f32| match format.sample {
+            photocraft_color::SampleType::U16 => ((v * steps).round() * 255.0 / 32768.0).round(),
+            _ => (v * 255.0).round(),
+        };
         let pixel = surf.pixel(p0.x.floor() as i32, p0.y.floor() as i32);
         // A foreground picked as Lab is also the picked samples themselves, as the Pencil writes them (#28551), and
-        // the Lab of its RGB stand-in as Fill and the Brush store it, which can be a level off the nearest.
+        // in 8 bit the Lab of its RGB stand-in as Fill and the Brush store it, which can be a level off the nearest.
         let picked = brush.picked_lab_samples([fg[0], fg[1], fg[2]]);
-        let stored_too = picked.is_some();
+        let stored_too = picked.is_some() && format.sample == photocraft_color::SampleType::U8;
         return c[3] > 0.0
             && std::iter::once([l, a, b]).chain(picked).any(|lab| {
-                let matches = |levels: [u8; 3]| pixel.iter().zip(levels).all(|(v, level)| (v * 255.0).round() == f32::from(level));
+                let matches = |levels: [u8; 3]| pixel.iter().zip(STEPS).zip(levels).all(|((v, steps), want)| level(*v, steps) == f32::from(want));
                 matches(photocraft_color::lab8::compared_levels(lab)) || (stored_too && matches(photocraft_color::lab8::stored_levels(lab)))
             });
     }
@@ -1617,7 +1636,7 @@ impl LiveStroke {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
             Some(apply_auto_erase(
                 &mut brush,
-                surf,
+                (surf, sel.is_some()),
                 pts.first(),
                 fg,
                 AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(auto_erase_bg), inks: bg_inks, lab: bg_lab },
