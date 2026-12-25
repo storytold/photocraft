@@ -353,9 +353,11 @@ fn single_color_channel(st: &DocState) -> Option<usize> {
     if colors.len() == 1 { colors.indices().next() } else { None }
 }
 
-/// The colour channel a pick in the active document reads (#32967), unless a mask is targeted instead.
+/// The colour channel a pick in the active document reads (#32967), unless a filter mask is targeted instead. A layer or
+/// vector mask target can coexist with a selected colour row (a new adjustment layer sets it), and the canvas still shows
+/// that channel, so the target does not hide it; a shown mask does (`single_color_channel`).
 fn targeted_color_channel(app: &PhotocraftApp) -> Option<usize> {
-    if app.ui.mask_target || app.ui.vector_mask_target || app.filter_mask_targeted() {
+    if app.filter_mask_targeted() {
         return None;
     }
     single_color_channel(app.session.active()?)

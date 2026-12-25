@@ -181,6 +181,17 @@ fn a_selected_colour_channel_supplies_its_value() {
             assert_eq!(rgb.map(level), want, "inactive {channel} {mode}");
         }
     }
+    // A new adjustment layer with a mask targets that mask, yet the selected Red row still shows its channel.
+    app.run("channel.target", json!({ "channel": "Red" })).unwrap();
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    assert!(app.ui.mask_target);
+    set_source(&mut app, "all");
+    app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+    click(&mut app, 4.5, 4.5, Modifiers::NONE);
+    let [r, g, b, _] = app.session.tools.foreground;
+    assert_eq!([r, g, b].map(level), [220.0; 3], "Red with an adjustment layer's mask targeted");
+    let (rgb, _) = super::inactive_pick(&app, key, [4.5, 4.5]).unwrap();
+    assert_eq!(rgb.map(level), [220.0; 3], "inactive Red with an adjustment layer");
 }
 
 /// Out-of-canvas and non-finite points leave both swatches intact.
