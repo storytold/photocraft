@@ -1176,6 +1176,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("image.crop", json!({"x": 10, "y": 20, "width": 100, "height": 50, "deleteCroppedPixels": true})),
         ("image.trim", json!({"basedOn": "transparent", "top": true, "bottom": true, "left": false, "right": true})),
         ("image.mode.grayscale", json!({})),
+        ("image.mode.cmyk", json!({"flatten": true})),
         ("image.mode.bits16", json!({})),
         ("layer.duplicate", json!({"name": "copy"})),
         // Duplicate into a new document is a `Mk`, not a `Dplc` (the three shapes of
@@ -1525,7 +1526,6 @@ fn every_mapped_command_exports_and_imports_back() {
         "image.imageRotation.flipCanvasHorizontal",
         "image.mode.bits32",
         "image.mode.bits8",
-        "image.mode.cmyk",
         "image.mode.lab",
         "image.mode.multichannel",
         "image.mode.rgb",

@@ -105,7 +105,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         app.menu_show_all = super::ShowAll::default();
     }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
-    if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
+    if matches!(id, "image.mode.grayscale" | "image.mode.cmyk" | "image.mode.lab" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
             .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::grayscale_mode_prompt::ask(app)).flatten())
