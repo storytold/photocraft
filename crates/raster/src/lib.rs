@@ -124,6 +124,11 @@ pub struct Tile {
 impl Tile {
     /// Fill a new tile with one encoded pixel, reporting size or allocation failures.
     fn try_filled(format: &PixelFormat, pixel: &[u8]) -> Result<Self, AllocationError> {
+        Ok(Tile::from_vec(Tile::try_filled_bytes(format, pixel)?))
+    }
+
+    /// The bytes of [`Tile::try_filled`], before they become a tile.
+    fn try_filled_bytes(format: &PixelFormat, pixel: &[u8]) -> Result<Vec<u8>, AllocationError> {
         let n = (TILE_SIZE * TILE_SIZE) as usize;
         let bytes = n.checked_mul(format.bytes_per_pixel()).ok_or(AllocationError::SizeOverflow)?;
         let mut data = scratch::try_take_exact(bytes, 0u8).ok_or(AllocationError::NotEnoughMemory { bytes })?;
@@ -138,7 +143,7 @@ impl Tile {
                 dst.copy_from_slice(row);
             }
         }
-        Ok(Tile::from_vec(data))
+        Ok(data)
     }
 
     /// Clone this tile's pixel buffer with a fallible reservation.
@@ -1507,6 +1512,14 @@ impl Surface {
         let mut data = Tile::filled_bytes(&self.format, &self.default_pixel);
         fill(&mut data);
         Arc::new(Tile::from_vec(data))
+    }
+
+    /// [`Self::filled_tile`] with a fallible allocation: an error instead of an abort when the tile's pixels can't be
+    /// reserved.
+    pub fn try_filled_tile(&self, fill: impl FnOnce(&mut [u8])) -> Result<Arc<Tile>, AllocationError> {
+        let mut data = Tile::try_filled_bytes(&self.format, &self.default_pixel)?;
+        fill(&mut data);
+        Ok(Arc::new(Tile::from_vec(data)))
     }
 
     /// A tile of this surface's format filled with `px` (normalised channel values). Sharing one

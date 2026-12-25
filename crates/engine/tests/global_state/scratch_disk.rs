@@ -167,3 +167,74 @@ fn a_prefix_cache_does_not_keep_composites_of_unreadable_scratch_tiles() {
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// #28466: a stroke on a spot channel paints a copy of its tiles turned into tone. A tile that can't be read back must
+/// refuse the stroke: its placeholder would become real, healthy-looking pixels, which a commit could take once the
+/// tile reads again.
+#[test]
+fn a_live_stroke_on_an_ink_channel_refuses_unreadable_scratch_tiles() {
+    use photocraft_engine::brush_cmds::LiveStroke;
+    spill::use_test_volume_space();
+    let _scratch = crate::lock(&crate::PROCESS);
+    let dir = std::env::temp_dir().join(format!("photocraft-engine-ink-scratch-{}", std::process::id()));
+    let mut session = Session::new();
+    let mut doc = Document::new("Ink fixture", Size::new(512, 256), ColorMode::Rgb, SampleType::U8);
+    let mut ink = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+    for c in doc.bounds().tiles() {
+        ink.tile_mut(c).bytes_mut().iter_mut().enumerate().for_each(|(i, b)| *b = (i as u32).wrapping_mul(17) as u8 | 1);
+    }
+    let mut channel = photocraft_doc::AlphaChannel::new("Ink", ink);
+    channel.spot = Some((photocraft_color::Color::rgb(1.0, 0.0, 0.0), 0.5));
+    doc.channels.push(channel);
+    session.add_document(doc, None);
+    // The document has no layer: the channel is what the stroke paints on, as the Channels panel targets it.
+    session.execute("channel.target", serde_json::json!({"channel": {"alpha": 0}})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    spill::configure_for_tests(&dir, 1).unwrap();
+    spill::settle();
+    spill::evict_all_for_tests();
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    let stroke = serde_json::json!({"points": [[40, 40]], "size": 9, "color": "#000000", "target": {"channel": 0}, "seed": 1});
+    let refused = LiveStroke::begin(&session, &stroke).err().map(|e| e.to_string());
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    for (_, tile) in doc.channels[0].surface.tiles() {
+        tile.try_bytes().unwrap();
+    }
+    let mut live = LiveStroke::begin(&session, &stroke).unwrap();
+    let recovered = live.doc.channels[0].surface.pixel(200, 200);
+    let stored = doc.channels[0].surface.pixel(200, 200);
+
+    // The tone the running stroke started from becomes unreadable for one step and reads again after it: what the step
+    // painted over placeholders must reach neither a later step nor the commit.
+    spill::settle();
+    spill::evict_all_for_tests();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    let point = |x| [photocraft_paint::StrokePoint::new(x, 40.0, 1.0)];
+    let failed = live.push(&point(60.0)).is_err();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    let after = live.push(&point(80.0)).is_err();
+    let offered = live.into_commit().is_ok();
+    drop((session, doc, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(refused.as_ref().is_some_and(|e| e.contains("scratch")), "{refused:?}");
+    assert_eq!(recovered, stored, "the pixels around the dab are the channel's own");
+    assert!(failed && after, "the failed step {failed} and the one after it {after} are refused");
+    assert!(!offered, "a failed live stroke is not offered to the commit");
+}

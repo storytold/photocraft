@@ -49,11 +49,19 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
 }
 
 /// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
-/// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not
+/// the document's colour mode and bit depth, with a targeted channel of the same kind (spot or not) as now. The Fill dialog greys History in Contents when not
 /// (#17464); asking the checks the commands run ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and
 /// the command from disagreeing.
 pub fn fill_source_usable(st: &DocState) -> bool {
-    matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(source)) if same_mode_and_depth(st, &source))
+    matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(source)) if same_mode_and_depth(st, &source) && same_channel_kind(st, &source))
+}
+
+/// Whether the targeted channel, if any, is there in `source` and stores its samples the same way round: a spot channel
+/// stores ink, any other the grey it shows, and Channel Options can turn one into the other.
+fn same_channel_kind(st: &DocState, source: &Document) -> bool {
+    let crate::channel_cmds::ChannelTarget::Alpha(i) = st.channel_view.target else { return true };
+    let spot = |doc: &Document| doc.channels.get(i).map(|c| c.spot.is_some());
+    spot(source) == spot(&st.doc)
 }
 
 /// [`fill_source_usable`] for Fill Path, which also needs the active layer to have pixels in the source: a fill layer
