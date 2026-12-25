@@ -353,7 +353,7 @@ pub(crate) fn named_layer_enabled(id: &str, s: &Session, p: &Value) -> Option<st
         return None;
     }
     Some(target(s, p).map_err(|e| e.to_string()).and_then(|layer| match id {
-        CONTENT_AWARE_SCALE => crate::edit_menu_cmds::pixel_layer_id(s, layer).map(|_| ()),
+        CONTENT_AWARE_SCALE => crate::edit_menu_cmds::content_aware_scale_layer(s, layer).map(|_| ()),
         PERSPECTIVE => pixel_layer_kind_of(s, layer, "layer").and_then(|()| perspective_selection(s, layer)),
         _ => pixel_layer_kind_of(s, layer, "layer"),
     }))
