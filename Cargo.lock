@@ -7082,6 +7082,7 @@ dependencies = [
  "photocraft-io",
  "photocraft-raster",
  "photocraft-raw",
+ "photocraft-text",
  "serde",
  "serde_json",
  "tempfile",
