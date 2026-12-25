@@ -223,6 +223,42 @@ fn overlapping_stamp_preview_matches_commit_across_batches() {
 }
 
 #[test]
+fn the_preview_and_ok_stop_at_the_selection() {
+    for new_layer in [false, true] {
+        let mut app = app_with_layer();
+        app.session
+            .edit("pattern", |doc, active| {
+                let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                for x in 0..240 {
+                    surf.fill_rect(Rect::new(x, 0, x + 1, 160), &[x as f32 / 240.0, (x % 7) as f32 / 6.0, 0.3, 1.0]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 90, "height": 160})).unwrap();
+        app.session.execute("select.modify.feather", json!({"radius": 2})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let original = committed(&app, layer, new_layer);
+        let mut h = open(app);
+        set(&mut h, json!({"planes": [full_plane()], "newLayer": new_layer}));
+        // The stroke comes in two batches, and a second one clones from where the first was cut off.
+        let points = [[80.0, 80.0], [86.0, 80.0], [92.0, 80.0], [98.0, 80.0], [104.0, 80.0]];
+        let stroke = |n: usize| json!({"source": [40.0, 80.0], "points": &points[..n], "size": 12, "hardness": 80});
+        set(&mut h, json!({"clone": [stroke(3)]}));
+        set(&mut h, json!({"clone": [stroke(5), {"source": [98, 80], "points": [[30, 80]], "size": 12}]}));
+        let at: Vec<(i32, i32)> = (20..116).flat_map(|x| [76, 80, 84].map(|y| (x, y))).collect();
+        let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| shown(&h, x, y)).collect();
+        ok(&mut h);
+        let done = committed(h.state(), layer, new_layer);
+        for (&(x, y), p) in at.iter().zip(&preview) {
+            assert!(close(*p, done.rgba(x, y)), "({x}, {y}) newLayer={new_layer}: {p:?} vs {:?}", done.rgba(x, y));
+            assert!(x < 98 || close(*p, original.rgba(x, y)), "({x}, {y}) newLayer={new_layer} is not selected: {p:?}");
+        }
+        assert!(at.iter().zip(&preview).any(|(&(x, y), p)| x < 90 && !close(*p, original.rgba(x, y))), "the strokes changed selected pixels");
+    }
+}
+
+#[test]
 fn stamp_preview_paints_over_the_paste_like_ok() {
     for new_layer in [false, true] {
         let mut app = app_with_layer();

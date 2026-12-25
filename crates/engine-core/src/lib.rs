@@ -449,6 +449,8 @@ mod new_layer_name_counter_tests;
 mod quick_mask_exit_all_white_tests;
 #[cfg(test)]
 mod quick_mask_history_name_tests;
+#[cfg(test)]
+mod vanishing_point_selection_tests;
 
 #[cfg(test)]
 mod extrude_script_values_tests;
