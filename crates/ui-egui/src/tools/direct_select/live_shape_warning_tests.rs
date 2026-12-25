@@ -357,3 +357,32 @@ fn yes_after_the_path_changed_edits_nothing() {
     assert!(!before.contains(&MOVED));
     assert_eq!(steps(&app), n, "and made no step");
 }
+
+/// #33485: Lock Position keeps the shape's path from every edit of the tool: nothing asks, changes or falls
+/// through to the layer, and the status bar says why.
+#[test]
+fn a_position_locked_shape_is_not_edited() {
+    let (mut app, shape) = live(Tool::DirectSelection);
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let (before, n) = (info(&mut app, shape), steps(&app));
+    let mut refused = |what: &str, edit: &dyn Fn(&mut PhotocraftApp)| {
+        app.ui.status_error = false;
+        edit(&mut app);
+        assert!(question(&app).is_none() && app.ui.status_error, "{what}: {}", app.ui.status);
+        assert_eq!((info(&mut app, shape), steps(&app)), (before.clone(), n), "{what}");
+    };
+    refused("drag", &drag_corner);
+    for key in [egui::Key::ArrowRight, egui::Key::Insert, egui::Key::Delete] {
+        refused("key on the anchor", &|app| {
+            testing::click(app, CORNER, Modifiers::NONE);
+            assert_eq!(app.ui.direct_selection.anchors.len(), 1, "a click still selects");
+            assert!(!app.ui.status_error, "and says nothing");
+            testing::key(app, key, Modifiers::NONE);
+        });
+    }
+    refused("Delete on a segment", &|app| {
+        testing::click(app, [650.0, 50.0], Modifiers::NONE);
+        assert!(app.ui.direct_selection.segment.is_some());
+        testing::key(app, egui::Key::Delete, Modifiers::NONE);
+    });
+}
