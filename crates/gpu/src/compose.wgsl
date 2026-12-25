@@ -418,15 +418,15 @@ fn lab_finv(t: f32) -> f32 {
 }
 fn srgb_to_lab(c: vec3<f32>) -> vec3<f32> {
     let lin = vec3(srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b));
-    let x = (0.436074 * lin.r + 0.385064 * lin.g + 0.143080 * lin.b) / D50.x;
-    let y = (0.222504 * lin.r + 0.716878 * lin.g + 0.060618 * lin.b) / D50.y;
-    let z = (0.013932 * lin.r + 0.097104 * lin.g + 0.714173 * lin.b) / D50.z;
-    let fx = lab_f(x);
-    let fy = lab_f(y);
-    let fz = lab_f(z);
-    let lightness = 116.0 * fy - 16.0;
-    if (c.r == c.g && c.g == c.b) { return vec3(lightness, 0.0, 0.0); }
-    return vec3(lightness, 500.0 * (fx - fy), 200.0 * (fy - fz));
+    let grey = min(min(lin.r, lin.g), lin.b);
+    let delta = lin - vec3(grey);
+    let x = (0.436074 * delta.r + 0.385064 * delta.g + 0.143080 * delta.b) / D50.x;
+    let y = (0.222504 * delta.r + 0.716878 * delta.g + 0.060618 * delta.b) / D50.y;
+    let z = (0.013932 * delta.r + 0.097104 * delta.g + 0.714173 * delta.b) / D50.z;
+    let fx = lab_f(grey + x);
+    let fy = lab_f(grey + y);
+    let fz = lab_f(grey + z);
+    return vec3(116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
 }
 fn lab_to_srgb(lab: vec3<f32>) -> vec3<f32> {
     let fy = (lab.x + 16.0) / 116.0;

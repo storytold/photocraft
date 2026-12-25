@@ -231,16 +231,13 @@ pub fn lab_to_linear_srgb(lab: [f32; 3]) -> [f32; 3] {
 /// Encoded sRGB → CIE L*a*b* (D50).
 pub fn srgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
     let lin = rgb.map(srgb_to_linear);
-    let xyz = mat3_mul(&SRGB_TO_XYZ_D50, lin);
+    // The rounded matrix rows do not sum exactly to D50. Map the common grey
+    // component to the white point directly so the error scales with chroma.
+    let grey = lin[0].min(lin[1]).min(lin[2]);
+    let xyz = mat3_mul(&SRGB_TO_XYZ_D50, lin.map(|v| v - grey));
     let f = |t: f32| if t > (6.0f32 / 29.0).powi(3) { t.cbrt() } else { t / (3.0 * (6.0f32 / 29.0).powi(2)) + 4.0 / 29.0 };
-    let (fx, fy, fz) = (f(xyz[0] / D50[0]), f(xyz[1] / D50[1]), f(xyz[2] / D50[2]));
-    let lightness = 116.0 * fy - 16.0;
-    // The rounded matrix rows do not sum exactly to the D50 white point.
-    // Keep equal sRGB channels on the neutral axis at every lightness.
-    if rgb[0] == rgb[1] && rgb[1] == rgb[2] {
-        return [lightness, 0.0, 0.0];
-    }
-    [lightness, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+    let (fx, fy, fz) = (f(grey + xyz[0] / D50[0]), f(grey + xyz[1] / D50[1]), f(grey + xyz[2] / D50[2]));
+    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 
 /// Rec.601 luma used by Photoshop's Grayscale conversion default.
@@ -407,6 +404,13 @@ mod tests {
         for level in 0..=255 {
             let [_, a, b] = srgb_to_lab([level as f32 / 255.0; 3]);
             assert_eq!([a, b], [0.0; 2], "grey level {level}");
+            let v = level as f32 / 255.0;
+            for channel in 0..3 {
+                let mut near = [v; 3];
+                near[channel] = v.next_down();
+                let [_, a, b] = srgb_to_lab(near);
+                assert!(a.abs() < 1e-4 && b.abs() < 1e-4, "near grey {near:?}: {a}, {b}");
+            }
         }
         let white = srgb_to_lab([1.0, 1.0, 1.0]);
         assert!((white[0] - 100.0).abs() < 0.1 && white[1].abs() < 0.5 && white[2].abs() < 0.5, "{white:?}");
