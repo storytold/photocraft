@@ -230,26 +230,64 @@ fn a_deletion_merged_from_another_instance_is_the_live_list_and_survives_the_nex
     use craft::settings::{Location, OpenOptions, SettingsStore};
     use photocraft_engine::prefs::SavedPrefs;
 
-    let files = std::sync::Arc::new(MemoryFiles::new());
-    let open = || {
-        let options = OpenOptions::new(Location::Dir("/memory/photocraft".into())).files(files.clone());
-        let services = Services { settings: Some(SettingsStore::<SavedPrefs>::open_with(options)), ..Default::default() };
-        PhotocraftApp::new(photocraft_engine::Session::new(), services)
-    };
-    let mut first = open();
-    let mut second = open();
-    invoke(&mut first, "window.workspace.deleteWorkspace", json!({"name": "Motion"})).unwrap();
-    prefs_ui::save_preferences(&mut first).unwrap();
-    // The second instance saves a change of its own, so the store merges the first one's save into it.
-    invoke(&mut second, "window.workspace.photography", json!({})).unwrap();
-    assert!(lists(&second, "motion"));
-    prefs_ui::save_preferences(&mut second).unwrap();
-    assert!(second.session.prefs().deleted_workspaces.contains(&"motion".to_owned()), "the store merged the deletion");
-    assert!(!lists(&second, "motion"), "the merged deletion is the live list");
-    // A switch writes the live list; it must not undo the deletion made in the first instance.
-    invoke(&mut second, "window.workspace.essentials", json!({})).unwrap();
-    prefs_ui::save_preferences(&mut second).unwrap();
-    assert!(!lists(&second, "motion") && !lists(&restarted(&second), "motion"));
-    // Restore Default Workspaces in the second instance now has something to restore.
-    assert_eq!(invoke(&mut second, "workspace.restoreDefaults", json!({})), Ok(json!({"restored": ["motion"]})));
+    // Whether the receiving instance is in the workspace the other one deletes.
+    for in_use in [false, true] {
+        let files = std::sync::Arc::new(MemoryFiles::new());
+        let open = || {
+            let options = OpenOptions::new(Location::Dir("/memory/photocraft".into())).files(files.clone());
+            let services = Services { settings: Some(SettingsStore::<SavedPrefs>::open_with(options)), ..Default::default() };
+            PhotocraftApp::new(photocraft_engine::Session::new(), services)
+        };
+        let mut first = open();
+        let mut second = open();
+        // The second instance changes Motion: its layout and its options bar's place.
+        invoke(&mut second, "window.workspace.motion", json!({})).unwrap();
+        panel_docking::show_panel(&mut second, "character", Some(true)).unwrap();
+        invoke(&mut second, "window.optionsBar.float", json!({"x": 10, "y": 20})).unwrap();
+        if !in_use {
+            invoke(&mut second, "window.workspace.photography", json!({})).unwrap();
+        }
+        invoke(&mut first, "window.workspace.deleteWorkspace", json!({"name": "Motion"})).unwrap();
+        prefs_ui::save_preferences(&mut first).unwrap();
+        // The second instance has changes of its own, so the store merges the first one's save into them.
+        assert!(lists(&second, "motion"));
+        prefs_ui::save_preferences(&mut second).unwrap();
+        assert!(deleted(&second, "motion"), "the store merged the deletion");
+        assert_eq!(lists(&second, "motion"), in_use, "only the workspace in use stays listed");
+        if in_use {
+            assert!(panel_docking::is_shown(&second, "character"));
+            invoke(&mut second, "window.workspace.motion", json!({})).expect("the current workspace can be chosen");
+            // It is still in use after a restart, and leaving it then drops it too.
+            let mut again = restarted(&second);
+            assert!(lists(&again, "motion"));
+            invoke(&mut again, "window.workspace.essentials", json!({})).unwrap();
+            assert!(!lists(&again, "motion") && deleted(&again, "motion") && !keeps_layout(&again, "motion"));
+        }
+        // A switch writes the live list; it must not undo the deletion made in the first instance.
+        invoke(&mut second, "window.workspace.essentials", json!({})).unwrap();
+        prefs_ui::save_preferences(&mut second).unwrap();
+        assert!(deleted(&second, "motion") && !keeps_layout(&second, "motion"), "in use: {in_use}");
+        assert!(!lists(&second, "motion") && !lists(&restarted(&second), "motion"));
+        assert!(invoke(&mut second, "window.workspace.motion", json!({})).is_err());
+        // The first instance still has it deleted after it merges what the second one saved.
+        invoke(&mut first, "window.workspace.painting", json!({})).unwrap();
+        prefs_ui::save_preferences(&mut first).unwrap();
+        assert!(deleted(&first, "motion") && !lists(&first, "motion"), "in use: {in_use}");
+        // Restore Default Workspaces in the second instance brings it back as it was built.
+        assert_eq!(invoke(&mut second, "workspace.restoreDefaults", json!({})), Ok(json!({"restored": ["motion"]})));
+        invoke(&mut second, "window.workspace.motion", json!({})).unwrap();
+        assert!(!panel_docking::is_shown(&second, "character") && !second.workspaces.options_place.floating, "in use: {in_use}");
+    }
+}
+
+/// Whether the preferences of `app` list `id` as deleted.
+fn deleted(app: &PhotocraftApp, id: &str) -> bool {
+    app.session.prefs().deleted_workspaces.iter().any(|deleted| deleted == id)
+}
+
+/// Whether the preferences of `app` still hold a changed layout of workspace `id`, or anything kept for it.
+fn keeps_layout(app: &PhotocraftApp, id: &str) -> bool {
+    let prefs = app.session.prefs();
+    let set = &prefs.workspace_set;
+    !set["edited"][id].is_null() || !set["overrides"][id].is_null() || prefs.workspace_extras.contains_key(id)
 }

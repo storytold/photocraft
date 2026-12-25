@@ -966,7 +966,8 @@ by ID or label, and `onto` is accepted for `anchor`.
   reopened Delete Workspace… dialog. That first confirm is refused while another question is open.
   `workspace.restoreDefaults` (no parameters) lists every deleted built-in workspace again and replies
   `{restored: [id, …]}`, each with its original layout; saved workspaces, the current one and changed layouts of the
-  other built-in ones stay as they are.
+  other built-in ones stay as they are. When another running instance deletes the current workspace, it stays listed
+  and in use until it is left, and loses its changed layout then; restored before that, it keeps it.
 
 Panel IDs are stable across themes. Invalid IDs, non-finite or invalid geometry, and
 invalid destinations return an error without changing the arrangement.

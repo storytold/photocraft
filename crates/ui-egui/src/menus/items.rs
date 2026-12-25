@@ -257,9 +257,7 @@ fn workspace_rows(app: &PhotocraftApp, rows: &mut Vec<Row>, perspective_crop: bo
         }
     }
     if !app.workspaces.deleted_builtin.is_empty() {
-        rows.retain(|row| {
-            !row.command.id.strip_prefix("window.workspace.").is_some_and(|id| app.workspaces.deleted_builtin.iter().any(|deleted| deleted == id))
-        });
+        rows.retain(|row| !row.command.id.strip_prefix("window.workspace.").is_some_and(|id| app.workspaces.is_hidden(id)));
     }
 }
 
@@ -703,6 +701,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
         workspace.id.hash(&mut hasher);
     }
     app.workspaces.deleted_builtin.hash(&mut hasher);
+    // A deleted workspace stays listed while it is current.
+    app.workspaces.set.current.hash(&mut hasher);
     photocraft_plugins::registry::revision().hash(&mut hasher);
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);

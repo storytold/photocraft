@@ -55,19 +55,21 @@ pub struct Workspaces {
     /// Each workspace keeps its own in `Preferences::workspace_extras` under [`OPTIONS_BAR`].
     #[plain_data(assume = "craft-ui shell data: two flags and an optional point")]
     pub options_place: OptionsBarPlace,
-    /// The ids of the built-in workspaces the user deleted. `set` still holds them, so their names and ids stay taken;
-    /// no list offers them and they cannot be chosen until Restore Default Workspaces. Never the current one.
+    /// The ids of the built-in workspaces the user deleted, here or in another running instance. `set` still holds them,
+    /// so their names and ids stay taken; no list offers them and they cannot be chosen until Restore Default
+    /// Workspaces. Another instance can delete the current one, which stays listed until it is left.
     pub deleted_builtin: Vec<String>,
 }
 
 impl Workspaces {
-    fn is_deleted(&self, id: &str) -> bool {
-        self.deleted_builtin.iter().any(|deleted| deleted == id)
+    /// Whether workspace `id` is deleted and not in use, so no list offers it and it cannot be chosen.
+    pub(crate) fn is_hidden(&self, id: &str) -> bool {
+        id != self.set.current && self.deleted_builtin.iter().any(|deleted| deleted == id)
     }
 
-    /// The built-in workspaces the user has not deleted, in menu order.
+    /// The built-in workspaces the lists offer, in menu order: those not deleted, and the current one.
     pub(crate) fn listed_builtin(&self) -> impl Iterator<Item = &NamedWorkspace<String>> {
-        self.set.builtin.iter().filter(|w| !self.is_deleted(&w.id))
+        self.set.builtin.iter().filter(|w| !self.is_hidden(&w.id))
     }
 
     /// The listed built-in workspaces sorted by name, as the switcher and Delete Workspace… show them.
@@ -206,16 +208,34 @@ pub fn load(app: &mut PhotocraftApp) {
     }
 }
 
-/// Takes the deleted built-in workspaces from the preferences into the live list. The current workspace is never a
-/// deleted one, whatever the file says; ids of no built-in are dropped. After the settings store merged another
-/// instance's save, this makes what that instance deleted the live list, so the menus stop offering it and the next
-/// `store` does not write the old list over the merged one.
+/// Takes the deleted built-in workspaces from the preferences into the live list; ids of no built-in are dropped.
+/// After the settings store merged another instance's save, this makes what that instance deleted the live list, so
+/// the menus stop offering it and the next `store` does not write the old list over the merged one. The current
+/// workspace can be among them: it stays in use until it is left.
 pub(crate) fn adopt_deleted(app: &mut PhotocraftApp) {
-    let Workspaces { set, .. } = &*app.workspaces;
+    let set = &app.workspaces.set;
     let deleted = app.session.prefs().deleted_workspaces.iter();
-    let deleted: Vec<String> = deleted.filter(|id| **id != set.current && set.builtin.iter().any(|w| w.id == **id)).cloned().collect();
+    let deleted: Vec<String> = deleted.filter(|id| set.builtin.iter().any(|w| w.id == **id)).cloned().collect();
     if app.workspaces.deleted_builtin != deleted {
         app.workspaces.deleted_builtin = deleted;
+    }
+    forget_deleted(app);
+}
+
+/// Drops the changed layout of each deleted built-in workspace and what is kept for it, so that it comes back as it
+/// was built. The current one keeps them until it is left: the [`store`] after that drops them.
+fn forget_deleted(app: &mut PhotocraftApp) {
+    let workspaces = &app.workspaces;
+    let hidden: Vec<String> = workspaces.deleted_builtin.iter().filter(|id| workspaces.is_hidden(id)).cloned().collect();
+    for id in &hidden {
+        let set = &app.workspaces.set;
+        if set.edited.contains_key(id) || set.overrides.contains_key(id) {
+            app.workspaces.set.edited.remove(id);
+            app.workspaces.set.overrides.remove(id);
+        }
+    }
+    if hidden.iter().any(|id| app.session.prefs().workspace_extras.contains_key(id)) {
+        app.session.prefs.edit(|p| p.workspace_extras.retain(|id, _| !hidden.contains(id)));
     }
 }
 
@@ -357,6 +377,7 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
 /// Writes the set and the deleted built-in workspaces to the preferences. The one writer of
 /// `Preferences::workspace_set` and `Preferences::deleted_workspaces`: every change of either ends here.
 fn store(app: &mut PhotocraftApp) {
+    forget_deleted(app);
     let value = serde_json::to_value(&app.workspaces.set).unwrap_or_default();
     let deleted = app.workspaces.deleted_builtin.clone();
     app.session.prefs.edit(|p| {
@@ -403,7 +424,7 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
 /// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them. A built-in workspace
 /// takes the toolbar's current width in tool columns over (#13045); a saved one keeps its own.
 pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
-    if app.workspaces.is_deleted(id) {
+    if app.workspaces.is_hidden(id) {
         return Err(tl!("This workspace was deleted. Restore Default Workspaces in Preferences › Workspace brings it back.").to_owned());
     }
     let toolbar_steps = toolbar_steps(&app.ui.docking);
@@ -473,10 +494,8 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
         if app.workspaces.set.current == id {
             return Err(refused(WorkspaceError::CurrentCannotBeDeleted));
         }
-        let workspaces = &mut *app.workspaces;
-        workspaces.set.edited.remove(id);
-        workspaces.set.overrides.remove(id);
-        workspaces.deleted_builtin.push(id.to_owned());
+        // `store` drops its changed layout.
+        app.workspaces.deleted_builtin.push(id.to_owned());
     } else {
         app.workspaces.set.delete(id).map_err(refused)?;
     }
