@@ -1,7 +1,7 @@
 //! #17610: the Brush's Opacity and Flow fields take only digits, `-`, `%` and the region's decimal
 //! separator (#28391) as typed, as in the reference application: a letter or the other separator never
 //! reaches the field, so "a7b" gives 7 and, with a decimal point, "5,5" 55, "-1.5%" keeps 1 % with the
-//! range alert, and "abc" leaves the value with no alert. Smoothing and the other tools' bars keep today's typing.
+//! range alert, and "abc" leaves the value with no alert. The other tools' bars keep today's typing.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -66,6 +66,10 @@ fn flow(app: &PhotocraftApp) -> f32 {
     app.session.tools.brush.flow
 }
 
+fn smoothing(app: &PhotocraftApp) -> f32 {
+    app.session.tools.brush.smoothing.amount
+}
+
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
 }
@@ -85,16 +89,13 @@ fn letters_and_the_other_separator_never_reach_opacity_or_flow() {
     }
 }
 
-/// Smoothing was not measured with letters or `.`, and the Pencil's bar is another tool's: both
-/// keep reading "5.5" as 5.5 %, not 55 %.
+/// The Pencil's bar is another tool's and was not measured: a letter still reaches its fields, so "a3"
+/// does not read as 3 %.
 #[test]
-fn smoothing_and_the_pencil_keep_reading_the_decimal_point() {
-    let mut h = bar(Tool::Brush, 0.5);
-    type_into(&mut h, "Smoothing", "5.5");
-    let amount = h.state().session.tools.brush.smoothing.amount;
-    assert!(amount < 0.1, "Brush Smoothing reads 5.5 as 5.5 %, got {amount}");
-
-    let mut h = bar(Tool::Pencil, 0.07);
-    type_into(&mut h, "Opacity", "5.5");
-    assert!(opacity(h.state()) < 0.1, "Pencil Opacity reads 5.5 as 5.5 %, got {}", opacity(h.state()));
+fn the_pencil_keeps_taking_letters() {
+    for (field, read) in [("Opacity", opacity as Read), ("Smoothing", smoothing)] {
+        let mut h = bar(Tool::Pencil, 0.5);
+        type_into(&mut h, field, "a3");
+        assert!(!near(read(h.state()), 0.03), "Pencil {field} is not filtered, got {}", read(h.state()));
+    }
 }

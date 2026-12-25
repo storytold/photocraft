@@ -102,16 +102,18 @@ fn feather_typed_arithmetic_and_leading_products_keep_working() {
 }
 
 #[test]
-fn pasted_opacity_arithmetic_and_relative_flow_keep_working() {
-    // Brush percent fields keep the measured typing filter; expressions arrive through paste.
+fn pasted_opacity_arithmetic_and_absolute_flow_and_smoothing_plus_work() {
     for (text, expected) in [("10+5", 15.0), ("100/4", 25.0), ("70-3", 67.0), ("*2", 100.0), ("/2", 25.0)] {
         let mut h = bar(Tool::Brush);
         paste_into(&mut h, "Opacity", text);
         assert!((h.state().session.tools.brush.opacity * 100.0 - expected).abs() < 1e-5, "Opacity {text}");
     }
     let mut h = bar(Tool::Brush);
+    h.state_mut().session.tools.brush.smoothing.amount = 0.5;
+    paste_into(&mut h, "Smoothing", "+4");
+    assert!((h.state().session.tools.brush.smoothing.amount * 100.0 - 4.0).abs() < 1e-5, "as in Flow");
     paste_into(&mut h, "Flow", "+4");
-    assert!((h.state().session.tools.brush.flow * 100.0 - 54.0).abs() < 1e-5, "pasted Flow remains relative");
+    assert!((h.state().session.tools.brush.flow * 100.0 - 4.0).abs() < 1e-5, "a pasted leading plus is a sign, as a typed one is (#28392)");
 }
 
 #[test]
