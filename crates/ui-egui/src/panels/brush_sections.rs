@@ -462,10 +462,10 @@ impl Pane<'_> {
             self.out.note(&edit);
         });
         let percent = |(min, max): (f32, f32)| Shown::percent(f64::from(min) * 100.0, f64::from(max) * 100.0);
-        self.ranged_field(ui, tl!("Bristles"), &mut tip.density, d.density, percent((0.01, 1.0)));
-        self.ranged_field(ui, tl!("Length"), &mut tip.length, d.length, percent((0.25, 5.0)));
-        self.ranged_field(ui, tl!("Thickness"), &mut tip.thickness, d.thickness, percent((0.01, 2.0)));
-        self.ranged_field(ui, tl!("Stiffness"), &mut tip.stiffness, d.stiffness, percent((0.01, 1.0)));
+        self.ranged_field(ui, tl!("Bristles"), &mut tip.density, d.density, percent(BristleTip::DENSITY));
+        self.ranged_field(ui, tl!("Length"), &mut tip.length, d.length, percent(BristleTip::LENGTH));
+        self.ranged_field(ui, tl!("Thickness"), &mut tip.thickness, d.thickness, percent(BristleTip::THICKNESS));
+        self.ranged_field(ui, tl!("Stiffness"), &mut tip.stiffness, d.stiffness, percent(BristleTip::STIFFNESS));
         self.ranged_field(ui, tl!("Angle:"), &mut b.angle, 0.0, Shown::whole(-180.0, 180.0, Some(UnitKind::Degrees)));
         // Written only on an edit: the tip's revision tells its readers that it changed.
         if tip != held {
@@ -477,10 +477,10 @@ impl Pane<'_> {
     fn airbrush(&mut self, ui: &mut Ui, b: &mut BrushSettings, held: AirbrushTip) {
         let (mut tip, d) = (held, AirbrushTip::default());
         let percent = |(min, max): (f32, f32)| Shown::percent(f64::from(min) * 100.0, f64::from(max) * 100.0);
-        self.ranged_field(ui, tl!("Hardness"), &mut b.hardness, 1.0, percent((0.01, 1.0)));
-        self.ranged_field(ui, tl!("Distortion"), &mut tip.distortion, d.distortion, percent((0.0, 1.0)));
-        self.ranged_field(ui, tl!("Granularity"), &mut tip.granularity, d.granularity, percent((0.0, 1.0)));
-        self.ranged_field(ui, tl!("Spatter Size"), &mut tip.spatter_size, d.spatter_size, percent((0.01, 1.0)));
+        self.ranged_field(ui, tl!("Hardness"), &mut b.hardness, 1.0, percent(AirbrushTip::HARDNESS));
+        self.ranged_field(ui, tl!("Distortion"), &mut tip.distortion, d.distortion, percent(AirbrushTip::DISTORTION));
+        self.ranged_field(ui, tl!("Granularity"), &mut tip.granularity, d.granularity, percent(AirbrushTip::GRANULARITY));
+        self.ranged_field(ui, tl!("Spatter Size"), &mut tip.spatter_size, d.spatter_size, percent(AirbrushTip::SPATTER_SIZE));
         self.ranged_field(ui, tl!("Spatter Amount"), &mut tip.spatter_amount, d.spatter_amount, Shown::whole(1.0, 200.0, None));
         // Written only on an edit: the tip's revision tells its readers that it changed.
         if tip != held {

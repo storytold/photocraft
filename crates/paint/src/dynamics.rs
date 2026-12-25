@@ -1073,7 +1073,11 @@ fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, timed: false };
     let d = base_diameter(brush, &s).max(1.0);
     let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
-    f64::from(short_axis * brush.spacing.max(0.01))
+    let len = f64::from(short_axis * brush.spacing.max(0.01));
+    match brush.tip.bristles() {
+        Some(tip) if brush.spacing_enabled => tip.line_step(len, d, brush.spacing),
+        _ => len,
+    }
 }
 
 /// Builds the primary dabs of a step (Shape Dynamics, Scattering, Transfer, Color, Texture depth).
@@ -1105,6 +1109,18 @@ impl DabBuilder {
         self.build_step(*s, out);
     }
 
+    /// Where the tip touches for the step `s`, with the factors of its size and strength. `None` while soft bristles
+    /// stay where they are; other tips touch at the pointer.
+    fn touch_down(brush: &BrushSettings, contact: &mut Option<Point>, s: &StepInput, diameter: f32) -> Option<(Point, f32, f32)> {
+        let pointer = Point::new(s.point.x, s.point.y);
+        let Some(tip) = brush.tip.bristles() else { return Some((pointer, 1.0, 1.0)) };
+        // The airbrush keeps painting where the bristles are.
+        let at = tip.drag(*contact, pointer, diameter / 2.0).or(contact.filter(|_| s.timed))?;
+        let (size, paint) = tip.touch(&s.point);
+        *contact = Some(at);
+        Some((at, tip.reach() * size, paint))
+    }
+
     fn build_step(&mut self, mut s: StepInput, out: &mut Vec<Dab>) {
         let b = &self.brush;
         // Both initial Airbrush dabs share the first Fade step. Count jitter uses the emitted step.
@@ -1128,19 +1144,7 @@ impl DabBuilder {
         if sd.enabled && sd.size.control == Control::Fade && sd.size.minimum <= 0.0 && base_d <= 0.0 {
             return;
         }
-        let mut at = Point::new(s.point.x, s.point.y);
-        let (mut reach, mut strength) = (1.0, 1.0);
-        if let Some(tip) = b.tip.bristles() {
-            match tip.drag(self.contact, at, base_d / 2.0) {
-                Some(contact) => at = contact,
-                // The airbrush keeps painting where the bristles are.
-                None if s.timed => at = self.contact.unwrap_or(at),
-                None => return,
-            }
-            self.contact = Some(at);
-            let (size, paint) = tip.touch(&s.point);
-            (reach, strength) = (tip.reach() * size, paint);
-        }
+        let Some((at, reach, strength)) = Self::touch_down(b, &mut self.contact, s, base_d) else { return };
         for _ in 0..count {
             let i = self.next_index;
             self.next_index += 1;

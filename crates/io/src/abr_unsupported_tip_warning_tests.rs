@@ -26,9 +26,9 @@ fn sampled_tip(id: &str) -> Descriptor {
     Descriptor::new("sampledBrush").with("Dmtr", px(16.0)).with("Spcn", pct_val(25.0)).with("sampledData", text_val(id))
 }
 
-fn bristle_tip(diameter: f64) -> Descriptor {
+fn bristle_tip(shape: i32, diameter: f64) -> Descriptor {
     Descriptor::new("dBrush")
-        .with("Shp ", Value::Integer(0))
+        .with("Shp ", Value::Integer(shape))
         .with("Dmtr", px(diameter))
         .with("Dnst", pct_val(31.0))
         .with("Lngt", pct_val(137.0))
@@ -69,10 +69,10 @@ fn sample(id: &str) -> AbrSample {
 fn erodible_presets_are_skipped_with_a_named_warning() {
     let presets = vec![
         preset_with_tip("Basic Round", computed_tip(19.0)),
-        preset_with_tip("Round Point Stiff", bristle_tip(25.0)),
+        preset_with_tip("Round Point Stiff", bristle_tip(0, 25.0)),
         preset_with_tip("Square Charcoal", erodible_tip(25.0)),
         preset_with_tip("Leaf Stamp", sampled_tip("$leaf")),
-        preset_with_tip("Flat Blunt Short Stiff", bristle_tip(36.0)),
+        preset_with_tip("Flat Blunt Short Stiff", bristle_tip(6, 36.0)),
         preset_with_tip("Watercolor Wash", airbrush_tip(71.0)),
     ];
     let bytes = write_v6(2, &[sample("$leaf")], &[], &presets, true).unwrap();
@@ -90,7 +90,7 @@ fn erodible_presets_are_skipped_with_a_named_warning() {
 #[test]
 fn a_bristle_preset_keeps_its_values_through_import_and_export() {
     use photocraft_paint::{BristleShape, BristleTip};
-    let tip = bristle_tip(400.0).with("Shp ", Value::Integer(9)).with("Angl", Value::UnitFloat { unit: *b"#Ang", value: -30.0 });
+    let tip = bristle_tip(9, 400.0).with("Angl", Value::UnitFloat { unit: *b"#Ang", value: -30.0 });
     let bytes = write_v6(2, &[], &[], &[preset_with_tip("Wide Fan", tip)], true).unwrap();
     let imported = read_abr(&bytes, "Bristles").unwrap();
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
