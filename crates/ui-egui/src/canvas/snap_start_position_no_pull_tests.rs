@@ -117,6 +117,8 @@ fn a_start_line_stays_where_no_other_guide_is_drawn() {
         let found: Vec<_> = last.snapped.iter().filter(|l| l.along == Axis::Y && (l.position - 600.0).abs() < 1e-6).collect();
         let [line] = found.as_slice() else { panic!("one line at 600, dx {dx}: {:?}", last.snapped) };
         // C's guide runs down to C; the start's ends with B's start box.
-        assert_eq!(line.span.is_some_and(|(_, to)| to >= 420.0), c_draws, "dx {dx}: {line:?}");
+        let (from, to) = line.span.unwrap();
+        assert_eq!(from, 395.0, "dx {dx}: {line:?}");
+        assert!(if c_draws { to >= 420.0 } else { to == START[1] + 8.0 }, "dx {dx}: {line:?}");
     }
 }
