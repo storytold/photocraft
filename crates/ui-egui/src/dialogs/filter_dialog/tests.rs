@@ -1388,6 +1388,22 @@ fn content_aware_fill_previews_at_full_resolution() {
     }
 }
 
+/// #30681: a small radius gives a smaller iris than its share of a large one, so a reduced preview showed less blur than OK.
+#[test]
+fn lens_blur_previews_as_wide_as_it_applies() {
+    let doc = waves(256);
+    let bg = doc.layers[0].id;
+    for (radius, reduced) in [(8.0, false), (15.0, false), (40.0, true), (100.0, true)] {
+        let p = json!({"radius": radius});
+        let k = preview_factor(LENS_BLUR, &p, 4);
+        assert_eq!(k > 1, reduced, "radius {radius}");
+        let applied = preview_document(&doc, Some(bg), LENS_BLUR, &p, 1).unwrap();
+        let shown = preview_document(&doc, Some(bg), LENS_BLUR, &p, k).unwrap();
+        let diff = mean_abs(&every_kth(&applied, k), &every_kth(&shown, 1));
+        assert!(diff < 0.02, "radius {radius}: the preview shows what OK applies ({diff})");
+    }
+}
+
 /// #2063: proxy previews scaled what isn't a length (Tree's canvas fraction, Lens Correction's
 /// perspective), clamped negative lengths to +0.1 (Offset left/up), left Shadows/Highlights'
 /// radii in document pixels and rounded Mosaic's 10 px cells to 3 proxy px (12 px).
