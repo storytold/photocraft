@@ -149,6 +149,20 @@ fn a_locked_bottom_layer_is_judged_by_the_pixels_inside_the_canvas() {
     assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "pixels at two corners");
 }
 
+/// A large solid Background is judged tile by tile, not pixel by pixel, and a canvas over the render cap is left to
+/// the flatten limit: both answer at once.
+#[test]
+fn a_large_background_is_judged_without_reading_every_pixel() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 30000, "height": 30000, "background": "white"})).unwrap();
+    assert!(super::trim_transparent_refused(&s.active().unwrap().doc));
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 40000, "background": "white"})).unwrap();
+    assert!(!super::trim_transparent_refused(&s.active().unwrap().doc));
+    let err = s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap_err().to_string();
+    assert!(err.contains("too large"), "{err}");
+}
+
 /// A floating copy can make the stored Background cover the canvas, which Trim then refuses: the refusal puts the
 /// piece, the pixels and the History back as they were.
 #[test]
@@ -159,12 +173,17 @@ fn a_trim_refused_after_the_drop_restores_the_floating_selection() {
     s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
     assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "the left half only");
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 300})).unwrap();
+    // A step undone, so there is a state to redo: the drop would discard it.
+    paint(&mut s, Rect::new(10, 10, 20, 20), [0.0, 1.0, 0.0, 1.0]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().history.can_redo());
     s.execute("select.float", json!({"copy": true, "dx": 200})).unwrap();
     let before = s.active().unwrap().doc.clone();
     let past = steps(&s);
     let err = s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap_err().to_string();
     assert!(err.contains("the parameters are not valid at this time"), "{err}");
     let st = s.active().unwrap();
+    assert!(st.history.can_redo(), "the redo state was lost");
     assert!(st.floating.is_some(), "the piece dropped");
     assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "the document changed");
     assert_eq!(steps(&s), past, "a step was recorded");

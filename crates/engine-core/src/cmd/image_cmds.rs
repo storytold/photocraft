@@ -1407,8 +1407,13 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
 /// application greys the choice and refuses it from a script (#26687). An ordinary bottom layer with its transparency
 /// and position locked looks like a Background, but it still trims where it can leave a margin of the flattened image
 /// clear: with a pixel inside the canvas that is clear (pixels outside it do not count), opacity or fill below full,
-/// a layer or vector mask, or Blend If.
+/// a layer or vector mask, or Blend If. A canvas over the compositor's render cap is not judged: every Trim of it fails
+/// in [`flatten_whole`].
 pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
+    // Over the compositor's render cap every Trim fails in `flatten_whole`; leave that to it rather than scan the canvas.
+    if u64::from(doc.size.width) * u64::from(doc.size.height) > photocraft_compose::MAX_RENDER_PIXELS {
+        return false;
+    }
     doc.background().is_some_and(|background| {
         background.visible
             && background.opacity >= 1.0
@@ -1421,7 +1426,9 @@ pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
 }
 
 /// Whether no pixel of `surface` inside `canvas` is clear. Pixels outside the canvas are not looked at: a crop that
-/// keeps them leaves them in the layer, but the flattened image only has the canvas. Reads one tile at a time.
+/// keeps them leaves them in the layer, but the flattened image only has the canvas. Reads one tile at a time, and
+/// decodes a tile that lies wholly inside the canvas once however many places share it (a solid fill is one shared
+/// tile), and a missing tile (the default pixel throughout) by one pixel.
 fn covers_canvas(surface: &Surface, canvas: Rect) -> bool {
     if !surface.format().alpha {
         return true;
@@ -1431,12 +1438,21 @@ fn covers_canvas(surface: &Surface, canvas: Rect) -> bool {
         return false;
     }
     let mut pixels = Vec::new();
-    canvas.tiles().all(|tile| {
-        let part = tile.rect().intersect(&canvas);
-        pixels.clear();
-        pixels.resize(part.width() as usize * part.height() as usize, [0.0; 4]);
-        surface.read_rgba_into(part, &mut pixels);
-        pixels.iter().all(|pixel| pixel[3] > 0.0)
+    let mut shared: std::collections::HashMap<*const photocraft_raster::Tile, bool> = std::collections::HashMap::new();
+    let mut missing: Option<bool> = None;
+    canvas.tiles().all(|coord| {
+        let part = coord.rect().intersect(&canvas);
+        let mut covered = |part: Rect| {
+            pixels.clear();
+            pixels.resize(part.width() as usize * part.height() as usize, [0.0; 4]);
+            surface.read_rgba_into(part, &mut pixels);
+            pixels.iter().all(|pixel| pixel[3] > 0.0)
+        };
+        match surface.tile(coord) {
+            None => *missing.get_or_insert_with(|| covered(Rect::new(part.x0, part.y0, part.x0 + 1, part.y0 + 1))),
+            Some(tile) if part == coord.rect() => *shared.entry(std::sync::Arc::as_ptr(tile)).or_insert_with(|| covered(part)),
+            Some(_) => covered(part),
+        }
     })
 }
 
