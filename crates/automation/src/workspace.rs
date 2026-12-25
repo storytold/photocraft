@@ -1063,6 +1063,7 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "style.presets.importAsl"
         | "layer.layerStyle.contours.load"
         | "curves.presets.load"
+        | "shadowsHighlights.presets.load"
         | "tool.presets.load"
         | "type.characterStyle.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
@@ -1072,8 +1073,8 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" | "tool.presets.save" => {
             params.get("path").is_some()
         }
-        // ABR and GRD treat a null path as a request for data, just like an omitted path.
-        "brush.presets.exportAbr" | "gradient.presets.exportGrd" => params.get("path").is_some_and(|path| !path.is_null()),
+        // ABR, GRD and SHH treat a null path as a request for data, just like an omitted path.
+        "brush.presets.exportAbr" | "gradient.presets.exportGrd" | "shadowsHighlights.presets.save" => params.get("path").is_some_and(|path| !path.is_null()),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())

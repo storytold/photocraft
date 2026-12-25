@@ -20,6 +20,7 @@ use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
 mod replace_color_range;
+pub mod shadows_highlights_shh;
 
 /// Built-in Color Lookup looks `(id, label)`.
 pub use craft_cms::lutfile::BUILTIN as LOOKS;
@@ -1429,6 +1430,7 @@ macro_rules! spec {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
+    let [save_shadows_highlights, load_shadows_highlights] = shadows_highlights_shh::specs();
     vec![
         spec!(
             "image.adjustments.shadowsHighlights",
@@ -1438,6 +1440,8 @@ pub fn specs() -> Vec<CommandSpec> {
             shadows_highlights_enabled,
             shadows_highlights
         ),
+        save_shadows_highlights,
+        load_shadows_highlights,
         spec!(
             "image.adjustments.replaceColor",
             "Replace Color…",
@@ -1619,6 +1623,9 @@ mod selective_color_rounding_tests;
 
 #[cfg(test)]
 mod shadows_highlights_availability_tests;
+
+#[cfg(test)]
+mod shadows_highlights_shh_tests;
 
 #[cfg(test)]
 #[path = "color_lookup_order_tests.rs"]

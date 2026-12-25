@@ -474,6 +474,9 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.clean"
             // Reorders the open documents: a tab dragged along the strip, a floating window docked last (#26018).
             | "document.move"
+            // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
+            | "shadowsHighlights.presets.save"
+            | "shadowsHighlights.presets.load"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
             // The key left of 1 only changes which channels the canvas shows (#29289).

@@ -1261,6 +1261,13 @@ fn builder(
                 ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
             ]);
         }
+        // Shadows/Highlights reads and writes its settings as an .SHH file (#26568).
+        if key == SHADOWS_HIGHLIGHTS {
+            dialog = dialog.extra_buttons(vec![
+                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
+                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
+            ]);
+        }
         if !cfg!(target_arch = "wasm32") && offers_profile_load(&key) {
             dialog = dialog.extra_buttons(vec![("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true))]);
         }
@@ -1322,6 +1329,72 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         Ok(Value::Null)
     });
     if let Err(e) = load
+        && e != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::report_error(app, e);
+    }
+}
+
+/// The ten Shadows/Highlights settings an .SHH file holds.
+const SHADOWS_HIGHLIGHTS_SETTINGS: [&str; 10] =
+    ["shadowAmount", "shadowTone", "shadowRadius", "highlightAmount", "highlightTone", "highlightRadius", "blackClip", "whiteClip", "midtone", "color"];
+
+/// Whether `id` is still an open Shadows/Highlights dialog: a picker can answer after it closed.
+fn is_shadows_highlights(app: &PhotocraftApp, id: DialogId) -> bool {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(StackDialog::key) == Some(SHADOWS_HIGHLIGHTS)
+}
+
+/// Load… and Save… of the Shadows/Highlights dialog `id` (#26568): Load… reads an .SHH file through
+/// `shadowsHighlights.presets.load` and sets the ten fields; Save… writes them through
+/// `shadowsHighlights.presets.save`. A file that can't be read leaves the fields as they were and says why.
+pub(crate) fn shadows_highlights_presets(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
+    if !is_shadows_highlights(app, id) {
+        return;
+    }
+    let outcome = match action {
+        "load" => {
+            use photocraft_engine::adjust_cmds::shadows_highlights_shh::{EXT, SIZE};
+            let Some(serial) = app.framework.dialogs.open_serial(id) else { return };
+            // One byte over the file's size is read at most, so a wrong file is refused without loading it.
+            app.pick_file_bytes_limited_titled(&[EXT], SIZE as u64 + 1, tl!("Load"), tl!("Shadow Highlight Settings"), move |app, file| {
+                // The answer is for the dialog that asked: one cancelled and opened again keeps its fields.
+                if app.framework.dialogs.open_serial(id) != Some(serial) || !is_shadows_highlights(app, id) {
+                    return Ok(Value::Null);
+                }
+                let (name, bytes) = file?;
+                // The command's error names its id, not the file: say which file was refused.
+                let loaded = app
+                    .run("shadowsHighlights.presets.load", json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}))
+                    .map_err(|e| format!("{}: {e}", crate::file_open::display_name(&name)))?;
+                let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
+                for key in SHADOWS_HIGHLIGHTS_SETTINGS {
+                    if let Some(v) = loaded.get(key).and_then(Value::as_f64) {
+                        dialog.set_field(key, FieldValue::Number(v));
+                    }
+                }
+                Ok(loaded)
+            })
+        }
+        "save" => {
+            let Some(fields) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()) else { return };
+            let params = command_params(SHADOWS_HIGHLIGHTS, &fields);
+            let settings: Map<String, Value> =
+                SHADOWS_HIGHLIGHTS_SETTINGS.iter().filter_map(|key| params.get(*key).map(|v| ((*key).to_owned(), v.clone()))).collect();
+            match app.run("shadowsHighlights.presets.save", Value::Object(settings)) {
+                Err(e) => Err(e),
+                Ok(made) => match made.get("data").and_then(Value::as_str).and_then(photocraft_engine::paint::tile::b64_decode) {
+                    None => Err("the settings command returned no file".to_owned()),
+                    Some(bytes) => app.pick_save("Untitled.SHH", move |app, path| {
+                        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+                        write(&path, &bytes)?;
+                        Ok(json!({"path": path}))
+                    }),
+                },
+            }
+        }
+        _ => return,
+    };
+    if let Err(e) = outcome
         && e != crate::file_dialog::CANCELLED
     {
         crate::dialogs::alerts::report_error(app, e);
@@ -3090,6 +3163,9 @@ mod hdr_toning_reopen_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
+
+#[cfg(test)]
+mod shadows_highlights_shh_buttons_tests;
 
 #[cfg(test)]
 mod shadows_highlights_clip_fields_tests;

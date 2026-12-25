@@ -193,6 +193,13 @@ pub(crate) mod params {
         },
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
         ParamFamily { check: Some(merge_channels_ui::check), ..ParamFamily::new(merge_channels_ui::owns, merge_channels_ui::run) },
+        // Shadows/Highlights' Load… and Save… read and write .SHH files (#26568).
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            footer: Some(filter_dialog::shadows_highlights_presets),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == "image.adjustments.shadowsHighlights", filter_dialog::run)
+        },
         ParamFamily {
             check: Some(filter_dialog::check),
             footer: Some(color_table_ui::footer_action),
