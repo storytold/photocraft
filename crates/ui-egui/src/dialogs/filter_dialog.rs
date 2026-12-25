@@ -642,6 +642,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
             }
+            // Box Blur's Radius takes whole pixels (1 to 2000), so a dragged slider keeps the number its field shows (#27227).
+            if command == "filter.blur.boxBlur" && p.key == "radius" {
+                p = p.decimals(0);
+            }
             if command == "image.rotation.arbitrary" && p.key == "angle" {
                 p = p.decimals(ARBITRARY_ANGLE_DECIMALS);
             }
