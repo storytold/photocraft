@@ -163,7 +163,7 @@ fn create_layers_playback_matches_native_effect_layers_and_undo_at_each_depth() 
     }
 }
 
-/// The recorded whole-percent limits and interior values match native effect scaling at all depths.
+/// The recorded whole-percent limits and interior values match native effect scaling; the depths take turns.
 #[test]
 fn scale_effects_playback_matches_native_settings_and_undo_at_each_depth() {
     for single_state in [false, true] {

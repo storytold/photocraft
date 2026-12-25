@@ -73,7 +73,7 @@ fn integer_amounts_sizes_and_defaults_preserve_playback() {
         json!({"target": "pixels"}),
         json!({"amount": -999, "size": "small"}),
         json!({"amount": 0, "size": "medium"}),
-        json!({"amount": 81, "size": "large"}),
+        json!({"amount": 999, "size": "large"}),
     ];
     for (i, params) in cases.into_iter().enumerate() {
         let depth = [8, 16, 32][i % 3];

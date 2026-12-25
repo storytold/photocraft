@@ -101,7 +101,7 @@ fn pressure_shape_and_smoothing_match_replay() {
 #[test]
 fn native_modes_selection_and_lock_match_replay() {
     for (i, mode) in ["rgb", "gray", "cmyk", "lab"].into_iter().enumerate() {
-        let d = 2 * i % 3;
+        let d = (2 * i + 1) % 3;
         let depth = DEPTHS[d];
         let mut s = setup(depth, mode);
         s.edit("lock alpha", |doc, active| {
