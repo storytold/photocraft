@@ -2001,6 +2001,8 @@ mod deinterlace_duplication_tests;
 #[cfg(test)]
 mod dust_and_scratches_feather_tests;
 #[cfg(test)]
+mod dust_and_scratches_threshold_tests;
+#[cfg(test)]
 mod dust_and_scratches_whole_pixel_tests;
 #[cfg(test)]
 mod extrude_grid_tests;

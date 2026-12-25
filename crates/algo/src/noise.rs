@@ -69,7 +69,11 @@ pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<(f32
     let mut res = if r >= 2 { median_ranked(src, out, r, square) } else { median_direct(src, out, r, square) };
     if let Some((t, ctx)) = threshold {
         let joint = if ctx.mode == ColorMode::Multichannel { 0 } else { src.ch - usize::from(ctx.alpha) };
-        apply_threshold(&mut res, &src.crop(out), src.ch, joint, t / 255.0);
+        // Samples and Threshold are rounded fractions, so an equal difference can come out a hair
+        // larger. The slack is far below one 16-bit step. Threshold 0 takes none: it replaces every
+        // differing value, however close (32-bit samples).
+        let t = if t > 0.0 { t / 255.0 + 1e-6 } else { t };
+        apply_threshold(&mut res, &src.crop(out), src.ch, joint, t);
     }
     res
 }
