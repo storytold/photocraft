@@ -113,6 +113,13 @@ mod tests {
         }
     }
 
+    /// Select > Modify > Border's History step is named "Border" and keeps the selection icon its old name "Border Selection" had.
+    #[test]
+    fn border_history_step_keeps_the_selection_icon() {
+        assert_eq!(crate::panels::history::step_icon("Border"), crate::panels::history::step_icon("Border Selection"));
+        assert_eq!(crate::panels::history::step_icon("Border"), crate::panels::history::step_icon("Rectangular Marquee"));
+    }
+
     fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("source dir reads").flatten() {
             let path = entry.path();

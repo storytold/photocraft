@@ -267,6 +267,8 @@ pub(crate) fn step_icon(step: &str) -> IconId {
         "Master Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
+        // Select > Modify > Border's step is named "Border", without "Select" in it (#26943).
+        "Border" => "rect_dashed",
         // The selections the Patch and Content-Aware Move tools draw (select.lasso's historyName).
         "Patch Tool" | "Content-Aware Move Tool" => "rect_dashed",
         s if s.contains("Fill") => "paint_bucket",
