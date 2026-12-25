@@ -56,7 +56,19 @@ fn only_the_tools_that_paint_the_foreground_have_the_row() {
         assert!(color.left() > parent.left() && color.top() >= parent.bottom(), "{tool:?}: indented below {parent:?}: {color:?}");
         cancel(&mut h);
     }
-    for tool in [Tool::Eraser, Tool::Smudge] {
+    for tool in [
+        Tool::Eraser,
+        Tool::CloneStamp,
+        Tool::PatternStamp,
+        Tool::HistoryBrush,
+        Tool::ArtHistoryBrush,
+        Tool::Blur,
+        Tool::Sharpen,
+        Tool::Smudge,
+        Tool::Dodge,
+        Tool::Burn,
+        Tool::Sponge,
+    ] {
         open_with(&mut h, tool);
         assert!(row(&h, TOOL_SETTINGS).is_some(), "{tool:?}: the dialog is open");
         assert!(row(&h, COLOR).is_none(), "{tool:?} has no Include Color");

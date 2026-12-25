@@ -211,6 +211,25 @@ fn waited_menu_command_replies_once_after_the_separate_dialog_answer() {
     h.state_mut().drain_control(&ctx);
     assert_eq!(answer_reply.try_recv().unwrap()["ok"], true);
     assert_eq!(reply.try_recv().unwrap()["errorCode"], "cancelled");
+
+    // A queued `wait: false` is answered at once with the prompt's id, and not a second time later.
+    let (requests, rx) = std::sync::mpsc::channel();
+    let mut h = app_harness(app(ScreenMode::Standard, false).with_control(rx));
+    let (request, reply) = crate::ControlRequest::new("engine.execute", json!({"command":"view.screenMode.fullScreen","wait":false}));
+    requests.send(request).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().drain_control(&ctx);
+    let started = reply.try_recv().expect("wait:false returns immediately");
+    assert_eq!(started["ok"], true);
+    let dialog = started["result"]["dialog"].as_str().expect("the immediate result names the prompt").to_owned();
+    assert_eq!(pending(&h).value().to_string(), dialog, "the reply names the open prompt");
+    let (answer, answer_reply) = crate::ControlRequest::new("ui.dialog.cancel", json!({"dialog":dialog}));
+    requests.send(answer).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().drain_control(&ctx);
+    assert_eq!(answer_reply.try_recv().unwrap()["ok"], true);
+    h.run_steps(4);
+    assert!(reply.try_recv().is_err(), "the answered wait:false request is not answered again");
 }
 
 #[test]

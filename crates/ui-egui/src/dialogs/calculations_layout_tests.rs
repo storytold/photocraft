@@ -237,6 +237,42 @@ fn settle(h: &mut Harness<'static, Box<PhotocraftApp>>, id: DialogId, row: &Numb
     panic!("neither decimal mark settled {} {} to {}: {:?}", row.label, row.text, row.want, fields(h.state(), id).number(row.key));
 }
 
+/// Each entry of the Result list sets its own param id: picking New Document, then Selection, then New
+/// Channel again leaves `newDocument`, `selection` and `newChannel`, and changing Result shows no
+/// other row.
+#[test]
+fn each_result_entry_sets_its_own_param_id() {
+    let (mut h, id) = calculations();
+    for (label, want) in [("New Document", "newDocument"), ("Selection", "selection"), ("New Channel", "newChannel")] {
+        h.get_by_role_and_label(Role::ComboBox, "Result").click();
+        h.run_steps(2);
+        let list = h.query_all_by_role(Role::ListBox).last().expect("the open Result list").rect();
+        h.query_all_by_label(label).find(|node| list.contains(node.rect().center())).unwrap_or_else(|| panic!("the Result list holds a {label} entry")).click();
+        h.run_steps(2);
+        assert_eq!(fields(h.state(), id).text("result"), Some(want), "the {label} entry sets {want}");
+        assert_eq!(h.query_all_by_role_and_label(Role::SpinButton, "Scale").count(), 0, "changing Result shows no other row");
+    }
+}
+
+/// Scale keeps the reference's 1..2 and Offset its -255..255: both ends are accepted, and automation
+/// cannot write a value past either end (the row refuses it, and keeps what it had).
+#[test]
+fn the_scale_and_offset_rows_refuse_values_past_their_bounds() {
+    let (mut h, id) = calculations();
+    write(&mut h, id, "blending", json!("add"));
+    for (key, ends, bad) in [("scale", [1.0, 2.0], [0.0, 3.0]), ("offset", [-255.0, 255.0], [-300.0, 256.0])] {
+        for end in ends {
+            write(&mut h, id, key, json!(end));
+            assert_eq!(fields(h.state(), id).number(key), Some(end), "{key} takes {end}: it is an end of its bound");
+        }
+        for value in bad {
+            assert!(set(h.state_mut(), id, key, json!(value)).is_err(), "{key} refuses {value}");
+            assert_eq!(fields(h.state(), id).number(key), Some(ends[1]), "{key} keeps what it had after refusing {value}");
+        }
+    }
+    assert!(messages(&h).is_empty(), "refusing a value raises no alert: {:?}", messages(&h));
+}
+
 /// The number OK would send for `key`, or None while the form holds no value there.
 fn sent(params: &serde_json::Value, key: &str) -> Option<f64> {
     params.get(key).and_then(serde_json::Value::as_f64)

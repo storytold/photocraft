@@ -213,7 +213,12 @@ fn an_older_preferences_file_loads_and_saving_then_loading_keeps_the_settings() 
     let mut oldest = current.clone();
     oldest.as_object_mut().unwrap().remove("dialogs");
     let mut files = vec![("no entry", older), ("no dialogs map", oldest)];
-    for entry in [json!({"from": [1, 2], "to": "lab"}), json!({"from": ["rgb"], "to": "xyz"}), json!({"from": ["lab", "not-a-mode"], "to": "cmyk"})] {
+    for entry in [
+        json!({"from": [1, 2], "to": "lab"}),
+        json!({"from": ["rgb"], "to": "xyz"}),
+        json!({"from": ["rgb"], "to": 5}),
+        json!({"from": ["lab", "not-a-mode"], "to": "cmyk"}),
+    ] {
         let mut file = current.clone();
         file["dialogs"][COMMAND] = entry;
         files.push(("corrupt entry", file));
