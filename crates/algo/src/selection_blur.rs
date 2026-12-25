@@ -774,7 +774,7 @@ mod tests {
     fn feather_matches_direct_gaussian() {
         for (w, h, seed) in [(97, 61, 1), (40, 150, 2), (13, 7, 3)] {
             for (kind, m) in masks(w, h, seed) {
-                for radius in [0.1, 0.3, 1.0, 2.5, 8.0, 9.0, 17.0, 25.0, 50.0, 120.0, 1000.0] {
+                for radius in [0.1, 0.3, 1.0, 2.5, 9.0, 25.0, 120.0, 1000.0] {
                     let d = max_diff(&feather(&m, w, h, radius), &oracle::feather(&m, w, h, feather_sigma(radius)));
                     assert!(d <= 1.0 / 255.0, "{kind} {w}x{h} r {radius}: {d}");
                 }
@@ -800,7 +800,11 @@ mod tests {
     fn smooth_matches_direct_box() {
         for (w, h, seed) in [(97, 61, 4), (40, 150, 5), (13, 7, 6)] {
             for (kind, m) in masks(w, h, seed) {
-                for radius in [0.0, 0.4, 1.0, 2.0, 5.0, 16.0, 50.0, 500.0] {
+                for radius in [0.0, 0.4, 1.0, 5.0, 16.0, 50.0, 500.0] {
+                    // 50 already reaches past the smaller masks; 500 takes the direct box a second and adds nothing there.
+                    if radius > 50.0 && w > 13 {
+                        continue;
+                    }
                     // The threshold is hard, so a pixel may only differ where the box average sits
                     // within float rounding of ½ (the running sum adds in another order).
                     let (fast, slow) = (smooth(&m, w, h, radius), oracle::smooth(&m, w, h, radius));

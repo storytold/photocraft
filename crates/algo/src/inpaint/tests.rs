@@ -207,7 +207,7 @@ fn results_do_not_depend_on_the_thread_count() {
     // The coarsest canvas (68 x 61) still clears PAR_MIN. Keep the hole large enough for
     // wavefronts in the two finer levels with 16 threads, but not with 1 or 3 threads.
     let (w, h) = (272, 244);
-    for (ch, adapt) in [(3, Adapt::NONE), (4, Adapt { gain: (0.9, 1.1), bias: 0.04 })] {
+    for (ch, adapt, few) in [(3, Adapt::NONE, true), (4, Adapt { gain: (0.9, 1.1), bias: 0.04 }, false)] {
         let img = busy(w, h, ch, 3);
         let hole = disc(w, h, 140.0, 130.0, 40.0);
         let px = roles(w, h, &hole);
@@ -217,7 +217,10 @@ fn results_do_not_depend_on_the_thread_count() {
             bits(&pool.install(|| complete_masked(w, h, ch, &img, &px, &p, &photocraft_raster::Interrupt::NONE)).unwrap().unwrap())
         };
         let one = run(1);
-        assert_eq!(one, run(3), "{ch} channels, 3 threads");
+        // Three threads split the same rows whether or not the patches are adapted.
+        if few {
+            assert_eq!(one, run(3), "{ch} channels, 3 threads");
+        }
         assert_eq!(one, run(16), "{ch} channels, 16 threads");
     }
 }

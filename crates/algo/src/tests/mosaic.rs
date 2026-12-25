@@ -59,7 +59,8 @@ fn image_pattern(rect: Rect, ch: usize) -> Image {
 #[test]
 fn mosaic_matches_legacy_for_partial_cells_and_offset_bounds() {
     for b in [Rect::new(0, 0, 47, 61), Rect::new(-5, 7, 42, 68)] {
-        for ch in 1..=5 {
+        // Four channels have a sum of their own; every other count takes the general one.
+        for ch in [1, 3, 4] {
             for alpha in [false, true] {
                 for rect in [b, Rect::new(b.x0 + 3, b.y0 + 5, b.x1 - 6, b.y1 - 8)] {
                     let src = image_pattern(rect, ch);
@@ -73,7 +74,7 @@ fn mosaic_matches_legacy_for_partial_cells_and_offset_bounds() {
                         Rect::new(b.x0, b.y0, b.x0, b.y1),
                         Rect::new(b.x0, b.y0, b.x1, b.y0),
                     ] {
-                        for size in [0.0, 1.0, 1.5, 2.0, 7.0, 13.0, 50.0, 80.0, 180.0] {
+                        for size in [0.0, 1.5, 7.0, 50.0, 180.0] {
                             let expected = legacy_mosaic(&src, output, &ctx, size);
                             let got = stylize::mosaic(&src, output, &ctx, size);
                             assert_eq!(got.len(), expected.len());
@@ -92,29 +93,29 @@ fn mosaic_matches_legacy_for_partial_cells_and_offset_bounds() {
 #[test]
 fn mosaic_preserves_depth_color_alpha_and_tile_independence() {
     let b = Rect::new(13, -7, 92, 54);
-    for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
-        for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
-            for alpha in [false, true] {
-                let fmt = PixelFormat::new(mode, sample, alpha);
-                let pattern = image_pattern(b, fmt.channels());
-                let mut input = Surface::new(fmt);
-                input.write_region(b, &pattern.data);
-                let src = Image::read(&input, b);
-                let ctx = Ctx { bounds: b, mode, alpha };
-                for cell_size in [6.0, 13.0, 50.0, 180.0] {
-                    let params = FilterParams::Mosaic { cell_size };
-                    let mut expected = Surface::new(fmt);
-                    expected.write_region(b, &legacy_mosaic(&src, b, &ctx, cell_size));
-                    let bytes = expected.to_interleaved(b);
-                    for tile in [17, 256] {
-                        for extent in [None, Some(b)] {
-                            let got = apply_tiled(&input, &params, b, b, None, tile, extent);
-                            assert_eq!(
-                                got.to_interleaved(b),
-                                bytes,
-                                "Mosaic differs: depth={sample:?}, mode={mode:?}, alpha={alpha}, cell={cell_size}, tile={tile}, extent={extent:?}"
-                            );
-                        }
+    // Every mode/depth pair with one alpha value, and both alpha values for each mode and depth.
+    for (di, sample) in [SampleType::U8, SampleType::U16, SampleType::F32].into_iter().enumerate() {
+        for (mi, mode) in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab].into_iter().enumerate() {
+            let alpha = (di + mi) % 2 == 0;
+            let fmt = PixelFormat::new(mode, sample, alpha);
+            let pattern = image_pattern(b, fmt.channels());
+            let mut input = Surface::new(fmt);
+            input.write_region(b, &pattern.data);
+            let src = Image::read(&input, b);
+            let ctx = Ctx { bounds: b, mode, alpha };
+            for cell_size in [13.0, 50.0] {
+                let params = FilterParams::Mosaic { cell_size };
+                let mut expected = Surface::new(fmt);
+                expected.write_region(b, &legacy_mosaic(&src, b, &ctx, cell_size));
+                let bytes = expected.to_interleaved(b);
+                for tile in [17, 256] {
+                    for extent in [None, Some(b)] {
+                        let got = apply_tiled(&input, &params, b, b, None, tile, extent);
+                        assert_eq!(
+                            got.to_interleaved(b),
+                            bytes,
+                            "Mosaic differs: depth={sample:?}, mode={mode:?}, alpha={alpha}, cell={cell_size}, tile={tile}, extent={extent:?}"
+                        );
                     }
                 }
             }

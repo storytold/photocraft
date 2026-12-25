@@ -72,7 +72,7 @@ fn moved(i: usize) -> bool {
 }
 
 #[test]
-fn the_moved_patch_comes_from_the_base_image() {
+fn the_moved_patch_comes_from_the_base_image_and_unmoved_areas_are_left_alone() {
     let on = run(true, true);
     let off = run(true, false);
     // What the merge gives when nothing moved: the patch where the base image has it.
@@ -88,12 +88,6 @@ fn the_moved_patch_comes_from_the_base_image() {
     let area: Vec<usize> = (0..W * H).filter(|&i| moved(i)).collect();
     let near = area.iter().filter(|&&i| diff(on.px[i], still.px[i]) <= 10.0).count();
     assert!(near * 100 >= area.len() * 95, "{near} of {}", area.len());
-}
-
-#[test]
-fn unmoved_areas_are_left_alone() {
-    let on = run(true, true);
-    let off = run(true, false);
     let worst = (0..W * H).filter(|&i| !moved(i) && (i % W < 170 || i / W < 110)).map(|i| diff(on.px[i], off.px[i])).fold(0.0, f32::max);
     assert!(worst <= 2.0, "an unmoved pixel changed by {worst} levels");
 }

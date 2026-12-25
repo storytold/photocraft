@@ -367,26 +367,25 @@ fn multiband_matches_the_serial_code() {
 /// none and everything, pass through every split the images can have (#15652; it swept 47 budgets).
 #[test]
 fn multiband_batches_match_the_serial_code() {
-    for (n, &(w, h)) in [(40usize, 30usize), (97, 61)].iter().enumerate() {
-        for ch in [1usize, 3] {
-            let (imgs, wts) = rois(w, h, ch, n as u64 * 17 + ch as u64);
-            for levels in [1usize, 3, 5] {
-                let want = ref_multiband(w, h, &imgs, &wts, levels);
-                let costs: Vec<usize> = imgs.iter().map(|im| blend::band_cost(im, w, h, ch, levels)).collect();
-                let mut budgets = vec![0, usize::MAX];
-                for start in 0..costs.len() {
-                    for end in start + 1..=costs.len() {
-                        let run: usize = costs[start..end].iter().sum();
-                        budgets.extend([run.saturating_sub(1), run]);
-                    }
+    // Grey and colour take turns: a batch is planned from its cost, whatever the channels.
+    for (n, &(w, h, ch)) in [(40usize, 30usize, 3usize), (97, 61, 1)].iter().enumerate() {
+        let (imgs, wts) = rois(w, h, ch, n as u64 * 17 + ch as u64);
+        for levels in [1usize, 3, 5] {
+            let want = ref_multiband(w, h, &imgs, &wts, levels);
+            let costs: Vec<usize> = imgs.iter().map(|im| blend::band_cost(im, w, h, ch, levels)).collect();
+            let mut budgets = vec![0, usize::MAX];
+            for start in 0..costs.len() {
+                for end in start + 1..=costs.len() {
+                    let run: usize = costs[start..end].iter().sum();
+                    budgets.extend([run.saturating_sub(1), run]);
                 }
-                budgets.sort_unstable();
-                budgets.dedup();
-                for &budget in &budgets {
-                    let got = try_multiband_batched(w, h, &imgs, &wts, levels, budget, None).unwrap();
-                    assert_eq!(bits(&got.0), bits(&want.0), "colours {w}x{h}x{ch} levels {levels} budget {budget}");
-                    assert_eq!(bits(&got.1), bits(&want.1), "coverage {w}x{h}x{ch} levels {levels} budget {budget}");
-                }
+            }
+            budgets.sort_unstable();
+            budgets.dedup();
+            for &budget in &budgets {
+                let got = try_multiband_batched(w, h, &imgs, &wts, levels, budget, None).unwrap();
+                assert_eq!(bits(&got.0), bits(&want.0), "colours {w}x{h}x{ch} levels {levels} budget {budget}");
+                assert_eq!(bits(&got.1), bits(&want.1), "coverage {w}x{h}x{ch} levels {levels} budget {budget}");
             }
         }
     }

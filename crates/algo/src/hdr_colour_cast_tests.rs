@@ -71,7 +71,9 @@ fn merged(base: usize) -> Merged {
 }
 
 #[test]
-fn a_grey_ramp_in_a_coloured_scene_stays_neutral_in_the_radiance() {
+fn whichever_exposure_is_the_base_a_grey_ramp_stays_neutral_and_the_sky_keeps_its_hue() {
+    let input = bracket()[1][30 * W + 60];
+    let share = |p: [f32; 4]| p[1] / (p[0] + p[1] + p[2]);
     for base in 0..3 {
         let m = merged(base);
         // The ramp's dark, middle and bright thirds.
@@ -79,6 +81,12 @@ fn a_grey_ramp_in_a_coloured_scene_stays_neutral_in_the_radiance() {
             let g = grey_mean(&m.px, y0, y1);
             assert!(spread(g) < 1.02, "base {base}, rows {y0}..{y1}: grey radiance {g:?}");
         }
+        let mut px = m.px;
+        tone_map(&mut px, W, H, &ToneMethod::HighlightCompression);
+        let q = px[30 * W + 60];
+        // Blue sky stays blue (R < G < B) with the middle exposure's green share, not purple.
+        assert!(q[0] < q[1] && q[1] < q[2], "base {base}: sky {q:?}");
+        assert!((share(q) - share(input)).abs() < 0.05, "base {base}: sky {q:?} vs input {input:?}");
     }
 }
 
@@ -96,19 +104,5 @@ fn every_tone_mapping_method_keeps_grey_neutral() {
         let g = grey_mean(&px, 60, 100).map(|v| v * 255.0);
         let (lo, hi) = (g.iter().copied().fold(f64::MAX, f64::min), g.iter().copied().fold(f64::MIN, f64::max));
         assert!(hi - lo < 1.5, "{method:?}: grey comes out {g:?}");
-    }
-}
-
-#[test]
-fn the_sky_keeps_its_hue_whichever_exposure_is_the_base() {
-    let input = bracket()[1][30 * W + 60];
-    let share = |p: [f32; 4]| p[1] / (p[0] + p[1] + p[2]);
-    for base in 0..3 {
-        let mut px = merged(base).px;
-        tone_map(&mut px, W, H, &ToneMethod::HighlightCompression);
-        let q = px[30 * W + 60];
-        // Blue sky stays blue (R < G < B) with the middle exposure's green share, not purple.
-        assert!(q[0] < q[1] && q[1] < q[2], "base {base}: sky {q:?}");
-        assert!((share(q) - share(input)).abs() < 0.05, "base {base}: sky {q:?} vs input {input:?}");
     }
 }

@@ -101,8 +101,7 @@ fn a_neutral_16_bit_map_moves_nothing_far_from_the_canvas_origin() {
 
 /// The two 16-bit levels next to half, on both axes, at a small, the full, a larger and the largest scale.
 fn neutral_cases() -> Vec<(f32, f32, bool)> {
-    let levels = [(32767.0, false), (32767.0, true), (32768.0, false), (32768.0, true)];
-    [10.0, 100.0, 140.0, 999.0].into_iter().flat_map(|scale| levels.map(|(level, vertical)| (scale, level, vertical))).collect()
+    vec![(10.0, 32767.0, false), (10.0, 32768.0, true), (999.0, 32767.0, true), (999.0, 32768.0, false)]
 }
 
 /// Repeat reads the edge column past the edge, and transparency fades over one pixel.

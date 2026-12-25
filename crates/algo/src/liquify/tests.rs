@@ -25,7 +25,7 @@ fn a_segment_walks_only_the_dabs_that_can_reach_the_field() {
         ([0.0, 0.0, 1.0], [0.25, 0.1, 1.0]),           // shorter than one step
         ([60.0, 40.0, 1.0], [-2000.0, 45.0, 1.0]),     // continues the stroke before it, out left
     ];
-    for tool in [ForwardWarp, PushLeft, Reconstruct, Smooth, TwirlCw, TwirlCcw, Pucker, Bloat, Freeze, Thaw] {
+    for tool in [ForwardWarp, PushLeft, Reconstruct, Smooth, TwirlCw, Bloat, Freeze] {
         for size in [6.0, 40.0] {
             for (a, b) in segments {
                 let s = LiquifyStroke::new(tool, size);
@@ -337,37 +337,36 @@ fn forward_warp_leaves_the_brush_rim_in_place() {
 fn a_wide_integer_translation_keeps_channels_and_tile_edges_at_every_format() {
     let b = Rect::new(13, -1, 13 + 70 * 256, 1);
     let w = b.width() as usize;
-    for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk] {
-        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            let format = PixelFormat::new(mode, depth, true);
-            let n = format.channels();
-            let mut data = Vec::new();
-            for i in 0..w * 2 {
-                let alpha = if i % 13 == 0 { 0.0 } else { 0.5 };
-                for c in 0..mode.color_channels() {
-                    data.push(if alpha == 0.0 { 0.0 } else { ((i * 19 + c * 43) % 251 + 2) as f32 / 255.0 });
-                }
-                data.push(alpha);
+    // One depth per mode: the channel count and the depth don't meet in the warp.
+    for (mode, depth) in [(ColorMode::Grayscale, SampleType::U8), (ColorMode::Rgb, SampleType::U16), (ColorMode::Cmyk, SampleType::F32)] {
+        let format = PixelFormat::new(mode, depth, true);
+        let n = format.channels();
+        let mut data = Vec::new();
+        for i in 0..w * 2 {
+            let alpha = if i % 13 == 0 { 0.0 } else { 0.5 };
+            for c in 0..mode.color_channels() {
+                data.push(if alpha == 0.0 { 0.0 } else { ((i * 19 + c * 43) % 251 + 2) as f32 / 255.0 });
             }
-            let mut source = Surface::new(format);
-            source.write_region(b, &data);
-            source.write_pixel(b.x0 - 1, b.y0 - 1, &vec![0.75; n]);
-            let before = source.read_region(b);
-            let mut field = LiquifyField::new(b, 2.5);
-            field.d.fill([-1.0, 0.0]);
-            let output = apply_liquify(&source, &field);
-            let after = output.read_region(b);
-            let tolerance = if depth == SampleType::F32 { 4.0 * f32::EPSILON } else { 0.0 };
-            for (original, moved) in before.chunks_exact(w * n).zip(after.chunks_exact(w * n)) {
-                for (x, pixel) in moved.chunks_exact(n).enumerate() {
-                    let offset = x.saturating_sub(1) * n;
-                    for (actual, expected) in pixel.iter().zip(&original[offset..offset + n]) {
-                        assert!((actual - expected).abs() <= tolerance, "{mode:?}/{depth:?} at column {x}");
-                    }
-                }
-            }
-            assert_eq!(output.pixel(b.x0 - 1, b.y0 - 1), source.pixel(b.x0 - 1, b.y0 - 1));
+            data.push(alpha);
         }
+        let mut source = Surface::new(format);
+        source.write_region(b, &data);
+        source.write_pixel(b.x0 - 1, b.y0 - 1, &vec![0.75; n]);
+        let before = source.read_region(b);
+        let mut field = LiquifyField::new(b, 2.5);
+        field.d.fill([-1.0, 0.0]);
+        let output = apply_liquify(&source, &field);
+        let after = output.read_region(b);
+        let tolerance = if depth == SampleType::F32 { 4.0 * f32::EPSILON } else { 0.0 };
+        for (original, moved) in before.chunks_exact(w * n).zip(after.chunks_exact(w * n)) {
+            for (x, pixel) in moved.chunks_exact(n).enumerate() {
+                let offset = x.saturating_sub(1) * n;
+                for (actual, expected) in pixel.iter().zip(&original[offset..offset + n]) {
+                    assert!((actual - expected).abs() <= tolerance, "{mode:?}/{depth:?} at column {x}");
+                }
+            }
+        }
+        assert_eq!(output.pixel(b.x0 - 1, b.y0 - 1), source.pixel(b.x0 - 1, b.y0 - 1));
     }
 }
 

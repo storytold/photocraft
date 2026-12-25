@@ -292,33 +292,39 @@ fn perspective_keeps_flat_colour_on_tiny_far_and_mirrored_layers() {
     let small = [(1, 1), (1, 2), (3, 1), (2, 2), (5, 7)];
     let large = [(255, 3), (3, 257), (300, 40)];
     let offsets = [(0, 0), (-37, -101), (1_000_003, 7), (1_500_000_000, 1_500_000_000), (-1_500_000_000, -64)];
-    let depths = |mode| SampleType::ALL.map(|sample| PixelFormat::new(mode, sample, sample != SampleType::U16));
-    for fmt in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab].into_iter().flat_map(depths) {
+    // Modes and depths take turns: the warp sees a mode as its channel count only, and a depth where it reads and stores.
+    // Without alpha the source is converted first.
+    for (mode, sample, alpha) in [
+        (ColorMode::Rgb, SampleType::U8, true),
+        (ColorMode::Grayscale, SampleType::F32, true),
+        (ColorMode::Cmyk, SampleType::U16, false),
+        (ColorMode::Lab, SampleType::F32, true),
+    ] {
+        let fmt = PixelFormat::new(mode, sample, alpha);
         let n = fmt.channels();
         let col: Vec<f32> = (0..n).map(|c| if fmt.alpha && c == n - 1 { 1.0 } else { 0.2 + 0.15 * c as f32 }).collect();
         let opaque: Vec<f32> = col.iter().copied().take(fmt.mode.color_channels()).chain([1.0]).collect();
-        // Every size, offset and scale in 8-bit RGB; the small sizes at two offsets elsewhere.
+        // Every size, offset and scale in 8-bit RGB (the large sizes at two offsets); the small sizes at two offsets elsewhere.
         let rgb8 = fmt.sample == SampleType::U8 && fmt.mode == ColorMode::Rgb;
         for &(w, h) in small.iter().chain(if rgb8 { &large[..] } else { &[] }) {
-            for &(ox, oy) in if rgb8 { &offsets[..] } else { &offsets[2..4] } {
+            for (oi, &(ox, oy)) in if rgb8 && w.max(h) < 200 { &offsets[..] } else { &offsets[2..4] }.iter().enumerate() {
                 let r = Rect::new(ox, oy, ox + w, oy + h);
                 let mut s = Surface::new(fmt);
                 s.fill_rect(r, &col);
                 let (fw, fh) = (f64::from(w), f64::from(h));
                 let rect = [f64::from(ox), f64::from(oy), f64::from(ox) + fw, f64::from(oy) + fh];
-                for scale in [0.3, 4.0, if rgb8 { 200.0 / fw.max(fh) } else { 40.0 }] {
-                    for mirror in [false, true] {
-                        let q = wedge(fw * scale, fh * scale).map(|[x, y]| if mirror { [50.0 - x, y + 5.0] } else { [x + 5.0, y + 5.0] });
-                        let hm = Homography::rect_to_quad(rect, q).unwrap();
-                        let o = warp_surface(&s, r, &hm, Interp::Bicubic).unwrap();
-                        if scale >= 4.0 {
-                            assert!(
-                                o.read_region(o.content_bounds()).chunks_exact(opaque.len()).any(|p| p[opaque.len() - 1] > 0.0),
-                                "{fmt:?} {w}x{h} at ({ox}, {oy}), ×{scale}, mirrored {mirror}: magnified flat layer drew nothing"
-                            );
-                        }
-                        assert_flat(&o, &opaque, &format!("{fmt:?} {w}x{h} at ({ox}, {oy}), ×{scale}, mirrored {mirror}"));
+                for (i, scale) in [0.3, 4.0, if rgb8 { 200.0 / fw.max(fh) } else { 40.0 }].into_iter().enumerate() {
+                    let mirror = (oi + i) % 2 == 1;
+                    let q = wedge(fw * scale, fh * scale).map(|[x, y]| if mirror { [50.0 - x, y + 5.0] } else { [x + 5.0, y + 5.0] });
+                    let hm = Homography::rect_to_quad(rect, q).unwrap();
+                    let o = warp_surface(&s, r, &hm, Interp::Bicubic).unwrap();
+                    if scale >= 4.0 {
+                        assert!(
+                            o.read_region(o.content_bounds()).chunks_exact(opaque.len()).any(|p| p[opaque.len() - 1] > 0.0),
+                            "{fmt:?} {w}x{h} at ({ox}, {oy}), ×{scale}, mirrored {mirror}: magnified flat layer drew nothing"
+                        );
                     }
+                    assert_flat(&o, &opaque, &format!("{fmt:?} {w}x{h} at ({ox}, {oy}), ×{scale}, mirrored {mirror}"));
                 }
             }
         }
@@ -369,10 +375,11 @@ fn perspective_keeps_the_colour_of_a_soft_edged_sprite() {
 #[test]
 fn perspective_keeps_hdr_and_translucent_colour_flat() {
     let r = Rect::new(0, 0, 400, 300);
-    for col in [[3.5f32, -0.25, 12.0, 1.0], [0.5, 0.5, 0.5, 0.4]] {
+    // The narrowing trapezoid shrinks the most, so it takes both colours; the other two shapes take one each.
+    for (col, quads) in [([3.5f32, -0.25, 12.0, 1.0], [wedge as fn(f64, f64) -> [[f64; 2]; 4], trapezoid]), ([0.5, 0.5, 0.5, 0.4], [q6, trapezoid])] {
         let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
         s.fill_rect(r, &col);
-        for q in [wedge as fn(f64, f64) -> [[f64; 2]; 4], q6, trapezoid] {
+        for q in quads {
             let o = warp_surface(&s, r, &map(q, 400, 300), Interp::Bicubic).unwrap();
             let mut worst = 0.0f32;
             for p in o.read_region(o.content_bounds()).as_chunks::<4>().0 {

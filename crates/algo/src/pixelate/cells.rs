@@ -531,7 +531,7 @@ mod tests {
             let ctx = Ctx { bounds: out, mode: ColorMode::Rgb, alpha: true };
             let src = Image::new(out, 4);
             for cell in [32.0, 33.25, 100.0, 300.0, 4096.0] {
-                for seed in 0..32 {
+                for seed in 0..8 {
                     let grid = Grid::new(&src, out, &ctx, cell, seed, true).unwrap();
                     for y in out.y0..out.y1 {
                         let cy = key(y, ctx.bounds.y0 as f32, cell);

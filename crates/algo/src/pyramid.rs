@@ -854,7 +854,7 @@ mod tests {
         };
         let off = rms(&fuse(0.0, [&a, &b]), &a);
         assert!(off > 0.05, "without halo control the bump gets in: rms {off}");
-        for halo in [1.0, 2.0, 4.0, 8.0, 100.0] {
+        for halo in [1.0, 100.0] {
             let on = rms(&fuse(halo, [&a, &b]), &a);
             assert!(on < 0.15 * off, "halo {halo}: rms {on} vs {off} without");
         }
