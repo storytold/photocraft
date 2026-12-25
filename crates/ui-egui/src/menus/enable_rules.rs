@@ -6,6 +6,9 @@
 //! same items Photoshop greys.
 
 use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId};
+use photocraft_engine::render_cmds::TYPE_LAYER;
+
+use crate::shortcut_dispatch::LAYER_LOCKED;
 
 /// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
 /// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
@@ -32,29 +35,34 @@ fn edits_pixels(target: &serde_json::Value) -> bool {
     target == "pixels" || target.as_object().is_some_and(|o| !o.contains_key("channel"))
 }
 
-/// Render's Flame, Picture Frame and Tree stay live on a locked pixel layer, but explain the lock
-/// in an alert instead of opening their dialog.
+/// Render's Flame, Picture Frame and Tree stay live on a locked pixel layer and on a type layer, but explain in an
+/// alert why they can't draw there instead of opening their dialog.
 fn is_locked_drawing(id: &str) -> bool {
     matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
 }
 
-/// The alert `id` answers with instead of opening its dialog on the active layer: Flame, Picture
-/// Frame or Tree on a pixel layer with Lock All or Lock Image Pixels.
-pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Option<String> {
+/// The alert `id` answers with instead of opening its dialog on the active layer, and the error for automation:
+/// Flame, Picture Frame or Tree on a pixel layer with Lock All or Lock Image Pixels, or on a type layer.
+pub(crate) fn drawing_refusal(app: &crate::PhotocraftApp, id: &str) -> Option<(String, &'static str)> {
     if !is_locked_drawing(id) {
         return None;
     }
     let st = app.session.active()?;
     let l = st.active_layer.and_then(|a| st.doc.layer(a))?;
-    if !(matches!(l.content, LayerContent::Raster(_)) && (l.locks.all || l.locks.pixels) && edits_pixels(&crate::canvas::paint_target(app))) {
+    if !edits_pixels(&crate::canvas::paint_target(app)) {
         return None;
     }
-    let message = match id {
-        "filter.render.flame" => tl!("Flame can't draw on this layer because the layer is locked."),
-        "filter.render.pictureFrame" => tl!("Picture Frame can't draw on this layer because the layer is locked."),
-        _ => tl!("Tree can't draw on this layer because the layer is locked."),
+    let (message, error) = match (&l.content, id) {
+        (LayerContent::Raster(_), _) if !(l.locks.all || l.locks.pixels) => return None,
+        (LayerContent::Raster(_), "filter.render.flame") => (tl!("Flame can't draw on this layer because the layer is locked."), LAYER_LOCKED),
+        (LayerContent::Raster(_), "filter.render.pictureFrame") => (tl!("Picture Frame can't draw on this layer because the layer is locked."), LAYER_LOCKED),
+        (LayerContent::Raster(_), _) => (tl!("Tree can't draw on this layer because the layer is locked."), LAYER_LOCKED),
+        (LayerContent::Text(_), "filter.render.flame") => (tl!("Flame can't draw on a type layer. Rasterize the layer first."), TYPE_LAYER),
+        (LayerContent::Text(_), "filter.render.pictureFrame") => (tl!("Picture Frame can't draw on a type layer. Rasterize the layer first."), TYPE_LAYER),
+        (LayerContent::Text(_), _) => (tl!("Tree can't draw on a type layer. Rasterize the layer first."), TYPE_LAYER),
+        _ => return None,
     };
-    Some(message.to_owned())
+    Some((message.to_owned(), error))
 }
 
 /// Rows the marquee and lasso selection menus grey for the state of the active layer, on top of
@@ -875,6 +883,10 @@ mod quick_mask_select_menu_tests;
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
 mod locked_layer_filter_enable_tests;
+
+#[cfg(test)]
+#[path = "render_type_layer_tests.rs"]
+mod render_type_layer_tests;
 
 #[cfg(test)]
 #[path = "fill_several_layers_greyed_tests.rs"]

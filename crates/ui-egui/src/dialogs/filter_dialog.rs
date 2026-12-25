@@ -1234,11 +1234,11 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
-    // stays English for automation; the status bar translates it (`translated_refusal`).
-    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+    // Render's drawings on a locked layer or a type layer: an alert explains why instead of opening the dialog. The
+    // error stays English for automation; the status bar translates it (`translated_refusal`).
+    if let Some((message, error)) = crate::enable_rules::drawing_refusal(app, command) {
         crate::dialogs::alerts::alert(app, message);
-        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+        return Err(error.into());
     }
     open_as(app, command, previews(command), None)
 }
@@ -1249,9 +1249,9 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
     if layer.is_none() {
         return open(app, command);
     }
-    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+    if let Some((message, error)) = crate::enable_rules::drawing_refusal(app, command) {
         crate::dialogs::alerts::alert(app, message);
-        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+        return Err(error.into());
     }
     open_as(app, command, previews(command), layer)
 }

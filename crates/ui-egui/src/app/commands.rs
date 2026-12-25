@@ -1070,6 +1070,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
+    use photocraft_engine::render_cmds::TYPE_LAYER;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
         let mode = match mode {
@@ -1093,6 +1094,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
         SELECTED_AREA_EMPTY,
+        TYPE_LAYER,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -1105,6 +1107,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
+            TYPE_LAYER => tl!("this filter can't draw on a type layer until the layer is rasterized"),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }
