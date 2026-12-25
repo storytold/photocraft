@@ -40,6 +40,35 @@ fn an_opened_psd_knows_its_choice_and_a_psb_follows_the_preference() {
     }
 }
 
+/// A file without layers holds only its merged image, so its flag can't say there is none.
+#[test]
+fn a_flat_psd_marked_as_having_no_merged_image_still_has_one() {
+    let dir = tmp();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+    let mut file = photocraft_io::document_to_psd(&s.active().unwrap().doc).unwrap();
+    file.layer_info = None;
+    let info = file.resources.iter_mut().find(|r| r.id == 1057).unwrap();
+    info.data = craft_psd::resources::version_info_resource(false).data;
+    assert_eq!((file.layers().len(), file.has_real_merged_data()), (0, Some(false)));
+    let path = dir.path().join("flat.psd").to_string_lossy().into_owned();
+    std::fs::write(&path, file.to_bytes().unwrap()).unwrap();
+    s.execute("file.openAs", json!({"path": path})).unwrap();
+    assert_eq!(choice(&s), Some(true));
+}
+
+#[test]
+fn a_snapshot_from_before_a_save_keeps_the_saves_choice() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.active_mut().unwrap().note_merged_image("a.psd", true);
+    let snapshot = s.execute("history.newSnapshot", json!({"name": "before"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.active_mut().unwrap().note_merged_image("a.psd", false);
+    s.execute("history.selectSnapshot", json!({"snapshot": snapshot["snapshot"]})).unwrap();
+    assert_eq!(choice(&s), Some(false));
+}
+
 #[test]
 fn a_saves_choice_outlives_undo_and_only_a_psd_makes_one() {
     let mut s = crate::session();

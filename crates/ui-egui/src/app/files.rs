@@ -633,16 +633,17 @@ impl PhotocraftApp {
 
     /// Document `doc` was written to `path` by a save with (`merged`) or without the real merged
     /// image, which its later plain Saves keep. Called before [`Self::saved`] or
-    /// [`Self::saved_automation`]. Only a save of the document's own file counts: a copy when it
-    /// replaced that file, and a scripted save when the file holds the whole document. A user's save
-    /// that the writer can't confirm, such as a download in the browser, leaves the choice too,
-    /// except that a PSB has none.
+    /// [`Self::saved_automation`]. Only a save of the document's own file counts: a copy, or a scripted
+    /// save that loses something, only when it replaced that file. A user's save over that file that the
+    /// writer can't confirm, such as a download in the browser, leaves the choice; one under a new name
+    /// decides it, as the document goes by that name from then on.
     pub(crate) fn note_merged_image(&mut self, doc: DocId, path: &str, merged: bool, copy: bool, automation: bool) {
-        use photocraft_engine::file_cmds::{extension, holds_at, same_file};
+        use photocraft_engine::file_cmds::{holds_at, same_file};
         let confirmed = automation || !self.services.write_unconfirmed;
         let Some(st) = self.session.document_mut(doc) else { return };
-        let own = if copy { st.path.as_deref().is_some_and(|own| same_file(own, path)) } else { !automation || holds_at(&st.doc, path) };
-        if own && (confirmed || extension(path).as_deref() == Some("psb")) {
+        let replaced = st.path.as_deref().is_some_and(|own| same_file(own, path));
+        let becomes_own = !replaced && !copy && (!automation || holds_at(&st.doc, path));
+        if becomes_own || replaced && confirmed {
             st.note_merged_image(path, merged);
         }
     }
@@ -1651,8 +1652,10 @@ mod tests {
         assert_eq!(note(&mut app, "copy.psd", true, true, false), Some(false), "a copy elsewhere");
         assert_eq!(note(&mut app, "a.psd", true, true, false), Some(true), "a copy over the document's file");
         app.services.write_unconfirmed = true;
-        assert_eq!(note(&mut app, "b.psd", false, false, false), Some(true), "a download");
-        assert_eq!(note(&mut app, "b.psd", false, false, true), Some(false), "a scripted save is known to be done");
+        assert_eq!(note(&mut app, "a.psd", false, false, false), Some(true), "a download over the document's file");
+        assert_eq!(note(&mut app, "copy.psd", false, true, false), Some(true), "a copy as a download");
+        assert_eq!(note(&mut app, "a.psd", false, false, true), Some(false), "a scripted save is known to be done");
+        assert_eq!(note(&mut app, "b.psd", true, false, false), Some(true), "a download under a new name");
         assert_eq!(note(&mut app, "b.psb", false, false, false), None, "a PSB has no choice, also as a download");
         app.services.write_unconfirmed = false;
         assert_eq!(note(&mut app, "b.psd", true, false, false), Some(true));
@@ -1660,6 +1663,7 @@ mod tests {
         app.session.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 20})).unwrap();
         assert!(!photocraft_engine::file_cmds::holds_at(&app.session.active().unwrap().doc, "c.psd"));
         assert_eq!(note(&mut app, "c.psd", false, false, true), Some(true), "a scripted save that loses something");
+        assert_eq!(note(&mut app, "a.psd", false, false, true), Some(false), "the same over the document's file");
     }
 
     /// #28449: a plain Save writes the merged image the PSD has and leaves out one it lacks. Save As
@@ -1753,7 +1757,7 @@ mod tests {
                     menu("file.saveAs", json!({"path": "d.psd", "maximizeCompatibility": !preferred}))(app);
                 };
                 assert_eq!(save(&download), !preferred, "{case}: a download");
-                assert_eq!(save(&agent(None)), preferred, "{case}: nobody knows if it was kept, so the choice stays");
+                assert_eq!(save(&agent(None)), !preferred, "{case}: decides for the file the document is now");
                 assert_eq!(save(&agent(Some("e.psb"))), preferred, "{case}: a PSB follows the preference");
                 let other = |app: &mut PhotocraftApp| {
                     app.session.prefs.edit(|p| p.file_handling.maximize_psd_compatibility = if preferred { Ask::Never } else { Ask::Always });

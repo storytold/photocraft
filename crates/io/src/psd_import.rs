@@ -1687,7 +1687,8 @@ fn psd_to_document_global(
     let mut doc = Document::new("Untitled", Size::new(h.width, h.height), mode, depth);
     // A PSB saves by the preference: what the reference application does there is not known.
     if h.version == craft_psd::Version::Psd {
-        doc.file_encoding.psd_merged_image = file.has_real_merged_data();
+        // A file without layers holds only its merged image, whatever its flag says.
+        doc.file_encoding.psd_merged_image = file.has_real_merged_data().map(|real| real || file.layers().is_empty());
     }
     doc.mask_overlay = mask_overlay(file);
     let (damaged, pattern_error) = read_initial_metadata(file, &global, &mut doc, layered, multichannel, &mut warnings);

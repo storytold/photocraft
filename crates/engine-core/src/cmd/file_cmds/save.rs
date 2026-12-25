@@ -174,7 +174,8 @@ pub fn pcraft_full_composite_param(p: &Value, cmd: &str) -> Result<Option<bool>>
 }
 
 /// One save's Maximize Compatibility in `p` (`"maximizeCompatibility": bool`, Photoshop's checkbox
-/// when saving a PSD/PSB; absent or null: the File Handling preference decides). Anything else is
+/// when saving a PSD/PSB; absent or null: a plain Save keeps what the PSD has,
+/// otherwise the File Handling preference decides). Anything else is
 /// a bad parameter of command `cmd` (#8064).
 pub fn maximize_compatibility_param(p: &Value, cmd: &str) -> Result<Option<bool>> {
     match p.get("maximizeCompatibility") {
