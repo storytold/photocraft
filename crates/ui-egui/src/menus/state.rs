@@ -273,9 +273,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if crate::view_cmds::needs_document(id) && id != crate::canvas::compare_split::COMMAND {
         return app.session.active().is_some();
     }
-    // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
-    // preview the layer's pixels and can't open there yet (#10457).
-    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_can_open(app, id).is_err() {
+    // The full-window preview needs a readable source, which can be a mask on a layer without pixels.
+    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_source(app, id).is_err() {
         return false;
     }
     // Grid, Guides and Show Extras Options… are not `view_cmds::handles` ids (#18528).

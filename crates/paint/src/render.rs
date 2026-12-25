@@ -1817,6 +1817,17 @@ impl StrokeRenderer {
         if let Some(a) = a_idx {
             src[a] = b.color[3];
         }
+        // The brush colour as a fully covered pixel stores it, where that is not plain rounding (#28550).
+        let covered = (b.lab8_levels
+            && (fmt.mode, fmt.sample) == (ColorMode::Lab, SampleType::U8)
+            && b.mode == BlendMode::Normal
+            && b.color[3] >= 1.0
+            && !self.per_dab_color)
+            .then(|| {
+                let mut covered = src;
+                covered[..3].copy_from_slice(&photocraft_color::lab8::stored_samples([src[0], src[1], src[2]]));
+                covered
+            });
         // 8-bit targets: the pixels the stroke changes are dithered as they are quantised, so
         // soft, low-flow strokes don't band (see `dither8`). Aliased strokes (the Pencil, the
         // Eraser's Pencil and Block modes) paint every pixel by the same amount, so they have no
@@ -1924,6 +1935,7 @@ impl StrokeRenderer {
                                 px[a] = alpha;
                             }
                         } else if matches!(b.mode, BlendMode::Normal | BlendMode::Dissolve) {
+                            let src = covered.as_ref().filter(|_| k >= 1.0).unwrap_or(&src);
                             over_native(&fmt, px, &src[..n], k, lock_transparency);
                         } else {
                             let d = to_rgba(&fmt, px);
