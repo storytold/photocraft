@@ -1209,6 +1209,49 @@ fn postscript_name_of_a_variable_instance_lays_out_at_that_instance() {
     assert!((instance - explicit).abs() < 0.5, "{ps}: {instance} px, its axes: {explicit} px, default instance: {family} px");
 }
 
+/// #28577: a Cylinder's seven values survive the PSD descriptor, which then has no bend, and a
+/// click on the bent glyphs finds its place in the flat line. Values that describe no cylinder,
+/// or none a renderer can hold, draw the type flat.
+#[test]
+fn a_cylinder_round_trips_and_takes_clicks() {
+    use photocraft_doc::text::TextWarp;
+    let mut e = TextEngine::new();
+    let mut t = point("WARPED TEXT", 24.0);
+    t.transform = Affine::translate(20.0, 60.0);
+    let layout = e.layout(&t, 72.0);
+    let [x0, y0, x1, y1] = layout.bounds().unwrap().map(f64::from);
+    let cylinder = |values: Vec<f64>| Some(TextWarp { style: "warpCylinder".into(), horizontal: true, values, ..Default::default() });
+    t.warp = cylinder(vec![x0, y1, x1, y0, 0.5, 0.5, 0.9]);
+
+    let bytes = crate::psd::build_tysh(&t, 72.0, None).unwrap();
+    assert!(crate::psd::parse_tysh(&bytes).unwrap().warp.is_some_and(|w| w.get("warpValue").is_none()));
+    assert_eq!(crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap().warp, t.warp);
+
+    // Another style's seven values are not its own: it keeps its bend.
+    let arc = TextWarp { style: "warpArc".into(), value: 60.0, values: vec![1.0; 7], ..t.warp.clone().unwrap() };
+    let bytes = crate::psd::build_tysh(&TextLayer { warp: Some(arc.clone()), ..t.clone() }, 72.0, None).unwrap();
+    assert_eq!(crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap().warp, Some(TextWarp { values: vec![], ..arc }));
+
+    let warp = crate::render::layout_warp(&layout, t.warp.as_ref()).unwrap();
+    // Ink above and below the text box (a baseline shift) keeps its height.
+    let x = (x0 + x1) / 2.0;
+    let ys = [y0 - 60.0, y0 - 30.0, y0, y1, y1 + 30.0].map(|y| warp.apply(x, y).1);
+    assert!(ys.windows(2).all(|w| w[1] - w[0] > 10.0), "{ys:?}");
+    for f in [0.2, 0.5, 0.8] {
+        let (x, y) = (x0 + f * (x1 - x0), (y0 + y1) / 2.0);
+        let drawn = warp.apply(x, y);
+        let back = warp.unapply(drawn.0, drawn.1).unwrap();
+        assert!((back.0 - x).abs() < 0.1 && (back.1 - y).abs() < 0.1, "{back:?} vs {:?}", (x, y));
+    }
+
+    for bad in [vec![], vec![x1, y1, x0, y0, 0.5, 0.5, 0.9], vec![0.0, 1.0, 1e300, 0.0, 0.5, 0.5, 0.9], vec![f64::NAN; 7]] {
+        assert!(crate::render::layout_warp(&layout, cylinder(bad).as_ref()).is_none());
+    }
+    // The largest values still drawn must not blow up the raster.
+    t.warp = cylinder(vec![-1e7, 1e7, 1e7, -1e7, 1e7, 1e7, 1.0]);
+    let _ = e.render(&t, 72.0, PixelFormat::RGBA8);
+}
+
 #[test]
 fn warp_bends_rendered_text_and_outlines() {
     use photocraft_doc::text::TextWarp;
@@ -2307,7 +2350,14 @@ fn psd_round_trips_antialias_opentype_and_warp() {
     for aa in [AntiAlias::Windows, AntiAlias::WindowsLcd, AntiAlias::Crisp, AntiAlias::None] {
         let mut t = styled("1/2 Swash", style.clone());
         t.antialias = aa;
-        t.warp = Some(TextWarp { style: "warpFlag".into(), value: -35.0, horizontal_distortion: 10.0, vertical_distortion: 0.0, horizontal: false });
+        t.warp = Some(TextWarp {
+            style: "warpFlag".into(),
+            value: -35.0,
+            horizontal_distortion: 10.0,
+            vertical_distortion: 0.0,
+            horizontal: false,
+            ..Default::default()
+        });
         let bytes = crate::psd::build_tysh(&t, 72.0, None).unwrap();
         let back = crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap();
         assert_eq!(back.antialias, aa);
@@ -3476,7 +3526,14 @@ fn tysh_trailing_bounds_are_f32() {
     let plain = crate::psd::build_tysh(&point("Type", 20.0), 72.0, Some(ink)).unwrap();
     assert_eq!(tail(&plain), [0.0; 4]);
     let warped = TextLayer {
-        warp: Some(TextWarp { style: "warpArc".into(), value: 50.0, horizontal_distortion: 0.0, vertical_distortion: 0.0, horizontal: true }),
+        warp: Some(TextWarp {
+            style: "warpArc".into(),
+            value: 50.0,
+            horizontal_distortion: 0.0,
+            vertical_distortion: 0.0,
+            horizontal: true,
+            ..Default::default()
+        }),
         ..point("Type", 20.0)
     };
     let bytes = crate::psd::build_tysh(&warped, 72.0, Some(ink)).unwrap();
@@ -4180,7 +4237,14 @@ fn per_colour_passes_match_full_size_passes() {
             text: text.into(),
             runs: runs(true),
             transform: Affine::translate(10.0, 60.0),
-            warp: Some(TextWarp { style: "warpArc".into(), value: 40.0, horizontal_distortion: 0.0, vertical_distortion: 0.0, horizontal: true }),
+            warp: Some(TextWarp {
+                style: "warpArc".into(),
+                value: 40.0,
+                horizontal_distortion: 0.0,
+                vertical_distortion: 0.0,
+                horizontal: true,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     ];

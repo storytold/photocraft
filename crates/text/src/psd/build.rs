@@ -1481,12 +1481,18 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     write_dynamic(&mut text, layer.dynamic);
     let warp = match (&layer.warp, old.as_ref().and_then(|o| o.warp.clone())) {
         (Some(w), _) => Some(
-            Descriptor::new("warp")
-                .with("warpStyle", enumv("warpStyle", &w.style))
-                .with("warpValue", D::Double(f64::from(w.value)))
-                .with("warpPerspective", D::Double(f64::from(w.horizontal_distortion)))
-                .with("warpPerspectiveOther", D::Double(f64::from(w.vertical_distortion)))
-                .with("warpRotate", enumv("Ornt", if w.horizontal { "Hrzn" } else { "Vrtc" })),
+            // A Cylinder has its seven values in place of the bend (measured, #28577).
+            match w.values.as_slice() {
+                values if values.is_empty() || !crate::warp::is_cylinder(w) => {
+                    Descriptor::new("warp").with("warpStyle", enumv("warpStyle", &w.style)).with("warpValue", D::Double(f64::from(w.value)))
+                }
+                values => Descriptor::new("warp")
+                    .with("warpStyle", enumv("warpStyle", &w.style))
+                    .with("warpValues", D::List(values.iter().copied().map(D::Double).collect())),
+            }
+            .with("warpPerspective", D::Double(f64::from(w.horizontal_distortion)))
+            .with("warpPerspectiveOther", D::Double(f64::from(w.vertical_distortion)))
+            .with("warpRotate", enumv("Ornt", if w.horizontal { "Hrzn" } else { "Vrtc" })),
         ),
         (None, Some(old)) if enum_value(&old, "warpStyle").as_deref() == Some("warpNone") => Some(old),
         _ => None,
