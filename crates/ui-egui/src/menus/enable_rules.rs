@@ -173,6 +173,10 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
+        // The menu adds a vector mask only where there is none; it never replaces one (#30650).
+        "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath" | "layer.vectorMask.add" | "layer.vectorMask.fromPath" => {
+            l.vector_mask.is_some()
+        }
         // The four Combine Shapes operations are judged on the whole selection in [`disabled`] (#18450); Merge Shape
         // Components acts on one shape layer's own components, so the active layer decides it.
         _ => id == "layer.combineShapes.mergeShapeComponents" && !matches!(c, LayerContent::Shape(_)),
@@ -969,6 +973,10 @@ mod fill_several_layers_greyed_tests;
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_add_enabled_tests.rs"]
+mod vector_mask_add_enabled_tests;
 
 #[cfg(test)]
 #[path = "transform_hidden_layer_enabled_tests.rs"]
