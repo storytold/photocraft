@@ -29,6 +29,11 @@ impl Kind {
     fn name(self) -> &'static str {
         if self.paragraph() { "paragraph" } else { "character" }
     }
+
+    /// The panel that lists the style.
+    pub(crate) fn panel(self) -> &'static str {
+        if self.paragraph() { "paragraphStyles" } else { "characterStyles" }
+    }
 }
 
 /// What the open picker is bound to: the document and revision it opened on, the style, the style's colour and the
@@ -37,7 +42,7 @@ impl Kind {
 pub(crate) struct Target {
     document: DocId,
     revision: u64,
-    kind: Kind,
+    pub(crate) kind: Kind,
     id: u32,
     color: Srgba,
     domain: PickerDomain,

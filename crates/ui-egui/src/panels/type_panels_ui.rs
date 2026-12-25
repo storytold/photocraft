@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+pub(crate) mod character_styles_load;
 pub(crate) mod color_picker;
 pub(crate) mod glyphs;
 pub(crate) mod options_dialog;
@@ -64,6 +65,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         let all_layers = params.get("allLayers").and_then(Value::as_bool).or(last).unwrap_or(true);
         return Some(open_spelling(app, all_layers));
     }
+    if let Some(result) = character_styles_load::menu(app, id, params) {
+        return Some(result);
+    }
     let paragraph = match id {
         "type.panels.characterStyles" | "window.panel.characterStyles" => false,
         "type.panels.paragraphStyles" | "window.panel.paragraphStyles" => true,
@@ -77,7 +81,11 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             Ok(json!({ "visible": visible, "dialog": dialog.value().to_string() }))
         }));
     }
-    app.ui.type_panels.options = Some((paragraph, style as u32));
+    let known = |id: &u32| app.session.active().is_some_and(|st| st.doc.text_styles.para_style(*id).is_some());
+    let Some(style) = u32::try_from(style).ok().filter(known) else {
+        return Some(Err("no such paragraph style".into()));
+    };
+    app.ui.type_panels.options = Some((paragraph, style));
     Some(crate::panel_docking::show_panel(app, "paragraphStyles", Some(true)).map(|visible| json!({ "visible": visible })))
 }
 
