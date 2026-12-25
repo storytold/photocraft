@@ -58,6 +58,18 @@ fn a_radius_out_of_range_runs_as_the_closest_allowed_one() {
 }
 
 #[test]
+fn a_new_smart_filter_holds_the_radius_that_runs() {
+    for (preserve, given, stored) in [("squareness", json!(600), json!(500.0)), ("squareness", json!(0.4), json!(1.0)), ("roundness", json!(0.4), json!(0.4))] {
+        let mut s = session(8);
+        s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+        s.execute(ID, json!({"radius": given, "preserve": preserve})).unwrap();
+        let st = s.active().unwrap();
+        let photocraft_doc::LayerContent::Smart(smart) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+        assert_eq!(smart.smart_filters[0].params["radius"], stored, "{preserve}, {given}");
+    }
+}
+
+#[test]
 fn squareness_rounds_half_up_and_starts_at_one() {
     let plain = |radius: f64| run(false, "squareness", &json!(radius)).1;
     let whole = [1.0, 2.0, 3.0].map(plain);

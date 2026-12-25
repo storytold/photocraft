@@ -49,6 +49,12 @@ fn preserve(p: &Value) -> Preserve {
     if s(p, "preserve", "squareness") == "roundness" { Preserve::Roundness } else { Preserve::Squareness }
 }
 
+/// The radius Minimum runs with: up to 500 (#30894), and at least 0.2, or 1 for Squareness, which counts whole pixels (#30889).
+fn minimum_radius(p: &Value) -> f64 {
+    let smallest = if preserve(p) == Preserve::Squareness { 1.0 } else { 0.2 };
+    p.get("radius").and_then(Value::as_f64).unwrap_or(1.0).clamp(smallest, 500.0)
+}
+
 /// One-step presets (no dialog): the history step they record (their own name, not the generic
 /// algorithm's) and the fixed parameters, tuned to match the reference app's fixed-strength filters.
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
@@ -144,12 +150,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.noise.dustAndScratches" => {
             FilterParams::DustAndScratches { radius: f(p, "radius", 1.0).clamp(1.0, 500.0), threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0) }
         }
-        "filter.other.minimum" => {
-            let preserve = preserve(p);
-            // Squareness counts whole pixels, and 1 is its smallest radius (#30889).
-            let smallest = if preserve == Preserve::Squareness { 1.0 } else { 0.2 };
-            FilterParams::Minimum { radius: f(p, "radius", 1.0).clamp(smallest, 500.0), preserve }
-        }
+        "filter.other.minimum" => FilterParams::Minimum { radius: minimum_radius(p) as f32, preserve: preserve(p) },
         "filter.other.maximum" => FilterParams::Maximum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
         "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
@@ -508,6 +509,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
+        // A new smart filter holds the radius that runs, not one out of range (#30894).
+        if id == "filter.other.minimum" && m.get("radius").and_then(Value::as_f64).is_some_and(|asked| asked != minimum_radius(p)) {
+            m.insert("radius".into(), json!(minimum_radius(p)));
+        }
     }
     let colors = crate::color_channels::target(s, p)?;
     if id == "filter.pixelate.crystallize" {
