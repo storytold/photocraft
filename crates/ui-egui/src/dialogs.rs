@@ -1192,6 +1192,8 @@ pub(crate) mod move_background_prompt;
 mod new_brush_sampled_name_tests;
 #[cfg(test)]
 mod new_brush_empty_name_tests;
+#[cfg(test)]
+mod new_brush_name_counter_tests;
 pub mod new_doc_ui;
 #[cfg(test)]
 mod new_document_resolution_units_tests;
