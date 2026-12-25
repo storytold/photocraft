@@ -177,7 +177,7 @@ impl Method {
     }
 
     /// Its four-character code in a PSD gradient (`None` for Classic, which older blocks imply).
-    /// Stripes has no known code, so a file keeps it as Classic.
+    /// Stripes has no known code either, so a PSD saves its render stops, not its record ([`psd_source`]).
     pub(crate) fn code(self) -> Option<&'static [u8; 4]> {
         match self {
             Method::Classic | Method::Stripes => None,
@@ -257,6 +257,23 @@ pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolatio
         && same_stops(&bake_interpolation(src), stops)
         && opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity)
         && colour_alpha_round_trips(src)
+}
+
+/// The kept gradient a PSD writer saves in place of the render stops: `src` while they are still it baked
+/// ([`interpolation_matches`]). Never Stripes: it has no PSD code, so its record would reopen as a Classic ramp.
+pub(crate) fn psd_source<'a>(
+    src: Option<&'a photocraft_doc::effects::GradientInterpolation>,
+    stops: &[(f32, Color)],
+    opacity: &[(f32, f32)],
+) -> Option<&'a photocraft_doc::effects::GradientInterpolation> {
+    src.filter(|src| interpolation_method(src) != Some(Method::Stripes) && interpolation_matches(src, stops, opacity))
+}
+
+/// A stop location in a PSD's 4096ths. A stop before the end stays before it: rounding a Stripes gradient's last step
+/// (at [`STRIPE_STEP`] before the end) up onto the end would lose its last colour.
+pub(crate) fn psd_location(t: f32) -> i32 {
+    let at = (t * 4096.0).round() as i32;
+    if t < 1.0 { at.min(4095) } else { at }
 }
 
 /// Whether the alpha of `src`'s stop colours survives a save under the kept record: without opacity stops of its own,

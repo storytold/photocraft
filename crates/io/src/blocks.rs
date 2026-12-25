@@ -433,7 +433,7 @@ fn gradient_desc_parts(stops: &[(f32, Color)], mids: &[f32], op: &[(f32, f32)], 
                 Descriptor::new("Clrt")
                     .with("Clr ", Value::Descriptor(color_to_desc(c)))
                     .with("Type", Value::Enumerated { type_id: Id::new("Clry"), value: Id::new("UsrS") })
-                    .with("Lctn", Value::Integer((t * 4096.0).round() as i32))
+                    .with("Lctn", Value::Integer(crate::gradient_bake::psd_location(*t)))
                     .with("Mdpn", Value::Integer((mid.clamp(0.05, 0.95) * 100.0).round() as i32)),
             )
         })
@@ -445,7 +445,7 @@ fn gradient_desc_parts(stops: &[(f32, Color)], mids: &[f32], op: &[(f32, f32)], 
             Value::Descriptor(
                 Descriptor::new("TrnS")
                     .with("Opct", Value::UnitFloat { unit: *b"#Prc", value: f64::from(a * 100.0) })
-                    .with("Lctn", Value::Integer((t * 4096.0).round() as i32))
+                    .with("Lctn", Value::Integer(crate::gradient_bake::psd_location(*t)))
                     .with("Mdpn", Value::Integer((mid_of(op_mids, i).clamp(0.05, 0.95) * 100.0).round() as i32)),
             )
         })
@@ -619,8 +619,8 @@ pub fn fill_to_desc(f: &Fill) -> ([u8; 4], Descriptor) {
             if ratio != 1.0 {
                 d = d.with("gradientAspectRatio", Value::Double(f64::from(ratio)));
             }
-            // Photoshop's own gradient while the render stops are still it baked (#13557).
-            match interpolation.as_ref().filter(|src| crate::gradient_bake::interpolation_matches(src, stops, opacity_stops)) {
+            // Photoshop's own gradient while the render stops are still it baked (#13557), except Stripes.
+            match crate::gradient_bake::psd_source(interpolation.as_deref(), stops, opacity_stops) {
                 Some(src) => {
                     d = d
                         .with("Grad", Value::Descriptor(gradient_desc_source(src, opacity_stops)))

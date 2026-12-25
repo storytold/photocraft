@@ -443,7 +443,7 @@ fn write_grdm(stops: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, method: crat
     put16(&mut v, stops.len().min(usize::from(u16::MAX)) as u16);
     for (k, (t, c)) in stops.iter().take(usize::from(u16::MAX)).enumerate() {
         let mid = k.checked_sub(1).and_then(|s| mids.get(s)).copied().filter(|m| m.is_finite()).map_or(50, |m| (m.clamp(0.05, 0.95) * 100.0).round() as u32);
-        v.extend_from_slice(&((t.clamp(0.0, 1.0) * 4096.0).round() as u32).to_be_bytes());
+        v.extend_from_slice(&crate::gradient_bake::psd_location(t.clamp(0.0, 1.0)).to_be_bytes());
         v.extend_from_slice(&mid.to_be_bytes());
         put16(&mut v, 0);
         for x in c {
@@ -874,7 +874,10 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::ColorLookup { name, lut, size, dither, source, .. } => {
             return block(b"clrL", encode::color_lookup(name, lut.as_deref().map(Vec::as_slice), *size, *dither, source.as_ref()));
         }
-        Adjustment::GradientMap { source: Some(src), reverse, dither, .. } if src.stops.len() >= 2 => {
+        // Stripes has no PSD code: its render stops are saved below, so it doesn't reopen as a Classic ramp.
+        Adjustment::GradientMap { source: Some(src), reverse, dither, .. }
+            if src.stops.len() >= 2 && crate::gradient_bake::Method::from_name(&src.method) != Some(crate::gradient_bake::Method::Stripes) =>
+        {
             // Photoshop's own gradient, as its editor holds it, rather than the dense baked stops (#8351).
             let mut stops = src.stops.clone();
             stops.sort_by(|a, b| a.0.total_cmp(&b.0));
