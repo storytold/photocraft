@@ -296,9 +296,10 @@ fn keeps_size_for(ctx: &egui::Context, window: u64, zoom: f32) -> bool {
     })
 }
 
-/// A Zoom All Windows click zooms without resizing any floating window, the clicked one included, although Resize
-/// Windows to Fit is on (#27192). Each window forgets it once that zoom has landed ([`keeps_size_for`]); windows a
-/// full-screen mode hides draw no zoom and would keep it for a later one, so they take none.
+/// A zoom that Zoom All Windows shares with the other views resizes no floating window, the pressed one included,
+/// although Resize Windows to Fit is on (#27192). Each window forgets it once that zoom has landed
+/// ([`keeps_size_for`]); windows a full-screen mode hides draw no zoom and would keep it for a later one, so they take
+/// none.
 pub(super) fn keep_sizes_for_this_zoom(app: &PhotocraftApp) {
     if full_screen_shows_active(app) {
         return;
@@ -617,6 +618,11 @@ pub(crate) fn close_view(app: &mut PhotocraftApp, key: ViewKey) -> bool {
         return false;
     }
     let Some(other) = views.iter().copied().find(|k| *k != key) else { return false };
+    // A gesture on the view ends while its canvas is still there, so what it moved elsewhere goes back.
+    if let Some(host) = host_of(app, key) {
+        let ctx = app.ctx().clone();
+        super::tools::cancel_canvas_gesture(app, &ctx, host);
+    }
     if app.ui.extra_views.front(key.doc) == key {
         make_front(app, other);
     }

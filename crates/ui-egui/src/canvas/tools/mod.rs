@@ -17,6 +17,8 @@ mod scrollbar_hover;
 pub(crate) mod selection;
 
 #[cfg(test)]
+mod hand_zoom_scrubby_off_tests;
+#[cfg(test)]
 mod momentary_zoom_other_tile_tests;
 #[cfg(test)]
 mod momentary_zoom_scrubby_tests;
@@ -130,6 +132,11 @@ pub(crate) struct CanvasTools {
     /// Secondary angles before their first shared update, keyed by document identity. Keep these through an option
     /// change so cancelling a live drag can still undo its earlier updates without changing any other camera state.
     rotation_before: HashMap<photocraft_doc::DocId, f32>,
+    /// The zooms from before the scrub the other views follow (Zoom All Windows).
+    zoom_before: Option<zoom_all_windows::Before>,
+    /// Whether a zoom rectangle of the Zoom that the selected Hand's keys lend fills the view. Set at each pass with no
+    /// gesture: a key that goes up or down during the drag changes nothing.
+    lent_rectangle_fills: bool,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -168,6 +175,8 @@ impl Default for CanvasTools {
             inactive_eyedropper_from: None,
             activating_press: None,
             rotation_before: HashMap::new(),
+            zoom_before: None,
+            lent_rectangle_fills: false,
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
@@ -1030,21 +1039,37 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // and an actual held Space command still routes independently inside Momentary.
     let hand_hud_press =
         primary && tool == Tool::Hand && out.press.phase.start().is_some_and(|start| color_hud_press(tool, start.button, out.press.mods).is_some());
-    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press);
+    let hand_zooms = tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press;
+    tools.momentary.hand_selected(hand_zooms);
     let mut momentary_navigation = navigation;
     if !app.ui.tool_options.zoom_scrubby {
         let mods = pointer::mods(&ctx);
+        let held = tools.momentary.held();
         // Use the same held Space and modifiers as ToolHost. ZoomDrag keeps this choice from the pointer press.
-        if (mods.cmd || mods.ctrl) && !mods.alt && tools.momentary.held() != Some(MomentaryCommands::ZoomOut) && keys::held(&ctx).contains(&Key::Space) {
+        let draws = if keys::held(&ctx).contains(&Key::Space) {
+            (mods.cmd || mods.ctrl) && !mods.alt && held != Some(MomentaryCommands::ZoomOut)
+        } else {
+            // The selected Hand's own zoom, with no key held: Cmd draws the rectangle, Alt steps out on release.
+            hand_zooms && held.is_none()
+        };
+        if draws {
             momentary_navigation.scrubby_zoom = false;
         }
     }
+    // With Zoom All Windows a zoom rectangle fills the view, as with Shift. A Zoom held by its own keys keeps fitting.
+    let zoom_all = app.ui.tool_options.zoom_all_windows;
+    // Another tile's pass shares the set, so the gesture can be on any canvas.
+    if !tools.gesture_on.is_some_and(|(_, on)| ToolHost::in_gesture(&ctx, on.canvas_id())) {
+        tools.lent_rectangle_fills = zoom_all && hand_zooms && tools.momentary.held().is_none() && !keys::held(&ctx).contains(&Key::Space);
+    }
+    momentary_navigation.zoom_rectangle_fills = tools.lent_rectangle_fills;
     tools.momentary.set_options(momentary_navigation);
     tools.hand.options = navigation;
     // The selected Zoom tool has its own direction and uses the option even without a held Space.
     tools.zoom.out = !app.ui.tool_options.zoom_in && !crate::spring_tools::holds(app, Tool::Zoom);
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
+    tools.zoom.options.zoom_rectangle_fills = zoom_all && !crate::spring_tools::holds(app, Tool::Zoom);
     // At the minimum, a zoom-out click steps up once and the next one returns. Only the selected tool's clicks do:
     // View > Zoom Out and the held-key zooms keep stopping at the minimum.
     tools.zoom.options.zoom_out_click_toggles_minimum = true;
@@ -1178,7 +1203,7 @@ pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) ->
 }
 
 /// What the app does with a finished pass of the host: each family takes its gesture's events (the painting family
-/// first, so a fed stroke shows in the pass's picture), and a pan or a Zoom click follows into the other windows when
+/// first, so a fed stroke shows in the pass's picture), and a pan or a zoom follows into the other views when
 /// Scroll All Windows or Zoom All Windows asks.
 pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
     super::paint_tool::drain(app, &mut tools.paint, host.is_primary(app));
@@ -1207,9 +1232,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     if let Some(pan) = response.pan {
         scroll_all_windows::follow(app, source, pan);
     }
-    if let Some(step) = response.zoom_step {
-        zoom_all_windows::follow(app, source, step);
-    }
+    zoom_all_windows::follow(app, &mut tools.zoom_before, source, response);
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
 }
@@ -1277,12 +1300,21 @@ pub(crate) fn tool_changed(app: &mut PhotocraftApp, ctx: &egui::Context, host: C
         tool_host.cancel(ctx, id, selected, CancelReason::HostChanged)
     });
     follow_rotation_gesture(app, &mut tools, &response);
+    zoom_all_windows::end_cancelled(app, &mut tools.zoom_before, &response);
     app.canvas_tools = tools;
 }
 
 /// Cancels the gesture that belongs to `doc`, using its original canvas even if the document has closed.
 pub(crate) fn cancel_document_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId) {
     let Some((_, host)) = app.canvas_tools.gesture_on.filter(|(owner, _)| *owner == doc.0) else { return };
+    cancel_canvas_gesture(app, ctx, host);
+}
+
+/// Cancels the gesture that runs on the canvas `host`, for a view about to close.
+pub(crate) fn cancel_canvas_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, host: CanvasHost) {
+    if app.canvas_tools.gesture_on.is_none_or(|(_, on)| on != host) {
+        return;
+    }
     app.canvas_tools.gesture_on = None;
     app.canvas_tools.inactive_eyedropper_from = None;
     if ToolHost::in_gesture(ctx, host.canvas_id()) {
