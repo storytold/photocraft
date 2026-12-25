@@ -32,6 +32,7 @@ const TABLES: &[Table] = &[
     ("layer_style", crate::layer_style::specs),
     ("contour_lib_cmds", crate::contour_lib_cmds::specs),
     ("layer_list_cmds", crate::layer_list_cmds::specs),
+    ("layout_check_cmds", crate::layout_check_cmds::specs),
     ("filters", crate::filters::specs),
     ("filters_ext", crate::filters_ext::specs),
     ("filter_layer", crate::filter_layer::specs),
