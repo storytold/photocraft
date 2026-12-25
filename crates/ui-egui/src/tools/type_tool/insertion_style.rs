@@ -429,6 +429,7 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
         app.ui.status_error = true;
         return false;
     }
+    super::edit_marks::text_changed(app);
     if kind == EditKind::Pasted {
         super::editing::name_edit_history(app);
     }

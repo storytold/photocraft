@@ -76,6 +76,8 @@ pub(crate) struct TypeState {
     /// Spell check as you type (`spell_underline`): the misspelled words of the edited text, the words Ignore All
     /// took this run, and the notice for languages without a dictionary.
     pub(super) spell: super::spell_underline::SpellState,
+    /// The selection highlight and the line under the text that View › Extras hid in the open edit (`edit_marks`).
+    pub(super) hidden_marks: Option<super::edit_marks::HiddenMarks>,
 }
 
 /// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop),

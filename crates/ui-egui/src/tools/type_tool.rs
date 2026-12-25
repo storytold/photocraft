@@ -18,6 +18,7 @@ pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
 mod dynamic_text;
+pub(crate) mod edit_marks;
 pub mod edit_steps;
 mod editing;
 mod fonts;

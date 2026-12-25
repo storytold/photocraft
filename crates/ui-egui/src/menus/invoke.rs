@@ -479,6 +479,10 @@ fn invoke_shell_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if let Some(r) = crate::file_ui::invoke(app, ctx, id, params) {
         return Some(r);
     }
+    // While editing type, View › Extras hides the text's selection highlight and line instead (#28589).
+    if let Some(r) = crate::type_tool::edit_marks::intercept(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::view_cmds::invoke(app, ctx, id, params) {
         return Some(r);
     }

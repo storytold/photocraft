@@ -20,12 +20,19 @@ pub(crate) struct LayerHost<'a> {
     app: &'a mut PhotocraftApp,
     layer: LayerId,
     copied: bool,
+    /// The canvas editor draws through this host: a hidden highlight (`edit_marks`) gives no quads.
+    draws_marks: bool,
 }
 
 impl<'a> LayerHost<'a> {
     /// The host of `layer` in the active document.
     pub(crate) fn new(app: &'a mut PhotocraftApp, layer: LayerId) -> Self {
-        Self { app, layer, copied: false }
+        Self { app, layer, copied: false, draws_marks: false }
+    }
+
+    /// The host the canvas editor draws the open edit through.
+    pub(super) fn for_editor(app: &'a mut PhotocraftApp, layer: LayerId) -> Self {
+        Self { draws_marks: true, ..Self::new(app, layer) }
     }
 
     /// The shared editor queues plain text for egui after calling copy_html. Publish that
@@ -304,6 +311,9 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn selection_quads(&mut self, range: Range<usize>) -> Vec<[Point; 4]> {
+        if self.draws_marks && super::edit_marks::highlight_hidden(self.app, range.start, range.end) {
+            return Vec::new();
+        }
         let Some(g) = self.laid_out() else { return Vec::new() };
         let (a, b) = (byte_of(&g.text, range.start), byte_of(&g.text, range.end));
         let mut out = Vec::new();
