@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::Tool;
-use super::brush_refusal_alert_tests::{active, alerts, app, steps, stroke};
+use super::brush_refusal_alert_tests::{active, alerts, app, refused, steps, stroke};
 use crate::canvas::{ToolEvent, tool_event};
 use crate::control::{ControlRequest, Reply, handle};
 
@@ -46,6 +46,20 @@ fn blur_refuses_unpaintable_layers_on_press() {
         assert_eq!(call("ui.dialog.confirm", json!({"dialog": dialog["id"]}))["ok"], true);
         assert!(alerts(&app).is_empty(), "OK should close the alert");
     }
+}
+
+/// #33407: with two layers selected the press blurred the active one without a word.
+#[test]
+fn blur_refuses_two_selected_layers() {
+    let mut app = app(Tool::Blur);
+    let first = active(&app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    let second = active(&app);
+    app.run("layer.select", json!({"layers": [second, first]})).unwrap();
+    app.sync_views();
+    let doc = Arc::clone(&app.session.active().unwrap().doc);
+    refused(&mut app, "Could not use the blur tool because more than one layer is selected.");
+    assert!(Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "no layer changed");
 }
 
 #[test]
