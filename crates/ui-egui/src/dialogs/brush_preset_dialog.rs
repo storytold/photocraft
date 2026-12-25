@@ -303,6 +303,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     let outcome = app.run("brush.presets.save", p);
     if outcome.is_ok() {
         remember_boxes(app, f);
+        crate::brush_picker::reveal_current(app);
     }
     super::alerts::report(app, outcome);
 }
