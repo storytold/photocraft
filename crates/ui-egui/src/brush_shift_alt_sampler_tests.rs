@@ -60,7 +60,10 @@ fn shift_alt_click_adds_a_sampler_with_every_alt_eyedropper_tool() {
         assert_eq!(steps(&app), before + 1, "{tool:?}: one sampler History step");
         let state = app.session.active().unwrap();
         assert_eq!(state.history.undo_label(), Some("New Color Sampler"), "{tool:?}");
-        assert_eq!(state.doc.as_ref(), document.as_ref(), "{tool:?}: nothing painted");
+        // The document holds the new point (#11742) and is otherwise the one from before.
+        let mut unpainted = document.as_ref().clone();
+        unpainted.color_samplers = state.color_samplers.clone();
+        assert_eq!(state.doc.as_ref(), &unpainted, "{tool:?}: nothing painted");
         app.run("edit.undo", json!({})).unwrap();
         assert!(samplers(&mut app).is_empty(), "{tool:?}: undo removes the sampler");
     }
