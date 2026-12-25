@@ -20,7 +20,9 @@ use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, snap_black_white, table_color};
+use crate::pixel_fill::{
+    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, lab8_source, snap_black_white, table_color,
+};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -422,7 +424,7 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             if let Some(paint) = how.alpha_paint {
                 return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
             }
-            let lab8 = lab8_source(surf, source, how);
+            let lab8 = lab8_source(surf, source, how.mode, how.opacity);
             blend_into(
                 surf,
                 area,
@@ -441,19 +443,6 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
         })
     })?;
     Ok(())
-}
-
-/// One colour at 100 % in Normal mode over an 8-bit Lab target, whose covered pixels store it by a rule of their own
-/// (#28550). Partial opacity and the other modes were not measured.
-fn lab8_source(surf: &photocraft_raster::Surface, source: &Source, how: &How) -> Option<Source<'static>> {
-    let fmt = surf.format();
-    if (fmt.mode, fmt.sample) != (ColorMode::Lab, SampleType::U8) || how.mode != BlendMode::Normal || how.opacity < 1.0 {
-        return None;
-    }
-    match source {
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if c[3] >= 1.0 => Some(Source::Lab8(*c)),
-        _ => None,
-    }
 }
 
 /// The colour table a fill on `p`'s target must stay inside: an Indexed Color document's, when the
