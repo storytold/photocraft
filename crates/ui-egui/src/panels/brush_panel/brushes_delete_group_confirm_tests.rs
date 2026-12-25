@@ -75,6 +75,33 @@ fn confirming_after_a_preset_change_does_not_delete_the_changed_group() {
     assert!(h.state().ui.status_error);
 }
 
+/// The panel's selection names a preset by name and occurrence: once its folder or group is deleted, a preset of the same
+/// name elsewhere must not take it over (#28236).
+#[test]
+fn deleting_the_folder_or_group_of_the_selected_preset_gives_the_outline_back() {
+    for folder in [vec!["Dry".to_owned()], Vec::new()] {
+        let mut app = app();
+        let mut presets = app.session.tools.presets.to_vec();
+        presets[0].folder = vec!["Dry".into()];
+        presets.push(BrushPreset { group: "Dry Media".into(), folder: Vec::new(), ..presets[0].clone() });
+        *app.session.tools.presets = Arc::new(presets);
+        app.run("tools.setBrush", json!({"preset": "Pencil"})).unwrap();
+        let mut h = app_harness(app);
+        let app = h.state_mut();
+        let current = current_key(&app.session.tools);
+        app.ui.brushes_selection = Some((current.clone(), Selection::single(BrushKey::preset("Ink", 0))));
+        let prompts = folder.is_empty();
+        apply_event(app, PresetEvent::Delete(BrushKey::Folder { group: "Kit".into(), folder }), &[]).unwrap();
+        h.run_steps(4);
+        if prompts {
+            tap(&mut h, Key::Enter, Modifiers::NONE);
+        }
+        let left: &[&str] = if prompts { &["Pencil", "Ink"] } else { &["Chalk", "Pencil", "Ink"] };
+        assert_eq!(names(h.state()), left);
+        assert_eq!(panel_selection(h.state()).items, Vec::from_iter(current), "the current preset, not the other Ink");
+    }
+}
+
 #[test]
 fn engine_execute_still_deletes_the_group_immediately() {
     let mut app = app();

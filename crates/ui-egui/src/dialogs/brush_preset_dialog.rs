@@ -4,15 +4,16 @@
 //! Nothing is saved until OK.
 use craft::draw::ui::brush_presets::tip_thumb_scale;
 use craft::ui::contract::Bind;
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{Alert, DialogId};
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::runtime::env::Label;
 use egui::{Color32, pos2, vec2};
 use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::brush_panel::brushes::{BrushKey, last_in_group, loaded_current_key};
 use crate::dialogs::params;
 use crate::state::Tool;
 use crate::theme::Tokens;
@@ -58,9 +59,9 @@ fn same_tip(a: &BrushSettings, b: &BrushSettings) -> bool {
 }
 
 /// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name, the
-/// brush's size in px and the first free number ("Hard Round 40 1"), so OK never overwrites a
-/// preset. It comes from the brush's tip and size, whether or not the brush was picked from a
-/// preset, so saving again suggests "Hard Round 40 2" (#20457).
+/// brush's size in px and the first free number ("Hard Round 40 1"), so names only
+/// repeat when the user types one in use. It comes from the brush's tip and size, whether or not
+/// the brush was picked from a preset, so saving again suggests "Hard Round 40 2" (#20457).
 pub fn suggested_name(presets: &[BrushPreset], brush: &BrushSettings) -> String {
     let tip = tip_name(presets, brush);
     let size = brush.size.round() as i64;
@@ -125,28 +126,30 @@ fn offers_color(tool: Tool) -> bool {
     )
 }
 
-fn preset_names(app: &PhotocraftApp) -> Vec<String> {
-    app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
+/// Open the dialog for the tool's brush, or for `brush` (the Brush Settings panel's copy, which
+/// may be ahead of the tool's by a frame). The preset goes after the current one. Returns the dialog's id.
+pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
+    let current = loaded_current_key(&app.session.tools);
+    open_at(app, brush, current)
 }
 
-/// Open the dialog for the tool's brush, or for `brush` (the Brush Settings panel's copy, which
-/// may be ahead of the tool's by a frame). Returns the dialog's id.
-pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
+/// [`open`] with the row the new preset goes after, or the group it goes into; `None` for the end of the list (#28236).
+pub(crate) fn open_at(app: &mut PhotocraftApp, brush: Option<&BrushSettings>, place: Option<BrushKey>) -> DialogId {
     let tools = &app.session.tools;
-    let names = preset_names(app);
     let with_color = offers_color(app.ui.tool);
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
     // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
     // ahead of the tool's brush by a frame.
     let suggested = suggested_name(&tools.presets, &shown);
-    let captured = match brush.and_then(|b| serde_json::to_value(b).ok()) {
-        Some(b) => json!({ "brush": b }),
-        None => Value::Null,
-    };
+    let mut captured = json!({ "place": place });
+    if let Some(b) = brush.and_then(|b| serde_json::to_value(b).ok()) {
+        captured["brush"] = b;
+    }
     params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         // Before the first pass opens the values the name is the suggestion.
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.trim().to_string() };
-        let why = problem(&names, &typed);
+        // OK stays clickable without a name: `check` then says that one is needed (#28231).
+        let why = if typed.trim().is_empty() { None } else { problem(&typed) };
         let tip = shown.clone();
         // As the reference leaves the boxes (#19843): Capture Brush Size off, Include Tool Settings on.
         let mut rows = vec![
@@ -200,14 +203,12 @@ fn name(f: &DialogFields) -> &str {
     f.text("name").unwrap_or("").trim()
 }
 
-/// Why OK is greyed out, if it is.
-fn problem(names: &[String], typed: &str) -> Option<&'static str> {
+/// Why OK is refused, if it is. A name in use is fine: OK adds another preset of that name (#28233).
+fn problem(typed: &str) -> Option<&'static str> {
     if typed.trim().is_empty() {
         Some(tl!("Enter a name for the brush preset"))
     } else if !brush_name_fits(typed) {
         Some(tl!(BRUSH_NAME_TOO_LONG))
-    } else if taken(names.iter().map(String::as_str), typed) {
-        Some(tl!("A brush preset with this name already exists"))
     } else {
         None
     }
@@ -224,7 +225,11 @@ fn pending_brush(app: &PhotocraftApp) -> Result<BrushSettings, String> {
 /// Refuses an OK that `brush.presets.save` would refuse, so the dialog stays open with the reason and keeps the name,
 /// the boxes and the supplied brush for a correction. The form closes only once the preset can be saved.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    if let Some(why) = problem(&preset_names(app), name(&result.fields)) {
+    let typed = name(&result.fields);
+    if let Some(why) = problem(typed) {
+        if typed.is_empty() {
+            super::alerts::show(app, Alert::new(tl!("New Brush"), why));
+        }
         return Err(Label::from(why));
     }
     let brush = pending_brush(app).map_err(Label::from)?;
@@ -234,7 +239,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 /// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
-    if let Some(why) = problem(&preset_names(app), name(f)) {
+    if let Some(why) = problem(name(f)) {
         return super::alerts::report(app, Err(why.into()));
     }
     let tool_settings = on(f, "toolSettings");
@@ -243,12 +248,36 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         "captureSize": on(f, "captureSize"),
         "toolSettings": tool_settings,
         "color": tool_settings && on(f, "color"),
+        "newPreset": true,
     });
-    let brush = params::captured(app, KEY)["brush"].clone();
-    if brush != Value::Null {
-        p["brush"] = brush;
+    let captured = params::captured(app, KEY);
+    if let Some(brush) = captured.get("brush").filter(|v| v.is_object()) {
+        p["brush"] = brush.clone();
+    }
+    match serde_json::from_value(captured["place"].clone()) {
+        // The group row names the group as its first preset stores it; the engine puts the new one after the last preset
+        // stored under the name it is given, so it gets that of the last preset the row shows. A group or folder emptied
+        // while the dialog was open is no place: the new one goes to the end, and does not bring the group back.
+        Ok(Some(BrushKey::Folder { group, folder })) => {
+            if let Some(last) = last_in_group(&app.session.tools.presets, &group, &folder) {
+                p["group"] = json!(last.group);
+                p["folder"] = json!(folder);
+            }
+        }
+        // A preset deleted while the dialog was open is no place: the new one goes to the end.
+        Ok(Some(key)) if key.preset_in(&app.session.tools.presets).is_some() => {
+            if let Some((name, nth)) = key.preset_name() {
+                p["after"] = json!(name);
+                p["afterOccurrence"] = json!(nth);
+            }
+        }
+        _ => {}
     }
     let outcome = app.run("brush.presets.save", p);
+    if outcome.is_ok() {
+        // The new preset is the current one: the Brushes panel shows it, not the row it was made from.
+        crate::brush_panel::brushes::reset_selection(app);
+    }
     super::alerts::report(app, outcome);
 }
 

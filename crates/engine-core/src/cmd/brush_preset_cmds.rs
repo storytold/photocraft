@@ -42,7 +42,7 @@ fn text(p: &Value, k: &str, cmd: &str) -> Result<String> {
 }
 
 /// A group name param: may be empty (the ungrouped presets), never absurdly long.
-fn group_param(p: &Value, k: &str, cmd: &str) -> Result<Option<String>> {
+pub fn group_param(p: &Value, k: &str, cmd: &str) -> Result<Option<String>> {
     match p.get(k) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(g)) if g.chars().count() <= MAX_NAME => Ok(Some(g.trim().to_string())),
@@ -51,7 +51,7 @@ fn group_param(p: &Value, k: &str, cmd: &str) -> Result<Option<String>> {
 }
 
 /// A folder path param (`["Outer", "Inner"]`, inside the group): `None` when absent or null.
-fn folder_param(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
+pub fn folder_param(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
     let err = || bad(cmd, format!("`folder` must be a list of at most {MAX_FOLDER_DEPTH} folder names (non-empty strings of at most {MAX_NAME} characters)"));
     match p.get("folder") {
         None | Some(Value::Null) => Ok(None),
@@ -67,6 +67,13 @@ fn folder_param(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
 /// Is `x` in folder `f` of group `g`, directly or below it?
 fn in_folder(x: &BrushPreset, g: &str, f: &[String]) -> bool {
     x.group == g && x.folder.starts_with(f)
+}
+
+/// Where a preset added to folder `f` of group `g` goes: after the folder's last preset, else after the group's (a new
+/// folder), else at the end of the library (a new group).
+pub fn folder_end(presets: &[BrushPreset], g: &str, f: &[String]) -> usize {
+    let last = presets.iter().rposition(|x| in_folder(x, g, f)).or_else(|| presets.iter().rposition(|x| x.group == g));
+    last.map_or(presets.len(), |k| k + 1)
 }
 
 /// The subfolders directly inside folder `parent` of group `g`, in panel order.
@@ -321,8 +328,7 @@ fn move_preset(s: &mut Session, p: &Value) -> Result<Value> {
         pr.builtin = false;
     }
     let members: Vec<usize> = lib.iter().enumerate().filter(|(_, x)| x.group == target).map(|(k, _)| k).collect();
-    // Appended: after the folder's last preset (or the group's, for a new folder).
-    let end = lib.iter().rposition(|x| in_folder(x, &target, &target_folder)).or(members.last().copied()).map_or(lib.len(), |k| k + 1);
+    let end = folder_end(lib, &target, &target_folder);
     let pos = match (before, index) {
         (Some(b), _) => b,
         (None, Some(n)) => match members.get(n.min(usize::MAX as u64) as usize) {

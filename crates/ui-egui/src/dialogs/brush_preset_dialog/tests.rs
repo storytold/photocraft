@@ -60,15 +60,21 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     assert!(h.state().session.tools.presets.iter().any(|p| p.name == "Chalk"), "the preset it came from is still there");
     assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 40 1"));
 
-    // Again: still the Chalk tip at its size, with the next free number (#20457); and a name in use greys OK out.
+    // Again: still the Chalk tip at its size, with the next free number (#20457); and a name in use adds a second preset (#28233).
     let id = open(h.state_mut(), None);
     h.run_steps(3);
     assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 2"), "the tip of the current brush, Chalk 40 1, and the next number");
     set(h.state_mut(), id, "name", json!("chalk")).unwrap();
     h.run_steps(2);
-    let before = h.state().session.tools.presets.len();
-    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "Chalk exists, so OK is greyed and automation can't overwrite it");
-    assert_eq!(h.state().session.tools.presets.len(), before);
+    let before = h.state().session.tools.presets.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    let tools = &h.state().session.tools;
+    let mut presets = tools.presets.to_vec();
+    let at = tools.current_preset_index().expect("the added one is selected");
+    assert_eq!(presets.remove(at).name, "chalk");
+    assert_eq!(presets[at - 1].name, "Chalk 40 1", "it follows the preset it was made from");
+    assert_eq!(presets.as_slice(), before.as_slice(), "the Chalk that was there is unchanged");
 }
 
 #[test]
@@ -147,22 +153,19 @@ fn rejected_confirm_keeps_the_draft() {
     assert!(params::captured(h.state(), KEY)["brush"].is_object(), "the supplied brush is kept");
 }
 
-/// A confirm refused because the name was taken in the meantime keeps the form; after the name is corrected the
-/// next OK saves exactly one preset and closes the dialog.
+/// A confirm refused for a missing name keeps the form; after the name is corrected the next OK saves
+/// exactly one preset and closes the dialog.
 #[test]
 fn corrected_retry_saves_one_preset_and_closes() {
     let mut h = harness();
     let ctx = h.ctx.clone();
     let id = open(h.state_mut(), None);
     h.run_steps(3);
-    set(h.state_mut(), id, "name", json!("Mine")).unwrap();
+    set(h.state_mut(), id, "name", json!(" ")).unwrap();
     set(h.state_mut(), id, "captureSize", json!(true)).unwrap();
     h.run_steps(2);
-    // The name is taken by another route while the dialog is open.
-    h.state_mut().run("brush.presets.save", json!({"name": "mine"})).unwrap();
-    h.run_steps(2);
     let before = h.state().session.tools.presets.len();
-    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "the name is taken now");
+    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "a name is needed");
     h.run_steps(3);
     assert_eq!(dialog(h.state()), Some(id), "the form stays open");
     assert_eq!(h.state().session.tools.presets.len(), before, "nothing was saved");
@@ -175,4 +178,67 @@ fn corrected_retry_saves_one_preset_and_closes() {
     assert_eq!(h.state().session.tools.presets.len(), before + 1, "exactly one preset was saved");
     let p = h.state().session.tools.presets.iter().find(|p| p.name == "Mine Again").expect("saved");
     assert!(p.captures.size, "the capture box survived the refused confirm");
+}
+
+/// A group place is the last preset the group row shows, even when the row's first preset stores the group under
+/// another spelling, and no place at all once the group has no preset left.
+#[test]
+fn a_group_place_goes_after_the_last_preset_shown_and_not_into_a_group_that_is_gone() {
+    let row = |name: &str, group: &str| photocraft_paint::BrushPreset {
+        name: name.into(),
+        brush: BrushSettings::default(),
+        builtin: false,
+        group: group.into(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    };
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let key = BrushKey::Folder { group: String::new(), folder: Vec::new() };
+    *h.state_mut().session.tools.presets = std::sync::Arc::new(vec![row("A", ""), row("B", "My Brushes"), row("C", "Other")]);
+    let id = open_at(h.state_mut(), None, Some(key));
+    h.run_steps(3);
+    set(h.state_mut(), id, "name", json!("N")).unwrap();
+    h.run_steps(2);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    let names: Vec<_> = h.state().session.tools.presets.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["A", "B", "N", "C"]);
+
+    let id = open_at(h.state_mut(), None, Some(BrushKey::Folder { group: "Other".into(), folder: Vec::new() }));
+    h.run_steps(3);
+    h.state_mut().run("brush.presets.delete", json!({"name": "C"})).unwrap();
+    set(h.state_mut(), id, "name", json!("M")).unwrap();
+    h.run_steps(2);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    let presets = &h.state().session.tools.presets;
+    assert_eq!(presets.last().map(|p| p.name.as_str()), Some("M"));
+    assert!(presets.iter().all(|p| p.group != "Other"), "the group that was deleted is not back");
+}
+
+/// The group row is found by its displayed group: when the preset that stored it under its first spelling is gone, the
+/// preset of the other spelling still gives the place.
+#[test]
+fn a_group_place_survives_the_loss_of_the_preset_that_gave_the_group_its_stored_name() {
+    let row = |name: &str, group: &str| photocraft_paint::BrushPreset {
+        name: name.into(),
+        brush: BrushSettings::default(),
+        builtin: false,
+        group: group.into(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    };
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    *h.state_mut().session.tools.presets = std::sync::Arc::new(vec![row("A", ""), row("B", "My Brushes"), row("C", "Other")]);
+    let id = open_at(h.state_mut(), None, Some(BrushKey::Folder { group: String::new(), folder: Vec::new() }));
+    h.run_steps(3);
+    h.state_mut().run("brush.presets.delete", json!({"name": "A"})).unwrap();
+    set(h.state_mut(), id, "name", json!("N")).unwrap();
+    h.run_steps(2);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    let names: Vec<_> = h.state().session.tools.presets.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["B", "N", "C"]);
 }

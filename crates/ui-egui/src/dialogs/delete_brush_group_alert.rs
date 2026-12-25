@@ -35,7 +35,11 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
         return true;
     }
     match app.run("brush.presets.deleteGroup", json!({"group": pending.group})) {
-        Ok(_) => announce(ctx, tl!("Brush group deleted."), Politeness::Polite),
+        Ok(_) => {
+            // A preset that shares a deleted one's name does not take over the panel's selection.
+            crate::brush_panel::brushes::reset_selection(app);
+            announce(ctx, tl!("Brush group deleted."), Politeness::Polite);
+        }
         Err(error) => alerts::report_error(app, error),
     }
     true
