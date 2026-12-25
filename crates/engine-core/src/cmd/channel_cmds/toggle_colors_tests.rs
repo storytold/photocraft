@@ -47,6 +47,27 @@ fn colour_channels_with_nothing_else_shown_never_go_dark() {
 }
 
 #[test]
+fn a_shown_spot_channel_is_part_of_the_picture_unless_it_is_the_target() {
+    let mut s = session();
+    s.execute("channel.newSpot", json!({"name": "Ink"})).unwrap();
+    assert!(s.active().unwrap().channel_view.alpha_shown(1), "New Spot Channel shows it");
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
+    let rev = s.active_tracked().unwrap().revision();
+    assert_eq!(toggle(&mut s), [true; 3], "the colours stay with only a spot ink shown");
+    assert_eq!(s.active_tracked().unwrap().revision(), rev, "and nothing changed");
+    // Part of the picture too when the colours are not all shown: they come back.
+    s.execute("channel.setVisible", json!({"channel": "green", "visible": false})).unwrap();
+    assert_eq!(toggle(&mut s), [true; 3]);
+    // As the target it is the channel the press works under, as an alpha is.
+    s.execute("channel.target", json!({"channel": "Ink"})).unwrap();
+    // Targeting it hides the colours: the first press shows them, the second hides them again.
+    assert_eq!(toggle(&mut s), [true; 3]);
+    assert_eq!(toggle(&mut s), [false; 3]);
+    assert!(s.active().unwrap().channel_view.alpha_shown(1), "the ink stays");
+}
+
+#[test]
 fn a_press_that_changes_nothing_leaves_the_tracked_revision_alone() {
     let mut s = session();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
