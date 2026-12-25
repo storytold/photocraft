@@ -78,6 +78,7 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) 
     if command != COMMAND || app.automation_input || app.programmatic_playback {
         return None;
     }
+    crate::type_tool::note_mask_layer(app);
     let counts = default_style_counts(&app.session).ok()?;
     let asks = |kind: StyleKind, n: StyleCounts| (n.existing > 0 && params.get(kind.param()).is_none_or(Value::is_null)).then_some((kind, n));
     let (kind, n) = asks(StyleKind::Paragraph, counts.paragraph).or_else(|| asks(StyleKind::Character, counts.character))?;

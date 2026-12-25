@@ -844,9 +844,8 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// which record no step (#27923). A mask with text keeps today's behaviour. The command also learns
 /// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
-    let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
-    app.session.type_mask_layer = mask.filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home))).map(|ed| LayerId(ed.layer));
-    let Some(ed) = mask else { return };
+    note_mask_layer(app);
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
     if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || keeps_edit_open(id, params) {
@@ -857,6 +856,12 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     if empty {
         commit_ending(app, false);
     }
+}
+
+/// Tells the session which layer of the active document is the open Type Mask's working layer.
+pub(crate) fn note_mask_layer(app: &mut PhotocraftApp) {
+    let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
+    app.session.type_mask_layer = mask.filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home))).map(|ed| LayerId(ed.layer));
 }
 
 /// Type › Save and Load Default Type Styles record no step, so a text edit stays open through them. A load that
