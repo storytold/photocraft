@@ -208,13 +208,16 @@ opt-level = 0
 opt-level = 3
 
 # Test builds compile the craft UI framework (the `craft` facade and the craft-libs crates behind
-# it) below the opt-level 2 of `package."*"` above. The workspace unifies the facade's features, so
-# every crate that uses `craft`, photocraft-text included, waits for the whole framework. At 2 the
-# chain from craft-host to the facade took 38 of the 77 build minutes of the Windows unit leg, and
-# rustc shares no generic instantiations across crates at 2 (it does at 0 and 1).
-# The runtime every frame passes through (contract, shell, canvas, panels, widgets, host) builds at
-# 1, as do the crates with per-frame or per-pixel code (theme, behavior, imaging, text, font
-# loading). At 0 the whole-app UI tests ran about 60% longer on Linux and 30% longer on Windows,
+# it) below the opt-level 2 of `package."*"` above, except three crates named below. The workspace
+# unifies the facade's features, so every crate that uses `craft`, photocraft-text included, waits
+# for the whole framework. At 2 the chain from craft-host to the facade took 38 of the 77 build
+# minutes of the Windows unit leg, and rustc shares no generic instantiations across crates at 2
+# (it does at 0 and 1).
+# The runtime every frame passes through (shell, canvas, panels, widgets, host) builds at 1, as do
+# the crates with per-frame or per-pixel code (theme, imaging, text, font loading). Three crates
+# build at 2, like the rest of the workspace: craft-ui-contract (every app frame a test draws goes
+# through it; about 28% of the time in a profile of 49 UI tests), craft-behavior and craft-keymap.
+# At 0 the whole-app UI tests ran about 60% longer on Linux and 30% longer on Windows,
 # measured against crates the setting doesn't touch, while the framework comes from the CI cache
 # and compiles only when the craft-libs pin moves (7 of 290 main merges in the week to 19 Nov).
 # The panels, tools and services around the runtime build at 0, as in craft-libs. `cargo run` and
