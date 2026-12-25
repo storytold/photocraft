@@ -228,6 +228,10 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
         return true;
     }
+    // Hiding a lone Background would leave nothing to show (#30569). One that is hidden already can still be shown.
+    if only_background && id == "layer.hideLayers" && doc.layers.iter().all(|l| l.visible) {
+        return true;
+    }
     // A lone Background has no transparency or mask to load: Load Selection waits for a saved
     // selection or Quick Mask (#13293). The command itself still loads the colour channels, as a
     // Ctrl-click on a channel does.
@@ -1034,6 +1038,10 @@ mod quick_mask_select_menu_tests;
 #[cfg(test)]
 #[path = "select_menu_multichannel_tests.rs"]
 mod select_menu_multichannel_tests;
+
+#[cfg(test)]
+#[path = "hide_flat_document_tests.rs"]
+mod hide_flat_document_tests;
 
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
