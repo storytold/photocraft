@@ -807,6 +807,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             }
         }
         crate::state::Tool::PolygonLasso => [Some(polygon_lasso_hint()), None],
+        crate::state::Tool::MagicWand => [Some(magic_wand_hint()), None],
         crate::state::Tool::MagneticLasso => {
             let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
@@ -838,6 +839,15 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
         if let Some(second) = second {
             Text::new(second).show(ui);
         }
+    }
+}
+
+/// The Magic Wand's one-line hint: what a click and a drag do, and that the modifier keys add options.
+fn magic_wand_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Click to select neighboring pixels of a similar color, or drag a selection outline to move it; Shift, Option and Command add options.")
+    } else {
+        tl!("Click to select neighboring pixels of a similar color, or drag a selection outline to move it; Shift, Alt and Ctrl add options.")
     }
 }
 
@@ -893,6 +903,10 @@ mod info_zoom_hint_limits_tests;
 #[cfg(test)]
 #[path = "../info_temporary_hand_hint_tests.rs"]
 mod info_temporary_hand_hint_tests;
+
+#[cfg(test)]
+#[path = "info_magic_wand_hint_tests.rs"]
+mod info_magic_wand_hint_tests;
 
 #[cfg(test)]
 #[path = "info_type_hint_tests.rs"]
