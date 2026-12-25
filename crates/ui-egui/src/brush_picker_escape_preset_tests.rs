@@ -83,6 +83,19 @@ fn escape_puts_back_a_clicked_preset_and_its_brush() {
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "no history step");
 }
 
+/// #25428: the pick clears the Tool Presets highlight; Escape, which puts the brush back, puts the highlight back too.
+#[test]
+fn escape_after_a_pick_puts_back_the_tool_presets_highlight() {
+    let mut h = harness();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), "Applied".into());
+    h.get_by_label("Hard Round, 30 px").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"), "the pick clears the highlight");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Applied"));
+}
+
 #[test]
 fn escape_without_a_pick_keeps_the_brush_the_picker_opened_with() {
     let mut h = harness();

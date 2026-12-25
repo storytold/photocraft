@@ -585,11 +585,15 @@ impl Ctx<'_> {
         }
     }
 
-    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn` says
-    /// whether the layer shows the file's pixels (else it is drawn as ordinary type).
-    fn warn_dynamic_layout(&mut self, name: &str, layout: photocraft_doc::text::DynamicLayout, drawn: bool) {
+    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn`
+    /// says whether the layer shows the file's pixels (else it is drawn as ordinary type).
+    fn warn_dynamic_layout(&mut self, name: &str, t: &TextLayer, drawn: bool) {
         use photocraft_doc::text::DynamicLayout;
-        let layout = match layout {
+        let Some(d) = t.dynamic else { return };
+        if photocraft_text::TextEngine::fits_block(t) || t.text.is_empty() {
+            return;
+        }
+        let layout = match d.layout {
             DynamicLayout::Block => "block",
             DynamicLayout::Circle => "circle",
             DynamicLayout::Arch => "arch",
@@ -597,7 +601,8 @@ impl Ctx<'_> {
         };
         let shown =
             if drawn { "the text shows the file's pixels until it is edited" } else { "the file has no pixels for it, so it is drawn as ordinary type" };
-        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but not drawn yet; {shown}"));
+        let not_drawn = if layout == "block" { "drawn only in a text box, and not for very long text" } else { "not drawn yet" };
+        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but {not_drawn}; {shown}"));
     }
 
     fn layer_from_record(&mut self, rec: &LayerRecord) -> Layer {
@@ -655,15 +660,7 @@ impl Ctx<'_> {
             // foreign-order block must never be handed to the big-endian reader (#4758). Canonical
             // data the typed reader can't decode stays a type layer as before (usually without
             // text), so its TySh is saved back verbatim instead of being dropped with the raster.
-            let parsed = (!block.is_foreign_order())
-                .then(|| {
-                    photocraft_text::psd::text_layer_from_tysh(&block.data, self.dpi).or_else(|| {
-                        let (text, transform) = blocks::parse_tysh(&block.data)?;
-                        photocraft_text::psd::transform_is_safe(&transform).then(|| TextLayer { text, transform, ..Default::default() })
-                    })
-                })
-                .flatten();
-            if let Some(mut t) = parsed {
+            if let Some(mut t) = text_layer_of(block, self.dpi) {
                 let mut path_error = None;
                 if let Some(txt2) = &self.txt2 {
                     photocraft_text::psd::apply_txt2(&mut t, &block.data, txt2);
@@ -680,9 +677,7 @@ impl Ctx<'_> {
                 let cache = self.record_surface(rec, &name);
                 let drawn = !cache.content_bounds().is_empty() || photocraft_text::psd::engine_text_is_blank(&block.data);
                 t.cache = drawn.then_some(cache);
-                if let Some(d) = t.dynamic {
-                    self.warn_dynamic_layout(&name, d.layout, drawn);
-                }
+                self.warn_dynamic_layout(&name, &t, drawn);
                 t.cache_from_file = Some(drawn);
                 t.psd_raw = principal(b"TySh");
                 LayerContent::Text(t)
@@ -948,6 +943,18 @@ impl Ctx<'_> {
             })
             .collect()
     }
+}
+
+/// The type layer a `TySh` block opens as, before the document's shared text data is applied; `None` when the layer is
+/// kept as pixels instead (type data in another byte order or with an unsafe transform).
+pub(crate) fn text_layer_of(block: &TaggedBlock, dpi: f32) -> Option<TextLayer> {
+    if block.is_foreign_order() {
+        return None;
+    }
+    photocraft_text::psd::text_layer_from_tysh(&block.data, dpi).or_else(|| {
+        let (text, transform) = blocks::parse_tysh(&block.data)?;
+        photocraft_text::psd::transform_is_safe(&transform).then(|| TextLayer { text, transform, ..Default::default() })
+    })
 }
 
 /// Sets `Layer::link_group` from resource 1026's per-record ids (`nodes` and `layers` correspond,

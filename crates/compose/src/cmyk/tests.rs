@@ -249,6 +249,9 @@ fn over_layer(l: &Layer, b: Cmyka, s: Cmyka, opacity: f32, at: Option<(i32, i32)
         let shown = crate::dissolve_noise(x, y) < s[4] * opacity;
         return over(b, [s[0], s[1], s[2], s[3], if shown { 1.0 } else { 0.0 }], 1.0);
     }
+    if l.fill_opacity < 1.0 && crate::psblend::fill_is_special(l.blend) {
+        return over_special_fill(l, b, s);
+    }
     over_mode(l.blend, b, s, opacity, matches!(l.content, LayerContent::Text(_)))
 }
 
@@ -355,8 +358,11 @@ fn ref_clip(clipped: &[Layer], mut content: Cmyka, x: i32, y: i32) -> Cmyka {
 
 /// Rounding to an 8-bit document's levels: stored channel brightness, and coverage.
 fn ref_round(p: Cmyka) -> Cmyka {
-    let r = |v: f32| (v * 255.0 + 0.5).floor() / 255.0;
-    [1.0 - r(1.0 - p[0]), 1.0 - r(1.0 - p[1]), 1.0 - r(1.0 - p[2]), 1.0 - r(1.0 - p[3]), r(p[4])]
+    let level = |v: f32| (v * 255.0 + 0.5).floor();
+    // Complement the whole brightness level before normalizing to keep the stored ink
+    // exact. Otherwise a later blend can turn the rounding error into a whole level.
+    let ink = |v: f32| (255.0 - level(1.0 - v)) / 255.0;
+    [ink(p[0]), ink(p[1]), ink(p[2]), ink(p[3]), level(p[4]) / 255.0]
 }
 
 fn ref_stack(layers: &[Layer], x: i32, y: i32, mut b: Cmyka) -> Cmyka {
@@ -408,10 +414,6 @@ fn ref_layer(l: &Layer, clipped: &[Layer], x: i32, y: i32, b: Cmyka) -> Cmyka {
         _ => ref_own(l, x, y),
     };
     content = ref_clip(clipped, content, x, y);
-    // The special eight below 100% Fill, a layer's own blend and an isolated group's alike.
-    if l.fill_opacity < 1.0 && crate::psblend::fill_is_special(l.blend) {
-        return over_special_fill(l, b, content);
-    }
     over_layer(l, b, content, op, Some((x, y)))
 }
 
@@ -917,6 +919,27 @@ fn posterize_in_paint_net_color_burn_on_a_rounding_tie_matches_the_reference() {
     let s = Spec { w: 8, h: 6, layers: vec![group] };
     let mut d = doc(s.w as u32, s.h as u32);
     d.layers = s.layers.iter().map(build).collect();
+    assert_matches_reference(&d);
+}
+
+/// The shrunk #20543 stack: an adjustment that leaves the ink alone, followed by
+/// Posterize in Divide mode at an 8-bit rounding boundary.
+#[test]
+fn posterize_in_divide_after_a_zero_opacity_adjustment_matches_the_reference() {
+    let mut pixels = layer(&[(Rect::new(0, 0, 1, 1), [0.0, 0.2553632, 0.0, 0.0, 1.0])]);
+    pixels.clipped = true;
+    let mut invert = adjustment(Adjustment::Invert);
+    invert.opacity = 0.0;
+    invert.fill_opacity = 0.0;
+    let mut inner = Layer::group("inner", vec![pixels, invert]);
+    inner.blend = BlendMode::Normal;
+    let mut outer = Layer::group("outer", vec![inner]);
+    outer.blend = BlendMode::Normal;
+    let mut posterize = adjustment(Adjustment::Posterize { levels: 6 });
+    posterize.blend = BlendMode::Divide;
+
+    let mut d = doc(2, 3);
+    d.layers.extend([outer, posterize]);
     assert_matches_reference(&d);
 }
 
@@ -2103,6 +2126,31 @@ fn raster_spec(blend: BlendMode, fill: (Rect, Cmyka), opacity: f32, clipped: boo
 
 fn group_spec(children: Vec<LayerSpec>, pass_through: bool) -> LayerSpec {
     LayerSpec::Group { children, pass_through, blend: BlendMode::Normal, opacity: 1.0, fill: 1.0, mask: None }
+}
+
+/// Reduced Fill changes the blend before text gamma mixes coverage (#26010).
+#[test]
+fn clipped_special_fill_agrees_with_the_split_route() {
+    let check = |kind, blend, fill, opacity, ink| {
+        let base = raster_spec(BlendMode::Normal, (Rect::new(0, 0, 1, 2), ink), 1.0, false);
+        let top = LayerSpec::Pixels {
+            kind,
+            blend,
+            fills: vec![(Rect::new(0, 0, 1, 1), [0.0, 1.0, 0.0, 0.0, 1.0])],
+            opacity,
+            fill,
+            clipped: true,
+            visible: true,
+            mask: None,
+        };
+        assert_split_matches_exact(&Spec { w: 5, h: 3, layers: vec![group_spec(vec![base, top], false)] });
+    };
+    check(Kind::Text, BlendMode::LinearLight, 0.944_984_6, 1.0, [0.0, 0.0, 0.0, 0.0, 1.0]);
+    for mode in SEPARABLE.into_iter().filter(|&m| crate::psblend::fill_is_special(m)) {
+        for fill in [0.0, 0.4, 1.0] {
+            check(Kind::Raster, mode, fill, 0.7, [0.2, 0.6, 0.3, 0.4, 0.5]);
+        }
+    }
 }
 
 /// A clipped Dissolve layer shows each pixel fully or not at all on the exact path too, as on the

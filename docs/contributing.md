@@ -36,6 +36,7 @@
 | `docs/development.md` | Build, test, run, drive the app programmatically, debug tricks |
 | `docs/contributing.md` | Rules: clean-room, tests, layering, style, commits; the "add a command" checklist |
 | `docs/control-protocol.md` | JSON control channel: how agents drive and screenshot the running app |
+| [docs/abr-format.md](abr-format.md) | ABR brush file layout, preset mapping, export limits and regression tests |
 | `docs/ui-design.md` | Design tokens, themes, widgets, and how to match Photoshop's look |
 | `ROADMAP.md` | One-page summary: stage, the two parity numbers, every dimension, languages, what's next |
 | `docs/target-app-parity.md` | The authoritative parity assessment against Photoshop 2026: numbers, weights, evidence, hours |
@@ -101,7 +102,7 @@ cargo xtask parity          # if you added commands; commit the regenerated docs
 cargo test -p photocraft-engine --test panic_hunt -- --ignored   # hostile-input sweep over every command
 cargo xtask scorecard       # if you moved a number: flip the checklist row in scorecard/*.toml, raise a
                             # corpus floor, fix a dead preference, or meet a budget (then set enforce = true
-                            # in perf/budgets.toml); commit the regenerated docs/scorecard.md (CI checks it)
+                            # in perf/budgets.toml); commit the regenerated docs/scorecard.md (CI warns when it is stale)
 cargo xtask perf --quick    # if you touched a hot path; `cargo xtask perf --update-baseline` publishes a full run
 cargo xtask test-corpus     # if you touched psd, io, codecs, compose, gpu, text or format (or: --changed decides)
 ```

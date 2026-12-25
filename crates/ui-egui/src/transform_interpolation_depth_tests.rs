@@ -1,4 +1,4 @@
-//! #17881: on a 32-bit RGB document Free Transform's Interpolation menu lists Bicubic greyed, and a stored Bicubic shows
+//! #17881: on a 32-bit RGB document Free Transform's Interpolation menu lists Bicubic, Smoother and Sharper greyed, and a stored Bicubic shows
 //! and commits as Bilinear without being overwritten: the next 8-bit document shows Bicubic again. A choice picked on a
 //! 32-bit document is kept for the next document. At 8 and 16 bit nothing changes.
 
@@ -13,6 +13,7 @@ use crate::PhotocraftApp;
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 const INTERPOLATION: &str = "Interpolation";
+const ENTRIES: [&str; 6] = ["Nearest Neighbor", "Bilinear", "Bicubic", "Bicubic Smoother", "Bicubic Sharper", "Bicubic Automatic"];
 
 /// A document of `depth` bits with a filled pixel layer, the stored interpolation `stored`, in the desktop shell.
 fn harness(depth: u32, stored: Option<Interpolation>) -> AppHarness {
@@ -53,16 +54,13 @@ fn shown(h: &AppHarness) -> Option<String> {
 fn entries_enabled(h: &mut AppHarness) -> Vec<(String, bool)> {
     h.get_by_role_and_label(Role::ComboBox, INTERPOLATION).click();
     h.run_steps(3);
-    ["Bicubic", "Bilinear", "Nearest Neighbor"]
-        .into_iter()
-        .map(|label| (label.to_owned(), !h.get_by_role_and_label(Role::ListBoxOption, label).accesskit_node().is_disabled()))
-        .collect()
+    ENTRIES.into_iter().map(|label| (label.to_owned(), !h.get_by_role_and_label(Role::ListBoxOption, label).accesskit_node().is_disabled())).collect()
 }
 
 #[test]
 fn a_32_bit_document_greys_bicubic_and_shows_bilinear() {
     for depth in [8, 16, 32] {
-        let mut h = harness(depth, None);
+        let mut h = harness(depth, Some(Interpolation::Bicubic));
         open(&mut h);
         let limited = depth == 32;
         let expected = if limited { Interpolation::Bilinear } else { Interpolation::Bicubic };
@@ -70,9 +68,9 @@ fn a_32_bit_document_greys_bicubic_and_shows_bilinear() {
         assert_eq!(shown(&h).as_deref(), Some(if limited { "Bilinear" } else { "Bicubic" }), "the menu shows it at {depth} bit");
         let enabled = entries_enabled(&mut h);
         for (label, on) in &enabled {
-            assert_eq!(*on, !(limited && label == "Bicubic"), "{label} at {depth} bit: {enabled:?}");
+            assert_eq!(*on, !(limited && ["Bicubic", "Bicubic Smoother", "Bicubic Sharper"].contains(&label.as_str())), "{label} at {depth} bit: {enabled:?}");
         }
-        assert_eq!(h.state().ui.tool_options.transform.interpolation, None, "opening stores nothing at {depth} bit");
+        assert_eq!(h.state().ui.tool_options.transform.interpolation, Some(Interpolation::Bicubic), "opening stores nothing at {depth} bit");
     }
 }
 
@@ -122,4 +120,30 @@ fn a_choice_picked_on_a_32_bit_document_is_kept_for_the_next_document() {
         crate::transform_tool::cancel(h.state_mut());
         h.run_steps(2);
     }
+}
+
+/// #15898: the menu lists the six methods in the reference's order, starts on General › Image Interpolation until one
+/// is picked, and the picked method is the one `edit.transform` gets.
+#[test]
+fn the_menu_lists_six_methods_from_the_preference_and_commits_the_pick() {
+    let mut h = harness(8, None);
+    open(&mut h);
+    assert_eq!(shown(&h).as_deref(), Some("Bicubic Automatic"), "the preference as it ships");
+    assert!(entries_enabled(&mut h).iter().all(|(_, on)| *on));
+    let tops: Vec<f32> = ENTRIES.iter().map(|label| h.get_by_role_and_label(Role::ListBoxOption, label).rect().top()).collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the reference's order, top to bottom: {tops:?}");
+
+    h.get_by_role_and_label(Role::ListBoxOption, "Bicubic Sharper").click();
+    h.run_steps(4);
+    h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(2.0, 2.0));
+    crate::transform_tool::commit(h.state_mut());
+    h.run_steps(4);
+    let journal = &h.state().session.journal;
+    let (_, params) = journal.iter().rev().find(|(id, _)| id == "edit.transform").expect("the commit runs the command");
+    assert_eq!(params["interpolation"], "bicubicSharper");
+
+    let mut h = harness(8, None);
+    h.state_mut().session.edit_prefs(|p| p.general.image_interpolation = photocraft_engine::prefs::Interpolation::BicubicSmoother);
+    open(&mut h);
+    assert_eq!(shown(&h).as_deref(), Some("Bicubic Smoother"), "a changed preference moves the start");
 }

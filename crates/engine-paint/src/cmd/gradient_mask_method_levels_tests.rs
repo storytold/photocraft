@@ -57,16 +57,16 @@ fn red_to_blue_smooth_in_gradient_mode_falls_steadily_on_a_mask() {
 }
 
 #[test]
-fn pixel_layers_16_bit_masks_and_stripes_keep_their_ramps() {
+fn pixel_layers_and_stripes_keep_their_ramps_and_16_bit_masks_match_8_bit() {
     // On pixels the same Smooth ramp stays the RGB one: brighter than the mask's at the midpoint.
     let smooth = json!({"stops": stops(BLACK_WHITE), "method": "smooth"});
     let mask = row(8, "mask", smooth.clone());
     let pixels = row(8, "pixels", smooth.clone());
     assert!(pixels[10] > mask[10] + 15.0, "pixel midpoint {} vs mask {}", pixels[10], mask[10]);
-    // A 16-bit mask was not measured: it keeps the RGB ramp's luma, as the 8-bit pixels show it.
+    // A 16-bit mask stores the 8-bit mask's ramp at higher precision (#19361).
     let deep = row(16, "mask", smooth);
-    for (i, (d, p)) in deep.iter().zip(&pixels).enumerate() {
-        assert!((d - p).abs() <= 2.0, "16-bit mask at x={}: {d:.1}, pixel ramp {p:.1}", 100 + 30 * i);
+    for (i, (d, p)) in deep.iter().zip(&mask).enumerate() {
+        assert!((d - p).abs() <= 2.0, "16-bit mask at x={}: {d:.1}, 8-bit mask {p:.1}", 100 + 30 * i);
     }
     // Stripes: each stop's level up to the next, no grey in between.
     let stripes = row(8, "mask", json!({"stops": stops(BLACK_WHITE), "method": "stripes"}));
