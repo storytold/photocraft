@@ -854,11 +854,12 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
     }
 }
 
-/// The Align and Distribute section: the framework's align bar. The align commands are app commands
-/// that `crate::align_bar` states and runs, so the section only shows the bar.
-fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
+/// The Align and Distribute section: the framework's align bar, then Align To (#10337). The align
+/// commands are app commands that `crate::align_bar` states and runs, with Align To.
+fn align_and_distribute(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
         crate::align_bar::bar(app, ui);
+        Field::new(tl!("Align To")).show(ui, |ui, _| crate::align_bar::align_to(app, ui));
     });
 }
 
@@ -886,7 +887,7 @@ pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
 
 /// Several layers selected with the Background active: Photoshop's Properties keeps Align and
 /// Distribute for the selection there, above the Document properties (#4608).
-pub fn selection_align(app: &PhotocraftApp, ui: &mut egui::Ui) {
+pub fn selection_align(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     align_and_distribute(app, ui);
 }
 

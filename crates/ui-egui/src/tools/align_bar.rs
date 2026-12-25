@@ -1,17 +1,19 @@
 //! The Move tool's Align and Distribute controls (Photoshop shows them whenever the Move tool is
 //! active; they enable once enough layers are selected). The framework's `AlignBar` lays out the
 //! buttons and the More menu; each fired `AlignAction` runs the matching `layer.align.*` /
-//! `layer.distribute.*` command through the app's command sources ([`run_fired`]). The gear after
-//! the bar holds the Move tool's three hover and group toggles (#11381).
+//! `layer.distribute.*` command through the app's command sources ([`run_fired`]), the aligns with
+//! Align To ([`align_params`], #10337). Align To follows the bar, then the gear with the Move tool's
+//! three hover and group toggles (#11381).
 
 use craft::behavior::IconId;
 use craft::ui::bars::{AlignAction, AlignBar};
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Entry, MemoProps, MemoView, Props as _, Show as _, Trigger};
+use craft::ui::contract::{Bind, Entry, MemoProps, MemoView, Props as _, Show as _, Trigger};
 use craft::ui::menu::Menu;
+use craft::ui::pickers::Select;
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
@@ -57,15 +59,52 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let Some(action) = AlignAction::from_ref(command) else { return false };
     let Some(id) = command_id(action) else { return false };
-    if let Err(e) = app.run(id, json!({})) {
+    let params = if id.starts_with("layer.align.") { align_params(app) } else { json!({}) };
+    if let Err(e) = app.run(id, params) {
         app.ui.status = e;
     }
     true
 }
 
-/// The bar, then the gear.
+/// Whether the active document has artboards. The reference application greys Align To out
+/// there, showing Selection, and viewing such a document turns the setting back to Selection.
+fn align_to_off(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.has_artboards())
+}
+
+/// Align To as the reference application keeps it: Selection whenever the active document has
+/// artboards (#10337).
+pub(crate) fn sync_align_to(app: &mut PhotocraftApp) {
+    // Written only when it changes, so an idle frame leaves the tool options' revision alone.
+    if app.ui.tool_options.move_align_to_canvas && align_to_off(app) {
+        app.ui.tool_options.move_align_to_canvas = false;
+    }
+}
+
+/// The parameters of a `layer.align.*` run from the Move tool or Properties: Align To Canvas
+/// sends `to: canvas`; Selection leaves the engine's own choice (the selection's bounds, else the
+/// layers', a lone layer's canvas or artboard) (#10337).
+pub(crate) fn align_params(app: &PhotocraftApp) -> Value {
+    if app.ui.tool_options.move_align_to_canvas && !align_to_off(app) { json!({"to": "canvas"}) } else { json!({}) }
+}
+
+/// Align To: Selection or Canvas, as a drop-down, greyed out at Selection in a document with
+/// artboards. The caller shows its label (the Move bar beside it, Properties as a field).
+pub(crate) fn align_to(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    sync_align_to(app);
+    let on = !align_to_off(app);
+    let entries = [Entry::new(false, tl!("Selection").to_string()), Entry::new(true, tl!("Canvas").to_string())];
+    let picked = Select::new(tl!("Align To"), Bind::given(app.ui.tool_options.move_align_to_canvas), &entries).enabled(on).show(ui).events.committed().copied();
+    if let Some(canvas) = picked.filter(|&c| c != app.ui.tool_options.move_align_to_canvas) {
+        app.ui.tool_options.move_align_to_canvas = canvas;
+    }
+}
+
+/// The bar, Align To, then the gear.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     bar(app, ui);
+    ui.label(tl!("Align To"));
+    align_to(app, ui);
     gear(app, ui);
 }
 
@@ -134,5 +173,64 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 14);
+    }
+
+    /// Two 20-pixel squares at x 40 and 90 on a 200 × 120 canvas, both layers selected.
+    fn two_squares() -> (Box<PhotocraftApp>, Vec<u64>) {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+        let mut ids = Vec::new();
+        for x in [40, 90] {
+            ids.push(app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
+            app.run("select.rect", json!({"x": x, "y": 30, "width": 20, "height": 20})).unwrap();
+            app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+            app.run("select.deselect", json!({})).unwrap();
+        }
+        app.run("layer.select", json!({"layer": ids[0], "mode": "add"})).unwrap();
+        (app, ids)
+    }
+
+    fn lefts(app: &PhotocraftApp, ids: &[u64]) -> Vec<i32> {
+        let st = app.session.active().unwrap();
+        ids.iter().map(|&id| st.doc.layer(photocraft_doc::LayerId(id)).and_then(|l| l.surface()).unwrap().content_bounds().x0).collect()
+    }
+
+    fn align_left(app: &mut PhotocraftApp) {
+        assert!(run_fired(app, &egui::Context::default(), &CommandRef::new(AlignAction::AlignLeftEdges.id())));
+    }
+
+    /// #10337: with Align To Canvas the bar's aligns (and Properties', the same commands) align
+    /// the selected layers to the canvas; Selection, the default, aligns them to each other.
+    #[test]
+    fn align_to_canvas_sends_the_aligns_to_the_canvas() {
+        for canvas in [false, true] {
+            let (mut app, ids) = two_squares();
+            app.ui.tool_options.move_align_to_canvas = canvas;
+            align_left(&mut app);
+            assert_eq!(lefts(&app, &ids), if canvas { [0, 0] } else { [40, 40] }, "Align To Canvas: {canvas}");
+        }
+        // The distributes take no Align To.
+        let (mut app, _) = two_squares();
+        app.ui.tool_options.move_align_to_canvas = true;
+        assert!(run_fired(&mut app, &egui::Context::default(), &CommandRef::new(AlignAction::DistributeHorizontally.id())));
+    }
+
+    /// #10337, as measured in the reference application: in a document with artboards Align To is
+    /// Selection, so the aligns align the selected layers to each other, and a Canvas setting turns
+    /// back to Selection.
+    #[test]
+    fn align_to_is_selection_in_a_document_with_artboards() {
+        let (mut app, ids) = two_squares();
+        app.run("layer.new.artboardFromLayers", json!({})).unwrap();
+        app.run("layer.select", json!({"layer": ids[0]})).unwrap();
+        app.run("layer.select", json!({"layer": ids[1], "mode": "add"})).unwrap();
+        let first = lefts(&app, &ids)[0];
+        assert!(first > 0, "the layers sit away from the canvas edge: {first}");
+        app.ui.tool_options.move_align_to_canvas = true;
+        assert_eq!(align_params(&app), json!({}), "Canvas is not sent with artboards");
+        sync_align_to(&mut app);
+        assert!(!app.ui.tool_options.move_align_to_canvas, "Align To turns back to Selection");
+        align_left(&mut app);
+        assert_eq!(lefts(&app, &ids), [first, first], "aligned to each other, not to the canvas");
     }
 }
