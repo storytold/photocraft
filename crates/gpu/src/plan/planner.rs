@@ -1736,7 +1736,7 @@ impl<'a> Planner<'a> {
     }
 
     /// The frame stroke `st` is painted in: an aligned gradient's own extent, an unaligned one's
-    /// canvas, as the CPU compositor lays them out.
+    /// canvas (the effects frame on artboards), as the CPU compositor lays them out.
     fn stroke_frame(&self, work: &EffectState<'a>, st: &photocraft_doc::StrokeFx) -> Rect {
         if matches!(&st.paint, FxPaint::Gradient(g) if !g.align)
             && let Some(frame) = photocraft_compose::unaligned_gradient_frame(Some(self.cx.doc), work.layer, self.cx.canvas)

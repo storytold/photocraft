@@ -483,8 +483,12 @@ impl FxMaps {
     }
 
     /// The frame of a gradient stroke `st` aligned with this layer (see [`stroke_frame`]), if built.
-    /// One with Align with Layer off spans [`crate::unaligned_gradient_frame`] instead where there is one.
+    /// `None` for one with Align with Layer off: it spans [`crate::unaligned_gradient_frame`], or
+    /// the layer's effects frame where there is none (on artboards).
     pub fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
+        if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
+            return None;
+        }
         self.frames.iter().find(|f| f.0 == stroke_widths(st).1.to_bits()).map(|f| f.1)
     }
 }

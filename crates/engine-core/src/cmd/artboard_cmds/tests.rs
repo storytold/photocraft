@@ -1591,4 +1591,19 @@ fn an_unaligned_gradient_on_a_board_exports_as_the_canvas_shows_it() {
     assert!(one.px.iter().zip(&canvas.px).all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)));
     let at = |x: usize| one.px[25 * 50 + x][0];
     assert!(at(12) + 0.3 < at(37), "the gradient runs over the layer: {} {}", at(12), at(37));
+    // Align with Layer still moves the stroke's gradient on a board.
+    let mut aligned = doc(&s).clone();
+    let id = s.active().unwrap().active_layer.unwrap();
+    for e in &mut aligned.layer_mut(id).unwrap().effects.items {
+        if let Effect::Stroke(StrokeFx { paint: FxPaint::Gradient(g), .. }) = e {
+            g.align = true;
+        }
+    }
+    let in_stroke = Rect::new(212, 41, 213, 42);
+    let red = |d: &Document| photocraft_compose::render(d, in_stroke).px[0][0];
+    assert!((red(&aligned) - red(doc(&s))).abs() > 0.02, "{} {}", red(&aligned), red(doc(&s)));
+    // Baking the effects renders the layer alone, and keeps the picture.
+    s.execute("file.scripts.flattenAllLayerEffects", json!({})).unwrap();
+    let baked = photocraft_compose::render(doc(&s), Rect::new(200, 0, 250, 50));
+    assert!(baked.px.iter().zip(&canvas.px).all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)), "the bake matches the canvas");
 }

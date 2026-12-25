@@ -839,7 +839,7 @@ impl<'a> EffectPass<'a> {
     }
 
     /// A gradient stroke aligned with the layer spans the stroke's own extent; one that isn't
-    /// spans the canvas outside artboards, as a Gradient Overlay does.
+    /// spans the canvas, or the layer's effects frame on artboards, as a Gradient Overlay does.
     fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Rect {
         if let FxPaint::Gradient(g) = &st.paint
             && !g.align

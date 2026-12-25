@@ -812,7 +812,7 @@ pub(crate) fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
     {
         return Some(canvas);
     }
-    group_stroke_frame(layer, cx.doc, cx.canvas)
+    group_stroke_frame(layer, cx.board_doc, cx.canvas)
 }
 
 /// The canvas when `layer` or a group below it has a gradient stroke framed by it ([`group_stroke_canvas`]).
