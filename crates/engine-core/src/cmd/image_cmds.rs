@@ -1584,8 +1584,79 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
     Rect::new((x0 - KERNEL_REACH).floor() as i32, (y0 - KERNEL_REACH).floor() as i32, (x1 + KERNEL_REACH).ceil() as i32, (y1 + KERNEL_REACH).ceil() as i32)
 }
 
+/// Whether Trim refuses Transparent pixels in `doc`: a visible Background covers the canvas, so the reference
+/// application greys the choice and refuses it from a script (#26687). An ordinary bottom layer with its transparency
+/// and position locked looks like a Background, but it still trims where it can leave a margin of the flattened image
+/// clear: with a pixel inside the canvas that is clear (pixels outside it do not count), opacity or fill below full,
+/// a layer or vector mask, or Blend If. A canvas over the compositor's render cap is not judged: every Trim of it fails
+/// in [`flatten_whole`].
+pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
+    // Over the compositor's render cap every Trim fails in `flatten_whole`; leave that to it rather than scan the canvas.
+    if u64::from(doc.size.width) * u64::from(doc.size.height) > photocraft_compose::MAX_RENDER_PIXELS {
+        return false;
+    }
+    doc.background().is_some_and(|background| {
+        background.visible
+            && background.opacity >= 1.0
+            && background.fill_opacity >= 1.0
+            && !photocraft_compose::blend_if_active(background, doc.mode)
+            && background.mask.is_none()
+            && background.vector_mask.is_none()
+            && background.surface().is_some_and(|surface| covers_canvas(surface, doc.bounds()))
+    })
+}
+
+/// Whether no pixel of `surface` inside `canvas` is clear. Pixels outside the canvas are not looked at: a crop that
+/// keeps them leaves them in the layer, but the flattened image only has the canvas. Reads one tile at a time, and
+/// decodes a tile that lies wholly inside the canvas once however many places share it (a solid fill is one shared
+/// tile), and a missing tile (the default pixel throughout) by one pixel.
+fn covers_canvas(surface: &Surface, canvas: Rect) -> bool {
+    if !surface.format().alpha {
+        return true;
+    }
+    // A clear default with the covered pixels short of the canvas, off-canvas ones included, already settles it.
+    if surface.default_is_clear() && !surface.covered_bounds().contains_rect(&canvas) {
+        return false;
+    }
+    let mut pixels = Vec::new();
+    let mut shared: std::collections::HashMap<*const photocraft_raster::Tile, bool> = std::collections::HashMap::new();
+    let mut missing: Option<bool> = None;
+    canvas.tiles().all(|coord| {
+        let part = coord.rect().intersect(&canvas);
+        let mut covered = |part: Rect| {
+            pixels.clear();
+            pixels.resize(part.width() as usize * part.height() as usize, [0.0; 4]);
+            surface.read_rgba_into(part, &mut pixels);
+            pixels.iter().all(|pixel| pixel[3] > 0.0)
+        };
+        match surface.tile(coord) {
+            None => *missing.get_or_insert_with(|| covered(Rect::new(part.x0, part.y0, part.x0 + 1, part.y0 + 1))),
+            Some(tile) if part == coord.rect() => *shared.entry(std::sync::Arc::as_ptr(tile)).or_insert_with(|| covered(part)),
+            Some(_) => covered(part),
+        }
+    })
+}
+
+/// Whether `based_on` (Trim's `basedOn`) names one of the two pixel colour choices. Any other value, or none, is
+/// judged by transparency, as [`trim`] does.
+fn trim_based_on_pixel_colour(based_on: Option<&str>) -> bool {
+    matches!(based_on, Some("topLeft" | "bottomRight"))
+}
+
+/// Refuses Trim based on Transparent pixels (the default, and what any `basedOn` other than the two pixel colour
+/// choices means) where [`trim_transparent_refused`] says so. `admit` asks too, before a floating selection drops,
+/// so a refused Trim leaves it floating.
+pub(crate) fn trim_refusal(s: &Session, p: &Value) -> Result<()> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if !trim_based_on_pixel_colour(p.get("basedOn").and_then(Value::as_str)) && trim_transparent_refused(&d.doc) {
+        return Err(bad("image.trim", "the parameters are not valid at this time: Transparent pixels is unavailable while a Background layer is visible"));
+    }
+    Ok(())
+}
+
 /// Image → Trim.
 fn trim(s: &mut Session, p: &Value) -> Result<Value> {
+    trim_refusal(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let buf = flatten_whole(&d.doc, "image.trim")?;
@@ -1594,11 +1665,10 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     if !(left || top || right || bottom) {
         return Ok(bounds(canvas));
     }
-    let based = p.get("basedOn").and_then(Value::as_str).unwrap_or("transparent");
     let w = canvas.width() as usize;
-    let reference = match based {
-        "topLeft" => buf.px.first().copied(),
-        "bottomRight" => buf.px.last().copied(),
+    let reference = match p.get("basedOn").and_then(Value::as_str) {
+        Some("topLeft") => buf.px.first().copied(),
+        Some("bottomRight") => buf.px.last().copied(),
         _ => None,
     };
     // Transparency is judged on the image as stored at its depth: alpha under half a step rounds to 0.
@@ -2260,6 +2330,9 @@ mod canvas_size_relative_percent_tests;
 
 #[cfg(test)]
 mod canvas_size_selection_tests;
+
+#[cfg(test)]
+mod trim_background_tests;
 
 #[cfg(test)]
 #[path = "image_cmds/duplicate_history_tests.rs"]
