@@ -230,7 +230,15 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     if app.ui.direct_selection.target != target || app.ui.direct_selection.anchors != anchors {
         app.nudge_bundle.reset();
     }
+    let hides_all = selection.shown.as_ref().is_some_and(Vec::is_empty);
+    if app.ui.tool == Tool::ConvertPoint
+        && let Some(PathRef::Layer(id)) = target
+    {
+        app.canvas_tools.vector.drawn_shape = app.session.active().filter(|_| !hides_all).map(|st| (st.doc.id, id));
+    }
     let ds = &mut app.ui.direct_selection;
+    // A click on empty canvas after the first Escape leaves the anchors hidden: the next Escape is still the second.
+    let (escape_hidden, escape_tool) = if hides_all { (ds.escape_hidden, ds.escape_tool) } else { (None, None) };
     let editing = ds.editing.take();
     let editing_mods = ds.editing_mods;
     let editing_overlay = ds.editing_overlay;
@@ -245,6 +253,8 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
         editing_mods,
         editing_overlay,
         press_at,
+        escape_hidden,
+        escape_tool,
         ..Default::default()
     };
 }
@@ -335,7 +345,7 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
     match change {
         PathEdit::MoveAnchors { anchors, by, .. } if moved(by.x, by.y) => {
             let mut params = json!({"anchors": ids(anchors), "move": [by.x, by.y]});
-            if convert_tool {
+            if convert_tool && !(dragged && anchors.len() == 1) {
                 params["stepName"] = json!("Drag Path");
             } else if dragged && anchors.len() == 1 {
                 // One anchor is "Drag Anchor Point" in History, two or more the command's

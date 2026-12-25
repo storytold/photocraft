@@ -294,6 +294,22 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
 }
 
+/// Whether `path` is the active shape layer's and Convert Point has not drawn its anchors yet: a first drag from an
+/// anchor moves it (#12743).
+pub(crate) fn shape_anchors_undrawn(app: &PhotocraftApp, path: PathRef) -> bool {
+    let (PathRef::Layer(id), Some(st)) = (path, app.session.active()) else { return false };
+    let shape = st.active_layer == Some(LayerId(id)) && st.doc.layer(LayerId(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
+    shape && app.canvas_tools.vector.drawn_shape != Some((st.doc.id, id))
+}
+
+/// Forgets the shape whose anchors Convert Point drew once another layer or tool is active.
+fn clear_stale_drawn_shape(app: &mut PhotocraftApp) {
+    let active = app.session.active().and_then(|st| Some((st.doc.id, st.active_layer?.0)));
+    if !owns(app.ui.tool) || app.canvas_tools.vector.drawn_shape != active {
+        app.canvas_tools.vector.drawn_shape = None;
+    }
+}
+
 /// Drop the first Escape's hidden handles once its saved path is no longer targeted.
 pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
     app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
@@ -305,6 +321,7 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
     clear_stale_escape(app);
+    clear_stale_drawn_shape(app);
     let ds = &app.ui.direct_selection;
     // A running gesture is held to the owner it began on, a selection to its own: a marquee begun with nothing
     // selected has a gesture and no selection yet.
@@ -629,6 +646,9 @@ mod convert_point_escape_tests;
 
 #[cfg(test)]
 mod convert_point_drag_segment_tests;
+
+#[cfg(test)]
+mod convert_point_hidden_anchor_tests;
 
 #[cfg(test)]
 mod delete_key_tests;
