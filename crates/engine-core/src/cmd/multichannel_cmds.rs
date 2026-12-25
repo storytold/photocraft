@@ -13,7 +13,7 @@
 //!
 //! Existing alpha channels stay alpha channels. Converting back reinterprets the channel data when
 //! the count matches the target (3 → RGB / Lab, 4 → CMYK, 1 → Grayscale), the inverse of the
-//! above; otherwise the printed look is converted.
+//! above; otherwise, or when the command is asked to flatten first, the printed look is converted.
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent};

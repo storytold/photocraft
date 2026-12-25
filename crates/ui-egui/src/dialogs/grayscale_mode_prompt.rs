@@ -12,13 +12,13 @@ use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::{ColorMode, DocId, Document};
 use serde_json::json;
 
-use super::alerts;
+use super::{alerts, mode_change_vibrance};
 use crate::PhotocraftApp;
 
 /// The colour question's "Don't show again", under `Preferences::dialogs`.
 pub const PREF: &str = "image.mode.grayscale.discard";
 
-const COMMAND: &str = "image.mode.grayscale";
+pub(super) const COMMAND: &str = "image.mode.grayscale";
 
 /// PhotoCraft's own wording of the reference application's questions.
 const FLATTEN_QUESTION: &str = "Changing the mode can change how the layers look. Flatten the image before changing the mode?";
@@ -101,6 +101,22 @@ pub(crate) fn after_vibrance(app: &mut PhotocraftApp, document: DocId, revision:
     }
 }
 
+/// What accepting the open question `id` with `choice` does; `None` for another dialog.
+pub(super) fn accepted(app: &PhotocraftApp, id: DialogId, choice: PromptChoice, skip: bool) -> Option<mode_change_vibrance::Accepted> {
+    let ask = alerts::prompt_tag::<GrayscaleAsk>(app).filter(|_| question(app) == Some(id))?;
+    let (flatten, asks_next, remember) = match ask.step {
+        Step::Flatten => (choice == PromptChoice::Proceed, !alerts::dismissed(app, PREF), None),
+        Step::Discard { flatten } => (flatten, false, skip.then_some(PREF)),
+    };
+    let (document, revision) = (ask.document, ask.revision);
+    Some(mode_change_vibrance::Accepted { document, revision, command: COMMAND.into(), params: json!({"flatten": flatten}), asks_next, remember })
+}
+
+/// The open question's id.
+pub(super) fn question(app: &PhotocraftApp) -> Option<DialogId> {
+    alerts::prompt_tagged::<GrayscaleAsk>(app)
+}
+
 /// The open question and whether it is the flatten one.
 #[cfg(test)]
 pub(crate) fn open_question(app: &PhotocraftApp) -> Option<(DialogId, bool)> {
@@ -126,8 +142,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         }
         _ => return true,
     };
-    if app.session.active().is_none_or(|state| state.doc.id != ask.document || state.revision != ask.revision) {
-        alerts::report_error(app, tl!("The document changed. Choose the image mode again."));
+    if let Err(error) = mode_change_vibrance::unchanged(app, ask.document, ask.revision) {
+        alerts::report_error(app, error);
         return true;
     }
     if let Step::Flatten = ask.step
@@ -146,13 +162,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Converts the active document, flattened first when `flatten`, as one history step; whether it converted.
 fn run(app: &mut PhotocraftApp, flatten: bool) -> bool {
-    crate::type_box_preview::end_drag(app);
-    let revealed = crate::layer_reveal::mark(app);
-    let history = crate::panels::history::mark(app);
-    let result = app.run(COMMAND, json!({"flatten": flatten}));
-    crate::layer_reveal::file(app, revealed);
-    crate::panels::history::file(app, history);
+    let result = mode_change_vibrance::convert(app, COMMAND, json!({"flatten": flatten}));
     let converted = result.is_ok();
-    alerts::report(app, result);
+    alerts::report(app, result.map_err(|error| error.to_string()));
     converted
 }

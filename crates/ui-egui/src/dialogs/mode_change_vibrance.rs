@@ -4,9 +4,10 @@ use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::DocId;
 use photocraft_engine::image_cmds::mode_change_warns_about_vibrance;
-use serde_json::json;
+use photocraft_engine::{EngineError, Result as EngineResult};
+use serde_json::{Value, json};
 
-use super::alerts;
+use super::{alerts, grayscale_mode_prompt};
 use crate::PhotocraftApp;
 
 struct ModeChange {
@@ -37,25 +38,91 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         PromptChoice::Alternate => json!({"flatten": true}),
         _ => return true,
     };
-    if app.session.active().is_none_or(|state| state.doc.id != change.document || state.revision != change.revision) {
-        alerts::report_error(app, tl!("The document changed. Choose the image mode again."));
+    if let Err(error) = unchanged(app, change.document, change.revision) {
+        alerts::report_error(app, error);
         return true;
     }
     // Grayscale then asks whether to discard the colour, as without a Vibrance layer (#23482).
-    if change.command == "image.mode.grayscale" {
+    if change.command == grayscale_mode_prompt::COMMAND {
         let flatten = answer.choice == PromptChoice::Alternate;
-        super::grayscale_mode_prompt::after_vibrance(app, change.document, change.revision, flatten);
+        grayscale_mode_prompt::after_vibrance(app, change.document, change.revision, flatten);
         return true;
     }
 
+    let result = convert(app, &change.command, params);
+    alerts::report(app, result.map_err(|error| error.to_string()));
+    true
+}
+
+/// Refuses an answer given after the document it was asked for changed or lost the focus.
+pub(super) fn unchanged(app: &PhotocraftApp, document: DocId, revision: u64) -> Result<(), String> {
+    match app.session.active() {
+        Some(state) if state.doc.id == document && state.revision == revision => Ok(()),
+        _ => Err(tl!("The document changed. Choose the image mode again.").into()),
+    }
+}
+
+/// Runs the mode command an answered question stands for, as one history step.
+pub(super) fn convert(app: &mut PhotocraftApp, command: &str, params: Value) -> EngineResult<Value> {
     crate::type_box_preview::end_drag(app);
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
-    let result = app.run(&change.command, params);
+    let result = app.run_typed(command, params);
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
-    alerts::report(app, result);
-    true
+    result
+}
+
+/// What accepting an open Image › Mode question does.
+pub(super) struct Accepted {
+    pub document: DocId,
+    pub revision: u64,
+    pub command: String,
+    pub params: Value,
+    /// Another question follows, so nothing converts yet.
+    pub asks_next: bool,
+    /// The "Don't show again" preference to keep once the conversion ran.
+    pub remember: Option<&'static str>,
+}
+
+/// The control channel's OK or Flatten on the Image › Mode question `id`, whose fields are `fields`. The conversion runs
+/// while the question is still open, so a refused or failed one is the reply's error and can be answered again;
+/// `Some(Ok(Some(result)))` converted and leaves the caller to close the question. `Some(Ok(None))` leads to another
+/// question, which the ordinary answer opens. `None` for another dialog, or for Cancel.
+pub(crate) fn control_answer(app: &mut PhotocraftApp, id: DialogId, fields: &Value) -> Option<EngineResult<Option<Value>>> {
+    let choice = serde_json::from_value::<PromptChoice>(fields["choice"].clone()).ok()?;
+    if !matches!(choice, PromptChoice::Proceed | PromptChoice::Alternate) {
+        return None;
+    }
+    let accepted = if alerts::prompt_tagged::<ModeChange>(app) == Some(id) {
+        let change = alerts::prompt_tag::<ModeChange>(app)?;
+        Accepted {
+            document: change.document,
+            revision: change.revision,
+            command: change.command.clone(),
+            params: if choice == PromptChoice::Alternate { json!({"flatten": true}) } else { json!({}) },
+            asks_next: change.command == grayscale_mode_prompt::COMMAND && !alerts::dismissed(app, grayscale_mode_prompt::PREF),
+            remember: None,
+        }
+    } else {
+        grayscale_mode_prompt::accepted(app, id, choice, fields["skip"] == true)?
+    };
+    if let Err(error) = unchanged(app, accepted.document, accepted.revision) {
+        return Some(Err(EngineError::Other(error)));
+    }
+    if accepted.asks_next {
+        return Some(Ok(None));
+    }
+    let result = convert(app, &accepted.command, accepted.params);
+    if let (Ok(_), Some(pref)) = (&result, accepted.remember) {
+        alerts::remember_skip(app, pref);
+    }
+    Some(result.map(Some))
+}
+
+/// The Image › Mode question open now, for the reply to the answer that led to it.
+pub(crate) fn open_question(app: &PhotocraftApp) -> Option<DialogId> {
+    alerts::prompt_tagged::<ModeChange>(app).or_else(|| grayscale_mode_prompt::question(app))
 }
 
 #[cfg(test)]
@@ -152,5 +219,66 @@ mod tests {
             assert_eq!(active.history.past_len(), before + 1);
             h.state_mut().run("edit.undo", json!({})).unwrap();
         }
+    }
+
+    fn control(app: &mut PhotocraftApp, method: &str, params: Value) -> Value {
+        let ctx = app.ctx().clone();
+        let (request, _reply) = crate::control::ControlRequest::new(method, params);
+        match crate::control::handle(app, &ctx, &request) {
+            crate::control::Reply::Done(reply) => reply,
+            _ => panic!("{method}: expected an immediate reply"),
+        }
+    }
+
+    /// Opens the question of `command` over the control channel; its id.
+    fn ask_over_control(app: &mut PhotocraftApp, command: &str) -> Value {
+        let reply = control(app, "ui.menu.invoke", json!({"id": command}));
+        assert!(reply["result"]["dialog"].is_string(), "{command} asks: {reply}");
+        reply["result"]["dialog"].clone()
+    }
+
+    #[test]
+    fn a_control_answer_reports_whether_the_mode_changed() {
+        let mut session = Session::new();
+        session.add_document(document("Control").0, None);
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
+        let mode = |app: &PhotocraftApp| app.session.active().unwrap().doc.mode;
+
+        for (command, converted) in [("image.mode.cmyk", ColorMode::Cmyk), ("image.mode.lab", ColorMode::Lab)] {
+            // A conversion that fails is the reply's error, and the same question can be answered again.
+            let question = ask_over_control(&mut app, command);
+            app.services.automation_authorize = Some(|_, _| Err(EngineError::Other("refused".into())));
+            let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": question}));
+            assert_eq!(reply["ok"], false, "{command}: {reply}");
+            assert!(open_question(&app).is_some(), "{command}: the question stays open");
+            assert_eq!(mode(&app), ColorMode::Rgb);
+            app.services.automation_authorize = None;
+            let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": question}));
+            assert_eq!(reply["ok"], true, "{command}: {reply}");
+            assert!(open_question(&app).is_none(), "{command}: the question closed");
+            assert_eq!(mode(&app), converted);
+            app.run("edit.undo", json!({})).unwrap();
+
+            // So is an answer for a document that changed since; Cancel still closes the question.
+            let question = ask_over_control(&mut app, command);
+            app.run("layer.new.layer", json!({})).unwrap();
+            let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": question}));
+            assert_eq!(reply["ok"], false, "{command}: {reply}");
+            assert_eq!(mode(&app), ColorMode::Rgb);
+            assert_eq!(control(&mut app, "ui.dialog.cancel", json!({"dialog": question}))["ok"], true);
+            assert!(open_question(&app).is_none());
+        }
+
+        // Grayscale's reply names the colour question that follows, whose answer reports the same way.
+        let question = ask_over_control(&mut app, "image.mode.grayscale");
+        let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": question, "choice": "alternate"}));
+        let colour = reply["result"]["dialog"].clone();
+        assert!(colour.is_string(), "{reply}");
+        app.services.automation_authorize = Some(|_, _| Err(EngineError::Other("refused".into())));
+        assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"dialog": colour}))["ok"], false);
+        app.services.automation_authorize = None;
+        assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"dialog": colour}))["ok"], true);
+        assert_eq!(mode(&app), ColorMode::Grayscale);
+        assert_eq!(app.session.active().unwrap().doc.layer_count(), 1, "the Flatten answer carried over");
     }
 }

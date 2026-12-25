@@ -583,6 +583,18 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // Custom Grid Size over an edited grid hands its answer on to the Warp Grid question: the reply names it.
     let sizes_grid = key_of(app, id).is_some_and(|key| crate::transform_tool::owns_custom_grid(&key));
     super::run_waiting_command(app, wait_param(p), |app| {
+        // An Image › Mode question converts before it closes, so a conversion that fails is the reply's error with the
+        // question still open, and Grayscale's next question is named by the reply.
+        let fields = fields_of(app, id);
+        if let Some(answered) = crate::dialogs::mode_change_vibrance::control_answer(app, id, &fields) {
+            if let Some(result) = answered? {
+                app.framework.dialogs.cancel_by_id(ctx, id);
+                crate::dialogs::take_results(app, ctx);
+                return Ok(result);
+            }
+            crate::dialogs::confirm(app, ctx, id).map_err(photocraft_engine::EngineError::Other)?;
+            return Ok(crate::dialogs::mode_change_vibrance::open_question(app).map_or(Value::Null, crate::menus::dialog_reply));
+        }
         crate::dialogs::confirm(app, ctx, id)
             .map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
         let question = sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten();
