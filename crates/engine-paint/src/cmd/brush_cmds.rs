@@ -205,9 +205,13 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
         out.texture.pattern = p;
     }
     if patch.get("size").is_some() && !touches(&["dualBrush", "size"]) {
-        let new_size = out.size;
+        // Fitted first: the Dual Brush is scaled once, by the size the brush takes.
+        let new_size = out.fit_size(out.size);
         out.size = base.size;
         out.resize_with_dual_brush(new_size);
+    } else if touches(&["dualBrush", "size"]) {
+        // A Dual Brush size the patch gives is kept as it is: only the main size is fitted.
+        out.size = out.fit_size(out.size);
     }
     out.fit_to_tip();
     Ok(out)
@@ -236,7 +240,7 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     // A library preset's tips stay on disk until a stroke uses them (#1843).
     s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
     if let Some(v) = num(p, "size") {
-        b.resize_with_dual_brush(v.max(0.5));
+        b.resize_with_dual_brush(b.fit_size(v.max(0.5)));
         b.fit_to_tip();
     }
     if let Some(v) = num(p, "hardness") {

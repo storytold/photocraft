@@ -439,6 +439,9 @@ impl Pane<'_> {
                 .unit_kind(UnitKind::Percent)
                 .enabled(b.spacing_enabled);
             let edit = self.tip_field(field).show(ui);
+            if b.tip.bristles().is_some() {
+                self.out.out_of_range = edit.out_of_range.clone().or(self.out.out_of_range.take());
+            }
             if self.out.note(&edit) {
                 b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
             }

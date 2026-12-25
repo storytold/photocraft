@@ -77,6 +77,11 @@ impl BristleShape {
         if self.is_flat() { 0.25 } else { 1.0 }
     }
 
+    /// Half the width the bristles' places span across the stroke, in brush radii: a fan spreads past the Size.
+    fn spread(self) -> f32 {
+        if matches!(self, Self::RoundFan | Self::FlatFan) { 1.5 } else { 1.0 }
+    }
+
     /// Half the side of the print, in brush radii: a fan spreads past the Size.
     fn reach(self) -> f32 {
         if matches!(self, Self::RoundFan | Self::FlatFan) { 1.75 } else { 1.25 }
@@ -211,6 +216,14 @@ impl BristleTip {
             }
         }
         GrayTile::from_fn(n as u32, n as u32, |x, y| v.get(y as usize * n + x as usize).copied().unwrap_or(0.0))
+    }
+
+    /// Half the width the bristles cover across the stroke, in brush radii: where the outermost bristle sits (a fan
+    /// spreads wider than the Size) and its thickness.
+    pub(crate) fn half_width(self, size: f32) -> f32 {
+        let tip = self.clamped();
+        let size = if size.is_finite() { size.clamp(1.0, MAX_BRISTLE_SIZE) } else { 1.0 };
+        tip.shape.spread() + tip.dot_radius(size) / (size / 2.0)
     }
 
     /// The print's half side in brush radii.

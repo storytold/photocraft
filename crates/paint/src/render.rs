@@ -707,7 +707,10 @@ impl BrushContext {
         let (level, inv_scale, tw, th, hot_x, hot_y) = match mips {
             Some(m) => {
                 let (tw, th, inv_scale, hot_x, hot_y) = self.sampled_mapping(m, d, dual);
-                (m.level_for(2.0 * r * ro.max(0.25)), inv_scale, tw, th, hot_x, hot_y)
+                // An aliased bristle dot is a few texels: a reduced level averages it below the threshold
+                // (a hairline at low pressure would vanish), so those prints keep their full resolution.
+                let level = if aliased && b.tip.bristles().is_some() { 0 } else { m.level_for(2.0 * r * ro.max(0.25)) };
+                (level, inv_scale, tw, th, hot_x, hot_y)
             }
             None => (0, 1.0, 1.0, 1.0, 0.5, 0.5),
         };

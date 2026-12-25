@@ -848,9 +848,18 @@ impl BrushSettings {
         if tip.clamped() != tip {
             *self.tip = TipShape::Bristle(tip.clamped());
         }
-        if self.size > MAX_BRISTLE_SIZE && self.size <= MAX_BRUSH_SIZE {
-            self.resize_with_dual_brush(MAX_BRISTLE_SIZE);
+        let fitted = self.fit_size(self.size);
+        if fitted != self.size {
+            self.resize_with_dual_brush(fitted);
         }
+    }
+
+    /// `size` as far as this brush's tip takes it: a bristle tip's largest diameter for a size
+    /// above it. A size no brush takes, and any size of another tip, is returned as it is.
+    /// Resizing to this, not to the requested size and then fitting, keeps the Dual Brush
+    /// proportion: scaling up may cap it, and a second scaling down can't recover that.
+    pub fn fit_size(&self, size: f32) -> f32 {
+        if self.tip.bristles().is_some() && size > MAX_BRISTLE_SIZE && size <= MAX_BRUSH_SIZE { MAX_BRISTLE_SIZE } else { size }
     }
 
     /// Copy the settings with the primary and dual diameters and Scatter amounts constrained for

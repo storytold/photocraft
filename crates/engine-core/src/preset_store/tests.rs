@@ -220,6 +220,26 @@ fn group_with_sampled_8_and_16_bit_tips_round_trips() {
     assert_eq!(DirBackend::new(&dir.0).list().unwrap(), before);
 }
 
+/// #28359: a bristle tip is computed from its settings, so it is saved in them and loads back as it was, for the
+/// brush's own tip and (as the file format allows) for no bitmap beside it.
+#[test]
+fn a_bristle_tip_is_saved_in_the_group_and_loads_back() {
+    let dir = TempDir::new("bristle");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let tip = photocraft_paint::BristleTip { shape: photocraft_paint::BristleShape::RoundFan, density: 0.4, length: 2.0, thickness: 0.5, stiffness: 0.2 };
+    let mut a = sampled("Fan", "Bristles", tip8(8, 8, 1));
+    a.brush.tip = TipShape::Bristle(tip).into();
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(a);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_eq!(user(&s)[0].brush.tip.bristles(), Some(&tip), "the live preset keeps its tip");
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(user(&t), user(&s));
+    assert_eq!(user(&t)[0].brush.tip.bristles(), Some(&tip), "the saved preset keeps its tip");
+}
+
 #[test]
 fn startup_with_many_groups_loads_them_all() {
     let dir = TempDir::new("many");
