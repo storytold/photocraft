@@ -1201,6 +1201,68 @@ fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
     layer.psd_blocks.retain(|(key, _)| key != b"lrFX" && (is_group || key != b"lmfx"));
 }
 
+/// The effect one `layer.layerStyle.replace` entry (`{kind, params, fx?}`) builds, before its
+/// pattern is resolved: the snapshot `fx` edited with `params`, or a new effect from `params`.
+/// Also the params as the build used them, and whether the entry is a loaded pattern stroke that
+/// names no pattern and is not given one. Save Actions writes the same effects the step plays
+/// (#17071).
+pub(crate) fn entry_effect(e: &Value) -> Result<(Effect, Value, bool)> {
+    const CMD: &str = "layer.layerStyle.replace";
+    let kind = e.get("kind").and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect needs a `kind` string"))?;
+    let mut params = match e.get("params") {
+        None | Some(Value::Null) => json!({}),
+        Some(Value::Object(_)) => e.get("params").cloned().unwrap_or_default(),
+        Some(_) => return Err(bad(CMD, "`params` must be an object")),
+    };
+    // A loaded pattern stroke that names no pattern (an import can carry one) and is not given one.
+    let mut unresolved_kept = false;
+    let fx = match e.get("fx") {
+        Some(fx_json) => {
+            let mut fx: Effect = serde_json::from_value(fx_json.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
+            unresolved_kept = matches!(&fx, Effect::Stroke(st) if matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()))
+                && !crate::pattern_cmds::names_stroke_pattern(&params);
+            if kind_of(&fx) != kind {
+                return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", kind_of(&fx))));
+            }
+            if let Effect::GradientOverlay { gradient, interpolation, .. } = &fx {
+                let stops = interpolation.as_ref().map_or(&gradient.stops, |s| &s.stops);
+                if exact_stops(&params).as_ref() == Some(stops)
+                    && let Some(o) = params.as_object_mut()
+                {
+                    o.remove("stops");
+                }
+                let opacity = interpolation.as_ref().filter(|s| !s.opacity_stops.is_empty()).map_or(&gradient.opacity_stops, |s| &s.opacity_stops);
+                if opacity_stops_param(&params, CMD).ok().flatten().as_ref() == Some(opacity)
+                    && let Some(o) = params.as_object_mut()
+                {
+                    o.remove("opacityStops");
+                }
+            }
+            check_gradient_params(&params, CMD)?;
+            let stored_gradient = matches!(&fx, Effect::OuterGlow(g) | Effect::InnerGlow(g) if matches!(g.paint, FxPaint::Gradient(_)));
+            check_glow_opacity_stops(kind, &params, stored_gradient, CMD)?;
+            if kind == "stroke" {
+                check_stroke_style(&params, CMD)?;
+            }
+            let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
+            overlay_effect(&mut fx, &params);
+            clamp_satin_edit(&mut fx, opening);
+            fx
+        }
+        None => {
+            check_gradient_params(&params, CMD)?;
+            check_glow_opacity_stops(kind, &params, false, CMD)?;
+            if kind == "stroke" {
+                check_stroke_style(&params, CMD)?;
+            }
+            let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
+            clamp_satin_edit(&mut fx, None);
+            fx
+        }
+    };
+    Ok((fx, params, unresolved_kept))
+}
+
 /// Applies blending options, effects, and shared light changes in one history step.
 /// Each entry builds an effect from `params`, or edits the snapshot it carried
 /// (`fx`: the effect JSON as the dialog loaded it, kept verbatim for everything the
@@ -1220,58 +1282,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
     // A step of a recorded Set of the layer's effects (#9805) carries the Set it was loaded from.
     let recorded = p.get(RECORDED_SET).is_some();
     for e in entries {
-        let kind = e.get("kind").and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect needs a `kind` string"))?;
-        let mut params = match e.get("params") {
-            None | Some(Value::Null) => json!({}),
-            Some(Value::Object(_)) => e.get("params").cloned().unwrap_or_default(),
-            Some(_) => return Err(bad(CMD, "`params` must be an object")),
-        };
-        // A loaded pattern stroke that names no pattern (an import can carry one) and is not given one.
-        let mut unresolved_kept = false;
-        let fx = match e.get("fx") {
-            Some(fx_json) => {
-                let mut fx: Effect = serde_json::from_value(fx_json.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
-                unresolved_kept = matches!(&fx, Effect::Stroke(st) if matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()))
-                    && !crate::pattern_cmds::names_stroke_pattern(&params);
-                if kind_of(&fx) != kind {
-                    return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", kind_of(&fx))));
-                }
-                if let Effect::GradientOverlay { gradient, interpolation, .. } = &fx {
-                    let stops = interpolation.as_ref().map_or(&gradient.stops, |s| &s.stops);
-                    if exact_stops(&params).as_ref() == Some(stops)
-                        && let Some(o) = params.as_object_mut()
-                    {
-                        o.remove("stops");
-                    }
-                    let opacity = interpolation.as_ref().filter(|s| !s.opacity_stops.is_empty()).map_or(&gradient.opacity_stops, |s| &s.opacity_stops);
-                    if opacity_stops_param(&params, CMD).ok().flatten().as_ref() == Some(opacity)
-                        && let Some(o) = params.as_object_mut()
-                    {
-                        o.remove("opacityStops");
-                    }
-                }
-                check_gradient_params(&params, CMD)?;
-                let stored_gradient = matches!(&fx, Effect::OuterGlow(g) | Effect::InnerGlow(g) if matches!(g.paint, FxPaint::Gradient(_)));
-                check_glow_opacity_stops(kind, &params, stored_gradient, CMD)?;
-                if kind == "stroke" {
-                    check_stroke_style(&params, CMD)?;
-                }
-                let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
-                overlay_effect(&mut fx, &params);
-                clamp_satin_edit(&mut fx, opening);
-                fx
-            }
-            None => {
-                check_gradient_params(&params, CMD)?;
-                check_glow_opacity_stops(kind, &params, false, CMD)?;
-                if kind == "stroke" {
-                    check_stroke_style(&params, CMD)?;
-                }
-                let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
-                clamp_satin_edit(&mut fx, None);
-                fx
-            }
-        };
+        let (fx, params, unresolved_kept) = entry_effect(e)?;
         let (fx, pat) = crate::pattern_cmds::resolve_effect_as(s, fx, recorded)?;
         // A recorded Set's pattern stroke or bevel texture naming a pattern installed nowhere would
         // draw nothing: the step stops, as for a Pattern Overlay, so the layer does not get an
