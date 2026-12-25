@@ -156,6 +156,9 @@ pub enum IoError {
     /// this machine has no memory for it.
     #[error("not enough memory: {0}")]
     OutOfMemory(String),
+    /// A file over one of PhotoCraft's size limits; the message names the limit.
+    #[error("{0}")]
+    OverLimit(String),
     /// Codec failure.
     #[error("codec: {0}")]
     Codec(#[from] CodecError),
@@ -449,8 +452,9 @@ pub enum XmpEmbed {
     /// Embed the document's whole XMP packet and free-form text.
     #[default]
     All,
-    /// Leave the document's own XMP packet and free-form text out. Metadata a format writes
-    /// about the file itself, such as a PDF's spot-plate description, is still written.
+    /// Leave the document's own XMP packet and free-form text out, and a PDF's notes. Metadata a
+    /// format writes about the file itself, such as a PDF's spot-plate description, is still
+    /// written.
     None,
     /// Export As's Copyright and Contact Info: a packet holding only the document's title,
     /// author, copyright notice and copyright URL, an empty usage-terms entry and the document and
@@ -1490,7 +1494,16 @@ fn export_stages_with_renderer(
     }
     if ext == "pdf" {
         let xmp = if opts.xmp == XmpEmbed::All { doc.metadata.xmp.as_deref() } else { None };
-        let mut res = pdf::export_with_icc(doc, opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?;
+        // Notes carry text, author names and dates: a save that leaves metadata out has none.
+        let without_notes = (opts.xmp != XmpEmbed::All && !doc.notes.is_empty()).then(|| {
+            let mut copy = doc.clone();
+            copy.notes.clear();
+            copy
+        });
+        let mut res = pdf::export_with_icc(without_notes.as_ref().unwrap_or(doc), opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?;
+        if without_notes.is_some() {
+            res.warnings.push("notes were not written: document metadata was left out".into());
+        }
         if let Some(r) = renderer {
             res.warnings.push("PDF export uses CPU compositor; GPU rendering applies to flat formats".into());
             res.warnings.extend(r.drain_diagnostics());

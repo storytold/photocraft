@@ -35,6 +35,18 @@ fn metadata_none_embeds_no_xmp() {
     }
 }
 
+/// A PDF's notes carry text, names and dates, so a save that leaves metadata out has none.
+#[test]
+fn metadata_none_writes_no_notes_into_a_pdf() {
+    let mut d = doc_with_xmp();
+    d.notes.push(photocraft_doc::Note { text: "for the team".into(), author: "Ana".into(), ..Default::default() });
+    for (xmp, written) in [(XmpEmbed::All, 1), (XmpEmbed::None, 0)] {
+        let r = export(&d, "out.pdf", &ExportOptions { xmp, ..ExportOptions::default() }).expect("pdf");
+        assert_eq!(photocraft_io::pdf::read_notes(&r.bytes).unwrap().0.len(), written, "{xmp:?}");
+        assert_eq!(r.warnings.iter().any(|w| w.contains("notes were not written")), written == 0, "{xmp:?}");
+    }
+}
+
 #[test]
 fn all_embeds_the_whole_packet_and_is_the_default() {
     assert_eq!(ExportOptions::default().xmp, XmpEmbed::All);

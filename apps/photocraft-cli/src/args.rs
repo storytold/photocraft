@@ -116,9 +116,9 @@ pub(crate) struct ExportArgs {
     /// real image
     #[arg(long)]
     pub(crate) no_maximize_compatibility: bool,
-    /// Flat export metadata: all (default) keeps XMP, text and EXIF; none omits XMP and text;
-    /// scrub also omits EXIF and any resolution stored in EXIF. ICC profiles follow the usual rules.
-    /// Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
+    /// Flat export metadata: all (default) keeps XMP, text and EXIF; none omits XMP, text and a
+    /// PDF's notes; scrub also omits EXIF and any resolution stored in EXIF. ICC profiles follow
+    /// the usual rules. Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
     #[arg(long, value_name = "all|none|scrub", value_parser = metadata)]
     pub(crate) metadata: Option<ExportMetadata>,
 }

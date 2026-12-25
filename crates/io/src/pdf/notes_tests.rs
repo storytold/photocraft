@@ -35,7 +35,7 @@ fn three() -> Vec<Note> {
             ..Default::default()
         },
         Note {
-            text: "línea 2 ✓\rsecond line".into(),
+            text: "línea 2 ✓\nsecond line".into(),
             author: "Bo Ström".into(),
             color: photocraft_color::Color::rgb(0.2, 0.6, 1.0),
             position: [292.0, 190.0],
@@ -69,6 +69,9 @@ fn notes_are_written_as_text_annotations_with_popups() {
     assert_eq!(popup.get(b"Subtype").and_then(Object::as_name).unwrap(), b"Popup");
     let color: Vec<f32> = text[1].get(b"C").and_then(Object::as_array).unwrap().iter().map(|v| v.as_float().unwrap()).collect();
     assert_eq!(color, vec![0.2, 0.6, 1.0]);
+    // A PDF separates paragraphs with CR, not the app's LF.
+    let contents = decode_text_string(text[1].get(b"Contents").and_then(Object::as_str).unwrap());
+    assert_eq!(contents, "línea 2 ✓\rsecond line");
 }
 
 #[test]
@@ -151,6 +154,102 @@ fn hostile_or_truncated_input_never_panics() {
     assert_eq!(n.color, Note::default().color);
 }
 
+/// Without a usable `/Popup` a note stores none (all zero), wherever it is.
+#[test]
+fn a_note_without_a_usable_popup_stores_none() {
+    for popup in ["", "/Popup 99 0 R", "/Popup << >>", "/Popup << /Rect [200 600 200 600] >>"] {
+        let pdf = hand_made(format!("<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] {popup} >>").as_bytes());
+        assert_eq!(read_notes(&pdf).unwrap().0[0].popup, [0.0; 4], "{popup}");
+    }
+}
+
+/// The popup written for a note that stores none is in document pixels, like the rest, so it has
+/// the same size on the canvas at any resolution.
+#[test]
+fn the_default_popup_is_in_document_pixels() {
+    for dpi in [72.0, 300.0] {
+        let note = Note { position: [92.0, 90.0], ..Default::default() };
+        let (notes, _) = read_notes(&pdf_of(&doc_with(vec![note], dpi))).unwrap();
+        let p = notes[0].popup.map(|v| v * f64::from(dpi) / 72.0);
+        assert!(p.iter().zip([112.0, 110.0, 352.0, 250.0]).all(|(a, b)| (a - b).abs() < 1.0), "{dpi} ppi: {p:?}");
+    }
+}
+
+/// Positions are on the page as a viewer shows it, turned by `/Rotate`, with its height.
+#[test]
+fn a_rotated_page_places_notes_as_it_is_shown() {
+    // Crop box 500 × 700; the annotation is 100 from its left and 80 from its top, 20 × 20.
+    let annot = b"<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /Popup << /Rect [180 600 240 640] >> >>";
+    for (rotate, height, position, popup) in [
+        (90, 500.0, [600.0, 100.0], [550.0, 130.0, 590.0, 190.0]),
+        (180, 700.0, [380.0, 600.0], [310.0, 550.0, 370.0, 590.0]),
+        (270, 500.0, [80.0, 380.0], [110.0, 310.0, 150.0, 370.0]),
+        (-90, 500.0, [80.0, 380.0], [110.0, 310.0, 150.0, 370.0]),
+    ] {
+        let (notes, got) = read_notes(&hand_made_page(&format!("/Rotate {rotate}"), b"[4 0 R]", annot)).unwrap();
+        assert_eq!((got, notes[0].position, notes[0].popup), (height, position, popup), "/Rotate {rotate}");
+    }
+}
+
+/// Another program's paragraphs are separated by CR; the app's by LF.
+#[test]
+fn line_breaks_are_read_as_lf() {
+    let pdf = hand_made(b"<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /Contents (one\\rtwo\\r\\nthree\\nfour) >>");
+    assert_eq!(read_notes(&pdf).unwrap().0[0].text, "one\ntwo\nthree\nfour");
+}
+
+/// A viewer shows neither hidden annotations nor a comment's review status as notes.
+#[test]
+fn hidden_annotations_and_status_records_are_skipped() {
+    let comment = "<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /Contents (comment) /F 28 >>";
+    for skipped in ["/F 30", "/F 2", "/F 32", "/State (Accepted) /StateModel (Review)"] {
+        let hidden = format!("<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /Contents (status) {skipped} >>");
+        let annots = format!("[4 0 R {hidden}]");
+        let (notes, _) = read_notes(&hand_made_with(annots.as_bytes(), comment.as_bytes())).unwrap();
+        assert_eq!(notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["comment"], "{skipped}");
+    }
+}
+
+#[test]
+fn grey_rgb_and_cmyk_colours_are_read() {
+    let color = |c: &str| {
+        let pdf = hand_made(format!("<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /C {c} >>").as_bytes());
+        read_notes(&pdf).unwrap().0[0].color
+    };
+    assert_eq!(color("[0.5]").to_rgb(), [0.5; 3]);
+    let [r, g, b] = color("[0 1 1 0]").to_rgb();
+    assert!(r > g && r > b, "magenta and yellow ink make red: {r} {g} {b}");
+    for other in ["[]", "[0 1]", "[0 0 0 0 0]", "[1 (x)]", "[1 (x) 2]"] {
+        assert_eq!(color(other), Note::default().color, "{other}");
+    }
+}
+
+/// One annotation may be listed any number of times: the notes and their text are bounded, not
+/// only the file.
+#[test]
+fn more_notes_or_text_than_a_psd_holds_are_refused() {
+    let limits = read_limits();
+    let listed = |times: usize, contents: usize| {
+        let annot = format!("<< /Type /Annot /Subtype /Text /Rect [150 650 170 670] /Contents ({}) >>", "a".repeat(contents));
+        read_notes(&hand_made_with(format!("[{}]", "4 0 R ".repeat(times)).as_bytes(), annot.as_bytes()))
+    };
+    assert_eq!(listed(limits.records, 1).unwrap().0.len(), limits.records);
+    let mib = 1 << 20;
+    assert_eq!(listed(limits.bytes / mib, mib).unwrap().0.len(), limits.bytes / mib);
+    for refused in [listed(limits.records + 1, 1), listed(limits.bytes / mib + 1, mib), listed(1, limits.bytes + 1), listed(1, 3 * limits.bytes)] {
+        let error = refused.unwrap_err();
+        assert!(matches!(error, IoError::OverLimit(_)), "{error}");
+    }
+}
+
+#[test]
+fn a_refusal_to_open_for_memory_or_size_keeps_its_reason() {
+    assert!(matches!(notes_open_error(craft_pdf::OpenError::Allocation), IoError::OutOfMemory(_)));
+    let large = notes_open_error(craft_pdf::OpenError::InputLimit { limit: 123 });
+    assert!(matches!(&large, IoError::OverLimit(m) if m.contains("123-byte")), "{large}");
+    assert!(matches!(notes_open_error(craft_pdf::OpenError::BackendPanic), IoError::Unsupported(_)));
+}
+
 /// A one-page PDF (crop box [50 50 550 750] on a 600 × 800 page) whose page has `annot` as its
 /// only annotation, with a correct cross-reference table.
 fn hand_made(annot: &[u8]) -> Vec<u8> {
@@ -159,7 +258,13 @@ fn hand_made(annot: &[u8]) -> Vec<u8> {
 
 /// [`hand_made`] with the page's `/Annots` array written as `annots` (object 4 is the annotation).
 fn hand_made_with(annots: &[u8], annot: &[u8]) -> Vec<u8> {
-    let page = [&b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [50 50 550 750] /Annots "[..], annots, b" >>"].concat();
+    hand_made_page("", annots, annot)
+}
+
+/// [`hand_made_with`] with `extra` entries in the page dictionary.
+fn hand_made_page(extra: &str, annots: &[u8], annot: &[u8]) -> Vec<u8> {
+    let head = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [50 50 550 750] {extra} /Annots ");
+    let page = [head.as_bytes(), annots, b" >>"].concat();
     let objects: [&[u8]; 4] = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", &page, annot];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();

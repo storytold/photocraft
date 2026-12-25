@@ -120,8 +120,10 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let (dx, dy) = (nx - n.position[0], ny - n.position[1]);
         n.position = [nx, ny];
-        // The popup travels with its icon.
-        n.popup = [n.popup[0] + dx, n.popup[1] + dy, n.popup[2] + dx, n.popup[3] + dy];
+        // The popup travels with its icon. An all-zero one means none is stored: it stays so.
+        if n.popup != [0.0; 4] {
+            n.popup = [n.popup[0] + dx, n.popup[1] + dy, n.popup[2] + dx, n.popup[3] + dy];
+        }
         if !n.popup.iter().all(|v| v.is_finite()) {
             return Err(bad(CMD, "the move is too far: the note popup would leave the representable range"));
         }
@@ -198,13 +200,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
 /// notes source (#13915).
 pub const NO_NOTES_IMPORTED: &str = "No notes were imported.";
 
-/// The error for a source the import could not read. A memory refusal says what the user can do
-/// about it and keeps its own (typed) message; anything else (not an image, damaged, truncated)
-/// gave no notes (#13915).
+/// The error for a source the import could not read. A memory or size-limit refusal says why and
+/// keeps its own (typed) message; anything else (not an image, damaged, truncated) gave no notes
+/// (#13915).
 fn source_error(name: &str, error: photocraft_io::IoError) -> EngineError {
     use photocraft_io::IoError;
     match error {
-        IoError::OutOfMemory(_) | IoError::PsdApprovalRequired { .. } | IoError::PsdImportBudget { .. } => crate::error::io_open_error(name, error),
+        IoError::OutOfMemory(_) | IoError::OverLimit(_) | IoError::PsdApprovalRequired { .. } | IoError::PsdImportBudget { .. } => {
+            crate::error::io_open_error(name, error)
+        }
         _ => EngineError::Other(NO_NOTES_IMPORTED.into()),
     }
 }
@@ -217,7 +221,8 @@ pub fn import_notes_from(s: &mut Session, name: &str, bytes: &[u8]) -> Result<Va
     // with the import, as the reference application does (#11796). PSD, PSB and .pcraft keep
     // their own dates.
     let target_height = f64::from(s.active().ok_or(EngineError::NoDocument)?.doc.size.height);
-    let (src_notes, source_height) = if is_pdf(name, bytes) {
+    let pdf = is_pdf(name, bytes);
+    let (src_notes, source_height) = if pdf {
         let (notes, height) = photocraft_io::pdf::read_notes(bytes).map_err(|e| source_error(name, e))?;
         (pdf_notes_for_canvas(notes, &pdf_date(), target_height / height), height)
     } else {
@@ -229,6 +234,10 @@ pub fn import_notes_from(s: &mut Session, name: &str, bytes: &[u8]) -> Result<Va
     }
     let d = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let (notes, outside) = place_notes_from(src_notes, [d.size.width, d.size.height], source_height)?;
+    // A PDF has no limit of its own: don't take notes a PSD save of the document would refuse.
+    if pdf {
+        photocraft_io::annotations_map::check_note_limits(&d, &notes).map_err(|e| source_error(name, e))?;
+    }
     let count = notes.len();
     s.edit("Import Notes", |d, _| {
         d.notes.extend(notes);
@@ -420,6 +429,20 @@ mod tests {
         assert_eq!(a.doc.notes[0], before);
         assert_eq!(a.history.past_len(), past);
         assert!(photocraft_format::save_to_bytes(&a.doc, &Default::default()).is_ok());
+    }
+
+    /// An imported note may store no popup: moving it keeps it so, and a PSD save writes the default.
+    #[test]
+    fn moving_a_note_without_a_popup_stores_none() {
+        let mut s = session();
+        s.execute("notes.add", json!({"x": 10, "y": 10})).unwrap();
+        s.edit("seed", |d, _| {
+            d.notes[0].popup = [0.0; 4];
+            Ok(())
+        })
+        .unwrap();
+        s.execute("notes.set", json!({"index": 0, "x": 30})).unwrap();
+        assert_eq!(s.active().unwrap().doc.notes[0].popup, [0.0; 4]);
     }
 
     #[test]

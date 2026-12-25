@@ -8,6 +8,7 @@ use photocraft_doc::Document;
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::Surface;
 
+use crate::annotations_map::{app_newlines, default_popup, normalized_text};
 use crate::{ExportResult, IoError};
 
 const ARTBOARD_EXPORT_BUDGET: u64 = 1 << 30;
@@ -389,7 +390,7 @@ const NOTE_ICON_PT: f64 = 20.0;
 /// the page again with `/Annots`, and a cross-reference section chained to the original by
 /// `/Prev`, so the bytes the writer produced stay untouched. `scale` is points per document pixel
 /// and `page_height` the page height in points (PDF's y axis points up). A note with a position
-/// that isn't a finite number is left out.
+/// that isn't a finite number is left out. A note without a usable popup gets the default one.
 fn with_notes(mut pdf: Vec<u8>, notes: &[photocraft_doc::Note], scale: f64, page_height: f64) -> Result<Vec<u8>, IoError> {
     let broken = || IoError::Unsupported("the PDF writer's output has no page to put the notes on".into());
     let (prev, size, root) = trailer_of(&pdf).ok_or_else(broken)?;
@@ -417,7 +418,8 @@ fn with_notes(mut pdf: Vec<u8>, notes: &[photocraft_doc::Note], scale: f64, page
             num(top - NOTE_ICON_PT),
             num(left + NOTE_ICON_PT),
             num(top),
-            text_string(&n.text),
+            // PDF separates a note's paragraphs with CR.
+            text_string(&normalized_text(&n.text).collect::<String>()),
             text_string(&n.author),
             num(r),
             num(g),
@@ -429,12 +431,13 @@ fn with_notes(mut pdf: Vec<u8>, notes: &[photocraft_doc::Note], scale: f64, page
             d.push_str(&format!(" /M ({})", n.modified));
         }
         d.push_str(" >>");
-        let [l, t, rr, bb] = n.popup;
-        let rect = if [l, t, rr, bb].iter().all(|v| v.is_finite()) && rr > l && bb > t {
-            [x(l), y(bb), x(rr), y(t)]
-        } else {
-            [left + NOTE_ICON_PT, top - 140.0, left + NOTE_ICON_PT + 240.0, top]
-        };
+        // A popup in document pixels as a PDF rectangle.
+        let in_points = |[l, t, r, b]: [f64; 4]| [x(l), y(b), x(r), y(t)];
+        let rect = Some(n.popup)
+            .filter(|p| usable_popup(*p))
+            .map(in_points)
+            .filter(|r| r.iter().all(|v| v.is_finite()))
+            .unwrap_or_else(|| in_points(default_popup(n.position)));
         let p = format!(
             "<< /Type /Annot /Subtype /Popup /Parent {annot} 0 R /Rect [{} {} {} {}] /F 28 /Open {} >>",
             num(rect[0]),
@@ -515,30 +518,64 @@ fn written_page_height(pdf: &[u8]) -> Option<f64> {
     (v.len() == 4).then(|| (v[3] - v[1]).abs())
 }
 
-/// The text annotations on a PDF's first page, read back as notes (#11796), and the page's
-/// height. Positions are in points from the page's top-left (its crop box), y down, so
+/// Whether a popup rectangle (left, top, right, bottom) is finite and has an area.
+fn usable_popup([l, t, r, b]: [f64; 4]) -> bool {
+    [l, t, r, b].iter().all(|v| v.is_finite()) && r > l && b > t
+}
+
+/// The most notes and bytes of note text [`read_notes`] reads: the limits of a PSD's `Anno`
+/// block. One annotation may be listed any number of times, so the file's size is no bound.
+fn read_limits() -> craft_psd::annotations::Limits {
+    craft_psd::annotations::Limits::default()
+}
+
+/// The text annotations on a PDF's first page, read back as notes (#11796), and the height of
+/// the page as shown. Positions are in the page's units (points, unless it sets `/UserUnit`)
+/// from the top-left of the page as shown (its crop box, turned by `/Rotate`), y down, so
 /// [`Note::position`](photocraft_doc::Note) scales onto a canvas by canvas height / page height.
 /// Text, author, colour, open state and date come from `/Contents`, `/T`, `/C`, `/Open` and `/M`;
-/// the popup rectangle from the annotation's `/Popup`. Other annotation types are skipped. A PDF
-/// that can't be read is an error; one without text annotations gives no notes.
+/// the popup rectangle from the annotation's `/Popup` (all zero without a usable one). Other
+/// annotation types, hidden annotations and review-status records (`/State`) are skipped. A PDF
+/// that can't be read, or holds more notes or note text than [`read_limits`] allows, is an error;
+/// one without text annotations gives no notes.
 pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoError> {
     use craft_pdf::syntax::object::{Array, Dict, Name, Object, Rect, String as PdfString};
-    let pdf = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).map_err(|e| match e {
-        craft_pdf::OpenError::Allocation => IoError::OutOfMemory("not enough memory to read the PDF".into()),
-        e => IoError::Unsupported(format!("the PDF could not be read: {e:?}")),
-    })?;
+    use craft_pdf::syntax::page::Rotation;
+    let pdf = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).map_err(notes_open_error)?;
     let pages = pdf.pages();
     let Some(page) = pages.first() else {
         return Err(IoError::Unsupported("the PDF has no pages".into()));
     };
     let bounds = page.intersected_crop_box();
-    let (left, top) = (bounds.x0.min(bounds.x1), bounds.y0.max(bounds.y1));
-    let height = (bounds.y1 - bounds.y0).abs();
-    let to_note_space = |r: &Rect| [r.x0.min(r.x1) - left, top - r.y0.max(r.y1), r.x0.max(r.x1) - left, top - r.y0.min(r.y1)];
+    let (w, h) = (bounds.width(), bounds.height());
+    let rotation = page.rotation();
+    let height = match rotation {
+        Rotation::Horizontal | Rotation::FlippedHorizontal => w,
+        Rotation::None | Rotation::Flipped => h,
+    };
+    // A point of user space (y up, unturned) on the page as shown: turned clockwise by /Rotate,
+    // from its top-left, y down.
+    let shown = |px: f64, py: f64| {
+        let (a, b) = (px - bounds.x0, bounds.y1 - py);
+        match rotation {
+            Rotation::None => [a, b],
+            Rotation::Horizontal => [h - b, a],
+            Rotation::Flipped => [w - a, h - b],
+            Rotation::FlippedHorizontal => [b, w - a],
+        }
+    };
+    let to_note_space = |r: &Rect| {
+        let ([ax, ay], [bx, by]) = (shown(r.x0, r.y0), shown(r.x1, r.y1));
+        [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)]
+    };
     let mut notes = Vec::new();
     let Some(annots) = page.raw().get::<Array>(b"Annots") else {
         return Ok((notes, height));
     };
+    let limits = read_limits();
+    let mut text_left = limits.bytes;
+    let over_limit =
+        || IoError::OverLimit(format!("the PDF's notes are over the limit of {} notes or {} MiB of note text", limits.records, limits.bytes >> 20));
     // Entry by entry: a typed iterator ends at the first entry that is not a dictionary (a null, a number), which would
     // drop every annotation after it. `raw_iter` steps over each entry and `flex_iter` resolves the same one, so an
     // unusable entry is only skipped.
@@ -548,28 +585,75 @@ pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoEr
         if a.get::<Name>(b"Subtype").is_none_or(|s| s.as_ref() != b"Text") {
             continue;
         }
+        // Not shown as a note: Hidden (2) or NoView (32), or a comment's status (Accepted, …).
+        if a.get::<u32>(b"F").unwrap_or(0) & (2 | 32) != 0 || a.contains_key(b"State") {
+            continue;
+        }
         let Some(rect) = a.get::<Rect>(b"Rect") else { continue };
         let [x0, y0, ..] = to_note_space(&rect);
         if !x0.is_finite() || !y0.is_finite() {
             continue;
         }
-        let text = |key: &[u8]| a.get::<PdfString>(key).map(|s| decode_text_string(s.as_bytes())).unwrap_or_default();
-        let color = a.get::<Vec<f64>>(b"C").filter(|c| c.len() == 3 && c.iter().all(|v| v.is_finite())).map_or_else(
-            || photocraft_doc::Note::default().color,
-            |c| photocraft_color::Color::rgb(c[0].clamp(0.0, 1.0) as f32, c[1].clamp(0.0, 1.0) as f32, c[2].clamp(0.0, 1.0) as f32),
-        );
-        let popup = a.get::<Dict>(b"Popup").and_then(|p| p.get::<Rect>(b"Rect")).map(|r| to_note_space(&r)).filter(|r| r.iter().all(|v| v.is_finite()));
+        if notes.len() >= limits.records {
+            return Err(over_limit());
+        }
+        let mut text = |key: &[u8]| -> Result<String, IoError> {
+            let Some(raw) = a.get::<PdfString>(key) else { return Ok(String::new()) };
+            let raw = raw.as_bytes();
+            // Decoding gives at least half as many bytes (after a mark of up to 3), so a string
+            // far over the limit is refused before it is decoded.
+            if raw.len().saturating_sub(3) / 2 > text_left {
+                return Err(over_limit());
+            }
+            let decoded = decode_text_string(raw);
+            text_left = text_left.checked_sub(decoded.len()).ok_or_else(over_limit)?;
+            Ok(decoded)
+        };
+        let popup = a.get::<Dict>(b"Popup").and_then(|p| p.get::<Rect>(b"Rect")).map(|r| to_note_space(&r)).filter(|r| usable_popup(*r));
         notes.push(photocraft_doc::Note {
-            author: text(b"T"),
-            color,
-            text: text(b"Contents"),
+            author: text(b"T")?,
+            color: a.get::<Array>(b"C").and_then(|c| annotation_color(&c)).unwrap_or_else(|| photocraft_doc::Note::default().color),
+            text: app_newlines(&text(b"Contents")?),
             position: [x0, y0],
-            popup: popup.unwrap_or([x0, y0, x0, y0]),
+            // All zero is the app's "no popup stored".
+            popup: popup.unwrap_or([0.0; 4]),
             open: a.get::<bool>(b"Open").unwrap_or(false),
-            modified: text(b"M"),
+            modified: text(b"M")?,
         });
     }
     Ok((notes, height))
+}
+
+/// The error of a PDF [`read_notes`] could not open. A memory or size refusal keeps its reason:
+/// the file may well hold notes.
+fn notes_open_error(error: craft_pdf::OpenError) -> IoError {
+    use craft_pdf::OpenError;
+    match error {
+        OpenError::Allocation => IoError::OutOfMemory("not enough memory to read the PDF".into()),
+        OpenError::InputLimit { limit } => IoError::OverLimit(format!("the PDF is larger than the {limit}-byte input limit")),
+        error @ (OpenError::Load(_) | OpenError::BackendPanic) => IoError::Unsupported(format!("the PDF could not be read: {error:?}")),
+    }
+}
+
+/// An annotation's `/C` as an RGB colour: grey (one number), RGB (three) or CMYK (four). `None`
+/// for any other array.
+fn annotation_color(array: &craft_pdf::syntax::object::Array) -> Option<photocraft_color::Color> {
+    use photocraft_color::Color;
+    // Five at most: enough to tell a longer array apart without holding it.
+    let c: Vec<f64> = array.iter::<f64>().take(5).collect();
+    // The numbers stop at an entry that is none.
+    if c.len() != array.raw_iter().take(5).count() || !c.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let c: Vec<f32> = c.iter().map(|v| v.clamp(0.0, 1.0) as f32).collect();
+    let own = match *c.as_slice() {
+        [g] => Color::gray(g),
+        [r, g, b] => Color::rgb(r, g, b),
+        [c, m, y, k] => Color { mode: ColorMode::Cmyk, c: [c, m, y, k], alpha: 1.0 },
+        _ => return None,
+    };
+    let [r, g, b] = own.to_rgb();
+    Some(Color::rgb(r, g, b))
 }
 
 /// PDFDocEncoding's code points that differ from Latin-1 (ISO 32000-1 Annex D): 0x18–0x1F, 0x80–0x9E

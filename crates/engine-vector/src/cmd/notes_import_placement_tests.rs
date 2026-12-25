@@ -155,7 +155,7 @@ fn notes_saved_as_pdf_import_into_an_empty_document() {
         popup: [x + 8.0, y + 10.0, x + 248.0, y + 150.0],
         ..Default::default()
     };
-    d.notes = vec![note("first\rline ✓", 92.0, 90.0), note("pasteboard", -40.0, 380.0)];
+    d.notes = vec![note("first\nline ✓", 92.0, 90.0), note("pasteboard", -40.0, 380.0)];
     let bytes = photocraft_io::export(&d, "notes.pdf", &photocraft_io::ExportOptions::default()).unwrap().bytes;
 
     let mut s = crate::session();
