@@ -221,11 +221,19 @@ fn convert_point(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.convertPoint";
     let k = knot(CMD, p)?;
     let label = step_name(CMD, p, "Convert Point", &["Change Anchor Point"])?;
+    let independent = match p.get("independent") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(CMD, "`independent` must be true or false")),
+    };
     if p.get("curvature").and_then(Value::as_bool).unwrap_or(false) {
         return edit_path(s, CMD, p, label, |path| edit::toggle_curvature_point(path, k));
     }
     let out = point(CMD, p, "out")?;
-    edit_path(s, CMD, p, label, |path| edit::convert_point(path, k, out))
+    edit_path(s, CMD, p, label, |path| match out {
+        Some(out) if independent => edit::move_handle(path, k, Handle::Out, out, true),
+        _ => edit::convert_point(path, k, out),
+    })
 }
 
 fn add_anchor(s: &mut Session, p: &Value) -> Result<Value> {
@@ -423,7 +431,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.convertPoint",
             "Convert Point",
-            r#""subpath":i,"knot":j,"out":[x,y]? (none: corner with retracted handles; given: smooth with this out handle and its mirror),"curvature":bool=false (the Curvature Pen's double-click: toggles smooth/corner and reflows the smooth knots of the subpath; out ignored),"stepName":"Change Anchor Point"? (History step name; the Convert Point tool sends it; default "Convert Point"; any other value is refused)"#.into(),
+            r#""subpath":i,"knot":j,"out":[x,y]? (none: corner with retracted handles; given: smooth with this out handle and its mirror),"independent":bool=false (with out: only the out handle moves, the in handle stays and the point is a corner; the Convert Point tool's ⌥-drag from a corner),"curvature":bool=false (the Curvature Pen's double-click: toggles smooth/corner and reflows the smooth knots of the subpath; out ignored),"stepName":"Change Anchor Point"? (History step name; the Convert Point tool sends it; default "Convert Point"; any other value is refused)"#.into(),
             convert_point,
         ),
         spec(
@@ -975,6 +983,7 @@ mod tests {
             ("path.bendSegment", json!({"subpath": 5, "knot": 0, "move": [1, 1]})),
             ("path.convertPoint", json!({"subpath": 0, "knot": 4})),
             ("path.convertPoint", json!({"subpath": 0, "knot": 0, "out": "x"})),
+            ("path.convertPoint", json!({"subpath": 0, "knot": 0, "out": [1, 1], "independent": "yes"})),
             ("path.convertPoint", json!({"name": "nope", "subpath": 0, "knot": 0})),
             ("path.convertPoint", json!({"name": "layer", "subpath": 0, "knot": 0})),
             ("path.addAnchor", json!({"subpath": 0, "knot": 0, "t": 0})),
