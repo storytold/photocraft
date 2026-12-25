@@ -109,7 +109,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // shown off for it, and an edit of W or H turns it off: following that ratio, typing would change nothing.
         let [w, h] = slot.scale;
         let unkeepable = slot.linked && !(w / h > 0.0 && (w / h).max(h / w) <= 400.0);
-        let mut linked = slot.linked && !unkeepable;
+        let shown_linked = slot.linked && !unkeepable;
+        let mut linked = shown_linked;
         let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(1.0..=400.0).decimals(1).show(ui);
         if let Some(new) = out.edit.events.landed() {
             let gesture = out.edit.events.last().and_then(EditEvent::id);
@@ -122,8 +123,14 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 params["linked"] = json!(false);
             }
         }
-        if let Some(&now) = out.link.landed().filter(|&&now| now != slot.linked) {
-            set = Some((json!({"linked": now}), None));
+        if let Some(&now) = out.link.landed().filter(|&&now| now != shown_linked) {
+            let mut params = json!({"linked": now});
+            // Turned on where it was shown off: both values come into the range, so that the link can be kept.
+            if now && unkeepable {
+                params["width"] = json!(w.clamp(1.0, 400.0));
+                params["height"] = json!(h.clamp(1.0, 400.0));
+            }
+            set = Some((params, None));
         }
         if let Some((angle, id)) = number(ui, "A", None, slot.rotation, -360.0..=360.0, UnitKind::Degrees) {
             set = Some((json!({"rotation": angle}), id));
