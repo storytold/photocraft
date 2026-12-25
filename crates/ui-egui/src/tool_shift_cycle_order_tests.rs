@@ -49,7 +49,7 @@ fn quick_shift_press(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key) {
 /// The app with the same document as [`app`], but with no harness and no frames: the per-tool assertions below
 /// call [`crate::shortcut_dispatch::run_fired`], which is the entry a fired Shift+letter reaches once the runtime
 /// has taken the key. One whole-app frame costs more than the pick itself (#15651), and 64 tool members x two frames
-/// per press made these three tests the slowest of their file. The keyboard's way to this entry stays pressed for
+/// per press made these sweeps the slowest tests of their file. The keyboard's way to this entry stays pressed for
 /// one tool per kind of group in [`a_real_shift_letter_takes_the_next_tool_of_its_group`], and the chord itself is
 /// pinned for every group letter by [`every_group_letter_shift_chord_reaches_its_group_step`] below. These sweeps
 /// hand the command to [`crate::shortcut_dispatch::run_fired`] directly, and no menu shows a `tools.nextInGroup`
@@ -100,7 +100,7 @@ fn the_first_shift_letter_from_another_tool_lands_on_the_groups_first_tool() {
 /// The keyboard route itself, once per kind of group: a shared group's middle tool, the wrap from its last tool,
 /// the Pen group (whose flyout holds three anchor tools the letter never reaches), a group entered from a tool
 /// outside it, and a single-tool group. Every other member of every group goes through the same `pick_tool` line
-/// and is asserted tool by tool in the three tests above.
+/// and is asserted tool by tool in the two sweeps above.
 #[test]
 fn a_real_shift_letter_takes_the_next_tool_of_its_group() {
     let mut h = app();
