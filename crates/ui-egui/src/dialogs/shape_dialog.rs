@@ -1,7 +1,7 @@
 //! Create Rectangle / Ellipse / Triangle / Polygon: a single click (no drag) with a Shape tool opens
 //! the framework's `CreateShapeDialog` on the dialog host. Its OK draws the shape with the options
 //! bar's fill and stroke, as a drag does. The dialog owns the fields, their validation and the
-//! remembered values.
+//! remembered values. While the Quick Mask or an alpha channel is edited, OK paints the shape there instead.
 
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::shape_drag::{CreateShapeDialog, CreateShapeOptions, ShapeKind};

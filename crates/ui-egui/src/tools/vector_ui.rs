@@ -30,7 +30,7 @@ pub(crate) mod shapes;
 
 #[cfg(test)]
 use options::{corner_radii_patch, solid_paint};
-pub(crate) use options::{drawing_mode, enabled_stroke_width};
+pub(crate) use options::{drawing_mode, enabled_stroke_width, shape_tool_paints_channel};
 pub use options::{options_bar, shape_properties};
 #[cfg(test)]
 pub(crate) use overlay::selected_saved_path;

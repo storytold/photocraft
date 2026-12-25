@@ -551,6 +551,24 @@ fn clear_is_refused_on_a_channel_without_a_state() {
     assert_eq!(past(&s), before);
 }
 
+/// The `path` form (#33437) takes only what it uses, and an empty result adds no state.
+#[test]
+fn a_path_refuses_what_it_does_not_take_and_adds_no_state_for_nothing() {
+    let mut s = white();
+    let before = past(&s);
+    let path = json!({"subpaths": [{"knots": TRIANGLE}]});
+    for extra in [json!({"points": TRIANGLE}), json!({"erase": true}), json!({"historyName": "Brush Tool"})] {
+        let mut p = extra.clone();
+        p["path"] = path.clone();
+        assert!(s.execute("paint.outlineFill", p).is_err(), "{extra}");
+    }
+    let off = json!({"subpaths": [{"knots": [[30, 30], [40, 30], [30, 40]]}]});
+    assert_eq!(s.execute("paint.outlineFill", json!({"path": off})).unwrap()["filled"], false);
+    assert_eq!(past(&s), before);
+    assert_eq!(s.execute("paint.outlineFill", json!({"path": path, "color": "#ff0000"})).unwrap()["filled"], true);
+    assert!(red(&px(&s, 4, 4)) && white_px(&px(&s, 16, 16)));
+}
+
 fn white() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 20, "height": 20, "background": "white"})).unwrap();

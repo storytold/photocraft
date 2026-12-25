@@ -285,13 +285,16 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
-/// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
+/// make a shape layer. While the Quick Mask or an alpha channel is edited, every tool outside Path mode paints there
+/// instead ([`paint_into_channel`]). A geometry too small to draw changes nothing. `mods` are the modifiers held
 /// at release; `press` holds the modifiers at mouse-down, which can pick the Line, Rectangle, Polygon,
 /// Triangle, Ellipse or Custom Shape path operation.
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
     if paints_channel(app) {
-        let Some(outline) = outline_of(app, kind, &geometry, mods.shift) else { return };
+        let Some(outline) = outline_of(app, kind, &geometry, mods.shift) else {
+            return report(app, tl!("This shape can't be created").into());
+        };
         if let Err(e) = paint_into_channel(app, kind, &outline) {
             report(app, e);
         }
@@ -582,7 +585,8 @@ pub(super) fn fill_param(app: &PhotocraftApp) -> Value {
     if app.ui.tool_options.shape_fill { tool_paint_param(app, false) } else { Value::Null }
 }
 
-/// Create a shape layer (or paint the mask or channel being edited) from `geometry` with the options bar's fill and stroke, as one History
+/// Paint `geometry` into the Quick Mask or alpha channel being edited ([`paint_into_channel`], which names the step
+/// itself), else create a shape layer from it with the options bar's fill and stroke, as one History
 /// step named `history` (the commands' own name without one): the Create Rectangle / Ellipse / …
 /// dialogs' OK (`shape_dialog`). The geometry is used as given, with no pixel rounding.
 pub fn create_geometry(app: &mut PhotocraftApp, geometry: &ShapeGeometry, kind: ShapeKind, history: Option<&str>) -> Result<Value, String> {
@@ -662,6 +666,7 @@ fn preview_layer(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry,
     let o = &app.ui.tool_options;
     let path = shape_outline(app, kind, geometry, keep_angle)?;
     if paints_channel(app) {
+        // In the picked colour: the mask or channel gets its grey.
         return Some(photocraft_doc::ShapeLayer { path, fill: Some(photocraft_doc::Fill::Solid(foreground_color(app))), ..Default::default() });
     }
     let paint = !draws_path(o);

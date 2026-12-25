@@ -268,6 +268,9 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("path").is_some_and(|v| !v.is_null()) {
         return path_shape_fill(s, p);
     }
+    if p.get("historyName").is_some_and(|v| !v.is_null()) {
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg: "`historyName` goes only with `path`".into() });
+    }
     let bad = |msg: &str| EngineError::BadParams { cmd: CMD.into(), msg: msg.into() };
     // A malformed entry refuses the outline rather than dropping out of it.
     let pair = |q: &Value| match q.as_array().map(Vec::as_slice) {
@@ -457,6 +460,7 @@ const SHAPE_TOOL_STEPS: [&str; 7] = ["Rectangle Tool", "Ellipse Tool", "Triangle
 /// `historyName`. The selection clips the fill. On a mask or channel the colour paints as the grey the Pencil gives it.
 fn path_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.outlineFill";
+    // `coalesce` is every command's: the dispatcher reads it.
     const TAKES: [&str; 7] = ["path", "antiAlias", "color", "historyName", "layer", "target", "coalesce"];
     let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
     let set = |(k, v): (&String, &Value)| (!v.is_null() && !k.starts_with("__") && !TAKES.contains(&k.as_str())).then(|| k.clone());
@@ -477,24 +481,27 @@ fn path_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
     if c.iter().any(|v| !v.is_finite()) {
         return Err(bad("`color` must be finite".into()));
     }
-    let inks =
-        if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([c[0], c[1], c[2]]) }.filter(|_| c[3] >= 1.0);
+    // A mask or channel holds the colour's grey, so inks matter on a layer's pixels only.
+    let on_pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    let inks = if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([c[0], c[1], c[2]]) };
+    let inks = inks.filter(|_| on_pixels && c[3] >= 1.0);
     let c = crate::brush_cmds::pencil_gray_on_target(s, p).map_or(c, |gray| gray.apply(c));
-    let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
+    let layer =
+        if p.get("layer").is_some_and(|v| !v.is_null()) { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let shape = photocraft_vector::fill_rasterizer(&path, photocraft_vector::DEFAULT_TOLERANCE);
     // An inverted path has no bounds of its own: it covers the canvas around its outline.
     let canvas = doc.bounds();
     let window = if shape.is_inverted() { canvas } else { shape.pixel_bounds().unwrap_or(Rect::EMPTY).intersect(&canvas) };
     // The float coverage and the mask made of it.
-    crate::allocation::check_dense(window, 5, "Outline Fill")?;
+    crate::allocation::check_dense(window, 5, step)?;
     let hard = !b(p, "antiAlias", true);
     let level = |v: f32| if hard { if v >= 0.5 { 255 } else { 0 } } else { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
     let mask: Vec<u8> = if window.is_empty() { Vec::new() } else { shape.render(window).into_iter().map(level).collect() };
     let region = Region { bbox: window, mask };
     let selection = doc.selection.clone();
     // As for a drawn outline: covering no canvas pixel, or none the selection takes in, adds no History step.
-    if region.mask.iter().all(|&v| v == 0) || selection.as_ref().is_some_and(|m| !overlaps(&region, m)) {
+    if c[3] <= 0.0 || region.mask.iter().all(|&v| v == 0) || selection.as_ref().is_some_and(|m| !overlaps(&region, m)) {
         crate::channel_cmds::target_surface(&mut (**doc).clone(), layer, p)?;
         return Ok(json!({ "filled": false }));
     }

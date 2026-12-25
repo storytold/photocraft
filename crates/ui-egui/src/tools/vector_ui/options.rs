@@ -143,7 +143,7 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     Divider::vertical().show(ui);
     // The Shape tools' Path mode hides Fill and Stroke (an outline has no paint); the tool's
     // geometry, the Line's arrowheads included, stays. A mask or channel takes the foreground colour instead.
-    let into_channel = is_shape_tool(tool) && paints_channel(app);
+    let into_channel = shape_tool_paints_channel(app);
     let paint = !(is_shape_tool(tool) && draws_path(&app.ui.tool_options)) && !into_channel;
     crate::shape_options::options_bar(app, ui, tool, paint);
     if is_shape_tool(tool) {
@@ -402,6 +402,12 @@ pub(crate) fn drawing_mode(app: &PhotocraftApp) -> VectorMode {
 /// Whether a shape tool's drag paints into the Quick Mask or the targeted alpha channel.
 pub(crate) fn paints_channel(app: &PhotocraftApp) -> bool {
     !draws_path(&app.ui.tool_options) && photocraft_engine::channel_cmds::edits_channel(&app.session)
+}
+
+/// Whether the selected tool is a shape tool that paints a mask or channel ([`paints_channel`]): the selected shape
+/// layers' handles then neither show nor take the press.
+pub(crate) fn shape_tool_paints_channel(app: &PhotocraftApp) -> bool {
+    is_shape_tool(app.ui.tool) && paints_channel(app)
 }
 
 /// Whether the active layer supplies the selected-shape options.
