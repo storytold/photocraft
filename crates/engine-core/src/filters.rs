@@ -634,10 +634,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             if is_background {
                 // A Background can't hold clear pixels: they take the background colour (#31290), mixed with the old pixels
                 // where the selection is soft.
-                for area in uncovered.into_iter().flat_map(tile_rows) {
+                for area in uncovered.into_iter().flat_map(tiles_of) {
                     ctx.check()?;
                     if let Some(old) = &unselected {
-                        surf.write_region(area, &old.read_region(area));
+                        surf.try_write_region(area, &old.try_read_region(area)?)?;
                     }
                     crate::pixels::try_fill_surface(surf, area, background, selection.as_ref(), true)?;
                 }
@@ -662,11 +662,13 @@ fn uncovered_by_offset(filter: &FilterParams, frame: Rect) -> Vec<Rect> {
     areas.into_iter().filter(|area| !area.is_empty()).collect()
 }
 
-/// `area` cut at the rows of tiles, so that a cancelled job can stop between two of them.
-fn tile_rows(area: Rect) -> impl Iterator<Item = Rect> {
+/// `area` cut at the borders of the tiles, so that a cancelled job can stop between two of them and none needs much memory.
+fn tiles_of(area: Rect) -> impl Iterator<Item = Rect> {
     use photocraft_geom::TILE_SIZE;
-    (area.y0.div_euclid(TILE_SIZE)..=(area.y1 - 1).div_euclid(TILE_SIZE))
-        .map(move |row| Rect::new(area.x0, area.y0.max(row * TILE_SIZE), area.x1, area.y1.min((row + 1) * TILE_SIZE)))
+    let cuts = |start: i32, end: i32| {
+        (start.div_euclid(TILE_SIZE)..=(end - 1).div_euclid(TILE_SIZE)).map(move |i| (start.max(i * TILE_SIZE), end.min((i + 1) * TILE_SIZE)))
+    };
+    cuts(area.y0, area.y1).flat_map(move |(y0, y1)| cuts(area.x0, area.x1).map(move |(x0, x1)| Rect::new(x0, y0, x1, y1)))
 }
 
 /// Lock transparency: put the layer's alpha back after a filter, in the tiles it changed.
