@@ -1,6 +1,5 @@
-//! #24857: Image ▸ Calculations' Source 2 section ends after its own Invert row. Blending, Opacity,
-//! Scale and Offset, the Mask group and Result stand after it, outside its group, as the Source 1
-//! group holds only its own Channel and Invert rows. The row order is unchanged.
+//! #24857: Calculations' Source 2 section ends after its own Invert row. Blending, Opacity,
+//! Scale and Offset, the Mask group and Result stay outside both source groups.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -41,12 +40,29 @@ fn inside(h: &Harness<'_, Box<PhotocraftApp>>, group: &str, label: &str) -> usiz
     h.get_by_role_and_label(Role::Group, group).query_all_by_label(label).count()
 }
 
+#[test]
+fn each_source_group_holds_its_own_selectors_and_invert_row() {
+    let h = calculations(&[]);
+    for group in ["Source 1", "Source 2"] {
+        let section = h.get_by_role_and_label(Role::Group, group);
+        assert_eq!(section.query_all_by_role_and_label(Role::ComboBox, group).count(), 1, "{group} holds its document selector");
+        let layer = format!("{group} Layer");
+        assert_eq!(section.query_all_by_role_and_label(Role::ComboBox, &layer).count(), 1, "{group} holds its layer selector");
+        assert_eq!(inside(&h, group, "Channel"), 1, "{group} holds its Channel row");
+        assert_eq!(inside(&h, group, "Invert"), 1, "{group} holds its Invert row");
+    }
+    for label in ["Blending", "Opacity", "Result"] {
+        assert_eq!(inside(&h, "Source 2", label), 0, "{label} is drawn outside the Source 2 group");
+        assert!(h.query_all_by_label(label).count() > 0, "{label} is still drawn");
+    }
+}
+
 /// With Add blending and the Mask group on, Scale, Offset and every row of the Mask group show, and
 /// none of them is part of Source 2.
 #[test]
 fn scale_offset_and_the_mask_group_stand_outside_source_2() {
     let h = calculations(&[("blending", json!("add")), ("__mask", json!(true))]);
-    for label in ["Blending", "Opacity", "Scale", "Offset", "Source", "Layer", "Result"] {
+    for label in ["Scale", "Offset", "Source", "Layer"] {
         assert!(h.query_all_by_label(label).count() > 0, "{label} shows");
         assert_eq!(inside(&h, "Source 2", label), 0, "{label} is drawn outside the Source 2 group");
     }
@@ -54,9 +70,6 @@ fn scale_offset_and_the_mask_group_stand_outside_source_2() {
     assert_eq!(h.query_all_by_label("Channel").count(), 3, "Source 1, Source 2 and Mask each draw a Channel row");
     assert_eq!(inside(&h, "Source 2", "Channel"), 1, "only Source 2's own Channel row is in its group");
     assert_eq!(inside(&h, "Source 2", "Invert"), 1, "only Source 2's own Invert row is in its group");
-    // Source 1 holds its own two rows as well, so its group is not left empty by the Source 2 end.
-    assert_eq!(inside(&h, "Source 1", "Channel"), 1, "Source 1 holds its own Channel row");
-    assert_eq!(inside(&h, "Source 1", "Invert"), 1, "Source 1 holds its own Invert row");
     // Scale and Offset come before the Mask group, which comes before Result.
     let top = |label: &str| h.query_all_by_label(label).map(|n| n.rect().top()).fold(f32::INFINITY, f32::min);
     let order = ["Offset", "Layer", "Result"].map(top);
