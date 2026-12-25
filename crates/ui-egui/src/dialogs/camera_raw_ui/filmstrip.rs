@@ -153,6 +153,11 @@ pub(super) fn sync_marks(app: &mut PhotocraftApp) {
         let index = shelf.iter().position(|h| h.raw.document == shown.document).unwrap_or(shelf.len());
         if let Some(item) = items.get(index) {
             mark(shown, item);
+            // The tile shows the filmstrip raw's marks, also where Ignore cleared the shown copy's: a change is one
+            // from what the tile came with.
+            if let Some(held) = shelf.get(index) {
+                shown.read_marks = held.raw.read_marks.clone();
+            }
         }
     }
 }
@@ -578,7 +583,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     }
     // A raw marked for deletion keeps no sidecar unless the trash operation fails.
     let mut skipped_edits = false;
-    let stored: Vec<Stored> = if ignore {
+    let mut stored: Vec<Stored> = if ignore {
         Vec::new()
     } else {
         raws.iter()
@@ -597,21 +602,23 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         app.ui.status_error = true;
         return json!({"done": false, "saved": saved});
     }
-    let saved_before_trash: Vec<String> = saved.into_iter().cloned().collect();
-    let mut saved = saved_before_trash.clone();
+    let mut saved: Vec<String> = saved.into_iter().cloned().collect();
     let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
-    let (trashed, kept) = trash_marked(app, &marked);
+    let (trashed, kept, refused) = trash_marked(app, &marked);
     let moved = (!trashed.is_empty()).then(|| crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]));
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog.
     let mut unsaved = false;
     for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
-        match store_sidecar(app, &raw, p) {
-            Stored::Written(name) => saved.push(name),
+        // What is at its path is another photograph now: this one's settings are not written beside it.
+        let result = if another_file_there(&raw) { Stored::Skipped } else { store_sidecar(app, &raw, p) };
+        match &result {
+            Stored::Written(name) => saved.push(name.clone()),
             Stored::Failed => unsaved = true,
             Stored::Skipped => unsaved |= *edited || marks_changed(&raw),
             Stored::Defaults | Stored::Unchanged => {}
         }
+        stored.push(result);
     }
     if unsaved {
         app.ui.status = tl!("Some settings could not be saved; the raws stay open").to_string();
@@ -626,8 +633,8 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         }
         return json!({"done": false, "saved": saved, "trashed": trashed});
     }
-    app.ui.status = if !saved_before_trash.is_empty() {
-        crate::i18n::fmt(tl!("Saved RAW Develop settings to {file}"), &[("file", &saved_before_trash.join(", "))])
+    app.ui.status = if !saved.is_empty() {
+        crate::i18n::fmt(tl!("Saved RAW Develop settings to {file}"), &[("file", &saved.join(", "))])
     } else if stored.contains(&Stored::Unchanged) {
         tl!("RAW Develop settings are already saved").to_string()
     } else if stored.iter().all(|s| *s == Stored::Defaults) {
@@ -635,7 +642,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     } else {
         tl!("No settings saved: these raws can't keep a sidecar here").to_string()
     };
-    app.ui.status_error = saved_before_trash.is_empty() && !stored.contains(&Stored::Unchanged) && stored.contains(&Stored::Skipped);
+    app.ui.status_error = saved.is_empty() && !stored.contains(&Stored::Unchanged) && stored.contains(&Stored::Skipped);
     app.raw_shelf.retain(|held| !raws.iter().any(|(raw, _, _)| raw.document == held.raw.document));
     for (raw, _, _) in &raws {
         if let Some(index) = super::open::document_index(app, raw.document) {
@@ -645,6 +652,11 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     app.sync_views();
     if let Some(moved) = moved {
         app.ui.status = if stored.is_empty() { moved } else { format!("{}; {moved}", app.ui.status) };
+    }
+    // Why a file stayed is said with what was saved.
+    if !refused.is_empty() {
+        app.ui.status = std::iter::once(std::mem::take(&mut app.ui.status)).chain(refused).collect::<Vec<_>>().join("; ");
+        app.ui.status_error = true;
     }
     let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
     json!({"done": true, "saved": saved, "trashed": trashed, "notTrashed": not_trashed})
@@ -659,6 +671,9 @@ fn reopen_without(app: &mut PhotocraftApp, shown: &RawOpen, settings: &CameraRaw
         app.raw_shelf.push(held);
     }
     close_raws(app, gone);
+    // The next raw shown takes the status line for its sidecar.
+    let status = app.ui.status.clone();
+    crate::notices::error(app, status);
     let ctx = app.ctx().clone();
     super::dismiss(app, &ctx);
 }
@@ -666,9 +681,9 @@ fn reopen_without(app: &mut PhotocraftApp, shown: &RawOpen, settings: &CameraRaw
 /// Moves the files of `raws`, marked for deletion, to the system's trash, where the user can put
 /// them back. Never for an automation request (it has no authority over the user's files), and
 /// never deleted for good: a raw without a file, a system without a trash or a move that fails
-/// keeps the file, in a notice. So does a link, and a file that is not verified to be the one the dialog opened. The names moved, and the raws kept.
-fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>) {
-    let (mut moved, mut kept) = (Vec::new(), Vec::new());
+/// keeps the file, in a notice. So does a link, and a file that is not verified to be the one the dialog opened. The names moved, the raws kept and why.
+fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>, Vec<String>) {
+    let (mut moved, mut kept, mut refused) = (Vec::new(), Vec::new(), Vec::new());
     for raw in raws {
         if app.automation_input || app.session.authorize.is_some() {
             log::info!("{}: not moved to the trash for an automation request", raw.name);
@@ -677,7 +692,7 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
         }
         let result = match (raw.path.as_deref(), app.services.trash.as_mut()) {
             (Some(_), _) if raw.file.is_none() => Err(tl!("it could not be identified when it was opened").to_string()),
-            (Some(path), _) if super::sidecar::file_mark(path) != raw.file => Err(tl!("the file has changed since it was opened").to_string()),
+            (Some(_), _) if file_replaced(raw) => Err(tl!("the file has changed since it was opened").to_string()),
             (Some(path), Some(trash)) => trash(path),
             (None, _) => Err(tl!("it was not opened from a file").to_string()),
             (_, None) => Err(tl!("this system has no trash").to_string()),
@@ -686,12 +701,26 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
             Ok(()) => moved.push(raw.name.clone()),
             Err(error) => {
                 let message = crate::i18n::fmt(tl!("Kept {name}: it could not be moved to the trash ({error})"), &[("name", &raw.name), ("error", &error)]);
-                crate::notices::error(app, message);
+                crate::notices::error(app, message.clone());
+                refused.push(message);
                 kept.push(raw.clone());
             }
         }
     }
-    (moved, kept)
+    (moved, kept, refused)
+}
+
+/// Whether the file at `raw`'s path is no longer the one it was opened from. One that could not be identified then is
+/// not known to be another.
+fn file_replaced(raw: &RawOpen) -> bool {
+    raw.file.is_some() && raw.path.as_deref().is_some_and(|path| super::sidecar::file_mark(path) != raw.file)
+}
+
+/// [`file_replaced`], for a save beside the file: one that was linked, or whose permissions were changed, since it was
+/// opened is not moved to the trash unchecked, but it is still the photo its settings belong to.
+fn another_file_there(raw: &RawOpen) -> bool {
+    let now = raw.path.as_deref().and_then(super::sidecar::file_mark);
+    file_replaced(raw) && !raw.file.as_ref().zip(now).is_some_and(|(opened, now)| opened.only_change_time_differs(&now))
 }
 
 /// Whether the rating or label differs from what the raw opened with, clearing included. Labels are
