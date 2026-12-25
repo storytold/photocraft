@@ -324,7 +324,7 @@ impl PhotocraftApp {
         )
     }
 
-    /// Another brush tip is current, so the Tool Presets row no longer names the brush.
+    /// The selected Tool Presets row no longer names the brush (another tip is current), or its preset is gone.
     fn clear_tool_preset_highlight(&mut self) {
         self.ui.presets_ui.selected.remove("toolPresets");
         craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
@@ -363,6 +363,10 @@ impl PhotocraftApp {
             let tools = &self.session.tools;
             (tools.brush.tip.revision(), tools.current_preset.clone(), tools.current_preset_occurrence)
         });
+        // A rename keeps its preset: its caller moves the selection to the new name. That is the panel's own rename
+        // and the Preset Manager's.
+        let renames = matches!(id, "tool.presets.edit" | "edit.presets.presetManager") && params.get("action").and_then(Value::as_str) == Some("rename");
+        let may_remove_tool_preset = !renames && crate::preset_panels::tool_presets::selected_exists(self);
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         // Package names its folder in the interface language (#13098). The name is made for the
@@ -402,6 +406,11 @@ impl PhotocraftApp {
             if picked_another || tools.brush.tip.revision() != tip {
                 self.clear_tool_preset_highlight();
             }
+        }
+        // Only a selection still there with its preset gone counts: a tool switch inside the command (a pick of a
+        // preset of another tool) drops the selection itself, and the pick stores the new one after the command.
+        if may_remove_tool_preset && r.is_ok() && crate::preset_panels::tool_presets::selected_is_missing(self) {
+            self.clear_tool_preset_highlight();
         }
         if id == "tools.swapColors" && r.is_ok() {
             crate::tool_memory::colors_swapped(self);
