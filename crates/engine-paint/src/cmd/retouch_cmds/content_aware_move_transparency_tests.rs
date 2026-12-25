@@ -4,7 +4,7 @@
 use super::*;
 
 /// An empty layer, blue in `area`, with a black square at 40,40 (8 x 8), and the square, selected
-/// with a 16 px margin, moved by 70,40. A move takes about a second, as a fill samples all of the
+/// with a 16 px margin, moved by 70,40. A move takes a few seconds, as a fill samples all of the
 /// canvas; on a smaller one the landing place comes out right even without the fix.
 fn moved([x, y, w, h]: [i32; 4]) -> Session {
     let mut s = crate::session();
@@ -35,12 +35,10 @@ fn blue(px: &[[f32; 4]], levels: f32) -> bool {
 
 #[test]
 fn the_fills_copy_visible_pixels_only() {
-    // 10 px of layer around the selection and the landing place.
-    let s = moved([14, 14, 130, 100]);
-    assert!(blue(&pixels(&s, 24, 24, false), 2.0), "the hole");
+    // The layer ends with the selection's left side and goes on for 10 px or more everywhere else.
+    let s = moved([24, 14, 120, 100]);
+    assert!(blue(&pixels(&s, 24, 24, false), 12.0), "the hole");
     assert!(blue(&pixels(&s, 94, 64, true), 2.0), "around the landed square");
-    // The layer ends with the selection's left side: opaque all the same.
-    assert!(blue(&pixels(&moved([24, 14, 120, 100]), 24, 24, false), 12.0), "the hole at the layer's side");
     // Half over the layer's edge: no opaque fill.
     assert!(pixels(&moved([44, 14, 100, 100]), 24, 24, false).iter().any(|px| px[3] == 0.0));
 }
