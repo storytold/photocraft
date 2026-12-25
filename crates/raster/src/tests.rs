@@ -1400,6 +1400,25 @@ fn failed_row_preparation_preserves_existing_tiles() {
 }
 
 #[test]
+fn cancellation_during_the_last_row_discards_the_prepared_pixels() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut surface = Surface::new(PixelFormat::GRAY8);
+    let r = Rect::new(0, 0, 2, 1);
+    surface.try_write_rows_with(r, |_, _, dst| dst.fill(42)).unwrap();
+    let generation = surface.generation();
+    let cancelled = AtomicBool::new(false);
+    let check = || cancelled.load(Ordering::SeqCst);
+    let result = surface.try_write_rows_with_interrupt(r, &Interrupt::cancel_only(&check), |_, _, dst| {
+        dst.fill(7);
+        cancelled.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(result, Err(RowWriteError::Cancelled(Cancelled)));
+    assert_eq!(surface.to_interleaved(r), [42, 42]);
+    assert_eq!(surface.generation(), generation);
+}
+
+#[test]
 fn cancelled_row_write_stops_during_tile_and_preserves_surface() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

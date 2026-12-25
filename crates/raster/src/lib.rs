@@ -1628,19 +1628,19 @@ impl Surface {
     where
         F: Fn(i32, i32, &mut [u8]) + Sync,
     {
-        self.note_mutation();
         self.try_prepare_rows(r, |tiles, format, default_pixel| fill_tiles(tiles, r, format, default_pixel, &fill, &|| Ok(())))
     }
 
     /// Interruptible row write. Cancellation or allocation failure leaves the surface unchanged.
-    /// Checks run before each tile and row; already running callbacks may finish after cancellation.
+    /// Checks run before each tile and row and once more before installing the prepared tiles.
     pub fn try_write_rows_with_interrupt<F>(&mut self, r: Rect, ctl: &Interrupt, fill: F) -> Result<(), RowWriteError>
     where
         F: Fn(i32, i32, &mut [u8]) + Sync,
     {
-        self.note_mutation();
         self.try_prepare_rows(r, |tiles, format, default_pixel| {
-            fill_tiles(tiles, r, format, default_pixel, &fill, &|| ctl.check().map_err(RowWriteError::Cancelled))
+            let check = || ctl.check().map_err(RowWriteError::Cancelled);
+            fill_tiles(tiles, r, format, default_pixel, &fill, &check)?;
+            check()
         })
     }
 
@@ -1658,6 +1658,7 @@ impl Surface {
         tiles.try_reserve_exact(count).map_err(|_| AllocationError::NotEnoughMemory { bytes })?;
         tiles.extend(r.tiles().map(|c| (c, self.tiles.get(&c).cloned())));
         prepare(&mut tiles, &self.format, &self.default_pixel)?;
+        self.note_mutation();
         for (c, tile) in tiles {
             if let Some(tile) = tile {
                 if let Some(existing) = self.tiles.get_mut(&c) {
