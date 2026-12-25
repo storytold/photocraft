@@ -28,8 +28,7 @@ fn square_session() -> Session {
 
 const STROKE: [[i32; 2]; 2] = [[38, 30], [54, 30]];
 
-/// One stroke with Create new layer. Sample All Layers, as a result layer filled from its own
-/// transparent surroundings would leave the next stroke on it nothing to remove.
+/// One stroke with Create new layer and Sample All Layers.
 fn remove_to_new_layer(s: &mut Session) -> LayerId {
     let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "newLayer": true, "sampleAllLayers": true})).unwrap();
     LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")))
@@ -80,6 +79,29 @@ fn two_strokes_without_sample_all_layers_name_remove_tool_edits_then_1() {
         assert_eq!(name(&s, nid), want);
         assert_eq!(s.active().unwrap().active_layer, Some(nid), "{want}: the new layer is active");
         assert_eq!(order(&s), stack, "{want}: a new layer directly above the then active one");
+    }
+}
+
+/// #32979: the first stroke leaves its mostly transparent result layer active. The next stroke still
+/// removes what is visible under it, whether the first result reaches into its sampling window or not.
+#[test]
+fn a_second_stroke_on_the_result_layer_fills_from_the_picture_below() {
+    for (x, first_in_window) in [(76, true), (180, false)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 64, "depth": 8, "mode": "rgb", "background": "#808080"})).unwrap();
+        for left in [40, x] {
+            s.execute("select.rect", json!({"x": left, "y": 28, "width": 6, "height": 6})).unwrap();
+            s.execute("edit.fill", json!({"contents": "color", "color": "#101010"})).unwrap();
+        }
+        s.execute("select.deselect", json!({})).unwrap();
+        let mut stroke = |x: i32| s.execute("paint.remove", json!({"points": [[x, 31], [x + 6, 31]], "size": 12, "newLayer": true})).unwrap();
+        stroke(40);
+        let r = stroke(x);
+        let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("first result in the window {first_in_window}: no new layer: {r}")));
+        let surf = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        for px in [surf.rgba(x - 3, 31), surf.rgba(x + 3, 31), surf.rgba(x + 9, 31)] {
+            assert!(px[3] == 1.0 && (px[0] - 0.5).abs() < 0.03, "first result in the window {first_in_window}: opaque grey, no object left: {px:?}");
+        }
     }
 }
 

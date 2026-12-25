@@ -15,8 +15,9 @@
 //! tool sends, #12543): its footprint comes back out of the hole, so those pixels stay as they were.
 //! With `newLayer` the fill lands on a new layer above the target, only where the hole is, and the
 //! target stays as it was (Photoshop's *Create a new layer*; with Sample All Layers it fills from the
-//! composite). A Smart Object layer is never painted into: its fill goes to a new layer above it, with
-//! the option on or off, and the smart object keeps its content (#12555).
+//! composite, and so it does where the target has no pixels of its own around the stroke). A Smart
+//! Object layer is never painted into: its fill goes to a new layer above it, with the option on or
+//! off, and the smart object keeps its content (#12555).
 
 use super::content_aware_move::{Target, replace_weighted};
 use super::patch::coverage;
@@ -42,6 +43,10 @@ const MAX_MARGIN: i32 = 512;
 
 /// How far the hole grows beyond the stroke, in pixels.
 const GROW: usize = 2;
+
+/// How far around the hole the target layer needs pixels of its own for a new layer's fill to come
+/// from them ([`fills_from_own_pixels`]).
+const OWN_RING: usize = 8;
 
 /// Seed of the completion, so a removal is reproducible.
 const SEED: u64 = 0x0052_e30e;
@@ -235,8 +240,15 @@ fn hole(plan: &Plan, sel: Option<&Surface>) -> Result<Vec<bool>> {
     Ok(m)
 }
 
+/// Whether the layer's own pixels (`img` over the window, alpha in channel `alpha`) reach all over
+/// the hole and [`OWN_RING`] pixels around it. Where they don't, the fill would copy transparency.
+fn fills_from_own_pixels(win: Rect, hole: &[bool], img: &Region, alpha: usize) -> bool {
+    let near = photocraft_algo::remove::dilate(win.width() as usize, win.height() as usize, hole, OWN_RING);
+    near.iter().zip(img.data.chunks_exact(img.ch)).all(|(near, px)| !near || px.get(alpha).is_some_and(|a| *a > 0.0))
+}
+
 /// The filled window and the hole it fills, computed on `doc` (a snapshot). `None` when the
-/// layer's own window is fully transparent: nothing to remove and nothing to fill from.
+/// sampled window is fully transparent: nothing to remove and nothing to fill from.
 fn run_remove(doc: &mut Document, plan: &Plan, p: &Value, ctx: &crate::jobs::JobCtx, label: &str) -> Result<Option<(Region, Vec<bool>)>> {
     let hole = hole(plan, doc.selection.as_ref())?;
     if !hole.iter().any(|m| *m) {
@@ -247,7 +259,7 @@ fn run_remove(doc: &mut Document, plan: &Plan, p: &Value, ctx: &crate::jobs::Job
     }
     ctx.check()?;
     let win = plan.window;
-    let (img, fmt) = {
+    let (img, fmt, composite) = {
         // The sample comes from the layer the stroke addresses. A Smart Object has no writable
         // surface, so its rendered pixels are read instead; the locks that keep a stroke off a
         // Smart Object are the ones that keep it off a pixel layer (#12555).
@@ -261,11 +273,24 @@ fn run_remove(doc: &mut Document, plan: &Plan, p: &Value, ctx: &crate::jobs::Job
             surf
         };
         let fmt = surf.format();
-        let img = if plan.all_layers { composite_region(doc, None, SampleLayers::All, win, fmt) } else { Region::read(surf, win) };
-        (img, fmt)
+        if plan.all_layers {
+            (composite_region(doc, None, SampleLayers::All, win, fmt), fmt, true)
+        } else {
+            let own = Region::read(surf, win);
+            // The second stroke with Create new layer lands on the first one's result, which holds
+            // that fill and nothing else: such a layer shows the picture below, so the fill comes
+            // from what is visible (#32979). A layer without any pixel stays a no-op.
+            let see_through = plan.new_layer && !plan.smart && alpha_index(&fmt).is_some_and(|a| !fills_from_own_pixels(win, &hole, &own, a));
+            if see_through && !surf.covered_bounds().is_empty() {
+                (composite_region(doc, None, SampleLayers::All, win, fmt), fmt, true)
+            } else {
+                (own, fmt, false)
+            }
+        }
     };
-    // A no-op without the fill or a history step, as the other retouch tools on an empty layer.
-    if !plan.all_layers && alpha_index(&fmt).is_some_and(|a| img.data.chunks_exact(img.ch).all(|px| px.get(a).is_none_or(|v| *v <= 0.0))) {
+    // A no-op without the fill or a history step, as the other retouch tools on an empty layer. A
+    // new layer never comes out empty either.
+    if (plan.new_layer || !composite) && alpha_index(&fmt).is_some_and(|a| img.data.chunks_exact(img.ch).all(|px| px.get(a).is_none_or(|v| *v <= 0.0))) {
         return Ok(None);
     }
     let (w, h) = (win.width() as usize, win.height() as usize);
