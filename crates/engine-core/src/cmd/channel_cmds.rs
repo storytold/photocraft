@@ -50,6 +50,9 @@ mod reorder_history_tests;
 #[cfg(test)]
 mod toggle_colors_tests;
 
+#[cfg(test)]
+mod spot_options_history_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
