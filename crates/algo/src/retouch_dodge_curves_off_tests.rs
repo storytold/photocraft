@@ -1,10 +1,10 @@
-//! #12679: Dodge with Protect Tones off follows the reference's measured one-dab results.
+//! #12679: Dodge with Protect Tones off follows the reference's measured one-dab results (8-bit RGB).
 
-use super::{ToneRange, dodge_burn};
+use super::{ToneRange, dodge_curve, tone_curve};
 
 /// One Dodge dab with Protect Tones off, in 8-bit levels.
 fn dodge(c: [u8; 3], exposure: u8, range: ToneRange) -> [f32; 3] {
-    dodge_burn(c.map(|v| f32::from(v) / 255.0), f32::from(exposure) / 100.0, range, false, false).map(|v| v * 255.0)
+    c.map(|v| dodge_curve(f32::from(v) / 255.0, f32::from(exposure) / 100.0, range) * 255.0)
 }
 
 #[test]
@@ -44,4 +44,22 @@ fn unprotected_dodge_keeps_tones_in_order_and_grows_with_exposure() {
             last_mid = mid;
         }
     }
+}
+
+/// The other formats weren't measured: `dodge_burn` keeps the tool's own curve there, so the
+/// measured curve differs from it, and the 8-bit Dodge alone is the one that switches.
+#[test]
+fn dodge_burn_keeps_the_tools_own_curve() {
+    use super::dodge_burn;
+    for range in [ToneRange::Shadows, ToneRange::Midtones, ToneRange::Highlights] {
+        for burn in [false, true] {
+            for exposure in [0.01, 0.25, 0.5, 1.0] {
+                for v in [0.0, 0.2, 0.5, 0.8, 1.0, 1.5] {
+                    let got = dodge_burn([v; 3], exposure, range, burn, false);
+                    assert_eq!(got, [tone_curve(v, exposure, range, burn); 3], "{range:?} burn={burn} {exposure}: {v}");
+                }
+            }
+        }
+    }
+    assert!((dodge_curve(0.0, 1.0, ToneRange::Shadows) - tone_curve(0.0, 1.0, ToneRange::Shadows, false)).abs() > 0.1);
 }

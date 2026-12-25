@@ -25,8 +25,8 @@ pub fn luma(c: [f32; 3]) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 }
 
-/// The dodge/burn transfer for one value `v` (0..1) with strength `e` (0..1). Dodge uses it with Protect
-/// Tones on only; with it off, each channel takes `dodge_curve`.
+/// The dodge/burn transfer for one value `v` (0..1) with strength `e` (0..1). An 8-bit RGB Dodge with
+/// Protect Tones off takes [`dodge_curve`] instead; every other case takes this one.
 #[inline]
 pub fn tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> f32 {
     let v = v.max(0.0);
@@ -62,9 +62,10 @@ const DODGE_DAB_STRENGTH: f32 = 0.392;
 /// - Midtones: `v + 0.612·d·v^0.42·(1 − v)^1.12`;
 /// - Highlights: `v / (1 − d/2)`, clipped at white.
 ///
-/// White stays white and tones stay in order at every exposure. Light above white (32-bit) is kept.
+/// White stays white and tones stay in order at every exposure. It was measured in 8-bit RGB only; the
+/// other formats keep [`tone_curve`].
 #[inline]
-fn dodge_curve(v: f32, e: f32, range: ToneRange) -> f32 {
+pub fn dodge_curve(v: f32, e: f32, range: ToneRange) -> f32 {
     let v = v.max(0.0);
     if v >= 1.0 {
         return v;
@@ -97,8 +98,9 @@ fn compress_gamut(c: [f32; 3], l: f32) -> [f32; 3] {
 /// Dodge (`burn = false`) or Burn one straight-RGB colour with strength `e` (0..1).
 ///
 /// With `protect_tones`, the curve is applied to luma and the colour scaled to the new luma
-/// (hue and saturation preserved, gamut-compressed); otherwise each channel goes through the curve,
-/// which for Dodge is its own measured one.
+/// (hue and saturation preserved, gamut-compressed); otherwise each channel goes through the curve.
+/// This is the tool's own curve ([`tone_curve`]); an 8-bit RGB Dodge with Protect Tones off takes
+/// [`dodge_curve`] instead.
 pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_tones: bool) -> [f32; 3] {
     if e <= 0.0 {
         return c;
@@ -108,10 +110,8 @@ pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_ton
         let nl = tone_curve(l, e, range, burn);
         let out = if l > 1e-6 { [c[0] * nl / l, c[1] * nl / l, c[2] * nl / l] } else { [nl; 3] };
         compress_gamut(out, nl)
-    } else if burn {
-        c.map(|v| tone_curve(v, e, range, true))
     } else {
-        c.map(|v| dodge_curve(v, e, range))
+        [tone_curve(c[0], e, range, burn), tone_curve(c[1], e, range, burn), tone_curve(c[2], e, range, burn)]
     }
 }
 

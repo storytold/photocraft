@@ -8,8 +8,8 @@ use super::{
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma,
-    sponge_rgb, sponge_single_channel, tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain,
+    sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -551,7 +551,7 @@ impl DabTool {
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
-            // exposures weren't measured there and keep the 8-bit curves, without clipping light
+            // exposures weren't measured there and keep the gamma curve, without clipping light
             // above white.
             //
             // That curve leaves each channel at 0, at 1 and above white as it is, while Burn's held
@@ -573,6 +573,11 @@ impl DabTool {
                 if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 && alt_swap_tone_curve(0.5, exposure, range, burn).is_some() =>
             {
                 tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
+            }
+            // A Dodge with Protect Tones off tones each channel by the reference's measured curve
+            // (#12679), measured in 8-bit RGB only; the other formats keep the tool's own curve.
+            Self::Tone { burn: false, range, exposure, protect: false, .. } if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 => {
+                tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| dodge_curve(v, exposure, range)))
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
                 tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn_float(c, exposure, range, burn, protect))
