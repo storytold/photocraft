@@ -3,11 +3,10 @@ use super::sidecar::{read_configured_sidecar, write_sidecar};
 use super::{CameraRaw, LayerId, PhotocraftApp, Rect, Value, json};
 use photocraft_engine::color_cmds::ColorExt;
 
-/// Opens the dialog on the active layer.
-/// Where OK writes: a new filter on the layer, or an existing smart filter (by index).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where OK writes. A new filter keeps the channel target of its preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
-    NewFilter,
+    NewFilter(Value),
     SmartFilter(usize),
     /// The open-time dialog of a raw file just opened (File › Open): OK is **Open**, Cancel
     /// closes the document again. See [`RawOpen`].
@@ -618,12 +617,8 @@ pub(super) enum Coverage {
 }
 
 pub fn open(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    if photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() > 1) {
-        return Err("RAW Develop requires the composite or one colour channel".into());
-    }
-    crate::distort_ui::dialog_can_open(app, photocraft_engine::lens_cmds::RAW)?;
-    let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
-    open_pixels(app, ctx, layer, surf, CameraRaw::default(), Coverage::Selection, Target::NewFilter)
+    let (layer, surf, target) = crate::distort_ui::dialog_source(app, photocraft_engine::lens_cmds::RAW)?;
+    open_pixels(app, ctx, layer, surf.clone(), CameraRaw::default(), Coverage::Selection, Target::NewFilter(target))
 }
 
 /// Opens Camera Raw on smart filter `index` of smart layer `layer`, with its stored settings and

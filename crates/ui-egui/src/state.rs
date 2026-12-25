@@ -731,6 +731,9 @@ pub struct UiState {
     /// The Properties panel's Transform link: W and H change together. On at start; not saved.
     #[serde(skip, default = "yes")]
     pub properties_linked: bool,
+    /// The units picked for the Properties panel's Transform fields. Not saved.
+    #[serde(skip)]
+    pub properties_field_units: crate::layer_props_ui::FieldUnits,
     /// Brush Settings: selected section (0 = Brush Tip Shape).
     #[serde(default)]
     pub brush_section: usize,
@@ -911,6 +914,7 @@ impl Default for UiState {
             history_snapshot: None,
             history_reveal: None,
             properties_linked: true,
+            properties_field_units: Default::default(),
             brush_section: 0,
             brush_curves_open: BTreeSet::new(),
             brushes_panel: brushes_list(),

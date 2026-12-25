@@ -1057,11 +1057,12 @@ pub(crate) fn crop_keeping_background(s: &mut Session, p: &Value) -> Result<Valu
 
 /// A Delete Cropped Pixels off crop turns the Background into a normal layer ("Layer 0", as Layer ›
 /// New › Layer from Background names it), as in Photoshop: it keeps the pixels past the canvas,
-/// and an extension is transparent on every layer (#10867).
-fn unlock_background_for_crop(doc: &mut Document) {
-    if let Some(bg) = doc.background_mut() {
-        crate::extra_cmds::unlock_background(bg);
-    }
+/// and an extension is transparent on every layer (#10867) but the one a synthesising crop fills
+/// (#28487). Returns that layer, if there was a Background.
+fn unlock_background_for_crop(doc: &mut Document) -> Option<LayerId> {
+    let bg = doc.background_mut()?;
+    crate::extra_cmds::unlock_background(bg);
+    Some(bg.id)
 }
 
 /// Indexed, Bitmap and Multichannel documents always delete what a crop cuts off: the reference application greys
@@ -1083,8 +1084,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         Some(Value::Bool(b)) => *b,
         Some(v) => return Err(bad("image.crop", format!("`contentAware` must be true or false, not {v}"))),
     };
-    // Content-Aware Fill with Delete off wasn't measured: it keeps filling the Background (#10867).
-    let unlock = !delete && !content_aware && !keep_background;
+    let unlock = !delete && !keep_background;
     // Values beyond i32 would wrap through the narrowing casts into a rectangle unrelated to
     // the numbers passed; reject them (see `commands::int_i32`).
     let given = ["x", "y", "width", "height"].into_iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()));
@@ -1145,17 +1145,15 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     s.edit("Crop", |doc, active| {
         let original = doc.size;
         let board = if tool_frame { canvas_artboard(doc) } else { None };
+        let layer_0 = if unlock { unlock_background_for_crop(doc) } else { None };
         // Another layer's content hidden in the added area makes it a plain crop (#17689).
-        let content_aware = content_aware && !crate::crop_fill::hidden_content_in_added_area(doc, *active, r, delete);
-        if unlock {
-            unlock_background_for_crop(doc);
-        }
+        let content_aware = content_aware && !crate::crop_fill::hidden_content_in_added_area(doc, *active, r, layer_0);
         crop_doc(doc, "image.crop", r, delete, extension)?;
         fit_canvas_artboard(doc, board);
         // A straight crop fills all of the area past the old canvas, pixels an earlier Delete Cropped
         // Pixels off crop hid there included, as Photoshop does; only a turned frame keeps them (#8060).
         if content_aware {
-            filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), delete)?;
+            filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), layer_0)?;
         }
         doc.selection = None;
         target.apply(doc)
@@ -1298,7 +1296,7 @@ fn crop_angle(p: &Value) -> Result<Option<f64>> {
 /// one undo step. With `content_aware`, the corners the rotation uncovers (and any area past the
 /// rotated image) are then filled from their surroundings, in the same step (#3823). With `unlock`
 /// the Background becomes a normal layer before the turn, so it turns like the others, keeping its
-/// overhang and leaving the uncovered corners transparent (#10867).
+/// overhang and leaving the uncovered corners transparent (#10867), unless the fill goes to it.
 fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_aware: bool, unlock: bool, crop_target: &CropTarget) -> Result<Value> {
     const CMD: &str = "image.crop";
     // #17678, measured: a turned crop in a Bitmap document is refused with Image Rotation › Arbitrary's
@@ -1359,12 +1357,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
                 Ok(())
             })?;
         }
-        if unlock {
-            s.edit("Crop", |doc, _| {
-                unlock_background_for_crop(doc);
-                Ok(())
-            })?;
-        }
+        let layer_0 = if unlock { s.edit("Crop", |doc, _| Ok(unlock_background_for_crop(doc)))? } else { None };
         // An Indexed document keeps to its colour table: the turn takes the nearest pixel, and the
         // corners it uncovers get the border's palette colour (#17677).
         let extension = crop_extension(s);
@@ -1381,7 +1374,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
             crop_doc(doc, CMD, target, delete, extension)?;
             fit_canvas_artboard(doc, board);
             if content_aware {
-                filled = crate::crop_fill::fill_uncovered(doc, *active, &coverage, delete)?;
+                filled = crate::crop_fill::fill_uncovered(doc, *active, &coverage, layer_0)?;
             }
             doc.selection = None;
             crop_target.apply(doc)
@@ -2013,7 +2006,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.crop",
             "Crop",
             ["Image"],
-            r##"{"x":px,"y":px,"width":px,"height":px,"angle":-3600..3600=0,"deleteCroppedPixels":bool=true,"contentAware":bool=false,"targetWidth":px,"targetHeight":px,"resolution":ppi,"resample":"bicubic|bilinear|nearest|lanczos|preserveDetails"="bicubic"} → {x,y,width,height,documentWidth,documentHeight,resolution} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and, unless contentAware, the Background becomes a normal layer, "Layer 0", so an extension is transparent on every layer (with contentAware the Background stays); contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. With deleteCroppedPixels on and a visible, unlocked pixel layer at full opacity and fill opacity, blend mode Normal, without a layer or vector mask, not clipped, with default Blend If and no channel excluded from blending, without layer effects, with default advanced blending options, outside any frame or artboard (all of this holding for the groups around it too, whose blend mode may also be Pass Through), with non-transparent pixels of the original canvas inside the frame to sample, active above a Background, only that layer is filled, from its own pixels, and the Background takes the background colour. If that layer has a lower opacity, another blend mode, a mask, a clipping mask, Blend If ranges, excluded channels, layer effects or other advanced blending options, or is in such a group, a frame or an artboard, both it and the Background are filled. Otherwise the fill targets the Background, or the active pixel layer if there is no Background.)"##,
+            r##"{"x":px,"y":px,"width":px,"height":px,"angle":-3600..3600=0,"deleteCroppedPixels":bool=true,"contentAware":bool=false,"targetWidth":px,"targetHeight":px,"resolution":ppi,"resample":"bicubic|bilinear|nearest|lanczos|preserveDetails"="bicubic"} → {x,y,width,height,documentWidth,documentHeight,resolution} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and the Background becomes a normal layer, "Layer 0", so an extension is transparent on every layer that contentAware doesn't fill; contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. With a visible, unlocked pixel layer at full opacity and fill opacity, blend mode Normal, without a layer or vector mask, not clipped, with default Blend If and no channel excluded from blending, without layer effects, with default advanced blending options, outside any frame or artboard (all of this holding for the groups around it too, whose blend mode may also be Pass Through), with non-transparent pixels of the original canvas inside the frame to sample, active above a Background, only that layer is filled, from its own pixels, and the Background takes the background colour (with deleteCroppedPixels false, Layer 0 stays transparent there). If that layer has a lower opacity, another blend mode, a mask, a clipping mask, Blend If ranges, excluded channels, layer effects or other advanced blending options, or is in such a group, a frame or an artboard, both it and the Background are filled. Without a Background, a visible, unlocked active pixel layer is filled from its own visible pixels, with deleteCroppedPixels on or off. Otherwise the fill targets the Background, also when it becomes Layer 0, or the active pixel layer if there is no Background. A fill that would add only transparency is left out: the step is then a plain "Crop".)"##,
             has_doc,
             crop
         ),
