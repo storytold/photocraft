@@ -412,6 +412,13 @@ pub(crate) fn box_axis_scale(bb: [f64; 4], axis: &str, value: f64) -> Option<[f6
     (m.iter().all(|v| v.is_finite()) && m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).then_some(m)
 }
 
+/// Whether `shape.edit {transform: m}` keeps `live` a live shape: a diagonal arrow scaled unevenly does not.
+fn scale_keeps_live(live: &photocraft_doc::LiveShape, m: [f64; 6]) -> bool {
+    let mut probe = photocraft_doc::ShapeLayer { live: Some(live.clone()), ..Default::default() };
+    photocraft_engine::vector_cmds::transform_shape(&mut probe, &photocraft_geom::Affine { m });
+    probe.live.is_some()
+}
+
 /// The Path Selection and Direct Selection bars' W, link and H for the selected live shape (#22745): the size of the
 /// shape's box. A typed W or H scales the shape from the box's top-left corner (`shape.edit {transform}`, one step per
 /// gesture), as the Line tool's W and H do (#13250). What the link does was not measured: it shows off and changes
@@ -422,10 +429,15 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
     let Some(bb) = shape_box(app, target.layer) else { return };
     let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
     Divider::vertical().show(ui);
-    // A locked shape can't be scaled (`shape.edit` refuses it): greyed, as the appearance controls before them.
+    // A locked shape can't be scaled (`shape.edit` refuses it): greyed, as the appearance controls before them. Nor can a
+    // diagonal arrow without losing its arrow settings: W or H alone scales it unevenly, which skews its head, so
+    // `shape.edit` would leave a plain path. Greyed too, still showing its size.
     let locked = shape_locked(app, target.layer);
+    let sizable = target.live.as_ref().is_some_and(|live| {
+        [("w", w), ("h", h)].into_iter().all(|(axis, extent)| box_axis_scale(bb, axis, 2.0 * extent).is_some_and(|m| scale_keeps_live(live, m)))
+    });
     let ((w_events, w_alert), (h_events, h_alert)) = ui
-        .add_enabled_ui(!locked, |ui| {
+        .add_enabled_ui(!locked && sizable, |ui| {
             let w_field = size_field(ui, "path-selection-w", tl!("W:"), w);
             let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
             (w_field, size_field(ui, "path-selection-h", tl!("H:"), h))

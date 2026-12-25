@@ -273,3 +273,41 @@ fn box_axis_scale_refuses_what_is_not_a_size() {
     assert_eq!(box_axis_scale(bb, "w", 30.0), None, "no change");
     assert_eq!(box_axis_scale([5.0, 5.0, 50.0, 5.0], "h", 10.0), None, "a box with no height");
 }
+
+/// The active shape layer's live shape.
+fn live_shape(h: &H) -> Option<photocraft_doc::LiveShape> {
+    let st = h.state().session.active().unwrap();
+    match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+        photocraft_doc::LayerContent::Shape(sh) => sh.live.clone(),
+        _ => panic!("a shape layer"),
+    }
+}
+
+/// W or H alone scales a diagonal arrow unevenly, which skews its head, so `shape.edit` would turn it into a plain
+/// path and drop its arrow settings: W, link and H are greyed, still showing its size. A horizontal arrow keeps its arrow settings under that scale, so its W stays live (CodeRabbit on #22806).
+#[test]
+fn a_diagonal_arrow_greys_w_and_h_so_its_arrow_settings_stay() {
+    let mut h = harness(Tool::PathSelection);
+    let arrow = json!({"kind": "line", "from": [20, 20], "to": [100, 80], "weight": 4, "arrowEnd": true, "arrowWidth": 5, "arrowLength": 10});
+    h.state_mut().run("shape.create", arrow).unwrap();
+    h.run_steps(4);
+    let before = live_shape(&h);
+    assert!(matches!(before, Some(photocraft_doc::LiveShape::ArrowLine { .. })), "a live arrow, got {before:?}");
+    let (w, hh) = (shown(&h, W), shown(&h, HT));
+    for label in [W, HT] {
+        assert!(bar_field(&h, label).accesskit_node().is_disabled(), "diagonal arrow: {label} greyed");
+    }
+    assert!(bar_node(&h, LINK).accesskit_node().is_disabled(), "diagonal arrow: link greyed");
+    assert!(w > 0.0 && hh > 0.0, "the size still shows: {w} x {hh}");
+    assert_eq!(live_shape(&h), before, "the arrow stays live and unchanged");
+
+    let mut h = harness(Tool::PathSelection);
+    let flat = json!({"kind": "line", "from": [20, 40], "to": [100, 40], "weight": 4, "arrowEnd": true, "arrowWidth": 5, "arrowLength": 10});
+    h.state_mut().run("shape.create", flat).unwrap();
+    h.run_steps(4);
+    assert!(!bar_field(&h, W).accesskit_node().is_disabled(), "horizontal arrow: W live");
+    // A whole number: a typed decimal point depends on the system locale.
+    type_into(&mut h, W, "160");
+    assert!(matches!(live_shape(&h), Some(photocraft_doc::LiveShape::ArrowLine { .. })), "the horizontal arrow stays live");
+    assert_eq!(shown(&h, W), 160.0, "and takes the new width");
+}
