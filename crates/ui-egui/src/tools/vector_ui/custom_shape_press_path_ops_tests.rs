@@ -202,21 +202,83 @@ fn a_pixel_target_keeps_shift_constraint_and_alt_color_sampling() {
 }
 
 #[test]
-fn unmeasured_multiple_selection_and_compound_presets_keep_new_layer_behavior() {
-    for compound in [false, true] {
+fn unmeasured_multiple_selection_keeps_new_layer_behavior() {
+    let mut app = app();
+    let first = active(&app);
+    app.run("shape.create", json!({"kind":"rect","rect":[600,100,40,40]})).unwrap();
+    app.run("layer.select", json!({"layer":first.0,"mode":"add"})).unwrap();
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+    let layers = count(&app);
+    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
+    assert_eq!(count(&app), layers + 1);
+}
+
+/// #13469: a shape with a hole joins as one piece, so its hole neither cuts nor adds to the layer under it.
+#[test]
+fn a_shape_with_a_hole_takes_the_press_operation_as_one_component() {
+    let both = Modifiers { shift: true, alt: true, ..Modifiers::NONE };
+    // Coverage of the rectangle outside the ring, of the ring's band and hole inside the
+    // rectangle, and of the band below the rectangle.
+    for (press, op, want) in [
+        (Modifiers::SHIFT, PathOp::Combine, [true, true, true, true]),
+        (Modifiers::ALT, PathOp::Subtract, [true, false, true, false]),
+        (both, PathOp::Intersect, [false, true, false, false]),
+    ] {
         let mut app = app();
-        if compound {
-            app.ui.presets_ui.custom_shape = "Ring".into();
-        } else {
-            let first = active(&app);
-            app.run("shape.create", json!({"kind":"rect","rect":[600,100,40,40]})).unwrap();
-            app.run("layer.select", json!({"layer":first.0,"mode":"add"})).unwrap();
-            assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
-        }
-        let layers = count(&app);
-        drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
-        assert_eq!(count(&app), layers + 1);
+        app.ui.presets_ui.custom_shape = "Ring".into();
+        app.ui.tool_options.align_edges = true;
+        let (target, layers, history) = (active(&app), count(&app), past(&app));
+        drag(&mut app, [450.0, 330.0], [550.0, 430.0], press, Modifiers::NONE);
+        assert_eq!((active(&app), count(&app), past(&app)), (target, layers, history + 1), "{op:?} edits the layer in one step");
+        assert_eq!(shape(&app).path.subpaths[1].op, op);
+        assert!(!shape(&app).use_aligned_rendering, "the layer keeps its own Align Edges");
+        let got = [(420.0, 350.0), (459.0, 380.0), (500.0, 380.0), (500.0, 421.0)].map(|(x, y)| covered(&mut app, x, y));
+        assert_eq!(got, want, "{op:?}");
     }
+}
+
+/// Makes `path` the chosen custom shape.
+fn choose(app: &mut PhotocraftApp, name: &str, path: &Path) {
+    app.run("shape.presets.new", json!({"name": name, "path": photocraft_engine::vector_cmds::path_json(path)})).unwrap();
+    app.ui.presets_ui.custom_shape = name.into();
+}
+
+/// A press that is refused changes nothing.
+fn refused(app: &mut PhotocraftApp, press: Modifiers) {
+    let (layers, history, subpaths) = (count(app), past(app), shape(app).path.subpaths.len());
+    drag(app, [450.0, 330.0], [550.0, 430.0], press, Modifiers::NONE);
+    assert_eq!((count(app), past(app), shape(app).path.subpaths.len()), (layers, history, subpaths));
+}
+
+#[test]
+fn a_shape_whose_first_part_is_joined_still_takes_the_press_operation() {
+    let mut app = app();
+    let square = |x: f64| Subpath::polygon(&[(x, 0.0), (x + 40.0, 0.0), (x + 40.0, 40.0), (x, 40.0)]);
+    choose(&mut app, "Joined pair", &Path::new(vec![square(0.0).with_op(PathOp::Join), square(60.0)]));
+    let (target, layers, history) = (active(&app), count(&app), past(&app));
+    drag(&mut app, [450.0, 330.0], [550.0, 430.0], Modifiers::ALT, Modifiers::NONE);
+    assert_eq!((active(&app), count(&app), past(&app)), (target, layers, history + 1));
+    let ops: Vec<PathOp> = shape(&app).path.subpaths.iter().map(|s| s.op).collect();
+    assert_eq!(ops[1..], [PathOp::Subtract, PathOp::Join], "both parts are one component that subtracts");
+}
+
+#[test]
+fn an_inverted_shape_with_several_parts_is_refused_for_a_press_join() {
+    let mut app = app();
+    let outer = Subpath::polygon(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]);
+    let hole = Subpath::polygon(&[(30.0, 30.0), (70.0, 30.0), (70.0, 70.0), (30.0, 70.0)]).with_op(PathOp::Subtract);
+    choose(&mut app, "Inverted ring", &Path { inverted: true, ..Path::new(vec![outer, hole]) });
+    refused(&mut app, Modifiers::ALT);
+}
+
+#[test]
+fn a_thin_cut_apart_from_the_shape_is_refused_for_a_press_join() {
+    let mut app = app();
+    let body = Subpath::polygon(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]);
+    // Under half coverage in every sampled pixel, but a long strip: the joined shape would fill it.
+    let strip = Subpath::polygon(&[(299.0, 0.0), (300.0, 0.0), (300.0, 300.0), (299.0, 300.0)]).with_op(PathOp::Subtract);
+    choose(&mut app, "Shape with a far cut", &Path::new(vec![body, strip]));
+    refused(&mut app, Modifiers::ALT);
 }
 
 #[test]
