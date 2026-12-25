@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::canvas::document_display::CanvasHost;
-use crate::canvas::document_windows::{activate_view, close_view};
+use crate::canvas::document_windows::{activate_view, close_view, host_of};
 use crate::state::{Tool, ToolOptions, ViewKey};
 use crate::{PhotocraftApp, Services};
 
@@ -52,7 +52,8 @@ pub(super) fn window(tool: Tool, tiled: bool, set: impl FnOnce(&mut ToolOptions)
     }
     window.run_steps(4);
     assert_eq!(window.state().session.active_index(), Some(0));
-    assert_eq!(ToolHost::shown_space(&window.ctx, CanvasHost::main(1).canvas_id()).is_some() && tiled, tiled, "the second document has a tile");
+    let other = ViewKey::first(window.state().session.documents()[1].doc.id);
+    assert_eq!(host_of(window.state(), other).is_some(), tiled, "the second document has a canvas only when tiled");
     window
 }
 
