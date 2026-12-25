@@ -809,7 +809,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // A dragged Background arrives as an ordinary layer (the destination keeps its own).
         if sdoc.is_background(*id) {
-            l.name = ddoc.next_layer_name("Layer");
+            l.name_automatically(ddoc.next_layer_name("Layer"));
             l.locks = Default::default();
         }
         copies.layers.push(l);
@@ -822,11 +822,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     crate::edit_cmds::copy_linked_sources(&sdoc, &mut copies)?;
     // A name other than the copy's own was typed (#9023).
     let mut typed = None;
-    if let (Some(name), [l]) = (p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()), copies.layers.as_mut_slice()) {
-        if l.name != name {
-            typed = Some(name.to_string());
-        }
-        l.name = name.to_string();
+    if let (Some(name), [l]) = (p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()), copies.layers.as_mut_slice())
+        && l.name != name
+    {
+        typed = Some(name.to_string());
+        l.rename(name);
     }
     // Measure in source space: destination refresh may clip a shape before it is moved.
     // Missing caches must participate too, including shapes nested inside groups.
@@ -1146,11 +1146,10 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
         if ids.len() == 1
             && !sdoc.is_background(*id)
             && let Some(name) = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty())
+            && l.name != name
         {
-            if l.name != name {
-                typed = Some(name.to_string());
-            }
-            l.name = name.to_string();
+            typed = Some(name.to_string());
+            l.rename(name);
         }
         nd.layers.push(l);
     }

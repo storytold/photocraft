@@ -167,7 +167,7 @@ pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
         ids.iter().zip(start..).map(|(id, n)| (*id, if number { format!("{name} {n:0digits$}") } else { name.clone() })).collect();
     s.edit("Name Change", |doc, _| {
         for (id, name) in &names {
-            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.name.clone_from(name);
+            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.rename(name);
         }
         Ok(())
     })?;
@@ -616,7 +616,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
             && let Some(copy) = doc.layer_mut(*only)
             && copy.name != name
         {
-            copy.name = name.to_string();
+            copy.rename(name);
             typed = Some((*only, copy.name.clone()));
         }
         let relink = if as_set { relink_copy_set } else { relink_copies };

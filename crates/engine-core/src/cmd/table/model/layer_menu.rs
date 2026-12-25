@@ -141,7 +141,7 @@ fn duplication() -> Vec<CommandSpec> {
                 let board = crate::layer_copy_cmds::duplicate_board(doc, id, p)?;
                 let mut dup = layer_copy(doc, id, add_copy)?;
                 if let Some(name) = name.as_ref().filter(|n| **n != dup.name) {
-                    dup.name.clone_from(name);
+                    dup.rename(name);
                     typed = Some(name.clone());
                 }
                 let nid = match board {
@@ -649,7 +649,7 @@ fn props_label(p: &Value) -> &'static str {
 /// Sets the requested name, visibility, opacity, fill and blend mode on one layer.
 fn apply_props(l: &mut Layer, p: &Value, opacity: Option<f32>, fill: Option<f32>) -> Result<()> {
     if let Some(v) = p.get("name").and_then(Value::as_str) {
-        l.name = v.to_string();
+        l.rename(v);
     }
     if let Some(v) = p.get("visible").and_then(Value::as_bool) {
         l.visible = v;

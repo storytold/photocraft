@@ -77,7 +77,8 @@ fn stamp_visible(s: &mut Session, p: &Value) -> Result<Value> {
             *crate::pixels_mut(doc.layer_mut(empty).ok_or(EngineError::NoLayer(empty))?)? = surf;
             return Ok(empty);
         }
-        let layer = stamp_layer(doc, doc.next_layer_name("Layer"), "Stamp Visible")?;
+        let mut layer = stamp_layer(doc, String::new(), "Stamp Visible")?;
+        layer.name_automatically(doc.next_layer_name("Layer"));
         let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::Above);
         *active = Some(id);
         Ok(id)

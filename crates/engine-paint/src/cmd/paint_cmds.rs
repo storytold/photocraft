@@ -422,7 +422,8 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let made = photocraft_algo::paint::in_document_mode(doc_mode, || {
         s.edit("Outline Fill", |doc, active| {
             let (target, tp) = if new_layer {
-                let l = photocraft_doc::Layer::raster(doc.next_layer_name("Layer"), doc.pixel_format());
+                let mut l = photocraft_doc::Layer::raster("", doc.pixel_format());
+                l.name_automatically(doc.next_layer_name("Layer"));
                 let id = crate::layer_place::insert_new(doc, layer, l, crate::layer_place::Place::Auto);
                 *active = Some(id);
                 (Some(id), &pixels)
