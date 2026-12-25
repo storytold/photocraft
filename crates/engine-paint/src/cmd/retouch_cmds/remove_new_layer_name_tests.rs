@@ -3,6 +3,7 @@
 //! active layer and the pixels are as before, and with it off no layer is added.
 
 use super::*;
+use photocraft_doc::Adjustment;
 
 /// A flat grey layer with a dark square at 40..52 × 24..36.
 fn square_session() -> Session {
@@ -28,8 +29,7 @@ fn square_session() -> Session {
 
 const STROKE: [[i32; 2]; 2] = [[38, 30], [54, 30]];
 
-/// One stroke with Create new layer. Sample All Layers, as a result layer filled from its own
-/// transparent surroundings would leave the next stroke on it nothing to remove.
+/// One stroke with Create new layer and Sample All Layers.
 fn remove_to_new_layer(s: &mut Session) -> LayerId {
     let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "newLayer": true, "sampleAllLayers": true})).unwrap();
     LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")))
@@ -80,6 +80,142 @@ fn two_strokes_without_sample_all_layers_name_remove_tool_edits_then_1() {
         assert_eq!(name(&s, nid), want);
         assert_eq!(s.active().unwrap().active_layer, Some(nid), "{want}: the new layer is active");
         assert_eq!(order(&s), stack, "{want}: a new layer directly above the then active one");
+    }
+}
+
+/// #32979: the first stroke leaves its mostly transparent result layer active. The next stroke still
+/// removes what is visible under it, whether the first result reaches into its sampling window or not.
+#[test]
+fn a_second_stroke_on_the_result_layer_fills_from_the_picture_below() {
+    for (x, first_in_window) in [(76, true), (180, false)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 64, "depth": 8, "mode": "rgb", "background": "#808080"})).unwrap();
+        for left in [40, x] {
+            s.execute("select.rect", json!({"x": left, "y": 28, "width": 6, "height": 6})).unwrap();
+            s.execute("edit.fill", json!({"contents": "color", "color": "#101010"})).unwrap();
+        }
+        s.execute("select.deselect", json!({})).unwrap();
+        let mut stroke = |x: i32| s.execute("paint.remove", json!({"points": [[x, 31], [x + 6, 31]], "size": 12, "newLayer": true})).unwrap();
+        stroke(40);
+        let r = stroke(x);
+        let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("first result in the window {first_in_window}: no new layer: {r}")));
+        let surf = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        for px in [surf.rgba(x - 3, 31), surf.rgba(x + 3, 31), surf.rgba(x + 9, 31)] {
+            assert!(px[3] == 1.0 && (px[0] - 0.5).abs() < 0.03, "first result in the window {first_in_window}: opaque grey, no object left: {px:?}");
+        }
+    }
+}
+
+/// An adjustment layer above the target is applied to the new layer's fill once, as it lands below
+/// that adjustment: the fill is sampled without it, so the patch looks like its surroundings.
+#[test]
+fn a_second_stroke_with_an_adjustment_above_the_target_does_not_apply_it_twice() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 64, "depth": 8, "mode": "rgb", "background": "#c0c0c0"})).unwrap();
+    for left in [40, 180] {
+        s.execute("select.rect", json!({"x": left, "y": 28, "width": 6, "height": 6})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#101010"})).unwrap();
+    }
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("paint.remove", json!({"points": [[40, 31], [46, 31]], "size": 12, "newLayer": true})).unwrap();
+    let target = s.active().unwrap().active_layer.unwrap();
+    // The Invert layer goes above the first result, which stays the active layer.
+    s.edit("adjustment", |doc, _| {
+        doc.layers.push(Layer::new("Invert", LayerContent::Adjustment(Adjustment::Invert)));
+        Ok(())
+    })
+    .unwrap();
+    let r = s.execute("paint.remove", json!({"points": [[180, 31], [186, 31]], "size": 12, "newLayer": true})).unwrap();
+    let fill = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
+    let doc = &s.active().unwrap().doc;
+    let order: Vec<_> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    assert_eq!(order[order.len() - 3..order.len() - 1], [target, fill], "the fill sits above the target, below the adjustment");
+    let fmt = doc.pixel_format();
+    let seen = |x: i32, y: i32| composite_region(doc, None, SampleLayers::All, Rect::new(x, y, x + 1, y + 1), fmt).data[0];
+    let (inside, around) = (seen(183, 31), seen(170, 31));
+    assert!((around - 0.25).abs() < 0.03, "the surroundings show the inverted background: {around}");
+    assert!((inside - around).abs() < 0.03, "the patch matches its surroundings: {inside} against {around}");
+    // The hole's edge and its growth band (the footprint is x 174..192, y 25..37, grown by 2).
+    for (x, y) in [(173, 31), (192, 31), (183, 24), (183, 36)] {
+        let edge = seen(x, y);
+        assert!((edge - around).abs() < 0.03, "the patch edge at {x},{y} matches its surroundings: {edge} against {around}");
+    }
+}
+
+/// Which adjustment and filter layers above the target act on a new layer inserted right above it:
+/// the ones in its stack and in pass-through groups (clipped ones too, in its clipping run, when
+/// their children composite onto the clipping content), unclipped or in its clipping run; not those
+/// below it, those clipped to another base, or those inside a group that renders on its own.
+#[test]
+fn only_the_adjustments_that_act_on_the_new_layer_are_hidden() {
+    use photocraft_color::{BlendMode, ColorMode, SampleType};
+    use photocraft_doc::{FilterLayer, Size};
+    let mut doc = Document::new("Scope", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let adj = |name: &str| Layer::new(name, LayerContent::Adjustment(Adjustment::Invert));
+    let blur = |name: &str| Layer::new(name, LayerContent::Filter(FilterLayer { command: "filter.blur.gaussianBlur".into(), params: Default::default() }));
+    let fmt = doc.pixel_format();
+    let raster = |name: &str| Layer::raster(name, fmt);
+    let mut clipped_to_target = adj("Clipped to the target");
+    clipped_to_target.clipped = true;
+    let mut clipped_to_other = adj("Clipped to another base");
+    clipped_to_other.clipped = true;
+    let mut isolated = Layer::group("Isolated", vec![raster("In isolated"), adj("In isolated group")]);
+    isolated.blend = BlendMode::Normal;
+    let through = Layer::group("Through", vec![raster("In through"), adj("In pass-through group")]);
+    let filtered = Layer::group("Filtered", vec![raster("In filtered"), blur("In filtered group")]);
+    // Clipped groups in the target's clipping run: one whose children composite onto the clipping
+    // content acts on the new layer, one that renders on its own doesn't; a pass-through one
+    // clipped to another base doesn't either.
+    let mut clipped_through = Layer::group("Clipped through", vec![raster("In clipped through"), adj("In clipped pass-through group")]);
+    clipped_through.clipped = true;
+    let mut clipped_isolated = Layer::group("Clipped isolated", vec![adj("In clipped isolated group")]);
+    clipped_isolated.clipped = true;
+    clipped_isolated.blend = BlendMode::Normal;
+    let mut clipped_through_other = Layer::group("Clipped through, other base", vec![adj("In group clipped to another base")]);
+    clipped_through_other.clipped = true;
+    let target = raster("Target");
+    let tid = target.id;
+    let (above, filter) = (adj("Above"), blur("Blur"));
+    let reaching = [clipped_to_target.id, clipped_through.children().unwrap()[1].id, above.id, filter.id, through.children().unwrap()[1].id];
+    for l in [
+        adj("Below"),
+        target,
+        clipped_to_target,
+        clipped_through,
+        clipped_isolated,
+        above,
+        filter,
+        through,
+        isolated,
+        filtered,
+        raster("Other base"),
+        clipped_to_other,
+        clipped_through_other,
+    ] {
+        doc.layers.push(l);
+    }
+    let hidden: Vec<_> = adjustments_reaching_above(&doc, tid).into_iter().map(|p| doc.layer_at(&p).unwrap().id).collect();
+    assert_eq!(hidden, reaching, "bottom to top");
+}
+
+/// A stroke over the only object in sight leaves nothing to fill from: no empty result layer.
+#[test]
+fn a_new_layer_fill_that_would_be_fully_transparent_adds_no_layer() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 64, "depth": depth, "mode": "rgb", "background": "transparent"})).unwrap();
+        for left in [40, 180] {
+            s.execute("select.rect", json!({"x": left, "y": 28, "width": 6, "height": 6})).unwrap();
+            s.execute("edit.fill", json!({"contents": "color", "color": "#101010"})).unwrap();
+        }
+        s.execute("select.deselect", json!({})).unwrap();
+        let state = |s: &Session| (s.active().unwrap().history.past_len(), s.active().unwrap().doc.walk().len());
+        let before = state(&s);
+        for all_layers in [false, true] {
+            let v = s.execute("paint.remove", json!({"points": [[40, 31], [46, 31]], "size": 12, "newLayer": true, "sampleAllLayers": all_layers})).unwrap();
+            assert_eq!(v, json!({"changed": false}), "{depth}-bit, all layers {all_layers}");
+            assert_eq!(state(&s), before, "{depth}-bit, all layers {all_layers}");
+        }
     }
 }
 
