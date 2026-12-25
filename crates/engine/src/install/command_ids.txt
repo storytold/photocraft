@@ -782,6 +782,7 @@ channel.rename
 channel.move
 channel.target
 channel.setVisible
+channel.toggleColors
 channel.options
 channel.mergeSpot
 channel.split

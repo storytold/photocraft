@@ -118,9 +118,15 @@ struct Shown {
     key: u64,
 }
 
+/// A document's revision without its view-only changes (channel eyes, the key left of 1, Layers panel isolation):
+/// they leave the text layer and its box as they are, so a drag goes on through them.
+fn edit_revision(st: &photocraft_engine::DocState) -> u64 {
+    st.revision.wrapping_sub(st.view_revision)
+}
+
 pub(crate) struct TypeBoxPreview {
-    /// The document, its revision and the layer at the press: if any of them changes, the drag's
-    /// box is not applied to something else.
+    /// The document, its edit revision ([`edit_revision`]) and the layer at the press: if any of them
+    /// changes, the drag's box is not applied to something else.
     document: DocId,
     revision: u64,
     layer: LayerId,
@@ -185,7 +191,7 @@ pub(crate) fn begin(app: &mut PhotocraftApp, layer: LayerId, session: String) {
     let original_area = st.doc.layer(layer).and_then(|l| l.surface()).map_or(Rect::EMPTY, |s| s.tile_bounds());
     app.type_box_preview = Some(TypeBoxPreview {
         document: st.doc.id,
-        revision: st.revision,
+        revision: edit_revision(st),
         layer,
         session,
         dragging: true,
@@ -221,8 +227,8 @@ fn end_gesture(app: &mut PhotocraftApp, layer: LayerId) {
 /// then applies it with `type.edit`.
 pub(crate) fn want(app: &mut PhotocraftApp, layer: LayerId, boxed: [f64; 4]) -> bool {
     let Some(p) = app.type_box_preview.as_ref().filter(|p| p.rendering) else { return false };
-    let current =
-        p.layer == layer && app.session.documents().iter().any(|st| st.doc.id == p.document && st.revision == p.revision && text_of(&st.doc, layer).is_some());
+    let current = p.layer == layer
+        && app.session.documents().iter().any(|st| st.doc.id == p.document && edit_revision(st) == p.revision && text_of(&st.doc, layer).is_some());
     if !current {
         // Something else changed the document or layer since the press. The preview would show a
         // stale copy and `type.edit` from the press-time box would run over that change, so drop
@@ -262,7 +268,7 @@ fn spawn_if_idle(app: &mut PhotocraftApp) {
     if p.shown.as_ref().is_some_and(|s| s.boxed == boxed && s.reduce <= reduce) {
         return;
     }
-    let Some(st) = app.session.documents().iter().find(|st| st.doc.id == p.document && st.revision == p.revision) else { return };
+    let Some(st) = app.session.documents().iter().find(|st| st.doc.id == p.document && edit_revision(st) == p.revision) else { return };
     let Some(t) = text_of(&st.doc, p.layer) else { return };
     let mut layer = t.clone();
     photocraft_engine::type_cmds::apply_box(&mut layer, boxed);
@@ -422,7 +428,7 @@ fn poll(app: &mut PhotocraftApp) {
 fn publish(app: &mut PhotocraftApp, boxed: [f64; 4], reduce: i32, surface: Surface) {
     let Some(p) = app.type_box_preview.as_ref() else { return };
     let (document, revision, layer) = (p.document, p.revision, p.layer);
-    let Some(st) = app.session.documents().iter().find(|st| st.doc.id == document && st.revision == revision) else { return };
+    let Some(st) = app.session.documents().iter().find(|st| st.doc.id == document && edit_revision(st) == revision) else { return };
     let mut doc = (*st.doc).clone();
     let area = surface.tile_bounds();
     {
@@ -451,7 +457,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     if st.doc.id != p.document {
         return None;
     }
-    let stale = st.revision != p.revision || text_of(&st.doc, p.layer).is_none();
+    let stale = edit_revision(st) != p.revision || text_of(&st.doc, p.layer).is_none();
     let drag = dragging(app, p);
     if stale {
         // As in `want`: the document moved on, so the held handle no longer has a box to apply.
@@ -489,7 +495,8 @@ pub(crate) fn wake(app: &mut PhotocraftApp, ctx: &egui::Context) {
 pub(crate) fn flush(app: &mut PhotocraftApp) {
     let Some(p) = app.type_box_preview.take() else { return };
     let Some(boxed) = p.wanted else { return };
-    let Some(i) = app.session.documents().iter().position(|st| st.doc.id == p.document && st.revision == p.revision && text_of(&st.doc, p.layer).is_some())
+    let Some(i) =
+        app.session.documents().iter().position(|st| st.doc.id == p.document && edit_revision(st) == p.revision && text_of(&st.doc, p.layer).is_some())
     else {
         return;
     };
@@ -533,7 +540,9 @@ pub(crate) fn damage(app: &PhotocraftApp, doc: DocId, revision: u64, before: u64
     if before == after {
         return None;
     }
-    let p = app.type_box_preview.as_ref().filter(|p| p.document == doc && p.revision == revision)?;
+    // `revision` is the one the canvas shows; the preview's is the edit revision of the document at that one.
+    let st = app.session.documents().iter().find(|st| st.doc.id == doc && st.revision == revision)?;
+    let p = app.type_box_preview.as_ref().filter(|p| p.document == doc && p.revision == edit_revision(st))?;
     let area = |key| if key == 0 { Some(p.original_area) } else { p.areas.iter().find(|(k, _)| *k == key).map(|(_, r)| *r) };
     Some(area(before)?.union(&area(after)?))
 }
@@ -1197,6 +1206,41 @@ mod tests {
         to(&mut app, 600.0);
         release(&mut app, 600.0);
         assert_eq!(revision(&app), rev);
+    }
+
+    /// The key left of 1 changes which channels the canvas shows and nothing else: a handle drag goes on through it,
+    /// from the menu path (a key press) and from `engine.execute`, and its release applies the box it reached.
+    #[test]
+    fn showing_the_channels_leaves_the_drag_going() {
+        for control in [false, true] {
+            let (app, id) = app_with_box();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut app = app.with_control(rx);
+            let ctx = app.ctx().clone();
+            background(&mut app);
+            app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+            press(&mut app);
+            to(&mut app, 520.0);
+            to(&mut app, 560.0);
+            let (rev, steps) = (revision(&app), app.session.active().unwrap().history.past_len());
+            assert!(holds_drag(&app));
+            if control {
+                let (request, reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": crate::hold_keys::TOGGLE_COLORS, "params": {}}));
+                tx.send(request).unwrap();
+                app.drain_control(&ctx);
+                assert_eq!(reply.try_recv().expect("a reply")["ok"], json!(true), "the toggle ran");
+            } else {
+                crate::menus::invoke(&mut app, &ctx, crate::hold_keys::TOGGLE_COLORS, json!({})).expect("the toggle runs");
+            }
+            assert_ne!(revision(&app), rev, "the toggle changed what the canvas shows (control: {control})");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step (control: {control})");
+            assert!(app.type_box_preview.is_some(), "the preview stays (control: {control})");
+            assert!(holds_drag(&app), "the drag goes on (control: {control})");
+            assert_eq!(height(&session_layer(&app, id)), 180.0, "the box is not applied yet (control: {control})");
+            to(&mut app, 600.0);
+            release(&mut app, 600.0);
+            assert_eq!(height(&session_layer(&app, id)), 300.0, "the release applies the box it reached (control: {control})");
+        }
     }
 
     /// A reduced render that fits its own limits but would enlarge past the area a full-resolution

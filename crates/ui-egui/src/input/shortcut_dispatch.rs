@@ -1017,9 +1017,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             crate::tool_shortcuts::preview_mode_key(app, f.phase);
             continue;
         }
-        if id == "tools.temporary.erase" {
+        if id == crate::hold_keys::ERASE {
             // PLAN: `hold_keys::erase_key(app, phase)` is top-w26's tp.PT21, assumed.
             crate::hold_keys::erase_key(app, f.phase);
+            // Like the tool keys below, a plain press acts on nothing behind an open menu (#20022).
+            if f.phase == FirePhase::Press && !menu_open(ctx) && crate::hold_keys::erase_key_toggles_colors(app) {
+                dispatch(app, ctx, crate::hold_keys::TOGGLE_COLORS);
+            }
             continue;
         }
         // PLAN: `opacity_keys::fired` and `blend_keys::fired` are top-w25's tp.PT14 rows, assumed.
