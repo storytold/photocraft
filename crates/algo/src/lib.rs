@@ -1966,6 +1966,8 @@ mod selected_alpha_tests {
 #[cfg(test)]
 mod custom_zero_matrix_tests;
 #[cfg(test)]
+mod deinterlace_duplication_tests;
+#[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
