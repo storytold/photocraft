@@ -566,6 +566,82 @@ fn arrange_and_group() {
     assert_eq!(doc["layers"][0]["children"][0]["name"], "A");
 }
 
+/// The Layers panel's rows above the Background, top first, a group's layers in brackets after it.
+fn panel_rows(s: &Session) -> String {
+    fn list(layers: &[photocraft_doc::Layer]) -> String {
+        let row = |l: &photocraft_doc::Layer| l.children().map_or_else(|| l.name.clone(), |c| format!("{}({})", l.name, list(c)));
+        layers.iter().rev().map(row).collect::<Vec<_>>().join(" ")
+    }
+    list(&s.active().unwrap().doc.layers[1..])
+}
+
+/// #11263, #27087: Bring Forward and Send Backward move one visible row of the Layers panel: into an
+/// open group or artboard, through it and out again, past a closed one, and one history step each.
+#[test]
+fn arrange_steps_a_row_at_a_time_through_open_groups() {
+    let through = ["X G(A B)", "G(X A B)", "G(A X B)", "G(A B X)", "G(A B) X"];
+    let past = ["X G(A B)", "G(A B) X"];
+    // A group moves as one unit with its layers.
+    let unit = ["X(Y) G(A B)", "G(X(Y) A B)", "G(A X(Y) B)", "G(A B X(Y))", "G(A B) X(Y)"];
+    for (container, open, inner, down) in [
+        ("layer.new.group", true, None, &through[..]),
+        ("layer.new.artboard", true, None, &through[..]),
+        ("layer.new.group", false, None, &past[..]),
+        ("layer.new.group", true, Some("Y"), &unit[..]),
+    ] {
+        let mut s = session_with_doc();
+        s.execute("actions.setHistory", json!({"singleState": false})).unwrap();
+        let mut run = |cmd: &str, p: Value| s.execute(cmd, p).unwrap()["layer"].clone();
+        let g = run(container, json!({"name": "G", "rect": [0, 0, 32, 32]}));
+        for name in ["B", "A"] {
+            let layer = run("layer.new.layer", json!({"name": name}));
+            run("layer.moveTo", json!({"layer": layer, "target": g, "position": "into"}));
+        }
+        let x = run(if inner.is_some() { "layer.new.group" } else { "layer.new.layer" }, json!({"name": "X"}));
+        run("layer.moveTo", json!({"layer": x, "target": g, "position": "above"}));
+        if let Some(name) = inner {
+            let layer = run("layer.new.layer", json!({"name": name}));
+            run("layer.moveTo", json!({"layer": layer, "target": x, "position": "into"}));
+        }
+        run("layer.setExpanded", json!({"layer": g, "expanded": open}));
+        assert_eq!(panel_rows(&s), down[0], "{container}");
+        let up: Vec<&str> = down.iter().rev().copied().collect();
+        for (cmd, rows) in [("layer.arrange.sendBackward", down), ("layer.arrange.bringForward", &up[..])] {
+            let states = s.active().unwrap().history.past_len();
+            for want in &rows[1..] {
+                s.execute(cmd, json!({"layer": x})).unwrap();
+                assert_eq!(panel_rows(&s), *want, "{cmd}, {container} open: {open}");
+            }
+            assert!(s.execute(cmd, json!({"layer": x})).is_err(), "nothing further at the end of the document");
+            assert_eq!(s.active().unwrap().history.past_len(), states + rows.len() - 1);
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(panel_rows(&s), rows[rows.len() - 2], "one Undo takes one press back");
+            s.execute("edit.redo", json!({})).unwrap();
+        }
+        let g = photocraft_doc::LayerId(g.as_u64().unwrap());
+        let doc = &s.active().unwrap().doc;
+        assert!(matches!(&doc.layer(g).unwrap().content, photocraft_doc::LayerContent::Group(g) if g.expanded == open));
+    }
+}
+
+/// A stack of groups that would nest too deep inside the open group below passes it as one row.
+#[test]
+fn arrange_does_not_nest_groups_past_the_limit() {
+    let mut s = session_with_doc();
+    let g = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].clone();
+    let top = s
+        .edit("Nest", |doc, _| {
+            let leaf = photocraft_doc::Layer::raster("Leaf", doc.pixel_format());
+            let nested = (0..photocraft_doc::MAX_GROUP_DEPTH).fold(leaf, |l, _| photocraft_doc::Layer::group("N", vec![l]));
+            Ok(doc.insert_above(None, nested))
+        })
+        .unwrap();
+    s.execute("layer.arrange.sendBackward", json!({"layer": top.0})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.max_group_depth(), photocraft_doc::MAX_GROUP_DEPTH);
+    assert_eq!(doc.layers.last().map(|l| l.id.0), g.as_u64());
+}
+
 #[test]
 fn image_rotation_rotates_every_layer_not_just_the_active_one() {
     // Issue #1: Image Rotation must rotate the whole canvas, not only the selected layer.
