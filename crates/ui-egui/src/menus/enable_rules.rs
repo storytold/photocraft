@@ -5,8 +5,7 @@
 //! Applied on top of `menus::is_enabled`, so menus, shortcuts and the Layers context menu grey the
 //! same items Photoshop greys.
 
-use photocraft_doc::text::TextShape;
-use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId, SampleType};
+use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId};
 
 /// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
 /// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
@@ -548,9 +547,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if (id == "edit.freeTransform" || id.starts_with("edit.transform."))
         && app.ui.transform.is_none()
         && st.doc.mode == ColorMode::Rgb
-        && st.doc.depth == SampleType::U8
+        && st.doc.depth == photocraft_doc::SampleType::U8
         && st.doc.selection.is_some()
-        && active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if matches!(t.shape, TextShape::Point)))
+        && active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Point)))
         && target == "pixels"
         && !app.vector_mask_targeted()
         && crate::vector_ui::free_transform_path(app).is_none()
