@@ -131,3 +131,65 @@ fn a_replace_that_cannot_be_drawn_changes_nothing() {
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!((&s.active().unwrap().doc, past(&s)), (&doc, states));
 }
+
+/// A pixel layer with a floating selection, the active layer.
+fn float(s: &mut Session) {
+    s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert!(s.active().unwrap().floating.is_some(), "fixture: the piece floats");
+}
+
+/// A load refused for a missing answer or for text too large to draw leaves a floating selection floating: no drop,
+/// no history state.
+#[test]
+fn a_refused_load_leaves_a_floating_selection_floating() {
+    for (answers, too_large) in [(json!({}), false), (json!({"paragraph": "skip"}), false), (json!({"paragraph": "skip", "character": "replace"}), true)] {
+        let (mut s, _) = session();
+        if too_large {
+            s.default_type_styles.character[0] = char_def(1, "Big", 1e8);
+        }
+        float(&mut s);
+        let (doc, states) = (s.active().unwrap().doc.clone(), past(&s));
+        let refused = s.execute(LOAD, answers.clone());
+        assert!(refused.is_err(), "{answers}: {refused:?}");
+        let st = s.active().unwrap();
+        assert!(st.floating.is_some(), "{answers}: the piece dropped");
+        assert_eq!((&st.doc, past(&s)), (&doc, states), "{answers}");
+    }
+}
+
+/// A load that can run still drops the piece, as every command does.
+#[test]
+fn a_load_that_runs_drops_the_floating_selection() {
+    let (mut s, _) = session();
+    float(&mut s);
+    s.execute(LOAD, json!({"paragraph": "skip", "character": "skip"})).unwrap();
+    assert!(s.active().unwrap().floating.is_none());
+}
+
+/// No free style id in the document, or in a state Undo can return to, refuses the load before it adds or replaces
+/// anything, and the editor learns that no step is recorded.
+#[test]
+fn a_style_id_that_is_not_free_refuses_the_load_before_anything_changes() {
+    for in_history_only in [false, true] {
+        let (mut s, _) = session();
+        let set_id = |s: &mut Session, id: u32| {
+            s.edit("id", |doc, _| {
+                doc.text_styles.paragraph[0].id = id;
+                Ok(())
+            })
+            .unwrap();
+        };
+        set_id(&mut s, u32::MAX);
+        if in_history_only {
+            set_id(&mut s, 8);
+        }
+        let (doc, states) = (s.active().unwrap().doc.clone(), past(&s));
+        let answers = json!({"paragraph": "replace", "character": "replace"});
+        assert!(!crate::type_extra_cmds::default_styles_load_replaces(&s, &answers), "{in_history_only}: the open mask must not end");
+        let error = s.execute(LOAD, answers).unwrap_err().to_string();
+        assert!(error.contains("no free text style id"), "{in_history_only}: {error}");
+        assert_eq!((&s.active().unwrap().doc, past(&s)), (&doc, states), "{in_history_only}");
+    }
+}
