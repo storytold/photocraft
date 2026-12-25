@@ -467,7 +467,15 @@ impl ClipSource<'_> {
         group.global_light = self.doc.global_light;
         group.patterns = self.doc.patterns.clone();
         group.layers = layers.into();
-        let mut out = photocraft_compose::render(&group, shown);
+        // The base and clipped members are raster proxies. Plain groups still lay their gradient
+        // strokes over the original canvas, not the scratch document's visible rectangle.
+        let gradient_groups: Vec<_> = std::iter::once(self.layer)
+            .chain(self.clipped().map(|(layer, _)| layer))
+            .filter(|layer| photocraft_compose::group_gradient_stroke_frame(self.doc, layer).is_some())
+            .map(|layer| layer.id)
+            .collect();
+        let canvas = transform_fx::scaled_rect(self.doc.bounds(), s);
+        let mut out = photocraft_compose::render_with_proxy_group_strokes(&group, shown, &gradient_groups, canvas);
         if let Some(mask) = hiding {
             let rect = out.rect;
             mask.clip(&mut out.px, rect, s);

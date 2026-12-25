@@ -9,6 +9,8 @@ use super::textures::texture_buffer;
 use super::{Document, PhotocraftApp};
 use photocraft_doc::LayerContent;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod duotone_preview_tests;
 #[cfg(test)]
 mod tests;
 
@@ -224,7 +226,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 }
                 .filter(|_| !cancel.cancelled())
                 .map(|doc| {
-                    let buffer = photocraft_compose::flatten(&doc);
+                    let buffer = canvas_buffer(&task.command, &doc);
                     (std::sync::Arc::new(doc), buffer)
                 });
                 crate::dialogs::filter_preview_worker::Computed { fast: fast && result.is_some(), result, ms: crate::gpu_canvas::now_ms() - t0 }
@@ -252,32 +254,49 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let _ = ctx;
     if app.filter_preview.as_ref().is_none_or(|p| p.key != request) {
         let doc = app.session.documents().get(idx)?.doc.clone();
-        let documents: Vec<_> = app.session.documents().iter().map(|d| d.doc.clone()).collect();
         let t0 = crate::gpu_canvas::now_ms();
-        let computed = match fade_job(app, &request) {
-            Some(fade) => fade.and_then(|f| f.render().ok()),
-            None => crate::filter_dialog::preview_document_for_target(
-                &doc,
-                request.active,
-                &request.command,
-                &request.params,
-                request.k,
-                None,
-                request.target,
-                &documents,
-                &app.session.color().settings,
-                Some(request.tool_colors),
-            ),
-        }
-        .map(|doc| {
-            let buffer = photocraft_compose::flatten(&doc);
-            (std::sync::Arc::new(doc), buffer)
-        });
+        let computed = inline_preview(app, &doc, &request);
         publish_filter_preview(app, idx, request, computed, crate::gpu_canvas::now_ms() - t0, false);
     }
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
     Some((preview.key.k, key, [result.size.width, result.size.height]))
+}
+
+/// The inline path's preview of `request` on `doc`: the stored result and the pixels the canvas shows of it.
+fn inline_preview(
+    app: &PhotocraftApp,
+    doc: &Document,
+    request: &crate::filter_dialog::FilterPreviewKey,
+) -> Option<(std::sync::Arc<Document>, photocraft_compose::Buffer)> {
+    let documents: Vec<_> = app.session.documents().iter().map(|d| d.doc.clone()).collect();
+    match fade_job(app, request) {
+        Some(fade) => fade.and_then(|f| f.render().ok()),
+        None => crate::filter_dialog::preview_document_for_target(
+            doc,
+            request.active,
+            &request.command,
+            &request.params,
+            request.k,
+            None,
+            request.target,
+            &documents,
+            &app.session.color().settings,
+            Some(request.tool_colors),
+        ),
+    }
+    .map(|doc| {
+        let buffer = canvas_buffer(&request.command, &doc);
+        (std::sync::Arc::new(doc), buffer)
+    })
+}
+
+/// The pixels the canvas shows of the preview `doc` of `command`: Image › Mode › Duotone changes no pixels, so its preview
+/// is flattened with the inks on top, as the canvas shows the document after OK. The stored result stays without
+/// them, for the channel views.
+fn canvas_buffer(command: &str, doc: &Document) -> photocraft_compose::Buffer {
+    let inked = if command == "image.mode.duotone" { photocraft_engine::mode_cmds::display_document(doc) } else { None };
+    photocraft_compose::flatten(inked.as_ref().unwrap_or(doc))
 }
 
 /// Round Corners rounds every selected shape layer drawn as a path, but the preview's session selects the active

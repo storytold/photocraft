@@ -643,6 +643,23 @@ impl PhotocraftApp {
         })
     }
 
+    /// [`Self::pick_file_bytes_typed`] titled `title`, handing a desktop file over by its path, unread.
+    pub(crate) fn pick_file_typed_with_path(
+        &mut self,
+        title: &str,
+        types: &[(&str, &[&str])],
+        then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = types.iter().fold(PickRequest::open("file").title(title), |req, (name, exts)| req.filter(*name, exts));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let file = picked_files(picked)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, file)
+        })
+    }
+
     fn open_file_request(&self, kind: PickKind, title: Option<String>, extensions: &[&str]) -> PickRequest {
         let mut request = open_filters(PickRequest::new(kind, "file"), extensions);
         if let Some(title) = title {

@@ -179,3 +179,45 @@ fn a_blended_layer_clipped_to_a_see_through_base_over_nothing_shows() {
     let off = |a: [u8; 4], b: [u8; 4]| (0..3).map(|i| u32::from(a[i].abs_diff(b[i]))).sum::<u32>();
     assert!(off(shown[0], moved) * 2 < off(bare, moved), "closer to the committed {moved:?} than to the bare base {bare:?}: {:?}", shown[0]);
 }
+
+/// The clipping group in a group at half opacity, its `moving` layer a smart object in `blend`.
+fn smart_object_in_a_half_opaque_group(moving: Moving, blend: BlendMode) -> (Box<PhotocraftApp>, LayerId) {
+    let (mut app, _) = with_layers(base_and_clipped().into(), moving, Some(BlendMode::PassThrough));
+    let group = app.session.active().unwrap().doc.layers.last().unwrap().id;
+    edit(&mut app, group, |l| l.opacity = 0.5);
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    edit(&mut app, id, |l| l.blend = blend);
+    (app, id)
+}
+
+/// A flattened layer's texels leave the opacity of the groups around it to the composite, also when the mode is
+/// set while the box is open.
+#[test]
+fn a_smart_object_in_a_half_opaque_group_takes_its_opacity_once() {
+    for moving in [Moving::Base, Moving::Clipped] {
+        for late in [false, true] {
+            let first = if late { BlendMode::Normal } else { BlendMode::Multiply };
+            let (mut app, id) = smart_object_in_a_half_opaque_group(moving, first);
+            open_box(&mut app);
+            move_box(&mut app, 32.0, 20.0);
+            if late {
+                edit(&mut app, id, |l| l.blend = BlendMode::Multiply);
+                follow_edits(&mut app);
+            }
+            compare(&mut app, 1.0);
+        }
+    }
+}
+
+/// So do the texels Warp reads for a stored warp.
+#[test]
+fn a_stored_warp_in_a_half_opaque_group_takes_its_opacity_once() {
+    let (mut app, _) = smart_object_in_a_half_opaque_group(Moving::Clipped, BlendMode::Multiply);
+    app.session.execute("layer.smartObjects.warp", json!({"style": "cylinder", "values": [50, 80, 80, 50, 0.5, 0.5, 0.85], "rect": [50, 20, 80, 80]})).unwrap();
+    open_box(&mut app);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
+    let (texels, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).expect("the texels");
+    assert_eq!(texels.pixels.iter().map(|p| p.a()).max(), Some(255));
+}
