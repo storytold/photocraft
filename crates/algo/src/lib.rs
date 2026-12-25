@@ -836,8 +836,8 @@ fn halo_ext(p: &FilterParams) -> Halo {
     let r = |v: f32| Halo::Radius((v.max(0.0).ceil() as i32).saturating_add(1));
     match p {
         FilterParams::ColorHalftone { max_radius, .. } => r(max_radius * 3.0),
-        FilterParams::Crystallize { cell_size, .. } => r(cell_size.max(1.0) * 3.0),
-        FilterParams::Pointillize { cell_size, .. } => r(cell_size.max(1.0) * 2.0),
+        FilterParams::Crystallize { cell_size, .. } => r(pixelate::clamped_cell_size(*cell_size) * 3.0),
+        FilterParams::Pointillize { cell_size, .. } => r(pixelate::clamped_cell_size(*cell_size) * 2.0),
         FilterParams::Facet => r(3.0),
         FilterParams::Fragment => r(4.0),
         FilterParams::Mezzotint { .. } | FilterParams::HsbHsl { .. } | FilterParams::ColorToAlpha { .. } | FilterParams::NtscColors => Halo::Radius(0),
@@ -1609,8 +1609,12 @@ fn apply_tiled_with_impl(
                 }
                 None => None,
             },
-            FilterParams::Crystallize { cell_size, seed } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, None, extent),
-            FilterParams::Pointillize { cell_size, seed, background } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, Some(background), extent),
+            FilterParams::Crystallize { cell_size, seed } => {
+                pixelate::cells::tile(surface, *t, &ctx, pixelate::clamped_cell_size(cell_size), seed, None, extent)
+            }
+            FilterParams::Pointillize { cell_size, seed, background } => {
+                pixelate::cells::tile(surface, *t, &ctx, pixelate::clamped_cell_size(cell_size), seed, Some(background), extent)
+            }
             _ => None,
         };
         if let Some((src, mut data)) = prepared {
