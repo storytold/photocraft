@@ -140,16 +140,17 @@ pub(crate) fn show_picker(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
 }
 
 /// Whether a right-click on the canvas (or the pasteboard around it) with the Gradient tool opens the gradient preset
-/// picker, in both Gradient and Classic gradient mode, in an 8-bit RGB document: whatever the active layer is (pixel
-/// layer, Background, group, hidden or locked layer, type, smart object, fill layer, #17508), except a live gradient
-/// fill layer, which the tool edits instead and which opens nothing. Not measured, so they keep #12013's rule (only
-/// a shown pixel layer with no lock of its own, the Background's built-in locks aside): a layer mask (other than a
-/// fill layer's) or vector mask, the Quick Mask or an alpha channel as the target, and a layer on an artboard. Other colour modes and bit depths open
-/// nothing.
+/// picker, in both Gradient and Classic gradient mode, in an RGB, CMYK or Grayscale document of 8 or 16 bits (#32952):
+/// whatever the active layer is (pixel layer, Background, group, hidden or locked layer, type, smart object, fill
+/// layer, #17508), except a live gradient fill layer, which the tool edits instead and which opens nothing. Not
+/// measured, so they keep #12013's rule (only a shown pixel layer with no lock of its own, the Background's built-in
+/// locks aside): a layer mask (other than a fill layer's) or vector mask, the Quick Mask or an alpha channel as the
+/// target, and a layer on an artboard. Other colour modes and 32 bits were not measured either and open nothing.
 pub(crate) fn right_click_picks_preset(app: &PhotocraftApp) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
     let Some(st) = app.session.active() else { return false };
     let doc = &st.doc;
-    if doc.mode != photocraft_color::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
+    if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale) || !matches!(doc.depth, SampleType::U8 | SampleType::U16) {
         return false;
     }
     let Some(l) = st.active_layer.and_then(|id| doc.layer(id)) else { return false };
