@@ -455,6 +455,7 @@ fn full_layout() -> Layout<String> {
 /// The panels a built-in workspace shows, by name; any other name is Essentials.
 fn preset_panels(name: &str) -> Vec<&'static str> {
     let groups: &[&str] = match name {
+        "Core Tools" => &["properties", "layers", "history"],
         "Photography" => &["navigator", "history", "properties", "layers"],
         "Painting" => &["color", "layers"],
         // Room for typography beside Properties and Layers.
@@ -472,6 +473,10 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
     );
     if name == "Motion" {
         shown.push("timeline");
+    }
+    if name == "Core Tools" {
+        // Layers stands alone, and the icons are History and Actions.
+        shown.retain(|panel| !["channels", "paths", "layerComps"].contains(panel));
     }
     shown
 }

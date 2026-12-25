@@ -20,7 +20,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::shell::OptionsBarPlace;
 use craft::ui::value_drag::SliderScale;
 use photocraft_engine::color_cmds::ColorExt;
-use photocraft_engine::prefs::Preferences;
+use photocraft_engine::prefs::{DEFAULT_TOOLBAR, Preferences, ToolbarCustomization};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -59,7 +59,8 @@ pub struct Workspaces {
 }
 
 /// The built-in workspaces as (id, English name), in menu order (the catalog's Window › Workspace rows).
-const BUILTIN: [(&str, &str); 6] = [
+const BUILTIN: [(&str, &str); 7] = [
+    ("coreTools", "Core Tools"),
     ("essentials", "Essentials"),
     ("photography", "Photography"),
     ("painting", "Painting"),
@@ -68,8 +69,39 @@ const BUILTIN: [(&str, &str); 6] = [
     ("motion", "Motion"),
 ];
 
+/// The id of the default workspace.
+const ESSENTIALS: &str = "essentials";
+
+/// The toolbar slots of Core Tools, each a group of tools in flyout order.
+const CORE_TOOLS_TOOLBAR: &[&[&str]] = &[
+    &["Move"],
+    &["RectMarquee"],
+    &["SelectionBrush", "Lasso"],
+    &["Crop"],
+    &["ObjectSelection", "QuickSelection"],
+    &["Eyedropper"],
+    &["Remove", "SpotHealing", "Healing"],
+    &["Brush", "AdjustmentBrush"],
+    &["CloneStamp"],
+    &["Gradient"],
+    &["Dodge", "Burn"],
+    &["Pen"],
+    &["Type"],
+    &["Rectangle", "EllipseShape", "Triangle", "Polygon", "Star", "Line", "CustomShape"],
+    &["Hand"],
+    &["Zoom"],
+];
+
+/// The entry of `Preferences::workspace_extras` that holds the toolbar all workspaces without one of their own share,
+/// while a workspace with its own toolbar is in use. Saved workspaces have lowercase ids, so none has this one.
+const SHARED_TOOLBAR: &str = "sharedToolbar";
+
+/// The key of a workspace's extras that holds its toolbar: the captured one of a saved workspace, or the one a
+/// built-in workspace with its own toolbar was left with.
+const TOOLBAR_KEY: &str = "toolbar";
+
 /// The preference keys a workspace can capture beside its layout.
-const EXTRAS: [&str; 3] = ["shortcuts", "menus", "toolbar"];
+const EXTRAS: [&str; 3] = ["shortcuts", "menus", TOOLBAR_KEY];
 
 /// The key of a workspace's extras that holds its options bar's place. Every workspace keeps it, whatever it captures.
 const OPTIONS_BAR: &str = "optionsBar";
@@ -162,6 +194,8 @@ pub fn load(app: &mut PhotocraftApp) {
     restore_pars(app);
     let prefs = app.session.prefs();
     let mut set = WorkspaceSet::new(builtin_workspaces());
+    // A new set starts on its first workspace, which is not the default one.
+    ESSENTIALS.clone_into(&mut set.current);
     if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
         let options_place = options_place_of(prefs, &set.current);
         *app.workspaces = Workspaces { set, options_place };
@@ -301,7 +335,7 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
     }
     set.locked = prefs.workspace_locked;
     set.current =
-        current.and_then(|name| set.builtin.iter().chain(&set.saved).find(|w| w.name == name).map(|w| w.id.clone())).unwrap_or_else(|| BUILTIN[0].0.to_owned());
+        current.and_then(|name| set.builtin.iter().chain(&set.saved).find(|w| w.name == name).map(|w| w.id.clone())).unwrap_or_else(|| ESSENTIALS.to_owned());
     app.session.prefs.edit(|p| {
         p.workspace_extras.extend(extras);
         p.workspaces.clear();
@@ -353,6 +387,53 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
     });
 }
 
+/// The toolbar the built-in workspace `id` brings along: its slots, and every other tool in Extra Tools, grouped as in
+/// the default toolbar. `None` for a workspace that uses the shared toolbar or captured one.
+fn own_toolbar(id: &str) -> Option<ToolbarCustomization> {
+    let slots = match id {
+        "coreTools" => CORE_TOOLS_TOOLBAR,
+        _ => return None,
+    };
+    let names = |tools: &[&str]| -> Vec<String> { tools.iter().map(|tool| (*tool).to_owned()).collect() };
+    let extras = DEFAULT_TOOLBAR.iter().map(|group| group.iter().copied().filter(|tool| !slots.iter().any(|slot| slot.contains(tool))).collect::<Vec<_>>());
+    Some(ToolbarCustomization {
+        toolbar: Some(slots.iter().map(|slot| names(slot)).collect()),
+        extras: Some(extras.filter(|group| !group.is_empty()).map(|group| names(&group)).collect()),
+        ..ToolbarCustomization::default()
+    })
+}
+
+/// Switches the toolbar from workspace `left` to workspace `id`, which is current now. A built-in workspace with its
+/// own toolbar shows it as it was left; the shared toolbar waits under [`SHARED_TOOLBAR`] and comes back with the next
+/// workspace that neither has nor captured a toolbar. A captured one is [`restore_extras`]' part.
+fn switch_toolbar(app: &mut PhotocraftApp, left: &str, id: &str) {
+    if left == id {
+        return;
+    }
+    let leaves_own = own_toolbar(left).is_some();
+    if leaves_own {
+        let toolbar = serde_json::to_value(&app.session.prefs().toolbar).unwrap_or_default();
+        set_extra(app, left.to_owned(), TOOLBAR_KEY, toolbar);
+    }
+    let read = |value: &Value| serde_json::from_value::<ToolbarCustomization>(value.clone()).ok();
+    if let Some(own) = own_toolbar(id) {
+        let stored = app.session.prefs().workspace_extras.get(id).and_then(|extras| extras.get(TOOLBAR_KEY)).and_then(read);
+        app.session.prefs.edit(|p| {
+            let shared = std::mem::replace(&mut p.toolbar, stored.unwrap_or(own));
+            // A toolbar waiting already is the shared one: the live one came from a captured workspace.
+            if !leaves_own && !p.workspace_extras.contains_key(SHARED_TOOLBAR) {
+                p.workspace_extras.insert(SHARED_TOOLBAR.to_owned(), serde_json::to_value(shared).unwrap_or_default());
+            }
+        });
+    } else if !app.workspaces.set.find(id).is_some_and(|w| w.keeps.toolbar) && app.session.prefs().workspace_extras.contains_key(SHARED_TOOLBAR) {
+        app.session.prefs.edit(|p| {
+            if let Some(shared) = p.workspace_extras.remove(SHARED_TOOLBAR) {
+                p.toolbar = read(&shared).unwrap_or_default();
+            }
+        });
+    }
+}
+
 /// Makes workspace `id` current: its layout replaces the live one, its captured extras are restored, the dock's
 /// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them. A built-in workspace
 /// takes the toolbar's current width in tool columns over (#13045); a saved one keeps its own.
@@ -366,6 +447,7 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
+    switch_toolbar(app, &left, id);
     restore_extras(app, id);
     // Each workspace has its own options bar, shown or hidden and at its own place, whatever it captures.
     keep_options_shown(app, left);
@@ -394,7 +476,7 @@ fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> R
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     let left = app.workspaces.set.current.clone();
     let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
-    keep_options_shown(app, left);
+    keep_options_shown(app, left.clone());
     let mut extras = captured(app.session.prefs(), keeps);
     // The new workspace takes the live options bar, its place and whether it shows, with the live layout.
     let options_place = app.workspaces.options_place;
@@ -411,6 +493,8 @@ fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> R
             p.workspace_extras.insert(id.clone(), Value::Object(extras));
         }
     });
+    // A workspace saved from Core Tools without its toolbar uses the shared one.
+    switch_toolbar(app, &left, &id);
     store(app);
     Ok(id)
 }
@@ -463,6 +547,9 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     if command == WorkspaceCommands::Reset {
         let current = app.workspaces.set.current.clone();
         restore_extras(app, &current);
+        if let Some(own) = own_toolbar(&current) {
+            app.session.prefs.edit(|p| p.toolbar = own);
+        }
         // The options bar is host chrome rather than a dock panel, so the workspace reset does not
         // restore it with the saved docking layout.
         app.ui.panels.options_bar = true;
@@ -1077,6 +1164,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
+#[path = "workspace_core_tools_tests.rs"]
+mod workspace_core_tools_tests;
 
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]

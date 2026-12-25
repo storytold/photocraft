@@ -99,7 +99,18 @@ fn the_menu_lists_the_built_in_workspaces_sorted_then_reset_new_and_delete() {
     let rows = menu_rows(&h);
     assert_eq!(
         names(&rows),
-        ["Essentials", "Graphic and Web", "Motion", "Painting", "Photography", "Pixel Art", "Reset Essentials", "New Workspace…", "Delete Workspace…"],
+        [
+            "Core Tools",
+            "Essentials",
+            "Graphic and Web",
+            "Motion",
+            "Painting",
+            "Photography",
+            "Pixel Art",
+            "Reset Essentials",
+            "New Workspace…",
+            "Delete Workspace…"
+        ],
         "{rows:?}"
     );
     let checked: Vec<&str> = rows.iter().filter(|(_, on, _)| *on).map(|(n, ..)| n.as_str()).collect();
