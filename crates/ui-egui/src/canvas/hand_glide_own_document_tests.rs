@@ -43,9 +43,9 @@ fn centers(window: &Window) -> [[f32; 2]; 2] {
     [views[0].center, views[1].center]
 }
 
-/// Drags the second document 200 points left in four passes and lets go while the pointer still moves.
-fn flick_second(window: &mut Window) {
-    let start = ToolHost::shown_space(&window.ctx, CanvasHost::main(1).canvas_id()).expect("the second document is shown").view.rect.center();
+/// Drags document `idx` 200 points left in four passes and lets go while the pointer still moves.
+fn flick(window: &mut Window, idx: usize) {
+    let start = ToolHost::shown_space(&window.ctx, CanvasHost::main(idx).canvas_id()).expect("the document is shown").view.rect.center();
     let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     window.hover_at(start);
     window.run_steps(1);
@@ -62,25 +62,23 @@ fn flick_second(window: &mut Window) {
 }
 
 #[test]
-fn a_flick_glide_stays_with_its_tile_when_the_other_one_becomes_active() {
+fn a_flick_glide_leaves_the_document_beside_it_alone() {
+    // The second document leads the arrangement, so its canvas runs before the flicked one's.
     let mut window = window(true);
     let before = centers(&window);
-    flick_second(&mut window);
-    let flicked = centers(&window)[1];
-    let ctx = window.ctx.clone();
-    crate::menus::invoke(window.state_mut(), &ctx, "window.nextDocument", json!({})).unwrap();
+    flick(&mut window, 0);
+    let flicked = centers(&window)[0];
     window.run_steps(30);
-    assert_eq!(window.state().session.active_index(), Some(0));
     let after = centers(&window);
-    assert_eq!(after[0], before[0], "the document made active stays");
-    assert!(after[1][0] > flicked[0] + 50.0, "the flicked one, still shown, glides on: {flicked:?} -> {after:?}");
+    assert_eq!(after[1], before[1], "the one beside it stays");
+    assert!(after[0][0] > flicked[0] + 50.0, "the flicked document glides on: {flicked:?} -> {after:?}");
 }
 
 #[test]
 fn a_flick_glide_does_not_move_the_document_of_the_next_tab() {
     let mut window = window(false);
     let before = centers(&window);
-    flick_second(&mut window);
+    flick(&mut window, 1);
     let flicked = centers(&window)[1];
     assert!(flicked[0] > before[1][0] + 200.0, "the glide has begun: {flicked:?}");
     let ctx = window.ctx.clone();
