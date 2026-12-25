@@ -555,6 +555,10 @@ mod brush_options_bar_live_apply_tests;
 mod brush_options_bar_typing_filter_tests;
 
 #[cfg(test)]
+#[path = "../../brush_options_bar_decimal_separator_tests.rs"]
+mod brush_options_bar_decimal_separator_tests;
+
+#[cfg(test)]
 #[path = "brush_enter_focus_tests.rs"]
 mod brush_enter_focus_tests;
 
