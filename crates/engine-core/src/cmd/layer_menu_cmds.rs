@@ -49,7 +49,7 @@ fn can_mask_from_transparency(s: &Session) -> Enabled {
     has_raster(s)?;
     let layer = active_layer(s)?;
     // The Background's built-in transparency lock goes away when this command converts it.
-    if layer.locks.pixels || (layer.locks.transparency && !s.active().is_some_and(|d| d.doc.is_background(layer.id))) {
+    if layer.locks.pixels || layer.locks.all || (layer.locks.transparency && !s.active().is_some_and(|d| d.doc.is_background(layer.id))) {
         return Err("the layer's pixels or transparency are locked".into());
     }
     Ok(())
