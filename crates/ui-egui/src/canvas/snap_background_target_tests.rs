@@ -80,6 +80,26 @@ fn a_layer_pulls_to_the_canvas_edges_only_when_it_does_not_fill_the_canvas() {
     }
 }
 
+/// A layer that fills the canvas stays a neighbour for equal spacing, though it adds no edge targets: with a layer at
+/// (1100,100)-(1200,200), B dragged to x 1306 pulls to 1300, which leaves the 100 px gap between the two.
+#[test]
+fn a_layer_that_fills_the_canvas_still_spaces_equally() {
+    let mut app = test_document(true, false);
+    let b = app.session.active().unwrap().active_layer.unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    app.run("layer.new.layer", json!({"name": "F"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 1000, "height": 800})).unwrap();
+    app.run("edit.fill", json!({"color": "#eeeeee"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "D"})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 100})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc3333"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.translate", json!({"dx": 1000, "dy": 0})).unwrap();
+    app.run("layer.select", json!({"layer": b.0})).unwrap();
+    assert_eq!(drag_b(&mut app, [706.0, -280.0]).1, [1300, 120]);
+}
+
 #[test]
 fn layers_only_still_pulls_to_other_layers() {
     // B's left edge to 104, 4 px off A's, and to 404, 4 px off C's.
