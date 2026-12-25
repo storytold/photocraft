@@ -932,8 +932,11 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
     // The place the content leaves, judged before the content may land on part of it.
     let opaque_hole = if plan.mode == Mode::Move {
         let win = window_within(plan.area, plan.canvas, plan.margin);
-        let layer = read(doc, plan.target, p, win)?;
-        alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format()).filter(|&a| within_layer(&layer, &mask(sel, win), a))
+        // Read the layer only when its target has a coverage channel to judge by.
+        match alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format()) {
+            Some(a) => within_layer(&read(doc, plan.target, p, win)?, &mask(sel, win), a).then_some(a),
+            None => None,
+        }
     } else {
         None
     };

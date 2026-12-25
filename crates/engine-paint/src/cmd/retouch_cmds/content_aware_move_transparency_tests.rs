@@ -28,9 +28,9 @@ fn pixels(s: &Session, x0: i32, y0: i32, landed: bool) -> Vec<[f32; 4]> {
     all.filter(|&(x, y)| !(landed && square(x) && square(y))).map(|(x, y)| surf.rgba(x0 + x, y0 + y)).collect()
 }
 
-/// Opaque blue, up to `levels` of 255 off.
+/// Fully opaque blue, its colour up to `levels` of 255 off.
 fn blue(px: &[[f32; 4]], levels: f32) -> bool {
-    px.iter().all(|p| p.iter().zip([128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0]).all(|(a, b)| (a - b).abs() <= levels / 255.0))
+    px.iter().all(|p| p[..3].iter().zip([128.0 / 255.0, 128.0 / 255.0, 1.0]).all(|(a, b)| (a - b).abs() <= levels / 255.0) && (p[3] - 1.0).abs() <= 1e-4)
 }
 
 #[test]
