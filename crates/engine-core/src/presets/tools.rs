@@ -656,12 +656,30 @@ fn preset_key<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
     }
 }
 
-fn rename_index(presets: &[ToolPreset], from: &str, to: &str, cmd: &str) -> Result<usize> {
-    let at = presets.iter().position(|preset| preset.name == from).ok_or_else(|| bad(cmd, format!("no preset \"{from}\"")))?;
-    if presets.iter().enumerate().any(|(other, preset)| other != at && preset.name == to) {
-        return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
+/// Names the tool preset at `at` `name`, unless another preset has that name.
+fn rename_at(s: &mut Session, at: usize, name: &str, cmd: &str) -> Result<()> {
+    if s.presets().tool_presets.iter().enumerate().any(|(other, preset)| other != at && preset.name == name) {
+        return Err(bad(cmd, format!("a preset named \"{name}\" already exists")));
     }
-    Ok(at)
+    let st = &mut **s.presets_mut();
+    let Some(preset) = st.tool_presets.get_mut(at) else { return Err(bad(cmd, format!("no preset {at}"))) };
+    let renamed = preset.name != name;
+    preset.name = name.to_owned();
+    if st.tool_presets_sorted {
+        sort(&mut st.tool_presets);
+    } else if renamed {
+        // Only the renamed preset moves: other tools and the neighbours keep their manual order.
+        let tool = norm(&preset.tool);
+        let key = sort_key(preset);
+        let different = |p: &ToolPreset| norm(&p.tool) != tool;
+        let start = st.tool_presets[..at].iter().rposition(different).map_or(0, |i| i + 1);
+        let end = st.tool_presets[at..].iter().position(different).map_or(st.tool_presets.len(), |i| at + i);
+        let preset = st.tool_presets.remove(at);
+        let to = st.tool_presets[start..end - 1].iter().position(|p| sort_key(p) > key).map_or(end - 1, |i| start + i);
+        st.tool_presets.insert(to, preset);
+    }
+    presets_changed(s);
+    Ok(())
 }
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
@@ -682,24 +700,8 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         if str_param(p, "group").is_some() {
             return Err(bad(CMD, format!("no preset \"{from}\"")));
         }
-        let at = rename_index(&s.presets().tool_presets, from, &name, CMD)?;
-        let st = &mut **s.presets_mut();
-        let Some(preset) = st.tool_presets.get_mut(at) else { return Err(bad(CMD, "the tool preset no longer exists")) };
-        preset.name = name.clone();
-        if st.tool_presets_sorted {
-            sort(&mut st.tool_presets);
-        } else if name != from {
-            // Only the renamed preset moves: other tools and the neighbours keep their manual order.
-            let tool = norm(&preset.tool);
-            let key = sort_key(preset);
-            let different = |p: &ToolPreset| norm(&p.tool) != tool;
-            let start = st.tool_presets[..at].iter().rposition(different).map_or(0, |i| i + 1);
-            let end = st.tool_presets[at..].iter().position(different).map_or(st.tool_presets.len(), |i| at + i);
-            let preset = st.tool_presets.remove(at);
-            let to = st.tool_presets[start..end - 1].iter().position(|p| sort_key(p) > key).map_or(end - 1, |i| start + i);
-            st.tool_presets.insert(to, preset);
-        }
-        presets_changed(s);
+        let at = s.presets().tool_presets.iter().position(|t| t.name == from).ok_or_else(|| bad(CMD, format!("no preset \"{from}\"")))?;
+        rename_at(s, at, &name, CMD)?;
         return Ok(json!({"name": name}));
     }
     // The shared scalar-name parser rejects empty names. Its array delete already addresses exact names, including empty.
@@ -718,6 +720,34 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     presets_changed(s);
     Ok(r)
+}
+
+/// Preset Manager: renames the tool preset at `at` as the Tool Presets panel does (`tool.presets.edit`), but by its
+/// row: a loaded set can hold a name twice.
+pub(crate) fn manager_rename(s: &mut Session, at: usize, name: &str, cmd: &str) -> Result<()> {
+    let name = cut_name(name, cmd)?;
+    rename_at(s, at, &name, cmd)
+}
+
+/// Preset Manager: deletes the tool preset at `at`, by its row as [`manager_rename`] does.
+pub(crate) fn manager_delete(s: &mut Session, at: usize, cmd: &str) -> Result<()> {
+    if at >= s.presets().tool_presets.len() {
+        return Err(bad(cmd, format!("no preset {at}")));
+    }
+    s.presets_mut().tool_presets.remove(at);
+    presets_changed(s);
+    Ok(())
+}
+
+/// Preset Manager: moves the tool preset at `at` to `to`.
+pub(crate) fn manager_move(s: &mut Session, at: usize, to: usize, cmd: &str) -> Result<()> {
+    // With Sort by Tool on the list is kept in tool order: a move would be undone by the next rename, delete or load.
+    if s.presets().tool_presets_sorted {
+        return Err(bad(cmd, "turn off Sort by Tool before moving a tool preset"));
+    }
+    crate::move_item(&mut s.presets_mut().tool_presets, at, to).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
+    presets_changed(s);
+    Ok(())
 }
 
 /// The tools whose presets Convert All turns into brush presets: the ones measured in the
