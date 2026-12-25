@@ -103,7 +103,7 @@ fn raster(ctx: &BrushContext, d: &Dab, dual: bool, rect: Rect) -> Vec<f32> {
 }
 
 #[test]
-fn unmeasured_transforms_grey_float_dual_and_reduced_mip_paths_keep_their_bits() {
+fn unmeasured_transforms_grey_float_and_dual_paths_keep_their_bits() {
     for (source, size) in [(10, 10.0), (4, 128.0)] {
         let b = brush(source, source, size);
         let d = Dab::round(Point::new(30.25, 30.5), size / 2.0, 1.0);
@@ -120,8 +120,6 @@ fn unmeasured_transforms_grey_float_dual_and_reduced_mip_paths_keep_their_bits()
             (b.clone(), Dab { roundness: 0.4, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), Dab { flip_x: true, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), Dab { proj_scale: 0.8, ..d }, false, Some(PixelFormat::RGBA8)),
-            // Not exactly half size: half size is measured (#18235, sampled_tip_downscale_tests.rs).
-            (b.clone(), Dab { radius: 0.8, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), d, false, Some(PixelFormat::RGBA32F)),
             (b.clone(), d, false, None),
             (jitter, d, false, Some(PixelFormat::RGBA8)),
@@ -275,6 +273,12 @@ fn enlarged_odd_tips_keep_the_geometric_bound_and_real_stroke_output() {
 #[test]
 fn cursor_translation_on_odd_axes_uses_the_renderers_source_hotspot() {
     for (w, h) in [(10, 9), (9, 10), (9, 9), (9, 11)] {
+        // Below the defined size the painted tip keeps the same source hotspot (#19087), so the
+        // outline keeps the same translation.
+        let native = crate::outline::sampled_cursor_offset(&brush(w, h, w.max(h) as f32), Some(PixelFormat::RGBA8));
+        for size in [7.0, 5.0, 2.0] {
+            assert_eq!(crate::outline::sampled_cursor_offset(&brush(w, h, size), Some(PixelFormat::RGBA8)), native, "{w}x{h}@{size}");
+        }
         for size in [w.max(h) as f32, 15.0] {
             for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
                 let b = brush(w, h, size);

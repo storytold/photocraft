@@ -880,6 +880,27 @@ fn match_color_source_layer_picker_keeps_references_with_the_source() {
     assert!(field_json(&app, reopened, "sourceLayer").is_null(), "source references are never remembered");
 }
 
+/// CodeRabbit on #26601: Ignore Selection when Applying Adjustment follows the target's selection while the dialog is
+/// open, not only the selection it opened with.
+#[test]
+fn match_color_ignore_selection_follows_the_target_selection_while_open() {
+    use photocraft_doc::{Color, ColorMode, SampleType, Size};
+
+    let source = Document::with_background("reference", Size::new(16, 16), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut session = photocraft_engine::Session::new();
+    session.add_document(source, None);
+    session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let id = open(&mut app, "image.adjustments.matchColor").unwrap();
+    assert!(try_set(&mut app, id, "ignoreSelection", json!(true)).is_err(), "greyed with no selection on the target");
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    passes(&mut app, 2);
+    assert!(try_set(&mut app, id, "ignoreSelection", json!(true)).is_ok(), "a selection made while open enables it");
+    app.run("select.deselect", json!({})).unwrap();
+    passes(&mut app, 2);
+    assert!(try_set(&mut app, id, "ignoreSelection", json!(true)).is_err(), "a selection removed while open greys it again");
+}
+
 /// Send an actual control-protocol request and require its synchronous reply.
 fn match_color_control(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
     let (request, _) = crate::control::ControlRequest::new(method, params);
