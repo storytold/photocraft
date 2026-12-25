@@ -358,8 +358,7 @@ fn surface_blur_8bit_histogram_matches_the_direct_sum() {
     let out = Rect::new(-2, 0, 26, 20);
     for (r, threshold) in [(1, 2.0), (4, 15.0), (12, 60.0), (12, 255.0)] {
         let t = (threshold / 255.0) * 2.5;
-        let reach = ((t * 255.0f32).ceil() as usize).min(255);
-        let fast = surface_8bit(&img, out, &ctx, r, t, reach).expect("8-bit input");
+        let fast = surface_histogram::Plan::new(r as f32, threshold).histogram(&img, out, &ctx).expect("8-bit input");
         let direct = surface_direct(&img, out, &ctx, r, t);
         let err = direct.iter().zip(&fast).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert!(err < 1e-5, "r {r} threshold {threshold}: max error {err}");
@@ -368,7 +367,7 @@ fn surface_blur_8bit_histogram_matches_the_direct_sum() {
     // (0, 0) is inside every window above.
     let i = (14 * src_rect.width() as usize + 14) * 4;
     img.data[i] = 0.5 / 255.0;
-    assert!(surface_8bit(&img, out, &ctx, 4, 0.1, 26).is_none());
+    assert!(surface_histogram::Plan::new(4.0, 10.0).histogram(&img, out, &ctx).is_none());
 }
 
 #[test]
@@ -588,4 +587,96 @@ fn box_blur_drops_the_fraction_of_its_radius() {
         let each = 1.0 / width as f32;
         assert!(lit.iter().all(|v| (v - each).abs() <= 1.0 / 255.0), "radius {radius}: {lit:?}, want {each} each");
     }
+}
+
+#[test]
+fn sliding_surface_histogram_matches_counted_windows_bit_for_bit() {
+    let rect = Rect::new(-3, 4, 64, 17);
+    let mut img = Image::new(rect, 2);
+    for (i, px) in img.data.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        px[0] = ((i * 71) % 256) as f32 / 255.0;
+        px[1] = if i % 11 < 4 { 0.0 } else { 128.0 / 255.0 };
+    }
+    for (alpha, r, threshold) in [(true, 8, 25.0), (false, 3, 255.0), (true, 128, 2.0)] {
+        let out = if r > 100 { Rect::new(0, 5, 3, 7) } else { rect };
+        let ctx = Ctx { bounds: rect, mode: ColorMode::Grayscale, alpha };
+        let t = threshold / 255.0 * 2.5;
+        let got = surface_histogram::Plan::new(r as f32, threshold).histogram(&img, out, &ctx).expect("byte levels");
+        for (i, result) in got.as_chunks::<2>().0.iter().enumerate() {
+            let x = out.x0 + (i % out.width() as usize) as i32;
+            let y = out.y0 + (i / out.width() as usize) as i32;
+            for (c, &value) in result.iter().enumerate() {
+                let center = img.get(x, y, c);
+                if alpha && c == 1 {
+                    assert_eq!(value.to_bits(), center.to_bits());
+                    continue;
+                }
+                let mut counts = [0u32; 256];
+                for yy in y - r..=y + r {
+                    for xx in x - r..=x + r {
+                        if !alpha || img.get(xx, yy, 1) > 0.0 {
+                            counts[(img.get(xx, yy, c) * 255.0).round() as usize] += 1;
+                        }
+                    }
+                }
+                let (mut acc, mut sum) = (0.0, 0.0);
+                for (k, count) in counts.into_iter().enumerate() {
+                    let v = k as f32 / 255.0;
+                    let w = (1.0 - (v - center).abs() / t).max(0.0);
+                    acc += f64::from(v * w) * f64::from(count);
+                    sum += f64::from(w) * f64::from(count);
+                }
+                let expected = if sum > 0.0 { (acc / sum) as f32 } else { center };
+                assert_eq!(value.to_bits(), expected.to_bits());
+            }
+        }
+    }
+    let ctx = Ctx { bounds: rect, mode: ColorMode::Grayscale, alpha: true };
+    img.data[0] = 0.125;
+    assert!(surface_histogram::Plan::new(8.0, 25.0).histogram(&img, rect, &ctx).is_none(), "hidden off-grid colour must still decline");
+}
+
+#[test]
+fn encoded_surface_blur_matches_float_tiles_with_hidden_colours_and_missing_tiles() {
+    let bounds = Rect::new(-300, -15, 320, 96);
+    let surface = noisy(PixelFormat::RGBA8, Rect::new(-4, 0, 261, 79), 19);
+    let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };
+    let plan = surface_histogram::Plan::new(8.0, 25.0);
+    for out in [Rect::new(-270, 3, 13, 79), Rect::new(249, 8, 297, 64)] {
+        let image = Image::read(&surface, out.inflate(8));
+        let reference = plan.filter(&image, out, &ctx);
+        let mut encoded = Surface::new(PixelFormat::RGBA8);
+        encoded.write_region(out, &reference);
+        assert_eq!(plan.encoded(&surface, out, Some(bounds)).expect("interior tile"), encoded.to_interleaved(out));
+    }
+    assert!(plan.encoded(&surface, bounds, Some(bounds)).is_none());
+}
+
+#[test]
+fn surface_blur_handles_i32_edge_windows_and_clipped_scratch_budget() {
+    let edge = Rect::new(i32::MAX - 2, 0, i32::MAX, 2);
+    let img = Image { rect: edge, ch: 4, data: vec![0.5, 0.25, 0.75, 1.0, 0.2, 0.4, 0.6, 1.0, 0.1, 0.3, 0.5, 1.0, 0.8, 0.6, 0.4, 1.0] };
+    let ctx = Ctx { bounds: edge, mode: ColorMode::Rgb, alpha: true };
+    // Covers both small and ranked-threshold radii: declined checked halos bypass `surface_ranked`
+    // and match the checked `i64` direct fallback directly.
+    for radius in [8.0, 12.0] {
+        let plan = surface_histogram::Plan::new(radius, 25.0);
+        assert!(plan.histogram(&img, edge, &ctx).is_none());
+        let expected = surface_direct(&img, edge, &ctx, radius as i32, 25.0 / 255.0 * 2.5);
+        let actual = plan.filter(&img, edge, &ctx);
+        assert_eq!(actual.len(), expected.len());
+        assert!(actual.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+    // Exercise a histogram-enabled parameter pair (radius 8, threshold 25: side^2 = 289 > 195)
+    // so the new histogram scratch term is strictly positive and scales with the clipped tile size.
+    let hist = surface_histogram::Plan::new(8.0, 25.0);
+    let tiny_scratch = hist.scratch_bytes(1, 1, 4, 1);
+    let full_scratch = hist.scratch_bytes(256, 256, 4, 1);
+    assert!(tiny_scratch > 0, "expected positive histogram scratch for radius 8, threshold 25");
+    assert!(tiny_scratch < full_scratch, "1x1 histogram scratch ({tiny_scratch}) should stay below full tile ({full_scratch})");
+    let p = crate::FilterParams::SurfaceBlur { radius: 8.0, threshold: 25.0 };
+    let tiny = crate::working_bytes(&p, Rect::new(0, 0, 1, 1), Rect::new(0, 0, 1024, 1024), 4);
+    let full = crate::working_bytes(&p, Rect::new(0, 0, 256, 256), Rect::new(0, 0, 1024, 1024), 4);
+    assert!(tiny < full, "1x1 selection budget ({tiny}) should stay below full tile ({full})");
+    assert!(tiny < 5 * 1024 * 1024, "1x1 selection budget ({tiny}) should stay under 5 MiB");
 }
