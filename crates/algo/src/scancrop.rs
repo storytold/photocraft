@@ -145,8 +145,8 @@ fn min_rect(hull: &[[f64; 2]]) -> ([f64; 2], f64, f64, f64) {
     (center, w, h, ang)
 }
 
-/// Finds the photos on a scan given as straight RGBA rows (`w × h`). Photos are returned in
-/// reading order (top to bottom, then left to right).
+/// Finds the photos on a scan given as straight RGBA rows (`w × h`). Photos are returned by
+/// their highest corner, the highest photo first, and at the same height from left to right (#29947).
 pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     if w < 8 || h < 8 {
         return Vec::new();
@@ -246,11 +246,21 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
             FoundPhoto { center, width: (wd - 2.0 * inset).max(1.0), height: (ht - 2.0 * inset).max(1.0), angle: ang, area: c.len() as f64 / total }
         })
         .collect();
-    // Reading order: rows by centre y (bands of a third of the smallest photo), then x.
-    let band = out.iter().map(|p| p.height.min(p.width)).fold(f64::MAX, f64::min).max(1.0) / 3.0;
-    out.sort_by(|a, b| ((a.center[1] / band).floor()).total_cmp(&(b.center[1] / band).floor()).then(a.center[0].total_cmp(&b.center[0])));
+    // Two photos are at the same height when the measurement can't tell them apart: within a pixel of the working copy.
+    let top = |p: &FoundPhoto| p.corners().iter().map(|c| c[1]).fold(f64::MAX, f64::min);
+    out.sort_by(|a, b| top(a).total_cmp(&top(b)));
+    let mut from = 0;
+    while from < out.len() {
+        let row = out[from..].partition_point(|p| top(p) < top(&out[from]) + k as f64).max(1);
+        out[from..from + row].sort_by(|a, b| a.center[0].total_cmp(&b.center[0]));
+        from += row;
+    }
     out
 }
+
+#[cfg(test)]
+#[path = "scancrop_order_tests.rs"]
+mod scancrop_order_tests;
 
 #[cfg(test)]
 mod tests {
