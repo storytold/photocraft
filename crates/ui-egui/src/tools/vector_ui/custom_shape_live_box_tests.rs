@@ -76,9 +76,9 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
 }
 
 /// A handle drag on the handle at `at`: the press lands `press` outside it (3 px, so a corner-radius widget
-/// never takes it), and the cursor moves `delta` from there. A corner keeps the grab offset — it moves by the
-/// cursor's delta rather than to the cursor (craft-libs `4a52a22e7`, on main since `35b60e9341`) — so the box
-/// moves exactly `delta`.
+/// never takes it), and the cursor moves `delta` from there. A corner or a side keeps the grab offset — it moves
+/// by the cursor's delta rather than to the cursor (a corner since craft-libs `4a52a22e7`, on main since
+/// `35b60e9341`; a side as of craft-libs `bd3eea65`) — so the box moves exactly `delta`.
 fn drag_handle(app: &mut PhotocraftApp, at: [f64; 2], press: [f64; 2], delta: [f64; 2]) {
     drag(app, [at[0] + press[0], at[1] + press[1]], [at[0] + press[0] + delta[0], at[1] + press[1] + delta[1]]);
 }
@@ -115,13 +115,8 @@ fn the_box_has_eight_handles_and_every_one_scales_the_shape() {
         let (x0, y0, x1, y1) = bounds(&app, id);
         let (bx, by) = ([x0, (x0 + x1) / 2.0, x1, x1, x1, (x0 + x1) / 2.0, x0, x0][n], [y0, y0, y0, (y0 + y1) / 2.0, y1, y1, y1, (y0 + y1) / 2.0][n]);
         let steps = past(&app);
-        if n % 2 == 0 {
-            drag_handle(&mut app, [bx, by], HANDLE_PRESS[n], HANDLE_DRAG[n]);
-        } else {
-            // A side follows the cursor instead of keeping the grab offset, so its cursor ends 10 px in from
-            // the handle while the press still lands 3 px outside the box.
-            drag(&mut app, [bx + HANDLE_PRESS[n][0], by + HANDLE_PRESS[n][1]], [bx + HANDLE_DRAG[n][0], by + HANDLE_DRAG[n][1]]);
-        }
+        // Corners and sides alike keep the grab offset, so the grabbed edge moves exactly the drag's 10 px.
+        drag_handle(&mut app, [bx, by], HANDLE_PRESS[n], HANDLE_DRAG[n]);
         assert_eq!(past(&app), steps + 1, "handle {n}: one History step");
         assert_eq!(last_step(&app).as_deref(), Some("Transform Path"), "handle {n}: the handle scaled");
         assert_eq!(layer_count(&app), layers, "handle {n}: no new placement, the press took the handle");
@@ -133,7 +128,7 @@ fn the_box_has_eight_handles_and_every_one_scales_the_shape() {
 }
 
 /// The box after handle `n` (clockwise from the top left) moved 10 px in, on a square box where the
-/// corner's projection rule leaves the corner exactly at the drag's delta.
+/// corner's projection rule leaves the corner exactly at the drag's delta, as a side's edge is.
 fn expected_box(mut r: [f64; 4], n: usize) -> [f64; 4] {
     const IN: f64 = 10.0;
     if matches!(n, 0 | 6..=7) {
