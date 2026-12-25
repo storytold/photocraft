@@ -143,3 +143,81 @@ fn rgb_grayscale_cmyk_lab_and_duotone_keep_todays_behaviour() {
     rgb.execute("select.deselectLayers", json!({})).unwrap();
     assert!(!rgb.is_enabled("layer.new.frameFromLayers"), "frameFromLayers still needs an active layer");
 }
+
+/// #20028: on the Index layer of an Indexed Color document, Group from Layers… and Group Layers
+/// (⌘G) are disabled with a reason and refuse to run; an RGB document's layer still groups.
+#[test]
+fn indexed_index_layer_refuses_both_grouping_commands() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16, "mode": "rgb", "depth": 8, "background": "transparent"})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(Rect::new(2, 2, 6, 6), &[0.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.indexedColor", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.mode, ColorMode::Indexed);
+    let index = st.active_layer.expect("the Index layer is active");
+    assert!(!st.doc.is_background(index), "the Index layer is not a Background, so only the mode can refuse it");
+
+    for cmd in ["layer.new.groupFromLayers", "layer.groupLayers"] {
+        let why = s.disabled_reason(cmd);
+        assert!(why.as_deref().is_some_and(|w| w.contains("Indexed Color mode")), "{cmd}: {why:?}");
+        let doc_before = s.active().unwrap().doc.clone();
+        let hist_before = s.active().unwrap().history.entries();
+        let err = s.execute(cmd, json!({})).unwrap_err();
+        assert!(matches!(err, EngineError::Disabled(..)), "{cmd}: got {err:?}");
+        assert!(std::sync::Arc::ptr_eq(&doc_before, &s.active().unwrap().doc), "{cmd}: touched the document");
+        assert_eq!(s.active().unwrap().history.entries(), hist_before, "{cmd}: touched History");
+    }
+
+    for cmd in ["layer.new.groupFromLayers", "layer.groupLayers"] {
+        let mut rgb = crate::session();
+        rgb.execute("file.new", json!({"width": 16, "height": 16, "mode": "rgb", "depth": 8, "background": "transparent"})).unwrap();
+        assert!(rgb.is_enabled(cmd), "RGB {cmd}: {:?}", rgb.disabled_reason(cmd));
+        rgb.execute(cmd, json!({})).unwrap_or_else(|e| panic!("RGB {cmd}: {e}"));
+    }
+}
+
+/// #27888: Duplicate Layer… is disabled with a reason in the three modes and makes nothing, in the same document or
+/// a new one; the layered modes and Duotone still duplicate.
+#[test]
+fn duplicate_layer_is_refused_only_in_the_modes_without_layers() {
+    let converted = |from: &str, steps: &[(&str, Value)]| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": from, "depth": 8, "background": "white"})).unwrap();
+        for (id, params) in steps {
+            s.execute(id, params.clone()).unwrap();
+        }
+        assert!(s.active().unwrap().active_layer.is_some(), "only the mode can refuse it");
+        s
+    };
+    for (from, to, label) in [
+        ("rgb", "image.mode.indexedColor", "Indexed Color mode"),
+        ("gray", "image.mode.bitmap", "Bitmap mode"),
+        ("rgb", "image.mode.multichannel", "Multichannel mode"),
+    ] {
+        let mut s = converted(from, &[(to, json!({}))]);
+        let why = s.disabled_reason("layer.duplicate");
+        assert!(why.as_deref().is_some_and(|w| w.contains(label)), "{label}: {why:?}");
+        let doc_before = s.active().unwrap().doc.clone();
+        let hist_before = s.active().unwrap().history.entries();
+        for params in [json!({}), json!({"inPlace": true, "withLinks": true}), json!({"document": "new"})] {
+            let err = s.execute("layer.duplicate", params.clone()).unwrap_err();
+            assert!(matches!(err, EngineError::Disabled(..)), "{label} {params}: got {err:?}");
+        }
+        assert_eq!(s.documents().len(), 1, "{label}: made a document");
+        assert!(std::sync::Arc::ptr_eq(&doc_before, &s.active().unwrap().doc), "{label}: touched the document");
+        assert_eq!(s.active().unwrap().history.entries(), hist_before, "{label}: touched History");
+    }
+    for (from, steps) in
+        [("rgb", vec![]), ("gray", vec![]), ("cmyk", vec![]), ("lab", vec![]), ("gray", vec![("image.mode.duotone", json!({"type": "monotone"}))])]
+    {
+        let mut s = converted(from, &steps);
+        let before = s.active().unwrap().doc.layer_count();
+        s.execute("layer.duplicate", json!({})).unwrap_or_else(|e| panic!("{from} {steps:?}: {e}"));
+        assert!(s.active().unwrap().doc.layer_count() > before, "{from} {steps:?}: no copy");
+    }
+}

@@ -40,13 +40,15 @@ fn fields(preset: &str, pixels: f64, length: f64, units: &str) -> DialogFields {
 
 #[test]
 fn the_readout_reads_pixel_s_and_four_decimals_in_the_decimal_mark() {
-    assert_eq!(scale_readout(&fields("default", 1.0, 1.0, "pixels"), '.'), "1 pixel(s) = 1.0000 pixels");
-    assert_eq!(scale_readout(&fields("custom", 1.0, 1.0, "pixels"), '.'), "1 pixel(s) = 1.0000 pixels");
-    assert_eq!(scale_readout(&fields("custom", 200.0, 25.0, "Mikrometer"), '.'), "200 pixel(s) = 25.0000 Mikrometer");
-    assert_eq!(scale_readout(&fields("custom", 200.0, 25.0, "Mikrometer"), ','), "200 pixel(s) = 25,0000 Mikrometer");
-    assert_eq!(scale_readout(&fields("custom", 2.5, 0.12345, "mm"), ','), "2,5 pixel(s) = 0,1235 mm");
+    assert_eq!(scale_readout(&fields("default", 1.0, 1.0, "pixels"), '.', "pixels"), "1 pixel(s) = 1.0000 pixels");
+    assert_eq!(scale_readout(&fields("custom", 1.0, 1.0, "pixels"), '.', "pixels"), "1 pixel(s) = 1.0000 pixels");
+    assert_eq!(scale_readout(&fields("custom", 200.0, 25.0, "Mikrometer"), '.', "pixels"), "200 pixel(s) = 25.0000 Mikrometer");
+    assert_eq!(scale_readout(&fields("custom", 200.0, 25.0, "Mikrometer"), ',', "pixels"), "200 pixel(s) = 25,0000 Mikrometer");
+    assert_eq!(scale_readout(&fields("custom", 2.5, 0.12345, "mm"), ',', "pixels"), "2,5 pixel(s) = 0,1235 mm");
     // The Default preset shows the default scale whatever the custom rows hold.
-    assert_eq!(scale_readout(&fields("default", 200.0, 25.0, "mm"), '.'), "1 pixel(s) = 1.0000 pixels");
+    assert_eq!(scale_readout(&fields("default", 200.0, 25.0, "mm"), '.', "pixels"), "1 pixel(s) = 1.0000 pixels");
+    // Blank units read the last units typed (#17413).
+    assert_eq!(scale_readout(&fields("custom", 4.0, 2.0, "  "), '.', "mm"), "4 pixel(s) = 2.0000 mm");
 }
 
 fn open() -> H {

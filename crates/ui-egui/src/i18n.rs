@@ -35,6 +35,8 @@
 
 mod system;
 
+#[cfg(test)]
+pub(crate) use system::as_on_web;
 pub use system::{decimal_separator, system_lang};
 
 use std::cell::Cell;
@@ -56,14 +58,23 @@ static I18N: LazyLock<I18n> = LazyLock::new(|| {
     i18n
 });
 
+fn new_framework_i18n() -> craft::i18n::I18n {
+    let offered: Vec<&str> = LANGUAGES.iter().map(|l| l.code).collect();
+    craft::i18n::I18n::new(CRAFT_I18N, &offered).0
+}
+
 /// The same catalogs for the craft framework's components, which take their words from the
 /// framework's own craft-i18n through the `Host`.
 pub(crate) fn framework_i18n() -> &'static std::sync::Arc<craft::i18n::I18n> {
-    static FRAMEWORK: LazyLock<std::sync::Arc<craft::i18n::I18n>> = LazyLock::new(|| {
-        let offered: Vec<&str> = LANGUAGES.iter().map(|l| l.code).collect();
-        std::sync::Arc::new(craft::i18n::I18n::new(CRAFT_I18N, &offered).0)
-    });
+    static FRAMEWORK: LazyLock<std::sync::Arc<craft::i18n::I18n>> = LazyLock::new(|| std::sync::Arc::new(new_framework_i18n()));
     &FRAMEWORK
+}
+
+#[cfg(test)]
+pub(crate) fn framework_i18n_in_number_region(tag: &str) -> craft::i18n::I18n {
+    let i18n = new_framework_i18n();
+    i18n.set_region(&craft::i18n::Region::from_tag(tag), craft::i18n::Digits::Latin);
+    i18n
 }
 
 /// One UI language PhotoCraft offers, when its catalogs are embedded: what the app needs beyond
@@ -80,7 +91,7 @@ pub struct LangInfo {
 pub use craft::i18n::Direction as Dir;
 
 /// How many languages [`LANGUAGES`] lists.
-const LANGUAGE_COUNT: usize = 35;
+const LANGUAGE_COUNT: usize = 39;
 
 /// The registry. English first: it is the fallback and the source language. Plural forms follow
 /// each language's CLDR rules (the craft-i18n crate).
@@ -125,6 +136,11 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     LangInfo { code: "th", complete_menus: true },
     // Hindi; `hi`, `hi-IN` locales resolve here.
     LangInfo { code: "hi", complete_menus: false },
+    // Gujarati, Kannada, Malayalam and Odia; their regional tags (`gu-IN`, `kn_IN.UTF-8`) resolve here.
+    LangInfo { code: "gu", complete_menus: false },
+    LangInfo { code: "kn", complete_menus: false },
+    LangInfo { code: "ml", complete_menus: false },
+    LangInfo { code: "or", complete_menus: false },
     // Arabic (Modern Standard); `ar-SA`, `ar-EG` and the other regional locales resolve here. The
     // chrome mirrors right to left (`Lang::dir`), and egui lays each label out right to left.
     LangInfo { code: "ar", complete_menus: true },
@@ -151,6 +167,17 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     // the same.
     LangInfo { code: "ka", complete_menus: true },
 ];
+
+/// Languages the web build offers only while the host serves a font for their script: the bundled
+/// fonts lack it and a browser offers no system fonts, so their labels would be boxes.
+const WEB_NEEDS_SERVED_FONT: [&str; 4] = ["gu", "kn", "ml", "or"];
+
+/// Whether the language `code` can be offered: always on the desktop; on the `web`, one of
+/// [`WEB_NEEDS_SERVED_FONT`] only if its script's font is `served`. The language is resolved every
+/// frame, so a saved or browser language takes over from English once the font manifest is read.
+fn offered(code: &str, web: bool, served: impl FnOnce(&str) -> bool) -> bool {
+    !web || !WEB_NEEDS_SERVED_FONT.contains(&code) || served(code)
+}
 
 /// Per language of [`LANGUAGES`], PhotoCraft's own catalog rows as written (escaped): (context,
 /// source) to translation, read on first use ([`Lang::owns`]).
@@ -195,9 +222,13 @@ impl Lang {
         self.i18n().code(self.lang)
     }
 
-    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded.
+    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded
+    /// and that this build can draw ([`offered`]).
     pub fn from_code(code: &str) -> Option<Lang> {
         let info = LANGUAGES.iter().find(|l| l.code.eq_ignore_ascii_case(code))?;
+        if !offered(info.code, system::on_web(), |code| photocraft_text::served::fallback_for_language(code).is_some()) {
+            return None;
+        }
         I18N.from_code(info.code).map(|lang| Lang { lang, catalogs: None })
     }
 
@@ -342,6 +373,10 @@ fn candidates(tag: &str) -> Vec<String> {
         // than English.
         out.insert(out.len() - 1, "nb".to_string());
     }
+    if primary == "iw" && !out.iter().any(|c| c == "he") {
+        // Legacy ISO 639-1 code for Hebrew maps to `he`.
+        out.push("he".to_string());
+    }
     out
 }
 
@@ -428,20 +463,43 @@ pub fn language_scope(lang: Lang) -> impl Drop {
 /// Apply a committed language to this context. Font caches are rebuilt only on a language
 /// change, so Han glyphs follow the selected script even when the previous font covered them.
 pub fn sync_context(ctx: &egui::Context, language: &str) {
+    if set_context_language(ctx, language) {
+        crate::theme::install_fonts(ctx);
+        ctx.request_repaint();
+    }
+}
+
+/// Record the language before startup installs fonts, or report a later change to the caller.
+pub(crate) fn set_context_language(ctx: &egui::Context, language: &str) -> bool {
     let lang = Lang::from_pref(language);
     set_current(lang);
     let id = egui::Id::unique("photocraft-ui-language");
     let changed = ctx.data(|data| data.get_temp::<Lang>(id) != Some(lang));
     if changed {
         ctx.data_mut(|data| data.insert_temp(id, lang));
-        crate::theme::install_fonts(ctx);
-        ctx.request_repaint();
     }
+    changed
 }
 
 /// Does `lang` have a catalog entry for this plain string? (English never does: it is the source.)
 pub fn has(lang: Lang, s: &str) -> bool {
     lang.i18n().get(lang.lang, "", s).is_some()
+}
+
+/// Builds what the first frame reads from the catalogs ahead of it: the index, the rows of
+/// `language` (the `interface.language` preference) and the names the language menu lists. The
+/// desktop app runs it on a background thread while its window opens ([`crate::warm`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn warm(language: &str) {
+    let lang = Lang::from_pref(language);
+    let _ = tr(lang, "File");
+    let framework = framework_i18n();
+    for l in framework.languages() {
+        let _ = framework.name(l);
+    }
+    if let Some(l) = framework.from_code(lang.code()) {
+        let _ = framework.t(l, "File");
+    }
 }
 
 /// Translate an English UI string into the current language ([`tr`] with [`current`]).

@@ -188,14 +188,44 @@ fn a_soft_tip_with_anti_alias_off_replaces_fully_over_the_same_reach() {
 #[test]
 fn anti_alias_off_keeps_wet_edges() {
     let (on, off) = (click_modulated(true, true, false), click_modulated(false, true, false));
-    // Wet Edges keeps half the paint at a dab's centre: the dab's centre pixel is at half strength
-    // with Anti-alias on, and with it off too — not the full replacement.
-    assert_eq!(px(&on, 100, 120), blend_at(0.5), "Anti-alias on: the wet edge keeps the centre at half strength");
+    // Wet Edges keeps 59 % of the paint at a hard dab's centre (#17316): the dab's centre pixel is at that
+    // strength with Anti-alias on, and with it off too — not the full replacement.
+    assert_eq!(px(&on, 100, 120), blend_at(0.59), "Anti-alias on: the wet edge keeps the centre at 59 %");
     assert_eq!(px(&off, 100, 120), px(&on, 100, 120), "Anti-alias off keeps the wet-edge strength");
     assert_ne!(px(&off, 100, 120), full(), "the centre is not flattened to the dab's strength");
-    // The edge stays hard: rim pixels near the wet rim value are fully replaced, pixels are never
-    // a partial mix of its own.
-    assert!(px(&off, 58, 120).iter().zip(&blend_at(1.0)).all(|(a, b)| (a - b).abs() <= 3), "the wet rim still reaches fully: {:?}", px(&off, 58, 120));
+    // The edge stays hard: rim pixels take the wet ring's own strength, 75 %, with no mix of the tip's edge.
+    assert!(px(&off, 58, 120).iter().zip(&blend_at(0.75)).all(|(a, b)| (a - b).abs() <= 3), "the wet rim keeps its full strength: {:?}", px(&off, 58, 120));
+}
+
+#[test]
+fn anti_alias_off_keeps_a_soft_wet_tip_hard_edged() {
+    // Every pixel a soft tip reaches takes at least the strength of the wet interior; with Anti-alias on the same
+    // tip fades out at its edge.
+    let blue_shift = |c: [i32; 3]| c[2] - RED[2];
+    let interior = blue_shift(blend_at(0.59));
+    for hardness in [0.0, 0.5] {
+        let (on, off) = (click_modulated_with(true, true, false, hardness), click_modulated_with(false, true, false, hardness));
+        let mut faded_on = 0;
+        for x in 20..=100 {
+            let (a, b) = (px(&on, x, 120), px(&off, x, 120));
+            assert!(b == RED || blue_shift(b) >= interior - 3, "x {x}, hardness {hardness}: {b:?} is faded");
+            if a != RED && blue_shift(a) < interior - 3 {
+                faded_on += 1;
+            }
+        }
+        assert!(faded_on > 0, "hardness {hardness}: Anti-alias on keeps the falloff");
+    }
+}
+
+#[test]
+fn anti_alias_off_wet_edges_match_on_across_a_medium_hard_tip() {
+    // Wet Edges follow one coverage curve whichever way Anti-alias sits: along the row through the centre of a
+    // 50 % hard tip (radius 40), inside the tip, on and off give the same strength.
+    let (on, off) = (click_modulated_with(true, true, false, 0.5), click_modulated_with(false, true, false, 0.5));
+    for x in [100, 90, 80, 70, 65] {
+        let (a, b) = (px(&on, x, 120), px(&off, x, 120));
+        assert!(a.iter().zip(&b).all(|(p, q)| (p - q).abs() <= 3), "x {x}: on {a:?}, off {b:?}");
+    }
 }
 
 #[test]

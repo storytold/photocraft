@@ -944,6 +944,7 @@ pub(super) const EVENTS: &[Event] = &[
             "gradient.fill.set",
             "layer.new.layerFromBackground",
             "layer.layerStyle.blendingOptions",
+            super::steps_layer_style::REPLACE,
             "layer.smartFilter.blendingOptions",
             "path.set",
         ],
@@ -1137,7 +1138,13 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("Invs", "inverse", "Inverse", "select.inverse", &[]),
     ev!("Fthr", "feather", "Feather", "select.modify.feather", &[F("Rds ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
     ev!("Expn", "expand", "Expand", "select.modify.expand", &[F("By  ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
-    ev!("Cntc", "contract", "Contract", "select.modify.contract", &[F("By  ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
+    ev!(
+        "Cntc",
+        "contract",
+        "Contract",
+        "select.modify.contract",
+        &[F("By  ", "radius", Kind::Px), F("selectionModifyEffectAtCanvasBounds", "applyAtCanvasBounds", Kind::Bool)]
+    ),
     ev!("Smth", "smoothness", "Smooth", "select.modify.smooth", &[F("Rds ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
     ev!("Brdr", "border", "Border", "select.modify.border", &[F("Wdth", "radius", Kind::Px)]),
     ev!("Grow", "grow", "Grow", "select.grow", &[F("Tlrn", "tolerance", Kind::Long)]),
@@ -1158,6 +1165,14 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("", "smartBrushWorkspace", "Select and Mask", "select.refineEdge", SMART_BRUSH, unless has_refine_strokes),
     ev!("", "autoCutout", "Select Subject", "select.subject", &[F("sampleAllLayers", "sampleAllLayers", Kind::Bool)]),
     Event { code: "ClrR", name: "colorRange", label: "Color Range", ids: &["select.colorRange"], from: color_range_from, to: color_range_to },
+    Event {
+        code: "",
+        name: "perspectiveCrop",
+        label: "Perspective Crop",
+        ids: &[crate::perspective_crop_cmds::CMD],
+        from: super::steps_perspective_crop::from,
+        to: super::steps_perspective_crop::to,
+    },
     // Edit.
     Event {
         code: "",

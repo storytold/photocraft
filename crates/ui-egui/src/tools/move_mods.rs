@@ -161,7 +161,8 @@ pub(crate) fn arrow_key(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mo
 /// ← / → with a painting tool: turn the brush tip 1° (⇧ 15°), as Photoshop does; → turns it
 /// clockwise. Only plain or ⇧ arrows (⌥ kerns type, ⌘ moves). Returns true when a key was used.
 fn brush_arrow_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) -> bool {
-    if !app.ui.tool.is_brushlike() || app.ui.text_edit.is_some() || mods.alt || mods.cmd || mods.ctrl {
+    if !app.ui.tool.is_brushlike() || app.ui.text_edit.is_some() || mods.alt || mods.cmd || mods.ctrl || !app.session.prefs().tools.arrow_keys_rotate_brush_tip
+    {
         return false;
     }
     let sign = if direction.x < 0.0 {
@@ -202,12 +203,15 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
         return;
     }
     let revision = app.session.active().map(|st| st.revision);
+    // `nest`: after every press a layer moved onto or off an artboard changes board, as after a
+    // drag (#18153).
+    let params = crate::move_ui::pattern_wrap(app, json!({"dx": dx, "dy": dy, "nest": app.ui.artboard_tool.auto_nest}));
     let moved = if duplicate_first {
         // A copy is a state of its own, folded with its move below.
         app.nudge_bundle.reset();
-        app.run("layer.translate", crate::move_ui::pattern_wrap(app, json!({"dx": dx, "dy": dy})))
+        app.run("layer.translate", params)
     } else {
-        crate::nudge_bundle::run(app, "layers", "layer.translate", crate::move_ui::pattern_wrap(app, json!({"dx": dx, "dy": dy})))
+        crate::nudge_bundle::run(app, "layers", "layer.translate", params)
     };
     match moved {
         // The reference names an arrow-key move "Nudge"; a bundled run is one step with that name.
@@ -256,8 +260,15 @@ fn selection_arrow_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mo
 }
 
 #[cfg(test)]
+#[path = "arrow_rotate_pref_tests.rs"]
+mod arrow_rotate_pref_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 #[path = "move_alt_drag_linked_tests.rs"]
 mod move_alt_drag_linked_tests;
+
+#[cfg(test)]
+#[path = "move_nudge_artboard_nest_tests.rs"]
+mod move_nudge_artboard_nest_tests;

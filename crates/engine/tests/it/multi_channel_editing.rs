@@ -31,6 +31,18 @@ fn setup(mode: &str, depth: u32) -> Session {
     s.execute("history.setSource", json!({"state":2})).unwrap();
     s
 }
+/// Makes the active layer opaque: a copied channel pastes only as strong as its layer is opaque.
+fn opaque(s: &mut Session) {
+    s.edit("opaque", |doc, active| {
+        let r = doc.bounds();
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let (n, mut data) = (surf.channels(), surf.read_region(r));
+        data.chunks_exact_mut(n).for_each(|p| p[n - 1] = 1.0);
+        surf.write_region(r, &data);
+        Ok(())
+    })
+    .unwrap();
+}
 fn surface(s: &Session) -> Surface {
     let st = s.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone()
@@ -104,14 +116,19 @@ fn adjustments_filters_and_drawing_preserve_other_encoded_components() {
     let mut cases: Vec<_> = commands.iter().enumerate().map(|(c, (cmd, p))| (modes[c % 3], depths[(c + c / 3) % 3], *cmd, p.clone())).collect();
     cases.push(("rgb", 32, "paint.colorReplacement", commands[17].1.clone()));
     cases.push(("cmyk", 8, "paint.artHistoryBrush", commands[20].1.clone()));
+    cases.push(("rgb", 8, "paint.backgroundEraser", commands.iter().find(|(c, _)| *c == "paint.backgroundEraser").unwrap().1.clone()));
     for (mode, depth, cmd, p) in &cases {
         let (mode, depth) = (*mode, *depth);
         let mut s = setup(mode, depth);
         subset(&mut s);
         let before = surface(&s);
         // Color Replacement refuses 32-bit RGB (#11923), the Art History Brush every depth
-        // but 8 bits (#12637), as the reference application does.
-        if (*cmd == "paint.colorReplacement" && mode == "rgb" && depth == 32) || (*cmd == "paint.artHistoryBrush" && depth != 8) {
+        // but 8 bits (#12637), the Background Eraser 32 bits (#11912) and a partial colour-channel
+        // target in RGB (#18096), as the reference application does.
+        if (*cmd == "paint.colorReplacement" && mode == "rgb" && depth == 32)
+            || (*cmd == "paint.artHistoryBrush" && depth != 8)
+            || (*cmd == "paint.backgroundEraser" && (depth == 32 || mode == "rgb"))
+        {
             assert!(s.execute(cmd, p.clone()).is_err(), "{mode} {depth} {cmd} is refused");
             assert_eq!(surface(&s), before, "{mode} {depth} {cmd}: nothing changed");
             continue;
@@ -241,6 +258,16 @@ fn unsupported_geometric_edits_and_camera_raw_fail_before_modification() {
 }
 
 #[test]
+fn absolute_placement_is_refused_on_several_colour_channels() {
+    let mut s = setup("rgb", 8);
+    subset(&mut s);
+    let before = surface(&s);
+    assert!(!s.is_enabled("layer.setPosition"));
+    assert!(s.execute("layer.setPosition", json!({"x": 2, "y": 3})).is_err());
+    assert_eq!(surface(&s), before);
+}
+
+#[test]
 fn native_float_payloads_survive_unselected_component_restoration() {
     // Exercise the low-level helper directly with raw HDR, signed zero and NaN payloads.
     let fmt = photocraft_color::PixelFormat::RGBA32F;
@@ -302,6 +329,7 @@ fn live_retouching_matches_direct_replay_and_preserves_unselected_bytes() {
 #[test]
 fn copy_cut_paste_operate_on_the_whole_selected_set_in_one_history_step() {
     let mut s = setup("rgb", 16);
+    opaque(&mut s);
     subset(&mut s);
     let original = surface(&s);
     s.execute("edit.copy", json!({})).unwrap();
@@ -345,7 +373,9 @@ fn background_eraser_refuses_a_partial_channel_target_on_an_opaque_background() 
         let p = json!({"points":[[12,12]],"size":12,"hardness":1,"tolerance":100});
         assert!(photocraft_engine::eraser_cmds::live_background_eraser(&s, &p).is_err(), "preview depth {depth}");
         let err = s.execute("paint.backgroundEraser", p).unwrap_err().to_string();
-        assert!(err.contains("target channels do not cover the composite"), "depth {depth}: {err}");
+        // A 32-bit document is refused for its depth (#11912) before its target is looked at.
+        let expected = if depth == 32 { photocraft_engine::eraser_cmds::BACKGROUND_ERASER_32BIT_ERROR } else { "target channels do not cover the composite" };
+        assert!(err.contains(expected), "depth {depth}: {err}");
         assert!(before == surface(&s), "depth {depth}: nothing erased");
         assert_eq!(s.active().unwrap().history.past_len(), steps, "depth {depth}: no History step");
         assert_eq!(before.format(), surface(&s).format());
@@ -388,6 +418,7 @@ fn lab16_neutral_chroma_survives_inversion_and_off_canvas_samples_are_adjusted()
 #[test]
 fn explicit_copy_and_singleton_paste_use_the_requested_components() {
     let mut s = setup("rgb", 16);
+    opaque(&mut s);
     let before = surface(&s);
     s.execute("edit.copy", json!({"target":{"colors":[0,2]}})).unwrap();
     assert_eq!(s.clipboard.as_ref().unwrap().components, Some(vec![0, 2]));
@@ -539,7 +570,7 @@ fn singleton_component_clip_pastes_into_and_outside_without_luminosity_conversio
     for command in ["edit.pasteSpecial.pasteInto", "edit.pasteSpecial.pasteOutside"] {
         let mut s = setup("rgb", 32);
         s.edit("flat", |doc, id| {
-            doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 24), &[0.8, 0.4, 0.2, 0.65]);
+            doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 24), &[0.8, 0.4, 0.2, 1.0]);
             Ok(())
         })
         .unwrap();
@@ -627,7 +658,7 @@ fn legacy_cmyk_channel_clips_keep_their_tone_when_pasted_into_a_set_or_single_ch
         for depth in [8, 16, 32] {
             let mut s = setup("cmyk", depth);
             s.edit("inks", |doc, id| {
-                doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 24), &[0.2, 0.4, 0.6, 0.1, 0.65]);
+                doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 24), &[0.2, 0.4, 0.6, 0.1, 1.0]);
                 Ok(())
             })
             .unwrap();
@@ -648,6 +679,7 @@ fn cmyk_grayscale_clips_roundtrip_explicit_and_limited_paste_at_every_depth() {
         for (ei, explicit_copy) in [false, true].into_iter().enumerate() {
             let depth = [8, 16, 32][(ci + ei) % 3];
             let mut s = setup("cmyk", depth);
+            opaque(&mut s);
             s.execute("channel.target", json!({"channel":{"color":0}})).unwrap();
             let before = surface(&s);
             s.execute("edit.copy", if explicit_copy { json!({"target":{"color":0}}) } else { json!({}) }).unwrap();
@@ -1003,7 +1035,7 @@ fn singleton_copy_keeps_scalar_tone_for_alpha_and_mask_clipboard_consumers() {
                 s.edit("uniform", |doc, id| {
                     let surf = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
                     let mut value = vec![0.3; surf.channels()];
-                    *value.last_mut().unwrap() = 0.65;
+                    *value.last_mut().unwrap() = 1.0;
                     surf.fill_rect(Rect::new(0, 0, 32, 24), &value);
                     Ok(())
                 })
@@ -1041,7 +1073,9 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         ("path.fill", json!({"color":"#ffffff"})),
         ("path.stroke", json!({"size":9,"color":"#ffffff"})),
     ] {
-        let mut s = setup("rgb", 32);
+        // A 32-bit document refuses the Background Eraser (#11912) and Shadows/Highlights (#26564):
+        // they are checked at 16 bits.
+        let mut s = setup("rgb", if matches!(command, "paint.backgroundEraser" | "image.adjustments.shadowsHighlights") { 16 } else { 32 });
         let id = s.active().unwrap().active_layer.unwrap();
         let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
         let before = surface(&s);
@@ -1061,7 +1095,8 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
 
 #[test]
 fn the_background_eraser_resolves_a_named_layer_on_the_composite() {
-    let mut s = setup("rgb", 32);
+    // A 32-bit document refuses the Background Eraser (#11912): it is checked at 16 bits.
+    let mut s = setup("rgb", 16);
     let id = s.active().unwrap().active_layer.unwrap();
     let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
     let before = surface(&s);

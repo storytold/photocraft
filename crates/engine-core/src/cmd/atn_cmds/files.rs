@@ -49,16 +49,38 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let steps = imp.actions.iter().fold(0usize, |total, a| total.saturating_add(a.steps.len()));
     // The file names its set even when it holds no action (Photoshop saves an empty set): the list
     // keeps it as an empty folder, like one New Set made, and `replace` drops the set's actions.
+    // The function keys of the actions it replaces go with them, and the other actions keep theirs.
+    let before = s.actions().list.actions().to_vec();
     if replace {
-        // The function keys of the actions it replaces go with them.
-        let replaced: Vec<String> = s.actions().list.actions().iter().filter(|a| a.set.as_deref() == Some(imp.set.as_str())).map(|a| a.name.clone()).collect();
-        crate::actions_cmds::remove_shortcuts(s, replaced.iter().map(String::as_str));
+        // So do the renames the set's earlier load recorded (#11523).
+        s.actions_mut().load_renames.retain(|(set, _), _| set != &imp.set);
     }
+    // The file's own action names: a call by name alone to one of them means the file's action.
+    let own: std::collections::HashSet<String> = imp.actions.iter().map(|a| a.name.clone()).collect();
     let file = ActionsFile::new(imp.actions, vec![imp.set.clone()]);
-    // Play, Conditional, Batch and Create Droplet steps call actions by name: follow the renames in
-    // the actions just loaded, each target looked up once by the name the file gave it.
+    // Play, Conditional, Batch and Create Droplet steps call actions by name. Names are kept on a
+    // load and may repeat across sets (#26172), so a call to an action of the file names the set
+    // it is loaded as: it keeps reaching that action where another set has one of the same name.
+    let names_own = |params: &Value, key: &str| params.get(key).and_then(Value::as_str).is_some_and(|name| own.contains(name));
     let merged = s.actions_mut().list.merge_file(file, replace, |step, renames| {
         let (id, params) = (step.command.as_str(), &mut step.params);
+        if id == "actions.conditional" {
+            for (branch, field) in [("then", "thenSet"), ("else", "elseSet")] {
+                let scope = crate::actions_edit_cmds::conditional_scope(params, branch);
+                if scope.is_some() {
+                    if scope.and_then(Value::as_str) != Some(original_set.as_str()) {
+                        continue;
+                    }
+                    params[field] = json!(imp.set);
+                } else if names_own(params, branch) {
+                    params[field] = json!(imp.set);
+                }
+                if let Some(to) = params.get(branch).and_then(Value::as_str).and_then(|name| renamed_to(renames, name)) {
+                    params[branch] = json!(to);
+                }
+            }
+            return;
+        }
         // A qualified Batch or Create Droplet reference belongs to the file's original set, not
         // to a foreign set which happens to have the destination override's name.
         let by_set = matches!(id, "file.automate.batch" | "file.automate.createDroplet");
@@ -66,10 +88,22 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
             params["set"] = json!(imp.set);
         } else if by_set && params.get("set").is_some_and(|set| !set.is_null()) {
             return;
+        } else if by_set && params.get("steps").is_none() && names_own(params, "action") {
+            params["set"] = json!(imp.set);
+        }
+        if id == "actions.play" {
+            // A qualifier the importer kept for a child its own set lacks names this import's
+            // set, which a `set` override renamed.
+            if params.get("set").and_then(Value::as_str) == Some(original_set.as_str()) {
+                params["set"] = json!(imp.set);
+            }
+            bind_play_target(params, renames);
+            if params.get("set").is_none_or(Value::is_null) && names_own(params, "action") {
+                params["set"] = json!(imp.set);
+            }
+            return;
         }
         let keys: &[&str] = match id {
-            "actions.play" => &["action"],
-            "actions.conditional" => &["then", "else"],
             "file.automate.batch" | "file.automate.createDroplet" => &["action"],
             _ => &[],
         };
@@ -79,33 +113,167 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     });
+    // This load is what renamed these children, so it is the one place that knows: record each so a
+    // later load can bind a call to the name the child carries now (#11523), and follow it for the
+    // calls already in the library that named a child of this set by the name the file gave it.
+    let mut renamed = std::collections::HashMap::new();
+    for (from, to) in &merged.renames {
+        renamed.entry(from.clone()).or_insert_with(|| to.clone());
+    }
+    for (from, to) in &renamed {
+        s.actions_mut().load_renames.insert((imp.set.clone(), from.clone()), to.clone());
+    }
+    retarget_renamed_calls(&mut s.actions_mut().list, &merged.added, &imp.set, &renamed);
+    let lost_targets = bind_cross_set_calls(s.actions_mut(), &merged.added, &imp.warnings);
+    imp.warnings.extend(lost_targets);
     // Actions an automation client loads keep its gate when the user plays them.
     if s.authorize.is_some() {
         for &index in &merged.added {
             s.actions_mut().list.set_automation(index, true).map_err(|e| crate::actions_cmds::list_error(cmd, e))?;
         }
     }
+    if replace {
+        // `merge_file` dropped the set's actions and kept the others in order.
+        let dropped: Vec<bool> = before.iter().map(|a| a.set.as_deref() == Some(imp.set.as_str())).collect();
+        crate::actions_cmds::rekey_play_shortcuts(s, &before, |row| {
+            (!dropped.get(row).copied().unwrap_or(true)).then(|| row - dropped[..row].iter().filter(|&&gone| gone).count())
+        });
+    }
     let names: Vec<String> = merged.added.iter().map(|&index| s.actions().list.actions()[index].name.clone()).collect();
-    // Keys go by the file's action order, so two actions the file gives one name keep their own.
-    let keys: Vec<(String, String)> = function_keys.into_iter().filter_map(|(index, key)| Some((names.get(index)?.clone(), key))).collect();
+    // Keys go by the file's action order, each to its own action's id, so two actions of one name
+    // keep their own keys (#26172).
+    let keys: Vec<(String, String, String)> = function_keys
+        .into_iter()
+        .filter_map(|(index, key)| {
+            let row = *merged.added.get(index)?;
+            Some((names.get(index)?.clone(), crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), row)?, key))
+        })
+        .collect();
     if !keys.is_empty() {
         s.edit_prefs(|prefs| {
-            for (name, key) in &keys {
+            for (_, id, key) in &keys {
                 // A function key belongs to one action.
                 prefs.shortcuts.retain(|k, v| !(k.starts_with(crate::actions_cmds::PLAY_SHORTCUT_PREFIX) && v == key));
-                prefs.shortcuts.insert(format!("{}{name}", crate::actions_cmds::PLAY_SHORTCUT_PREFIX), key.clone());
+                prefs.shortcuts.insert(id.clone(), key.clone());
             }
         });
     }
     Ok(json!({
         "set": imp.set,
         "actions": names,
+        "indices": merged.added,
         "steps": steps,
         "unsupported": imp.unsupported,
-        "functionKeys": keys.iter().map(|(n, k)| json!({"action": n, "key": k})).collect::<Vec<_>>(),
+        "functionKeys": keys.iter().map(|(n, _, k)| json!({"action": n, "key": k})).collect::<Vec<_>>(),
         "warnings": imp.warnings,
         "encoding": imp.encoding.as_deref().unwrap_or("UTF-8"),
     }))
+}
+
+/// The Play calls qualified with another action set that the load just added (the steps of the
+/// actions at `added`), bound to the child they name, and a warning for each one the session cannot
+/// answer, so it is heard of when the file loads rather than only when playback refuses to guess
+/// (#11523). The two reasons read differently: a set the session has not loaded asks for that set,
+/// while a loaded set without that child asks about the call. A `HashSet` beside the ordered list
+/// keeps the deduplication linear when a big library repeats one lost target; `known` are the
+/// warnings the import already has.
+fn bind_cross_set_calls(actions: &mut crate::actions_cmds::ActionState, added: &[usize], known: &[String]) -> Vec<String> {
+    let mut calls = Vec::new();
+    for &at in added {
+        let Some(a) = actions.list.action(at) else { continue };
+        for (step_at, step) in a.steps.iter().enumerate() {
+            let (Some(child), Some(set)) = (step.params.get("action").and_then(Value::as_str), step.params.get("set").and_then(Value::as_str)) else {
+                continue;
+            };
+            if step.command == "actions.play" && !child.is_empty() && !set.is_empty() {
+                calls.push((at, step_at, a.name.clone(), child.to_owned(), set.to_owned()));
+            }
+        }
+    }
+    let mut seen: std::collections::HashSet<String> = known.iter().cloned().collect();
+    let mut lost_targets = Vec::new();
+    for (at, step_at, caller, child, set) in calls {
+        if crate::actions_cmds::qualified_target(actions.list.actions(), &child, &set).is_some() {
+            continue;
+        }
+        // A child an earlier load renamed is named by what that load recorded, never by a guess
+        // from the spelling of a name.
+        if let Some(loaded) = actions.load_renames.get(&(set.clone(), child.clone())).cloned()
+            && crate::actions_cmds::qualified_target(actions.list.actions(), &loaded, &set).is_some()
+        {
+            set_play_target(&mut actions.list, at, step_at, &loaded);
+            continue;
+        }
+        let holds_set = actions.list.actions().iter().any(|a| a.set.as_deref() == Some(set.as_str())) || actions.list.sets().contains(&set.as_str());
+        let warning = if holds_set {
+            format!("`{caller}` plays `{child}`, which set `{set}` does not hold; playback will report that action rather than guess another set's")
+        } else {
+            format!("`{caller}` plays `{child}` in set `{set}`, which is not loaded; load that set before playing it")
+        };
+        if seen.insert(warning.clone()) {
+            lost_targets.push(warning);
+        }
+    }
+    lost_targets
+}
+
+/// Calls already in the library (every action but the ones at `added`) that name a child of `set`
+/// by the name its file gave it, which this load renamed (`renamed`: file name to loaded name),
+/// follow the rename. A child of that name the set still holds keeps its calls (#11523).
+fn retarget_renamed_calls(list: &mut crate::actions_cmds::ActionList, added: &[usize], set: &str, renamed: &std::collections::HashMap<String, String>) {
+    if renamed.is_empty() {
+        return;
+    }
+    let holds = |list: &crate::actions_cmds::ActionList, name: &str| list.actions().iter().any(|a| a.set.as_deref() == Some(set) && a.name == name);
+    let mut retargeted = Vec::new();
+    for (at, a) in list.actions().iter().enumerate() {
+        if added.contains(&at) {
+            continue;
+        }
+        for (step_at, step) in a.steps.iter().enumerate() {
+            if step.command != "actions.play" || step.params.get("set").and_then(Value::as_str) != Some(set) {
+                continue;
+            }
+            let Some(to) = step.params.get("action").and_then(Value::as_str).filter(|name| !holds(list, name)).and_then(|name| renamed.get(name)) else {
+                continue;
+            };
+            retargeted.push((at, step_at, to.clone()));
+        }
+    }
+    for (at, step_at, to) in retargeted {
+        set_play_target(list, at, step_at, &to);
+    }
+}
+
+/// Point the Play step `step_at` of action `at` at the action named `to`.
+fn set_play_target(list: &mut crate::actions_cmds::ActionList, at: usize, step_at: usize, to: &str) {
+    let Some(mut step) = list.action(at).and_then(|a| a.steps.get(step_at)).cloned() else { return };
+    step.params["action"] = json!(to);
+    // The indices come from the list just read, so the step is there.
+    let _ = list.replace_step(at, step_at, step);
+}
+
+/// An imported Play step that names an action set other than the file's own keeps its target.
+///
+/// Photoshop records a Play Action target as a child name *and* the action set holding it, and
+/// `convert_action` already dropped a qualifier naming the file's own set, so what is left points
+/// across sets and must survive the load: `actions.play` resolves it against that set and its
+/// child, so the action of that name in another set can no longer be played instead (#11523).
+/// [`bind_cross_set_calls`] checks it once the file is in. A call by name alone follows this load's
+/// renames of the child, as it always did (#6806).
+fn bind_play_target(params: &mut Value, renames: &[(String, String)]) {
+    let Some(object) = params.as_object_mut() else { return };
+    match object.get("set") {
+        Some(Value::String(set)) if !set.is_empty() => return,
+        Some(Value::Null) | Some(Value::String(_)) | None => {}
+        Some(_) => {
+            // A qualifier that is not a set name carries no target: keep the plain call.
+            object.remove("set");
+        }
+    }
+    if let Some(to) = object.get("action").and_then(Value::as_str).and_then(|name| renamed_to(renames, name)).cloned() {
+        object.insert("action".into(), Value::String(to));
+    }
 }
 
 pub(super) fn save(s: &mut Session, p: &Value) -> Result<Value> {
@@ -142,8 +310,19 @@ pub(super) fn save(s: &mut Session, p: &Value) -> Result<Value> {
         (DEFAULT_SET.to_string(), s.actions().list.actions().iter().collect())
     };
     let names: Vec<String> = actions.iter().map(|a| a.name.clone()).collect();
-    let keys: Vec<(String, String)> =
-        s.prefs().shortcuts.iter().filter_map(|(k, v)| k.strip_prefix(crate::actions_cmds::PLAY_SHORTCUT_PREFIX).map(|n| (n.to_string(), v.clone()))).collect();
+    // Each action's own function key, found by its row: two actions of one name have their own.
+    let library = s.actions().list.actions();
+    let keys: Vec<(usize, String)> = actions
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &action)| {
+            let row = library.iter().position(|each| std::ptr::eq(each, action))?;
+            let id = crate::actions_cmds::play_shortcut_id(library, row)?;
+            Some((at, s.prefs().shortcuts.get(&id)?.clone()))
+        })
+        .collect();
+    let actions = qualify_external_calls(&actions, s.actions().list.actions());
+    let actions: Vec<&Action> = actions.iter().collect();
     let (bytes, skipped) = export(&set, &actions, &keys, skip).map_err(|e| bad(cmd, e))?;
     let steps: usize = actions.iter().map(|a| a.steps.len()).sum::<usize>().saturating_sub(skipped.len());
     let mut out = json!({"set": set, "actions": names, "steps": steps, "bytes": bytes.len(), "skipped": skipped});
@@ -158,6 +337,34 @@ pub(super) fn save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(cmd, "`path` must be a non-empty string")),
     }
     Ok(out)
+}
+
+/// A bare Play call to an action this file does not hold, written with the set that action is in.
+/// The `.atn` names every call's set, and Save Actions writes the file's own set beside a call that
+/// names none; a load reads that as a call into the file's set, which does not hold the child, so the
+/// call would fail after Save and Load Actions (#11523). Named with its real set, it reaches the same
+/// action once that set is loaded too. A call to an action with no set, or to none, is left as it is.
+fn qualify_external_calls(actions: &[&Action], library: &[Action]) -> Vec<Action> {
+    let exported: std::collections::HashSet<&str> = actions.iter().map(|a| a.name.as_str()).collect();
+    actions
+        .iter()
+        .map(|&action| {
+            let mut action = action.clone();
+            for step in &mut action.steps {
+                if step.command != "actions.play" || step.params.get("set").is_some_and(|set| !set.is_null()) {
+                    continue;
+                }
+                let Some(name) = step.params.get("action").and_then(Value::as_str) else { continue };
+                if exported.contains(name) {
+                    continue;
+                }
+                if let Some(set) = library.iter().find(|target| target.name == name).and_then(|target| target.set.clone()) {
+                    step.params["set"] = json!(set);
+                }
+            }
+            action
+        })
+        .collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

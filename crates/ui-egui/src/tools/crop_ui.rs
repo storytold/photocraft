@@ -64,16 +64,18 @@ pub(crate) fn delete_forced(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| photocraft_engine::image_cmds::crop_deletes_always(st.doc.mode))
 }
 
-/// Why the Fill select's Content-Aware Fill entry is greyed, `None` while it can be picked (#17686): it synthesises
-/// pixels on a plain pixel layer, or on the Background when that is the only layer. Any other active layer (a smart
-/// object, a shape, type or adjustment layer), or the Background with other layers, greys it. `None` without a
-/// document or an active layer and with several layers selected (not measured), which keep the entry as it is.
+/// Why the Fill select's Content-Aware Fill entry is greyed, `None` while it can be picked (#17686): it needs exactly
+/// one selected layer (#28492), and that layer is a plain pixel layer, or the Background when that is the only layer.
+/// Any other layer (a smart object, a shape, type or adjustment layer), the Background with other layers, several
+/// selected layers of any kind or no selected layer greys it. `None` without a document, which keeps the entry as it is.
 pub(crate) fn content_aware_unavailable(app: &PhotocraftApp) -> Option<String> {
     let st = app.session.active()?;
     if st.selected_layers().len() > 1 {
-        return None;
+        return Some("Content-Aware Fill is unavailable with more than one layer selected".to_string());
     }
-    let layer = st.doc.layer(st.active_layer()?)?;
+    let Some(layer) = st.active_layer().and_then(|id| st.doc.layer(id)) else {
+        return Some("Content-Aware Fill is unavailable with no layer selected".to_string());
+    };
     if !matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) {
         let kind = layer.content.kind_name().to_lowercase();
         return Some(format!("Content-Aware Fill is unavailable with {} {kind} layer active", layer.content.article()));
@@ -103,7 +105,10 @@ pub(crate) fn document(app: &PhotocraftApp) -> Option<CropDocument> {
     let selection = st.doc.selection.as_ref().map(|s| s.content_bounds().intersect(&canvas)).filter(|b| !b.is_empty());
     let bounds = selection.map(|b| Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)));
     let size = Size::new(f64::from(st.doc.size.width), f64::from(st.doc.size.height));
-    Some(CropDocument::new(CropDocKey::new(st.doc.id.0), size, f64::from(st.doc.resolution_dpi)).selection(bounds).upright(upright(app)))
+    // The Units preferences' column size: W and H then also take Columns (#16812).
+    let units = &app.session.prefs().units_and_rulers;
+    let columns = craft::ui::runtime::env::ColumnSize::new(units.column_width, units.gutter);
+    Some(CropDocument::new(CropDocKey::new(st.doc.id.0), size, f64::from(st.doc.resolution_dpi)).selection(bounds).upright(upright(app)).column_size(columns))
 }
 
 /// The active document cannot be turned (a Bitmap document, #17678): `image.crop` refuses an angle there as Image
@@ -147,6 +152,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp) -> bool {
     let Some(document) = document(app) else { return false };
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.apply(&settings, &document, &units);
+    let event = event.or_else(|| default_trim_frame(app).map(|frame| CropEvent::Apply(CropCommit::new(frame, &settings, &document, &units))));
     handle_event(app, event)
 }
 
@@ -308,6 +314,62 @@ pub(crate) fn straightening(app: &PhotocraftApp) -> bool {
     app.canvas_tools.crop.tool.straighten_armed() || app.canvas_tools.crop.tool.session().straighten().on()
 }
 
+/// The untouched canvas may be explicitly applied to delete pixels lying outside it.
+/// It is still a default frame, so leaving the tool never commits it.
+pub(super) fn default_trim_frame(app: &PhotocraftApp) -> Option<CropBox> {
+    use craft::draw::ui::crop::CropRatio;
+
+    let settings = &app.ui.tool_options.crop;
+    let tool = &app.canvas_tools.crop.tool;
+    let session = tool.session();
+    if app.ui.tool != Tool::Crop
+        || !(settings.delete_pixels || delete_forced(app))
+        || settings.ratio != CropRatio::Free
+        || !session.is_default()
+        || session.from_selection()
+        || session.dismissed()
+        || tool.dragging()
+        || tool.straighten_armed()
+    {
+        return None;
+    }
+    let st = app.session.active()?;
+    let canvas = st.doc.bounds();
+    let frame = tool.frame()?;
+    let full = Rect::new(0.0, 0.0, f64::from(canvas.width()), f64::from(canvas.height()));
+    if frame.angle != 0.0 || frame.rect != full {
+        return None;
+    }
+
+    // The options bar can ask several times per pass. Scan only when the document changes.
+    let key = egui::Id::unique("crop-default-has-outside-pixels");
+    let stamp = (st.doc.id, st.revision);
+    let cached = app.ctx().data(|d| d.get_temp::<((photocraft_doc::DocId, u64), bool)>(key)).filter(|(cached, _)| *cached == stamp);
+    let outside = cached.map(|(_, outside)| outside).unwrap_or_else(|| {
+        let clips = |surface: &photocraft_raster::Surface| {
+            let bounds = photocraft_compose::bounds::content_bounds(surface);
+            !bounds.is_empty() && !canvas.contains_rect(&bounds)
+        };
+        // These are the surfaces cropped by image.crop with Delete Cropped Pixels enabled.
+        let outside = st.doc.walk().into_iter().any(|(_, _, layer)| {
+            matches!(&layer.content, photocraft_doc::LayerContent::Raster(surface) if clips(surface))
+                || layer.fill_cache.as_ref().is_some_and(|cache| clips(&cache.surface))
+                || layer.video.as_ref().is_some_and(|video| video.frames.iter().chain(video.original_frames.iter().flatten()).any(clips))
+        });
+        app.ctx().data_mut(|d| d.insert_temp(key, (stamp, outside)));
+        outside
+    });
+    if outside { frame_on_document(session, stamp.0) } else { None }
+}
+
+fn frame_on_document(session: &craft::draw::ui::crop::CropSession, doc: photocraft_doc::DocId) -> Option<CropBox> {
+    // The SDK's owner check drops stale frames. Check a copy so the UI does not change tool state
+    // if a document switch occurs before the canvas pass updates the frame.
+    let mut session = session.clone();
+    let _ = session.for_document(CropDocKey::new(doc.0));
+    session.frame()
+}
+
 /// The frame after the last pass.
 pub fn frame(app: &PhotocraftApp) -> Option<CropBox> {
     app.canvas_tools.crop.tool.frame()
@@ -435,6 +497,7 @@ pub(crate) fn available_while_pending(id: &str) -> bool {
             | "edit.toggleLastState"
             | "edit.search"
             | "image.crop"
+            | "updates.status"
     )
 }
 
@@ -446,6 +509,9 @@ pub(crate) fn set_shield_color(app: &mut PhotocraftApp, hex: &str) -> Result<(),
     shield.color = ShieldColor::Custom;
     Ok(())
 }
+
+#[cfg(test)]
+mod default_canvas_trim_tests;
 
 #[cfg(test)]
 mod tests;
