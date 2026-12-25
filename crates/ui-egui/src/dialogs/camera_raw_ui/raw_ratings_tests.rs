@@ -297,7 +297,12 @@ fn the_status_line_still_says_what_done_could_not_keep_once_the_dialog_is_back()
     let [second, third] = ["IMG_0101.cr2", "IMG_0102.cr2"].map(|name| dir.join(name).to_string_lossy().into_owned());
     std::fs::write(&second, &dng).unwrap();
     std::fs::write(&third, &dng).unwrap();
-    std::fs::write(sidecar_path(&third), LIGHTROOM_SIDECAR).unwrap();
+    // The starting settings of the one that stays (Auto's) can't be saved.
+    app.run("prefs.set", json!({"values": {"rawDefaults.applyAutoTone": true}})).unwrap();
+    let full = sidecar_path(&third);
+    app.services.write_new = Some(Box::new(
+        move |p: &str, b: &[u8]| if p == full { Err("synthetic full disk".to_string()) } else { std::fs::write(p, b).map_err(|e| e.to_string()) },
+    ));
     let refused = third.clone();
     app.services.trash = Some(Box::new(move |path: &str| if path == refused { Err("synthetic refusal".to_string()) } else { Ok(()) }));
     for path in [&first, &second, &third] {
@@ -309,7 +314,7 @@ fn the_status_line_still_says_what_done_could_not_keep_once_the_dialog_is_back()
     for _ in 0..3 {
         frame(&mut app);
     }
-    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20, "markedForDeletion": true}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
     assert!(done(&mut app, &ctx).is_err());
     let said = app.ui.status.clone();
     assert!(said.contains("could not be saved") && said.contains("Moved IMG_0101.cr2 to the trash"), "{said}");
