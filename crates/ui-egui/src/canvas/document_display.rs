@@ -587,11 +587,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
-        if primary && app.session.active_index() == Some(idx) {
-            let canvas = super::compare_split::CompareCanvas { rect: body.rect, view: &space.view, output, label: &label, grid: checker.is_some() };
-            let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
-            super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
-        }
+        let canvas = super::compare_split::CompareCanvas { rect: body.rect, view: &space.view, output, label: &label, grid: checker.is_some() };
+        let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
+        compare_with_original(app, ui, primary.then_some(idx), &canvas, &frame);
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
@@ -1150,6 +1148,14 @@ mod perspective_crop_tiled_panes_tests;
 /// The colour of the canvas border under Preferences › Interface › Border: Line, in every theme: black, as measured in
 /// the reference application.
 const LINE_BORDER_COLOR: Color32 = Color32::BLACK;
+
+/// View › Compare with Original over the canvas of document `idx`, while that is the active one. `None`: this is not
+/// the document's own canvas.
+fn compare_with_original(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: Option<usize>, canvas: &super::compare_split::CompareCanvas<'_>, frame: &Frame<'_>) {
+    if idx.is_some() && app.session.active_index() == idx {
+        super::compare_split::show(app, ui, canvas, |display| frame.apply(display));
+    }
+}
 
 /// How the document's picture sits on the canvas: the transparency checkerboard under it, its edge, where a reduced or
 /// size-changing picture lies, the pixels past it Crop previews, and View › Pattern Preview's copies around it.

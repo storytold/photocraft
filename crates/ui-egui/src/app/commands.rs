@@ -580,11 +580,9 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
                 self.sync_views();
-                if id == "document.activate" {
+                if let Some(before) = &before_activation {
                     // Switching back before the next frame must not bring the comparison back.
                     crate::canvas::compare_split::settle(self);
-                }
-                if let Some(before) = &before_activation {
                     crate::view_cmds::limit_activated_tab(self, before);
                 }
                 self.tell_side_results(id, reply);
