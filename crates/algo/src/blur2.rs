@@ -389,15 +389,25 @@ pub(crate) struct LensSpec<'a> {
     pub mono: bool,
     pub seed: u32,
     pub depth_map: Option<&'a Image>,
+    /// How much of each pixel of the source window is selected. Only the selected pixels are mixed (#30684).
+    pub selected: Option<&'a Image>,
 }
 
 /// Depth levels the per-pixel iris radius is interpolated between.
 const LENS_LEVELS: usize = 8;
 
+/// The iris's half width in pixels for the dialog's Radius. Fitted to the edges and the block measured for #30681: it is
+/// 0.55 of the value from 15 on and falls faster below, so that 1 to 3 change nothing.
+pub(crate) fn iris_radius(radius: f32) -> f32 {
+    let radius = radius.clamp(0.0, 100.0);
+    (0.555 * radius).min(0.64 * radius - 1.31).max(0.0)
+}
+
 /// Lens Blur: an iris-shaped (polygon → circle by curvature) bokeh kernel,
 /// with highlights above the threshold brightened first so they bloom into
 /// iris shapes. With a depth map the iris radius grows with distance from
-/// the focal plane. Finally optional noise restores grain.
+/// the focal plane. Transparent pixels are mixed in as white (#30687).
+/// Finally optional noise restores grain.
 pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
@@ -406,13 +416,15 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
     let rmax = spec.radius.clamp(0.0, 100.0);
     let blades = spec.blades.clamp(3, 8);
     let curv = spec.curvature.clamp(0.0, 100.0) / 100.0;
-    let rot = spec.rotation.to_radians();
+    // The measured ramp over an edge is that of a hexagon with corners on the left and right. The other shapes were not
+    // measured and keep a corner at the top.
+    let rot = spec.rotation.to_radians() - if blades == 6 { 0.0 } else { PI / 2.0 };
     let iris = move |u: f32, v: f32| {
         let rho = (u * u + v * v).sqrt();
-        let pr = polygon_radius(v.atan2(u), blades, rot - PI / 2.0);
+        let pr = polygon_radius(v.atan2(u), blades, rot);
         rho <= pr + (1.0 - pr) * curv
     };
-    let levels: Vec<Spans> = (0..=LENS_LEVELS).map(|k| Spans::new(rmax * k as f32 / LENS_LEVELS as f32, iris)).collect();
+    let levels: Vec<Spans> = (0..=LENS_LEVELS).map(|k| Spans::new(iris_radius(rmax * k as f32 / LENS_LEVELS as f32), iris)).collect();
     // Specular highlight boost before blurring.
     let mut p = premul_window(src, win, ctx.alpha);
     let boost = spec.brightness.clamp(0.0, 100.0) / 100.0 * 4.0;
@@ -435,7 +447,33 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
             }
         }
     }
+    if ctx.alpha {
+        let white = native(ctx, [1.0; 4]);
+        for px in p.chunks_exact_mut(n) {
+            let clear = 1.0 - px[n - 1];
+            for (v, w) in px[..n - 1].iter_mut().zip(&white) {
+                *v += clear * w;
+            }
+        }
+    }
+    let selected = spec.selected.map(|sel| {
+        let share: Vec<f32> = (0..ww * wh).map(|i| sel.data.get(i * sel.ch).map_or(0.0, |v| v.clamp(0.0, 1.0))).collect();
+        for (px, share) in p.chunks_exact_mut(n).zip(&share) {
+            px.iter_mut().for_each(|v| *v *= share);
+        }
+        Prefix::new(&share, ww, wh, 1)
+    });
     let pre = Prefix::new(&p, ww, wh, n);
+    // The mean under the iris at `(x, y)`; `None` where none of it is selected.
+    let mean = |iris: &Spans, x: i32, y: i32| {
+        let (mut acc, mut share) = ([0.0f64; MAXC], [1.0f64]);
+        pre.mean(iris, x, y, &mut acc);
+        if let Some(selected) = &selected {
+            selected.mean(iris, x, y, &mut share);
+            acc.iter_mut().for_each(|v| *v /= share[0]);
+        }
+        (share[0] > 1e-9).then_some(acc)
+    };
     let depth_at = |x: i32, y: i32| -> Option<f32> {
         let d = match spec.depth {
             DepthSource::None => return None,
@@ -451,8 +489,6 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
     };
     let focal = spec.focal.clamp(0.0, 255.0) / 255.0;
     let amount = spec.noise.clamp(0.0, 100.0) / 100.0 * 0.25;
-    let mut acc = [0.0f64; MAXC];
-    let mut acc2 = [0.0f64; MAXC];
     let mut px = [0.0f32; MAXC];
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
     for y in out.y0..out.y1 {
@@ -464,17 +500,25 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
             };
             let lo = level.floor() as usize;
             let f = level - lo as f32;
-            pre.mean(&levels[lo], wx, wy, &mut acc);
-            if f > 1e-4 && lo < LENS_LEVELS {
-                pre.mean(&levels[lo + 1], wx, wy, &mut acc2);
-                for c in 0..n {
-                    acc[c] += (acc2[c] - acc[c]) * f as f64;
+            let Some(mut acc) = mean(&levels[lo], wx, wy) else {
+                // Not selected, so the pixel stays as it is.
+                res.extend((0..n).map(|c| src.get(x, y, c)));
+                continue;
+            };
+            if f > 1e-4
+                && lo < LENS_LEVELS
+                && let Some(next) = mean(&levels[lo + 1], wx, wy)
+            {
+                for (a, b) in acc.iter_mut().zip(next) {
+                    *a += (b - *a) * f as f64;
                 }
             }
             for c in 0..n {
                 px[c] = acc[c] as f32;
             }
-            unpremul_px(&mut px[..n], ctx.alpha);
+            if ctx.alpha && px[n - 1] <= 1e-7 {
+                px[..n].fill(0.0);
+            }
             if amount > 0.0 && (!ctx.alpha || px[n - 1] > 0.0) {
                 for (c, v) in px.iter_mut().enumerate().take(cc) {
                     let ch = if spec.mono { 0 } else { c as u32 };

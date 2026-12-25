@@ -856,7 +856,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::ReduceNoise { .. } => r(denoise::reach()),
         // The kernels clamp the radius to 100 px: size the source window by what they use.
         FilterParams::SmartBlur { radius, .. } => r(radius.min(100.0)),
-        FilterParams::LensBlur { radius, .. } => r(radius.min(100.0)),
+        FilterParams::LensBlur { radius, .. } => r(blur2::iris_radius(*radius)),
         FilterParams::ShapeBlur { radius, .. } | FilterParams::CustomShapeBlur { radius, .. } => r(shape_blur::radius(*radius)),
         FilterParams::TiltShift { blur, .. } => r(gallery::reach(*blur)),
         FilterParams::IrisBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
@@ -891,6 +891,48 @@ pub struct Ctx {
     pub mode: ColorMode,
     /// Whether the last channel is alpha.
     pub alpha: bool,
+}
+
+/// Lens Blur with `params`, mixing only what `selected` covers of the window `src` (all of it without one).
+fn lens_blur(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, selected: Option<&Image>) -> Vec<f32> {
+    let FilterParams::LensBlur {
+        radius,
+        blades,
+        curvature,
+        rotation,
+        depth,
+        focal_distance: focal,
+        invert_depth: invert,
+        brightness,
+        threshold,
+        noise,
+        distribution,
+        monochromatic: mono,
+        seed,
+        ref depth_map,
+    } = *params
+    else {
+        return Vec::new();
+    };
+    let depth_map = depth_map.as_deref();
+    let spec = blur2::LensSpec {
+        radius,
+        blades,
+        curvature,
+        rotation,
+        depth,
+        focal,
+        invert,
+        brightness,
+        threshold,
+        noise,
+        distribution,
+        mono,
+        seed,
+        depth_map,
+        selected,
+    };
+    blur2::lens_blur(src, out, ctx, &spec)
 }
 
 /// Runs the filter kernel for `out` from `src` (which covers `out` grown by
@@ -1022,42 +1064,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             },
         ),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
-        FilterParams::LensBlur {
-            radius,
-            blades,
-            curvature,
-            rotation,
-            depth,
-            focal_distance,
-            invert_depth,
-            brightness,
-            threshold,
-            noise,
-            distribution,
-            monochromatic,
-            seed,
-            depth_map,
-        } => blur2::lens_blur(
-            src,
-            out,
-            ctx,
-            &blur2::LensSpec {
-                radius: *radius,
-                blades: *blades,
-                curvature: *curvature,
-                rotation: *rotation,
-                depth: *depth,
-                focal: *focal_distance,
-                invert: *invert_depth,
-                brightness: *brightness,
-                threshold: *threshold,
-                noise: *noise,
-                distribution: *distribution,
-                mono: *monochromatic,
-                seed: *seed,
-                depth_map: depth_map.as_deref(),
-            },
-        ),
+        FilterParams::LensBlur { .. } => lens_blur(params, src, out, ctx, None),
         FilterParams::ShapeBlur { radius, shape } => blur2::shape_blur(src, out, ctx, *radius, *shape),
         FilterParams::CustomShapeBlur { radius, kernel } => kernel
             .as_ref()
@@ -1652,6 +1659,10 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
+                FilterParams::LensBlur { .. } => {
+                    let selected = selection.map(|sel| extent.map_or_else(|| Image::read(sel, src.rect), |e| Image::read_clamped(sel, src.rect, e)));
+                    Some(lens_blur(params, src, *t, &ctx, selected.as_ref()))
+                }
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
@@ -1954,6 +1965,12 @@ mod custom_zero_matrix_tests;
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod lens_blur_radius_tests;
+#[cfg(test)]
+mod lens_blur_selection_tests;
+#[cfg(test)]
+mod lens_blur_transparency_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]

@@ -640,7 +640,8 @@ fn shaped_blurs_spread_a_point_into_the_shape() {
     let lb = run(
         &s,
         &FilterParams::LensBlur {
-            radius: 6.0,
+            // The iris reaches 6 px from its middle.
+            radius: 12.0,
             blades: 3,
             curvature: 0.0,
             rotation: 0.0,

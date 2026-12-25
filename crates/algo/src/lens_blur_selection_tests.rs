@@ -1,0 +1,46 @@
+//! #30684: with a selection Lens Blur mixes only the selected pixels.
+
+use super::lens_blur_radius_tests::{CANVAS, halves, lens, middle_row};
+use super::*;
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+
+/// A selection with the coverage `share(x)` in every row.
+fn selection(share: impl Fn(i32) -> f32) -> Surface {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    let row: Vec<f32> = (CANVAS.x0..CANVAS.x1).map(share).collect();
+    s.write_region(CANVAS, &row.repeat(CANVAS.height() as usize));
+    s
+}
+
+fn blurred(s: &Surface, sel: Option<&Surface>) -> Vec<i32> {
+    middle_row(&apply_in(s, &lens(15.0), CANVAS, CANVAS, sel, CANVAS))
+}
+
+#[test]
+fn nothing_from_outside_the_selection_gets_in() {
+    let before = middle_row(&halves());
+    for half in [0..100, 100..200] {
+        let sel = selection(|x| f32::from(u8::from(half.contains(&x))));
+        assert_eq!(blurred(&halves(), Some(&sel)), before, "{half:?} selected");
+    }
+}
+
+#[test]
+fn an_edge_well_inside_the_selection_blurs_as_without_one() {
+    let free = blurred(&halves(), None);
+    let sel = selection(|x| f32::from(u8::from((60..140).contains(&x))));
+    assert_eq!(blurred(&halves(), Some(&sel)), free);
+    // The edge of the canvas counts as selected as far as the pixels on it are.
+    assert_eq!(blurred(&halves(), Some(&selection(|_| 1.0))), free);
+}
+
+#[test]
+fn a_feathered_selection_leaves_no_seam() {
+    let feathered = selection(|x| ((x - 80) as f32 / 40.0).clamp(0.0, 1.0));
+    let row = blurred(&halves(), Some(&feathered));
+    assert!(row.is_sorted(), "{row:?}");
+    assert!((1..255).contains(&row[99]) && (1..255).contains(&row[100]), "both sides blur");
+    let mut gray = halves();
+    gray.fill_rect(CANVAS, &[128.0 / 255.0]);
+    assert!(blurred(&gray, Some(&feathered)).iter().all(|v| *v == 128));
+}
