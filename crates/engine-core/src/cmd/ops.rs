@@ -28,6 +28,42 @@ pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
     if dir > 0 { idx.saturating_add(1) >= len } else { idx <= floor }
 }
 
+/// Is layer `id` already as far as Bring to Front (`dir` positive) or Send to Back can take it?
+pub(crate) fn front_or_back_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
+    doc.path_of(id).is_some() && front_or_back_parent(doc, id, dir).is_none()
+}
+
+/// The path of the group Bring to Front or Send to Back puts layer `id` at the end of, empty for
+/// the document itself; `None` when it is at the end already. A layer goes to the end of its own
+/// group and from there one group further out with each use, an artboard counting as a group. A
+/// group goes to the end of the document at once (#27025). A frame keeps its image.
+fn front_or_back_parent(doc: &Document, id: LayerId, dir: i32) -> Option<photocraft_doc::LayerPath> {
+    let path = doc.path_of(id)?;
+    let (_, parent) = path.split_last()?;
+    let at_end = arrange_at_end(doc, id, dir);
+    let in_frame = doc.layer_at(parent).is_some_and(|g| crate::frame_cmds::frame_of(doc, g.id).is_some());
+    if parent.is_empty() || in_frame {
+        return (!at_end).then(|| parent.to_vec());
+    }
+    if doc.layer_at(&path).is_some_and(|l| l.frame.is_none() && matches!(l.content, LayerContent::Group(_))) {
+        return Some(Vec::new());
+    }
+    let out = parent.split_last().map_or(parent, |(_, out)| out);
+    Some(if at_end { out } else { parent }.to_vec())
+}
+
+/// Bring to Front (`dir` positive) or Send to Back of layer `id`, never below the Background.
+fn move_to_front_or_back(doc: &mut Document, id: LayerId, dir: i32) -> Result<()> {
+    let parent = front_or_back_parent(doc, id, dir).ok_or_else(|| EngineError::Other(ALREADY_THERE.into()))?;
+    let floor = usize::from(parent.is_empty() && crate::background_cmds::background_id(doc).is_some());
+    // `parent` holds the layer now, directly or deeper, so taking it out leaves the path valid.
+    let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    let list = if parent.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(&parent).and_then(Layer::children_mut) };
+    let list = list.ok_or(EngineError::NoLayer(id))?;
+    list.insert(if dir > 0 { list.len() } else { floor }, layer);
+    Ok(())
+}
+
 pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edited = s.edit(label, |doc, _| {
@@ -36,27 +72,15 @@ pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Re
         if bg == Some(id) {
             return Err(EngineError::Other("the Background layer can't be moved".into()));
         }
-        let steps = match delta {
-            i32::MAX => 10_000,
-            i32::MIN => -10_000,
-            d => d,
-        };
-        let dir = steps.signum();
+        let dir = delta.signum();
         let before = crate::clip_group::Before::read(doc, &[id]);
-        let mut moved = false;
-        for _ in 0..steps.abs() {
-            if !doc.shift(id, dir) {
-                break;
+        if matches!(delta, i32::MAX | i32::MIN) {
+            move_to_front_or_back(doc, id, dir)?;
+        } else {
+            let shifted = doc.shift(id, dir);
+            if !shifted || crate::background_cmds::keep_background_at_bottom(bg, doc).is_err() {
+                return Err(EngineError::Other("layer can't move further".into()));
             }
-            if crate::background_cmds::keep_background_at_bottom(bg, doc).is_err() {
-                doc.shift(id, -dir);
-                break;
-            }
-            moved = true;
-        }
-        if !moved {
-            let end = matches!(delta, i32::MAX | i32::MIN);
-            return Err(EngineError::Other(if end { ALREADY_THERE } else { "layer can't move further" }.into()));
         }
         crate::clip_group::settle(doc, &[id], &before, false);
         Ok(())

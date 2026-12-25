@@ -867,13 +867,16 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
 /// is already on top (#8453). The CLI's `run` and `batch` scripts skip these too (#8802).
 pub fn noop_step(s: &Session, id: &str, params: &Value) -> bool {
     let Some(d) = s.active() else { return false };
-    let dir = match id {
+    let (to_end, dir) = match id {
         "select.deselect" => return d.doc.selection.is_none(),
-        "layer.arrange.bringForward" | "layer.arrange.bringToFront" => 1,
-        "layer.arrange.sendBackward" | "layer.arrange.sendToBack" => -1,
+        "layer.arrange.bringForward" => (false, 1),
+        "layer.arrange.sendBackward" => (false, -1),
+        "layer.arrange.bringToFront" => (true, 1),
+        "layer.arrange.sendToBack" => (true, -1),
         _ => return false,
     };
-    crate::commands::layer_param(s, params).is_ok_and(|layer| super::ops::arrange_at_end(&d.doc, layer, dir))
+    let at_end = if to_end { super::ops::front_or_back_at_end } else { super::ops::arrange_at_end };
+    crate::commands::layer_param(s, params).is_ok_and(|layer| at_end(&d.doc, layer, dir))
 }
 
 pub const SAVE_CONTENTS: &str = "layer.smartObjects.saveContents";
