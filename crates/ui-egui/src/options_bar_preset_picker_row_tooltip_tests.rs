@@ -251,6 +251,42 @@ fn a_click_below_six_rows_in_a_remembered_larger_picker_deselects() {
     assert!(h.state().ui.tool_preset_picker && picker(&h).is_some(), "the picker stays open");
 }
 
+/// The rows carry thumbnails, so the scroll bar of a list capped at six rows runs down to the sixth thumbnail row's
+/// bottom, further than six plain rows: in a picker opened at a remembered larger size a click on the track there
+/// pages the list and clears nothing.
+#[test]
+fn a_click_on_the_scroll_bar_beside_the_sixth_row_of_a_remembered_larger_picker_keeps_the_selection() {
+    let mut h = crop_presets(14);
+    let at = row(&h, "Paged 01").expect("the first row").center();
+    click(&mut h, at);
+    let selected = |h: &H| h.state().ui.presets_ui.selected.get("toolPresets").cloned();
+    assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "the first row is selected");
+
+    let before = picker(&h).expect("the picker is open");
+    let grip = before.right_bottom() - egui::vec2(2.0, 2.0);
+    h.hover_at(grip);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        let to = if pressed { grip } else { grip + egui::vec2(0.0, 150.0) };
+        if !pressed {
+            h.event(egui::Event::PointerMoved(to));
+            h.run_steps(2);
+        }
+        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    crate::panels::options_bar::forget_tool_preset_picker_resized(&h.ctx);
+    h.run_steps(4);
+
+    let (list, _) = room_below_the_rows(&h, "Paged 06");
+    // The track runs along the list's end edge, down to the bottom of the sixth row; its thumb is at the start.
+    let sixth = row(&h, "Paged 06").expect("the sixth row").bottom();
+    click(&mut h, Pos2::new(list.right() - 2.0, sixth - 3.0));
+    assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "a click on the scroll bar keeps the selection");
+    assert!(h.state().ui.tool_preset_picker && picker(&h).is_some(), "the picker stays open");
+}
+
 /// A list that fits its room draws no scroll bar, so a click in the strip along its end edge below the rows is a click
 /// on the empty part.
 #[test]

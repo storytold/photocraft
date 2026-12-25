@@ -32,6 +32,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::{Anchor, Place, ResizeEdges};
 use craft::ui::contract::{Bind, Entry, MemoProps, Outcome as _, Props as _, SaveKey, Show as _, ShowContainer as _, SizeLimits, Trigger, clicked};
 use craft::ui::layout_components::Stack;
+use craft::ui::list::{ListRow, ThumbSize};
 use craft::ui::menu::Menu;
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetOutput, PresetRowMenu, PresetSource, PresetState, PresetView};
 use craft::ui::popover::Popover;
@@ -346,7 +347,9 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                 // The height the list's scroll bar spans from the top of the browser, if it draws one. Until the
                                 // user resizes the picker its list shows six rows and more presets scroll, whatever room the
                                 // browser has below them. After it, the list scrolls when its rows are taller than the browser.
-                                let row = StyleCx::of_env(ui.ctx(), &Env::of(ui)).item_row_height();
+                                // The rows carry a thumbnail (the browser draws a list's at the medium size, the zoom this
+                                // picker keeps), so they are as tall as the list lays out a row with one, not a plain row.
+                                let row = ListRow::row_height(&StyleCx::of_env(ui.ctx(), &Env::of(ui)), ThumbSize::Medium, false);
                                 let bar = if !resized {
                                     (presets.len() > usize::from(ROWS)).then_some(f32::from(ROWS) * row)
                                 } else {
