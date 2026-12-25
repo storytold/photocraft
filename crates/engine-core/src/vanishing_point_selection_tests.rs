@@ -1,12 +1,15 @@
 //! #32370: Vanishing Point changes only the selected pixels.
 
+use std::sync::Arc;
+
 use photocraft_doc::Layer;
-use photocraft_geom::Rect;
+use photocraft_geom::{Rect, TileCoord};
 use serde_json::{Value, json};
 
 use crate::Session;
 use crate::vp_cmds::{VP, visible_image};
 
+const CANVAS_LARGE: Rect = Rect { x0: 0, y0: 0, x1: 1536, y1: 1536 };
 const CANVAS: Rect = Rect { x0: 0, y0: 0, x1: 200, y1: 120 };
 
 /// A colour ramp to paint on, above the white background the paste takes its picture from.
@@ -79,4 +82,31 @@ fn a_paste_and_clone_strokes_stop_at_the_selection() {
         assert!(inside > 50 && outside > 50, "{edit}: it reaches both sides of the selection's edge: {inside}, {outside}");
         assert!(between > 0, "{edit}: a feathered selection fades the edge");
     }
+}
+
+#[test]
+fn a_stroke_across_a_large_canvas_leaves_the_tiles_between_its_dabs_alone() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1536, "height": 1536})).unwrap();
+    s.edit("ramp", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for x in 0..1536 {
+            surface.fill_rect(Rect::new(x, 0, x + 1, 1536), &[x as f32 / 1536.0, 0.2, (x % 5) as f32 / 5.0, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    let layer = |s: &Session| {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).and_then(Layer::surface).unwrap().clone()
+    };
+    let before = layer(&s);
+    let planes = json!([{"corners": [[5, 5], [1530, 5], [1530, 1530], [5, 1530]]}]);
+    // One stroke, a dab in each of two opposite corners.
+    let stroke = json!([{"source": [140, 100], "points": [[100, 100], [1400, 1400]], "size": 20}]);
+    s.execute(VP, json!({"planes": planes, "clone": stroke})).unwrap();
+    let after = layer(&s);
+    let changed: Vec<TileCoord> = CANVAS_LARGE.tiles().filter(|t| !Arc::ptr_eq(before.tile(*t).unwrap(), after.tile(*t).unwrap())).collect();
+    assert_eq!(changed, [TileCoord::containing(100, 100), TileCoord::containing(1400, 1400)]);
 }

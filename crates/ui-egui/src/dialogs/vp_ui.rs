@@ -291,10 +291,7 @@ impl Preview {
                 Some(stroke) => {
                     let (_, a) = clone_dabs_from(&sc, stroke, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas));
                     let a = a.intersect(&canvas);
-                    if !a.is_empty() {
-                        surface.write_region(a, &stroke.read_region(a));
-                        keep_unselected(surface, source, a, selection);
-                    }
+                    keep_unselected(surface, stroke, source, a, selection);
                     a
                 }
                 None => clone_dabs_from(&sc, surface, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas)).1,
