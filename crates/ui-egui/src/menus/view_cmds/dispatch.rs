@@ -96,11 +96,13 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// View items the reference application greys with no document open: Rulers, Flip Horizontal, Pattern Preview, Extras
-/// and Pixel Aspect Ratio with its submenu (#19551). Show, Snap, Snap To and Guides keep their no-document state.
+/// and Pixel Aspect Ratio with its submenu (#19551), and Snap (#32394). Show, Snap To and Guides keep their no-document
+/// state.
 pub fn needs_document(id: &str) -> bool {
     matches!(
         id,
         "view.rulers"
+            | "view.snap"
             | "view.extras"
             | "view.flipHorizontal"
             | "view.patternPreview"
