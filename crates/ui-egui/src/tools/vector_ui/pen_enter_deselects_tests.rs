@@ -1,6 +1,6 @@
-//! #12892: ↩ ends a Pen path and deselects the Work Path, as in Photoshop: it stays in the Paths
+//! #12892, #33412: ↩ ends a Pen or Curvature Pen path and deselects the Work Path: it stays in the Paths
 //! panel, no outline is drawn and the Make buttons are greyed, so the next path replaces it. Esc
-//! keeps it selected, and so does ↩ into a saved path or a vector mask, or with the Curvature Pen.
+//! keeps it selected, and so does ↩ into a saved path or a vector mask.
 
 use egui::Key;
 use egui_kittest::Harness;
@@ -116,14 +116,17 @@ fn enter_into_a_vector_mask_keeps_the_work_path_selected() {
     assert!(work_path_shown(h.state()));
 }
 
+/// #33412: ↩ with the Curvature Pen hides the Work Path as the Pen's does, and the next path replaces it.
 #[test]
-fn enter_with_the_curvature_pen_keeps_the_work_path_selected() {
+fn enter_with_the_curvature_pen_deselects_the_work_path_and_the_next_path_replaces_it() {
     let mut h = harness(Tool::CurvaturePen);
     draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Enter);
     assert!(h.state().ui.pen.is_none(), "drawing ended");
-    assert_eq!(work_anchors(&h).len(), 1);
-    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "not measured: today's behaviour");
-    assert!(work_path_shown(h.state()));
+    assert!(listed(&h), "the Work Path is still in the Paths panel");
+    assert_eq!(overlaid(&h), 0, "no outline on the canvas");
+
+    draw_path(&mut h, [[30.0, 60.0], [150.0, 80.0]], Key::Escape);
+    assert_eq!(work_anchors(&h), [[[30.0, 60.0], [150.0, 80.0]]], "the new path replaced the old one");
 }
 
 /// Not measured: with the Work Path deselected, Delete with the Pen reaches Delete Layer, as after
@@ -180,7 +183,7 @@ fn enter_with_nothing_drawn_keeps_a_selected_saved_path_selected() {
     assert_eq!(make_buttons_enabled(&h), [true, true]);
 }
 
-/// The Curvature Pen keeps its Work Path selected on ↩ while drawing, so it does after Esc too (not measured).
+/// The Curvature Pen's ↩ with nothing being drawn is not measured: the Work Path stays selected.
 #[test]
 fn enter_after_escape_with_the_curvature_pen_keeps_the_work_path_selected() {
     let mut h = harness(Tool::CurvaturePen);
