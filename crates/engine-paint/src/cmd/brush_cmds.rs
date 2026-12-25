@@ -828,13 +828,15 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 ///   writes 153 with the default Dot Gain 20 % profile).
 /// - In an 8- or 16-bit RGB document (#17637), a non-group layer mask (pixel or adjustment layer),
 ///   an alpha or spot channel, or Quick Mask takes the flat reference grey level ([`mask_rgb_gray`]).
-/// - An ink of a Multichannel document and a spot channel of the other modes take the grey of
-///   [`ink_grey`](crate::channel_cmds::ink_grey) (#27178, #28466, #28467).
+/// - An ink of a Multichannel document and a spot channel of any mode (RGB included, at its own depth: the flat
+///   8-bit level in 8 bit, the deep one above) take the grey of [`ink_grey`](crate::channel_cmds::ink_grey)
+///   (#27178, #28466, #28467), also in a 32-bit document where that grey was measured. With Color Dynamics each
+///   dab's colour takes it after the dynamics.
 /// - A single native RGB8 colour channel (#17643) takes that same grey; channel writeback
 ///   preserves every other component and alpha. Composite and multiple-component targets keep RGB.
 ///
 /// The Eraser (it paints the background colour), smart filter masks, group masks, 32-bit
-/// documents and CMYK/Lab modes (not measured) keep the colour.
+/// documents (except the spot channels above) and CMYK/Lab modes (not measured) keep the colour.
 fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
     use crate::channel_cmds::{Target, target_of};
     use photocraft_color::{ColorMode, SampleType};
@@ -843,13 +845,15 @@ fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSe
         return brush;
     }
     let Some(st) = s.active() else { return brush };
-    if st.doc.depth == SampleType::F32 {
+    let spot = crate::channel_cmds::is_spot_target(&st.doc, p);
+    // Only a spot channel or ink whose grey was measured is converted in a 32-bit document.
+    if st.doc.depth == SampleType::F32 && !spot {
         return brush;
     }
     let target = target_of(p);
     if st.doc.mode == ColorMode::Grayscale && target == Target::Mask {
         brush.color = pencil_gray_in_doc(s, brush.color);
-    } else if st.doc.mode != ColorMode::Rgb && crate::channel_cmds::is_spot_target(&st.doc, p) {
+    } else if spot {
         if let Some(gray) = pencil_gray_on_target(s, p) {
             // Color Dynamics varies the colour as picked; each dab takes the grey, as the Pencil's do.
             if brush.color_dynamics.enabled {
@@ -1129,7 +1133,8 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
     // A hard brush (hardness 1) keeps the anti-aliased polygon edge; a soft one feathers it by half
     // the brush width, the way its tip fades.
     let feather_px = ((1.0 - brush.hardness.clamp(0.0, 1.0)) * brush.size * 0.5).max(0.0);
-    let (color, opacity, mode) = (brush.color, brush.opacity.clamp(0.0, 1.0), brush.mode);
+    // With Color Dynamics the target's grey waits in `target_color` (a fill has no dynamics, so it takes it here).
+    let (color, opacity, mode) = (brush.on_target(brush.color), brush.opacity.clamp(0.0, 1.0), brush.mode);
     // A colour picked as CMYK fills with its inks in a CMYK target where it covers fully, as
     // Edit › Fill does (blend_color_mask blends partial coverage through the colour's RGB).
     let picked = brush.color_cmyk.filter(|(rgb, _)| *rgb == [color[0], color[1], color[2]]).map(|(_, inks)| inks);

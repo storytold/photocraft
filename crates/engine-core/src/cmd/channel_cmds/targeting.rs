@@ -116,13 +116,13 @@ pub fn mask_rgb_gray_deep(c: [f32; 4]) -> [f32; 4] {
 }
 
 /// Whether the grey a colour paints on the spot channel or ink that `p` targets is known ([`ink_grey`]). A spot channel
-/// of a Duotone, a 16-bit CMYK or Lab, or a 32-bit Grayscale, CMYK or Lab document was not measured.
+/// of a Duotone, a 16-bit CMYK or Lab, or a 32-bit Grayscale, CMYK, Lab or Multichannel document was not measured.
 pub fn paints_ink_grey(doc: &Document, p: &Value) -> bool {
     use photocraft_color::SampleType;
     is_spot_target(doc, p)
         && match doc.mode {
-            ColorMode::Rgb | ColorMode::Indexed | ColorMode::Multichannel => true,
-            ColorMode::Grayscale => doc.depth != SampleType::F32,
+            ColorMode::Rgb | ColorMode::Indexed => true,
+            ColorMode::Grayscale | ColorMode::Multichannel => doc.depth != SampleType::F32,
             ColorMode::Cmyk | ColorMode::Lab => doc.depth == SampleType::U8,
             _ => false,
         }

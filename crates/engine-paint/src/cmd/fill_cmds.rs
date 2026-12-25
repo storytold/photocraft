@@ -425,7 +425,8 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
             if spot {
-                let blend = Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false, mask_target };
+                // The channel stores density, not tone, so the mask's half-down rule does not apply (as on every ink).
+                let blend = Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false, mask_target: false };
                 return ink_fill(surf, area, source, sel.as_ref(), blend);
             }
             let pre = how.table.as_ref().map(|_| surf.clone());
@@ -506,9 +507,22 @@ fn ink_fill(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel
 fn fill_tone(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel: Option<&photocraft_raster::Surface>, blend: Blend) -> Result<()> {
     for tc in area.tiles() {
         let r = tc.rect().intersect(&area);
+        // A 32-bit sample the blend leaves alone goes back as stored: turning it over twice can move it by a
+        // rounding step (zero opacity, a selection hole).
+        let stored =
+            if surf.format().sample == SampleType::F32 { Some(crate::allocation::read_region(surf, r, "filling a Multichannel channel")?) } else { None };
         invert(surf, r)?;
         blend_into(surf, r, src, sel, blend)?;
-        invert(surf, r)?;
+        match stored {
+            None => invert(surf, r)?,
+            Some(stored) => {
+                let mut v = crate::allocation::read_region(surf, r, "filling a Multichannel channel")?;
+                for (x, was) in v.iter_mut().zip(&stored) {
+                    *x = if *x == 1.0 - *was { *was } else { 1.0 - *x };
+                }
+                surf.try_write_region(r, &v)?;
+            }
+        }
     }
     Ok(())
 }
