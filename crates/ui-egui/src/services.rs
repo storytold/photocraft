@@ -804,6 +804,9 @@ pub struct Services {
     /// every quit ends the process inside AppKit's terminate (`craft::quit`), after `on_exit`, so
     /// code after `eframe::run_native` never runs there.
     pub at_exit: Option<AtExitFn>,
+    /// Browser storage can reopen documents by key without access to a file path.
+    #[cfg(target_arch = "wasm32")]
+    pub web_recent: Option<Box<dyn crate::home_recent_ui::WebRecent>>,
 }
 
 impl Services {
