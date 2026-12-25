@@ -73,6 +73,9 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// The pressure an Eraser tap ended with, set at its release: the next erasing ⇧-click line starts from it, while the
+    /// tap's dab has the peak pressure (#28526).
+    pub(super) tap_end_pressure: Option<f64>,
     /// The brush's Build-up (Airbrush) as at the press: a tool key during the drag swaps the session
     /// brush, but not what the stroke is, so Escape reads this and not the live brush.
     pub(crate) build_up: bool,
@@ -111,6 +114,7 @@ impl PaintStroke {
             background_mouse_line: false,
             pointer_at: None,
             pen: false,
+            tap_end_pressure: None,
             build_up: false,
             raw_start: start,
             raw_last: start,
@@ -630,11 +634,14 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let aimed_params = crate::retouch_ui::history_params_at_press(app, aimed, mods.alt);
     let (x, y) = aliased_point(app, aimed, aimed_params.as_ref(), at[0], at[1]);
     let (x, y) = snap_aliased_tip(app, aimed, aimed_params.as_ref(), x, y);
+    // An erasing line after an Eraser tap starts from the pressure the tap ended with (#28526); Erase to History keeps
+    // the tap's peak.
+    let tap_end = app.stylus.stroke_end_tap_pressure.filter(|_| tool == Tool::Eraser && aimed != Tool::HistoryBrush);
     let from = previous.map(|p| {
         // The size may have changed since: an odd size's pixel centre is that pixel's corner for an even one.
         let (sx, sy) = aliased_point(app, aimed, aimed_params.as_ref(), p[0], p[1]);
         let (sx, sy) = snap_aliased_tip(app, aimed, aimed_params.as_ref(), sx, sy);
-        [sx, sy, p[2]]
+        [sx, sy, tap_end.unwrap_or(p[2])]
     });
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.
