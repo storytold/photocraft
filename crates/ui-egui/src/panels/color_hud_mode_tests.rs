@@ -134,7 +134,7 @@ fn a_press_near_a_corner_of_the_canvas_keeps_the_foreground_under_the_pointer() 
             h.state_mut().run("tools.setColors", json!({"foreground": [START.r, START.g, START.b, 1.0]})).unwrap();
             open_at(&mut h, at);
             // The accessible rects end where the HUD is cut off, so the picks tell where the square stands.
-            move_to(&mut h, at + vec2(1.0, 0.0));
+            move_to(&mut h, at + vec2(4.0, 0.0));
             let [hue, saturation, brightness] = hsb(&h);
             assert!(close(hue, 210.0) && close(saturation, 50.0) && close(brightness, 80.0), "{shape} at {at:?}: {hue}/{saturation}/{brightness}");
             assert!(h.state().session.tools.foreground[..3] != [START.r, START.g, START.b], "{shape} at {at:?}: the move picks");
