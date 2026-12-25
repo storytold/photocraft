@@ -14,8 +14,8 @@
 //! Sizes are in units of 1/800 of the image width: Photoshop sizes a flare by the width alone, the
 //! same in landscape, square and portrait images. Brightness changes the shape of the elements, not
 //! just their light (the core grows, the glows widen, at 300 % most lenses wash out to white), so
-//! each lens is measured at several brightnesses; between two the flare blends them. The light is
-//! screened onto the pixels.
+//! each lens is measured at several brightnesses; between two the flare blends them, and between the
+//! last two it grows as [`flood`] says. The light is screened onto the pixels.
 
 use photocraft_geom::Rect;
 
@@ -87,6 +87,13 @@ fn bracket(levels: &[Level], brightness: f32) -> Option<(&Level, &Level, f32)> {
     Some((lo, hi, if span > 0.0 { (brightness - lo.brightness) / span } else { 0.0 }))
 }
 
+/// The light between the last two levels, 200 and 300 %, at `t` from 0 to 1 of the way: the weight of the last level, and how
+/// often the step from the level before the two is added on top of the first. The light goes on growing as it does up to 200 %,
+/// and faster and faster: half of the picture is white long before 300 %. Fitted to the image measured at 230 % (#30723).
+fn flood(t: f32) -> (f32, f32) {
+    (t.powi(6), 2.0 * t + 8.2 * t * t)
+}
+
 /// The profile at distance `d`; `None` outside it.
 fn profile(knots: &[(f32, [f32; 3])], d: f32) -> Option<[f32; 3]> {
     let (first, last) = (knots.first()?, knots.last()?);
@@ -122,9 +129,9 @@ impl Geometry {
     }
 }
 
-/// Adds `weight` times the light of one level into `light` (the output tile, row-major).
+/// Adds `weight` times the light of one level into `light` (the output tile, row-major). A negative weight takes it away.
 fn add_level(level: &Level, weight: f32, g: &Geometry, light: &mut [[f32; 3]]) {
-    if weight <= 0.0 {
+    if weight == 0.0 {
         return;
     }
     let (w, h) = g.size;
@@ -229,10 +236,21 @@ pub(crate) fn lens_flare(src: &Image, out: Rect, ctx: &Ctx, brightness: f32, cen
     let g = Geometry { centre: c, axis, normal, unit: (bw / 800.0).max(1e-6), origin: (out.x0 as f32, out.y0 as f32), size: (w, h) };
 
     let mut light = vec![[0.0f32; 3]; w * h];
-    if let Some((lo, hi, f)) = bracket(levels(lens), brightness.clamp(10.0, 300.0)) {
-        add_level(lo, 1.0 - f, &g, &mut light);
-        if !std::ptr::eq(lo, hi) {
-            add_level(hi, f, &g, &mut light);
+    let levels = levels(lens);
+    if let Some((lo, hi, f)) = bracket(levels, brightness.clamp(10.0, 300.0)) {
+        match levels {
+            [.., before, second, last] if std::ptr::eq(lo, second) && std::ptr::eq(hi, last) => {
+                let (end, steps) = flood(f);
+                add_level(second, (1.0 - end) * (1.0 + steps), &g, &mut light);
+                add_level(before, (end - 1.0) * steps, &g, &mut light);
+                add_level(last, end, &g, &mut light);
+            }
+            _ => {
+                add_level(lo, 1.0 - f, &g, &mut light);
+                if !std::ptr::eq(lo, hi) {
+                    add_level(hi, f, &g, &mut light);
+                }
+            }
         }
     }
 
