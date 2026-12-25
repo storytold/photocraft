@@ -51,6 +51,9 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
+    /// Whether the document's file may have been written over by another document's save, which has not heard yet: it
+    /// reads as unsaved until then. Apart from `saved_revision`, which goes on following changes that are no edits.
+    pub file_in_question: bool,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
     /// Area changed since revision [`DocState::damage_from`] (None = assume everything changed):
@@ -279,6 +282,7 @@ impl DocState {
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
+            file_in_question: false,
             view_revision: 0,
             last_damage: None,
             damage_span: None,
@@ -379,14 +383,18 @@ impl DocState {
         self.active_layer == Some(id) || (self.active_layer.is_some_and(|a| self.selected_layers.contains(&a)) && self.selected_layers.contains(&id))
     }
     pub fn is_dirty(&self) -> bool {
-        self.revision != self.saved_revision
+        self.file_in_question || !self.at_saved_revision()
+    }
+    /// Whether nothing was edited since the last save, also while the file is in question.
+    pub fn at_saved_revision(&self) -> bool {
+        self.revision == self.saved_revision
     }
     /// Whether the step from `before` to the current document leaves a clean document clean:
     /// it changed nothing but the selection (#6865). Making, changing or dropping a selection
     /// (marquee, lasso, Magic Wand, Quick / Object Selection, Select › …) is a history step but
     /// not an edit, so it neither marks the file modified nor makes closing ask to save.
     pub(crate) fn keeps_clean(&self, before: &Document) -> bool {
-        self.saved_revision == self.revision && crate::damage::selection_only_change(before, &self.doc)
+        self.at_saved_revision() && crate::damage::selection_only_change(before, &self.doc)
     }
     /// Damage since `revision`, or `None` when a revision is missing or has unknown damage.
     pub fn damage_since(&self, revision: u64) -> Option<photocraft_geom::Rect> {
@@ -477,7 +485,7 @@ impl DocState {
     /// readers keyed on the revision follow it, a clean document stays clean, and no pixels need
     /// drawing again.
     pub(crate) fn bump_selection_revision(&mut self) {
-        self.bump_revision(!self.is_dirty());
+        self.bump_revision(self.at_saved_revision());
         self.last_damage = Some(photocraft_geom::Rect::EMPTY);
         self.record_damage();
     }
@@ -495,7 +503,7 @@ impl DocState {
     /// one document (a step that edited only the Color Samplers), so only the view moved.
     pub(crate) fn finish_history_move(&mut self, view_only: bool, keep_clean: bool, damage: Option<photocraft_geom::Rect>) {
         if view_only {
-            self.bump_view_revision(!self.is_dirty());
+            self.bump_view_revision(self.at_saved_revision());
         } else {
             self.bump_revision(keep_clean);
             self.last_damage = damage;

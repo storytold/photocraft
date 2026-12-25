@@ -757,7 +757,8 @@ impl PhotocraftApp {
         self.other_files.hold(|doc| {
             let st = self.session.document_mut(doc)?;
             st.path = None;
-            Some(std::mem::replace(&mut st.saved_revision, u64::MAX))
+            st.file_in_question = true;
+            Some(())
         });
         self.apply_other_files(answered);
     }
@@ -775,7 +776,7 @@ impl PhotocraftApp {
     /// A held document that was closed, or saved to a file since, has nothing left to hear.
     fn drop_rebound_other_files(&mut self) {
         let docs = self.session.documents();
-        self.other_files.retain(|doc| docs.iter().any(|st| st.doc.id == doc && st.path.is_none() && st.saved_revision == u64::MAX));
+        self.other_files.retain(|doc| docs.iter().any(|st| st.doc.id == doc && st.path.is_none() && st.file_in_question));
     }
 
     fn apply_other_files(&mut self, answered: Vec<other_files::Answered>) {
@@ -783,9 +784,12 @@ impl PhotocraftApp {
         let mut over: Vec<(String, Vec<String>)> = Vec::new();
         for answer in answered {
             let Some(st) = self.session.document_mut(answer.doc) else { continue };
-            let still_held = st.path.is_none() && st.saved_revision == u64::MAX;
-            match (answer.written_over, answer.held) {
-                (Some(path), held) if held.is_none() || still_held => {
+            let still_held = answer.held && st.path.is_none() && st.file_in_question;
+            if still_held {
+                st.file_in_question = false;
+            }
+            match answer.written_over {
+                Some(path) if !answer.held || still_held => {
                     st.path = None;
                     // No revision ever equals this, so the document reads as unsaved until saved again.
                     st.saved_revision = u64::MAX;
@@ -795,10 +799,7 @@ impl PhotocraftApp {
                         None => over.push((path, vec![name])),
                     }
                 }
-                (None, Some(saved_revision)) if still_held => {
-                    st.path = Some(answer.own);
-                    st.saved_revision = saved_revision;
-                }
+                None if still_held => st.path = Some(answer.own),
                 _ => {}
             }
         }
@@ -847,7 +848,10 @@ impl PhotocraftApp {
                         let st = app.session.active_mut().ok_or("no document")?;
                         if photocraft_engine::file_cmds::holds_at(&st.doc, path) {
                             st.path = None;
-                            // Nor the one it is held with.
+                            // Nor the one it is held with, so it stays unsaved.
+                            if std::mem::take(&mut st.file_in_question) {
+                                st.saved_revision = u64::MAX;
+                            }
                             app.other_files.forget(doc);
                         }
                         Ok(())
@@ -1222,6 +1226,10 @@ mod tests {
             assert_eq!(state(&app, i), (None, true), "held: closing it asks and its Save asks for a name");
         }
         assert!(app.ui.notices.is_empty(), "nothing is known yet");
+        // Not an edit, so it leaves the document as clean as it was.
+        app.session.set_active(2);
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        app.session.select_layer(layer).unwrap();
 
         ANSWER.store(true, std::sync::atomic::Ordering::SeqCst);
         while !app.other_files.is_idle() {

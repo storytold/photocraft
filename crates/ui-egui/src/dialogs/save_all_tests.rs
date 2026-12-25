@@ -174,6 +174,36 @@ fn a_document_whose_file_a_later_save_took_is_reported_unsaved() {
     }
 }
 
+/// The same when the later save has stopped waiting to hear whose file it wrote (#32920): the report waits for it.
+#[test]
+fn the_report_waits_to_hear_whose_file_a_save_took() {
+    static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn same_file(_: &str, _: &str) -> bool {
+        while !ANSWER.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        true
+    }
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/link/a.psd"), false), (None, true)], &written);
+    h.state_mut().other_files.same_file = same_file;
+    let name = h.state().session.documents()[0].doc.name.clone();
+    save_all(&mut h);
+    files.answer(Picked::Paths(vec!["/pics/a.psd".into()]));
+    h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/a.psd"]);
+    assert!(h.state().save_all.is_some(), "not reported while it is not known");
+    ANSWER.store(true, std::sync::atomic::Ordering::SeqCst);
+    while !h.state().other_files.is_idle() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.state_mut().poll_other_files();
+    }
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
+    assert!(reported, "the document that lost its file is named: {:?}", h.state().ui.notices);
+}
+
 /// On the web, a layered TIFF saved with its layers discarded downloads only a flat copy: the
 /// report names the document as unsaved, as on the desktop.
 #[test]

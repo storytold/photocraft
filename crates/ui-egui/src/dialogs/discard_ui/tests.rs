@@ -306,6 +306,44 @@ fn apply_to_all_discards_the_rest_without_asking_again() {
     assert!(h.state().session.documents().is_empty(), "No was applied to both unsaved documents");
 }
 
+/// #32920: the save of the first document does not make the second, whose file is slow to answer, ask for a name.
+#[test]
+fn save_applied_to_all_waits_for_a_document_whose_file_has_not_answered() {
+    static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn same_file(_: &str, _: &str) -> bool {
+        while !ANSWER.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    }
+    let mut app = app_with_docs_over(2, Some(Arc::new(ScriptedFiles::held())));
+    app.other_files.same_file = same_file;
+    let written = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let w = written.clone();
+    app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+    app.services.write = Some(Box::new(move |path: &str, _: &[u8]| {
+        w.borrow_mut().push(path.to_string());
+        Ok(())
+    }));
+    for (i, path) in ["/pics/a.psd", "/share/b.psd"].into_iter().enumerate() {
+        make_dirty(&mut app, i);
+        app.session.active_mut().unwrap().path = Some(path.into());
+    }
+    let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
+    answer(&mut h, "save", true);
+    h.run_steps(4);
+    assert_eq!(*written.borrow(), ["/pics/a.psd"]);
+    assert!(!h.state().file_dialog_open(), "the second document has a file of its own");
+    ANSWER.store(true, std::sync::atomic::Ordering::SeqCst);
+    while !h.state().other_files.is_idle() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.state_mut().poll_other_files();
+    }
+    h.run_steps(8);
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/share/b.psd"]);
+    assert!(h.state().session.documents().is_empty(), "both were saved and closed");
+}
+
 #[test]
 fn apply_to_all_is_only_offered_while_several_documents_are_left() {
     let mut one_dirty = app_with_docs(2);

@@ -38,7 +38,7 @@ impl BeforeDocument {
             color_samplers: st.color_samplers.clone(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
-            clean: !st.is_dirty(),
+            clean: st.at_saved_revision(),
             symmetry: st.symmetry.clone(),
             channel_view: st.channel_view.clone(),
             undo_channel_views: st.undo_channel_views.clone(),

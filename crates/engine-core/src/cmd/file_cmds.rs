@@ -161,6 +161,7 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.file_in_question = false;
         renamed
     }
 
