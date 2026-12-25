@@ -99,6 +99,26 @@ fn shrink(px: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize) 
     (acc.iter().map(|a| if a[4] > 0.0 { [a[0] / a[4], a[1] / a[4], a[2] / a[4], a[3] / a[4]] } else { [0.0; 4] }).collect(), tw, th)
 }
 
+/// The camera's name for the dialog's filter: the model alone where it already starts with the maker's brand
+/// ("NIKON CORPORATION" and "NIKON D850"), else maker and model.
+fn camera_name(make: Option<&str>, model: Option<&str>) -> String {
+    let mut words = make.unwrap_or_default().split_whitespace();
+    // The brand is the maker's first word, but Kodak's cameras write "EASTMAN KODAK COMPANY".
+    let brand = match (words.next(), words.next()) {
+        (Some(first), Some(second)) if first.eq_ignore_ascii_case("EASTMAN") && second.eq_ignore_ascii_case("KODAK") => Some(second),
+        (first, _) => first,
+    };
+    if let (Some(brand), Some(model)) = (brand, model) {
+        let mut rest = model.chars().flat_map(char::to_lowercase);
+        let starts = brand.chars().flat_map(char::to_lowercase).all(|c| rest.next() == Some(c));
+        // A whole word only: "Leica" is not the start of "LeicaFoo".
+        if starts && !rest.next().is_some_and(char::is_alphanumeric) {
+            return model.to_owned();
+        }
+    }
+    [make, model].into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
 /// The filmstrip tile of `raw`: its name, its sidecar's rating and label, its deletion mark, and
 /// what its EXIF and its size tell the dialog's sort and filter (left out where the file has none).
 pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
@@ -112,7 +132,7 @@ pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
     let exif = doc.metadata.exif.as_deref().map(|e| photocraft_algo::exif::read(e)).unwrap_or_default();
     let positive = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
     let text = |v: Option<String>| v.map(|v| v.trim().chars().take(200).collect::<String>()).filter(|v| !v.is_empty());
-    let camera = [exif.make.clone(), exif.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let camera = camera_name(exif.make.as_deref(), exif.model.as_deref());
     let area = doc.bounds();
     let mut meta = RawFilmMeta::default();
     // EXIF writes `2024:02:17 12:40:19`; the dialog sorts ISO 8601 text and filters by its day.
@@ -649,3 +669,7 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
     settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original)) || raw.demosaic != raw.developed_with
 }
+
+#[cfg(test)]
+#[path = "camera_name_tests.rs"]
+mod camera_name_tests;
