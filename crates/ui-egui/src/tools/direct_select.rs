@@ -311,14 +311,19 @@ fn put_away_target(app: &PhotocraftApp) -> Option<u64> {
 }
 
 /// The active shape layer whose path Add Anchor Point shows and edits: what its Escape puts away (#33102). A path
-/// selected in the Paths panel is the target instead.
+/// selected in the Paths panel is the target instead. Asked every frame, so it applies the rules of [`edit_paths`]
+/// without copying the path.
 pub(crate) fn escape_shape_target(app: &PhotocraftApp) -> Option<u64> {
-    let doc = app.session.active()?.doc.id;
-    if app.ui.tool != Tool::AddAnchorPoint || !crate::vector_ui::overlay::paths_shown(app, Some(doc)) {
+    let st = app.session.active()?;
+    if app.ui.tool != Tool::AddAnchorPoint || !crate::vector_ui::overlay::paths_shown(app, Some(st.doc.id)) {
         return None;
     }
-    let (id, _) = crate::vector_ui::active_shape_path(app)?;
-    edit_paths(app, BezierTool::AddAnchor).1.contains(&PathRef::Layer(id)).then_some(id)
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| matches!(l.content, LayerContent::Shape(_)))?;
+    if app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some() {
+        return None;
+    }
+    let (id, target) = (layer.id.0, PathRef::Layer(layer.id.0));
+    (escape_put_away_shape(app) != Some(id) && writable(app, &target) && !ignores(app, &target)).then_some(id)
 }
 
 /// Escape with Add Anchor Point on the path of the active shape layer `id`: the first deselects the picked anchors or

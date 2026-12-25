@@ -562,9 +562,8 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         }
     }
     // Add Anchor Point on the active shape layer's own path (#33102): Esc deselects its anchors, then puts the path away.
-    // Only a bare Esc was measured, and the key is checked first: the target is built from the whole path.
+    // Only a bare Esc was measured.
     if !esc_taken
-        && crate::window_keys::escape_this_pass(ctx)
         && ctx.input(|i| i.modifiers.is_none())
         && let Some(id) = crate::direct_select::escape_shape_target(app)
         && crate::window_keys::take_escape(ctx)
