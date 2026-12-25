@@ -195,9 +195,12 @@ pub(crate) fn dock(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Rect {
 fn show_location(state: &mut PaletteState, ui: &mut egui::Ui, panel: Rect) {
     let Some(pointed) = &mut state.pointed else { return };
     let ctx = ui.ctx().clone();
-    let tool = crate::tool_shortcuts::tool(&pointed.command.id).is_some();
+    let tool = crate::tool_shortcuts::tool(&pointed.command.id);
+    // A slot's button runs the toolbar's own command for its tool.
+    let command = tool.map_or_else(|| pointed.command.clone(), |tool| crate::panels::tool_commands::command_of(tool).into());
+    let tool = tool.is_some();
     let places = |command: &CommandRef| commands::shown_all(&ctx, command);
-    let mut shown = places(&pointed.command);
+    let mut shown = places(&command);
     if let Some(row) = &pointed.row {
         shown.extend(places(&CommandRef::new(row.clone())));
     }
