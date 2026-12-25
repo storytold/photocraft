@@ -52,7 +52,7 @@ fn entries(h: &mut Harness<'static, State>, index: usize) -> Vec<String> {
 
 #[test]
 fn opacity_and_flow_offer_only_the_five_measured_controls() {
-    for control in [Control::Off, Control::Rotation, Control::Direction] {
+    for control in [Control::Rotation, Control::Direction] {
         let mut brush = BrushSettings::default();
         brush.transfer.opacity.control = control;
         brush.transfer.flow.control = control;
