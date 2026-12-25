@@ -547,6 +547,7 @@ fn smart_object_records_smart_filter() {
                 warp: None,
                 stack_mode: None,
                 interpolation: Default::default(),
+                drawn_interpolation: None,
                 perspective: None,
             }),
         );
