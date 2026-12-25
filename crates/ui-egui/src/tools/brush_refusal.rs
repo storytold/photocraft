@@ -172,20 +172,7 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if tool == Tool::Remove {
         return remove_alert(app, hidden);
     }
-    // Several selected layers give the Brush (#31937) and the Eraser (#28517) no single layer to paint, so this comes
-    // before the alerts about the active layer, a group's included. An alpha channel as the target still paints; the
-    // Quick Mask and a filter mask were not measured and paint as before.
-    let several_layers_name = match tool {
-        Tool::Brush => Some(tl!("brush tool")),
-        Tool::Eraser => Some(tl!("eraser")),
-        _ => None,
-    };
-    if let Some(name) = several_layers_name
-        && several_layers_targeted(app)
-    {
-        return Some(crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]));
-    }
-    if let Some(message) = named_group_alert(app, tool, hidden) {
+    if let Some(message) = several_layers_alert(app, tool).or_else(|| named_group_alert(app, tool, hidden)) {
         return Some(message);
     }
     if tool == Tool::Brush && photocraft_engine::hidden_target::hidden_alpha_target(&app.session) {
@@ -395,11 +382,19 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
     target.as_str() == Some("mask")
 }
 
-/// Whether more than one layer is selected and a layer's pixels or mask, not a channel, Quick Mask or filter mask, are
-/// the target.
-fn several_layers_targeted(app: &PhotocraftApp) -> bool {
+/// The Brush's (#31937) and the Eraser's (#28517) alert when more than one layer is selected: there is no single layer to
+/// paint, so it comes before the alerts about the active layer, a group's included. An alpha channel as the target still
+/// paints; the Quick Mask and a filter mask were not measured and paint as before.
+fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
+    let name = match tool {
+        Tool::Brush => tl!("brush tool"),
+        Tool::Eraser => tl!("eraser"),
+        _ => return None,
+    };
     let target = crate::canvas::paint_target(app);
-    (pixels_target(&target) || mask_target(&target)) && app.session.active().is_some_and(|st| st.selected_layers().len() > 1)
+    let layer_targeted = pixels_target(&target) || mask_target(&target);
+    let several = app.session.active().is_some_and(|st| st.selected_layers().len() > 1);
+    (layer_targeted && several).then(|| crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]))
 }
 
 /// Whether the active layer is an adjustment layer whose content, not its mask, is the target:
