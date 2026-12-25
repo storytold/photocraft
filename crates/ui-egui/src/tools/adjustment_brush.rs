@@ -13,7 +13,7 @@ use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
 use craft::ui::display::Divider;
 use craft::ui::pickers::Select;
-use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT};
+use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT, NO_MASK_ERROR};
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
 use serde_json::json;
 
@@ -266,6 +266,10 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         }
         Err(e) if e.contains(INDEXED_ALERT) => {
             let _ = crate::dialogs::alerts::alert(app, indexed_alert());
+        }
+        Err(e) if e.contains(NO_MASK_ERROR) => {
+            app.ui.status = tl!("The active adjustment layer has no layer mask to paint on. Add a layer mask first.").into();
+            app.ui.status_error = true;
         }
         Err(e) => {
             app.ui.status = e;
