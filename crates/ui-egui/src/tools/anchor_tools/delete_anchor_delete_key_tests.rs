@@ -54,40 +54,47 @@ fn delete_and_backspace_on_a_subpaths_last_anchor_remove_the_subpath_not_the_lay
 }
 
 /// #33462: a click that deletes an anchor selects no other one. Delete then removes only the segment that joined its
-/// neighbours, on a saved path and a shape layer; the next takes the rest of the subpath, and none takes the layer.
+/// neighbours; the next takes the rest of the subpath, then the path goes, but never a shape's layer, also with other
+/// subpaths left.
 #[test]
 fn delete_after_a_click_removes_the_joined_segment_then_the_subpath() {
-    for shape in [false, true] {
+    // How many squares the shape layer has; 0 is the saved path.
+    for squares in [0, 1, 2] {
         let mut app = app();
-        if shape {
+        if squares > 0 {
             app.ui.selected_path = None;
-            let square = json!({"subpaths": [{"closed": true, "knots": [[100, 100], [200, 100], [200, 200], [100, 200]]}]});
-            app.run("path.toShape", json!({"path": square, "fill": "#0000ff"})).unwrap();
+            let all = [json!([[100, 100], [200, 100], [200, 200], [100, 200]]), json!([[400, 100], [500, 100], [500, 200], [400, 200]])];
+            let subpaths: Vec<_> = all.iter().take(squares).map(|knots| json!({"closed": true, "knots": knots})).collect();
+            app.run("path.toShape", json!({"path": {"subpaths": subpaths}, "fill": "#0000ff"})).unwrap();
         }
-        let first = |app: &PhotocraftApp| {
+        let path = |app: &PhotocraftApp| {
             let st = app.session.active().unwrap();
-            let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
-            let path = match &layer.content {
-                photocraft_doc::LayerContent::Shape(sh) if shape => sh.path.clone(),
+            match &st.active_layer.and_then(|id| st.doc.layer(id)).unwrap().content {
+                photocraft_doc::LayerContent::Shape(shape) => shape.path.clone(),
                 _ => path1(app),
-            };
-            (path.subpaths[0].closed, anchors(&photocraft_doc::vector::Path::new(vec![path.subpaths[0].clone()])))
+            }
         };
-        let count = layers(&app);
+        let last = |app: &PhotocraftApp| app.session.active().unwrap().history.undo_label().map(str::to_owned);
+        let (before, count) = (path(&app).subpaths.len(), layers(&app));
         click(&mut app, [200.0, 100.0]);
-        assert_eq!(app.ui.direct_selection.anchors, Vec::<[usize; 2]>::new(), "shape {shape}: no anchor is selected");
+        assert!(app.ui.direct_selection.anchors.is_empty(), "{squares}: no anchor is selected");
         press(&mut app, egui::Key::Delete);
-        let open = (false, vec![[200.0, 200.0], [100.0, 200.0], [100.0, 100.0]]);
-        assert_eq!(first(&app), open, "shape {shape}: only the joined segment goes");
+        let opened = path(&app);
+        assert!(!opened.subpaths[0].closed, "{squares}: the subpath opens");
+        assert_eq!(anchors(&opened)[..3], [[200.0, 200.0], [100.0, 200.0], [100.0, 100.0]], "{squares}: all three anchors stay");
+        assert_eq!(last(&app).as_deref(), Some("Delete Anchor Point"), "{squares}");
         press(&mut app, egui::Key::Delete);
-        if shape {
-            press(&mut app, egui::Key::Delete);
-            assert_eq!(first(&app), open, "a shape's path can't be emptied");
-            assert!(app.ui.status_error, "and the refusal is shown");
+        if squares == 1 {
+            assert_eq!(path(&app), opened, "a shape's path can't be emptied");
         } else {
-            assert_eq!(path1(&app).subpaths.len(), 2, "the rest of the square goes, the other subpaths stay");
-            assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Delete Selection"));
+            assert_eq!((path(&app).subpaths.len(), last(&app).as_deref()), (before - 1, Some("Delete Selection")), "{squares}: the rest goes");
         }
-        assert_eq!(layers(&app), count, "shape {shape}: every layer is still there");
+        press(&mut app, egui::Key::Delete);
+        assert_eq!(layers(&app), count, "{squares}: every layer is still there");
+        if squares == 0 {
+            assert_eq!(last(&app).as_deref(), Some("Delete Path"));
+        } else {
+            assert!(app.ui.status_error, "{squares}: the refusal is shown");
+        }
     }
 }

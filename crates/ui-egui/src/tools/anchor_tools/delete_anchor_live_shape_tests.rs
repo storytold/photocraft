@@ -93,6 +93,10 @@ fn yes_deletes_the_anchor_and_the_layer_is_no_longer_live() {
     assert_eq!((&info["live"], &info["kind"]), (&Value::Null, &json!("path")));
     assert_eq!(steps(&app), n + 1);
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Delete Anchor Point"));
+    // #33462: Delete then removes the segment that joined the corner's neighbours, as without the question.
+    crate::canvas::testing::key(&mut app, egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(corners(&mut app, shape), 3, "the three anchors stay");
+    assert_eq!(steps(&app), n + 2, "and the segment goes");
 }
 
 /// The question belongs to the document it was asked in: Yes after another document became active

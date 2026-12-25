@@ -1414,6 +1414,9 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             crate::direct_select::edits::run_delete_key(app, command, params);
             return;
         }
+        if crate::direct_select::edits::delete_key_keeps_layer(app) {
+            return;
+        }
         // A selected smart filter row: ⌫/Delete removes the filter, not its smart object (#4751).
         if crate::smart_ui::keys(app) {
             return;

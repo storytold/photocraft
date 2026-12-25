@@ -79,7 +79,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         let anchors: Vec<[usize; 2]> = delete.anchors.iter().map(|k| [k.subpath, k.knot]).collect();
         // The press put the keyboard on the anchor that goes. The next Delete is the joined segment's, which the app
         // removes, so the overlay must not keep the key (#33462). Before the live-shape question, which gives the
-        // keyboard back when it closes.
+        // keyboard back when it closes; the path stays targeted meanwhile, so after No the key does not take the layer.
         if let ([anchor], false) = (anchors.as_slice(), delete.segments)
             && selection_after_click(app, r, *anchor).is_some_and(|after| after.segment.is_some())
         {
@@ -88,6 +88,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
                     memory.surrender_focus(focused);
                 }
             });
+            app.ui.direct_selection = DirectSelection { target: Some(r), owner: Owner::current(app), ..Default::default() };
         }
         delete_anchors(app, r, &anchors, delete.segments);
     }
@@ -122,7 +123,9 @@ pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
 }
 
 /// Deletes anchors `[subpath, knot]` of `path`, highest index first so the lower ones stay valid.
-/// A live shape asks first (`live_shape_prompt`); the selection then keeps only the path.
+/// A live shape asks first (`live_shape_prompt`). The selection then keeps only the path, and after a Delete Anchor
+/// Point click the joined segment (`selection_after_click`). That tool's Delete on every anchor of a layer's own path
+/// is refused.
 pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2]], segments: bool) {
     let mut order = anchors.to_vec();
     order.sort_unstable_by(|a, b| b.cmp(a));
@@ -137,14 +140,13 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
         app.ui.direct_selection = DirectSelection { target: Some(path), ..Default::default() };
         return;
     }
-    // Only a saved path can be emptied. Anchor by anchor this would stop at the last one, with nothing selected, and the
-    // next Delete would take the shape layer (#33462).
+    // A layer's own path can't be emptied: anchor by anchor this would stop at the last one (#33462).
     if app.ui.tool == Tool::DeleteAnchorPoint
         && segments
-        && matches!(path, PathRef::Layer(_))
+        && layers_own(app, path)
         && super::path_of(app, &path).is_some_and(|p| p.subpaths.iter().map(|sub| sub.knots.len()).fold(0, usize::saturating_add) <= order.len())
     {
-        fail(app, tl!("Can't delete every anchor point of a layer's path; delete the layer instead.").into());
+        fail(app, tl!(KEEPS_LAYER).into());
         return;
     }
     let first = anchor_params(app, path, segments, &order[0]);
@@ -152,6 +154,32 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
         return;
     }
     delete_in_order(app, path, order, segments);
+}
+
+const KEEPS_LAYER: &str = "Can't delete the whole path of a layer; delete the layer instead.";
+
+/// Whether `path` is what its layer consists of, a shape's or a type layer's, not its vector mask.
+fn layers_own(app: &PhotocraftApp, path: PathRef) -> bool {
+    match path {
+        PathRef::TypePath(_) => true,
+        PathRef::Layer(id) => app
+            .session
+            .active()
+            .and_then(|st| st.doc.layer(photocraft_doc::LayerId(id)))
+            .is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Shape(_))),
+        _ => false,
+    }
+}
+
+/// ⌫ / Delete with nothing selected after the Delete Anchor Point tool edited a layer's own path: says that the layer
+/// stays, and true, so the key doesn't go on to it (#33462). Before the tool edited the path the key is the layer's.
+pub(crate) fn delete_key_keeps_layer(app: &mut PhotocraftApp) -> bool {
+    let ds = &app.ui.direct_selection;
+    let keeps = app.ui.tool == Tool::DeleteAnchorPoint && ds.target.is_some_and(|path| layers_own(app, path)) && super::still_valid(app, ds);
+    if keeps {
+        fail(app, tl!(KEEPS_LAYER).into());
+    }
+    keeps
 }
 
 /// The selection after a Delete Anchor Point click removes `[subpath, knot]` of `path`, read before it does: no anchor,
@@ -177,7 +205,8 @@ pub(crate) fn selection_after_click(app: &PhotocraftApp, path: PathRef, [subpath
 
 /// ⌫ / Delete on a selected segment, `command` with `params` from `delete_key_edits_path`. With the Delete Anchor Point
 /// tool every anchor left in the subpath is selected then, in both halves of one that split, so the next Delete removes
-/// the rest of it and never the layer (#33462). Not on a work path with nothing else: the next Delete removes the path.
+/// the rest of it and never the layer (#33462). Not on a work path or a vector mask with nothing else: they can't be
+/// emptied, so the next Delete removes the path.
 pub(crate) fn run_delete_key(app: &mut PhotocraftApp, command: &str, params: Value) {
     let ds = &app.ui.direct_selection;
     let opened = (app.ui.tool == Tool::DeleteAnchorPoint && command == "path.deleteSegment")
@@ -190,7 +219,7 @@ pub(crate) fn run_delete_key(app: &mut PhotocraftApp, command: &str, params: Val
     let Some((path, subpath, before)) = opened else { return };
     let Some(current) = super::path_of(app, &path) else { return };
     let halves = current.subpaths.len().saturating_sub(before).saturating_add(1);
-    if path == PathRef::Work && halves == current.subpaths.len() {
+    if halves == current.subpaths.len() && !matches!(path, PathRef::Saved(_)) && !layers_own(app, path) {
         return;
     }
     let rest: Vec<usize> = (subpath..current.subpaths.len()).take(halves).collect();
@@ -241,6 +270,8 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
     if deleted {
         app.ui.direct_selection = match clicked {
             Some(after) => DirectSelection { owner: Owner::current(app), ..after },
+            // The path stays targeted, for `delete_key_keeps_layer`.
+            None if app.ui.tool == Tool::DeleteAnchorPoint => DirectSelection { target: Some(path), owner: Owner::current(app), ..Default::default() },
             None => DirectSelection { target: Some(path), ..Default::default() },
         };
     }
