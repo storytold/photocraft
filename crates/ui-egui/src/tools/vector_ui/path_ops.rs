@@ -250,7 +250,10 @@ pub(crate) fn delete_key_curvature_anchors(app: &PhotocraftApp) -> Option<(PathR
         && app.ui.view.shows(app.active_show().target_path)
         && crate::direct_select::still_valid(app, ds);
     let target = ds.target.filter(|target| usable && crate::direct_select::writable(app, target))?;
-    Some((target, ds.anchors.clone()))
+    // With every anchor of the Work Path selected the path goes as a whole; one by one, the last is refused.
+    let whole = target == PathRef::Work
+        && crate::direct_select::path_of(app, &target).is_some_and(|path| path.subpaths.iter().flat_map(|sp| &sp.knots).count() <= ds.anchors.len());
+    (!whole).then(|| (target, ds.anchors.clone()))
 }
 
 /// Does ⌫ / Delete delete the work path? With the Pen, Freeform Pen, Curvature Pen or Path
