@@ -163,8 +163,7 @@ impl Default for AnalysisUi {
 }
 
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
-pub(crate) const SET_SCALE: &str = "image.analysis.setMeasurementScale";
-pub(crate) const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
+pub(crate) use crate::menu_catalog::{DEFAULT_SCALE, SET_SCALE};
 const RECORD: &str = "image.analysis.recordMeasurements";
 
 /// Menu ids implemented by this module rather than engine command specs.
