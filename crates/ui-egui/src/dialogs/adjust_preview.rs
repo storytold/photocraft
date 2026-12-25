@@ -47,8 +47,10 @@ use std::sync::Arc;
 
 use craft::imaging::ui::live_preview::{LivePreview, PreviewKey, PreviewLane, PreviewSession, ProxyPlan, settings_hash};
 use craft::ui::canvas::PixelRect;
+use craft::ui::dialog::DialogId;
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Adjustment, DocId, Document, Group, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_engine::jobs::JobId;
 use photocraft_geom::Rect;
 use serde_json::Value;
 
@@ -227,6 +229,8 @@ pub struct AdjustPreview {
     settings: (String, Value),
     /// Reduced-resolution copy for zoomed-out views (see [`gpu_proxy`]).
     proxy: Option<GpuProxy>,
+    /// OK's background job, while it runs: the preview stands in for its result ([`hold_for_job`]).
+    committing: Option<JobId>,
 }
 
 /// A [`base_document`] scaled down by `k` for zoomed-out GPU previews, with its own document and
@@ -284,8 +288,13 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     }
     let Some((kind, params, preview)) = dialog(app) else {
         // Keep a closed dialog's session for the canvas's switch back (see `switch_region`) but
-        // never show it.
-        if let Some(p) = app.adjust_preview.as_mut() {
+        // never show it, except while OK's job runs: then it stays as it is, whichever document is
+        // drawn, until `job_ended` or `retain_documents`.
+        let doc = app.session.documents().get(idx)?.doc.id;
+        if app.adjust_preview.as_ref().is_some_and(|p| p.committing.is_some() && p.doc == doc) {
+            return app.adjust_preview.as_ref();
+        }
+        if let Some(p) = app.adjust_preview.as_mut().filter(|p| p.committing.is_none()) {
             (p.hash, p.layer_path, p.shown) = (0, false, None);
         }
         crate::render_path::adjust_preview_ok(app);
@@ -331,6 +340,7 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
             shown: None,
             settings: (String::new(), Value::Null),
             proxy: None,
+            committing: None,
         });
     }
     let now = now_s(app);
@@ -349,7 +359,57 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     p.shown = built.filter(|_| preview).map(|d| (Arc::new(d), key));
     p.hash = h;
     p.settings = (kind, params);
+    p.committing = None;
     app.adjust_preview.as_ref()
+}
+
+/// Brings the layer preview up to the open dialog's values. OK can follow an edit before the canvas draws again (a
+/// control request, a typed value confirmed in one pass), and the preview [`hold_for_job`] keeps must be what OK runs.
+pub(crate) fn refresh(app: &mut PhotocraftApp) {
+    if let Some(idx) = app.session.active_index() {
+        update(app, idx);
+    }
+}
+
+/// OK in `dialog` ran the command, with this `reply`: while it runs as a background job the preview the dialog was
+/// showing stays on screen instead of the picture without the adjustment, until [`job_ended`].
+pub(crate) fn hold_for_job(app: &mut PhotocraftApp, dialog: DialogId, reply: &Value) {
+    let Some(job) = crate::jobs_ui::pending_job(reply) else { return };
+    // The slot can still hold another document's preview for its own job.
+    let active = app.session.active().map(|st| st.doc.id);
+    let layer = app.adjust_preview.as_mut().filter(|p| Some(p.doc) == active);
+    let on_layer = layer.as_ref().is_some_and(|p| p.layer_path);
+    if let Some(p) = layer {
+        p.committing = Some(job);
+    }
+    // The CPU proxy preview of a target the layer path can't show. One left from before Preview was unticked, or
+    // before the layer path took over, is not on screen and must not come back.
+    let previewing = crate::adjust_dialog::hosted(app, dialog).is_some_and(|d| d.is_previewing() && !d.is_comparing());
+    if app.filter_preview.as_ref().is_some_and(|p| p.key.dialog == dialog) {
+        if previewing && !on_layer {
+            if let Some(p) = app.filter_preview.as_mut() {
+                p.committing = true;
+                app.adjust_cpu_job = Some((job, dialog));
+            }
+        } else {
+            app.filter_preview = None;
+        }
+    }
+}
+
+/// Background job `id` landed, failed or was cancelled: the document shows again, with no preview held for it. The CPU
+/// preview is dropped here, not left for the canvas to find that its document has no job, which another job started
+/// before the next draw would defeat.
+pub(crate) fn job_ended(app: &mut PhotocraftApp, id: JobId) {
+    if let Some(p) = app.adjust_preview.as_mut().filter(|p| p.committing == Some(id)) {
+        (p.hash, p.layer_path, p.shown, p.committing) = (0, false, None, None);
+    }
+    if let Some((_, dialog)) = app.adjust_cpu_job.filter(|(job, _)| *job == id) {
+        app.adjust_cpu_job = None;
+        if app.filter_preview.as_ref().is_some_and(|p| p.committing && p.key.dialog == dialog) {
+            app.filter_preview = None;
+        }
+    }
 }
 
 /// The document the canvas shows for document `idx` while an adjustment dialog previews through
