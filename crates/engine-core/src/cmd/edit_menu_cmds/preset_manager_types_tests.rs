@@ -103,17 +103,17 @@ fn tools_list_every_tool_preset_and_edits_reach_the_tool_presets_panel() {
     assert!(presets.len() >= 3, "{presets:?}");
     assert_eq!(manager(&mut s, "tools"), presets);
 
-    s.execute(CMD, json!({"action": "rename", "kind": "tools", "index": 1, "newName": "Wide Frame"})).unwrap();
+    s.execute(CMD, json!({"action": "rename", "kind": "tools", "index": 1, "newName": "Frame"})).unwrap();
     let renamed = panel_presets(&mut s);
-    assert_eq!(renamed[1], "Wide Frame");
+    assert_eq!(renamed[1], "Frame");
     assert_eq!(renamed.len(), presets.len());
 
     s.execute(CMD, json!({"action": "move", "kind": "tools", "index": 1, "to": 0})).unwrap();
-    assert_eq!(panel_presets(&mut s)[0], "Wide Frame");
+    assert_eq!(panel_presets(&mut s)[0], "Frame");
 
-    s.execute(CMD, json!({"action": "delete", "kind": "tools", "name": "Wide Frame"})).unwrap();
+    s.execute(CMD, json!({"action": "delete", "kind": "tools", "name": "Frame"})).unwrap();
     let left = panel_presets(&mut s);
-    assert!(!left.contains(&"Wide Frame".to_string()) && left.len() == presets.len() - 1, "{left:?}");
+    assert!(!left.contains(&"Frame".to_string()) && left.len() == presets.len() - 1, "{left:?}");
     assert_eq!(manager(&mut s, "tools"), left);
 }
 

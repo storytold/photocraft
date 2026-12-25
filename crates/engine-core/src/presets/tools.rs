@@ -629,9 +629,21 @@ fn rename_at(s: &mut Session, at: usize, name: &str, cmd: &str) -> Result<()> {
         return Err(bad(cmd, format!("a preset named \"{name}\" already exists")));
     }
     let st = &mut **s.presets_mut();
-    st.tool_presets.get_mut(at).ok_or_else(|| bad(cmd, format!("no preset {at}")))?.name = name.to_owned();
+    let Some(preset) = st.tool_presets.get_mut(at) else { return Err(bad(cmd, format!("no preset {at}"))) };
+    let renamed = preset.name != name;
+    preset.name = name.to_owned();
     if st.tool_presets_sorted {
         sort(&mut st.tool_presets);
+    } else if renamed {
+        // Only the renamed preset moves: other tools and the neighbours keep their manual order.
+        let tool = norm(&preset.tool);
+        let key = sort_key(preset);
+        let different = |p: &ToolPreset| norm(&p.tool) != tool;
+        let start = st.tool_presets[..at].iter().rposition(different).map_or(0, |i| i + 1);
+        let end = st.tool_presets[at..].iter().position(different).map_or(st.tool_presets.len(), |i| at + i);
+        let preset = st.tool_presets.remove(at);
+        let to = st.tool_presets[start..end - 1].iter().position(|p| sort_key(p) > key).map_or(end - 1, |i| start + i);
+        st.tool_presets.insert(to, preset);
     }
     presets_changed(s);
     Ok(())
