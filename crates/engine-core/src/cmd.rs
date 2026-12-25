@@ -97,7 +97,11 @@ mod hue_saturation_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
+mod layer_duplicate_artboard_canvas_tests;
+#[cfg(test)]
 mod layer_duplicate_artboard_tests;
+#[cfg(test)]
+mod layer_duplicate_centre_rounding_tests;
 #[cfg(test)]
 mod layer_duplicate_keeps_source_active_tests;
 #[cfg(test)]
@@ -106,6 +110,8 @@ mod layer_duplicate_multi_history_tests;
 mod layer_duplicate_new_document_history_tests;
 #[cfg(test)]
 mod layer_duplicate_new_document_name_tests;
+#[cfg(test)]
+mod layer_duplicate_out_of_artboard_tests;
 #[cfg(test)]
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
@@ -146,6 +152,8 @@ pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
 #[cfg(test)]
+mod remove_background_locked_layer_tests;
+#[cfg(test)]
 mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
@@ -167,6 +175,8 @@ pub mod sample_cmds;
 pub mod select_extra_cmds;
 pub mod selection_cmds;
 #[cfg(test)]
+mod selective_color_refusals_tests;
+#[cfg(test)]
 mod set_colors_range_tests;
 pub mod slice_cmds;
 pub mod smart_cmds;
@@ -186,9 +196,12 @@ pub mod transform_cmds;
 mod transform_preset_history_name_tests;
 #[cfg(test)]
 mod transform_preset_refusal_tests;
+#[cfg(test)]
+mod transform_presets_background_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
+pub mod type_dynamic_cmds;
 pub mod type_edit_steps;
 pub mod type_extra_cmds;
 #[cfg(test)]
@@ -217,6 +230,7 @@ pub use enabled::GROUP_LOCKED;
 pub use enabled::always;
 pub(crate) use enabled::check_all_unlocked;
 pub use enabled::check_pixels_unlocked;
+pub(crate) use enabled::fill_several_layers_refusal;
 pub use enabled::has_pixel_or_channel;
 pub use enabled::is_mask_target;
 pub use enabled::paint_surface;
@@ -286,3 +300,6 @@ mod parse_hex_tests {
 
 #[cfg(test)]
 mod color_balance_identity_tests;
+
+#[cfg(test)]
+mod fill_path_bitmap_tests;

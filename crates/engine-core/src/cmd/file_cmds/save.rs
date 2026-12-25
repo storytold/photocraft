@@ -1,7 +1,7 @@
 use photocraft_raster::Interrupt;
 
 use super::paths::{same_file, write_file};
-use super::{Document, EngineError, Layer, LayerContent, Result, Session, Value, f64_param, flattened_checked, json, str_param};
+use super::{Document, EngineError, Layer, LayerContent, Result, Session, Value, check_flattenable, f64_param, flattened, json};
 
 /// Whether saving `doc` as a TIFF writes Photoshop layer data (anything beyond a lone
 /// Background layer). The UI asks before such a save when the "ask before saving layered TIFF"
@@ -335,9 +335,37 @@ pub(crate) fn save_doc_as(doc: &Document, path: &str, format: &str, save: impl I
     Ok(warnings)
 }
 
+/// The file a Save a Copy recorded as a `folder` and an `extension` writes: the document's own
+/// name ("Untitled" for one with none) in that folder, as a recorded Save As does (#5305, #17197).
+fn copy_path_in_folder(d: &crate::DocState, p: &Value) -> Result<String> {
+    const CMD: &str = "file.saveACopy";
+    let (Some(folder), Some(ext)) = (p.get("folder").and_then(Value::as_str), p.get("extension").and_then(Value::as_str).filter(|e| !e.is_empty())) else {
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg: "missing `path`, or a `folder` and an `extension`".into() });
+    };
+    let source = d.path.as_deref().unwrap_or(&d.doc.name);
+    let stem = std::path::Path::new(source).file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
+    let name = format!("{}.{ext}", stem.as_deref().unwrap_or("Untitled"));
+    Ok(if folder.is_empty() { name } else { std::path::Path::new(folder).join(name).to_string_lossy().into_owned() })
+}
+
+/// Flattens `doc`, a Save a Copy without its layers, to one layer; the desktop app's replay of the step does it too.
+/// Refused before it starts when its canvas doesn't fit in memory: in the browser a failed allocation loses the
+/// open document.
+pub fn flatten_copy(doc: &mut Document) -> Result<()> {
+    let fmt = doc.pixel_format();
+    check_flattenable(doc, "file.saveACopy")?;
+    crate::memory_gate::ensure_for_save("flatten the copy", crate::memory_gate::flatten_need(doc))?;
+    let px = flattened(doc, fmt);
+    doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
+    Ok(())
+}
+
 pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = str_param(p, "path", "file.saveACopy")?.to_string();
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    let path = match p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+        Some(path) => path.to_string(),
+        None => copy_path_in_folder(d, p)?,
+    };
     // A copy over the document's own file replaces it, and a flat or lossy format can't be
     // undone, so it takes an explicit `overwrite` (#7437). The desktop dialog writes through the
     // shell, after the OS has confirmed the replace.
@@ -355,9 +383,7 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let mut doc = (*d.doc).clone();
     if p.get("layers").and_then(Value::as_bool) == Some(false) {
         // "Layers" unchecked in Save a Copy: write the flattened image.
-        let fmt = doc.pixel_format();
-        let px = flattened_checked(&doc, fmt, "file.saveACopy")?;
-        doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
+        flatten_copy(&mut doc)?;
     }
     let opts = SaveOpts::from_params(s, p, "file.saveACopy")?;
     // "Alpha Channels" unchecked: the copy leaves out the alpha channels, the Quick Mask with

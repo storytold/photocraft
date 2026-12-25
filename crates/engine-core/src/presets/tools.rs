@@ -655,6 +655,16 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         preset.name = name.clone();
         if st.tool_presets_sorted {
             sort(&mut st.tool_presets);
+        } else if name != from {
+            // Only the renamed preset moves: other tools and the neighbours keep their manual order.
+            let tool = norm(&preset.tool);
+            let key = sort_key(preset);
+            let different = |p: &ToolPreset| norm(&p.tool) != tool;
+            let start = st.tool_presets[..at].iter().rposition(different).map_or(0, |i| i + 1);
+            let end = st.tool_presets[at..].iter().position(different).map_or(st.tool_presets.len(), |i| at + i);
+            let preset = st.tool_presets.remove(at);
+            let to = st.tool_presets[start..end - 1].iter().position(|p| sort_key(p) > key).map_or(end - 1, |i| start + i);
+            st.tool_presets.insert(to, preset);
         }
         presets_changed(s);
         return Ok(json!({"name": name}));
@@ -823,9 +833,9 @@ fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) 
 }
 
 /// Convert All to Brush Presets: one brush preset per brush-tool preset, in the Tool Presets
-/// order and with their names, appended in a new group at the end of the brush list. The tool
-/// presets stay. Brush preset names stay unique across the library (agents and the preset store
-/// address brush presets by name), so a name already taken gets ` 2`, ` 3`…
+/// order and with exactly their names, appended in a new group at the end of the brush list. The
+/// tool presets stay. A brush preset that already has the name stays too (#20690): brush presets may
+/// share a name, and the commands tell them apart by occurrence.
 ///
 /// `remove` then deletes the converted tool presets, and only those (#19840). With no tool preset to convert it is
 /// refused with [`NOTHING_TO_CONVERT`] and changes nothing; the command itself stays enabled, as in the reference.
@@ -841,13 +851,15 @@ fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, NOTHING_TO_CONVERT));
     }
     let group = super::unique_name_by(CONVERTED_GROUP, |g| s.tools.presets.iter().any(|p| p.group == g));
-    let mut taken: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
-    let mut made = Vec::with_capacity(sources.len());
+    let mut made: Vec<photocraft_paint::BrushPreset> = Vec::with_capacity(sources.len());
     for t in &sources {
-        // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a name.
-        let base = if t.name.is_empty() { t.tool.trim() } else { &t.name };
-        let name = fitting_name(base, |n| taken.contains(&n.to_lowercase()));
-        taken.insert(name.to_lowercase());
+        let name = if t.name.is_empty() {
+            // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a
+            // name, numbered when a brush preset has it.
+            fitting_name(t.tool.trim(), |n| s.tools.presets.iter().chain(&made).any(|p| p.name.eq_ignore_ascii_case(n)))
+        } else {
+            t.name.chars().take(crate::brush_preset_cmds::MAX_NAME).collect()
+        };
         made.push(converted(s, t, name, &group, CMD)?);
     }
     let names: Vec<String> = made.iter().map(|p| p.name.clone()).collect();
@@ -877,8 +889,8 @@ pub fn converts_to_brush_preset(tool: &str) -> bool {
 }
 
 /// Convert to Brush Preset: one named tool preset of a brush tool becomes a brush preset of the same name (numbered
-/// when the name is taken) at the end of the brush presets, like Convert All makes them. The tool preset, the current
-/// brush and the foreground stay as they were.
+/// when the name is taken, unlike Convert All, which keeps it) at the end of the brush presets. The tool preset, the
+/// current brush and the foreground stay as they were.
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.convert";
     let name = req_str(p, "preset", CMD)?;
@@ -1013,7 +1025,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Convert All to Brush Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; a taken brush preset name gets " 2", " 3"…; the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
+            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; each named exactly as its tool preset, also when a brush preset has that name already (an unnamed one gets its tool's name, numbered when a brush preset has it); the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
             enabled: always,
             run: convert_all,
             journal: true,
