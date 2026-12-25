@@ -764,6 +764,11 @@ impl CanvasTool for TypeTool<'_> {
         draw.dashed(&closed, draw.dashes(), StrokeWidth::Thin, StrokeColor::Data(DataColor::new(egui::Color32::BLACK)));
     }
 
+    /// With no text being edited `press_at` leaves a ⌘ press to the Move stand-in, so ⌘ shows its pointer too (#28294).
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        cx.mods.cmd && self.scope.with_app(|app| app.ui.text_edit.is_none())
+    }
+
     /// The I-beam (turned in vertical type) and the path cursor over what a click would start text on or in. The
     /// Horizontal Type tool's I-beam sits in a dotted box where a click starts new text, and is plain over type a click
     /// would edit (#12060). The type transform's box (the move cursor in its move reach just outside the text being

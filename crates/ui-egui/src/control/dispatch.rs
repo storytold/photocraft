@@ -1234,7 +1234,9 @@ impl ViewSet {
         }
         if self.fit {
             app.ui.views[i].clear_pending();
-            app.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+            // The menu's command, so both give the same zoom, but without its ease.
+            app.ui.views[i].request_zoom_jump();
+            app.ui.views[i].request(craft::ui::canvas::ViewCommands::FitOnScreen);
         }
         if let Some(r) = self.rotation {
             app.ui.views[i].rotation = crate::canvas::document_display::kept_angle(r) as f32;

@@ -47,10 +47,21 @@ fn none_is_a_catalog_row_seen_by_parity() {
         assert_eq!((got.1, got.2, got.3), (*label, None, *id));
     }
     let report = crate::menus::parity::compute();
-    // The adjustment kinds of #17622 have their commands now; AI Fill waits for its command (#41).
+    // The adjustment kinds of #17622 have their commands now; AI Fill waits for its command (#41), and three Dynamic
+    // Text layouts for the text engine (#6653).
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.grain"));
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.clarityDehaze"));
     let missing: Vec<&str> = report.menus.iter().flat_map(|m| m.missing.iter().map(String::as_str)).collect();
-    assert_eq!(missing, ["AI Fill… (`edit.generativeFill`)"], "no other missing catalog rows: {:?}", report.menus);
+    assert_eq!(
+        missing,
+        [
+            "AI Fill… (`edit.generativeFill`)",
+            "Convert to Dynamic Text › Circle (`type.dynamicText.circle`)",
+            "Convert to Dynamic Text › Arch (`type.dynamicText.arch`)",
+            "Convert to Dynamic Text › Bow (`type.dynamicText.bow`)"
+        ],
+        "no other missing catalog rows: {:?}",
+        report.menus
+    );
     assert!(crate::menus::is_live("layer.smartObjects.stackMode.none"));
 }

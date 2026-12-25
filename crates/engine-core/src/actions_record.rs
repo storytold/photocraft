@@ -140,9 +140,9 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         return serde_json::json!({"offset": offset});
     }
-    // The Liquify workspace captures its target when it opens, "pixels" included. A step on plain
-    // pixels records no target, so replay follows what the Channels or Layers panel targets then.
-    if id == "filter.liquify"
+    // The Liquify and RAW Develop workspaces capture their target when they open, "pixels" included. A step on
+    // plain pixels records no target, so replay follows what the Channels or Layers panel targets then.
+    if matches!(id, "filter.liquify" | crate::lens_cmds::RAW)
         && params.get("target").is_some_and(|t| t.as_str() == Some("pixels"))
         && let Some(object) = params.as_object_mut()
     {

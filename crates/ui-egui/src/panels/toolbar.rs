@@ -1,6 +1,6 @@
 use super::{PhotocraftApp, Tool, json};
-use craft::behavior::IconId;
 use craft::behavior::overlay::{Align, Side};
+use craft::behavior::{IconId, Proposal};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, Place};
@@ -15,7 +15,7 @@ use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, T
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::ColorIndicates;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
@@ -64,6 +64,9 @@ mod toolbar_short_window_tests;
 #[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
+#[cfg(test)]
+#[path = "toolbar_two_column_swatches_tests.rs"]
+mod toolbar_two_column_swatches_tests;
 
 #[cfg(test)]
 #[path = "toolbar_measure_tests.rs"]
@@ -391,7 +394,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
         ui.ctx().data_mut(|d| d.remove_temp::<bool>(flyout_key));
     }
     if show_colors {
-        color_chips(app, ui);
+        color_chips(app, ui, columns);
     }
     let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
         if show_quick_mask {
@@ -564,6 +567,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);
     let out = rail(&slots, &extras, &current, &remembered, opens, show_more).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    crate::haptics::on_flyout(app, out.flyout);
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
     // double click wait for the answer.
@@ -625,20 +629,31 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
         .swap_button(tl!("Switch Foreground and Background Colors (X)"))
 }
 
-/// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
-/// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129), as in the reference application;
-/// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
+/// The foreground and background as the chips draw them. In a Bitmap or 8-bit Grayscale document each is drawn as
+/// its grey equivalent in the Gray working space (red 255,0,0 as 129,129,129); the stored colours keep their RGB
+/// values. Other modes, and Grayscale at 16 and 32 bit, draw the colours as they are (#17605, #27767).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 /// With one colour channel of an RGB document targeted they are greys too (#17567).
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
     // The chips show the tone of the current swatches on a mask or an ordinary alpha channel, and in Quick Mask (#17490).
-    if tools.quick_mask_on || app.layer_mask_targeted() || crate::panels::color::alpha_target(app) {
+    let mask = tools.quick_mask_on || app.layer_mask_targeted();
+    if mask || crate::panels::color::alpha_target(app) {
+        // In an RGB 8-bit document a layer mask and Quick Mask draw the grey as the Gray working space shows it
+        // (#27758). An alpha channel and other documents were not measured and keep the plain level.
+        let rgb8 = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8);
+        if mask && rgb8 && !crate::panels::color::alpha_target(app) {
+            return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
+        }
         return colors.map(|c| {
             let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
             [g, g, g, c[3]]
         });
+    }
+    // An 8-bit Grayscale document draws the greys a Bitmap document draws (#27767).
+    if app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && st.doc.depth == SampleType::U8) {
+        return colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c));
     }
     // Exactly one colour channel of an RGB document targeted: the chips draw the grey level that painting the colour
     // there writes, as the Gray working space shows it (#17567). Two channels and other modes were not measured and
@@ -656,8 +671,8 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
 }
 
-/// What a one-channel target shows for a tool colour (#17567): the flat 8-bit grey level a brush writes into a
-/// colour channel (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
+/// What a one-channel or mask target shows for a tool colour (#17567, #27758): the flat 8-bit grey level a brush
+/// writes there (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
 /// read in the Gray working space and drawn in sRGB (0,0,255 shows 40, 255,255,0 shows 233, 220,30,30 shows 110).
 /// `None` when a conversion fails.
 fn channel_grey(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
@@ -706,9 +721,23 @@ fn draw_grey_level((gray, gamma): &(std::sync::Arc<craft::cms::Profile>, f64), l
 
 /// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop), except
 /// with the Eyedropper in hand, where the chip's colour is sampled instead (#11012).
-pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+///
+/// With more than one tool column the pair is larger, as in the reference application (#27035): as wide as a whole
+/// one-column rail, padding included, which is about one and a half times the pair a one-column rail holds.
+pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize) {
     let mut active = Well::Primary;
-    let Some(out) = Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| chip_pair(app, &mut active).show(ui)).inner else { return };
+    let shown = Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+        let pair = chip_pair(app, &mut active);
+        if columns <= 1 {
+            return pair.show(ui);
+        }
+        let mut pair = pair.fill_width(true);
+        let width = craft::ui::runtime::env::Env::of(ui).tokens.size.rail.width;
+        let size = pair.measure_in(ui, Proposal::Width(width));
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        pair.show_at(ui, rect)
+    });
+    let Some(out) = shown.inner else { return };
     match out.clicked {
         Some(Well::Secondary) => {
             chip_action(app, "background");
@@ -737,6 +766,10 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
 #[cfg(test)]
 #[path = "../toolbar_bitmap_swatch_tests.rs"]
 mod toolbar_bitmap_swatch_tests;
+
+#[cfg(test)]
+#[path = "../toolbar_mask_swatch_grey_level_tests.rs"]
+mod toolbar_mask_swatch_grey_level_tests;
 
 #[cfg(test)]
 #[path = "../toolbar_swatch_grey_channel_tests.rs"]
@@ -806,3 +839,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../toolbar_grayscale_swatch_tests.rs"]
+mod toolbar_grayscale_swatch_tests;

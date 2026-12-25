@@ -12,7 +12,6 @@ use crate::Session;
 
 const CMD: &str = "paint.adjustmentBrush";
 const GREY_MSG: &str = "is not available in this document's color mode or bit depth";
-const MISSING_MSG: &str = "is not available yet";
 
 fn doc() -> Session {
     let mut s = crate::session();
@@ -67,8 +66,6 @@ fn color_vibrance_is_offered_in_8_and_16_bit_rgb() {
     assert!(enabled_in("colorVibrance", ColorMode::Rgb, SampleType::U8));
     assert!(enabled_in("colorVibrance", ColorMode::Rgb, SampleType::U16));
     assert!(!enabled_in("light", ColorMode::Rgb, SampleType::U8));
-    assert!(!enabled_in("clarityDehaze", ColorMode::Rgb, SampleType::U8));
-    assert!(!enabled_in("grain", ColorMode::Rgb, SampleType::U8));
 }
 
 /// A stroke with the Color and vibrance entry makes a NEW adjustment layer at Vibrance +100; the
@@ -161,34 +158,6 @@ fn color_vibrance_greys_in_lab() {
     assert_eq!((layer_count(&s), past(&s)), (n, p));
 }
 
-/// Done-when 3: the kinds the brush can't make yet stay greyed in every mode, and the
-/// command still refuses them as "not available yet" - including the modes that grey colorVibrance.
-#[test]
-fn the_kinds_the_brush_cannot_make_stay_greyed_and_refused() {
-    let modes = [
-        (ColorMode::Rgb, SampleType::U8),
-        (ColorMode::Rgb, SampleType::U16),
-        (ColorMode::Rgb, SampleType::F32),
-        (ColorMode::Grayscale, SampleType::U8),
-        (ColorMode::Cmyk, SampleType::U8),
-        (ColorMode::Lab, SampleType::U8),
-    ];
-    for kind in ["clarityDehaze", "grain"] {
-        for (mode, depth) in modes {
-            assert!(!enabled_in(kind, mode, depth), "{kind} greyed in {mode:?} {depth:?}");
-        }
-    }
-    // Refused as not available, never as greyed.
-    for kind in ["clarityDehaze", "grain"] {
-        let mut s = doc();
-        s.execute("image.mode.bits32", json!({})).unwrap();
-        let (n, p) = (layer_count(&s), past(&s));
-        let e = s.execute(CMD, dab(kind)).unwrap_err();
-        assert!(e.to_string().contains(MISSING_MSG), "{kind}: {e}");
-        assert_eq!((layer_count(&s), past(&s)), (n, p), "{kind}: nothing changes");
-    }
-}
-
 /// Bitmap, Duotone and Multichannel were not measured: they grey nothing extra. Measured here as
 /// today's outcome, which the run shows: the stroke is accepted in all three and creates a new
 /// layer (`created: true`, one more layer). Production behaviour for these modes is unchanged.
@@ -277,17 +246,14 @@ fn existing_entries_keep_their_starting_values() {
     let Adjustment::Levels { .. } = starting_adjustment("levels", ColorMode::Rgb).unwrap() else { panic!("levels") };
     let Adjustment::Exposure { exposure, offset, gamma } = starting_adjustment("exposure", ColorMode::Rgb).unwrap() else { panic!("exposure") };
     assert_eq!((exposure, offset, gamma), (1.0, 0.0, 1.0));
-    for kind in ["clarityDehaze", "grain"] {
-        assert!(starting_adjustment(kind, ColorMode::Rgb).is_err(), "{kind} still has no starting values");
-    }
 }
 
-/// Selecting a layer of a kind the brush doesn't offer must not turn its choice into another kind.
+/// The dropdown follows a Clarity and dehaze layer made from the menu (#25442).
 #[test]
-fn a_selected_clarity_and_dehaze_layer_leaves_the_dropdown_alone() {
+fn a_selected_clarity_and_dehaze_layer_sets_the_dropdown() {
     let mut s = doc();
     s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
-    assert_eq!(active_kind(&s), None);
+    assert_eq!(active_kind(&s), Some("clarityDehaze"));
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
     assert_eq!(active_kind(&s), Some("levels"));
 }
