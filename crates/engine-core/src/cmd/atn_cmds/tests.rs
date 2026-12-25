@@ -1009,6 +1009,15 @@ fn settings_at_the_value_the_event_plays_still_export() {
 
 /// Every exported command has a canonical import, including recorded full-stack navigation.
 #[test]
+/// 32 Bits/Channel with an explicit `flatten` choice (`false` is OK in the mode prompt, `true` is Flatten) has no ATN field, so it is not written as a plain `Dpth` that replays as the merge.
+fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
+    crate::install().unwrap();
+    assert!(export_item("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
+    assert!(export_item("image.mode.bits32", &json!({"flatten": true}), "S").is_none());
+    assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
+}
+
+#[test]
 /// Each mapped command retains its parameters through its corresponding ATN descriptor.
 fn every_mapped_command_exports_and_imports_back() {
     crate::install().unwrap();
@@ -1176,6 +1185,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("image.crop", json!({"x": 10, "y": 20, "width": 100, "height": 50, "deleteCroppedPixels": true})),
         ("image.trim", json!({"basedOn": "transparent", "top": true, "bottom": true, "left": false, "right": true})),
         ("image.mode.grayscale", json!({})),
+        ("image.mode.cmyk", json!({"flatten": true})),
         ("image.mode.bits16", json!({})),
         ("layer.duplicate", json!({"name": "copy"})),
         // Duplicate into a new document is a `Mk`, not a `Dplc` (the three shapes of
@@ -1526,7 +1536,6 @@ fn every_mapped_command_exports_and_imports_back() {
         "image.imageRotation.flipCanvasHorizontal",
         "image.mode.bits32",
         "image.mode.bits8",
-        "image.mode.cmyk",
         "image.mode.lab",
         "image.mode.multichannel",
         "image.mode.rgb",
