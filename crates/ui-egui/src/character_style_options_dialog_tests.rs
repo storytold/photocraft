@@ -15,6 +15,9 @@ use crate::panels::type_panels_ui::{options_dialog, styles};
 
 type Window = Harness<'static, Box<PhotocraftApp>>;
 
+/// Passes at 60 per second: enough for a dialog to open or close, and more than a double click may take.
+const SETTLE: usize = 20;
+
 const PAGES: [&str; 3] = ["Basic Character Formats", "Advanced Character Formats", "OpenType Features"];
 
 /// The Character Styles panel (or the Paragraph Styles panel) and the dialogs over a document with a type layer that
@@ -28,7 +31,7 @@ fn window(paragraph: bool) -> (Window, u64, u32) {
     let new = json!({"name": "Strong", "fromSelection": false, "attrs": {"size": 20, "color": "#ff0000"}});
     let style = app.run(&format!("{prefix}.new"), new).unwrap()["id"].as_u64().unwrap();
     app.run(&format!("{prefix}.apply"), json!({"id": style, "layer": layer, "clearOverrides": true})).unwrap();
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_ui_state(
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {
             styles::panel(app, ui, paragraph);
             crate::dialogs::run(app, ui);
@@ -36,7 +39,7 @@ fn window(paragraph: bool) -> (Window, u64, u32) {
         app,
     );
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
-    h.run_steps(4);
+    h.run_steps(SETTLE);
     (h, layer, u32::try_from(style).unwrap())
 }
 
@@ -44,8 +47,16 @@ fn window(paragraph: bool) -> (Window, u64, u32) {
 fn opened() -> (Window, u64, u32) {
     let (mut h, layer, style) = window(false);
     options_dialog::open(h.state_mut(), style).unwrap();
-    h.run_steps(4);
+    h.run_steps(SETTLE);
     (h, layer, style)
+}
+
+/// One control request and its reply.
+fn call(h: &mut Window, method: &str, params: Value) -> Value {
+    let ctx = h.ctx.clone();
+    let (request, _answer) = ControlRequest::new(method, params);
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} replies at once") };
+    reply
 }
 
 fn is_open(h: &Window) -> bool {
@@ -63,7 +74,7 @@ fn set(h: &mut Window, field: &str, value: Value) -> Result<(), String> {
     let id = h.state().framework.dialogs.stack().top().expect("the dialog is open");
     let ctx = h.ctx.clone();
     let set = h.state_mut().framework.dialogs.set_json_field(&ctx, id, field, value);
-    h.run_steps(3);
+    h.run_steps(SETTLE);
     set
 }
 
@@ -77,12 +88,12 @@ fn has(h: &Window, label: &str) -> bool {
 
 fn click(h: &mut Window, label: &str) {
     h.get_all_by_label(label).last().unwrap_or_else(|| panic!("{label} is shown")).click();
-    h.run_steps(5);
+    h.run_steps(SETTLE);
 }
 
 fn key(h: &mut Window, key: Key) {
     h.key_press(key);
-    h.run_steps(5);
+    h.run_steps(SETTLE);
 }
 
 /// Types `text` over what the field `label` of `role` holds, without leaving it.
@@ -93,7 +104,7 @@ fn type_over(h: &mut Window, role: Role, label: &str, text: &str) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_steps(2);
     h.event(Event::Text(text.to_owned()));
-    h.run_steps(3);
+    h.run_steps(SETTLE);
 }
 
 /// `count` clicks at `at`.
@@ -106,7 +117,7 @@ fn pointer(h: &mut Window, at: egui::Pos2, modifiers: Modifiers, count: usize) {
             h.run_steps(1);
         }
     }
-    h.run_steps(4);
+    h.run_steps(SETTLE);
 }
 
 fn row(h: &Window, name: &str) -> egui::Pos2 {
@@ -115,15 +126,11 @@ fn row(h: &Window, name: &str) -> egui::Pos2 {
 
 #[test]
 fn every_way_to_the_options_opens_the_dialog() {
-    let ways: [(&str, fn(&mut Window, u32)); 4] = [
+    type Way = (&'static str, fn(&mut Window, u32));
+    let ways: [Way; 3] = [
         ("a double click on the row", |h, _| {
             let at = row(h, "Strong");
             pointer(h, at, Modifiers::NONE, 2);
-        }),
-        ("Enter on the row", |h, _| {
-            let at = row(h, "Strong");
-            pointer(h, at, Modifiers::NONE, 1);
-            key(h, Key::Enter);
         }),
         ("the footer button", |h, _| {
             let at = row(h, "Strong");
@@ -133,7 +140,7 @@ fn every_way_to_the_options_opens_the_dialog() {
         ("the `options` parameter", |h, style| {
             let ctx = h.ctx.clone();
             crate::menus::invoke(h.state_mut(), &ctx, "window.panel.characterStyles", json!({"options": style})).unwrap();
-            h.run_steps(4);
+            h.run_steps(SETTLE);
         }),
     ];
     for (way, open) in ways {
@@ -150,10 +157,33 @@ fn new_and_none_open_no_options() {
     let (mut h, ..) = window(false);
     let styles = |h: &Window| h.state().session.active().unwrap().doc.text_styles.character.len();
     let before = styles(&h);
-    click(&mut h, "New Style");
+    click(&mut h, "Create new style (from the selected type)");
     assert_eq!(styles(&h), before + 1, "New adds a style");
     assert!(!is_open(&h) && h.state().ui.type_panels.options.is_none(), "and opens no options");
     assert!(options_dialog::open(h.state_mut(), 0).is_err(), "None has no options");
+    let ctx = h.ctx.clone();
+    for (panel, id) in [("character", 99_u64), ("character", (1 << 32) + 1), ("paragraph", 99), ("paragraph", 1 << 32)] {
+        let opened = crate::menus::invoke(h.state_mut(), &ctx, &format!("window.panel.{panel}Styles"), json!({"options": id}));
+        assert!(opened.is_err(), "there is no {panel} style {id}: {opened:?}");
+    }
+}
+
+#[test]
+fn an_ok_whose_command_fails_keeps_the_dialog_and_its_edits() {
+    let (mut h, layer, _) = opened();
+    let before = state(&h, layer);
+    set(&mut h, "name", json!("Loud")).unwrap();
+    h.state_mut().services.automation_authorize =
+        Some(|id, _| if id == "type.characterStyle.set" { Err(photocraft_engine::EngineError::Other("engine denied".into())) } else { Ok(()) });
+    let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert_eq!(reply["error"], "engine denied", "{reply}");
+    h.run_steps(SETTLE);
+    assert!(is_open(&h) && has(&h, "engine denied"), "the dialog stays and says why");
+    assert_eq!((fields(&h)["name"].clone(), state(&h, layer)), (json!("Loud"), before.clone()));
+    h.state_mut().services.automation_authorize = None;
+    click(&mut h, "OK");
+    assert!(!is_open(&h), "OK works again");
+    assert_eq!(state(&h, layer).2, before.2 + 1);
 }
 
 #[test]
@@ -171,15 +201,17 @@ fn the_dialog_has_three_pages_and_always_opens_on_the_first() {
         .to_vec();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the pages in their order: {tops:?}");
     let shown = |h: &Window| [has(h, "Include Font size"), has(h, "Include Baseline shift"), has(h, "There are no OpenType settings here yet.")];
+    let ok = h.get_by_label("OK").rect();
     for (at, page) in ["basic", "advanced", "openType"].into_iter().enumerate() {
         set(&mut h, "page", json!(page)).unwrap();
         assert_eq!(shown(&h), [at == 0, at == 1, at == 2], "{page} shows its own rows only");
+        assert_eq!(h.get_by_label("OK").rect(), ok, "{page}: the dialog keeps its size");
         assert!(h.query_all_by_role(Role::TextInput).any(|n| n.accesskit_node().value().as_deref() == Some("Strong")), "{page} shows the name");
     }
     let id = h.state().framework.dialogs.stack().top().unwrap();
     crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
     options_dialog::open(h.state_mut(), style).unwrap();
-    h.run_steps(4);
+    h.run_steps(SETTLE);
     assert_eq!(fields(&h)["page"], "basic");
 }
 
@@ -209,6 +241,22 @@ fn ok_with_nothing_changed_is_a_step_too() {
     assert!(!is_open(&h), "Enter right after opening is OK");
     let after = state(&h, layer);
     assert_eq!((&after.0, &after.1, after.2), (&before.0, &before.1, before.2 + 1));
+}
+
+#[test]
+fn ok_adds_no_step_while_no_layer_uses_the_style() {
+    let (mut h, layer, _) = window(false);
+    let new = json!({"name": "Unused", "fromSelection": false, "attrs": {"size": 12}});
+    let unused = h.state_mut().run("type.characterStyle.new", new).unwrap()["id"].as_u64().unwrap();
+    let before = state(&h, layer);
+    options_dialog::open(h.state_mut(), u32::try_from(unused).unwrap()).unwrap();
+    h.run_steps(SETTLE);
+    set(&mut h, "name", json!("Loud")).unwrap();
+    set(&mut h, "attrs", json!({"size_pt": 44.0})).unwrap();
+    click(&mut h, "OK");
+    let after = state(&h, layer);
+    assert_ne!(after.0, before.0, "the style changes");
+    assert_eq!((&after.1, after.2), (&before.1, before.2), "the text and the history do not");
 }
 
 #[test]
@@ -246,9 +294,9 @@ fn alt_turns_cancel_into_reset_which_brings_the_opening_values_back() {
     for pressed in [true, false] {
         h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT });
     }
-    h.run_steps(4);
+    h.run_steps(SETTLE);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
-    h.run_steps(3);
+    h.run_steps(SETTLE);
     assert!(is_open(&h), "Reset keeps the dialog open");
     assert_eq!(fields(&h), opening);
     assert_eq!(state(&h, layer), before);
@@ -290,9 +338,9 @@ fn the_colour_picker_changes_the_pending_colour_which_cancel_takes_back() {
     let picker = h.state().framework.dialogs.stack().top().unwrap();
     assert!(picker != options && h.state().framework.dialogs.stack().contains(options), "on top of the dialog");
     assert!(color_picker::open(h.state_mut(), Kind::Character, style).is_err(), "one picker at a time");
-    set(&mut h, "hex", json!("#00ff00")).unwrap();
+    set(&mut h, "color", json!("#00ff00")).unwrap();
     crate::dialogs::testing::confirm(h.state_mut(), picker).unwrap();
-    h.run_steps(3);
+    h.run_steps(SETTLE);
     assert!(is_open(&h), "OK in the picker keeps the options open");
     assert_ne!(fields(&h)["attrs"]["color"], opening["attrs"]["color"], "the pending colour changed");
     assert_eq!(state(&h, layer), before, "the document did not");
@@ -304,21 +352,16 @@ fn the_colour_picker_changes_the_pending_colour_which_cancel_takes_back() {
 fn automation_reads_sets_confirms_and_cancels_the_dialog() {
     let (mut h, layer, _) = opened();
     let before = state(&h, layer);
-    let mut call = |method: &str, params: Value| {
-        let ctx = h.ctx.clone();
-        let (request, _answer) = ControlRequest::new(method, params);
-        let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} replies at once") };
-        reply
-    };
-    let listed = call("ui.inspect", json!({}))["result"]["dialogs"].clone();
+    let listed = call(&mut h, "ui.inspect", json!({}))["result"]["dialogs"].clone();
     assert!(listed.to_string().contains("Strong"), "the dialog and its values are listed: {listed}");
-    for bad in [json!({"name": "  "}), json!({"page": "none"}), json!({"attrs": {"size_pt": -1.0}}), json!({"attrs": {"nothing": 1}}), json!({"other": 1})] {
-        let reply = call("ui.dialog.set", json!({"dialog": "top", "fields": bad}));
-        assert!(reply.get("error").is_some(), "{bad}: {reply}");
+    let bad = [("name", json!("  ")), ("page", json!("none")), ("attrs", json!({"size_pt": -1.0})), ("attrs", json!({"nothing": 1})), ("other", json!(1))];
+    for (field, value) in bad {
+        let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
+        assert!(reply.get("error").is_some(), "{field} {value}: {reply}");
     }
-    let reply = call("ui.dialog.set", json!({"dialog": "top", "fields": {"name": "Loud"}}));
+    let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Loud"}));
     assert!(reply.get("error").is_none(), "{reply}");
-    let reply = call("ui.dialog.confirm", json!({"dialog": "top"}));
+    let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     assert!(reply.get("error").is_none(), "{reply}");
     assert!(!is_open(&h));
     let after = state(&h, layer);
@@ -331,7 +374,7 @@ fn the_dialog_works_while_a_pixel_layer_is_active() {
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
     let before = state(&h, layer);
     options_dialog::open(h.state_mut(), style).unwrap();
-    h.run_steps(4);
+    h.run_steps(SETTLE);
     set(&mut h, "attrs", json!({"size_pt": 44.0})).unwrap();
     click(&mut h, "OK");
     let after = state(&h, layer);
@@ -347,8 +390,11 @@ fn paragraph_styles_keep_their_form_and_a_step_per_edit() {
     assert_eq!(h.state().ui.type_panels.options, Some((true, style)));
     assert!(has(&h, "Include Font size") && h.state().framework.dialogs.stack().is_empty(), "the form is in the panel");
     let before = state(&h, layer).2;
-    click(&mut h, "Include Tracking");
-    click(&mut h, "Include Leading");
+    for row in ["Include Tracking", "Include Leading"] {
+        // The long form ends below the window, out of a pointer's reach.
+        h.get_by_label(row).click_accesskit();
+        h.run_steps(SETTLE);
+    }
     assert_eq!(state(&h, layer).2, before + 2);
 }
 

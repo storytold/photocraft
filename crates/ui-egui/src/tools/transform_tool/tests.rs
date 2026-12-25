@@ -3537,6 +3537,9 @@ mod free_transform_smart_filter_preview_tests;
 #[path = "warp_guide_options_tests.rs"]
 mod warp_guide_options_tests;
 
+#[path = "warp_edge_handles_tests.rs"]
+mod warp_edge_handles_tests;
+
 /// With several layers selected the active layer's unlinked mask still has a box of its own; a linked one moves with
 /// the layers.
 #[test]

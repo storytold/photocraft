@@ -217,6 +217,49 @@ pub(crate) fn bicubic(t: f64) -> [f64; 4] {
     [far(1.0 + t), near(t), near(1.0 - t), far(2.0 - t)]
 }
 
+/// The weighted sum of the 4 × 4 pixels of `N` channels that start at `px[0]`, in rows of `width`
+/// pixels. It adds in the order of the clamped loop in [`sample_bicubic`], so both give the same bits.
+#[inline(always)]
+fn bicubic_rows<const N: usize>(px: &[f32], width: usize, wx: &[f64; 4], wy: &[f64; 4]) -> [f64; N] {
+    let mut sum = [0.0f64; N];
+    for (row, wyj) in px.chunks(width * N).zip(wy) {
+        for (p, wxi) in row[..4 * N].as_chunks::<N>().0.iter().zip(wx) {
+            let k = wxi * wyj;
+            for (s, v) in sum.iter_mut().zip(p) {
+                *s += f64::from(*v) * k;
+            }
+        }
+    }
+    sum
+}
+
+/// The [`bicubic`] sum of the source pixels around `(u, v)`. `px` holds the pixels of `foot`; where all
+/// 16 are inside, whole rows are read with one check each instead of clamping every pixel.
+#[inline]
+fn sample_bicubic([u, v]: [f64; 2], px: &[f32], foot: Rect, clamped: &impl Fn(i32, i32, usize) -> f64, acc: &mut [f64]) {
+    let n = acc.len();
+    let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+    let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
+    if ix > foot.x0 && iy > foot.y0 && ix < foot.x1.saturating_sub(2) && iy < foot.y1.saturating_sub(2) {
+        let width = foot.width() as usize;
+        let rows = &px[((iy - 1 - foot.y0) as usize * width + (ix - 1 - foot.x0) as usize) * n..];
+        match n {
+            2 => return acc.copy_from_slice(&bicubic_rows::<2>(rows, width, &wx, &wy)),
+            4 => return acc.copy_from_slice(&bicubic_rows::<4>(rows, width, &wx, &wy)),
+            5 => return acc.copy_from_slice(&bicubic_rows::<5>(rows, width, &wx, &wy)),
+            _ => {}
+        }
+    }
+    for (j, wyj) in wy.iter().enumerate() {
+        for (i, wxi) in wx.iter().enumerate() {
+            let k = wxi * wyj;
+            for (c, s) in acc.iter_mut().enumerate() {
+                *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
+            }
+        }
+    }
+}
+
 /// Warp `src` (its content inside `src_rect`) by `h` (source → destination document space).
 /// The result has the same format as `src`, with alpha added if `src` had none; pixels outside
 /// the warped quad are transparent.
@@ -1264,16 +1307,7 @@ fn warp(
                         if let Some(keys) = crop_keys {
                             sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes)?;
                         } else {
-                            let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                            let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
-                            for (j, wyj) in wy.iter().enumerate() {
-                                for (i, wxi) in wx.iter().enumerate() {
-                                    let k = wxi * wyj;
-                                    for (c, s) in acc.iter_mut().enumerate().take(n) {
-                                        *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
-                                    }
-                                }
-                            }
+                            sample_bicubic([u, v], &px, foot, &clamped, &mut acc[..n]);
                         }
                     }
                 }

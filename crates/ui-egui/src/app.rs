@@ -68,6 +68,7 @@ impl PhotocraftApp {
             thumbnail_cache: std::sync::Arc::new(std::sync::Mutex::new(crate::home_recent_ui::ThumbnailCache::default())),
             canvas_tools: Default::default(),
             live_stroke: None,
+            waiting_edit: None,
             committed_stroke: None,
             retouch_from_live: false,
             transform_controls_ignore_press: false,

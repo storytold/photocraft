@@ -209,11 +209,12 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                     let overlay = TransformOverlay::new("Free Transform", &t.session, &settings);
                     // Frame geometry uses this overlay too; keep its existing context-menu reach and rotate pointer.
                     // Free Transform's rotate pointer shows within 200 points of the box's upright screen
-                    // bounds, at any distance with Ctrl or Shift held, and the arrow beyond (#19616).
+                    // bounds, at any distance with Ctrl or Shift held, and the arrow beyond (#19616). Inside the box,
+                    // with no key held and no drag running, it is the black arrow (#28312).
                     let overlay = if crate::frame_tool::frame_transform(t) {
                         overlay
                     } else {
-                        overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH)))
+                        overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH))).inside_arrow_pointer(true)
                     };
                     overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(rows).show_at(ui, rect)
                 };
@@ -612,6 +613,10 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
     // `preset`: a split cuts the mesh as it is. The Default grid's thirds are only guide lines, so a split of it adds
     // its own line and nothing at the thirds (#27820); a grid of several patches has none to add.
     let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation)).preset();
+    // The Default grid shows its edge handles at once; a preset style's grid only near the pointer (#28591).
+    if w.warp.style.is_preset() {
+        grid = grid.handles_near_pointer();
+    }
     if let Some(split) = split {
         grid = grid.split(split);
     }

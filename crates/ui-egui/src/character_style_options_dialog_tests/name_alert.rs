@@ -14,13 +14,6 @@ fn opened_beside_other() -> (Window, u64, u32) {
     (h, layer, style)
 }
 
-fn call(h: &mut Window, method: &str, params: Value) -> Value {
-    let ctx = h.ctx.clone();
-    let (request, _answer) = ControlRequest::new(method, params);
-    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} replies at once") };
-    reply
-}
-
 /// The dialogs `ui.inspect` lists, the top one last.
 fn listed(h: &mut Window) -> Vec<Value> {
     call(h, "ui.inspect", json!({}))["result"]["dialogs"].as_array().unwrap().clone()
