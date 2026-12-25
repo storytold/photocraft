@@ -225,6 +225,27 @@ fn a_render_prepared_before_its_document_was_forgotten_keeps_nothing() {
 }
 
 #[test]
+fn a_released_document_stays_out_and_leaves_another_ones_tiles() {
+    let released = stack(SampleType::U8);
+    let mut other = stack(SampleType::U8);
+    other.id = photocraft_doc::DocId(released.id.0.wrapping_add(1));
+    let t = Rect::new(0, 0, 256, 256);
+    let cache = PrefixCache::default();
+    // Released before the other document's first render: that one still fills the cache.
+    cache.release(released.id);
+    let _ = render_cached(&other, t, &cache);
+    assert_eq!(cache.owner(), Some(other.id));
+    // A cancelled render still finishing, also after the other document's budget was set.
+    cache.set_budget(other.id, PREFIX_CACHE_BYTES);
+    same_bits(&render_cached(&released, t, &cache), &render(&released, t), "released");
+    assert_eq!(cache.owner(), Some(other.id), "the released document took the cache over");
+    // The CPU compositor draws it again.
+    cache.set_budget(released.id, PREFIX_CACHE_BYTES);
+    let _ = render_cached(&released, t, &cache);
+    assert_eq!(cache.owner(), Some(released.id));
+}
+
+#[test]
 fn the_budget_bounds_the_cache() {
     let d = stack(SampleType::F32);
     let bounds = d.bounds();
@@ -239,7 +260,7 @@ fn the_budget_bounds_the_cache() {
         assert!(small.bytes() <= 2 * tile);
     }
     assert!(small.hits() >= 1, "what fits is used");
-    small.set_budget(tile);
+    small.set_budget(d.id, tile);
     assert_eq!(small.bytes(), 0, "over the new budget: dropped");
     small.forget(d.id);
     let cache = PrefixCache::default();

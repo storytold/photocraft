@@ -161,6 +161,14 @@ fn with_params(mut params: Value, extra: Value) -> Value {
     params
 }
 
+/// The Stroke Path dialog for the parts of the path `name` that Path Selection has selected, else for the whole path.
+fn open_stroke_dialog(app: &mut PhotocraftApp, name: &str, saved: bool) {
+    match crate::canvas_tool_menu::subpaths_selected_on(app, name, saved) {
+        Some(subpaths) => crate::canvas_tool_menu::pen_dialogs::open_subpaths(app, "path.stroke", name, &subpaths, saved),
+        None => crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", name, saved),
+    }
+}
+
 /// The row an engine name stands for.
 fn key_of_name(doc: &Document, name: &str, active: Option<photocraft_doc::LayerId>) -> Option<PathRef> {
     match name {
@@ -312,7 +320,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             if command == PathsCommands::StrokePath {
                 // Stroke Path… asks for the tool first, as in Photoshop (#2978).
                 if let Some(name) = name_of(&doc, &target) {
-                    crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &target));
+                    open_stroke_dialog(app, &name, is_saved_layer(&doc, &target));
                 }
             } else if let Some((cmd, params)) = command_params(app, command, &target) {
                 run(app, cmd, params);
@@ -335,14 +343,19 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             let base = target(&doc, &selected, json!({})).unwrap_or_else(|| json!({"name": "work"}));
             match button {
                 PathsFooterButton::Fill => {
+                    // The button ignores the Fill Path dialog's settings and resets them (#29250).
+                    crate::canvas_tool_menu::pen_dialogs::forget_fill(app.ctx());
                     run(app, "path.fill", with_params(base, json!({"color": hex(app.session.tools.foreground)})));
                 }
                 PathsFooterButton::Stroke if mods.alt => {
                     // Alt-click opens the Stroke Path dialog, as in Photoshop (#2978).
-                    crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &selected));
+                    open_stroke_dialog(app, &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
-                    let params = with_params(base, json!({"tool": "brush"}));
+                    let mut params = with_params(base, json!({"tool": "brush"}));
+                    if let Some(subpaths) = crate::canvas_tool_menu::subpaths_selected_on(app, &name, is_saved_layer(&doc, &selected)) {
+                        params["subpaths"] = json!(subpaths);
+                    }
                     if let Err(e) = crate::canvas_tool_menu::pen_dialogs::stroke(app, params) {
                         app.ui.status = e;
                         app.ui.status_error = true;
