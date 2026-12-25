@@ -32,6 +32,8 @@ pub mod brush_sections;
 mod brush_settings;
 mod brush_settings_events;
 #[cfg(test)]
+mod brush_settings_preview_without_pen_tests;
+#[cfg(test)]
 mod canvas_preview_keys_tests;
 pub mod channels_panel;
 pub mod chrome_ui;
