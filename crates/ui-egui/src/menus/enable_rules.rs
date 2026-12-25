@@ -527,6 +527,16 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app, &serde_json::Value::Null) {
         return true;
     }
+    // Again needs a selection on the Background alone, as the other entries do (#29741). A targeted path was not measured.
+    if id == "edit.transform.again"
+        && target == "pixels"
+        && st.doc.selection.is_none()
+        && st.selected_layers().len() < 2
+        && active.is_some_and(|l| st.doc.is_background(l.id))
+        && crate::vector_ui::free_transform_path(app).is_none()
+    {
+        return true;
+    }
     // Rotate and Flip of a targeted vector mask turn its path alone, which only Lock all refuses (`path.transform`).
     let path_alone = app.vector_mask_targeted() && photocraft_engine::channel_cmds::follows_vector_mask_target(id);
     let locked = || lock_blocks_transform(app, &target) && (!path_alone || active.is_some_and(|l| st.doc.effective_locks(l.id).all));
@@ -984,6 +994,10 @@ mod transform_hidden_layer_enabled_tests;
 #[cfg(test)]
 #[path = "transform_locked_smart_object_enabled_tests.rs"]
 mod transform_locked_smart_object_enabled_tests;
+
+#[cfg(test)]
+#[path = "transform_again_background_tests.rs"]
+mod transform_again_background_tests;
 
 #[cfg(test)]
 #[path = "transform_locked_selection_enabled_tests.rs"]
