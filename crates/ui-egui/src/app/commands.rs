@@ -680,7 +680,8 @@ impl PhotocraftApp {
         if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
             self.ui.view.extras = true;
         }
-        // Making a new selection reveals its outline after View > Extras was hidden (#5597).
+        // Making a new selection reveals its outline while View > Extras is off (#5597), and only that: Extras and
+        // what else it hides stay off (#21684).
         // These interactive selection commands complete inline; a failed command, deselection,
         // or painting inside an existing selection must leave the user's view choice alone.
         if result.as_ref().is_ok_and(|v| v.get("changed") != Some(&Value::Bool(false)) && v.get("pending") != Some(&Value::Bool(true)))
@@ -711,7 +712,7 @@ impl PhotocraftApp {
             )
             && self.session.active().is_some_and(|st| st.doc.selection.is_some())
         {
-            self.ui.view.extras = true;
+            self.reveal_selection_edges();
         }
         // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does.
         if let Ok(result) = result {
@@ -847,6 +848,22 @@ impl PhotocraftApp {
     pub(crate) fn grid_visible(&self, document: Option<DocId>) -> bool {
         let show = self.document_show(document);
         show.grid && (self.ui.view.extras || show.grid_over_extras)
+    }
+
+    /// Shows the active document's selection outline while View › Extras is off, until Extras is next turned off
+    /// (#5597, #21684).
+    pub(crate) fn reveal_selection_edges(&mut self) {
+        self.sync_document_show();
+        if !self.ui.view.extras {
+            self.ui.document_show.selection_over_extras = true;
+        }
+    }
+
+    /// Whether `document`'s selection outline may show: View › Show › Selection Edges is on, and View › Extras is too
+    /// unless the selection was made after Extras went off.
+    pub(crate) fn selection_edges_visible(&self, document: Option<DocId>) -> bool {
+        let show = self.document_show(document);
+        show.selection_edges && (self.ui.view.extras || show.selection_over_extras)
     }
 
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {

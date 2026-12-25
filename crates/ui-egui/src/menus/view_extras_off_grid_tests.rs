@@ -129,21 +129,17 @@ fn rectangle(app: &mut PhotocraftApp) -> [f64; 4] {
 
 /// Every drag with Extras `on`: the grid pulls each one with Extras on and none with Extras off.
 fn assert_pull(app: &mut PhotocraftApp, on: bool) {
-    // A new selection turns Extras back on by itself (#5597), so each drag starts from the wanted state.
-    let set = |app: &mut PhotocraftApp| {
-        if app.ui.view.extras != on {
-            menu(app, EXTRAS);
-        }
-    };
+    // Set once: a new selection leaves Extras as it is (#21684), so the later drags are not pulled either.
+    if app.ui.view.extras != on {
+        menu(app, EXTRAS);
+    }
     let corner = if on { [700, 500] } else { [696, 496] };
     let drawn = if on { [200, 500, 400, 600] } else { [204, 504, 396, 596] };
-    set(app);
     assert_eq!(moved_b(app, false), corner, "Extras {on}: Move tool");
     assert_eq!(moved_b(app, true), corner, "Extras {on}: Free Transform");
     assert_eq!(rectangle(app), drawn.map(f64::from), "Extras {on}: Rectangle");
     assert_eq!(checked(app, SNAP_TO_GRID), Some(true), "Extras {on}: Snap To › Grid keeps its check");
     for tool in [Tool::RectMarquee, Tool::EllipseMarquee] {
-        set(app);
         assert_eq!(marquee(app, tool), drawn, "Extras {on}: {tool:?}");
     }
 }
