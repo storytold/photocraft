@@ -2,6 +2,7 @@
 //! window's end edge (#26535).
 
 use craft::behavior::IconId;
+use craft::theme::Variant;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Switch;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Pad, PaneEdge, Props as _, RowAlign, ShellPane, Show as _, ShowContainer as _};
@@ -14,7 +15,7 @@ use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::shell::ShellRegion;
-use craft::ui::style::{TypeRole, Variant};
+use craft::ui::style::TypeRole;
 use egui::Rect;
 use serde_json::json;
 
