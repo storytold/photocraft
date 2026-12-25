@@ -105,6 +105,27 @@ fn a_second_stroke_on_the_result_layer_fills_from_the_picture_below() {
     }
 }
 
+/// A stroke over the only object in sight leaves nothing to fill from: no empty result layer.
+#[test]
+fn a_new_layer_fill_that_would_be_fully_transparent_adds_no_layer() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 64, "depth": depth, "mode": "rgb", "background": "transparent"})).unwrap();
+        for left in [40, 180] {
+            s.execute("select.rect", json!({"x": left, "y": 28, "width": 6, "height": 6})).unwrap();
+            s.execute("edit.fill", json!({"contents": "color", "color": "#101010"})).unwrap();
+        }
+        s.execute("select.deselect", json!({})).unwrap();
+        let state = |s: &Session| (s.active().unwrap().history.past_len(), s.active().unwrap().doc.walk().len());
+        let before = state(&s);
+        for all_layers in [false, true] {
+            let v = s.execute("paint.remove", json!({"points": [[40, 31], [46, 31]], "size": 12, "newLayer": true, "sampleAllLayers": all_layers})).unwrap();
+            assert_eq!(v, json!({"changed": false}), "{depth}-bit, all layers {all_layers}");
+            assert_eq!(state(&s), before, "{depth}-bit, all layers {all_layers}");
+        }
+    }
+}
+
 #[test]
 fn undo_frees_the_name_for_the_next_stroke() {
     let mut s = square_session();

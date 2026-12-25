@@ -15,9 +15,10 @@
 //! tool sends, #12543): its footprint comes back out of the hole, so those pixels stay as they were.
 //! With `newLayer` the fill lands on a new layer above the target, only where the hole is, and the
 //! target stays as it was (Photoshop's *Create a new layer*; with Sample All Layers it fills from the
-//! composite, and so it does where the target has no pixels of its own around the stroke). A Smart
-//! Object layer is never painted into: its fill goes to a new layer above it, with the option on or
-//! off, and the smart object keeps its content (#12555).
+//! composite, and so it does where the target has no pixels of its own around the stroke). On an
+//! ordinary layer, a fill that would leave the new layer fully transparent adds no layer and no
+//! history step. A Smart Object layer is never painted into: its fill goes to a new layer above it,
+//! with the option on or off, and the smart object keeps its content (#12555).
 
 use super::content_aware_move::{Target, replace_weighted};
 use super::patch::coverage;
@@ -289,7 +290,7 @@ fn run_remove(doc: &mut Document, plan: &Plan, p: &Value, ctx: &crate::jobs::Job
         }
     };
     // A no-op without the fill or a history step, as the other retouch tools on an empty layer. A
-    // new layer never comes out empty either.
+    // new layer with nothing to sample would come out empty, so it needs no fill either.
     if (plan.new_layer || !composite) && alpha_index(&fmt).is_some_and(|a| img.data.chunks_exact(img.ch).all(|px| px.get(a).is_none_or(|v| *v <= 0.0))) {
         return Ok(None);
     }
@@ -316,9 +317,9 @@ fn fill_weights<'a>(hole: &'a [bool], rect: Rect, selection: Option<&'a Surface>
     })
 }
 
-/// The fill on a new layer above `id`: the hole's pixels at the selection's coverage,
-/// transparent elsewhere. Returns the damage and the new layer.
-fn fill_to_new_layer(doc: &mut Document, id: Option<LayerId>, out: &Region, weights: impl ExactSizeIterator<Item = f32>) -> Result<(Rect, LayerId)> {
+/// The new layer holding the fill: the hole's pixels at the selection's coverage, transparent
+/// elsewhere.
+fn new_fill_layer(doc: &Document, out: &Region, weights: impl ExactSizeIterator<Item = f32>) -> Result<Layer> {
     let base = doc.pixel_format();
     let fmt = PixelFormat::new(base.mode, base.sample, true);
     let n = fmt.channels();
@@ -340,9 +341,7 @@ fn fill_to_new_layer(doc: &mut Document, id: Option<LayerId>, out: &Region, weig
     }
     let mut l = Layer::raster(result_layer_name(doc), fmt);
     crate::pixels_mut(&mut l)?.write_region(out.rect, &data);
-    // Above the sampled layer and in its clipping mask, like Layer via Copy.
-    let nid = crate::layer_place::insert_new(doc, id, l, crate::layer_place::Place::Above);
-    Ok((out.rect, nid))
+    Ok(l)
 }
 
 /// The new layer's name, as Photoshop names it (#12542): "Remove tool edits" while it is free,
@@ -378,10 +377,18 @@ pub(super) fn remove(s: &mut Session, p: &Value) -> Result<Value> {
             let Some((out, hole)) = filled else { return Ok(json!({"changed": false})) };
             let weights = fill_weights(&hole, out.rect, doc.selection.as_ref());
             if new_layer {
+                let live = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                let layer = new_fill_layer(live, &out, weights)?;
+                // The stroke covered everything there was to see, so the fill is transparent as
+                // stored. A Smart Object stroke adds its layer all the same (#12555).
+                if !smart && layer.surface().is_some_and(|s| s.covered_bounds().is_empty()) {
+                    return Ok(json!({"changed": false}));
+                }
                 let (damage, nid) = s.edit(HISTORY, |doc, active| {
-                    let r = fill_to_new_layer(doc, id, &out, weights)?;
-                    *active = Some(r.1);
-                    Ok(r)
+                    // Above the sampled layer and in its clipping mask, like Layer via Copy.
+                    let nid = crate::layer_place::insert_new(doc, id, layer, crate::layer_place::Place::Above);
+                    *active = Some(nid);
+                    Ok((out.rect, nid))
                 })?;
                 s.hint_damage(damage);
                 // The caller runs this as a job, so the result is the only place the interface can
