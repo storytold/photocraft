@@ -210,6 +210,13 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Selective Color greys some modes, a layer mask, a single colour channel and a hidden pixel
+    // layer (#26545).
+    if id == crate::adjust_cmds::SELECTIVE_COLOR_ID
+        && let Some(r) = crate::adjust_cmds::selective_color_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params
         // is refused as one from the Channels panel is (#10457).
@@ -219,6 +226,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
         Target::FilterMask if follows_filter_mask(id) && !PASTE_IDS.contains(&id) => {
             Some(addressed_layer(s, p).and_then(crate::smart_cmds::filter_mask_paintable))
         }
+        Target::Mask if id == "select.float" => Some(crate::float_cmds::can_float_with(s, true)),
         Target::Mask if edits_mask(id) => Some(has_mask(s, p)),
         // The Camera Raw Filter filters a targeted mask too (#10457), in the document modes it
         // takes on a layer.

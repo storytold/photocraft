@@ -1,14 +1,16 @@
 //! #17924 (EPIC-ZOOM-TOOL #12065): Fit on Screen leaves 11 screen pixels around the document inside the part of the
 //! canvas the scroll bars leave (10 in a Bitmap document), centres it there, and counts the margin in screen pixels at
-//! any display scaling.
+//! any display scaling. #27039: it enlarges a document smaller than the view until it fills it, up to the greatest zoom,
+//! while a fit the app places a view with stops at 100 %.
 
 use craft::behavior::canvas::ZoomScheme;
-use craft::behavior::kurbo::Point;
+use craft::behavior::geometry::CropBox;
+use craft::behavior::kurbo::{Point, Rect};
 use craft::ui::canvas::{ViewCommands, ViewRequest};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::testing::{ctx, shown, view, window};
+use crate::canvas::testing::{control, ctx, shown, view, window};
 
 /// A pixel either way: the view's centre lands on whole device pixels.
 const PIXEL: f64 = 1.0;
@@ -73,5 +75,83 @@ fn the_margin_is_the_same_in_screen_pixels_at_any_display_scaling() {
         let a = v.to_screen(Point::ZERO);
         let gap = f64::from((a.x - canvas.left()).min(a.y - canvas.top()) * ppp);
         assert!((gap - 11.0).abs() < 1e-3, "at {ppp} pixels per point the margin is {gap} px");
+    }
+}
+
+/// The zoom the active document's canvas shows, in device pixels per document pixel.
+fn device_zoom(app: &PhotocraftApp) -> f64 {
+    view(app).expect("the canvas shows the document").zoom * f64::from(ctx(app).pixels_per_point())
+}
+
+#[test]
+fn fit_on_screen_enlarges_a_small_document_to_fill_the_view() {
+    for (width, height) in [(500, 500), (10, 10), (200, 20)] {
+        let mut app = app(width, height, false);
+        let ([left, top, right, bottom], device, _) = fitted(&mut app);
+        assert!(device > 1.0, "{width} x {height}: enlarged past 100 %: {device}");
+        assert!((left.min(top) - 11.0).abs() <= PIXEL, "{width} x {height}: 11 px on the fitted side: {left}, {top}");
+        assert!(right.min(bottom) >= 11.0 - PIXEL, "{width} x {height}: all of it shows: {right}, {bottom}");
+    }
+}
+
+#[test]
+fn fit_on_screen_stops_at_the_greatest_zoom() {
+    let mut app = app(1, 1, false);
+    let (_, device, _) = fitted(&mut app);
+    assert!((device - ZoomScheme::PHOTOSHOP.max_device()).abs() < 1e-3, "1 x 1 fits at {device}");
+}
+
+#[test]
+fn a_small_document_turned_in_the_view_still_fits_whole() {
+    let mut app = app(400, 100, false);
+    shown(&mut app);
+    control(&mut app, "ui.set", json!({"rotation": 90.0}));
+    fitted(&mut app);
+    let v = view(&app).unwrap();
+    assert!(device_zoom(&app) > 1.0);
+    for corner in [(0.0, 0.0), (400.0, 0.0), (0.0, 100.0), (400.0, 100.0)] {
+        assert!(v.rect.contains(v.to_screen(Point::from(corner))), "corner {corner:?} shows in the turned view");
+    }
+}
+
+#[test]
+fn a_small_document_opens_and_crops_at_no_more_than_100_percent() {
+    let mut app = app(500, 400, false);
+    shown(&mut app);
+    assert!((device_zoom(&app) - 1.0).abs() < 1e-6, "opens at 100 %: {}", device_zoom(&app));
+    // New Document, a floating window and a committed crop place this fit.
+    fitted(&mut app);
+    app.ui.views[0].place(ViewCommands::FitOnScreen);
+    shown(&mut app);
+    assert!((device_zoom(&app) - 1.0).abs() < 1e-6, "a placed fit stops at 100 %: {}", device_zoom(&app));
+
+    fitted(&mut app);
+    app.ui.tool = crate::state::Tool::Crop;
+    app.canvas_tools.crop.tool.crop_to(CropBox::new(Rect::new(0.0, 0.0, 200.0, 100.0), 0.0));
+    assert!(crate::crop_ui::apply(&mut app));
+    shown(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.size.width, 200);
+    assert!((device_zoom(&app) - 1.0).abs() < 1e-6, "a committed crop stops at 100 %: {}", device_zoom(&app));
+}
+
+#[test]
+fn an_action_step_and_the_automation_interface_fit_as_the_menu_does() {
+    let mut app = app(500, 400, false);
+    // Animated Zoom on: the control fit must not ease, so the first frame after it shows the zoom.
+    app.run("prefs.set", json!({"path": "general.animatedZoom", "value": true})).unwrap();
+    let (_, menu, _) = fitted(&mut app);
+    assert!(menu > 1.0);
+    for step in [true, false] {
+        app.run("view.actualPixels", json!({})).unwrap();
+        shown(&mut app);
+        assert!((device_zoom(&app) - 1.0).abs() < 1e-6);
+        if step {
+            app.run("view.fitOnScreen", json!({})).unwrap();
+            shown(&mut app);
+        } else {
+            control(&mut app, "ui.set", json!({"fit": true}));
+            crate::canvas::testing::frame(&mut app);
+        }
+        assert!((device_zoom(&app) / menu - 1.0).abs() < 1e-6, "action step {step}: {} instead of {menu}", device_zoom(&app));
     }
 }

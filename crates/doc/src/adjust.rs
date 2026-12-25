@@ -374,6 +374,15 @@ pub enum Adjustment {
         relative: bool,
         adjustments: [[f32; 4]; 9],
     },
+    /// Clarity and Dehaze (#22746), each -100..=100 (0 = none). Clarity raises (or, negative,
+    /// lowers) local contrast in the midtones; Dehaze removes (or, negative, adds) haze. Unlike
+    /// the other kinds a pixel's result reads other pixels: Clarity its neighbours, so the
+    /// compositor renders a margin around every tile, and Dehaze the whole image's brightest
+    /// colour (`photocraft_compose::adjust::spatial_reach`).
+    ClarityDehaze {
+        clarity: f32,
+        dehaze: f32,
+    },
     /// Monochrome film grain over what is below (#1748), keyed to the document pixel grid.
     /// Amount, Size and Roughness run from 0 to 100; Size scales with the canvas.
     Grain {
@@ -424,6 +433,7 @@ impl Adjustment {
             Adjustment::Threshold { .. } => "Threshold",
             Adjustment::GradientMap { .. } => "Gradient Map",
             Adjustment::SelectiveColor { .. } => "Selective Color",
+            Adjustment::ClarityDehaze { .. } => "Clarity and dehaze",
             Adjustment::Grain { .. } => "Grain",
             Adjustment::RawDevelop { .. } => "RAW Develop",
             Adjustment::Unsupported { .. } => "Adjustment",
