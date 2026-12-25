@@ -111,6 +111,9 @@ pub(crate) fn frame(app: &PhotocraftApp) -> Option<kurbo::Rect> {
 fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
     let layers = framed_layers(app, pressed);
+    if layers.is_empty() {
+        return None;
+    }
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
     // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
     let b = if let [layer] = layers.as_slice()
@@ -128,7 +131,9 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
         }
         // The box Free Transform opens on them: the content's frames joined (#20036).
         let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-        photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+        // The canvas box is only for a lone framed layer, so every gate `framed_layers` applies still holds.
+        let canvas = if ids.len() == 1 { crate::transform_tool::video_canvas_frame(app) } else { None };
+        canvas.unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids))
     };
     if b.is_empty() {
         return None;
@@ -419,3 +424,7 @@ mod transform_controls_locked_hidden_tests;
 #[cfg(test)]
 #[path = "transform_controls_reference_point_tests.rs"]
 mod transform_controls_reference_point_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_video_layer_tests.rs"]
+mod transform_controls_video_layer_tests;

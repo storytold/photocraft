@@ -765,6 +765,14 @@ pub(crate) fn committed_columns(app: &PhotocraftApp) -> Option<(f64, f64)> {
     (!axis_aligned && left < right).then_some((left, right))
 }
 
+/// The document area the moving texture covers when it is not the box's own frame.
+pub(super) fn texture_area(pv: &OpenPreview) -> Option<Rect> {
+    pv.texture_frame.or_else(|| {
+        let r = pv.several.as_ref().filter(|sv| sv.rect != sv.frame).map(|sv| sv.rect).or(pv.texture_rect)?;
+        Some(Rect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)))
+    })
+}
+
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();
     // A smart object's box is over its source: the texture is the layer's pixels over the document
@@ -773,11 +781,7 @@ pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
         let b = p.frame;
         return [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| m.apply(Point::new(x, y)));
     }
-    let bounds = pv.texture_frame.or_else(|| {
-        let r = pv.several.as_ref().filter(|sv| sv.rect != sv.frame).map(|sv| sv.rect).or(pv.texture_rect)?;
-        Some(Rect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)))
-    });
-    let Some(r) = bounds else { return quad };
+    let Some(r) = texture_area(pv) else { return quad };
     let Some(h) = t.session.homography() else { return quad };
     [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(x, y)))
 }
