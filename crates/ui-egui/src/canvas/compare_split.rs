@@ -32,7 +32,8 @@ use photocraft_engine::display_color::CanvasDisplay;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::display::{canvas_display, display_image};
+use super::channel_view::Overlay;
+use super::display::{BakedChecker, ShaderLook, canvas_display, display_image, hdr_preview};
 use super::raster_source::write_region;
 use super::{Document, PhotocraftApp};
 use crate::state::Tool;
@@ -181,11 +182,21 @@ pub(crate) fn settle(app: &mut PhotocraftApp) {
     }
 }
 
-/// Ends the mode as soon as command `id` switched documents: switching back before the next frame must not bring the
-/// comparison back.
+/// Ends the mode as soon as command `id` shows another document: switching back before the next frame must not bring
+/// the comparison back.
 pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
     if id == "document.activate" {
         settle(app);
+    }
+}
+
+/// Ends the mode before command `id` closes its document, which may ask to save first; it stays ended when the answer is
+/// Cancel. A Close the engine refuses for its `save` changes nothing.
+pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) {
+    let own = params.get("document").and_then(Value::as_u64).is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
+    let runs = params.get("save").is_none_or(|save| save.is_null() || save == false || save == "discard" || save == "ask");
+    if id == "file.close" && own && runs {
+        end(app);
     }
 }
 
@@ -350,6 +361,12 @@ struct BeforePicture {
     sampled: bool,
     /// No transparency grid: transparent pixels show white, so the current image under them does not.
     on_white: bool,
+    /// The transparency grid's cells, mixed under full-resolution texels as the canvas mixes them.
+    checker: Option<BakedChecker>,
+    /// Proof Colors, Gamut Warning and the 32-bit preview, while the canvas shows them.
+    look: Option<Arc<ShaderLook>>,
+    /// The channel or mask view the canvas shows over its picture.
+    overlay: Option<Overlay>,
 }
 
 impl RasterSource for BeforePicture {
@@ -368,10 +385,22 @@ impl RasterSource for BeforePicture {
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         write_region(self.doc.bounds(), region, factor, out, |area, factor| {
             let render = if self.sampled { photocraft_compose::render_sampled_by } else { photocraft_compose::render_reduced_by };
-            let mut image = display_image(self.display.as_deref(), &render(&self.doc, area, factor));
+            let buf = render(&self.doc, area, factor);
+            let mut image = match &self.look {
+                Some(look) => look.image(buf),
+                None => display_image(self.display.as_deref(), &buf),
+            };
+            if let Some(checker) = self.checker.filter(|_| factor == 1) {
+                checker.mix_under(&mut image, [area.x0, area.y0]);
+            }
             if self.on_white {
                 for pixel in &mut image.pixels {
                     *pixel = Color32::WHITE.blend(*pixel);
+                }
+            }
+            if let Some(view) = self.overlay.as_ref().and_then(|overlay| overlay.render(&self.doc, area, factor)) {
+                for (pixel, over) in image.pixels.iter_mut().zip(view) {
+                    *pixel = pixel.blend(over);
                 }
             }
             Some((image.size[0], image.pixels))
@@ -379,25 +408,47 @@ impl RasterSource for BeforePicture {
     }
 }
 
-/// A canvas this pass.
+/// `before` as the canvas draws a document: a Duotone one through its inks, as the current image is, else as it is. The
+/// document made for the inks is kept while `before` is the same one.
+pub(crate) fn displayed(ctx: &egui::Context, before: Arc<Document>) -> Arc<Document> {
+    let id = egui::Id::unique("pc-compare-duotone");
+    if before.mode != photocraft_color::ColorMode::Duotone {
+        ctx.data_mut(|data| data.remove::<(Arc<Document>, Arc<Document>)>(id));
+        return before;
+    }
+    // Holding `before` keeps its address its own, so the pointer comparison cannot mistake a new document for it.
+    if let Some((kept, shown)) = ctx.data(|data| data.get_temp::<(Arc<Document>, Arc<Document>)>(id))
+        && Arc::ptr_eq(&kept, &before)
+    {
+        return shown;
+    }
+    let Some(shown) = photocraft_engine::mode_cmds::display_document(&before).map(Arc::new) else { return before };
+    ctx.data_mut(|data| data.insert_temp(id, (before, shown.clone())));
+    shown
+}
+
+/// The canvas of the compared document this pass.
 pub(crate) struct CompareCanvas<'a> {
-    /// The document's index in the session when this is its own canvas, not another view of it.
-    pub own: Option<usize>,
+    /// This is the active document's own canvas, the one that shows the comparison.
+    pub shows: bool,
     pub rect: Rect,
     pub view: &'a CanvasView,
     pub output: Option<u32>,
     pub label: &'a str,
     /// The canvas shows a transparency grid.
     pub grid: bool,
+    /// The grid's cells, when they fall on whole document pixels.
+    pub checker: Option<BakedChecker>,
+    /// The GPU draws the current image: only its shader shows Proof Colors, Gamut Warning and the 32-bit preview.
+    pub gpu: bool,
+    /// How thick the vertical scroll bar along the canvas's right edge is, in points: the line stays clear of it.
+    pub scroll_bar: f32,
 }
 
 /// The opened image left of the line, and the line, over the picture of the active document's own canvas. `frame` gives
-/// the display the canvas picture's grid and edge. Draws nothing on any other canvas.
+/// the display the canvas picture's grid and edge.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareCanvas<'_>, frame: impl for<'d> Fn(RasterDisplay<'d>) -> RasterDisplay<'d>) {
-    if canvas.own.is_none() || app.session.active_index() != canvas.own {
-        return;
-    }
-    let Some(compare) = shown(app).copied() else { return };
+    let Some(compare) = shown(app).copied().filter(|_| canvas.shows) else { return };
     let Some(state) = app.session.active() else { return };
     let position = compare.position.unwrap_or_else(|| image_centre(canvas.view, state.doc.size));
     let before = match app.session.before_image() {
@@ -413,11 +464,18 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     };
     let (display, display_key) = canvas_display(app, &before, canvas.output);
     let (sampled, on_white) = (app.ui.view.pixel_art_preview, !canvas.grid);
-    let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize);
-    let revision = Revision::of(&(made, display_key, sampled, on_white));
-    let picture = BeforePicture { doc: before, display, revision, sampled, on_white };
+    // The opened document is in it as in [`canvas_key`]: a late font draws it again at the same canvas state, and the
+    // image made from it may come at the address the last one had.
+    let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize, Arc::as_ptr(state.opened_document()) as usize);
+    // The views the current image is seen through: a difference across the line is always an edit.
+    let look = canvas.gpu.then(|| ShaderLook::of(app, &before, canvas.output, hdr_preview(app, &state.doc))).flatten();
+    let doc = displayed(ui.ctx(), before);
+    let overlay = app.session.active_index().and_then(|idx| Overlay::of(app, idx, &doc, canvas.output));
+    let views = (look.as_ref().map(|look| look.key), overlay.as_ref().map(|overlay| overlay.key), canvas.checker);
+    let revision = Revision::of(&(made, display_key, sampled, on_white, views));
+    let picture = BeforePicture { doc, display, revision, sampled, on_white, checker: canvas.checker, look, overlay };
     let mut left = canvas.rect;
-    left.max.x = line_x(canvas.rect, position);
+    left.max.x = line_x(canvas.rect, position, canvas.scroll_bar);
     ui.scope_builder(UiBuilder::new().max_rect(canvas.rect).id_salt("pc-compare-before"), |ui| {
         ui.shrink_clip_rect(left);
         let name = format!("{} {}", canvas.label, tl!("Original"));
@@ -425,7 +483,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
         frame(picture).show_at(ui, canvas.rect);
     });
     let mut next = position;
-    let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next)).show_at(ui, canvas.rect);
+    let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next)).clear_of(canvas.scroll_bar).show_at(ui, canvas.rect);
     ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(LINE_ID), line.response.id));
     if compare.position != Some(next)
         && let Some(compare) = app.ui.compare_split.as_mut()
@@ -435,9 +493,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     }
 }
 
-/// The screen coordinate of a line at the share `position` of `rect`'s width.
-fn line_x(rect: Rect, position: f64) -> f32 {
-    rect.left() + rect.width() * position as f32
+/// The screen coordinate of a line at the share `position` of `rect`'s width, kept clear of the vertical scroll bar
+/// `bar` points thick along `rect`'s right edge, which a press there would take, and of the band the line is grabbed by.
+fn line_x(rect: Rect, position: f64, bar: f32) -> f32 {
+    let x = rect.left() + rect.width() * position as f32;
+    x.min(rect.right() - bar - REACH).max(rect.left())
 }
 
 const LINE: PartKey = PartKey::new("line");
@@ -457,7 +517,8 @@ pub struct CompareLineStyle {
 }
 
 /// The comparison's line: a splitter down the whole canvas with a round handle, whose value is the share of the
-/// canvas's width left of it. It is where a pointer drags it on screen, also in a right-to-left interface.
+/// canvas's width left of it. It is where a pointer drags it on screen, also in a right-to-left interface. It stops short
+/// of the vertical scroll bar at the right edge, so a press on it never lands on the bar.
 #[derive(craft::ui::contract::Component)]
 #[component(canvas_control)]
 pub struct CompareLine<'a> {
@@ -466,6 +527,8 @@ pub struct CompareLine<'a> {
     position: Bind<'a, f64>,
     /// Where it was given: the clipped picture under it shows this place, so the line does too until the next pass.
     given: f64,
+    /// The thickness of the scroll bar along the right edge, which the line keeps clear of.
+    bar: f32,
 }
 
 impl<'a> CompareLine<'a> {
@@ -475,7 +538,14 @@ impl<'a> CompareLine<'a> {
     /// A line named `label` at the share `position` of the canvas's width.
     pub fn new(label: impl Into<Label>, mut position: Bind<'a, f64>) -> Self {
         let given = position.reborrow().get().and_then(|value| value.same().copied()).unwrap_or(0.5);
-        CompareLine { common: Common::new(), position, given }.label(label)
+        CompareLine { common: Common::new(), position, given, bar: 0.0 }.label(label)
+    }
+
+    /// Keeps the line, and the band it is grabbed by, clear of a vertical scroll bar `bar` points thick at the right edge.
+    #[must_use]
+    pub fn clear_of(mut self, bar: f32) -> Self {
+        self.bar = bar;
+        self
     }
 }
 
@@ -507,7 +577,7 @@ impl Component for CompareLine<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let x = line_x(rect, self.given);
+        let x = line_x(rect, self.given, self.bar);
         let band = Rect::from_x_y_ranges(x - REACH..=x + REACH, rect.y_range()).intersect(rect);
         cx.part(LINE, HitShape::Rect(band))
             .sense(Sense::DRAG | Sense::TAKE_FOCUS)
@@ -547,7 +617,7 @@ impl Component for CompareLine<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (rect, style, x) = (cx.rect, cx.style, line_x(cx.rect, self.given));
+        let (rect, style, x) = (cx.rect, cx.style, line_x(cx.rect, self.given, self.bar));
         let draw = ui.draw();
         draw.clipped(rect, |draw| {
             let line = PaintShape::Path(vec![Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())]);
