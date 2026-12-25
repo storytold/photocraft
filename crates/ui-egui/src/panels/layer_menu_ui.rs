@@ -117,6 +117,64 @@ pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool
     v
 }
 
+/// The short menu of layer `id` (Preferences › Interface › Show Simplified Right Click And Flyout Menus, #25952), for
+/// its row and the panel menu; `None` where the full menus show: with the option off (`on` false), and for what was not measured,
+/// which is every layer but a pixel layer without a mask, a style or links to other layers.
+pub(crate) fn simplified_entries(on: bool, doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> Option<Vec<Entry>> {
+    let l = doc.layer(id).filter(|_| on)?;
+    let plain = matches!(l.content, LayerContent::Raster(_))
+        && !keeps_today_common_menu(l)
+        && l.mask.is_none()
+        && l.vector_mask.is_none()
+        && l.effects.items.is_empty()
+        && l.link_group.is_none();
+    let short = short_background_menu(doc.mode, menu_background(doc, id), false, false);
+    if !plain || short || doc.is_background(id) {
+        return None;
+    }
+    let merge = if photocraft_engine::layer_multi_cmds::merges_clipping_mask(doc, id) {
+        (tl!("Merge Clipping Mask"), "layer.mergeLayers")
+    } else {
+        (tl!("Merge Down"), "layer.mergeDown")
+    };
+    // The reference leads with Layer Cleanup, which PhotoCraft has no command for.
+    Some(vec![
+        Some((tl!("New Layer…"), "layer.new.layer")),
+        Some((tl!("New Group…"), "layer.new.group")),
+        Some((tl!("Duplicate Layer…"), "layer.duplicate")),
+        Some((tl!("Delete Layer"), "layer.delete")),
+        None,
+        Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")),
+        Some((tl!("Export As…"), "layer.exportAs")),
+        None,
+        Some(merge),
+        Some((tl!("Merge Visible"), "layer.mergeVisible")),
+        Some((tl!("Flatten Image"), "layer.flattenImage")),
+        None,
+        Some((tl!("Lock Layers…"), "layer.lockLayers")),
+        Some((tl!("Rename Layer…"), RENAME)),
+        Some(if l.visible { (tl!("Hide Layers"), "layer.hideLayers") } else { (tl!("Show Layers"), "layer.showLayers") }),
+        None,
+        Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions")),
+        // The reference's Harmonize, right after Blending Options… as in the full menus (#19634).
+        Some((tl!("AI Blend into Scene"), photocraft_engine::layer_menu_cmds::blend_into_scene::ID)),
+        None,
+        Some((tl!("New Group from Layers…"), "layer.new.groupFromLayers")),
+        Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")),
+        None,
+        Some((tl!("New Artboard…"), "layer.new.artboard")),
+        Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")),
+        None,
+        Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")),
+        Some((tl!("Mask All Objects"), "layer.maskAllObjects")),
+        None,
+        Some(if l.clipped { (tl!("Release Clipping Mask"), "layer.releaseClippingMask") } else { (tl!("Create Clipping Mask"), "layer.createClippingMask") }),
+        None,
+        Some((tl!("Copy CSS"), photocraft_engine::layer_css_cmds::ID)),
+        Some((tl!("Copy SVG"), photocraft_engine::layer_svg_cmds::ID)),
+    ])
+}
+
 /// A group of layers: not an artboard or a frame, which keep the layer menu.
 pub(crate) fn plain_group(l: &Layer) -> bool {
     l.is_group() && l.artboard().is_none() && l.frame.is_none()
@@ -467,6 +525,9 @@ mod layer_menu_indexed_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod simplified_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_artboard_group_tests.rs"]
