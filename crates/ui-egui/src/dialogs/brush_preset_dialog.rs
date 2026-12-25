@@ -205,18 +205,21 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
     })
 }
 
-/// The tip at its real size, or scaled down to fit when it is larger, and the size under it (#28242).
+/// The tip at its real size (a brush pixel is a point), or scaled down to fit when it is larger, and the size under it (#28242).
 fn tip_row(ui: &mut egui::Ui, brush: &BrushSettings) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let (r, response) = ui.allocate_exact_size(vec2(PREVIEW, PREVIEW), egui::Sense::hover());
     ui.painter().rect_filled(r, t.radius_sm, t.field);
     let sig = crate::brush_preview::tip_sig(&brush.tip, brush.hardness, brush.angle, brush.roundness, (false, false));
     let colour = t.text;
-    // One texel per screen pixel. The picture has a clear texel on each side of the tip.
+    // One texel per screen pixel, and one more on each side of the tip.
     let ppp = ui.ctx().pixels_per_point();
-    let side = (brush.size.clamp(1.0, MAX_TIP) * ppp).round() + 2.0;
+    let across = (brush.size.clamp(1.0, MAX_TIP) * ppp).round().max(1.0);
+    let side = across + 2.0;
+    // A flat tip stays at least a texel thick: thinner, it falls between the samples and nothing shows.
+    let roundness = brush.roundness.max(1.0 / across);
     let texture = TextureCache::texture(ui.ctx(), ("new-preset-tip", sig, colour, side as u32), || {
-        crate::brush_preview::tip_image(&brush.tip, (brush.hardness, brush.angle, brush.roundness), side as u32, colour)
+        crate::brush_preview::tip_image(&brush.tip, (brush.hardness, brush.angle, roundness), side as u32, colour)
     });
     let size = egui::Vec2::splat(side / ppp);
     let centre = pos2(r.center().x, r.top() + 8.0 + (PREVIEW - 30.0) / 2.0);
