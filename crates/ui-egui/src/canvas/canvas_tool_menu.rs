@@ -1330,8 +1330,8 @@ fn engine_name_is(app: &PhotocraftApp, target: PathRef, name: &str, saved: bool)
 }
 
 /// The subpaths with anchors selected in the Add Anchor Point tool, on the path the menu was opened for (#33081);
-/// `None` for another tool, with no anchor selected, or with the anchors on another path (the menu's rows then act on
-/// the whole path).
+/// `None` for another tool, with no current anchor selection, with the anchors on another path, or while a Pen path is
+/// being drawn (the menu's rows then act on the whole path).
 fn anchor_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
     let ds = &app.ui.direct_selection;
     if menu.tool != Tool::AddAnchorPoint || ds.anchors.is_empty() || pen_pending(app) || !crate::direct_select::still_valid(app, ds) {
@@ -1460,10 +1460,7 @@ fn add_anchor_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
                 (_, true) => "Stroke Subpaths…",
             }
         }
-        "path.transform" => {
-            let ds = &app.ui.direct_selection;
-            if ds.anchors.is_empty() || !crate::direct_select::still_valid(app, ds) { label } else { "Free Transform Points" }
-        }
+        "path.transform" if anchor_subpaths(app, menu).is_some() => "Free Transform Points",
         _ => label,
     }
 }
