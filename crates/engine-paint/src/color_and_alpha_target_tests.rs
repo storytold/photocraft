@@ -6,7 +6,7 @@ use crate::Session;
 /// One Pencil click paints both in one step. The alpha channel takes black, not the red foreground.
 #[test]
 fn a_pencil_click_paints_the_colour_channels_and_the_alpha_channel_in_one_step() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     s.execute("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();

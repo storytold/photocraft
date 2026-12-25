@@ -11,7 +11,7 @@ fn extend(s: &mut Session, from: Value, to: Value) -> crate::Result<Value> {
 /// On the Background either order gives the same target; on a pixel layer the two cannot be combined.
 #[test]
 fn an_alpha_channel_joins_the_colour_channels_on_the_background_only() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
     s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
     let (rgb, green, alpha) = (json!("composite"), json!("green"), json!({"alpha": 0}));

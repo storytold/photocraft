@@ -12,7 +12,8 @@ use crate::PhotocraftApp;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn click(h: &mut H, label: &str, modifiers: Modifiers) {
-    let pos = h.get_by_label(label).rect().center();
+    // The row and its name both carry the label.
+    let pos = h.get_all_by_label(label).next().unwrap().rect().center();
     h.event_modifiers(Event::PointerMoved(pos), modifiers);
     for pressed in [true, false] {
         h.event_modifiers(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }, modifiers);
