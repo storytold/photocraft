@@ -19,18 +19,21 @@ use crate::nudge_bundle::Seen;
 use crate::state::Tool;
 
 /// The pointer of one overlay pass in document pixels: where a primary press of the pass went
-/// down on this canvas, and where the pass's release went up (the latest position without one).
+/// down on this canvas, where the pass's release went up (the latest position without one), and whether
+/// the pass has a primary press anywhere and a primary release.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PassPointer {
     pub(crate) press: Option<Point>,
     pub(crate) release: Option<Point>,
+    pub(crate) pressed: bool,
+    pub(crate) released: bool,
 }
 
 impl PassPointer {
     /// The pointer of `frame` on the canvas of `view`; a press elsewhere is none of this canvas's.
     pub(crate) fn of(frame: &craft::ui::runtime::pointer::PointerFrame, view: &CanvasView) -> Self {
         let press = frame.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin)).map(|p| view.to_doc(p.origin));
-        Self { press, release: frame.pick_pos.map(|p| view.to_doc(p)) }
+        Self { press, release: frame.pick_pos.map(|p| view.to_doc(p)), pressed: frame.press.is_some(), released: frame.release == Some(PointerButton::Primary) }
     }
 }
 
@@ -43,12 +46,18 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
     }
+    if pointer.pressed {
+        // The press selects what it lands on, unless that is selected already: then the part under it names the path.
+        let hit = output.select.as_ref().and_then(|s| s.path).or_else(|| output.hover.as_ref().map(|h| h.path()));
+        app.ui.direct_selection.pressed = hit.filter(|_| pointer.press.is_some() && !output.pressed_empty).and_then(|key| known(key, refs));
+    }
     let mut commit = false;
     let mut dragged = false;
     let mut named_mods = mods;
     for event in &output.edit.events {
         match event {
             EditEvent::Begin { .. } => {
+                app.ui.direct_selection.pressed = None;
                 app.ui.direct_selection.editing = Owner::current(app);
                 app.ui.direct_selection.editing_mods = mods;
                 app.ui.direct_selection.editing_overlay = Some(output.edit.response.id);
@@ -98,6 +107,44 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         // A ⌘-press off the path being drawn ends it, which becomes editable, as in Photoshop; a
         // refused commit keeps the draft and says why.
         crate::vector_ui::pen_commit(app, false);
+    }
+    if pointer.released {
+        activate_clicked(app, output.clicked_empty);
+    }
+}
+
+/// A Direct Selection click on another layer's shape makes that layer the active one (#33489): on its path (`pressed`),
+/// or inside it, where the overlay reports a click off every path (`off_paths`). It waits for the release, as the
+/// overlay's parts go by the order of the paths, which the active layer changes: a drag would lose its press.
+fn activate_clicked(app: &mut PhotocraftApp, off_paths: bool) {
+    let pressed = app.ui.direct_selection.pressed.take();
+    if app.ui.tool != Tool::DirectSelection {
+        return;
+    }
+    let (id, on_target) = match (pressed, app.ui.direct_selection.press_at) {
+        (Some(PathRef::Layer(id)), _) => (photocraft_doc::LayerId(id), false),
+        (None, Some(at)) if off_paths => {
+            let (at, tol) = ([at.x, at.y], crate::path_components::press_tolerance(app));
+            let Some(id) = crate::vector_ui::path_selection_pick(app, at, tol) else { return };
+            (id, crate::path_components::on_target(app, at, tol))
+        }
+        _ => return,
+    };
+    let Some(st) = app.session.active() else { return };
+    let offered = app.ui.tool_options.path_select_all_layers || st.is_layer_selected(id);
+    if st.active_layer == Some(id) || !offered || !super::writable(app, &PathRef::Layer(id.0)) {
+        return;
+    }
+    let selection = std::mem::take(&mut app.ui.direct_selection);
+    let kept = super::still_valid(app, &selection);
+    // The shape's path takes over from a path picked in the Paths panel, unless the click is inside that one.
+    if !on_target {
+        app.ui.selected_path = None;
+        app.ui.selected_path_saved = false;
+    }
+    crate::vector_ui::select_picked_layer(app, id);
+    if kept {
+        app.ui.direct_selection = DirectSelection { owner: Owner::current(app), ..selection };
     }
 }
 
@@ -235,6 +282,7 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     let editing_mods = ds.editing_mods;
     let editing_overlay = ds.editing_overlay;
     let press_at = ds.press_at;
+    let pressed = ds.pressed;
     *ds = DirectSelection {
         target,
         anchors,
@@ -245,6 +293,7 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
         editing_mods,
         editing_overlay,
         press_at,
+        pressed,
         ..Default::default()
     };
 }
