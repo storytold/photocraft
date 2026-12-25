@@ -1,11 +1,12 @@
-//! The Artboard tool's presses inside a board (#19827): the board moves by its name label, a press on an empty part of
-//! the board hands its drag to the Move tool, which stays selected, and a press on the board's content still moves it.
+//! The Artboard tool's presses inside a board (#19827): the board moves by its name label, a press inside the
+//! board hands its drag to the Move tool, which stays selected and picks and moves the layer there (#33046).
 
 use photocraft_doc::LayerId;
 use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::{self, ToolEvent, tool_event};
+use crate::canvas::tools::move_tool::drag_handed_over;
 use crate::state::Tool;
 
 /// The issue's document: "Artboard 1" at 100,100-400,400 holding a filled square at 150,150-210,210, with the Artboard
@@ -31,6 +32,17 @@ fn board() -> (Box<PhotocraftApp>, LayerId) {
 
 fn rect(app: &PhotocraftApp, board: LayerId) -> photocraft_geom::Rect {
     app.session.active().unwrap().doc.layer(board).and_then(|l| l.artboard()).unwrap().rect
+}
+
+/// The left, top corner of the square's pixels.
+fn square_at(app: &PhotocraftApp, square: LayerId) -> [f64; 2] {
+    let doc = &app.session.active().unwrap().doc;
+    let [x0, y0, ..] = photocraft_engine::snap::target_rect_of(doc, doc.layer(square).unwrap()).unwrap();
+    [x0, y0]
+}
+
+fn square(app: &PhotocraftApp, board: LayerId) -> LayerId {
+    app.session.active().unwrap().doc.layer(board).and_then(|l| l.children()).and_then(|c| c.first()).unwrap().id
 }
 
 fn steps(app: &PhotocraftApp) -> usize {
@@ -91,15 +103,62 @@ fn a_click_on_an_empty_part_of_a_board_selects_the_move_tool_and_moves_nothing()
     assert_eq!(steps(&app), s0, "a click adds no history step");
 }
 
+/// #33046: the press picks the layer under it, whose drag moves it alone.
 #[test]
-fn a_drag_on_the_boards_content_still_moves_the_board() {
+fn a_drag_on_a_layer_in_a_board_moves_that_layer_with_the_move_tool() {
     let (mut app, board) = board();
-    let (before, s0) = (rect(&app, board), steps(&app));
+    let square = square(&app, board);
+    let (before, at, s0) = (rect(&app, board), square_at(&app, square), steps(&app));
     drag(&mut app, [180.0, 180.0], [200.0, 190.0], |_| {});
-    let after = rect(&app, board);
-    assert!(after.x0 > before.x0 && after.y0 > before.y0, "the board moved: {before:?} -> {after:?}");
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(app.session.active().unwrap().selected_layers(), [square]);
+    assert_eq!(square_at(&app, square), [at[0] + 20.0, at[1] + 10.0], "the layer follows the pointer");
+    assert_eq!(rect(&app, board), before, "the board stays");
     assert_eq!(steps(&app), s0 + 1);
-    assert_eq!(app.ui.tool, Tool::Artboard, "no hand-over on content");
+}
+
+/// #33046: a press the host ended in the pass that handed it over, released away from where it went down (a fast flick,
+/// or a slow frame that batched the input), is the drag the Move tool never saw: it moves the layer as a held drag does.
+#[test]
+fn a_handed_over_press_released_away_in_the_same_pass_moves_the_layer() {
+    let (mut app, ab) = board();
+    let layer = square(&app, ab);
+    let (before, at, s0) = (rect(&app, ab), square_at(&app, layer), steps(&app));
+    crate::tool_memory::select(&mut app, Tool::Move);
+    let zoom = testing::view(&app).expect("the canvas was shown").zoom;
+    drag_handed_over(&mut app, [180.0, 180.0], [200.0, 190.0], craft::keymap::Mods::NONE, zoom, 4.0);
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(app.session.active().unwrap().selected_layers(), [layer]);
+    assert_eq!(square_at(&app, layer), [at[0] + 20.0, at[1] + 10.0], "the layer follows the pointer");
+    assert_eq!(rect(&app, ab), before, "the board stays");
+    assert_eq!(steps(&app), s0 + 1, "one Move step");
+    // A release less than half a pixel away is still a click: the pick, and no step.
+    let (mut app, other) = board();
+    let layer = square(&app, other);
+    let (at, s0) = (square_at(&app, layer), steps(&app));
+    crate::tool_memory::select(&mut app, Tool::Move);
+    drag_handed_over(&mut app, [180.0, 180.0], [180.3, 180.0], craft::keymap::Mods::NONE, zoom, 4.0);
+    assert_eq!(app.session.active().unwrap().selected_layers(), [layer]);
+    assert_eq!(square_at(&app, layer), at, "a move under half a pixel moves nothing");
+    assert_eq!(steps(&app), s0);
+}
+
+/// #33046: a click held over several frames, and one that starts and ends in the same frame.
+#[test]
+fn a_click_on_a_layer_in_a_board_selects_it_and_the_move_tool() {
+    for quick in [false, true] {
+        let (mut app, board) = board();
+        let square = square(&app, board);
+        let s0 = steps(&app);
+        if quick {
+            testing::click(&mut app, [180.0, 180.0], egui::Modifiers::NONE);
+        } else {
+            drag(&mut app, [180.0, 180.0], [180.0, 180.0], |_| {});
+        }
+        assert_eq!(app.ui.tool, Tool::Move, "quick: {quick}");
+        assert_eq!(app.session.active().unwrap().selected_layers(), [square], "quick: {quick}");
+        assert_eq!(steps(&app), s0, "a click adds no history step (quick: {quick})");
+    }
 }
 
 #[test]
@@ -112,17 +171,6 @@ fn a_hidden_layer_is_no_content_to_press() {
     drag(&mut app, [180.0, 180.0], [180.0, 180.0], |_| {});
     assert_eq!(app.ui.tool, Tool::Move, "a press over a hidden layer is a press on an empty part of the board");
     assert_eq!(rect(&app, board), before);
-}
-
-#[test]
-fn a_pixel_selection_off_the_content_leaves_the_content_pressable() {
-    let (mut app, board) = board();
-    app.session.execute("select.rect", json!({"x": 300, "y": 300, "width": 40, "height": 40})).unwrap();
-    let before = rect(&app, board);
-    drag(&mut app, [180.0, 180.0], [200.0, 190.0], |_| {});
-    let after = rect(&app, board);
-    assert_eq!(app.ui.tool, Tool::Artboard, "a press on the content is no hand-over, whatever the selection holds");
-    assert!(after.x0 > before.x0 && after.y0 > before.y0, "the board moved: {before:?} -> {after:?}");
 }
 
 #[test]
@@ -153,19 +201,6 @@ fn a_small_move_after_the_hand_over_moves_the_selected_pixels() {
 }
 
 #[test]
-fn a_visible_fill_layer_is_content_across_the_board() {
-    let (mut app, board) = board();
-    app.session.execute("layer.newFillLayer.solidColor", json!({"color": "#2040c0"})).unwrap();
-    app.session.execute("layer.select", json!({"layer": board.0})).unwrap();
-    let before = rect(&app, board);
-    // Off the square, where only the fill is: still the board's content.
-    drag(&mut app, [330.0, 330.0], [350.0, 340.0], |_| {});
-    assert_eq!(app.ui.tool, Tool::Artboard, "a press on the fill is a press on content, no hand-over");
-    let after = rect(&app, board);
-    assert!(after.x0 > before.x0 && after.y0 > before.y0, "the board moved: {before:?} -> {after:?}");
-}
-
-#[test]
 fn a_fill_layer_a_hide_all_mask_hides_is_no_content() {
     let (mut app, board) = board();
     app.session.execute("layer.newFillLayer.solidColor", json!({"color": "#2040c0"})).unwrap();
@@ -176,19 +211,4 @@ fn a_fill_layer_a_hide_all_mask_hides_is_no_content() {
     drag(&mut app, [330.0, 330.0], [330.0, 330.0], |_| {});
     assert_eq!(app.ui.tool, Tool::Move, "a press where the hidden fill would be is a press on an empty part of the board");
     assert_eq!(rect(&app, board), before);
-}
-
-#[test]
-fn a_hide_all_mask_at_density_zero_leaves_the_fill_as_content() {
-    let (mut app, board) = board();
-    app.session.execute("layer.newFillLayer.solidColor", json!({"color": "#2040c0"})).unwrap();
-    let fill = app.session.active().unwrap().active_layer.unwrap();
-    app.session.execute("layer.layerMask.hideAll", json!({"layer": fill.0})).unwrap();
-    app.session.execute("layer.layerMask.edit", json!({"layer": fill.0, "density": 0})).unwrap();
-    app.session.execute("layer.select", json!({"layer": board.0})).unwrap();
-    let before = rect(&app, board);
-    drag(&mut app, [330.0, 330.0], [350.0, 340.0], |_| {});
-    assert_eq!(app.ui.tool, Tool::Artboard, "a mask at density 0 hides nothing: the fill is content");
-    let after = rect(&app, board);
-    assert!(after.x0 > before.x0 && after.y0 > before.y0, "the board moved: {before:?} -> {after:?}");
 }
