@@ -2,6 +2,7 @@ use egui::Modifiers;
 use photocraft_geom::Rect;
 use serde_json::json;
 
+use super::LINE_MARQUEE_NO_PIXELS_PREF;
 use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
@@ -32,6 +33,37 @@ fn intersecting_without_a_selection_picks_the_row_or_column() {
         assert_eq!(state.doc.selection.as_ref().unwrap().content_bounds(), line);
         assert_eq!(state.history.undo_label(), Some(label));
         assert_eq!(app.ui.selection_mode(), 3, "the options bar stays in Intersect mode");
+    }
+}
+
+/// #33061: a click that takes away the last of the selection warns once; the dismissed warning stays closed, and
+/// `select.rect` itself only reports the empty result.
+#[test]
+fn a_click_that_leaves_nothing_selected_warns() {
+    // The line at 18 (column) or 24 (row) subtracted from itself, and intersected with the line before it.
+    for (tool, mode, x, y) in [(Tool::SingleColumnMarquee, 2, 18, 0), (Tool::SingleRowMarquee, 3, 0, 23)] {
+        for dismissed in [false, true] {
+            let mut app = app(tool, mode);
+            if dismissed {
+                app.session.edit_prefs(|prefs| prefs.dialogs.insert(LINE_MARQUEE_NO_PIXELS_PREF.into(), json!({"skip": true})));
+            }
+            let (width, height, line) = if tool == Tool::SingleColumnMarquee { (1, 80, "column") } else { (120, 1, "row") };
+            let only_line = json!({"x": x, "y": y, "width": width, "height": height, "line": line});
+            app.run("select.rect", only_line.clone()).unwrap();
+            let before = app.session.active().unwrap().history.past_len();
+            click_line(&mut app);
+            let state = app.session.active().unwrap();
+            assert!(state.doc.selection.is_none(), "{tool:?}: nothing is left");
+            assert_eq!(state.history.past_len(), before + 1, "{tool:?}: one step");
+            let alerts = crate::dialogs::alerts::alerts(&app).len();
+            assert_eq!(alerts, usize::from(!dismissed), "{tool:?}, dismissed {dismissed}");
+
+            app.run("select.rect", only_line.clone()).unwrap();
+            let mut subtract = only_line;
+            subtract["mode"] = json!("subtract");
+            assert_eq!(app.run("select.rect", subtract).unwrap()["noPixels"], true);
+            assert_eq!(crate::dialogs::alerts::alerts(&app).len(), alerts, "automation opens no alert");
+        }
     }
 }
 
