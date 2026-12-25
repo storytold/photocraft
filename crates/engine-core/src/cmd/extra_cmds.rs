@@ -1304,6 +1304,23 @@ pub(crate) fn rasterize_all(s: &mut Session) -> Result<Value> {
     Ok(json!({"rasterized": n}))
 }
 
+/// The scale, in percent, that keeps the printed size of something copied at `from` ppi in a document at `to` ppi.
+fn size_percent(from: f32, to: f32) -> f64 {
+    let percent = f64::from(to) / f64::from(from) * 100.0;
+    // Files store the resolution rounded (72 ppi can come back as 72.009): that is no other resolution.
+    let same = (percent - 100.0).abs() < 0.02;
+    if percent.is_finite() && percent > 0.0 && !same { percent } else { 100.0 }
+}
+
+/// Scale the sizes. A style without any, such as a Color Overlay, keeps its original PSD block.
+fn scale_pasted(fx: &mut photocraft_doc::Effects, percent: f64) {
+    let copied = fx.clone();
+    crate::image_cmds::scale_effects_rounded(fx, percent);
+    if fx.items == copied.items {
+        *fx = copied;
+    }
+}
+
 // ---------- registry ----------
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -1451,6 +1468,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 excluded_channels: l.excluded_channels,
                 mode: d.doc.mode,
                 patterns,
+                resolution_dpi: d.doc.resolution_dpi,
             };
             *s.style_clipboard = Some(style);
             Ok(Value::Null)
@@ -1500,6 +1518,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     // Pasted in Photoshop's canonical kind order whatever order the clipboard held
                     // (drop shadow last); same-kind instances keep their relative order.
                     photocraft_doc::sort_effects_canonical(&mut fx.items);
+                    scale_pasted(&mut fx, size_percent(style.resolution_dpi, doc.resolution_dpi));
                     // Blend If's Gray range carries over to any mode; its channel ranges and the
                     // channel restrictions only to the mode they were set in.
                     let same_mode = style.mode == mode;
@@ -1669,3 +1688,7 @@ mod layer_from_background_dialog_tests;
 #[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
 mod layer_from_background_greyed_mode_tests;
+
+#[cfg(test)]
+#[path = "paste_style_resolution_tests.rs"]
+mod paste_style_resolution_tests;
