@@ -264,6 +264,20 @@ fn bake_cube_keeps_the_adjustment_table_on_a_canvas_too_small_for_the_lattice() 
     assert_eq!(cube, bake_cube_layers(41, "t", &adjustments, doc.depth), "the adjustment-only table");
 }
 
+/// #22746: Clarity and dehaze reads other pixels, which a table of colours can't express.
+#[test]
+fn a_visible_clarity_and_dehaze_layer_is_refused() {
+    let (mut s, invert) = session();
+    s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 80})).unwrap();
+    let clarity = s.active().unwrap().active_layer.unwrap();
+    let mut export = |p: serde_json::Value| s.execute("file.export.colorLookupTables", p);
+    assert!(export(json!({"size": 7})).is_err(), "the whole stack");
+    assert!(export(json!({"size": 7, "layers": [clarity.0]})).is_err(), "the layer itself");
+    assert!(export(json!({"size": 7, "layers": [invert.0]})).is_ok(), "another layer alone");
+    edit(&mut s, |d| d.layer_mut(clarity).unwrap().visible = false);
+    assert!(s.execute("file.export.colorLookupTables", json!({"size": 7})).is_ok(), "hidden");
+}
+
 /// Grain follows the pixel position, so a table with it would be speckled: both exports leave it out and say so.
 #[test]
 fn a_grain_layer_is_left_out_of_the_table_and_named() {

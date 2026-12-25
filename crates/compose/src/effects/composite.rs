@@ -12,8 +12,14 @@ use crate::{BufferAlloc, InfallibleBufferAlloc};
 
 /// Build every effect map for `layer` from its alpha `shape` over `rect`.
 pub fn build_maps(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLight, tex: &TextureCtx) -> FxMaps {
+    build_maps_with_stroke_frame(layer, shape, rect, light, tex, None)
+}
+
+/// Build maps for resampled pixels, with an explicit gradient-stroke frame when their original
+/// layer is a plain group. The frame and shape rectangle are in the same coordinate system.
+pub fn build_maps_with_stroke_frame(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLight, tex: &TextureCtx, stroke_frame: Option<Rect>) -> FxMaps {
     let prepared = PreparedPatterns::new(tex.patterns, PREPARED_PATTERN_BYTES);
-    let mut maps = build_maps_prepared(layer, shape, rect, light, tex, &prepared, None);
+    let mut maps = build_maps_prepared(layer, shape, rect, light, tex, &prepared, stroke_frame);
     // The caller supplied only this rectangle, so its map can sample only the shape here.
     // Document rendering uses the windowed path with the actual source outside the output rect.
     for (i, e) in layer.effects.items.iter().filter(|e| e.enabled()).enumerate() {
@@ -400,7 +406,8 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<(), A::Error> {
     let (maps, vstroke, quantum, canvas) = prepared;
-    let mut pass = EffectPass::new(layer, maps, content.rect, frames, patterns, vstroke.as_ref(), quantum);
+    let fx = alloc.effects(layer.id).unwrap_or(&layer.effects);
+    let mut pass = EffectPass::new((layer, fx), maps, content.rect, frames, patterns, vstroke.as_ref(), quantum);
     pass.canvas = canvas;
     let big = pass.big;
     let shape = pass.effect_shape(content);
@@ -567,7 +574,7 @@ struct EffectPass<'a> {
 
 impl<'a> EffectPass<'a> {
     fn new(
-        layer: &'a Layer,
+        (layer, effects): (&'a Layer, &'a photocraft_doc::Effects),
         maps: &'a FxMaps,
         big: Rect,
         (sb, gb): (Rect, Rect),
@@ -585,8 +592,8 @@ impl<'a> EffectPass<'a> {
             h: big.height() as usize,
             sb,
             gb,
-            anchor: layer.effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
-            items: layer.effects.items.iter().filter(|e| e.enabled()).collect(),
+            anchor: effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
+            items: effects.items.iter().filter(|e| e.enabled()).collect(),
             quantum,
             canvas: None,
         }
@@ -1327,7 +1334,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, (rect, rect), &patterns, None, None);
+        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, (rect, rect), &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);
@@ -1369,7 +1376,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, (rect, rect), &patterns, None, None);
+        let pass = EffectPass::new((&layer, &layer.effects), &maps, rect, (rect, rect), &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);

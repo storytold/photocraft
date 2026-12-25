@@ -8,7 +8,7 @@
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{Alert, DialogId, HostedAlert, PromptAnswer, PromptChoice, StackDialog, StandardPrompt};
-use photocraft_engine::prefs::{RESET_WARNING_DIALOGS, WARNING_DIALOG_RESTORED};
+use photocraft_engine::prefs::{RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_RESTORED};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -19,6 +19,7 @@ pub(crate) struct AlertOnce {
 }
 
 struct ResetWarningDialogs;
+struct ResetPreferencesOnQuit;
 
 /// The default title for app alerts.
 const TITLE: &str = "PhotoCraft";
@@ -113,10 +114,20 @@ pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp) {
     let _ = open_prompt(app, prompt);
 }
 
+pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp) {
+    let prompt = StandardPrompt::custom(tl!("Reset preferences when you next quit PhotoCraft?"))
+        .title(tl!("Preferences"))
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("OK"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .tag(ResetPreferencesOnQuit);
+    let _ = open_prompt(app, prompt);
+}
+
 fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
     use super::{
         assign_profile_layers_alert, convert_layers_filters_prompt, convert_layers_prompt, delete_layer_prompt, live_shape_prompt, mask_trash_prompt,
-        replace_layer_mask_prompt, video_transform_prompt,
+        replace_layer_mask_prompt, video_transform_prompt, warp_grid_prompt,
     };
     use crate::analysis::note_alerts::{DELETE_NOTE_PREF, NoteQuestion};
 
@@ -130,10 +141,14 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(convert_layers_prompt::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {
         Some(delete_layer_prompt::PREF)
+    } else if prompt.tag_as::<super::delete_character_styles_prompt::DeleteStyles>().is_some() {
+        Some(super::delete_character_styles_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
         Some(live_shape_prompt::PREF)
     } else if prompt.tag_as::<video_transform_prompt::VideoTransform>().is_some() {
         Some(video_transform_prompt::PREF)
+    } else if prompt.tag_as::<warp_grid_prompt::WarpGridAsk>().is_some() {
+        Some(warp_grid_prompt::PREF)
     } else if prompt.tag_as::<assign_profile_layers_alert::AssignProfileAsk>().is_some() {
         Some(assign_profile_layers_alert::PREF)
     } else if prompt.tag_as::<convert_layers_filters_prompt::ConvertLayersFilters>().is_some() {
@@ -236,6 +251,13 @@ pub(crate) fn report(app: &mut PhotocraftApp, result: Result<Value, String>) {
 /// The `PROMPTS` entry of [`alert_once`]: stores a ticked box. `false` when the answer is another
 /// family's.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if answer.take_tag::<ResetPreferencesOnQuit>().is_some() {
+        if answer.choice == PromptChoice::Proceed {
+            let result = app.run(RESET_ON_QUIT, json!({}));
+            report(app, result);
+        }
+        return true;
+    }
     if answer.take_tag::<ResetWarningDialogs>().is_some() {
         if answer.choice == PromptChoice::Proceed {
             let result = app.run(RESET_WARNING_DIALOGS, json!({})).and_then(|_| crate::prefs_ui::save_preferences(app));
