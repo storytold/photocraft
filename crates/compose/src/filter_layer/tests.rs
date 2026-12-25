@@ -58,3 +58,14 @@ fn a_filter_layer_above_unbounds_what_a_layer_changes() {
     d.layers.push(Layer::new("Blur", LayerContent::Filter(FilterLayer { command: "filter.blur.gaussianBlur".into(), params: Default::default() })));
     assert_eq!(crate::layer_change_bounds(&d, id), None);
 }
+
+/// A thread waiting inside one filter layer's input can run another tile's rayon job: that tile
+/// starts at nesting 0, or it would leave out layers a deep nesting skips and its pixels would
+/// depend on the thread. Afterwards the waiting filter has its own nesting back.
+#[test]
+fn a_tile_does_not_inherit_the_nesting_of_its_thread() {
+    let nested = || super::NESTED.with(std::cell::Cell::get);
+    let _waiting = super::Nesting::set(super::MAX_NESTED);
+    let in_tile = crate::render::in_blend_space(false, false, false, nested);
+    assert_eq!((in_tile, nested()), (0, super::MAX_NESTED));
+}
