@@ -254,8 +254,11 @@ pub struct EditorSetup {
     pub channels: ToneChannels,
     /// The histograms in channel order ([`values::panel_histograms`]); Threshold draws the first.
     pub histograms: Vec<[u32; 256]>,
-    /// The document has no point pickers (Lab, CMYK): the Levels and Curves picker rows are off.
+    /// The kind has no point pickers in the document's mode (Curves in Lab or CMYK): the picker row is off.
     pub pickers_unavailable: bool,
+    /// The gray point picker is off while the black and white ones work (Levels in Lab, #25748; also gray modes, where
+    /// the panel greys it anyway).
+    pub gray_picker_unavailable: bool,
     /// Gradient Map's presets ([`gradient_presets`]).
     pub gradients: Vec<GradientGroup>,
     /// The current foreground and background colours ([`swatches`]), for the host's colour requests.
@@ -287,6 +290,7 @@ impl Default for EditorSetup {
             channels: ToneChannels::of(ToneSpace::Rgb, false),
             histograms: Vec::new(),
             pickers_unavailable: false,
+            gray_picker_unavailable: false,
             gradients: Vec::new(),
             swatches: [[0.0; 3], [1.0; 3]],
             tone: None,
@@ -500,6 +504,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             }
             if setup.pickers_unavailable {
                 panel = panel.pickers_unavailable();
+            }
+            if setup.gray_picker_unavailable {
+                panel = panel.picker_enabled(craft::imaging::ui::adjust::TonePicker::Gray, false);
             }
             let out = panel.show(ui);
             // The panel reports `Some` only while Alt-dragging an input end and `None` as
