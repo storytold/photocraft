@@ -69,6 +69,10 @@ mod opening_zoom_ladder_tests;
 #[path = "hand_scroll_all_windows_tests.rs"]
 mod hand_scroll_all_windows_tests;
 
+#[cfg(test)]
+#[path = "eyedropper_drag_info_coordinates_tests.rs"]
+mod eyedropper_drag_info_coordinates_tests;
+
 /// Adds the time since `started` (ms), spent on `part` of this pass's picture, to `total`: what a Properties-panel drag
 /// step costs (`adjust_preview::live_drawn`).
 fn picture_cost(ctx: &egui::Context, total: &mut Option<f64>, part: &'static str, started: f64) {
@@ -83,6 +87,21 @@ fn picture_cost(ctx: &egui::Context, total: &mut Option<f64>, part: &'static str
 #[cfg(test)]
 pub(crate) fn picture_cost_trace_id() -> egui::Id {
     egui::Id::unique("trace-picture-cost")
+}
+
+/// The document point the Info panel reads after the pass of canvas `id`, whose pointer is over `hovered`.
+///
+/// An Eyedropper drag outside its view leaves the last point inside it there, over another view of the document too
+/// (#27174). The release arrives in this pass's input before the tools run, so the button still held decides, not the
+/// gesture the host ends later in the pass. A pass that releases the primary button ends the press even when a new one
+/// starts in the same pass: that new press did not begin on this view, so nothing is kept.
+fn info_point(app: &PhotocraftApp, ui: &egui::Ui, id: egui::Id, primary: bool, hovered: Option<[f64; 2]>) -> Option<[f64; 2]> {
+    let held = app.ui.tool == crate::state::Tool::Eyedropper && ui.input(|i| i.pointer.any_down() && !i.pointer.button_released(egui::PointerButton::Primary));
+    match app.canvas_tools.eyedropper.sampling_on(ui.ctx()).filter(|_| held) {
+        Some(sampled) if sampled != id => app.hover_doc,
+        None if primary => hovered,
+        _ => hovered.or(app.hover_doc),
+    }
 }
 
 #[cfg(test)]
@@ -579,7 +598,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     let at = space.view.to_doc(pos);
                     [at.x, at.y]
                 });
-            let next = if primary { hovered } else { hovered.or(app.hover_doc) };
+            let next = info_point(app, ui, id, primary, hovered);
             if app.hover_doc != next {
                 app.hover_doc = next;
                 // The Info panel may have already drawn earlier in this frame.
