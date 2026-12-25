@@ -320,6 +320,73 @@ fn an_edit_is_not_put_over_settings_saved_since() {
     assert_eq!((shown(&app).exposure, shown(&app).contrast), (0.0, 30.0), "the dialog shows what was saved since");
 }
 
+/// A delete mark is not put back once the photo's saved settings are others, though nothing of its settings was edited.
+#[test]
+fn a_mark_is_not_put_back_over_settings_saved_since() {
+    let shoot = Shoot::crashed("mark-settings-changed");
+    let mut elsewhere = CameraRaw::default();
+    elsewhere.contrast = 30.0;
+    for path in &shoot.raws[1..] {
+        std::fs::write(sidecar_path(path), xmp::save_sidecar(&elsewhere, None, &Marks::default())).unwrap();
+    }
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert_eq!(kept(&app, 0), Some(exposure(0.5)), "the unchanged photo gets its edit back");
+    assert_eq!(app.raw_shelf[1].raw.marks.rating, 0);
+    assert!(!app.raw_shelf[2].raw.trash, "a photo developed since is not marked for deletion");
+    assert_eq!(shoot.record(OFFERED).len(), 3, "the record stays");
+}
+
+/// Another photograph of the same length and time at the path gets nothing: a delete mark is the first one's.
+#[test]
+fn another_photo_with_the_same_length_and_time_gets_nothing_back() {
+    let shoot = Shoot::crashed("same-length");
+    let marked = shoot.raws[2].clone();
+    let mut bytes = shoot.dng.clone();
+    // The last byte is the mosaic's: a photograph that differs by one value.
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&marked, &bytes).unwrap();
+    set_modified(&marked, 1_000_000_000);
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert_eq!(app.raw_shelf.len(), 3);
+    assert!(!app.raw_shelf[2].raw.trash, "the other photograph is not marked for deletion");
+    assert_eq!(app.raw_shelf[1].raw.marks.rating, 4, "an unchanged photo gets its marks back");
+}
+
+/// What a Done that kept the dialog open has saved is not an unsaved change, and a change made after it goes back over
+/// what it saved.
+#[test]
+fn changes_a_done_saved_are_not_recorded_and_later_ones_start_from_them() {
+    let (shoot, mut app, ctx) = Shoot::new("partly-saved", 1);
+    // A photo beside it whose change can't be saved keeps the dialog open.
+    let other = shoot.dir.join("photos").join("other.dng").to_string_lossy().into_owned();
+    std::fs::write(&other, &shoot.dng).unwrap();
+    app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+    app.open_file(&other, &shoot.dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+    assert!(done(&mut app, &ctx).is_err());
+    assert!(Path::new(&sidecar_path(&shoot.raws[0])).exists(), "it was saved");
+    super::save(&mut app);
+    let paths = |record: Vec<Photo>| record.into_iter().map(|photo| photo.path).collect::<Vec<_>>();
+    assert_eq!(paths(shoot.record(LIVE)), std::slice::from_ref(&other), "only what is not saved is recorded");
+    // Back to where it opened: a change to what is saved now.
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.0}})).unwrap();
+    super::save(&mut app);
+    assert_eq!(shoot.record(LIVE).len(), 2);
+    drop(app);
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert_eq!(kept(&app, 0), Some(CameraRaw::default()), "{:?}", app.ui.notices);
+}
+
 #[test]
 fn a_later_record_of_a_photo_replaces_the_offered_one() {
     let shoot = Shoot::crashed("merge");

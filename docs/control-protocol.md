@@ -766,8 +766,9 @@ keeps the dialog open for correction. Nothing else writes document history.
 
 A raw file opened from a path reads its sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`, Camera
 Raw's `crs:` settings) into the open-time dialog; it is read once, when the photo joins the dialog. Done and Open write the user's changes back, also
-with Preferences › Camera Raw Defaults › Write xmp sidecars off, which stops the writes nothing was
-changed for (the Auto settings a raw starts with) and those of an open without the dialog. Auto's
+with Preferences › Camera Raw Defaults › Write xmp sidecars off, which stops an Open's
+writes nothing was changed for (the Auto settings a raw starts with) and those of an open without the dialog. Done saves
+those Auto settings whether that preference is on or off. Auto's
 settings are only ever put in a new sidecar, never into one that is there. Done leaves a raw that
 was queued after the dialog opened for the next dialog. A sidecar already there, whichever application wrote it, is edited in
 place; when it can't be written the dialog stays open. That includes a value another program changed

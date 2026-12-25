@@ -43,7 +43,14 @@ pub(crate) struct Photo {
     /// The photo file's length and modification time (seconds and nanoseconds) when it joined the dialog.
     pub(super) len: u64,
     pub(super) modified: (u64, u32),
-    /// The edited settings with the settings they were made from; `None` when the settings are as the photo opened.
+    /// What the photo file held then. A record without it gives nothing back.
+    #[serde(default)]
+    pub(super) content: Option<photocraft_io::ContentDigest>,
+    /// What its sidecar held then, or what the dialog wrote to it since; `None` when there was none.
+    #[serde(default)]
+    pub(super) sidecar: Option<photocraft_io::ContentDigest>,
+    /// The edited settings with the settings they were made from; `None` when the settings are as the photo opened, or as
+    /// the dialog saved them since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) settings: Option<Edited>,
     /// The rating and label the photo opened with, and the ones the dialog showed.
@@ -227,15 +234,26 @@ fn folder(app: &mut PhotocraftApp) -> Option<PathBuf> {
 }
 
 /// One photo's unsaved changes: `raw` with its tile and, where it has been edited, its settings now and the settings
-/// they started from. `None` when nothing differs from what it opened with, or when it has no file that can be told
-/// from another.
-fn photo(raw: &RawOpen, item: Option<&craft::imaging::ui::raw_develop::RawFilmItem>, settings: Option<(&CameraRaw, &CameraRaw)>) -> Option<Photo> {
+/// they started from. `None` when nothing differs from what it opened with or has saved since, or when it has no file
+/// that can be told from another.
+fn photo(
+    app: &PhotocraftApp,
+    raw: &RawOpen,
+    item: Option<&craft::imaging::ui::raw_develop::RawFilmItem>,
+    settings: Option<(&CameraRaw, &CameraRaw)>,
+) -> Option<Photo> {
     let path = raw.path.as_deref()?;
     let file = raw.file.as_ref()?;
     let modified = file.modified.duration_since(UNIX_EPOCH).ok()?;
     let marks = item.map_or_else(|| raw.marks.clone(), |item| tile_marks(&raw.marks, item));
     let delete = item.map_or(raw.trash, |item| item.delete);
-    let settings = settings.filter(|&(to, from)| to != raw.initial_auto.as_deref().unwrap_or(from));
+    // What a Done that kept the dialog open has saved is no unsaved change, and later ones are measured from it.
+    let saved = raw.sidecar_saved.as_deref();
+    let settings = settings.filter(|&(to, from)| to != saved.or(raw.initial_auto.as_deref()).unwrap_or(from)).map(|(to, from)| {
+        // The next start reads them from the sidecar.
+        let from = saved.map_or_else(|| from.clone(), |saved| super::sidecar::seen_sidecar(app, raw).map_or_else(|| saved.clone(), |(held, ..)| held));
+        Edited { from, to: to.clone() }
+    });
     if settings.is_none() && !delete && !marks_differ(&marks, &raw.read_marks) {
         return None;
     }
@@ -244,7 +262,9 @@ fn photo(raw: &RawOpen, item: Option<&craft::imaging::ui::raw_develop::RawFilmIt
         name: raw.name.clone(),
         len: file.len,
         modified: (modified.as_secs(), modified.subsec_nanos()),
-        settings: settings.map(|(to, from)| Edited { from: from.clone(), to: to.clone() }),
+        content: raw.content,
+        sidecar: raw.sidecar_seen.as_deref().map(|bytes| photocraft_io::content_digest(bytes)),
+        settings,
         read_rating: raw.read_marks.rating,
         read_label: raw.read_marks.label.clone(),
         rating: marks.rating,
@@ -267,14 +287,14 @@ pub(super) fn snapshot(app: &PhotocraftApp) -> Option<Vec<Photo>> {
         let found = match shown.filter(|shown| shown.document == held.raw.document) {
             Some(shown) => {
                 shown_has_tile = true;
-                photo(shown, Some(item), shown_settings)
+                photo(app, shown, Some(item), shown_settings)
             }
-            None => photo(&held.raw, Some(item), held.kept.as_ref().map(|(kept, from)| (workspace.item_settings(at).unwrap_or(kept), from))),
+            None => photo(app, &held.raw, Some(item), held.kept.as_ref().map(|(kept, from)| (workspace.item_settings(at).unwrap_or(kept), from))),
         };
         photos.extend(found);
     }
     if let Some(shown) = shown.filter(|_| !shown_has_tile) {
-        photos.extend(photo(shown, items.get(app.raw_shelf.len()), shown_settings));
+        photos.extend(photo(app, shown, items.get(app.raw_shelf.len()), shown_settings));
     }
     Some(photos)
 }
@@ -462,9 +482,14 @@ fn give_back(app: &mut PhotocraftApp, index: usize, photo: &Photo) -> bool {
     let raw = &held.raw;
     let same_file = raw.file.as_ref().is_some_and(|file| {
         file.len == photo.len && file.modified.duration_since(UNIX_EPOCH).is_ok_and(|at| (at.as_secs(), at.subsec_nanos()) == photo.modified)
-    });
+    }) && raw.content.is_some()
+        && raw.content == photo.content;
     let read = Marks { rating: photo.read_rating, label: photo.read_label.clone() };
     if !same_file || raw.sidecar_unread.is_some() || raw.read_marks != read {
+        return false;
+    }
+    // Edits are checked against the settings they were made from. Marks alone have none: the sidecar is as it was.
+    if photo.settings.is_none() && raw.sidecar_seen.as_deref().map(|bytes| photocraft_io::content_digest(bytes)) != photo.sidecar {
         return false;
     }
     if let Some(edited) = &photo.settings
