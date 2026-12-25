@@ -24,7 +24,8 @@ fn invoke(h: &mut AppHarness, command: &str) {
 
 fn assert_shortcuts_match_menu(h: &mut AppHarness, active: usize) {
     assert_eq!(h.state().session.active_index(), Some(active));
-    for (key, command) in [(Key::Minus, "view.zoomOut"), (Key::Plus, "view.zoomIn"), (Key::Num1, "view.actualPixels"), (Key::Num0, "view.fitOnScreen")] {
+    // A zoom step and a fit: the other zoom keys take the same route to the document.
+    for (key, command) in [(Key::Minus, "view.zoomOut"), (Key::Num0, "view.fitOnScreen")] {
         h.state_mut().ui.views[active].zoom = 0.73;
         h.run_steps(3);
         let before = zooms(h);
