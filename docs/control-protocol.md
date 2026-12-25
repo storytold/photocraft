@@ -790,8 +790,11 @@ that raw closes, with a notice. Where the system does not tell a rewrite with th
 file is read again to compare it. The check and the move, or the write, are not one step, as both go by the file's name:
 a file put in its place between them may be moved to the trash, where it can be put back, or get the sidecar. A move that fails does not keep the dialog open: the changes are saved, the raw closes and Done's reply
 names it in `notTrashed`. A control or MCP request never moves files. A raw's own sidecar goes to the trash with it, as in Camera Raw:
-`IMG.CR2.xmp`, and `IMG.xmp` unless another raw file named `IMG` is in the folder, whose sidecar it may be. A sidecar
-that does not follow its raw is reported. A failed Open clears no delete mark that a dialog still shows or will list,
+`IMG.CR2.xmp`, and `IMG.xmp` unless another raw file named `IMG` is in the folder, whose sidecar it may be. Each
+is looked at again after the raw has moved and before it follows: it stays when it is not the file it was before, holds
+something else, or a file has taken the raw's name or another raw file named `IMG` has come. This narrows that race and
+does not close it: a sidecar replaced after that look is moved. A sidecar that does not follow its raw is reported, and
+the raw's own move counts as done. A failed Open clears no delete mark that a dialog still shows or will list,
 also when a control or MCP request asked for it; the file of a marked photo such a request opened is never moved,
 as its changes were not saved. A mark is only dropped where no dialog can show it, and the notice says why.
 Open also applies the other Camera Raw Defaults (Sharpen For as part of the Camera Raw step, then

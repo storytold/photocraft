@@ -78,27 +78,53 @@ pub(super) fn same_physical(a: &FileMark, b: &FileMark) -> Option<bool> {
     }
 }
 
+/// A sidecar that goes to the trash with its raw, as it was before anything moved.
+pub(super) struct OwnSidecar {
+    pub(super) path: String,
+    /// Which file it was and what it held; `None` when it is not a plain file that the system can tell from another.
+    was: Option<photocraft_io::OpenedFile>,
+    /// The files beside the raw whose names differ from its own in letter case only.
+    twins: std::sync::Arc<Vec<String>>,
+}
+
 /// The sidecars that are `path`'s alone and go to the trash with it, as Camera Raw moves them: `IMG.CR2.xmp`, and
-/// `IMG.xmp` unless another raw file of that name is in the folder, whose sidecar it may be.
+/// `IMG.xmp` unless another raw file of that name is in the folder, whose sidecar it may be. Each with the file it is
+/// and what it holds now, what the dialog has just saved included.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn own_sidecars(path: &str) -> Result<Vec<String>, String> {
-    photocraft_io::xmp_sidecar::owned(path).map_err(|e| e.to_string())
+pub(super) fn own_sidecars(path: &str) -> Result<Vec<OwnSidecar>, String> {
+    let owned = photocraft_io::xmp_sidecar::owned(path).map_err(|e| e.to_string())?;
+    let twins = std::sync::Arc::new(photocraft_io::xmp_sidecar::twins(path).map_err(|e| e.to_string())?);
+    let seen = |path: String| {
+        let was = file_mark(&path).and_then(|mark| photocraft_io::OpenedFile::at(std::path::Path::new(&path)).filter(|was| was.identity == mark));
+        OwnSidecar { path, was, twins: twins.clone() }
+    };
+    Ok(owned.into_iter().map(seen).collect())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn own_sidecars(_: &str) -> Result<Vec<String>, String> {
+pub(super) fn own_sidecars(_: &str) -> Result<Vec<OwnSidecar>, String> {
     Ok(Vec::new())
 }
 
-/// Whether `path` is a regular file; a link is not followed.
+/// Whether `sidecar` can follow the raw that was just moved from `path`: it is the same plain file with the same content
+/// as before, no file has the raw's name again, and no other raw file has come whose sidecar it may be. `Err` says why
+/// not. Asked right before the move, which goes by the name: a sidecar replaced after this check would be moved.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn is_plain_file(path: &str) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+pub(super) fn follows(path: &str, sidecar: &OwnSidecar) -> Result<(), String> {
+    let Some(was) = &sidecar.was else { return Err(tl!("it is not a plain file").to_string()) };
+    let left = photocraft_io::xmp_sidecar::left_behind(path, &sidecar.twins).map_err(|e| e.to_string())?;
+    if !left.contains(&sidecar.path) {
+        return Err(tl!("it may be another photo's now").to_string());
+    }
+    if file_mark(&sidecar.path).is_none() || !was.is_at(std::path::Path::new(&sidecar.path)).unwrap_or(false) {
+        return Err(tl!("it changed while the photo was moved").to_string());
+    }
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn is_plain_file(_: &str) -> bool {
-    false
+pub(super) fn follows(_: &str, sidecar: &OwnSidecar) -> Result<(), String> {
+    Err(if sidecar.was.is_none() { "it is not a plain file" } else { "it can't be checked here" }.to_string())
 }
 
 /// A write that was started and could not be verified: what the file would hold, and what would then have been saved.

@@ -69,9 +69,41 @@ pub fn find(raw: &str) -> io::Result<Option<String>> {
 /// be. In any letter case; an error when the folder can't be read.
 pub fn owned(raw: &str) -> io::Result<Vec<String>> {
     let (dir, _) = names(raw);
-    let Beside { stem_named, full_named, shared } = beside(raw)?;
+    Ok(alone(dir, beside(raw)?))
+}
+
+/// The files in the folder of `raw` whose names differ from its own in letter case only.
+pub fn twins(raw: &str) -> io::Result<Vec<String>> {
+    let (dir, _) = names(raw);
+    let file = raw.get(dir.len()..).unwrap_or_default();
+    Ok(listed(dir)?.into_iter().filter(|name| name != file && name.to_lowercase() == file.to_lowercase()).collect())
+}
+
+/// [`owned`], once `raw` has been moved away from beside its `twins`: the sidecars it has left behind. Other raw files
+/// count as they do there, also one that has come since. An error when a file has the name of `raw` again, in any letter
+/// case: the sidecars may be that one's.
+pub fn left_behind(raw: &str, twins_before: &[String]) -> io::Result<Vec<String>> {
+    let taken = || io::Error::new(io::ErrorKind::AlreadyExists, "another file has the photo's name now");
+    match fs::symlink_metadata(raw) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+        Ok(_) => return Err(taken()),
+    }
+    if twins(raw)?.iter().any(|name| !twins_before.contains(name)) {
+        return Err(taken());
+    }
+    let (dir, _) = names(raw);
+    // As it was before the move: beside a twin, only the exact letter case tells whose a sidecar is.
+    let mut listed = listed(dir)?;
+    listed.push(raw.get(dir.len()..).unwrap_or_default().to_string());
+    Ok(alone(dir, sorted(raw, &listed)))
+}
+
+/// Of what is `beside` a raw file in `dir`, the sidecars that are its alone.
+fn alone(dir: &str, beside: Beside) -> Vec<String> {
+    let Beside { stem_named, full_named, shared } = beside;
     let stem_named = if shared { Vec::new() } else { stem_named };
-    Ok(full_named.into_iter().chain(stem_named).map(|name| format!("{dir}{name}")).collect())
+    full_named.into_iter().chain(stem_named).map(|name| format!("{dir}{name}")).collect()
 }
 
 /// What the folder of a raw file holds for it.
@@ -85,7 +117,11 @@ struct Beside {
 }
 
 fn beside(raw: &str) -> io::Result<Beside> {
-    let (dir, _) = names(raw);
+    Ok(sorted(raw, &listed(names(raw).0)?))
+}
+
+/// The names in the folder `dir`; none when there is no such folder.
+fn listed(dir: &str) -> io::Result<Vec<String>> {
     let mut listed = Vec::new();
     match fs::read_dir(if dir.is_empty() { "." } else { dir }) {
         Ok(entries) => {
@@ -96,7 +132,7 @@ fn beside(raw: &str) -> io::Result<Beside> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    Ok(sorted(raw, &listed))
+    Ok(listed)
 }
 
 /// [`beside`], for a folder that lists the names `listed`.

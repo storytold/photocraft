@@ -47,6 +47,12 @@ fn done_saves_the_edit_of_a_raw_marked_for_deletion_before_moving_it() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("trash", None);
     let ctx = app.ctx().clone();
     let moved = recording_trash(&mut app);
+    // The sidecar follows only once the photo is gone from its place.
+    let log = moved.clone();
+    app.services.trash = Some(Box::new(move |path: &str| {
+        log.lock().unwrap().push(path.to_string());
+        std::fs::rename(path, format!("{path}.moved")).map_err(|e| e.to_string())
+    }));
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     let docs = app.session.documents().len();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20, "markedForDeletion": true}}})).unwrap().unwrap();

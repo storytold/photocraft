@@ -720,6 +720,33 @@ fn a_new_backup_folder_is_flushed_into_the_folders_above_it() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Once the raw is moved away, what it left is its own only while no file has its name again and no other raw file came.
+#[test]
+fn a_sidecar_left_behind_is_nobodys_only_while_the_name_is_free() {
+    let (dir, sidecar, _) = folder("left-behind");
+    let raw = dir.join("IMG.NEF");
+    let raw_name = raw.to_string_lossy().into_owned();
+    let full = format!("{raw_name}.xmp");
+    fs::write(&full, OTHER).unwrap();
+    let left = || left_behind(&raw_name, &[]).map_err(|e| e.kind());
+    assert_eq!(left(), Ok(vec![full.clone(), sidecar.to_string_lossy().into_owned()]));
+    fs::write(&raw, b"another photograph").unwrap();
+    assert_eq!(left(), Err(io::ErrorKind::AlreadyExists));
+    fs::remove_file(&raw).unwrap();
+    // In another letter case, also where that is another name: `find` gives it a sidecar in any letter case.
+    fs::write(dir.join("IMG.nef"), b"another photograph").unwrap();
+    assert_eq!(left(), Err(io::ErrorKind::AlreadyExists));
+    // One that was there beside the raw is a photo of its own, and the full name in the raw's case is not its.
+    if fs::symlink_metadata(&raw).is_err() {
+        assert_eq!(twins(&raw_name).unwrap(), ["IMG.nef"]);
+        assert_eq!(left_behind(&raw_name, &["IMG.nef".to_string()]).unwrap(), std::slice::from_ref(&full));
+    }
+    fs::remove_file(dir.join("IMG.nef")).unwrap();
+    fs::write(dir.join("img.CR3"), b"another photograph").unwrap();
+    assert_eq!(left(), Ok(vec![full]), "IMG.xmp may be the new raw's");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Putting the earlier version back can be cut off as well: what that leaves is not taken for another program's work.
 #[test]
 fn a_cut_off_restore_of_the_earlier_version_is_finished() {

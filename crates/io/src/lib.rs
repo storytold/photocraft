@@ -327,6 +327,13 @@ impl OpenedFile {
         (now == content).then_some(Self { identity, content })
     }
 
+    /// The file `path` leads to now and what it holds; `None` when that is not a regular file, can't be read or changes
+    /// while it is read.
+    pub fn at(path: &std::path::Path) -> Option<Self> {
+        let (identity, content) = Self::digest(path).ok()??;
+        Some(Self { identity, content })
+    }
+
     /// Whether the file `path` leads to now is this one with the same content. Where its identity can't tell, the file is
     /// read: after a change of its change time alone (Unix: a second name, other permissions, or a rewrite with the
     /// modification time put back), and always on systems whose identity has no change time (Windows), where such a

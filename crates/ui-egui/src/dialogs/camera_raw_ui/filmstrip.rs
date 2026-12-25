@@ -1202,21 +1202,23 @@ fn reopen_without(app: &mut PhotocraftApp, shown: &RawOpen, settings: &CameraRaw
 ///
 /// A raw's own sidecar goes to the trash with it, as in Camera Raw, also when sidecars are ignored: `IMG.CR2.xmp`, and
 /// `IMG.xmp` unless another raw file of that name is in the folder, whose sidecar it may be. Which those are is looked
-/// up for every raw before anything moves, so a sidecar two marked raws share stays. A sidecar that does not follow
-/// its raw is in a notice. The names moved, the raws kept and the notices.
+/// up for every raw before anything moves, so a sidecar two marked raws share stays. Right before a sidecar follows its
+/// raw it is looked at again: one that is another file, holds something else or may be another photo's now stays. A
+/// sidecar that does not follow its raw is in a notice. The names moved, the raws kept and the notices.
 fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>, Vec<String>) {
     let (mut moved, mut kept, mut errors) = (Vec::new(), Vec::new(), Vec::new());
     let automation = app.automation_input || app.session.authorize.is_some();
-    let own: Vec<Result<Vec<String>, String>> =
+    // Not while an interrupted sidecar write is unresolved. Before the sidecars are looked at: it can put one back.
+    let settled: Vec<Result<(), String>> =
+        raws.iter().map(|raw| raw.path.as_deref().filter(|_| !automation).map_or(Ok(()), |path| super::sidecar::settle(app, path))).collect();
+    let own: Vec<Result<Vec<super::sidecar::OwnSidecar>, String>> =
         raws.iter().map(|raw| raw.path.as_deref().filter(|_| !automation).map_or(Ok(Vec::new()), super::sidecar::own_sidecars)).collect();
-    for (raw, own) in raws.iter().zip(own) {
+    for ((raw, own), settled) in raws.iter().zip(own).zip(settled) {
         if automation {
             log::info!("{}: not moved to the trash for an automation request", raw.name);
             kept.push(raw.clone());
             continue;
         }
-        // Not while an interrupted sidecar write is unresolved.
-        let settled = raw.path.as_deref().map_or(Ok(()), |path| super::sidecar::settle(app, path));
         let again = |other: Option<&str>| raw.path.as_deref().zip(other).is_some_and(|(path, other)| may_be_file(path, raw.file.as_ref(), other));
         // The same file opened again waits in RAW Develop under another document: it goes when that review says so.
         let reopened =
@@ -1246,10 +1248,9 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
             Ok(()) => {
                 moved.push(raw.name.clone());
                 for sidecar in own.unwrap_or_default() {
-                    let Some(trash) = app.services.trash.as_mut() else { break };
-                    let gone = if super::sidecar::is_plain_file(&sidecar) { trash(&sidecar) } else { Err(tl!("it is not a plain file").to_string()) };
-                    if let Err(error) = gone {
-                        let file = crate::file_open::display_name(&sidecar);
+                    let Some((path, trash)) = raw.path.as_deref().zip(app.services.trash.as_mut()) else { break };
+                    if let Err(error) = super::sidecar::follows(path, &sidecar).and_then(|()| trash(&sidecar.path)) {
+                        let file = crate::file_open::display_name(&sidecar.path);
                         let template = tl!("Moved {name} to the trash, but its sidecar {file} stayed ({error})");
                         let message = crate::i18n::fmt(template, &[("name", &raw.name), ("file", &file), ("error", &error)]);
                         crate::notices::error(app, message.clone());

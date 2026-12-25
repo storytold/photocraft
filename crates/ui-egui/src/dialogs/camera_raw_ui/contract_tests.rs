@@ -1858,6 +1858,110 @@ fn moving_trash(shoot: &mut Shoot) -> Arc<Mutex<Vec<String>>> {
     moved
 }
 
+/// What happens in the folder while raw 0, marked, is moved to the trash.
+#[derive(Clone, Copy, Debug)]
+enum Meanwhile {
+    /// Another raw file takes its name.
+    NameTaken,
+    /// A raw file under its name in another letter case is there (a volume that tells the cases apart).
+    #[cfg(target_os = "linux")]
+    OtherCase,
+    /// A raw file of another format with its name arrives: `IMG_0000.xmp` may be that one's.
+    Sibling,
+    /// Another program puts a file of its own in the place of `IMG_0000.xmp`, holding the same.
+    Swapped,
+    /// Another program writes into `IMG_0000.xmp`, which stays the same file of the same length and time.
+    Rewritten,
+}
+
+/// The sidecars of a raw that was moved follow it only when they are still its alone: whatever took their place, or may
+/// have a claim to them, keeps them. The photo is moved, what stayed is told, and no other request reaches the trash.
+#[test]
+fn sidecars_that_may_be_another_photos_now_do_not_follow_a_moved_raw() {
+    let cases = [
+        Meanwhile::NameTaken,
+        #[cfg(target_os = "linux")]
+        Meanwhile::OtherCase,
+        Meanwhile::Sibling,
+        Meanwhile::Swapped,
+        Meanwhile::Rewritten,
+    ];
+    for (meanwhile, commit) in cases.into_iter().flat_map(|case| [(case, false), (case, true)]) {
+        let case = format!("{meanwhile:?}, Open: {commit}");
+        let mut shoot = Shoot::new(&format!("meanwhile-{meanwhile:?}-{commit}"), "nef", &[Seed::Ours, Seed::Ours]);
+        shoot.ui(json!({"set": {"show": 0}}));
+        shoot.ui(json!({"set": {"markedForDeletion": true}}));
+        shoot.ui(json!({"set": {"show": 1}}));
+        shoot.ui(json!({"set": {"select": []}}));
+        let raw = shoot.raws[0].clone();
+        let (packet, full) = (sidecar_path(&raw), format!("{raw}.xmp"));
+        std::fs::write(&full, FOREIGN).unwrap();
+        let before = std::fs::read(&packet).unwrap();
+        let requests: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (log, dir, target) = (requests.clone(), shoot.dir.clone(), raw.clone());
+        shoot.app.services.trash = Some(Box::new(move |path: &str| {
+            log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+            if path != target {
+                std::fs::rename(path, dir.join(format!("moved-{}", crate::file_open::display_name(path)))).unwrap();
+                return Ok(());
+            }
+            std::fs::rename(path, dir.join("moved-photo")).unwrap();
+            match meanwhile {
+                Meanwhile::NameTaken => std::fs::write(path, b"another photograph").unwrap(),
+                #[cfg(target_os = "linux")]
+                Meanwhile::OtherCase => std::fs::write(dir.join("IMG_0000.NEF"), b"another photograph").unwrap(),
+                Meanwhile::Sibling => std::fs::write(dir.join("IMG_0000.cr2"), b"another photograph").unwrap(),
+                Meanwhile::Swapped => {
+                    let (packet, put) = (sidecar_path(path), dir.join("put.tmp"));
+                    std::fs::copy(&packet, &put).unwrap();
+                    std::fs::rename(&put, &packet).unwrap();
+                }
+                Meanwhile::Rewritten => {
+                    let packet = sidecar_path(path);
+                    let was = std::fs::metadata(&packet).unwrap();
+                    std::fs::write(&packet, vec![b' '; was.len() as usize]).unwrap();
+                    std::fs::File::options().write(true).open(&packet).unwrap().set_modified(was.modified().unwrap()).unwrap();
+                }
+            }
+            Ok(())
+        }));
+        let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+        assert!(reply.is_ok(), "{case}: {reply:?}");
+        land(&mut shoot);
+        // Only the full-name sidecar is the moved raw's beyond doubt, and only while its name is free.
+        let follows = matches!(meanwhile, Meanwhile::Sibling | Meanwhile::Swapped | Meanwhile::Rewritten);
+        let expected = if follows { vec![raw.clone(), full.clone()] } else { vec![raw.clone()] };
+        assert_eq!(*requests.lock().unwrap(), expected, "{case}");
+        assert_eq!(std::path::Path::new(&full).exists(), !follows, "{case}");
+        let now = std::fs::read(&packet).unwrap();
+        if matches!(meanwhile, Meanwhile::Rewritten) {
+            assert!(now.len() == before.len() && now.iter().all(|byte| *byte == b' '), "{case}");
+        } else {
+            assert_eq!(now, before, "{case}");
+        }
+        if matches!(meanwhile, Meanwhile::NameTaken) {
+            assert_eq!(std::fs::read(&raw).unwrap(), b"another photograph", "{case}");
+        }
+        assert!(told(&shoot, &["Moved IMG_0000.nef to the trash, but its sidecar IMG_0000.xmp stayed"]), "{case}");
+        assert!(shoot.app.ui.status_error, "{case}: {}", shoot.app.ui.status);
+    }
+}
+
+/// The settings Done has just saved are part of what a sidecar is expected to hold: it follows its raw.
+#[test]
+fn a_sidecar_done_has_just_written_follows_its_raw() {
+    for seed in [Seed::Nothing, Seed::Ours] {
+        let had = matches!(seed, Seed::Ours);
+        let mut shoot = Shoot::new(&format!("own-write-{had}"), "nef", &[seed]);
+        let moved = moving_trash(&mut shoot);
+        shoot.ui(json!({"set": {"contrast": 35, "markedForDeletion": true}}));
+        let reply = shoot.done();
+        assert!(reply.as_ref().is_ok_and(|r| r["done"] == true), "{reply:?}");
+        assert_eq!(calls(&moved), [shoot.raws[0].clone(), sidecar_path(&shoot.raws[0])].into_iter().collect(), "had one: {had}");
+        assert!(!shoot.app.ui.status_error, "{}", shoot.app.ui.status);
+    }
+}
+
 /// As in Camera Raw, a marked raw takes its own sidecars to the trash: the one named after it, and the one under its
 /// full name that another program keeps. A sidecar that a raw file of another format with the same name may share is
 /// left where it is.
