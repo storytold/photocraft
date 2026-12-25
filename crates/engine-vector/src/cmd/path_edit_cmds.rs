@@ -169,7 +169,7 @@ fn move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
     let curvature = p.get("curvature").and_then(Value::as_bool).unwrap_or(false);
     edit_path(s, CMD, p, label, |path| {
         if duplicate {
-            // Direct Selection's and Add Anchor Point's ⌥-drag (#13211, #12709) and Path
+            // Direct Selection's, Add Anchor Point's and Delete Anchor Point's ⌥-drag (#13211, #12709, #33470) and Path
             // Selection's on the selected components (#13280): the copies go last and move; the
             // sources stay. A copy keeps its source's operation, but a copy of a joined subpath
             // whose component head is not copied too takes its component's
