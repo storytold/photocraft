@@ -631,9 +631,11 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
     // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
-    // in view of its change) lands, which asks for the next frame.
+    // in view of its change) lands, which asks for the next frame. The wait is sized on what the canvas
+    // would redraw for the step, as `damage` and `damage_since` size it: where the layers are shown and
+    // would be, widened by the effects' reach, not on one position alone.
     if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
-        && p.area(last).is_none_or(|r| r.size().area() >= limit)
+        && step_redraw(p, last, offset, crate::canvas::textures::effect_reach(&doc.layers)).is_none_or(|r| r.size().area() >= limit)
     {
         return Some((shown.clone(), p.key()));
     }
@@ -873,6 +875,21 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
     }
     let p = app.move_preview.as_ref()?;
     Some((p.shown.clone()?, p.key()))
+}
+
+/// The region the canvas redraws for a step of the drag from the layers at offset `from` to the ones at
+/// `to`: the union of where they are at both (an empty side skipped, as in [`damage`]), widened by
+/// `reach` unless empty (as `damage_since` does). `None` when the area is not known.
+fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) -> Option<Rect> {
+    let (a, b) = (p.area(from)?, p.area(to)?);
+    let r = if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.union(&b)
+    };
+    Some(if r.is_empty() { r } else { r.inflate(reach) })
 }
 
 /// What changed between preview (or document) key `seen` and `now` of the current Move drag on
