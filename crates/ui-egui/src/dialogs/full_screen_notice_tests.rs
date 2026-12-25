@@ -296,6 +296,7 @@ fn view_menu_selection_waits_for_confirmation() {
 
     let app = app(ScreenMode::Standard, false);
     let ctx = app.ctx().clone();
+    crate::canvas::testing::not_a_mac(&ctx);
     let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
     let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
     PhotocraftApp::setup_window(&ctx, Default::default(), Decision { frame, overridden: None, desktop }, None);

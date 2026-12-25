@@ -12,7 +12,9 @@ use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
+use photocraft_doc::ColorMode;
 use photocraft_engine::eraser_cmds::{MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_INDEXED_ERROR};
+use photocraft_engine::history_source::ERASER_MODE_MISMATCH;
 use serde_json::{Value, json};
 
 use super::option_cells;
@@ -193,22 +195,28 @@ pub(crate) fn history_available(app: &PhotocraftApp) -> bool {
 }
 
 /// Whether the unavailable checkbox keeps its stored check mark: greyed on a layer its source lacks (#17692), hidden
-/// for a source of another canvas size (#17691), as measured.
+/// for a source of another canvas size (#17691), as measured. In a converted Bitmap document (#27167) the mark was not
+/// measured and stays as stored.
 pub(crate) fn history_keeps_check(app: &PhotocraftApp) -> bool {
-    history_unavailable(app) == Some(HISTORY_MISSING_LAYER)
+    matches!(history_unavailable(app), Some(HISTORY_MISSING_LAYER | ERASER_MODE_MISMATCH))
 }
 
-/// Why Erase to History is unavailable, as the alert ⌥ gets: the source has another canvas size, or it holds two or
-/// more layers but not the active one (#17692). A selection or a mask or channel target was not measured and keeps
+/// Why Erase to History is unavailable, as the alert ⌥ gets: the source has another canvas size, the document is a
+/// Bitmap and the source is not (#27167; other modes stay available and refuse the stroke, #17685), or the source holds
+/// two or more layers but not the active one (#17692). A selection or a mask or channel target was not measured and keeps
 /// the command's own refusals.
 fn history_unavailable(app: &PhotocraftApp) -> Option<&'static str> {
-    use photocraft_engine::history_source::{canvas_size_mismatch, eraser_source_lacks_layer};
+    use photocraft_engine::history_source::{canvas_size_mismatch, checked_source, eraser_source_lacks_layer};
     let st = app.session.active()?;
     if st.doc.selection.is_some() || crate::canvas::paint_target(app).as_str() != Some("pixels") {
         return None;
     }
     if canvas_size_mismatch(st) {
         return Some(HISTORY_CANVAS_MISMATCH);
+    }
+    if st.doc.mode == ColorMode::Bitmap && matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Ok(source)) if source.mode != ColorMode::Bitmap)
+    {
+        return Some(ERASER_MODE_MISMATCH);
     }
     st.active_layer.is_some_and(|id| eraser_source_lacks_layer(st, id)).then_some(HISTORY_MISSING_LAYER)
 }
@@ -293,6 +301,15 @@ fn magic_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     }
 }
 
+/// The brush tip's whole-degree angle control in a tool's options bar.
+pub(crate) fn brush_angle_field(angle: &mut f32) -> option_cells::NumberCell<'_> {
+    option_cells::number(tl!("Angle"), Bind::bound(angle), -180.0..=180.0)
+        .whole()
+        .unit("°")
+        .icon(IconSpec::svg(IconId::new("rotate_cw")))
+        .tooltip(tl!("Set the brush angle"))
+}
+
 fn background_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let mut alerts = Vec::new();
     {
@@ -346,16 +363,9 @@ fn background_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     // Angle and Pressure for Size edit the tool's own brush (the shell swaps one in per tool).
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
-    let mut angle = brush.angle;
-    let angle_out = option_cells::number(tl!("Angle"), Bind::bound(&mut angle), -180.0..=180.0)
-        .whole()
-        .unit("°")
-        .icon(IconSpec::svg(IconId::new("rotate_cw")))
-        .tooltip(tl!("Set the brush angle"))
-        .show(ui);
+    let angle_out = brush_angle_field(&mut brush.angle).show(ui);
     // One scrub is one gesture, so one history step.
     let mut key = angle_out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
-    brush.angle = angle;
     alerts.extend(angle_out.out_of_range);
 
     check(ui, tl!("Protect Foreground Color"), bind_tracked!(app.ui.tool_options => bg_protect_fg), Some(tl!("Do not erase the foreground swatch color")));
@@ -464,6 +474,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "eraser_history_bitmap_greyed_tests.rs"]
+mod eraser_history_bitmap_greyed_tests;
 
 #[cfg(test)]
 #[path = "eraser_block_mode_keys_tests.rs"]

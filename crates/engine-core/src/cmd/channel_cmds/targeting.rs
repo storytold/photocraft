@@ -65,12 +65,12 @@ pub fn gray_target(p: &Value) -> Option<GraySurface> {
 }
 
 /// The target is a spot channel: it stores ink but takes tone, as it reads.
-pub(crate) fn is_spot_target(doc: &Document, p: &Value) -> bool {
+pub fn is_spot_target(doc: &Document, p: &Value) -> bool {
     matches!(target_of(p), Target::Alpha(i) if doc.channels.get(i).is_some_and(|c| c.spot.is_some()))
 }
 
 /// Inverts `r` of a channel surface (ink to tone and back).
-pub(crate) fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
+pub fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
     let mut v = crate::allocation::read_region(s, r, "inverting a channel")?;
     v.iter_mut().for_each(|x| *x = 1.0 - *x);
     s.try_write_region(r, &v)?;
@@ -203,6 +203,12 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Posterize greys a 32-bit document and a hidden pixel layer, a named one included (#25893).
+    if id == crate::adjust_cmds::POSTERIZE_ID
+        && let Some(r) = crate::adjust_cmds::posterize_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Color Lookup greys some modes, a layer mask and a hidden pixel layer, a named one included
     // (#14429).
     if id == crate::adjust_cmds::COLOR_LOOKUP_ID
@@ -215,6 +221,10 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     if id == crate::adjust_cmds::SELECTIVE_COLOR_ID
         && let Some(r) = crate::adjust_cmds::selective_color_enabled_with(s, p)
     {
+        return Some(r);
+    }
+    // Auto Tone and Auto Contrast take any mask or channel, Auto Color none (#30420).
+    if let Some(r) = crate::edit_cmds::auto_target_enabled(s, id, p) {
         return Some(r);
     }
     match target_of(p) {
@@ -279,10 +289,11 @@ pub fn follows_target(id: &str) -> bool {
 /// every routed command but those that act on the smart object itself while its filter mask is
 /// targeted (Edit › Transform, Apply Image, Convert for Smart Filters, Last Filter, Liquify, the
 /// lens filters and Vanishing Point, which add a smart filter, the render filters that make a new
-/// layer, and Desaturate), so neither the shell nor the engine sends those the filter mask.
+/// layer, Desaturate and the Image menu's Auto items), so neither the shell nor the engine sends those the filter mask.
 pub fn follows_filter_mask(id: &str) -> bool {
     routed(id)
         && !id.starts_with("edit.transform.")
+        && !crate::edit_cmds::is_auto_item(id)
         && !matches!(
             id,
             "image.applyImage"
@@ -353,6 +364,7 @@ pub(crate) fn routed(id: &str) -> bool {
         || matches!(id, "paint.magicEraser" | "paint.backgroundEraser" | "paint.colorReplacement" | "shape.paint" | "path.fill" | "path.stroke" | "edit.clear" | "edit.cut")
         || id.starts_with("image.adjustments.")
         || matches!(id, "edit.fill" | "image.applyImage")
+        || crate::edit_cmds::is_auto_item(id)
         || FILL_KEY_IDS.contains(&id)
         || PAINT_IDS.contains(&id)
         // Pasting into a targeted mask or channel (#1035); Copy takes a targeted mask (#2928).
@@ -500,6 +512,7 @@ pub fn color_restriction(s: &Session, id: &str, params: &Value) -> Option<crate:
     // second full-layer restore pass after these commands (painting still needs the guard).
     if id.strip_prefix("image.adjustments.").is_some_and(|kind| crate::adjust_params::default_for(kind, ColorMode::Rgb).is_ok())
         || crate::filters::params_for(id, params).is_some()
+        || crate::edit_cmds::is_auto_item(id)
     {
         return None;
     }
@@ -522,6 +535,16 @@ pub fn restrict_to_color(before: &Document, after: &mut Document, id: LayerId, c
 /// does. A channel has no transparency of its own, so the other channels and the layer's alpha
 /// stay; partly selected pixels blend.
 pub(crate) fn clear_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f32; 4]) -> Result<()> {
+    fill_color_channel(doc, id, k, background, false)
+}
+
+/// [`clear_color_channel`] for Cut: a fully transparent pixel keeps its stored colour, because the
+/// copy Cut makes doesn't hold it.
+pub(crate) fn cut_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f32; 4]) -> Result<()> {
+    fill_color_channel(doc, id, k, background, true)
+}
+
+fn fill_color_channel(doc: &mut Document, id: LayerId, k: usize, background: [f32; 4], keep_empty: bool) -> Result<()> {
     let canvas = doc.bounds();
     let sel = doc.selection.clone();
     let area = sel.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas));
@@ -539,6 +562,9 @@ pub(crate) fn clear_color_channel(doc: &mut Document, id: LayerId, k: usize, bac
         sel.as_ref().map(|m| crate::allocation::read_region(m, area, "clearing a channel selection").map(|v| (v, m.format().channels().max(1)))).transpose()?;
     let mut px = crate::allocation::read_region(surf, area, "clearing a channel")?;
     for (i, p) in px.chunks_exact_mut(n).enumerate() {
+        if keep_empty && crate::channel_clip::pixel_opacity(p, fmt.alpha) <= 0.0 {
+            continue;
+        }
         let w = cover.as_ref().map_or(1.0, |(m, mk)| m.get(i * mk).copied().unwrap_or(0.0));
         if let Some(c) = p.get_mut(k) {
             *c += (v - *c) * w.clamp(0.0, 1.0);

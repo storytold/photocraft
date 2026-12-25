@@ -691,9 +691,11 @@ impl Preflight<'_, '_> {
         };
         self.scope.with_app(|app| {
             // The Adjustment Brush paints a new layer's mask whatever the active layer is (hidden, locked, a group or
-            // type): only Indexed Color refuses it (#12519).
+            // type): only Indexed Color refuses it (#12519), and a hidden adjustment layer whose own mask it would
+            // paint (#31672). An Alt-click that samples a colour paints nothing, so a hidden layer does not stop it.
             if tool == Tool::AdjustmentBrush {
-                return crate::adjustment_brush::press_refused(app);
+                return crate::adjustment_brush::press_refused(app)
+                    || (!super::cursor_policy::adjustment_brush_alt_samples(app, mods) && crate::adjustment_brush::hidden_refused(app));
             }
             // Auto-Select's press picks the layer to move, so the hidden active layer is not its target.
             // ⌘ flips Auto-Select only in the Move tool itself, not in the Move that ⌘ summons (#9619).
@@ -1278,6 +1280,12 @@ pub(crate) fn cancel_document_gesture(app: &mut PhotocraftApp, ctx: &egui::Conte
     if ToolHost::in_gesture(ctx, host.canvas_id()) {
         tool_changed(app, ctx, host);
     }
+}
+
+/// Whether a painting stroke is being drawn with its gesture still running, on any canvas. The stroke's record alone can
+/// outlive the gesture: after a tool change in mid-stroke the release goes to the new tool (#27470).
+pub(crate) fn stroke_held(app: &PhotocraftApp) -> bool {
+    app.canvas_tools.paint.stroke.is_some() && app.canvas_tools.gesture_on.is_some_and(|(_, host)| ToolHost::in_gesture(app.ctx(), host.canvas_id()))
 }
 
 /// Whether the active document's own canvas has a gesture running, for the readers with no `Context` at hand.

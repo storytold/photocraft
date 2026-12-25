@@ -16,7 +16,7 @@ fn bar(tool: Tool) -> H {
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     app.ui.tool = tool;
     crate::paint_mouse::sync_tool_brush(&mut app);
-    app.ui.tool_options.feather = 10.0;
+    app.ui.tool_options.set_feather(Tool::RectMarquee, 10.0);
     app.ui.tool_options.tolerance = 10.0;
     app.ui.tool_options.fill_opacity = 50.0;
     app.session.tools.brush.opacity = 0.5;
@@ -82,7 +82,7 @@ fn an_opacity_plus_reaches_the_typed_draft_before_the_number() {
 fn leading_plus_sets_feather_and_opacity_instead_of_adding() {
     let mut feather = bar(Tool::RectMarquee);
     type_into(&mut feather, "Feather", "+4");
-    assert_eq!(feather.state().ui.tool_options.feather, 4.0);
+    assert_eq!(feather.state().ui.tool_options.feather(Tool::RectMarquee), 4.0);
     for tool in [Tool::Brush, Tool::PaintBucket] {
         let mut h = bar(tool);
         type_into(&mut h, "Opacity", "+4");
@@ -97,7 +97,7 @@ fn feather_typed_arithmetic_and_leading_products_keep_working() {
     for (text, expected) in [("10+5", 15.0), ("2*3", 6.0), ("70-3", 67.0), ("100/4", 25.0), ("*2", 20.0), ("/2", 5.0)] {
         let mut h = bar(Tool::RectMarquee);
         type_into(&mut h, "Feather", text);
-        assert_eq!(h.state().ui.tool_options.feather, expected, "Feather {text}");
+        assert_eq!(h.state().ui.tool_options.feather(Tool::RectMarquee), expected, "Feather {text}");
     }
 }
 

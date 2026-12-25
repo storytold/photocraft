@@ -935,7 +935,7 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
         op
     };
     let mode = crate::tool_feedback::mode_name(op);
-    let (anti_alias, feather) = (app.ui.tool_options.anti_alias, app.ui.tool_options.feather);
+    let (anti_alias, feather) = (app.ui.tool_options.selection_anti_alias(tool), app.ui.tool_options.feather(tool));
     let r = |v: f64| v.round() as i64;
     match shape {
         SelectionShape::Rectangle(rect) | SelectionShape::Ellipse(rect) => {
@@ -986,8 +986,6 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 return;
             }
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
-            // The Patch and Content-Aware Move tools have no Feather in their options bar.
-            let feather = if matches!(tool, Tool::Patch | Tool::ContentAwareMove) { 0.0 } else { feather };
             let mut params = json!({"points": points, "mode": mode, "antiAlias": anti_alias, "feather": feather});
             if tool == Tool::PolygonLasso {
                 params["polygonal"] = json!(true);
@@ -1116,6 +1114,10 @@ mod single_line_marquee_click_deselect_tests;
 #[cfg(test)]
 #[path = "marquee_fixed_size_edge_tests.rs"]
 mod marquee_fixed_size_edge_tests;
+
+#[cfg(test)]
+#[path = "marquee_fixed_ratio_edge_tests.rs"]
+mod marquee_fixed_ratio_edge_tests;
 
 fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: SelectEvent) {
     match event {
@@ -1473,7 +1475,9 @@ mod tests {
         app.ui.extras.snap = false;
         app.ui.view.show.smart_guides = false;
         app.ui.tool_options.anti_alias = true;
-        app.ui.tool_options.feather = 3.0;
+        for tool in Tool::ALL {
+            app.ui.tool_options.set_feather(tool, 3.0);
+        }
         app
     }
 

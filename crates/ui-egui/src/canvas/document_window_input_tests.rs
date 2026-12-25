@@ -12,7 +12,7 @@ use craft::ui::canvas::ToolHost;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportId, pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerContent;
 use serde_json::json;
 
@@ -91,6 +91,7 @@ impl Desktop {
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
         let mut h = Harness::builder().with_size(MAIN).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            super::testing::not_a_mac(&cc.egui_ctx);
             cc.egui_ctx.set_embed_viewports(false);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
             app.background_jobs = false;
@@ -318,7 +319,7 @@ fn esc_cancels_only_the_job_of_the_windows_document() {
 
 #[test]
 fn an_idle_esc_straightens_the_windows_rotated_view_before_it_deselects() {
-    in_each_window(Tool::Move, |d| {
+    in_each_window(Tool::RectMarquee, |d| {
         d.h.state_mut().run("select.all", json!({})).unwrap();
         let key = d.key;
         super::document_windows::view_mut(d.h.state_mut(), key).unwrap().rotation = 0.5;
@@ -431,6 +432,9 @@ fn enter_and_esc_end_a_transform_a_crop_and_a_selection() {
             assert_eq!(bounds(d) != start, moves, "{key:?}: {start:?} {:?}", bounds(d));
         }
 
+        // The Move tool's idle Esc keeps the selection (#28387).
+        d.h.state_mut().ui.tool = Tool::RectMarquee;
+        d.steps(2);
         d.press(Key::A, Modifiers::COMMAND);
         assert!(d.app().session.documents()[0].doc.selection.is_some(), "Select All");
         d.press(Key::Escape, Modifiers::NONE);
@@ -460,4 +464,32 @@ fn enter_opens_the_gradient_picker_in_the_window() {
         assert!(d.dump().len() > before + 3, "the window shows it: {:?}", d.dump());
         assert_eq!(d.main_nodes(), main, "the main window does not show it");
     });
+}
+
+/// #27170: a press elsewhere in the main window that ends a field's edit says nothing about the next press in the
+/// floating window: that click on the pasteboard is a stroke and adds its state.
+#[test]
+fn a_pasteboard_click_after_an_edit_ended_in_the_main_window_is_a_stroke() {
+    let mut d = Desktop::new(false, Tool::ArtHistoryBrush);
+    let main_click = |d: &mut Desktop, pos: Pos2| {
+        d.h.event(Event::PointerMoved(pos));
+        d.steps(1);
+        for pressed in [true, false] {
+            d.h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            d.steps(1);
+        }
+        d.steps(3);
+    };
+    let field = d.h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Opacity"));
+    let field = field.expect("the options bar's Opacity").rect().center();
+    main_click(&mut d, field);
+    assert!(d.h.ctx.text_edit_focused(), "the field is edited");
+    // The main window shows no document, so no paint tool takes this press.
+    main_click(&mut d, (MAIN / 2.0).to_pos2());
+    assert!(!d.h.ctx.text_edit_focused(), "the press ended the edit");
+    let steps = |d: &Desktop| d.app().session.documents()[0].history.past_len();
+    let before = steps(&d);
+    let pasteboard = d.at(-30.0, 24.0);
+    d.click(pasteboard, PointerButton::Primary);
+    assert_eq!(steps(&d), before + 1);
 }

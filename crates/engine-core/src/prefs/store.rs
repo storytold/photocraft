@@ -1,4 +1,4 @@
-use super::{Deserialize, Map, Preferences, Serialize, Value};
+use super::{Deserialize, Map, Performance, Preferences, Serialize, Value};
 
 // ------------------------------------------------------------------ store
 
@@ -12,9 +12,40 @@ pub struct PrefsStore {
     catalog_rev: u64,
     section_revs: std::collections::BTreeMap<String, u64>,
     reset_on_quit: bool,
+    /// Where the load turned the settings file's Memory Usage into something else: the file's two
+    /// keys, and what they became.
+    stored_memory: Option<(MemoryKeys, MemoryKeys)>,
+}
+
+/// `performance.memoryUsageMb` and `performance.memoryUsagePercent`.
+type MemoryKeys = (u32, Option<u8>);
+
+fn memory_keys(p: &Performance) -> MemoryKeys {
+    (p.memory_usage_mb, p.memory_usage_percent)
 }
 
 impl PrefsStore {
+    /// The session took a settings file whose Memory Usage keys were `stored`.
+    pub(crate) fn loaded_memory(&mut self, stored: &Performance) {
+        let (stored, loaded) = (memory_keys(stored), memory_keys(&self.values.performance));
+        self.stored_memory = (stored != loaded).then_some((stored, loaded));
+    }
+
+    /// Gives `saved`, on its way to the settings file, the file's own Memory Usage keys back until
+    /// Memory Usage is changed or reset. A limit in MB then stays in the file for an older build, and
+    /// this instance's next save doesn't count the conversion as its own change, which would merge its
+    /// empty MB key with another instance's percent and drop the limit.
+    pub(crate) fn keep_stored_memory(&self, saved: &mut Performance) {
+        if let Some((stored, _)) = self.stored_memory {
+            (saved.memory_usage_mb, saved.memory_usage_percent) = stored;
+        }
+    }
+
+    /// Memory Usage was reset: the file takes the session's keys.
+    pub(crate) fn forget_stored_memory(&mut self) {
+        self.stored_memory = None;
+    }
+
     pub(crate) fn mark_reset_on_quit(&mut self) {
         self.reset_on_quit = true;
     }
@@ -43,6 +74,10 @@ impl PrefsStore {
         let legacy_undo_keys = self.values.legacy_undo_keys;
         let result = f(&mut self.values);
         self.values.legacy_undo_keys = legacy_undo_keys;
+        // Changed once, the keys are the user's choice, also when set back to what the load made.
+        if self.stored_memory.is_some_and(|(_, loaded)| memory_keys(&self.values.performance) != loaded) {
+            self.stored_memory = None;
+        }
         if (&before.0, &before.1, &before.2) != (&self.values.shortcuts, &self.values.alternate_shortcuts, &self.values.toolbar) {
             self.catalog_rev = self.catalog_rev.wrapping_add(1);
         }

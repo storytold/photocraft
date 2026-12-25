@@ -361,8 +361,291 @@ fn export_with_artboard_budget(
     if !doc.metadata.text.is_empty() {
         warnings.push("free-form text metadata is not supported by PDF; it will be dropped".into());
     }
-    Ok(ExportResult { bytes: print_pdf_pages(&pages, &vectors, &selection_font, xmp.as_deref(), ctl)?, warnings })
+    let mut bytes = print_pdf_pages(&pages, &vectors, &selection_font, xmp.as_deref(), ctl)?;
+    // The notes go on the document's one page (#11796). Artboard pages were not measured, so they
+    // keep writing none, and say so.
+    if !doc.notes.is_empty() {
+        if artboards.is_empty() {
+            // The writer may round the page's size (a 10 px strip at 350 ppi is 2.057 pt, written as 2.06): the notes
+            // are placed by the height as written, so reading them back by the page's height lands them where they
+            // were saved. The unrounded height stands when the page's box can't be read.
+            let natural = f64::from(doc.size.height) * 72.0 / dpi;
+            let page_height = written_page_height(&bytes).filter(|h| h.is_finite() && *h > 0.0).unwrap_or(natural);
+            let scale = if doc.size.height > 0 { page_height / f64::from(doc.size.height) } else { 72.0 / dpi };
+            bytes = with_notes(bytes, &doc.notes, scale, page_height)?;
+        } else {
+            warnings.push("notes were not written: a PDF of artboards keeps no notes".into());
+        }
+    }
+    Ok(ExportResult { bytes, warnings })
+}
+
+/// The side of a note's icon annotation, in PDF points.
+const NOTE_ICON_PT: f64 = 20.0;
+
+/// `pdf` (the shared writer's output: one classic cross-reference table, plain page dictionaries)
+/// with `notes` added to its first page as PDF text annotations (ISO 32000 `/Subtype /Text`),
+/// each with its `/Popup`. They go in an incremental update (§7.5.6): the new annotation objects,
+/// the page again with `/Annots`, and a cross-reference section chained to the original by
+/// `/Prev`, so the bytes the writer produced stay untouched. `scale` is points per document pixel
+/// and `page_height` the page height in points (PDF's y axis points up). A note with a position
+/// that isn't a finite number is left out. A note without a usable popup rectangle gets the app's
+/// default popup, 240 x 140 document pixels, in points.
+fn with_notes(mut pdf: Vec<u8>, notes: &[photocraft_doc::Note], scale: f64, page_height: f64) -> Result<Vec<u8>, IoError> {
+    let broken = || IoError::Unsupported("the PDF writer's output has no page to put the notes on".into());
+    let (prev, size, root) = trailer_of(&pdf).ok_or_else(broken)?;
+    let (page, page_dict) = first_page(&pdf).ok_or_else(broken)?;
+    let num = |v: f64| {
+        let t = format!("{v:.3}");
+        let t = t.trim_end_matches('0').trim_end_matches('.');
+        if t == "-0" { "0".to_string() } else { t.to_string() }
+    };
+    let (x, y) = (|px: f64| px * scale, |py: f64| page_height - py * scale);
+    let mut objects: Vec<(u32, String)> = Vec::new();
+    let mut refs = Vec::new();
+    let mut next = size;
+    for n in notes {
+        let (left, top) = (x(n.position[0]), y(n.position[1]));
+        if !left.is_finite() || !top.is_finite() {
+            continue;
+        }
+        let (annot, popup) = (next, next + 1);
+        next += 2;
+        let [r, g, b] = n.color.to_rgb().map(|c| f64::from(c.clamp(0.0, 1.0)));
+        let mut d = format!(
+            "<< /Type /Annot /Subtype /Text /Rect [{} {} {} {}] /Contents {} /T {} /C [{} {} {}] /Name /Comment /F 28 /Open {} /Popup {popup} 0 R",
+            num(left),
+            num(top - NOTE_ICON_PT),
+            num(left + NOTE_ICON_PT),
+            num(top),
+            text_string(&n.text),
+            text_string(&n.author),
+            num(r),
+            num(g),
+            num(b),
+            n.open
+        );
+        // The stored date is already PDF date text; anything else is left out rather than escaped.
+        if n.modified.starts_with("D:") && n.modified.bytes().all(|c| c.is_ascii_graphic() && !matches!(c, b'(' | b')' | b'\\')) {
+            d.push_str(&format!(" /M ({})", n.modified));
+        }
+        d.push_str(" >>");
+        let [l, t, rr, bb] = n.popup;
+        let rect = if [l, t, rr, bb].iter().all(|v| v.is_finite()) && rr > l && bb > t {
+            [x(l), y(bb), x(rr), y(t)]
+        } else {
+            // The app's default popup, 240 x 140 document pixels, in points.
+            [left + NOTE_ICON_PT, top - 140.0 * scale, left + NOTE_ICON_PT + 240.0 * scale, top]
+        };
+        let p = format!(
+            "<< /Type /Annot /Subtype /Popup /Parent {annot} 0 R /Rect [{} {} {} {}] /F 28 /Open {} >>",
+            num(rect[0]),
+            num(rect[1]),
+            num(rect[2]),
+            num(rect[3]),
+            n.open
+        );
+        objects.push((annot, d));
+        objects.push((popup, p));
+        refs.push(format!("{annot} 0 R {popup} 0 R"));
+    }
+    if refs.is_empty() {
+        return Ok(pdf);
+    }
+    let body = page_dict.trim_end();
+    let Some(open) = body.strip_suffix(">>") else { return Err(broken()) };
+    let page_text = format!("{open}/Annots [{}] >>", refs.join(" "));
+    if !pdf.ends_with(b"\n") {
+        pdf.push(b'\n');
+    }
+    let mut offsets = Vec::with_capacity(objects.len() + 1);
+    offsets.push((page, pdf.len()));
+    pdf.extend_from_slice(format!("{page} 0 obj\n{page_text}\nendobj\n").as_bytes());
+    for (n, text) in &objects {
+        offsets.push((*n, pdf.len()));
+        pdf.extend_from_slice(format!("{n} 0 obj\n{text}\nendobj\n").as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n{page} 1\n{:010} 00000 n \n{size} {}\n", offsets[0].1, objects.len()).as_bytes());
+    for (_, at) in &offsets[1..] {
+        pdf.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {next} /Root {root} /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+    Ok(pdf)
+}
+
+/// A PDF text string: UTF-16BE with its byte-order mark, as a hex string, so any text needs no
+/// escaping.
+fn text_string(text: &str) -> String {
+    let mut out = String::from("<FEFF");
+    for unit in text.encode_utf16() {
+        out.push_str(&format!("{unit:04X}"));
+    }
+    out.push('>');
+    out
+}
+
+/// The last cross-reference section's offset, the trailer's `/Size` and its `/Root` reference
+/// (as `N G R`), from the end of the shared writer's output.
+fn trailer_of(pdf: &[u8]) -> Option<(usize, u32, String)> {
+    let text = std::str::from_utf8(&pdf[pdf.len().saturating_sub(512)..]).ok()?;
+    let trailer = &text[text.rfind("trailer")?..];
+    let after = |key: &str| trailer.find(key).map(|i| trailer[i + key.len()..].trim_start());
+    let size = after("/Size")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    let root: Vec<&str> = after("/Root")?.split_whitespace().take(3).collect();
+    let prev = after("startxref")?.lines().next()?.trim().parse().ok()?;
+    (root.len() == 3 && root[2].starts_with('R')).then(|| (prev, size, format!("{} {} R", root[0], root[1])))
+}
+
+/// The first page object's number and its dictionary text, as the shared writer prints it.
+fn first_page(pdf: &[u8]) -> Option<(u32, String)> {
+    let needle = b" 0 obj\n<< /Type /Page /Parent";
+    let at = pdf.windows(needle.len()).position(|w| w == needle)?;
+    let start = pdf[..at].iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
+    let number = std::str::from_utf8(&pdf[start..at]).ok()?.trim().parse().ok()?;
+    let dict = at + b" 0 obj\n".len();
+    let end = dict + pdf[dict..].windows(b"\nendobj".len()).position(|w| w == b"\nendobj")?;
+    Some((number, std::str::from_utf8(&pdf[dict..end]).ok()?.to_string()))
+}
+
+/// The first page's height in points as the writer printed its `/MediaBox`.
+fn written_page_height(pdf: &[u8]) -> Option<f64> {
+    let (_, dict) = first_page(pdf)?;
+    let after = &dict[dict.find("/MediaBox")? + "/MediaBox".len()..];
+    let inside = after.trim_start().strip_prefix('[')?.split(']').next()?;
+    let v: Vec<f64> = inside.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    (v.len() == 4).then(|| (v[3] - v[1]).abs())
+}
+
+/// The most notes one PDF gives, and the most bytes their text, authors and dates hold together. A
+/// page can list one annotation any number of times, so a small file could otherwise ask for far
+/// more memory than its own size.
+const MAX_READ_NOTES: usize = 10_000;
+const MAX_READ_NOTE_BYTES: usize = 16 << 20;
+
+/// The text annotations on a PDF's first page, read back as notes (#11796), and the page's
+/// height. Positions are in points from the page's top-left (its crop box), y down, so
+/// [`Note::position`](photocraft_doc::Note) scales onto a canvas by canvas height / page height.
+/// Text, author, colour, open state and date come from `/Contents`, `/T`, `/C`, `/Open` and `/M`;
+/// the popup rectangle from the annotation's `/Popup`. The text's line breaks (CR, CRLF) become LF, the
+/// app's own. `/C` may hold one number (grey), three (RGB) or four (CMYK). Other annotation types, hidden
+/// annotations and review-status records (with a `/StateModel`) are skipped. A PDF
+/// that can't be read is an error ([`IoError::OutOfMemory`] when it is for lack of memory), and so
+/// is one with more than 10,000 notes or 16 MiB of their strings; one without text annotations
+/// gives no notes.
+pub fn read_notes(bytes: &[u8]) -> Result<(Vec<photocraft_doc::Note>, f64), IoError> {
+    use craft_pdf::syntax::object::{Array, Dict, Name, Object, Rect, String as PdfString};
+    let pdf = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).map_err(|e| match e {
+        craft_pdf::OpenError::Allocation => IoError::OutOfMemory("not enough memory to read the PDF".into()),
+        e => IoError::Unsupported(format!("the PDF could not be read: {e:?}")),
+    })?;
+    let pages = pdf.pages();
+    let Some(page) = pages.first() else {
+        return Err(IoError::Unsupported("the PDF has no pages".into()));
+    };
+    let bounds = page.intersected_crop_box();
+    let (left, top) = (bounds.x0.min(bounds.x1), bounds.y0.max(bounds.y1));
+    let height = (bounds.y1 - bounds.y0).abs();
+    let to_note_space = |r: &Rect| [r.x0.min(r.x1) - left, top - r.y0.max(r.y1), r.x0.max(r.x1) - left, top - r.y0.min(r.y1)];
+    let mut notes = Vec::new();
+    let mut string_bytes = 0_usize;
+    let Some(annots) = page.raw().get::<Array>(b"Annots") else {
+        return Ok((notes, height));
+    };
+    // Entry by entry: a typed iterator ends at the first entry that is not a dictionary (a null, a number), which would
+    // drop every annotation after it. `raw_iter` steps over each entry and `flex_iter` resolves the same one, so an
+    // unusable entry is only skipped.
+    let mut entries = annots.flex_iter();
+    for _ in annots.raw_iter() {
+        let Some(a) = entries.next::<Object>().and_then(Object::into_dict) else { continue };
+        if a.get::<Name>(b"Subtype").is_none_or(|s| s.as_ref() != b"Text") {
+            continue;
+        }
+        // Not notes: a hidden annotation (/F bit 2, value 2) and a review-status record (it has a /StateModel and refers
+        // to the comment it answers).
+        if a.get::<i64>(b"F").is_some_and(|f| f & 2 != 0) || a.contains_key(b"StateModel") {
+            continue;
+        }
+        let Some(rect) = a.get::<Rect>(b"Rect") else { continue };
+        let [x0, y0, ..] = to_note_space(&rect);
+        if !x0.is_finite() || !y0.is_finite() {
+            continue;
+        }
+        let text = |key: &[u8]| a.get::<PdfString>(key).map(|s| decode_text_string(s.as_bytes())).unwrap_or_default();
+        // /C holds one number (grey), three (RGB) or four (CMYK); an empty or invalid array is the default colour. A typed
+        // iterator ends at the first entry that is not a number, so a short result is an invalid array.
+        let color = a
+            .get::<Array>(b"C")
+            .and_then(|c| {
+                let numbers: Vec<f64> = c.iter::<f64>().collect();
+                (numbers.len() == c.raw_iter().count() && numbers.iter().all(|v| v.is_finite())).then_some(numbers)
+            })
+            .and_then(|c| annotation_color(&c))
+            .unwrap_or_else(|| photocraft_doc::Note::default().color);
+        let popup = a.get::<Dict>(b"Popup").and_then(|p| p.get::<Rect>(b"Rect")).map(|r| to_note_space(&r)).filter(|r| r.iter().all(|v| v.is_finite()));
+        let (author, contents, modified) = (text(b"T"), text(b"Contents"), text(b"M"));
+        string_bytes = string_bytes.saturating_add(author.len()).saturating_add(contents.len()).saturating_add(modified.len());
+        if notes.len() >= MAX_READ_NOTES || string_bytes > MAX_READ_NOTE_BYTES {
+            return Err(IoError::Unsupported("the PDF's notes are too many or too long to import".into()));
+        }
+        notes.push(photocraft_doc::Note {
+            author,
+            color,
+            text: contents.replace("\r\n", "\n").replace('\r', "\n"),
+            position: [x0, y0],
+            popup: popup.unwrap_or([x0, y0, x0, y0]),
+            open: a.get::<bool>(b"Open").unwrap_or(false),
+            modified,
+        });
+    }
+    Ok((notes, height))
+}
+
+/// An annotation's `/C` array as a colour: one number is grey, three are RGB, four are CMYK (the simple
+/// `(1 - c)(1 - k)` conversion); any other length is `None`. Components are clamped to 0..=1.
+fn annotation_color(c: &[f64]) -> Option<photocraft_color::Color> {
+    let u = |i: usize| c[i].clamp(0.0, 1.0);
+    let [r, g, b] = match c.len() {
+        1 => [u(0); 3],
+        3 => [u(0), u(1), u(2)],
+        4 => [(1.0 - u(0)) * (1.0 - u(3)), (1.0 - u(1)) * (1.0 - u(3)), (1.0 - u(2)) * (1.0 - u(3))],
+        _ => return None,
+    };
+    Some(photocraft_color::Color::rgb(r as f32, g as f32, b as f32))
+}
+
+/// PDFDocEncoding's code points that differ from Latin-1 (ISO 32000-1 Annex D): 0x18–0x1F, 0x80–0x9E
+/// and 0xA0. The other codes are the same as Latin-1's.
+fn pdf_doc_char(c: u8) -> char {
+    const LOW: [char; 8] = ['\u{2D8}', '\u{2C7}', '\u{2C6}', '\u{2D9}', '\u{2DD}', '\u{2DB}', '\u{2DA}', '\u{2DC}'];
+    const HIGH: [char; 31] = [
+        '\u{2022}', '\u{2020}', '\u{2021}', '\u{2026}', '\u{2014}', '\u{2013}', '\u{192}', '\u{2044}', '\u{2039}', '\u{203A}', '\u{2212}', '\u{2030}',
+        '\u{201E}', '\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}', '\u{201A}', '\u{2122}', '\u{FB01}', '\u{FB02}', '\u{141}', '\u{152}', '\u{160}', '\u{178}',
+        '\u{17D}', '\u{131}', '\u{142}', '\u{153}', '\u{161}', '\u{17E}',
+    ];
+    match c {
+        0x18..=0x1F => LOW[usize::from(c - 0x18)],
+        0x80..=0x9E => HIGH[usize::from(c - 0x80)],
+        0xA0 => '\u{20AC}',
+        _ => char::from(c),
+    }
+}
+
+/// A PDF text string's bytes as text: UTF-16BE after its byte-order mark, UTF-8 after its mark,
+/// otherwise PDFDocEncoding.
+fn decode_text_string(b: &[u8]) -> String {
+    if let Some(rest) = b.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|p| u16::from_be_bytes(*p)).collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    b.iter().map(|&c| pdf_doc_char(c)).collect()
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod notes_tests;

@@ -277,7 +277,8 @@ pub trait SavedPrefsExt {
     /// [`Self::set_saved_prefs`]. The returned list names the values both left at their
     /// defaults. Only text that isn't a JSON object fails as a whole.
     fn load_prefs_json(&mut self, s: &str) -> std::result::Result<Vec<InvalidPref>, String>;
-    /// Everything the settings file holds, as the session has it now.
+    /// Everything the settings file holds, as the session has it now, except that a Memory Usage the
+    /// load converted stays as the file had it until it is changed or reset.
     fn saved_prefs(&self) -> SavedPrefs;
     /// Takes `saved` as the session's preferences, colour settings and presets, from either source
     /// (the settings file, or an older `preferences.json` through [`parse_prefs_json`]), and
@@ -292,7 +293,9 @@ impl SavedPrefsExt for Session {
     }
 
     fn prefs_value(&self) -> Value {
-        let mut v = self.prefs().to_json();
+        let mut prefs = self.prefs().clone();
+        self.prefs.keep_stored_memory(&mut prefs.performance);
+        let mut v = prefs.to_json();
         if let Value::Object(m) = &mut v {
             m.insert("colorSettings".into(), serde_json::to_value(&self.color().settings).unwrap_or(Value::Null));
             m.insert("version".into(), json!(PREFS_VERSION));
@@ -314,7 +317,9 @@ impl SavedPrefsExt for Session {
         // them from the file, never finds them equal and every launch rewrites the file.
         let mut presets = self.presets().to_saved_json(self);
         strip_nulls(&mut presets);
-        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets }
+        let mut prefs = self.prefs().clone();
+        self.prefs.keep_stored_memory(&mut prefs.performance);
+        SavedPrefs { prefs, color_settings: self.color().settings.clone(), presets }
     }
 
     fn set_saved_prefs(&mut self, saved: SavedPrefs) -> Vec<InvalidPref> {
@@ -324,6 +329,8 @@ impl SavedPrefsExt for Session {
         // or by a 64-bit build; a hand-edited 0) loads as the nearest value it does. Otherwise
         // Apply from another Preferences tab, which validates every value, would reject it.
         prefs.performance.effect_cache_mb = accepted_effect_cache_mb(prefs.performance.effect_cache_mb, SMALL_ADDRESS_SPACE);
+        let stored_performance = prefs.performance.clone();
+        prefs.performance.adopt_memory_percent(crate::memory::reachable_memory());
         prefs.global_light = super::normalize_global_light(prefs.global_light);
         // Open Recent slots change with the file list. Old bindings must not reserve keys,
         // even after switching to a saved shortcut set.
@@ -359,6 +366,7 @@ impl SavedPrefsExt for Session {
         photocraft_compose::psblend::set_text_gamma(self.color().settings.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(self.color().settings.spot_dot_gain);
         self.prefs.edit(|p| *p = prefs);
+        self.prefs.loaded_memory(&stored_performance);
         self.load_saved_presets_json(presets);
         self.apply_prefs();
         invalid

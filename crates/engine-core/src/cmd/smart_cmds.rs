@@ -525,7 +525,6 @@ pub(crate) use placing::{affine_homography, empty_layer_to_smart, pixel_transfor
 use placing::{convert, reset_transform, shift_layer, via_copy};
 pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, pixel_placement, placed_box, placed_box_with_placement, placement};
 pub use rendering::WarningRenderSources;
-pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
@@ -536,6 +535,7 @@ pub use rendering::{
     with_source_context,
 };
 use rendering::{refresh_link_or_fail, refresh_or_fail};
+pub(crate) use rendering::{refresh_modified, require_refresh};
 pub(crate) use rendering::{render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
@@ -813,6 +813,8 @@ mod stack_cache;
 mod unpack;
 
 #[cfg(test)]
+mod convert_generative_shift_tests;
+#[cfg(test)]
 mod convert_opacity_tests;
 #[cfg(test)]
 mod convert_to_linked_copies_tests;
@@ -824,6 +826,8 @@ mod export_contents_enabled_tests;
 mod history_names_tests;
 #[cfg(test)]
 mod indexed_bitmap_tests;
+#[cfg(test)]
+mod levels_auto_flag_render_tests;
 #[cfg(test)]
 mod menu_enabled_selection_tests;
 #[cfg(test)]

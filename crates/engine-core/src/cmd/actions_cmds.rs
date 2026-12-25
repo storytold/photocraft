@@ -749,10 +749,13 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"action": name, "index": idx}))
 }
 
-/// Whether a journal entry is recorded as an action step: a replayable command, except Check
-/// Spelling's corrections and lookups, and a script file run through Browse… (#13849).
+/// Whether a journal entry is recorded as an action step: a replayable command, except Edit › Purge
+/// (#29705) and Check Spelling's corrections and lookups, and a script file run through Browse…
+/// (#13849). The journal keeps purges for its other readers, such as the History Log, and they stay
+/// [`replayable`], so a purge step an action already has still plays.
 fn recorded(id: &str, p: &Value) -> bool {
-    (replayable(id) && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p))) || browse_file_step(id, p).is_some()
+    (replayable(id) && !id.starts_with("edit.purge.") && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p)))
+        || browse_file_step(id, p).is_some()
 }
 
 /// The script file a recorded File › Scripts › Browse… step runs (#13849): one step stands for
@@ -867,13 +870,15 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
 /// is already on top (#8453). The CLI's `run` and `batch` scripts skip these too (#8802).
 pub fn noop_step(s: &Session, id: &str, params: &Value) -> bool {
     let Some(d) = s.active() else { return false };
-    let dir = match id {
+    let delta = match id {
         "select.deselect" => return d.doc.selection.is_none(),
-        "layer.arrange.bringForward" | "layer.arrange.bringToFront" => 1,
-        "layer.arrange.sendBackward" | "layer.arrange.sendToBack" => -1,
+        "layer.arrange.bringForward" => 1,
+        "layer.arrange.bringToFront" => i32::MAX,
+        "layer.arrange.sendBackward" => -1,
+        "layer.arrange.sendToBack" => i32::MIN,
         _ => return false,
     };
-    crate::commands::layer_param(s, params).is_ok_and(|layer| super::ops::arrange_at_end(&d.doc, layer, dir))
+    super::ops::arrange_moves_nothing(s, params, delta)
 }
 
 pub const SAVE_CONTENTS: &str = "layer.smartObjects.saveContents";

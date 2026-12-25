@@ -372,7 +372,7 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
         }
         *midpoints = mids;
     }
-    Ok(source::rebake(out, &view, f))
+    Ok(source::rebake_layer(out, &view, f))
 }
 
 fn aspect_ratio_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
@@ -427,8 +427,8 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         align: false,
         interpolation: None,
     };
-    // Baked from the colours as given, then converted once to the document's mode (`fill_in_mode`).
-    let fill = fill_in_mode(with_default_method(fill), doc.mode);
+    // Baked from the colours as given, then converted once for the document (`fill_in_mode`).
+    let fill = fill_in_mode(with_default_method(fill), None, doc);
     let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
     l.blend = blend;
@@ -451,20 +451,20 @@ pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
     crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
 }
 
-/// A new Gradient Fill layer's fill: Smooth method, converted to `mode` ([`fill_in_mode`]).
-pub(crate) fn default_method_in_mode(f: Fill, mode: ColorMode) -> Fill {
-    fill_in_mode(with_default_method(f), mode)
+/// A new Gradient Fill layer's fill: Smooth method, converted for `doc` ([`fill_in_mode`]).
+pub(crate) fn default_method_in_mode(f: Fill, doc: &Document) -> Fill {
+    fill_in_mode(with_default_method(f), None, doc)
 }
 
 /// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
-/// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
-/// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
+/// baked. Smoothness stays 0: neither Smooth's colour curve nor its opacity curve in a fill layer
+/// depends on it (#27126), and another method picked later starts without smoothing.
 fn with_default_method(f: Fill) -> Fill {
     let mut edited = f.clone();
     if let Fill::Gradient { stops, interpolation, .. } = &mut edited {
         *interpolation = Some(Box::new(GradientInterpolation::new(gradient_bake::Method::Smooth.name(), 0.0, stops.clone())));
     }
-    source::rebake(edited, &f, &f)
+    source::rebake_layer(edited, &f, &f)
 }
 
 /// Invalid ratios and refused tool draws leave a pending floating selection and its History untouched.
@@ -724,7 +724,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     // A midpoint's drag records a state even where it leaves the gradient as it was (#17495), and so does a colour
     // stop's drag that ends back where it was, off the line short of its tear-off (#17498), and an elliptical ratio
     // drag outward past the radius (#18676).
-    if new != fill || matches!(gesture, Some(Gesture::ChangeColorSpread | Gesture::MoveColorStop | Gesture::ChangeEllipticalRatio)) {
+    if changes(s, &fill, &new) || matches!(gesture, Some(Gesture::ChangeColorSpread | Gesture::MoveColorStop | Gesture::ChangeEllipticalRatio)) {
         let label = if let Some(gesture) = gesture {
             gesture.label()
         } else {
@@ -812,15 +812,22 @@ impl Gesture {
     }
 }
 
+/// Whether [`replace_fill`] with `new` changes `fill`. A CMYK document keeps colours that differ from
+/// the 8-bit ones the editors send back, so an edit can end as the fill it started from.
+fn changes(s: &Session, fill: &Fill, new: &Fill) -> bool {
+    new != fill && s.active().is_none_or(|st| fill_in_mode(new.clone(), Some(fill), &st.doc) != *fill)
+}
+
 fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<()> {
     {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         check_pixels_unlocked(doc, id)?;
     }
     s.edit(label, |doc, _| {
-        let mode = doc.mode;
+        let before = doc.layer(id).and_then(|l| if let LayerContent::Fill(f) = &l.content { Some(f) } else { None });
+        let new = fill_in_mode(new, before, doc);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        l.content = LayerContent::Fill(fill_in_mode(new, mode));
+        l.content = LayerContent::Fill(new);
         Ok(())
     })
 }
@@ -846,7 +853,7 @@ fn unpair(v: Vec<(f32, Color, f32)>) -> (Vec<(f32, Color)>, Vec<f32>) {
 pub fn apply_stop(f: &Fill, p: &Value, fg: [f32; 4], bg: [f32; 4]) -> Result<Fill> {
     let view = source_view(f);
     let edited = apply_stop_to(&view, f, p, fg, bg)?;
-    Ok(source::rebake(edited, &view, f))
+    Ok(source::rebake_layer(edited, &view, f))
 }
 
 /// [`apply_stop`] on `view`; `rendered` is the fill as it renders, which a new stop takes its
@@ -992,7 +999,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor, Gesture::ChangeOpacityStopOpacity])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
-    if new != fill {
+    if changes(s, &fill, &new) {
         let label = gesture.map_or_else(|| edit_history_label(&fill, &new, None), Gesture::label);
         replace_fill(s, id, label, new)?;
     }
@@ -1100,6 +1107,10 @@ mod tests;
 mod gradient_live_collapsed_artboard_tests;
 
 #[cfg(test)]
+#[path = "../gradient_fill_cmyk_profile_tests.rs"]
+mod gradient_fill_cmyk_profile_tests;
+
+#[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]
 mod gradient_fill_selection_tests;
 
@@ -1110,6 +1121,10 @@ mod gradient_fill_method_tests;
 #[cfg(test)]
 #[path = "gradient_fill_mode_refusal_tests.rs"]
 mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_smooth_transparency_tests.rs"]
+mod gradient_fill_smooth_transparency_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_history_names_tests.rs"]

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::params;
+use crate::state::Tool;
 use crate::theme::Tokens;
 
 use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_name_fits, fit_brush_name};
@@ -27,20 +28,21 @@ pub(crate) fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// The tip name for `brush`: its own tip name. A sampled tip without one (a brush saved before tips
-/// kept their names, or an import that names no tip) goes by the first library preset with the same
-/// tip, which is the one the tip came with.
+/// The tip name for `brush`: its own tip name, or the one the library gives a sampled tip without one.
 fn tip_name<'a>(presets: &'a [BrushPreset], brush: &'a BrushSettings) -> &'a str {
-    if !matches!(*brush.tip, TipShape::Round)
-        && brush.tip_name.as_deref().is_none_or(|n| n.trim().is_empty())
-        && let Some(preset) = presets.iter().find(|p| same_tip(&p.brush, brush))
-    {
-        return match preset.brush.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-            Some(name) => name,
-            None => without_numbers(&preset.name, preset.brush.size),
-        };
+    library_tip_name(presets, brush).unwrap_or_else(|| brush.tip_display_name())
+}
+
+/// A sampled tip without a name (a brush saved before tips kept their names, or an import that names
+/// no tip) goes by the first library preset with the same tip, which is the one the tip came with.
+/// `None` when the brush has its own tip name, its tip is round or no preset has its tip.
+fn library_tip_name<'a>(presets: &'a [BrushPreset], brush: &BrushSettings) -> Option<&'a str> {
+    if matches!(*brush.tip, TipShape::Round) || brush.tip_name.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+        return None;
     }
-    brush.tip_display_name()
+    let preset = presets.iter().find(|p| same_tip(&p.brush, brush))?;
+    let own = preset.brush.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    Some(own.unwrap_or_else(|| without_numbers(&preset.name, preset.brush.size)))
 }
 
 /// Whether two brushes have the same sampled tip. A stored tip may hold only its preview, which other
@@ -56,14 +58,14 @@ fn same_tip(a: &BrushSettings, b: &BrushSettings) -> bool {
     }
 }
 
-/// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name, the
-/// brush's size in px and the first free number ("Hard Round 40 1"), so OK never overwrites a
-/// preset. It comes from the brush's tip and size, whether or not the brush was picked from a
-/// preset, so saving again suggests "Hard Round 40 2" (#20457).
+/// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name and the
+/// first free number, so OK never overwrites a preset. A round tip also has the brush's size in px
+/// ("Hard Round 40 1"), a sampled one does not ("Chalk 1", #28227). It comes from the brush's tip,
+/// whether or not the brush was picked from a preset, so saving again suggests "Hard Round 40 2" (#20457).
 pub fn suggested_name(presets: &[BrushPreset], brush: &BrushSettings) -> String {
     let tip = tip_name(presets, brush);
-    let size = brush.size.round() as i64;
-    first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!(" {size} {n}"))))
+    let size = if matches!(*brush.tip, TipShape::Round) { format!(" {}", brush.size.round() as i64) } else { String::new() };
+    first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!("{size} {n}"))))
 }
 
 /// An overlong Define Brush Preset default can come from the document's name. Keep the dialog's
@@ -81,8 +83,9 @@ fn first_available_name(presets: &[BrushPreset], mut candidates: impl Iterator<I
 }
 
 /// The tip's name in a preset's name: the name without the "<size> <number>" pairs this dialog
-/// appends for a brush of `size` ("Leaf Stamp 40 1" at 40 px is the Leaf Stamp tip) and without the number an import gives an
-/// unnamed tip ("Sampled Brush 3"). A name that is only numbers stays whole.
+/// appended to a sampled tip's name before #28227, for a brush of `size` ("Leaf Stamp 40 1" at 40 px
+/// is the Leaf Stamp tip), and without the number an import gives an unnamed tip ("Sampled Brush 3").
+/// A name that is only numbers stays whole.
 fn without_numbers(preset: &str, size: f32) -> &str {
     const UNNAMED: &str = "Sampled Brush";
     let numeric = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
@@ -105,6 +108,25 @@ fn taken<'a>(names: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
     names.into_iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
 }
 
+/// Whether the dialog offers Include Color with `tool` (#28229). The reference application has it for the Brush, the
+/// Pencil and the Mixer Brush and not for the tools listed here. The remaining tools were not measured: they keep it.
+fn offers_color(tool: Tool) -> bool {
+    !matches!(
+        tool,
+        Tool::Eraser
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+    )
+}
+
 fn preset_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
 }
@@ -114,6 +136,7 @@ fn preset_names(app: &PhotocraftApp) -> Vec<String> {
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
     let tools = &app.session.tools;
     let names = preset_names(app);
+    let with_color = offers_color(app.ui.tool);
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
     // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
     // ahead of the tool's brush by a frame.
@@ -128,14 +151,18 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
         let why = problem(&names, &typed);
         let tip = shown.clone();
         // As the reference leaves the boxes (#19843): Capture Brush Size off, Include Tool Settings on.
-        let rows = vec![
+        let mut rows = vec![
             Param::custom("tip", tl!("Tip"), move |ui, _fields, _cx| tip_row(ui, &tip)),
             Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_utf16_units(BRUSH_NAME_MAX_UTF16_UNITS),
             Param::new("captureSize", tl!("Capture Brush Size in Preset"), ParamKind::bool(false)),
             Param::new("toolSettings", tl!("Include Tool Settings"), ParamKind::bool(true)),
-            // Include Color belongs to the tool settings: only with them, as in Photoshop.
-            Param::new("color", tl!("Include Color"), ParamKind::bool(false)).enabled_when("toolSettings", true),
         ];
+        if with_color {
+            // Include Color belongs to the tool settings: indented under them, and there only while they are included.
+            // Hidden, it keeps its state.
+            let color = Param::new("color", tl!("Include Color"), ParamKind::bool(false));
+            rows.push(color.under_row("toolSettings").visible_when("toolSettings", true));
+        }
         let mut dialog = ParamDialog::command(KEY, tl!("New Brush"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
         if let Some(why) = why {
             dialog = dialog.ok_reason(Label::from(why));
@@ -206,7 +233,9 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     photocraft_engine::brush_defs::validate_brush(&brush, "brush.presets.save").map_err(|e| Label::from(e.to_string()))
 }
 
-/// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop.
+/// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop. A
+/// sampled tip without a name is saved with the one the library gives it, so the new preset keeps it
+/// once the preset it came from is gone.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
     if let Some(why) = problem(&preset_names(app), name(f)) {
@@ -219,7 +248,13 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         "toolSettings": tool_settings,
         "color": tool_settings && on(f, "color"),
     });
-    let brush = params::captured(app, KEY)["brush"].clone();
+    let mut brush = params::captured(app, KEY)["brush"].clone();
+    // A brush that can't be merged is left to the save to report.
+    if let Ok(pending) = pending_brush(app)
+        && let Some(tip) = library_tip_name(&app.session.tools.presets, &pending)
+    {
+        brush["tipName"] = json!(tip);
+    }
     if brush != Value::Null {
         p["brush"] = brush;
     }

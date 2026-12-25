@@ -1,10 +1,18 @@
 //! Bounded render-only gradient projection, with Mode's complete Fill-cache equality.
 
-use super::{Color, ColorMode, Fill, Result, Transform, convert_color, convert_gradient_source};
+use super::{Color, ColorMode, Fill, Result, Separation, Transform, convert_color, convert_gradient_source};
 use photocraft_doc::effects::GradientInterpolation;
 use photocraft_io::gradient_bake::{PreparedInterpolation, try_prepare_interpolation};
 
 const PURPOSE: &str = "preparing native Gray brush gradients";
+
+/// The Mode conversion a projection follows: `separation` is [`Separation::leaving`] of the document.
+pub struct Conversion<'a> {
+    pub from: ColorMode,
+    pub to: ColorMode,
+    pub transform: &'a Transform,
+    pub separation: Option<Separation>,
+}
 
 /// The renderer owns only this Fill. Retained metadata was compared before its temporary
 /// preparation was dropped; omitting it here must never be used to decide cache reuse.
@@ -69,10 +77,10 @@ fn project_stops(
     stops: &[(f32, Color)],
     opacity_stops: &[(f32, f32)],
     interpolation: Option<&GradientInterpolation>,
-    from: ColorMode,
-    to: ColorMode,
-    transform: &Transform,
+    conversion: &Conversion,
 ) -> Result<ProjectedStops> {
+    let Conversion { from, to, transform, separation } = conversion;
+    let (from, to) = (*from, *to);
     let mut converted = budget.copy(stops)?;
     let mut convert = |color: &mut Color| convert_color(color, from, to, transform);
     let retained = if let Some(source) = interpolation {
@@ -81,7 +89,7 @@ fn project_stops(
         budget.charge(bytes)?;
         let mut prepared = try_prepare_interpolation(source, stops, opacity_stops, bytes).map_err(|e| crate::allocation::error(PURPOSE, &e.to_string()))?;
         let mut retained = budget.interpolation(source)?;
-        convert_gradient_source(&mut retained, prepared.matches(), stops.iter().any(|s| s.1.mode == from), from, &mut convert);
+        convert_gradient_source(&mut retained, prepared.matches(), stops.iter().any(|s| s.1.mode == from), from, separation.as_ref(), &mut convert);
         if prepared.matches() {
             let baked = prepared.bake_converted(&retained).map_err(|e| crate::allocation::error(PURPOSE, &e.to_string()))?;
             converted = budget.copy(baked)?;
@@ -102,25 +110,23 @@ pub fn try_project_stops(
     stops: &[(f32, Color)],
     opacity_stops: &[(f32, f32)],
     interpolation: Option<&GradientInterpolation>,
-    from: ColorMode,
-    to: ColorMode,
-    transform: &Transform,
+    conversion: &Conversion,
     max_bytes: usize,
 ) -> Result<StopsProjection> {
     let mut budget = Budget { used: 0, limit: max_bytes };
-    let projected = project_stops(&mut budget, stops, opacity_stops, interpolation, from, to, transform)?;
+    let projected = project_stops(&mut budget, stops, opacity_stops, interpolation, conversion)?;
     Ok(StopsProjection { stops: projected.stops, preparation_bytes: budget.used })
 }
 
 /// Project a gradient through the same transform/order as Mode, without cloning its layer or
 /// document. `cache` must be this source layer's current FillCache::fill. No source is changed
 /// on failure. Other Fill kinds remain the caller's existing fallback.
-pub fn try_project(fill: &Fill, cache: Option<&Fill>, from: ColorMode, to: ColorMode, transform: &Transform, max_bytes: usize) -> Result<Option<Projection>> {
+pub fn try_project(fill: &Fill, cache: Option<&Fill>, conversion: &Conversion, max_bytes: usize) -> Result<Option<Projection>> {
     let Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } = fill else {
         return Ok(None);
     };
     let mut budget = Budget { used: 0, limit: max_bytes };
-    let ProjectedStops { stops: converted, retained } = project_stops(&mut budget, stops, opacity_stops, interpolation.as_deref(), from, to, transform)?;
+    let ProjectedStops { stops: converted, retained } = project_stops(&mut budget, stops, opacity_stops, interpolation.as_deref(), conversion)?;
     let opacity = budget.copy(opacity_stops)?;
     let mids = budget.copy(midpoints)?;
     let projected = Fill::Gradient {

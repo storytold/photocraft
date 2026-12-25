@@ -73,17 +73,17 @@ mod custom_rows;
 mod customize_toolbar;
 mod dialogs;
 mod fields;
-mod presets;
+pub(crate) mod presets;
 mod save;
 pub(crate) mod shortcuts;
 mod startup;
 
 // PLAN: assumed top-w18's appearance file keeps `display_scale` and `selected_theme` and exports `theme_menu`.
 pub use appearance::{active_pasteboard_slot, canvas_style, pasteboard_color, pasteboard_slot, slot_color};
-pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_submenu};
+pub(crate) use appearance::{cycle_appearance, interface_zoom, saved_look, show_selected_theme, step_brightness, sync_appearance, theme_submenu};
 #[cfg(test)]
 pub(crate) use customize_toolbar::CustomizeToolbarDialog;
-pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
+pub(crate) use customize_toolbar::{live_show as customize_toolbar_live_show, open as open_customize_toolbar, take as take_customize_toolbar};
 // The Hover layer bounds rows (#18994) are driven from their own test module.
 #[cfg(test)]
 pub(crate) use custom_rows::{HOVER_WIDTH_PRESETS, hover_color_entries};
@@ -160,11 +160,16 @@ mod grid_unit_conversion_tests;
 mod presentation_labels_tests;
 
 #[cfg(test)]
+mod workspace_page_tests;
+
+#[cfg(test)]
 mod prev_next_search_tests;
 
 #[cfg(test)]
 mod prev_next_alt_keys_tests;
 
+#[cfg(test)]
+mod enter_confirms_tests;
 #[cfg(test)]
 mod search_escape_tests;
 #[cfg(test)]

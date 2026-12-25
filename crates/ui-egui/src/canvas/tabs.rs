@@ -10,7 +10,7 @@ use egui::{Pos2, Response};
 use photocraft_doc::DocId;
 use photocraft_engine::jobs::JobId;
 
-use super::document_windows::{activate_view, close_view, front_key, view_of, views_of};
+use super::document_windows::{activate_tab, close_view, front_key, view_of, views_of};
 use super::{PhotocraftApp, fmt_zoom, mode_label};
 use crate::file_open::DropTo;
 use crate::state::ViewKey;
@@ -198,7 +198,7 @@ fn show_tab(app: &mut PhotocraftApp, tab: DocTab) {
     match tab {
         DocTab::View(key) => {
             if document_index(app, key.doc).is_some() {
-                activate_view(app, key);
+                activate_tab(app, key);
                 app.jobs.focus = None;
             }
         }
@@ -252,7 +252,7 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewK
     };
     let count = app.session.documents().len();
     let has_path = app.session.documents()[index].path.is_some();
-    let items = tab_context_items(id, index, count, view_count(app), has_path);
+    let items = tab_context_items(id, index, count, can_consolidate(app), has_path);
     let mut entries = Vec::with_capacity(items.len() + TAB_MENU_SEPARATORS_AFTER.len());
     for (row, (label, _, _, enabled)) in items.iter().enumerate() {
         entries.push(Entry::new(row, tl!(*label)).enabled(*enabled));
@@ -298,6 +298,13 @@ pub(crate) fn view_count(app: &PhotocraftApp) -> usize {
     views + unlisted
 }
 
+/// Whether Consolidate All to Here has something to gather: two or more views that stand in several panes or with a
+/// floating window among them. Tabs that all share one bar are gathered already (#27789).
+pub(crate) fn can_consolidate(app: &PhotocraftApp) -> bool {
+    let windows = &app.ui.document_windows;
+    view_count(app) > 1 && (windows.docked.len() > 1 || !windows.floating.is_empty())
+}
+
 /// Rows of the document tab menu after which a separator is drawn: after Move to New Window and
 /// after Open Document…, as in the reference (#11403).
 pub(crate) const TAB_MENU_SEPARATORS_AFTER: [usize; 2] = [4, 6];
@@ -307,12 +314,11 @@ pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bo
 /// All tab actions go through the same guarded commands as the menu bar, including the
 /// unsaved-changes prompt. The clicked tab's document `doc` (at `index` in the session's list now) is explicit even when
 /// another document is active: the file commands name it by its index, Move to New Window by its id. `count` is the
-/// number of open documents and `views` that of their tabs, panes and windows (a second view of a document, #16893,
-/// counts): Consolidate All has something to gather with two views of one document.
+/// number of open documents and `consolidate` whether there is something to gather (see [`can_consolidate`]).
 /// Order and separators follow the reference application (#11403); see [`TAB_MENU_SEPARATORS_AFTER`].
-pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, views: usize, has_path: bool) -> [TabMenuItem; 8] {
+pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolidate: bool, has_path: bool) -> [TabMenuItem; 8] {
     [
-        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true}), views > 1),
+        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true}), consolidate),
         ("Close", "file.close", json!({"document": index}), true),
         ("Close All", "file.closeAll", json!({}), true),
         ("Close Others", "file.closeOthers", json!({"document": index}), count > 1),
@@ -325,8 +331,10 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, views: u
 
 /// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
 /// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
-/// when a single colour or alpha channel is; the Background layer's name is omitted. The tab's modified mark shows
-/// unsaved changes, so the text carries none.
+/// when a single colour or alpha channel is, and "(Layer 1, Filter Mask/8)" on a smart filter mask in an 8- or 16-bit
+/// document (#28512; a 32-bit document keeps the layer's title). The Background layer's name is omitted, and so is
+/// any name while several layers are selected and none of these is the target. The tab's modified mark shows unsaved
+/// changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
@@ -345,7 +353,16 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         && !quick_mask
         && st.channel_view.target == ChannelTarget::Composite
         && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
-    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    // The Crop Preview layer keeps its title over a smart object whose filter mask is the target. The filter mask's
+    // title was measured at 8 and 16 bits (#28512); a 32-bit document keeps the title it had.
+    let filter_mask_target = !crop_preview && app.session.active_index() == Some(i) && app.filter_mask_targeted_for_document(st);
+    let filter_mask = filter_mask_target && matches!(st.doc.depth.bits(), 8 | 16);
+    let several = st.selected_layers().len() > 1 && !mask && !filter_mask_target && !quick_mask && st.channel_view.target == ChannelTarget::Composite;
+    let layer = if crop_preview {
+        format!("{}, ", tl!("Crop Preview"))
+    } else {
+        active_layer.filter(|_| !several).map(|l| format!("{}, ", l.name)).unwrap_or_default()
+    };
     let bits = st.doc.depth.bits();
     let mode = if quick_mask {
         // Indexed Quick Mask omits the bit depth (#19009).
@@ -353,13 +370,15 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         if st.doc.mode == photocraft_doc::ColorMode::Indexed { name.to_string() } else { format!("{name}/{bits}") }
     } else if mask {
         format!("{}/{bits}", tl!("Layer Mask"))
+    } else if filter_mask {
+        format!("{}/{bits}", tl!("Filter Mask"))
     } else if crop_preview {
         format!("{}/8", mode_label(&st.doc))
     } else {
         st.tab_mode_and_depth()
     };
     // "RGB/8*" while the document's profile isn't the working space (#14240); the Assign Profile preview counts.
-    let mark = if !quick_mask && !mask && profile_mismatch(app, st) { "*" } else { "" };
+    let mark = if !quick_mask && !mask && !filter_mask && profile_mismatch(app, st) { "*" } else { "" };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
     let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {
@@ -499,6 +518,10 @@ mod tab_indexed_bitmap_label_tests;
 mod tabs_perspective_crop_close_tests;
 
 #[cfg(test)]
+#[path = "../tab_title_filter_mask_tests.rs"]
+mod tab_title_filter_mask_tests;
+
+#[cfg(test)]
 #[path = "../tab_title_channel_target_tests.rs"]
 mod tab_title_channel_target_tests;
 
@@ -513,3 +536,7 @@ mod tab_title_multichannel_tests;
 #[cfg(test)]
 #[path = "tab_unsaved_mark_spacing_tests.rs"]
 mod tab_unsaved_mark_spacing_tests;
+
+#[cfg(test)]
+#[path = "tab_switch_scroll_range_tests.rs"]
+mod tab_switch_scroll_range_tests;

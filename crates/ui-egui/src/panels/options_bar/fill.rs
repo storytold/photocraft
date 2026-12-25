@@ -36,10 +36,10 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
             // Screen, Darken, Lighten, a rule, Color, Luminosity. Not the blend-group rules: the
             // reference starts its groups elsewhere in this short list. Replace has no letter: the
             // ⇧⌥ keys and the ⇧+ / ⇧− cycle keep the seven blend modes.
-            let blend = |b: BlendMode| Entry::new(PaintMode::Blend(b), label_of(PaintMode::Blend(b)));
+            let blend = |b: BlendMode| Entry::new(PaintMode::Blend(b), label_of(PaintMode::Blend(b))).icon(crate::panels::blend_glyph(b));
             return vec![
                 blend(BlendMode::Normal),
-                Entry::new(PaintMode::HealingReplace, label_of(PaintMode::HealingReplace)),
+                Entry::new(PaintMode::HealingReplace, label_of(PaintMode::HealingReplace)).icon(crate::panels::blend_glyph(BlendMode::Normal)),
                 Entry::separator(),
                 blend(BlendMode::Multiply),
                 blend(BlendMode::Screen),
@@ -57,8 +57,8 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
                 .into_iter()
                 .filter_map(|((mode, behind), _)| match (mode, behind) {
                     (Some(blend), false) => Some(crate::panels::blend_entry(PaintMode::Blend(blend), blend)),
-                    (None, true) => Some(BlendKeyEntry::behind(PaintMode::Behind)),
-                    (None, false) => Some(BlendKeyEntry::clear(PaintMode::Clear)),
+                    (None, true) => Some(crate::panels::painting_mode_entry(PaintMode::Behind, true)),
+                    (None, false) => Some(crate::panels::painting_mode_entry(PaintMode::Clear, false)),
                     _ => None,
                 })
                 .collect()
@@ -68,7 +68,7 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
                 .into_iter()
                 .map(|mode| match mode {
                     Some(blend) => crate::panels::blend_entry(PaintMode::Blend(blend), blend),
-                    None => BlendKeyEntry::clear(PaintMode::Clear),
+                    None => crate::panels::painting_mode_entry(PaintMode::Clear, false),
                 })
                 .collect()
         };
@@ -191,10 +191,15 @@ pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
     }
 }
 
+/// The pattern a Pattern fill uses: the library's current one, or its first while none is chosen.
+pub(crate) fn bucket_pattern(app: &PhotocraftApp) -> Option<&photocraft_doc::Pattern> {
+    photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first())
+}
+
 /// The swatch of the pattern a Pattern fill uses, with its picker. Greyed while the Source is Foreground. A pick selects
 /// the pattern in the library, which is the one the fill takes (#12532).
 fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first());
+    let held = bucket_pattern(app);
     let id = held.map(|p| p.id.clone()).unwrap_or_default();
     let tip = held.map(pattern_tip);
     let on = app.ui.tool_options.bucket_fill_pattern;

@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "colorBalance",
             "Color Balance…",
-            r##"{"shadows":json,"midtones":json,"highlights":json,"preserveLuminosity":bool=true} (each tone [cyan-red, magenta-green, yellow-blue] in -100..100)"##,
+            r##"{"shadows":json,"midtones":json,"highlights":json,"preserveLuminosity":bool=true} (each tone [cyan-red, magenta-green, yellow-blue] in -100..100; new layers default Preserve Luminosity to the last session choice, except when an Action or batch plays back, where it is checked)"##,
         ),
         (
             "blackWhite",
@@ -169,6 +169,20 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Hue/Saturation is refused in Grayscale, Bitmap, Indexed and Multichannel (#25661). 32-bit Grayscale
+                // keeps today's behaviour (not measured), as Image > Adjustments > Hue/Saturation does.
+                "hueSaturation" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale if s.active().is_some_and(|d| d.doc.depth != photocraft_color::SampleType::F32) => {
+                            Err("not available in Grayscale mode".into())
+                        }
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 "invert" => invert_layer_enabled,
                 "threshold" => threshold_layer_enabled,
                 // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
@@ -250,13 +264,15 @@ pub fn specs() -> Vec<CommandSpec> {
             // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
             // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup some
             // modes, a hidden pixel layer and a layer mask (#14429); Hue/Saturation some modes,
-            // a hidden layer and a layer mask (#14749).
+            // a hidden layer and a layer mask (#14749); Posterize a 32-bit document and a hidden
+            // pixel layer (#25893).
             // Black & White also checks its resolved pixel target's mode and visibility (#14401).
             enabled: match kind {
                 "blackWhite" => crate::adjust_cmds::black_white_enabled,
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "exposure" => crate::adjust_cmds::exposure_enabled,
+                "posterize" => crate::adjust_cmds::posterize_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
@@ -270,6 +286,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                }
+                if kind == "posterize" {
+                    crate::adjust_cmds::posterize_empty_refusal(s, p)?;
                 }
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
@@ -338,6 +357,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     adj
                 };
+                // Only an explicit, successful Color Balance operation changes the shared choice. Dialogs
+                // send this checkbox even when all tones are neutral.
+                let color_balance_choice = if kind == "colorBalance" { p.get("preserveLuminosity").and_then(Value::as_bool) } else { None };
                 // A neutral Color Balance on a pixel layer leaves History and Redo alone.
                 // Action playback and isolated targets keep their ordinary edit path.
                 if matches!(&adj, photocraft_doc::Adjustment::ColorBalance { shadows, midtones, highlights, .. }
@@ -350,6 +372,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
                     crate::cmd::check_pixels_unlocked(doc, id)?;
                     if matches!(doc.layer(id).map(|layer| &layer.content), Some(photocraft_doc::LayerContent::Raster(_))) {
+                        if let Some(choice) = color_balance_choice {
+                            s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                        }
                         return Ok(Value::Null);
                     }
                 }
@@ -364,11 +389,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
                 // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
-                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
-                    return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
-                }
                 let label = adj.label().to_string();
-                Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
+                let result = if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
+                    Value::Null
+                } else {
+                    destructive_adjust(s, &label, adj, p)?
+                };
+                if let Some(choice) = color_balance_choice {
+                    s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                }
+                Ok(crate::adjust_params::with_warnings(result, warnings))
             },
             journal: true,
         });

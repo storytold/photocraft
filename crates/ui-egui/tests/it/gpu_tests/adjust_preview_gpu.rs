@@ -208,6 +208,10 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
                     if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
                         continue;
                     }
+                    // The command refuses Posterize at 32 bits, so there is nothing to compare.
+                    if depth == SampleType::F32 && kind == "posterize" {
+                        continue;
+                    }
                     let params = sample(kind);
                     let preview = match preview_document(&doc, target, kind, &params) {
                         Ok(p) => p,

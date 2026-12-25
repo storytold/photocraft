@@ -66,6 +66,10 @@ impl PhotocraftApp {
             let next = photocraft_engine::brush_key_cmds::hardness_step(self.session.tools.brush.hardness, id == "tools.increaseBrushHardness");
             return self.run_command_typed("tools.setBrush", json!({"hardness": next}));
         }
+        // Under a filter that deselects what it hides, the layer steps go to the listed rows (#27780).
+        if let Some(result) = crate::layer_filter_ui::nav::intercept(self, id, &params) {
+            return result;
+        }
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
@@ -91,7 +95,9 @@ impl PhotocraftApp {
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
         let journal_from = self.session.journal.len();
         let adjustment_notice = self.adjustment_warning_label(id, &params);
+        let selected = crate::layer_filter_ui::settle::before_command(self, id, &params);
         let result = self.run_command_typed_with_target(id, params, target);
+        crate::layer_filter_ui::settle::after_command(self, selected, result.is_ok());
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
@@ -244,7 +250,7 @@ impl PhotocraftApp {
         )
     }
 
-    /// Another brush tip is current, so the Tool Presets row no longer names the brush.
+    /// The selected Tool Presets row no longer names the brush (another tip is current), or its preset is gone.
     fn clear_tool_preset_highlight(&mut self) {
         self.ui.presets_ui.selected.remove("toolPresets");
         craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
@@ -283,6 +289,9 @@ impl PhotocraftApp {
             let tools = &self.session.tools;
             (tools.brush.tip.revision(), tools.current_preset.clone(), tools.current_preset_occurrence)
         });
+        // A rename keeps its preset: its caller moves the selection to the new name.
+        let may_remove_tool_preset = !(id == "tool.presets.edit" && params.get("action").and_then(Value::as_str) == Some("rename"))
+            && crate::preset_panels::tool_presets::selected_exists(self);
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         // Package names its folder in the interface language (#13098). The name is made for the
@@ -316,6 +325,9 @@ impl PhotocraftApp {
             if picked_another || tools.brush.tip.revision() != tip {
                 self.clear_tool_preset_highlight();
             }
+        }
+        if may_remove_tool_preset && r.is_ok() && !crate::preset_panels::tool_presets::selected_exists(self) {
+            self.clear_tool_preset_highlight();
         }
         if id == "tools.swapColors" && r.is_ok() {
             crate::tool_memory::colors_swapped(self);
@@ -389,6 +401,21 @@ impl PhotocraftApp {
         // A copy of a layer still being edited would keep its provisional "Layer N" name (#12047).
         if id == "layer.duplicate" {
             crate::type_tool::commit_before_reading(self);
+        }
+        // The clipboard commands read the document's pixels, and the reference application
+        // greys them while a Free Transform box is open rather than committing the box and
+        // copying (#12876): Cut, Copy and Copy Merged do nothing, the box stays as it was and
+        // the clipboard keeps what it held. Committing first would put the transform in History
+        // for a command the user did not ask to run. Automation and an action's step hear that
+        // nothing was copied: they see no greyed menu item, and their next Paste would read what
+        // the clipboard held before.
+        if transform_tool::holds_clipboard(self, id) {
+            let by_hand =
+                !self.automation_input && !self.programmatic_playback && !self.control_invoked && self.session.authorize.is_none() && self.run_depth == 1;
+            if !by_hand {
+                return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+            }
+            return Ok(Value::Null);
         }
         // A new layer while Free Transform is open applies the transform first, as Photoshop does
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a
@@ -545,6 +572,7 @@ impl PhotocraftApp {
             None
         };
         let before_paste = self.active_layer_before_paste(id);
+        let before_activation = (id == "document.activate").then(|| crate::view_cmds::BeforeActivation::capture(self));
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
@@ -572,6 +600,9 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
                 self.sync_views();
+                if let Some(before) = &before_activation {
+                    crate::view_cmds::limit_activated_tab(self, before);
+                }
                 self.tell_side_results(id, reply);
             }
             Err(error) => {
@@ -730,6 +761,11 @@ impl PhotocraftApp {
             self.ui.mask_target = true;
             self.ui.vector_mask_target = false;
             self.target_mask_over_colour_rows();
+            // Redo targets the mask again, as adding it does (#31478). An alpha channel or Quick Mask that stayed
+            // the target stays it on redo too.
+            if self.layer_mask_targeted() {
+                photocraft_engine::channel_cmds::target_layer_mask_on_redo(&mut self.session);
+            }
         }
         if result.is_ok() && creates_active_vector_mask {
             // Likewise a new vector mask (#4728): Properties shows its Density and Feather, and a
@@ -887,8 +923,9 @@ impl PhotocraftApp {
         {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
         }
-        // So does Content-Aware Fill once a layer that can't use it is active (a smart object, a type layer, the
-        // Background among other layers); it stays on the default after a pixel layer is active again (#17687).
+        // So does Content-Aware Fill once the layer selection can't use it (a smart object, a type layer, the Background
+        // among other layers, several layers or none, #28492); it stays on the default after a pixel layer is active
+        // again (#17687).
         if self.ui.tool_options.crop.fill == craft::draw::ui::crop::CropFill::ContentAware && crate::crop_ui::content_aware_fill_greyed(self) {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
         }
@@ -981,6 +1018,7 @@ impl PhotocraftApp {
         self.canvases.retain(|(doc, _), _| ids.contains(doc));
         self.raster_logs.retain(|(doc, _), _| ids.contains(doc));
         self.navigator_textures.retain(|doc, _| ids.contains(doc));
+        canvas::crop_past_canvas::drop_stale(self);
         // Closing a document cancels its page work; its GPU pages go with `retain_gpu_documents`.
         self.streams.retain(|doc, _| ids.contains(doc));
         // A parameter dialog holds a target in a document that has left the session: it closes with it.
@@ -1033,9 +1071,10 @@ fn loaded_type_styles_status(reply: &Value) -> String {
 }
 
 /// The status line of a failed command run: the refusal in the interface language (see [`translated_refusal`], which
-/// leaves out the engine's wrapper), and any other error as the engine gave it.
+/// leaves out the engine's wrapper), and any other error as the engine gave it, but for the wrapper of a Revert
+/// refusal: a file found missing when Revert runs gives its reason alone (#30124).
 pub(crate) fn refusal_status(error: &str) -> String {
-    translated_refusal(error).unwrap_or_else(|| error.to_string())
+    translated_refusal(error).unwrap_or_else(|| error.replacen("command `file.revert` is not available right now: ", "", 1))
 }
 
 /// `before` (the text ahead of a refusal) without the engine's "command `id` is not available right now: " wrapper

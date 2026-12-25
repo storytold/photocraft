@@ -168,6 +168,7 @@ fn duplication() -> Vec<CommandSpec> {
 /// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
+/// A layer that was alone in its group leaves that group active (#32055).
 fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let group_only = p.get("groupOnly").and_then(Value::as_bool).unwrap_or(false);
     if crate::layer_multi_cmds::multi(s, p) {
@@ -213,7 +214,8 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
         if top.is_some() {
             *active = top;
         } else if active.is_some_and(|current| doc.layer(current).is_none()) {
-            *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
+            let emptied = path.split_last().and_then(|(_, parent)| doc.layer_at(parent)).filter(|g| g.children().is_some_and(|c| c.is_empty())).map(|g| g.id);
+            *active = emptied.or_else(|| neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some()));
         }
         Ok(())
     })?;
@@ -359,7 +361,7 @@ fn masks() -> Vec<CommandSpec> {
 /// Merge Down, Merge Group and Flatten Image.
 fn merging() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, has_layer, |s, p| {
+        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, crate::layer_multi_cmds::can_merge_down, |s, p| {
             let id = layer_param(s, p)?;
             merge_down(s, id)
         }),
@@ -459,6 +461,14 @@ fn adjustments() -> Vec<CommandSpec> {
             }
             let p = &rest;
             let id = layer_param(s, p)?;
+            // Remember a changed Color Balance checkbox after the edit succeeds. A reset that leaves the
+            // checkbox alone (or an unrelated tone edit on an older layer) doesn't replace the session choice.
+            let color_balance_choice = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(Adjustment::ColorBalance { preserve_luminosity, .. })) => {
+                    p.get("preserveLuminosity").and_then(Value::as_bool).filter(|choice| choice != preserve_luminosity)
+                }
+                _ => None,
+            };
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
@@ -498,6 +508,9 @@ fn adjustments() -> Vec<CommandSpec> {
                 };
                 Ok((crate::adjust_params::warnings(kind, p), preserve))
             })?;
+            if let Some(choice) = color_balance_choice {
+                s.edit_state.color_balance_preserve_luminosity = Some(choice);
+            }
             if let Some(preserve) = photo_filter_preserve {
                 s.edit_state.photo_filter_preserve_luminosity = Some(preserve);
             }

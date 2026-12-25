@@ -21,7 +21,7 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut, Workspace};
+use photocraft_engine::prefs::{AppearanceMode, GuidesGridAndSlices, Interface, SECTIONS, TransparencyAndGamut, Workspace};
 use serde_json::{Value, json};
 
 use super::custom_rows::{COLUMN_WIDTH, PRINT_RESOLUTION, PrefsCustom, RangeNotice};
@@ -246,12 +246,12 @@ impl PrefsDialog {
         }
     }
 
-    /// Applies the draft as the Apply button does. `Err` when a colour picker the window opened is still open or the
+    /// Applies the draft as the Apply button does. `Err` when a dialog the window opened is still open or the
     /// draft doesn't fit the settings; the message also shows in the window's footer.
     fn apply(&mut self) -> Result<(), String> {
         let Some(doc) = self.doc.take() else { return Err("Preferences is not open".into()) };
         let mut with_custom = doc.custom(self.custom.clone());
-        let applied = if with_custom.nested_open() { Err(tl!("Close the Color Picker first.").to_string()) } else { with_custom.apply() };
+        let applied = if let Some(refusal) = self.custom.nested_refusal() { Err(refusal.to_string()) } else { with_custom.apply() };
         self.doc = Some(with_custom.custom(()));
         self.file_edits();
         self.state.error = applied.as_ref().err().cloned();
@@ -295,6 +295,7 @@ impl StackDialog for PrefsDialog {
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<PrefsAnswer>> {
         let doc = self.doc.take()?;
         let overlay_before = draft_overlay_key(doc.draft());
+        let theme_before = theme_picks(doc.draft());
         let no_copy_before = no_copy(doc.draft());
         let mut with_custom = doc.custom(self.custom.clone());
         // Relabeling the document covers its rows, but the framework draws its footer/title from Env.
@@ -312,7 +313,8 @@ impl StackDialog for PrefsDialog {
                     .show(ui, &mut PageColumns(&mut with_custom))
             },
         );
-        if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before {
+        // The next frame starts in the theme picked in this one (`framework_before_input`).
+        if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before || theme_picks(with_custom.draft()) != theme_before {
             ui.ctx().request_repaint();
         }
         // Only a tick in the window warns: `prefs.set` and a rebase change the draft outside a pass.
@@ -409,6 +411,51 @@ pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<Transpare
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("transparencyAndGamut")
 }
 
+/// The appearance mode and themes picked in the open Preferences window and not saved yet; `None` for one not edited.
+#[derive(PartialEq)]
+pub(super) struct ThemePreview {
+    mode: Option<AppearanceMode>,
+    light: Option<String>,
+    dark: Option<String>,
+}
+
+impl ThemePreview {
+    /// `saved` with the picks over it. What was not picked stays the saved value, so a theme change made elsewhere
+    /// while the window is open shows at once, also before the window's document has followed it (#11120).
+    pub(super) fn over(self, saved: &Interface) -> Interface {
+        let mut shown = saved.clone();
+        if let Some(mode) = self.mode {
+            shown.appearance_mode = mode;
+        }
+        if let Some(light) = self.light {
+            shown.light_theme = light;
+        }
+        if let Some(dark) = self.dark {
+            shown.dark_theme = dark;
+        }
+        shown
+    }
+}
+
+/// The theme picks of the open Preferences window, which the whole app shows until OK, Apply or Cancel (#25942).
+/// `None` when it is closed.
+pub(super) fn theme_preview(app: &PhotocraftApp) -> Option<ThemePreview> {
+    let doc = app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?;
+    let (picks, saved) = (theme_picks(doc.draft()), doc.saved().interface());
+    Some(ThemePreview {
+        mode: picks.mode.filter(|mode| *mode != saved.appearance_mode),
+        light: picks.light.filter(|light| *light != saved.light_theme),
+        dark: picks.dark.filter(|dark| *dark != saved.dark_theme),
+    })
+}
+
+/// The draft's appearance mode and themes. Read key by key, so a draft value another row holds and the settings can't
+/// take does not stop the preview. A control client may set a name from before theme ids, which saving reads as its id.
+fn theme_picks(draft: &SettingsDraft) -> ThemePreview {
+    let theme = |key: &str| draft.get::<String>(key).map(|name| photocraft_engine::prefs::theme_ids::id_of(&name));
+    ThemePreview { mode: draft.get("interface.appearanceMode"), light: theme("interface.lightTheme"), dark: theme("interface.darkTheme") }
+}
+
 /// The grid, slice, transparency and Large Tabs values a memoized document area shows while Preferences is open.
 pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
     app.framework.dialogs.get::<PrefsDialog>().and_then(|dialog| draft_overlay_key(dialog.doc.as_ref()?.draft()))
@@ -441,6 +488,8 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
     super::custom_rows::forget_scratch_disk_selection(app.ctx());
+    super::custom_rows::forget_advanced_gpu(app.ctx());
+    super::custom_rows::forget_memory_amount(app.ctx());
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {
@@ -485,11 +534,11 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
                 PageInfo::new("integrations", crate::i18n::tr_id(app_lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…'))
                     .search_words([Word::plain("AI Integrations")])
             }
-            // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             // Search also finds Units & Rulers by its groups and by the names its rows had before (#26003).
             StandardPage::UnitsAndRulers => page.info().search_words(
                 ["Column Size", "New Document Preset Resolutions", "Point/Pica Size", "Type units", "Column width", "Point size"].map(Word::plain),
             ),
+            // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
@@ -570,8 +619,12 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let mut confirmed = false;
     let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
-        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
+        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => {
+            confirmed = true;
+            (edits, range_alert)
+        }
         _ => (Vec::new(), None),
     };
     let mut picked = None;
@@ -590,10 +643,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(request) = picked {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
     }
+    // The messages below show over the window while it is open; one that closed in this pass leaves them to the main window.
+    let window = app.framework.dialogs.get::<PrefsDialog>().map(StackDialog::id);
     if let Some(notice) = range_alert {
         let alert =
             if notice.error_icon { Alert::new(notice.title, Label::Empty).tone(Tone::Bad, notice.message) } else { Alert::new(notice.title, notice.message) };
-        let _ = crate::dialogs::alerts::show(app, alert);
+        let _ = crate::dialogs::alerts::show_under(app, alert, window);
     }
     // Without " copy", Save a Copy proposes the original's own name, so ticking the box warns once over the window
     // (#25907). The box stays ticked whatever the answer.
@@ -605,10 +660,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // The reset button requests its own confirmation, even when Preferences closes in this pass.
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
-        crate::dialogs::alerts::ask_reset_warning_dialogs(app);
+        crate::dialogs::alerts::ask_reset_warning_dialogs(app, window);
     }
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_preferences_on_quit_id())).unwrap_or(false) {
-        crate::dialogs::alerts::ask_reset_preferences_on_quit(app);
+        crate::dialogs::alerts::ask_reset_preferences_on_quit(app, window);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
@@ -648,6 +703,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
         }
     }
+    // OK ends the window's picks: what is on screen is the saved look from here on, also for a theme chosen before the
+    // next frame starts (#25942).
+    if confirmed {
+        super::appearance::sync_appearance(app, ctx);
+    }
 }
 
 #[cfg(test)]
@@ -657,6 +717,10 @@ mod reset_warning_dialogs_tests;
 #[cfg(test)]
 #[path = "../reset_preferences_on_quit_tests.rs"]
 mod reset_preferences_on_quit_tests;
+
+#[cfg(test)]
+#[path = "messages_over_window_tests.rs"]
+mod messages_over_window_tests;
 
 #[cfg(test)]
 #[path = "no_copy_warning_tests.rs"]
@@ -675,6 +739,10 @@ pub fn apply_window(app: &mut PhotocraftApp) -> Result<Value, String> {
     {
         dialog.state.error = Some(error.clone());
     }
+    // What was written is the saved look from here on, also for a theme chosen before the next frame starts, and after a
+    // refusal that stopped a later batch (#25942).
+    let ctx = app.ctx().clone();
+    super::appearance::sync_appearance(app, &ctx);
     result
 }
 
@@ -766,6 +834,10 @@ mod grid_live_preview_tests;
 #[cfg(test)]
 #[path = "transparency_live_preview_tests.rs"]
 mod transparency_live_preview_tests;
+
+#[cfg(test)]
+#[path = "theme_live_preview_tests.rs"]
+mod theme_live_preview_tests;
 
 /// The params Define Custom Shape runs with: the path targeted in the Paths panel, if any.
 fn custom_shape_params(app: &PhotocraftApp) -> Value {

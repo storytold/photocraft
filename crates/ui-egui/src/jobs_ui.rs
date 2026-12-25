@@ -748,7 +748,10 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
     app.sync_document_show();
+    // A background job is journaled as it ends, after `run` returned: remember its values here (#29517).
+    let journal_from = app.session.journal.len();
     let events = app.session.poll_jobs();
+    crate::filter_dialog::remember_runs(app, journal_from);
     on_events(app, ctx, events);
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
     app.drain_pending_opens();
@@ -1345,11 +1348,7 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             };
             // A save shows its progress in the tab and the status bar; so does a place, which
             // leaves the view free to zoom and pan while the file is decoded.
-            // PLAN: the screen-mode and status-bar visibility readers panels-w19 gives are not in the tree; the base reads stay.
-            let place = place_uses_status_bar(
-                &j.command,
-                !app.ui.view.hides_chrome() && app.ui.panels.status_bar && job_in_view(app).is_some_and(|shown| shown.id == j.id),
-            );
+            let place = place_uses_status_bar(&j.command, crate::panels::status_bar::shown(app) && job_in_view(app).is_some_and(|shown| shown.id == j.id));
             if j.command == "file.automate.batch" || j.elapsed_ms < DIALOG_DELAY_MS || place || app.jobs.saves.iter().any(|s| s.job == j.id) {
                 return;
             }

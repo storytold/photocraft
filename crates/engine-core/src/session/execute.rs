@@ -107,6 +107,12 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        // Checked here and not in the precondition, which menus ask while they draw.
+        if id == "file.revert"
+            && let Some(why) = crate::file_cmds::revert_refusal(self)
+        {
+            return Err(EngineError::Disabled(id.to_string(), why));
+        }
         // Painting on or moving a hidden layer is refused, as in Photoshop (#571).
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
@@ -124,6 +130,10 @@ impl Session {
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }
+        // Posterize on an empty layer likewise (#25893).
+        if id == crate::adjust_cmds::POSTERIZE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::posterize_empty_refusal(self, &run_params)?;
+        }
         // Selective Color on an empty pixel layer likewise (#26545).
         if id == crate::adjust_cmds::SELECTIVE_COLOR_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::selective_color_refusal(self, &run_params)?;
@@ -131,6 +141,10 @@ impl Session {
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // A document with no room for another channel likewise (#29077).
+        if crate::float_cmds::drops_for(self, id) {
+            channel_cmds::admit_command(self, id, &run_params)?;
         }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
@@ -240,12 +254,20 @@ impl Session {
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
         }
+        // Merge Down naming its layer (a script or an action) is not refused for the state of the pair; only the menu
+        // entry and a call without `layer` are (#27146).
+        if spec.id == "layer.mergeDown" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::active_layer_of(self).map(|_| ());
+        }
         // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
         // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
         // two-layer rule.
         if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
+        }
+        if let Some(why) = indexed_filter_refusal(self, spec.id, params) {
+            return Err(why.into());
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
@@ -294,6 +316,16 @@ impl Session {
         if spec.id == "layer.pasteShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
             let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
             return crate::vector_cmds::shape_attributes_paste_refusal(self, target.as_slice());
+        }
+        // Group Layers naming an existing layer is judged on that layer, as the call runs it (the layer
+        // temporarily active), so an enablement query (no temporary activation) agrees with it: naming
+        // another layer groups it while only the Background is selected (#27147).
+        if spec.id == "layer.groupLayers"
+            && params.get("layer").is_some_and(|l| !l.is_null())
+            && let Ok(Some(target)) = commands::explicit_layer(self, params)
+            && self.active().is_some_and(|d| d.doc.layer(target).is_some())
+        {
+            return crate::layer_multi_cmds::can_group_named_layer(self, target);
         }
         // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
         // or selected.
@@ -544,7 +576,7 @@ impl Session {
             && let (Some(view), Some(from)) = (view_before_mode, from)
         {
             let redo = channel_cmds::RedoView::ChangeMode { before: channel_cmds::color_count(&before), after: channel_cmds::color_count(&st.doc) };
-            channel_cmds::keep_step_view(st, from, view, Some(redo));
+            channel_cmds::keep_step_view(st, from, Some(view), Some(redo));
         }
         st.note_moved_samplers(&samplers_before);
         // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
@@ -605,6 +637,23 @@ fn makes_selection(params: &Value) -> bool {
     params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
         edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
     })
+}
+
+/// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there
+/// (#27244). An alpha channel or the Quick Mask, which hold no palette colours, still take the
+/// filters that draw into the targeted channel, and catalogue queries answer. The filters that
+/// act on the image layer whatever is targeted (the Render filters Flame, Picture Frame and Tree,
+/// `render_cmds::draw`; Convert for Smart Filters, which wraps the layer; Vanishing Point) ignore
+/// a channel target, so it is no exception for them.
+fn indexed_filter_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let lists = id.ends_with(".list") || (id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true));
+    let draws_into_channel = channel_cmds::is_channel_target(params)
+        && !matches!(
+            id,
+            "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree" | "filter.convertForSmartFilters" | "filter.vanishingPoint"
+        );
+    (id.starts_with("filter.") && !lists && !draws_into_channel && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed))
+        .then_some("not available in Indexed Color mode")
 }
 
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its
@@ -709,3 +758,7 @@ mod bitmap_mode_tests {
         assert!(s.execute("image.adjustments.colorLookup.list", json!({})).is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "../box_blur_indexed_tests.rs"]
+mod box_blur_indexed_tests;
