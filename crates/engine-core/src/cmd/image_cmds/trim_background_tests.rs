@@ -140,6 +140,29 @@ fn a_locked_bottom_layer_with_a_mask_still_trims() {
     assert_eq!(size(&s), (100, 80));
 }
 
+/// Opacity, fill and Blend If can hide a bottom layer's opaque pixels, so one that covers the canvas with any of them
+/// is no Background: it trims to the content above it.
+#[test]
+fn a_locked_bottom_layer_that_does_not_show_still_trims() {
+    for (command, params) in [
+        ("layer.setProps", json!({"opacity": 0.0})),
+        ("layer.setProps", json!({"fill": 0.0})),
+        ("layer.layerStyle.blendingOptions", json!({"blendIf": {"thisLayer": [200, 255]}})),
+    ] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+        paint(&mut s, Rect::new(0, 0, 400, 300), [1.0, 0.0, 0.0, 1.0]);
+        s.execute(command, params.clone()).unwrap();
+        s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        paint(&mut s, Rect::new(50, 40, 150, 120), [0.0, 1.0, 0.0, 1.0]);
+        assert!(s.active().unwrap().doc.background().is_some(), "{params}: the locks give it a Background's traits");
+        assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "{params}");
+        s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+        assert_eq!(size(&s), (100, 80), "{params}");
+    }
+}
+
 /// A `basedOn` that is neither pixel colour choice is judged by transparency, so it is refused like Transparent pixels.
 #[test]
 fn an_unrecognised_based_on_is_refused_like_transparent_pixels() {
