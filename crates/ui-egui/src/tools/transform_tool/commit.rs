@@ -498,7 +498,8 @@ fn opens_export_dialog(id: &str) -> bool {
     matches!(id, "file.export.exportAs" | "layer.exportAs")
 }
 
-/// The document the open box belongs to, `None` without a box.
+/// The document the open transform box stands on. A box whose commit still runs in the background stays open after the
+/// user switched to another document.
 pub(crate) fn transform_document(app: &PhotocraftApp) -> Option<DocId> {
     app.ui.transform.as_ref()?;
     app.transform_preview.as_ref().map(|preview| preview.doc.id)
