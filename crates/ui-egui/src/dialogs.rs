@@ -1103,6 +1103,8 @@ pub(crate) mod delete_brush_group_alert;
 pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
+#[cfg(test)]
+mod discard_close_inactive_tests;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
