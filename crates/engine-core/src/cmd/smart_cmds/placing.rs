@@ -114,7 +114,8 @@ pub(crate) fn transform_placement(sm: &mut SmartObject, a: &Affine) {
 
 /// Draws the smart objects in the trees of the just moved layers `ids` anew where General › Image Interpolation
 /// (`preference`) is no longer the method they were drawn with (#28338). While it is the same, a whole-pixel move keeps
-/// the pixels. So do an object with a method of its own, and one that can't be re-rendered. Says whether it drew any.
+/// the pixels. So do an object with a method of its own, one that can't be re-rendered, and one that Lock All (its own or a
+/// group's) keeps as it is. Says whether it drew any.
 pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Interp) -> bool {
     let mut stale = Vec::new();
     let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
@@ -122,7 +123,7 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
         // An object never drawn anew here (an imported one) has no method on record: it counts as Bicubic, whichever bicubic
         // the preference names, so its first move keeps the pixels it came with.
         let differs = |sm: &SmartObject| sm.drawn_interpolation.map_or(preference.without_variants() != Interp::Bicubic, |drawn| drawn != preference);
-        if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && differs(sm)) {
+        if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && differs(sm)) && !doc.effective_locks(l.id).all {
             stale.push(l.id);
         }
         pending.extend(l.children().into_iter().flatten());

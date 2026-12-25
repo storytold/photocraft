@@ -404,3 +404,74 @@ fn masks_follow_the_cached_pixels_when_the_redraw_fails() {
     let got = vector_box(&s);
     assert!(got.iter().zip([x0 + 1.0, y0, x1 + 1.0, y1]).all(|(g, w)| (g - w).abs() < 1e-9), "{got:?}");
 }
+
+fn smart_surface(s: &Session, id: photocraft_doc::LayerId) -> Surface {
+    let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("a smart object") };
+    sm.cache.clone().unwrap()
+}
+
+/// Moving a group carries a Lock All object in it, but does not draw it anew: that is a change of its pixels.
+#[test]
+fn a_move_does_not_redraw_a_lock_all_object_in_the_group() {
+    for locked in [false, true] {
+        let mut s = smart_lined("rgb", 8);
+        prefer(&mut s, Pref::BicubicSharper);
+        s.execute("edit.transform", json!({"scaleX": 173, "scaleY": 173})).unwrap();
+        let object = s.active().unwrap().active_layer.unwrap();
+        let group = photocraft_doc::LayerId(s.execute("layer.groupLayers", json!({"layer": object.0})).unwrap()["layer"].as_u64().unwrap());
+        s.edit("Lock", |doc, _| {
+            doc.layer_mut(object).unwrap().locks.all = locked;
+            Ok(())
+        })
+        .unwrap();
+        prefer(&mut s, Pref::BicubicSmoother);
+        let before = smart_surface(&s, object);
+        s.execute("layer.translate", json!({"layer": group.0, "dx": 10, "dy": 0})).unwrap();
+        let carried = crate::layer_multi_cmds::shift_surface(&before, 10, 0);
+        assert_eq!(smart_surface(&s, object) == carried, locked, "locked: {locked}");
+    }
+}
+
+/// A plain SVG is rasterised at the scale of its placement and drawn with the map divided by it: at a scale that is a
+/// multiple of a sixteenth the drawn map is 1:1 and keeps its exact box, however the object's own map would round.
+#[test]
+fn the_box_of_a_vector_source_is_the_one_it_is_rasterised_in() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="160"><rect width="200" height="160" fill="#336699"/></svg>"##;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    crate::file_cmds::place_bytes(&mut s, "box.svg", svg.to_vec(), None, &json!({"smartObject": true})).unwrap();
+    for (scale, snaps) in [(0.5, false), (0.53, true)] {
+        let st = s.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+        let mut old = sm.clone();
+        old.transform = photocraft_geom::Affine { m: [scale, 0.0, 0.0, scale, 20.3, 20.3] };
+        old.drawn_interpolation = Some(photocraft_geom::Interpolation::Bicubic);
+        old.interpolation = None;
+        let mut new = old.clone();
+        new.transform.m[4] += 1.0;
+        let map = crate::transform_cmds::box_map(&st.doc, &old, &new, photocraft_geom::Interpolation::BicubicSmoother);
+        assert_eq!(map.is_some(), snaps, "scale {scale}: {map:?}");
+    }
+}
+
+/// Saving smaller contents scales the placement up, here to 1:1, where the new draw keeps the exact placement: the masks
+/// stay on it, though the old placement alone would have them rounded to a whole-pixel box.
+#[test]
+fn saved_contents_move_the_masks_to_the_box_they_are_drawn_in() {
+    let mut s = masked_on_a_whole_pixel_box();
+    s.undo();
+    prefer(&mut s, Pref::Bicubic);
+    s.execute("edit.transform", json!({"matrix": [0.5, 0, 0, 0.5, 20.3, 20.3]})).unwrap();
+    assert_vector_mask_on_the_exact_placement(&s, "before");
+    let source = s.active().unwrap().doc.id;
+    let id = s.execute("layer.smartObjects.editContents", json!({})).unwrap()["document"].as_u64().unwrap() as usize;
+    let (width, height) = {
+        let size = s.documents()[id].doc.size;
+        (size.width / 2, size.height / 2)
+    };
+    s.execute("image.imageSize", json!({"width": width, "height": height})).unwrap();
+    prefer(&mut s, Pref::BicubicSmoother);
+    crate::smart_cmds::commit_child(&mut s, id).unwrap().unwrap();
+    s.set_active(s.documents().iter().position(|d| d.doc.id == source).unwrap());
+    assert_vector_mask_on_the_exact_placement(&s, "saved contents");
+}

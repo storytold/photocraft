@@ -5,7 +5,7 @@ use photocraft_algo::transform::{
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::text::{Orientation, TextShape};
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks, SmartObject};
 use photocraft_geom::{Affine, Point, Rect};
 use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
@@ -942,22 +942,43 @@ fn smart_masks(doc: &Document, ids: &[LayerId], h: &Homography, interp: &LayerIn
 /// last drawn with decides the first. `None` when neither is a whole-pixel box (the masks follow `h`), for a warped
 /// object or one in a frame, and for one whose source can't be read.
 fn drawn_box_map(doc: &Document, l: &Layer, h: &Homography, method: Interp) -> Option<Homography> {
-    use photocraft_algo::warp::{placement_interp, snapped_placement};
     let LayerContent::Smart(sm) = &l.content else { return None };
+    if l.frame.is_some() {
+        return None;
+    }
+    let mut moved = sm.clone();
+    moved.cache = None;
+    let new = normalized(h.mul(&crate::smart_cmds::placement(sm)));
+    crate::smart_cmds::set_placement(&mut moved, new);
+    box_map(doc, sm, &moved, method)
+}
+
+/// Where the masks of smart object `old` go when it is drawn anew as `new` (its placement and source after the change) with
+/// `method`: [`drawn_box_map`] between two states of the object, for a change of source as well as of placement. Both
+/// boxes are what the render draws (`drawn_frame`), in source units: a vector source is rasterised at the scale of its
+/// placement, which `snapped_placement` sees, not the placement's own.
+pub(crate) fn box_map(doc: &Document, old: &SmartObject, new: &SmartObject, method: Interp) -> Option<Homography> {
+    use photocraft_algo::warp::{placement_interp, snapped_placement};
     let method = placement_interp(method, doc.pixel_format());
-    let drawn = placement_interp(sm.sampling(), doc.pixel_format());
-    if (method == method.without_variants() && drawn == drawn.without_variants()) || l.frame.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
+    let drawn = placement_interp(old.sampling(), doc.pixel_format());
+    let identity = |w: &SmartObject| w.warp.as_ref().is_none_or(|w| w.is_identity());
+    if (method == method.without_variants() && drawn == drawn.without_variants()) || !identity(old) || !identity(new) {
         return None;
     }
-    let old = crate::smart_cmds::placement(sm);
-    let new = normalized(h.mul(&old));
-    let b = crate::smart_cmds::source_box(doc, sm)?;
-    let src = Rect::new(b[0] as i32, b[1] as i32, b[2] as i32, b[3] as i32);
-    let (from, to) = (snapped_placement(src, &old, drawn), snapped_placement(src, &new, method));
-    if from.is_none() && to.is_none() {
+    // The placement in source units, snapped to whole pixels where the method does that.
+    let placed = |sm: &SmartObject, method: Interp| -> Option<(Homography, bool)> {
+        let (src, h, k) = crate::smart_cmds::drawn_frame(doc, sm)?;
+        let units = Homography([k, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, 1.0]);
+        Some(match snapped_placement(src, &h, method) {
+            Some(snapped) => (normalized(snapped.mul(&units)), true),
+            None => (normalized(h.mul(&units)), false),
+        })
+    };
+    let ((from, from_snapped), (to, to_snapped)) = (placed(old, drawn)?, placed(new, method)?);
+    if !from_snapped && !to_snapped {
         return None;
     }
-    let map = normalized(to.unwrap_or(new).mul(&from.unwrap_or(old).inverse()?));
+    let map = normalized(to.mul(&from.inverse()?));
     map.0.iter().all(|v| v.is_finite()).then_some(map)
 }
 
@@ -985,8 +1006,14 @@ fn map_mask_path(path: &photocraft_doc::vector::Path, map: &Homography) -> Resul
 /// fills (#28339). Call it while `l` still says how it was drawn.
 pub(crate) fn follow_redraw(doc: &Document, l: &mut Layer, method: Interp) -> Result<()> {
     let stays = Homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-    let Some(map) = drawn_box_map(doc, l, &stays, method).filter(|m| !m.is_identity()) else { return Ok(()) };
-    let method = photocraft_algo::warp::placement_interp(method, doc.pixel_format());
+    let map = drawn_box_map(doc, l, &stays, method);
+    follow_box_map(doc.pixel_format(), l, map, method)
+}
+
+/// Moves the masks of smart object `l` by `map` ([`box_map`]), as the pixels drawn with `method` moved.
+pub(crate) fn follow_box_map(fmt: PixelFormat, l: &mut Layer, map: Option<Homography>, method: Interp) -> Result<()> {
+    let Some(map) = map.filter(|m| !m.is_identity()) else { return Ok(()) };
+    let method = photocraft_algo::warp::placement_interp(method, fmt);
     if let Some(m) = l.mask.as_mut()
         && m.linked
     {
