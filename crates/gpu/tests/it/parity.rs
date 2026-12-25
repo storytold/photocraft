@@ -33,9 +33,19 @@ impl Gpu {
     }
 }
 
+/// What a group of [`on_one_device`] shares: the device, and for a parity group the compositor
+/// its cases' compositors are siblings of.
+struct Shared {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// `None` for a group that draws with another pass ([`on_one_shared_device`]).
+    comp: Option<Compositor>,
+    _lock: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
 thread_local! {
     /// The device [`on_one_device`]'s cases share.
-    static SHARED: std::cell::RefCell<Option<Gpu>> = const { std::cell::RefCell::new(None) };
+    static SHARED: std::cell::RefCell<Option<Shared>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Runs `cases` one after another on one device, and fails naming every case that failed. nextest
@@ -45,9 +55,29 @@ thread_local! {
 /// ([`Compositor::sibling`]): no page, cache, budget or document of another case.
 /// `GPU_CASE=<name>` runs one case alone.
 pub(crate) fn on_one_device(cases: &[(&str, fn())]) {
-    let only = std::env::var("GPU_CASE").ok();
     let Some(g) = gpu() else { return };
-    SHARED.set(Some(g));
+    run_cases(Shared { device: g.device, queue: g.queue, comp: Some(g.comp), _lock: g._lock }, cases);
+}
+
+/// The device, queue and lock a group of [`on_one_shared_device`] opens.
+pub(crate) type Opened = (wgpu::Device, wgpu::Queue, std::sync::MutexGuard<'static, ()>);
+
+/// Like [`on_one_device`] for a group that draws with another pass: `open` gets the device by that
+/// pass's own prerequisites (and the lock to hold meanwhile), with no parity compositor needed.
+pub(crate) fn on_one_shared_device(open: fn() -> Option<Opened>, cases: &[(&str, fn())]) {
+    let Some((device, queue, lock)) = open() else { return };
+    run_cases(Shared { device, queue, comp: None, _lock: Some(lock) }, cases);
+}
+
+fn run_cases(shared: Shared, cases: &[(&str, fn())]) {
+    let only = std::env::var("GPU_CASE").ok();
+    SHARED.set(Some(shared));
+    if let Some(o) = only.as_deref()
+        && cases.iter().all(|(name, _)| *name != o)
+    {
+        // The other groups of a full run legitimately run nothing; a mistyped name shows here.
+        eprintln!("GPU_CASE={o} is not a case of this group: it runs nothing here");
+    }
     let mut failed = Vec::new();
     for (name, case) in cases.iter().filter(|(name, _)| only.as_deref().is_none_or(|o| o == *name)) {
         let start = std::time::Instant::now();
@@ -64,6 +94,16 @@ pub(crate) fn on_one_device(cases: &[(&str, fn())]) {
 /// The device of the running [`on_one_device`] group, for a case that draws with another pass.
 pub(crate) fn shared_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     SHARED.with_borrow(|s| s.as_ref().map(|g| (g.device.clone(), g.queue.clone())))
+}
+
+/// A sibling compositor of the running group's, or `None` outside a group.
+fn shared_gpu() -> Option<Gpu> {
+    SHARED.with_borrow(|s| {
+        s.as_ref().map(|g| {
+            let comp = g.comp.as_ref().expect("a group of on_one_shared_device has no parity compositor");
+            Gpu::new(g.device.clone(), g.queue.clone(), comp.sibling(), None)
+        })
+    })
 }
 
 /// The cases of [`on_one_device`], each under its own name.
@@ -170,7 +210,7 @@ fn timed<T>(what: &str, run: impl FnOnce() -> T) -> T {
 /// where the default adapter may be Vulkan. A backend asked for that can't run the tests fails
 /// them rather than skipping.
 pub(crate) fn gpu() -> Option<Gpu> {
-    let shared = SHARED.with_borrow(|s| s.as_ref().map(|g| Gpu::new(g.device.clone(), g.queue.clone(), g.comp.sibling(), None)));
+    let shared = shared_gpu();
     if shared.is_some() {
         return shared;
     }

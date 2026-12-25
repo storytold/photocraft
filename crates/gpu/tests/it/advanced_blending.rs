@@ -1226,7 +1226,9 @@ fn individually_clipped_near_full_coverage_keeps_its_weight_on_half_floats() {
     check_with(&g, &mut half, &d, 3.0 / 255.0, what);
 }
 
-fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
+/// The document of the HDR gradient checks (its layers: underlay, gradient base, HDR clip), the
+/// base's gradient and the rect to render.
+fn hdr_gradient_scene() -> (Document, Fill, Rect) {
     let mut d = doc(SampleType::F32, true);
     d.layers.push(underlay(&d, 2));
     let gradient = Fill::Gradient {
@@ -1249,16 +1251,27 @@ fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
     clip.surface_mut().unwrap().fill_rect(d.bounds(), &[2.0, 0.4, 0.6, 1.0]);
     clip.clipped = true;
     let rect = d.bounds();
-    let fill = photocraft_compose::render_fill_content(&base, &gradient, rect, &[]);
     d.layers.extend([base, clip]);
+    (d, gradient, rect)
+}
 
-    let assert_boundary = |px: &[[f32; 4]]| {
-        let row = 20 * rect.width() as usize;
-        assert!(px[row + 23][0] <= 1.0);
-        assert!(px[row + 24][0] > 1.0);
-    };
-    assert_boundary(&photocraft_compose::render(&d, rect).px);
+fn assert_hdr_gradient_boundary(px: &[[f32; 4]], rect: Rect) {
+    let row = 20 * rect.width() as usize;
+    assert!(px[row + 23][0] <= 1.0);
+    assert!(px[row + 24][0] > 1.0);
+}
 
+/// The CPU half of [`individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop`],
+/// a test of its own so that it runs on machines without a GPU.
+#[test]
+fn individually_clipped_hdr_gradient_has_exact_coverage_at_the_middle_stop_on_the_cpu() {
+    let (d, _, rect) = hdr_gradient_scene();
+    assert_hdr_gradient_boundary(&photocraft_compose::render(&d, rect).px, rect);
+}
+
+fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
+    let (mut d, gradient, rect) = hdr_gradient_scene();
+    let fill = photocraft_compose::render_fill_content(&d.layers[2], &gradient, rect, &[]);
     let Some(mut g) = gpu() else { return };
     assert!(g.comp.supports(&d).is_err());
     let e = photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &d, rect)
@@ -1271,7 +1284,7 @@ fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
     d.layers[2].fill_cache = Some(FillCache { fill: gradient, surface });
     check(&mut g, &d, "cached HDR gradient base");
     let mut half = half_float_compositor(&g);
-    assert_boundary(&check_with(&g, &mut half, &d, 3.0 / 255.0, "cached HDR gradient base"));
+    assert_hdr_gradient_boundary(&check_with(&g, &mut half, &d, 3.0 / 255.0, "cached HDR gradient base"), rect);
 }
 
 /// A 16-bit, vector or feathered mask uploads as half floats, which can't tell near-full coverage

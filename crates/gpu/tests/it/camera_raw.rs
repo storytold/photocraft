@@ -8,7 +8,7 @@
 use photocraft_algo::camera_raw::{self as raw, CameraRaw, DevelopInputs, StoredVignetteStyle, Wheel};
 use photocraft_gpu::{CameraRawDevelop, DeviceHealth, Fault};
 
-use crate::parity::{cases, on_one_device, shared_device};
+use crate::parity::{Opened, cases, on_one_shared_device, shared_device};
 
 /// The settings and the job inputs (scale, grain seed, encoding) of one develop; `CameraRaw` is `#[non_exhaustive]`, so
 /// cases are built by [`cr!`].
@@ -76,7 +76,7 @@ struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     dev: CameraRawDevelop,
-    /// `None` for a case of [`on_one_device`], which holds the lock itself.
+    /// `None` for a case of [`on_one_shared_device`], which holds the lock itself.
     _lock: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
@@ -86,6 +86,15 @@ fn gpu() -> Option<Gpu> {
         let dev = CameraRawDevelop::new(&device).unwrap_or_else(|e| panic!("the Camera Raw pipeline didn't build: {}", e.0));
         return Some(Gpu { device, queue, dev, _lock: None });
     }
+    let (device, queue, lock) = open()?;
+    // The adapter can run the pass: a pipeline that doesn't build is a bug in it, not a skip.
+    let dev = CameraRawDevelop::new(&device).unwrap_or_else(|e| panic!("the Camera Raw pipeline didn't build: {}", e.0));
+    Some(Gpu { device, queue, dev, _lock: Some(lock) })
+}
+
+/// A device that can run the Camera Raw pass, with the lock to hold while it is used; `None` with
+/// the reason printed when there is none. Only this pass's prerequisites: no parity compositor.
+fn open() -> Option<Opened> {
     let lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let required = std::env::var_os("WGPU_BACKEND").is_some();
     // `WGPU_BACKEND` picks the backend; `PHOTOCRAFT_TEST_FALLBACK_ADAPTER=1` the software one (WARP).
@@ -113,9 +122,7 @@ fn gpu() -> Option<Gpu> {
         }
     };
     eprintln!("Camera Raw GPU tests on {:?} ({})", info.backend, info.name);
-    // The adapter can run the pass: a pipeline that doesn't build is a bug in it, not a skip.
-    let dev = CameraRawDevelop::new(&device).unwrap_or_else(|e| panic!("the Camera Raw pipeline didn't build on {}: {}", info.name, e.0));
-    Some(Gpu { device, queue, dev, _lock: Some(lock) })
+    Some((device, queue, lock))
 }
 
 /// The Camera Raw shaders parse and validate (naga, as wgpu does before any driver sees them),
@@ -793,37 +800,43 @@ fn a_slider_drag_keeps_the_plan_cache_bounded() {
 /// The per-pixel stages, the source cache and refused input.
 #[test]
 fn per_pixel_stages_and_the_source_cache_match_the_cpu() {
-    on_one_device(cases![
-        white_balance_and_exposure,
-        contrast_without_texture_or_clarity,
-        whites_and_blacks,
-        tone_curves,
-        vibrance_and_saturation,
-        color_mixer,
-        color_grading,
-        vignette,
-        grain_in_full_resolution_coordinates,
-        every_per_pixel_stage_at_once,
-        identity_leaves_pixels_alone_and_detail_has_stages,
-        a_cached_source_is_reused_and_a_new_key_uploads,
-        bad_sizes_and_faulted_devices_are_errors,
-    ]);
+    on_one_shared_device(
+        open,
+        cases![
+            white_balance_and_exposure,
+            contrast_without_texture_or_clarity,
+            whites_and_blacks,
+            tone_curves,
+            vibrance_and_saturation,
+            color_mixer,
+            color_grading,
+            vignette,
+            grain_in_full_resolution_coordinates,
+            every_per_pixel_stage_at_once,
+            identity_leaves_pixels_alone_and_detail_has_stages,
+            a_cached_source_is_reused_and_a_new_key_uploads,
+            bad_sizes_and_faulted_devices_are_errors,
+        ],
+    );
 }
 
 /// The stages that read neighbours: tones, clarity, texture, dehaze and detail.
 #[test]
 fn spatial_stages_match_the_cpu() {
-    on_one_device(cases![
-        shadows_and_highlights,
-        shadows_and_highlights_on_tiny_odd_and_flat_frames,
-        shadows_and_highlights_with_per_pixel_stages,
-        clarity_texture_and_dehaze,
-        clarity_texture_and_dehaze_on_tiny_and_odd_frames,
-        dehaze_opens_the_dark_channel_like_the_cpu,
-        detail_sharpening_and_noise_reduction,
-        detail_on_tiny_odd_and_flat_frames,
-        detail_parts_switch_on_and_off_between_develops,
-        dehaze_remakes_its_copy_when_the_white_balance_changes,
-        a_slider_drag_keeps_the_plan_cache_bounded,
-    ]);
+    on_one_shared_device(
+        open,
+        cases![
+            shadows_and_highlights,
+            shadows_and_highlights_on_tiny_odd_and_flat_frames,
+            shadows_and_highlights_with_per_pixel_stages,
+            clarity_texture_and_dehaze,
+            clarity_texture_and_dehaze_on_tiny_and_odd_frames,
+            dehaze_opens_the_dark_channel_like_the_cpu,
+            detail_sharpening_and_noise_reduction,
+            detail_on_tiny_odd_and_flat_frames,
+            detail_parts_switch_on_and_off_between_develops,
+            dehaze_remakes_its_copy_when_the_white_balance_changes,
+            a_slider_drag_keeps_the_plan_cache_bounded,
+        ],
+    );
 }
