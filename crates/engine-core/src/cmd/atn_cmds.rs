@@ -237,6 +237,9 @@ mod measurement_tests;
 mod selection_tests;
 
 #[cfg(test)]
+mod select_mask_output_tests;
+
+#[cfg(test)]
 mod render_tests;
 
 #[cfg(test)]
