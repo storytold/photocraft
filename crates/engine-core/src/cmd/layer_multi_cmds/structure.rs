@@ -216,10 +216,28 @@ fn not_indexed(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Group Layers (⌘G) needs a layer and refuses an Indexed Color document (#20028).
+/// Group Layers (⌘G) needs a selected layer other than the Background (#27147) and refuses an Indexed Color
+/// document (#20028). The Background among other layers was not measured and keeps today's behaviour.
 pub(crate) fn can_group_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
-    not_indexed(s)
+    not_indexed(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().iter().all(|id| d.doc.is_background(*id)) {
+        return Err("the Background layer can't go into a group".into());
+    }
+    Ok(())
+}
+
+/// [`can_group_layers`] for a call that names the layer `target` (an existing layer of the active document): the
+/// check the command makes with `target` temporarily active, so an availability query with the same params agrees
+/// with the run. The selection is the document's when it holds `target`, else `target` alone.
+pub(crate) fn can_group_named_layer(s: &Session, target: LayerId) -> std::result::Result<(), String> {
+    not_indexed(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if crate::selected_in(&d.doc, Some(target), d.selection()).iter().all(|id| d.doc.is_background(*id)) {
+        return Err("the Background layer can't go into a group".into());
+    }
+    Ok(())
 }
 
 /// Group from Layers is greyed while the Background or an artboard is among the selected layers,
