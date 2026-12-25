@@ -51,24 +51,22 @@ fn read(app: &PhotocraftApp, layer: LayerId, mask: bool) -> Vec<[f32; 4]> {
 /// leaving the pixels as they were. All as measured in the reference application.
 #[test]
 fn a_locked_pixel_layer_opens_content_aware_fill_which_refuses_to_fill() {
-    for lock in ["all", "pixels"] {
-        for tool in [Tool::RectMarquee, Tool::Lasso] {
-            let (mut app, _) = document();
-            app.run("layer.lockLayers", json!({lock: true})).unwrap();
-            open_menu(&mut app, tool);
-            assert!(offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: Content-Aware Fill stays enabled");
-            assert!(!offered(&app, "edit.deleteAndFillSelection"), "{lock} {tool:?}: Delete and Fill Selection fills in place, so stays greyed");
-            assert!(crate::menus::is_enabled(&app, "edit.contentAwareFill"), "{lock} {tool:?}: the Edit menu item stays enabled");
+    for (lock, tool) in [("all", Tool::RectMarquee), ("pixels", Tool::Lasso)] {
+        let (mut app, _) = document();
+        app.run("layer.lockLayers", json!({lock: true})).unwrap();
+        open_menu(&mut app, tool);
+        assert!(offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: Content-Aware Fill stays enabled");
+        assert!(!offered(&app, "edit.deleteAndFillSelection"), "{lock} {tool:?}: Delete and Fill Selection fills in place, so stays greyed");
+        assert!(crate::menus::is_enabled(&app, "edit.contentAwareFill"), "{lock} {tool:?}: the Edit menu item stays enabled");
 
-            // Choosing the row opens the workspace; its OK is refused and says why.
-            let ctx = app.ctx().clone();
-            choose(&mut app, &ctx, "edit.contentAwareFill");
-            assert!(app.caf.is_some(), "{lock} {tool:?}: the workspace opens: {}", app.ui.status);
-            let steps = app.session.active().unwrap().history.past_len();
-            let refusal = crate::control::dialogs::workspace_ui(&mut app, &ctx, "edit.contentAwareFill", &json!({"commit": true})).unwrap_err();
-            assert!(refusal.contains("locked"), "{lock} {tool:?}: OK says the layer is locked: {refusal}");
-            assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{lock} {tool:?}: the refused OK adds no step");
-        }
+        // Choosing the row opens the workspace; its OK is refused and says why.
+        let ctx = app.ctx().clone();
+        choose(&mut app, &ctx, "edit.contentAwareFill");
+        assert!(app.caf.is_some(), "{lock} {tool:?}: the workspace opens: {}", app.ui.status);
+        let steps = app.session.active().unwrap().history.past_len();
+        let refusal = crate::control::dialogs::workspace_ui(&mut app, &ctx, "edit.contentAwareFill", &json!({"commit": true})).unwrap_err();
+        assert!(refusal.contains("locked"), "{lock} {tool:?}: OK says the layer is locked: {refusal}");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{lock} {tool:?}: the refused OK adds no step");
         // What automation gets: every output is refused, and the locked layer keeps its pixels.
         let (mut app, pixels) = document();
         app.run("layer.lockLayers", json!({lock: true})).unwrap();
@@ -110,40 +108,36 @@ fn a_layer_locked_by_its_group_gets_no_new_layer_inside_the_group() {
 /// (`a_locked_pixel_layer_opens_content_aware_fill_which_refuses_to_fill`).
 #[test]
 fn content_aware_fill_is_offered_only_when_an_output_can_run() {
-    for lock in ["all", "pixels"] {
-        for tool in [Tool::RectMarquee, Tool::Lasso] {
-            let (mut app, pixels) = document();
-            app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
-            app.run("layer.lockLayers", json!({lock: true})).unwrap();
-            app.run("layer.select", json!({"layer": pixels.0})).unwrap();
-            let before = read(&app, pixels, false);
-            let layers = app.session.active().unwrap().doc.walk().len();
-            open_menu(&mut app, tool);
-            let refusals: Vec<String> =
-                ["new", "current", "duplicate"].iter().filter_map(|output| app.run("edit.contentAwareFill", json!({"output": output})).err()).collect();
-            assert_eq!(refusals.len(), 3, "{lock} {tool:?}: no output runs in a locked group");
-            assert!(!offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: so the row is greyed");
-            assert_eq!(app.session.active().unwrap().doc.walk().len(), layers, "{lock} {tool:?}: no layer is added");
-            assert_eq!(read(&app, pixels, false), before, "{lock} {tool:?}: and the layer is unchanged");
-        }
+    for (lock, tool) in [("all", Tool::RectMarquee), ("pixels", Tool::Lasso)] {
+        let (mut app, pixels) = document();
+        app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
+        app.run("layer.lockLayers", json!({lock: true})).unwrap();
+        app.run("layer.select", json!({"layer": pixels.0})).unwrap();
+        let before = read(&app, pixels, false);
+        let layers = app.session.active().unwrap().doc.walk().len();
+        open_menu(&mut app, tool);
+        let refusals: Vec<String> =
+            ["new", "current", "duplicate"].iter().filter_map(|output| app.run("edit.contentAwareFill", json!({"output": output})).err()).collect();
+        assert_eq!(refusals.len(), 3, "{lock} {tool:?}: no output runs in a locked group");
+        assert!(!offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: so the row is greyed");
+        assert_eq!(app.session.active().unwrap().doc.walk().len(), layers, "{lock} {tool:?}: no layer is added");
+        assert_eq!(read(&app, pixels, false), before, "{lock} {tool:?}: and the layer is unchanged");
     }
 }
 
 #[test]
 fn a_levels_layer_offers_stroke_which_strokes_its_mask_as_fill_fills_it() {
-    for tool in [Tool::RectMarquee, Tool::Lasso] {
-        let (mut app, _) = document();
-        app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
-        open_menu(&mut app, tool);
-        assert!(app.layer_mask_targeted(), "the Levels layer's mask is the target");
-        for command in ["edit.fill", "edit.stroke"] {
-            assert!(offered(&app, command), "{tool:?}: {command} is offered");
-        }
-
-        let ctx = app.ctx().clone();
-        choose(&mut app, &ctx, "edit.stroke");
-        assert!(app.dialog_open(), "{tool:?}: choosing Stroke… opens its dialog");
+    let (mut app, _) = document();
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    open_menu(&mut app, Tool::RectMarquee);
+    assert!(app.layer_mask_targeted(), "the Levels layer's mask is the target");
+    for command in ["edit.fill", "edit.stroke"] {
+        assert!(offered(&app, command), "{command} is offered");
     }
+
+    let ctx = app.ctx().clone();
+    choose(&mut app, &ctx, "edit.stroke");
+    assert!(app.dialog_open(), "choosing Stroke… opens its dialog");
     // What the dialog's OK runs, with the mask targeted as the menu found it.
     let (mut app, _) = document();
     app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();

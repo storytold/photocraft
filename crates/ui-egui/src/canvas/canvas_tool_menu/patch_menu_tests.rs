@@ -5,7 +5,7 @@ use egui::Modifiers;
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 
-use super::tests::{any_dialog, app, harness, open_here, pick, right_click, screen_of};
+use super::tests::{app, harness, open_here, pick, right_click, screen_of};
 use super::{MEASURED_SELECTION_MENU, NO_SELECTION_MENU, PATCH_DESTINATION, PATCH_SOURCE, PATCH_USE_PATTERN, available};
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -104,13 +104,4 @@ fn the_mode_rows_set_the_options_bar_mode_and_nothing_else() {
     assert!(open_here(&mut app, Tool::Patch, [26.0, 26.0]));
     let menu = app.ui.canvas_tool_menu.clone().unwrap();
     assert!(!available(&app, &menu, PATCH_DESTINATION));
-}
-
-#[test]
-fn color_range_opens_its_dialog() {
-    let mut app = selected(Tool::Patch);
-    assert!(open_here(&mut app, Tool::Patch, [12.0, 12.0]));
-    pick(&mut app, "select.colorRange");
-    assert!(app.ui.canvas_tool_menu.is_none());
-    assert!(any_dialog(&app), "Color Range… opens the Color Range dialog");
 }

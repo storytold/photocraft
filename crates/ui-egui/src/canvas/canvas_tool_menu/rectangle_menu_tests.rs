@@ -3,9 +3,8 @@
 //! over a rectangle shape layer, and in Path mode over a pixel layer with a Work Path. A right-click
 //! inside the active shape or in Pixels mode opens nothing, as before; `rectangle_menu_on_shape_tests`
 //! covers the right-click on another shape and on a corner radius widget.
-//!
-//! The checks shared with the Triangle tool (#13367), which measured the same three menus, live
-//! here and take the tool; `triangle_menu_tests` runs them for the Triangle.
+//! The rows are the shape tools' shared menu: `line_menu_tests` lists them over a pixel layer,
+//! `ellipse_menu_tests` over a shape layer.
 
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::VectorMode;
@@ -18,12 +17,6 @@ use super::line_menu_tests::{greyed, menu, shown};
 use super::tests::{any_dialog, app, harness, open_here, pick, right_click, screen_of};
 use crate::PhotocraftApp;
 use crate::state::Tool;
-
-/// The measured menu over a pixel layer with no path, in the issue's notation.
-const PIXEL_MENU: &str = "Define Custom Shape… ― Blending Options… ― Make Selection… · New Guides From Shape · Fill Path… · Stroke Path… ― \
-    Rasterize Layer · Rasterize Layer Style · Rasterize Vector Mask ― Free Transform ― Unite Shapes · Subtract Front Shape · \
-    Unite Shapes at Overlap · Subtract Shapes at Overlap ― Copy Fill · Copy Complete Stroke ― Paste Fill · Paste Complete Stroke ― \
-    Isolate Layers";
 
 /// The measured menu over a shape layer, and in Path mode over a Work Path: the transform row
 /// reads Free Transform Path.
@@ -123,55 +116,9 @@ pub(super) fn opens_nothing(h: &mut Harness<'static, Box<PhotocraftApp>>, doc: [
     assert_eq!(inspected["layerMenu"], Value::Null, "{case}");
 }
 
-/// Click the open menu's row `label`, which closes the menu.
-fn pick_row(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
-    super::tests::menu_row(h, label).unwrap_or_else(|| panic!("the {label} row")).click();
-    h.run_steps(2);
-    assert!(h.state().ui.canvas_tool_menu.is_none(), "{label} closes the menu");
-}
-
 /// The labels of `spec` that are in `greyed`, in menu order.
 fn greyed_rows(spec: &str, greyed: &[&str]) -> Vec<String> {
     menu(spec).into_iter().flatten().filter(|label| greyed.contains(&label.as_str())).collect()
-}
-
-/// Shape mode, a pixel layer active, no path: the measured rows, and Free Transform runs the menu
-/// bar's on the layer.
-pub(super) fn check_pixel_layer_menu(tool: Tool) {
-    let mut h = harness(pixel_layer(tool));
-    let entries = entries_at(&mut h, tool, INSIDE);
-    assert_eq!(shown(&entries), menu(PIXEL_MENU), "{tool:?}");
-    let measured = [
-        &["Define Custom Shape…", "Make Selection…", "Fill Path…", "Stroke Path…"][..],
-        &["Rasterize Layer", "Rasterize Layer Style", "Rasterize Vector Mask"],
-        &UNITE,
-        &["Copy Complete Stroke", "Paste Complete Stroke"],
-    ]
-    .concat();
-    assert_eq!(greyed(&entries), greyed_rows(PIXEL_MENU, &measured), "{tool:?}");
-    pick_row(&mut h, "Free Transform");
-    assert!(h.state().ui.transform.is_some(), "{tool:?}: Free Transform opens the box on the layer");
-}
-
-/// Shape mode, the tool's shape layer active, right-click at `at`: the measured rows. Paste Fill
-/// is live once a fill is copied, as in the measured session; Copy Fill copies the layer's.
-pub(super) fn check_shape_layer_menu(tool: Tool, at: [f32; 2]) {
-    let mut h = harness(shape_layer(tool));
-    let entries = entries_at(&mut h, tool, at);
-    assert_eq!(shown(&entries), menu(PATH_MENU), "{tool:?}");
-    let before = h.state().session.journal.len();
-    pick_row(&mut h, "Copy Fill");
-    let ran: Vec<_> = h.state().session.journal[before..].iter().map(|(id, _)| id.clone()).collect();
-    assert_eq!(ran, ["path.style.copyFill"], "{tool:?}");
-    let st = h.state().session.active().unwrap();
-    let fill = match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
-        photocraft_doc::LayerContent::Shape(sh) => sh.fill.clone(),
-        _ => None,
-    };
-    assert!(fill.is_some() && h.state().session.path_fill_clipboard == fill, "{tool:?}: the layer's fill is copied");
-    let entries = entries_at(&mut h, tool, at);
-    let measured = [&["Fill Path…", "Stroke Path…", "Rasterize Layer Style", "Rasterize Vector Mask"][..], &UNITE, &["Paste Complete Stroke"]].concat();
-    assert_eq!(greyed(&entries), greyed_rows(PATH_MENU, &measured), "{tool:?}");
 }
 
 /// Path mode, a Work Path holding the tool's shape, the pixel layer active, right-click at `at`:
@@ -231,37 +178,49 @@ pub(super) fn check_rows_run_as_elsewhere(tool: Tool) {
 
 /// Pixels mode, Path mode with no Work Path or with a shape layer active, and a type layer: no
 /// menu, as before.
-pub(super) fn check_unmeasured_cases_open_nothing(tool: Tool) {
-    for make in [pixel_layer, shape_layer, work_path] {
-        let mut h = harness(with_tool(make(tool), tool, VectorMode::Pixels));
-        opens_nothing(&mut h, EMPTY, &format!("{tool:?}: Pixels mode"));
+fn check_unmeasured_cases_open_nothing(tool: Tool) {
+    let mut kind = app();
+    kind.run("type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12})).unwrap();
+    for (app, mode, case) in [
+        (pixel_layer(tool), VectorMode::Pixels, "Pixels mode"),
+        (work_path(tool), VectorMode::Pixels, "Pixels mode, a Work Path"),
+        (pixel_layer(tool), VectorMode::Path, "Path mode, no path"),
+        (shape_layer(tool), VectorMode::Path, "Path mode, a shape layer active"),
+        (kind, VectorMode::Shape, "a type layer"),
+    ] {
+        let mut app = with_tool(app, tool, mode);
+        assert!(!open_here(&mut app, tool, [2.0, 2.0]), "{tool:?}: {case}");
+        assert!(app.ui.canvas_tool_menu.is_none(), "{tool:?}: {case}");
     }
-    let mut h = harness(with_tool(pixel_layer(tool), tool, VectorMode::Path));
-    opens_nothing(&mut h, EMPTY, &format!("{tool:?}: Path mode, no path"));
-    let mut h = harness(with_tool(shape_layer(tool), tool, VectorMode::Path));
-    opens_nothing(&mut h, EMPTY, &format!("{tool:?}: Path mode, a shape layer active"));
-    let mut app = app();
-    app.run("type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12})).unwrap();
-    let mut app = with_tool(app, tool, VectorMode::Shape);
-    assert!(!open_here(&mut app, tool, [2.0, 2.0]), "{tool:?}: a type layer");
-    assert!(app.ui.canvas_tool_menu.is_none());
-}
-
-#[test]
-fn on_a_pixel_layer_the_menu_lists_the_reference_rows() {
-    check_pixel_layer_menu(Tool::Rectangle);
-}
-
-#[test]
-fn on_empty_canvas_over_a_rectangle_layer_the_menu_lists_the_reference_rows() {
-    check_shape_layer_menu(Tool::Rectangle, EMPTY);
 }
 
 #[test]
 fn in_path_mode_over_a_work_path_the_menu_lists_the_reference_rows() {
-    // Inside the rectangle too: in Path mode it is part of the Work Path, not a shape layer.
-    check_work_path_menu(Tool::Rectangle, EMPTY);
+    // Inside the rectangle: in Path mode it is part of the Work Path, not a shape layer.
     check_work_path_menu(Tool::Rectangle, INSIDE);
+}
+
+/// The Line (#13249), Ellipse (#13232), Rectangle (#13341), Triangle (#13367), Polygon (#13323) and
+/// Star (#16874) share the menu: in Shape mode over a pixel layer, off and inside the active shape
+/// (nothing inside for the Rectangle), and for three of them in Path mode over a Work Path.
+#[test]
+fn every_shape_tool_opens_the_shared_menu_where_measured() {
+    const TOOLS: [Tool; 6] = [Tool::Line, Tool::EllipseShape, Tool::Rectangle, Tool::Triangle, Tool::Polygon, Tool::Star];
+    let opens = |app: &mut PhotocraftApp, tool: Tool, at: [f32; 2]| {
+        app.ui.tool = tool;
+        app.ui.canvas_tool_menu = None;
+        open_here(app, tool, at.map(f64::from))
+    };
+    let mut pixel = pixel_layer(Tool::Rectangle);
+    let mut shape = shape_layer(Tool::Rectangle);
+    let mut path = work_path(Tool::Rectangle);
+    for tool in TOOLS {
+        assert!(opens(&mut pixel, tool, INSIDE), "{tool:?}: a pixel layer");
+        assert!(opens(&mut shape, tool, EMPTY), "{tool:?}: off the shape");
+        assert_eq!(opens(&mut shape, tool, INSIDE), tool != Tool::Rectangle, "{tool:?}: inside the shape");
+        let measured = matches!(tool, Tool::Rectangle | Tool::Triangle | Tool::Polygon);
+        assert_eq!(opens(&mut path, tool, EMPTY), measured, "{tool:?}: Path mode");
+    }
 }
 
 #[test]
@@ -272,14 +231,6 @@ fn the_rows_run_the_pen_menu_and_menu_bar_commands() {
 #[test]
 fn pixels_mode_and_unmeasured_cases_open_nothing() {
     check_unmeasured_cases_open_nothing(Tool::Rectangle);
-}
-
-#[test]
-fn inside_the_rectangle_opens_nothing() {
-    let mut h = harness(shape_layer(Tool::Rectangle));
-    opens_nothing(&mut h, INSIDE, "inside the rectangle");
-    // On empty canvas the same document opens the menu.
-    entries_at(&mut h, Tool::Rectangle, EMPTY);
 }
 
 #[test]

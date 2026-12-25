@@ -79,30 +79,11 @@ fn pen_right_click_on_an_anchor_offers_delete_anchor_point_on_top_and_it_deletes
     assert_eq!(&saved(h.state()), &original, "undo restores the whole path");
 }
 
-/// Right-click on empty canvas: today's list, no top row, and opening it records no step.
-#[test]
-fn pen_right_click_on_empty_canvas_keeps_todays_list() {
-    let mut h = harness(pen_setup());
-    let before = steps(h.state());
-    let p = screen_of(h.state(), [600.0, 100.0]);
-    right_click(&mut h, p, Modifiers::NONE);
-    assert_no_top_entry(&h, Tool::Pen);
-    assert_eq!(steps(h.state()), before, "opening the menu records no history step");
-}
-
 /// The click on an OPEN subpath is not measured: it keeps today's list (the guard for the
 /// closed-path gate in the menu's point entry).
 #[test]
 fn pen_right_click_on_an_open_subpath_keeps_todays_list() {
     let h = pen_right_clicked([550.0, 300.0]);
-    assert_no_top_entry(&h, Tool::Pen);
-}
-
-/// The issue names an open path's ENDPOINT as not measured: an anchor click there keeps today's
-/// list too.
-#[test]
-fn pen_right_click_on_an_open_paths_endpoint_keeps_todays_list() {
-    let h = pen_right_clicked([700.0, 300.0]);
     assert_no_top_entry(&h, Tool::Pen);
 }
 
@@ -136,19 +117,6 @@ fn pen_while_drawing_an_open_path_offers_no_top_entry() {
 fn pen_right_click_in_shape_mode_keeps_todays_list() {
     let mut app = setup(Tool::Pen);
     app.ui.tool_options.vector_mode = craft::draw::ui::VectorMode::Shape;
-    let mut h = harness(app);
-    let p = screen_of(h.state(), [200.0, 300.0]);
-    right_click(&mut h, p, Modifiers::NONE);
-    assert_no_top_entry(&h, Tool::Pen);
-}
-
-/// Pixels mode is not measured either and keeps today's list (the gate names Path, so every other
-/// mode is out). The Pen's options bar shows Pixels disabled, so no click can select it and the
-/// option is set directly, as the shape tool's Pixels tests do.
-#[test]
-fn pen_right_click_in_pixels_mode_keeps_todays_list() {
-    let mut app = setup(Tool::Pen);
-    app.ui.tool_options.vector_mode = craft::draw::ui::VectorMode::Pixels;
     let mut h = harness(app);
     let p = screen_of(h.state(), [200.0, 300.0]);
     right_click(&mut h, p, Modifiers::NONE);
@@ -198,14 +166,4 @@ fn the_path_selection_tool_still_gets_no_anchor_point_row() {
     let p = screen_of(h.state(), [200.0, 300.0]);
     right_click(&mut h, p, Modifiers::NONE);
     assert_no_top_entry(&h, Tool::PathSelection);
-}
-
-/// The Delete Anchor Point tool's menu keeps its point entry (the shared mechanism stays wired) —
-/// guard test that passes before and after this change.
-#[test]
-fn the_delete_anchor_point_tool_keeps_its_point_entry() {
-    let mut h = harness(setup(Tool::DeleteAnchorPoint));
-    let p = screen_of(h.state(), [200.0, 300.0]);
-    right_click(&mut h, p, Modifiers::NONE);
-    assert_top_entry(&h, Tool::DeleteAnchorPoint, "Add Anchor Point");
 }

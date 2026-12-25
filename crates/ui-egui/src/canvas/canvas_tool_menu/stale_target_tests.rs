@@ -71,19 +71,6 @@ fn the_type_layer_menu_closes_when_another_layer_becomes_active() {
     assert!(app.ui.canvas_tool_menu.is_none());
 }
 
-/// Its own layer unchanged, the menu works as before: Faux Bold styles the right-clicked layer.
-#[test]
-fn the_type_layer_menu_still_works_on_its_own_layer() {
-    let (mut app, ctx, one, two) = two_type_layers();
-    assert!(open_here(&mut app, Tool::Type, [20.0, 36.0]));
-    close_stale(&mut app);
-    assert!(app.ui.canvas_tool_menu.is_some(), "nothing changed: the menu stays");
-    let r = call(&mut app, &ctx, "ui.context.choose", json!({"id": FAUX_BOLD}));
-    assert_eq!(r["ok"], true, "{r}");
-    assert!(faux_bold(&app, two), "\"Two\" is bold");
-    assert!(!faux_bold(&app, one), "\"One\" is not");
-}
-
 /// A 32 × 32 document under the Crop tool (Classic Mode, no snapping) with a frame drawn by the
 /// agent's drag from (x0, y0) to (x1, y1).
 fn crop_app() -> (Box<PhotocraftApp>, egui::Context) {

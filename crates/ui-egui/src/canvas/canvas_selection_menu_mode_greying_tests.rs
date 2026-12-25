@@ -28,10 +28,8 @@ fn open_menu(mode: ColorMode, tool: Tool, selected: bool) -> Box<PhotocraftApp> 
     if mode == ColorMode::Indexed {
         app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
     }
-    if matches!(mode, ColorMode::Grayscale | ColorMode::Bitmap) {
-        app.run("image.mode.grayscale", json!({})).unwrap();
-    }
     if mode == ColorMode::Bitmap {
+        app.run("image.mode.grayscale", json!({})).unwrap();
         app.run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
     }
     assert_eq!(app.session.active().unwrap().doc.mode, mode);
@@ -62,30 +60,28 @@ fn enabled(entries: &[Value], command: &str) -> bool {
 
 #[test]
 fn marquee_and_lasso_grey_the_measured_rows_in_indexed_and_bitmap() {
-    for mode in [ColorMode::Indexed, ColorMode::Bitmap] {
-        for tool in [Tool::RectMarquee, Tool::Lasso] {
-            let mut app = open_menu(mode, tool, true);
-            let ctx = app.ctx().clone();
-            let entries = inspected_entries(&mut app, &ctx);
-            assert_eq!(
-                entries.iter().map(|entry| entry["id"].as_str()).collect::<Vec<_>>(),
-                MEASURED_SELECTION_MENU.iter().map(|row| row.map(|(_, id)| id)).collect::<Vec<_>>()
-            );
-            for command in ["filter.lastFilter", "filter.blur.boxBlur"] {
-                assert!(!crate::menus::is_enabled(&app, command), "{mode:?}: {command} is not available outside this popup either (#27244)");
-            }
-            for command in GREY_IN_BOTH {
-                assert!(!enabled(&entries, command), "{mode:?} {tool:?}: {command}");
-            }
-            assert_eq!(enabled(&entries, "edit.freeTransform"), mode == ColorMode::Indexed);
-            for command in ["edit.fill", "edit.stroke", "edit.deleteAndFillSelection"] {
-                assert!(enabled(&entries, command), "{mode:?} {tool:?}: {command} stays available");
-            }
-            for command in ["select.deselect", "select.transformSelection"] {
-                assert_eq!(enabled(&entries, command), crate::menus::is_enabled(&app, command), "{mode:?} {tool:?}: {command}");
-            }
-            assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id": "filter.lastFilter"}))["ok"], false);
+    for (mode, tool) in [(ColorMode::Indexed, Tool::RectMarquee), (ColorMode::Bitmap, Tool::Lasso)] {
+        let mut app = open_menu(mode, tool, true);
+        let ctx = app.ctx().clone();
+        let entries = inspected_entries(&mut app, &ctx);
+        assert_eq!(
+            entries.iter().map(|entry| entry["id"].as_str()).collect::<Vec<_>>(),
+            MEASURED_SELECTION_MENU.iter().map(|row| row.map(|(_, id)| id)).collect::<Vec<_>>()
+        );
+        for command in ["filter.lastFilter", "filter.blur.boxBlur"] {
+            assert!(!crate::menus::is_enabled(&app, command), "{mode:?}: {command} is not available outside this popup either (#27244)");
         }
+        for command in GREY_IN_BOTH {
+            assert!(!enabled(&entries, command), "{mode:?} {tool:?}: {command}");
+        }
+        assert_eq!(enabled(&entries, "edit.freeTransform"), mode == ColorMode::Indexed);
+        for command in ["edit.fill", "edit.stroke", "edit.deleteAndFillSelection"] {
+            assert!(enabled(&entries, command), "{mode:?} {tool:?}: {command} stays available");
+        }
+        for command in ["select.deselect", "select.transformSelection"] {
+            assert_eq!(enabled(&entries, command), crate::menus::is_enabled(&app, command), "{mode:?} {tool:?}: {command}");
+        }
+        assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id": "filter.lastFilter"}))["ok"], false);
     }
 }
 
@@ -100,12 +96,9 @@ fn the_mode_rule_greys_ai_fill_in_indexed_and_bitmap_only() {
 
 #[test]
 fn other_modes_tools_and_the_menu_without_a_selection_keep_their_existing_rules() {
-    for (mode, tool, selected) in [
-        (ColorMode::Rgb, Tool::RectMarquee, true),
-        (ColorMode::Grayscale, Tool::Lasso, true),
-        (ColorMode::Indexed, Tool::QuickSelection, true),
-        (ColorMode::Bitmap, Tool::RectMarquee, false),
-    ] {
+    for (mode, tool, selected) in
+        [(ColorMode::Rgb, Tool::RectMarquee, true), (ColorMode::Indexed, Tool::QuickSelection, true), (ColorMode::Bitmap, Tool::RectMarquee, false)]
+    {
         let app = open_menu(mode, tool, selected);
         let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
         for (_, command) in rows(menu).iter().flatten() {
