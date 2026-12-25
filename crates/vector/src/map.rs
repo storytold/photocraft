@@ -119,7 +119,9 @@ fn off_segment(p: Point, a: Point, b: Point) -> f64 {
     }
 }
 
-const PROBES: [f64; 3] = [0.25, 0.5, 0.75];
+// A four-cell mesh can bend between grid lines while leaving every quarter
+// point on the chord. Check those points first, then the middle of each gap.
+const PROBES: [f64; 7] = [0.25, 0.5, 0.75, 0.125, 0.375, 0.625, 0.875];
 
 fn map_segment(seg: &[Point; 4], f: &impl Fn(Point) -> Point, tol: f64, depth: u32) -> Vec<[Point; 4]> {
     // Keep a straight segment if its mapped probes stay near the chord.
@@ -132,7 +134,9 @@ fn map_segment(seg: &[Point; 4], f: &impl Fn(Point) -> Point, tol: f64, depth: u
         // The chord is not a good fit: use an evenly parametrized cubic, then split.
         let line = [seg[0], lerp(seg[0], seg[3], 1.0 / 3.0), lerp(seg[0], seg[3], 2.0 / 3.0), seg[3]];
         let mut out = Vec::new();
-        split_mapped(&line, f, tol, depth, &mut out);
+        // A local bend can peak between probes. Keep half the tolerance
+        // in reserve when fitting the newly curved line.
+        split_mapped(&line, f, tol * 0.5, depth, &mut out);
         return out;
     }
     let mut out = Vec::new();
@@ -191,6 +195,31 @@ mod tests {
                 assert!((extreme - expected).abs() < 0.01, "direction ({dx}, {dy}), sign {sign}: {extreme}");
                 assert_eq!(mapped.subpaths[0].knots[0].anchor, fold(Point::new(0.0, 0.0)));
                 assert!(!mapped.subpaths[0].closed);
+            }
+        }
+    }
+
+    #[test]
+    fn map_path_keeps_a_bend_inside_a_single_warp_cell() {
+        let path = Path::new(vec![Subpath::polyline(&[(0.0, 0.0), (120.0, 0.0)])]);
+        // Bend just one cell of a four-column mesh. All five grid anchors
+        // still lie on the original line.
+        for column in 0..4 {
+            let mut mesh = photocraft_geom::warp::BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 4, 1);
+            mesh.points[3 * column + 1][1] -= 24.0;
+            let warp = |p: Point| {
+                let [x, y] = mesh.eval(p.x / 120.0, p.y / 120.0);
+                Point::new(x, y)
+            };
+            let mapped = map_path(&path, warp, 0.1);
+            let segments = mapped.subpaths[0].segments();
+            assert!(segments.len() > 1, "lost the bend in column {column}");
+            for segment in segments {
+                for i in 0..=32 {
+                    let q = eval(&segment, f64::from(i) / 32.0);
+                    let expected = warp(Point::new(q.x, 0.0));
+                    assert!((q.y - expected.y).abs() <= 0.1, "column {column}, {q:?} vs {expected:?}");
+                }
             }
         }
     }
