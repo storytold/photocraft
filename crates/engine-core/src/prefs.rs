@@ -2835,6 +2835,12 @@ impl Session {
     /// linearity, the transform and layer-effect cache budgets and the text engine's
     /// missing-glyph protection.
     pub fn apply_prefs(&mut self) {
+        // Recovery autosave needs background saving (#25906). The final pair is checked here, after a load or a whole
+        // `prefs.set` batch, so turning both on together works whichever key comes first.
+        let files = &self.prefs().file_handling;
+        if !files.save_in_background && files.autosave {
+            self.prefs.edit(|p| p.file_handling.autosave = false);
+        }
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
         let scratch = crate::scratch::Settings::of(self.prefs());
         crate::scratch::configure(&scratch);
@@ -2900,6 +2906,10 @@ mod raw_defaults_resolution_tests;
 #[cfg(test)]
 #[path = "prefs/raw_defaults_space_default_tests.rs"]
 mod raw_defaults_space_default_tests;
+
+#[cfg(test)]
+#[path = "prefs/recovery_coupling_tests.rs"]
+mod recovery_coupling_tests;
 
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
