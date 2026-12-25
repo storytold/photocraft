@@ -1435,7 +1435,7 @@ fn selected_tool_explicit_eraser_survives_exit_during_temporary_switches() {
             app.stylus.tool_before_eraser = Some(Tool::Zoom);
             app.ui.tool = Tool::Eraser;
             if spring {
-                crate::spring_tools::pressed(&mut app, 'E', Tool::Zoom, true, 0.0);
+                crate::spring_tools::pressed(&mut app, 'E', Tool::Zoom, Tool::Zoom, true, 0.0);
             }
             if menu {
                 crate::menus::invoke(&mut app, &egui::Context::default(), "tools.select.eraser", json!({})).unwrap();
@@ -1460,7 +1460,7 @@ fn selected_tool_excludes_temporary_switches() {
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     app.ui.tool = Tool::Zoom;
-    crate::spring_tools::pressed(&mut app, 'Z', Tool::Brush, true, 0.0);
+    crate::spring_tools::pressed(&mut app, 'Z', Tool::Brush, Tool::Brush, true, 0.0);
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     assert_eq!(stored(&store)["selectedTool"], json!("Brush"));

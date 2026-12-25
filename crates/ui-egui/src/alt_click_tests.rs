@@ -259,6 +259,7 @@ fn mixer_raw_drag_commits_live_pixels_before_a_spring_tool_returns() {
                 up: None,
                 used: true,
                 released: true,
+                commits_pencil_normal: false,
             });
         }
         let end = screen(&h, 80.0, 50.0);

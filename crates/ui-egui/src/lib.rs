@@ -905,8 +905,8 @@ pub struct PhotocraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// Close, Revert or Exit parked behind the unsaved-changes prompt (see `discard_ui`).
     pub(crate) discard: Option<discard_ui::Prompt>,
-    /// Original active document while an answered close resumes; outer None means no override.
-    pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
+    /// The active document and tool the request found, while an answered or saved close resumes; None means no override.
+    pub(crate) close_request_active: Option<discard_ui::CloseOrigin>,
     /// Set while the document tab's menu runs Close All or Close Others, which go through the documents in another
     /// order than the File menu's (see `discard_ui`).
     pub(crate) close_from_tab_menu: bool,
