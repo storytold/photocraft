@@ -1,6 +1,6 @@
 //! #27178: with every ink of an 8-bit Multichannel document targeted, the Pencil and the Brush write the grey of
 //! their colour into each ink channel, which stores ink density: black is full ink and white is bare paper. One
-//! targeted ink and 16-bit documents were not measured and take the stroke as before.
+//! targeted ink alone and 16-bit documents follow the same rule (#28466).
 
 use serde_json::{Value, json};
 
@@ -114,21 +114,21 @@ fn the_live_stroke_shows_every_ink_as_the_release_commits_it() {
 }
 
 #[test]
-fn one_targeted_ink_takes_the_stroke_as_before() {
+fn one_targeted_ink_alone_takes_the_stroke() {
     for cmd in ["paint.pencil", "paint.stroke"] {
         let mut s = session_in("rgb", 8, "#808080");
         s.execute("channel.target", json!({"channel": {"alpha": 1}})).unwrap();
         let before = active_tones(&s);
         s.execute(cmd, stroke("#ffffff", json!({}))).unwrap();
-        assert_eq!(active_tones(&s), [before[0], 0, before[2]], "{cmd}");
+        assert_eq!(active_tones(&s), [before[0], 255, before[2]], "{cmd}");
     }
 }
 
 #[test]
-fn a_16_bit_document_takes_the_stroke_as_before() {
+fn a_16_bit_document_takes_the_stroke_too() {
     let mut s = session_in("rgb", 16, "#808080");
     s.execute("paint.pencil", stroke("#ffffff", json!({}))).unwrap();
-    assert_eq!(active_tones(&s), [0; 3]);
+    assert_eq!(active_tones(&s), [255; 3]);
 }
 
 #[test]
