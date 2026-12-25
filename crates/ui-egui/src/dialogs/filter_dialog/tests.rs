@@ -2112,7 +2112,7 @@ fn replace_color_eyedropper_samples_the_image() {
     assert!(crate::dialogs::canvas_input::armed(&app).is_some());
     assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, egui::Modifiers::NONE));
     assert_eq!(fields_of(&app, id).color("color"), Some([0.0, 1.0, 0.0]));
-    // #4457: where it was picked, for Localized Color Clusters.
+    // #4457: where it was picked, kept in `points` (it plays no part in Localized Color Clusters, #26049).
     assert_eq!(field_json(&app, id, "points"), json!([[4.0, 4.0]]));
     // Off-image: the click is consumed, nothing changes and the eyedropper stays armed.
     assert!(color_eyedropper_sample(&mut app, -1.0, 4.0, egui::Modifiers::NONE));
@@ -2223,33 +2223,36 @@ fn replace_color_result_swatch_sets_the_sliders() {
     assert_eq!(fields_of(h.state(), id).number("lightness"), Some(10.0));
 }
 
-/// #4457: Localized Color Clusters and its Range, as in Photoshop's dialog; the sampled point
-/// and both settings reach the command.
+/// #4457, #26049: Localized Color Clusters as in the reference application's dialog, which has no Range control; the
+/// sampled point and the setting reach the command, and the colour changes wherever it matches, far from the point too.
 #[test]
 fn replace_color_localized_color_clusters() {
-    // Left half red, right half red too: localized on the left point, the right half stays.
+    // All red: localized on the left point, the far right changes as the left does.
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 40, "height": 10, "background": "#ff0000"})).unwrap();
     let mut app = PhotocraftApp::new(s, crate::Services::default());
+    let spec = photocraft_engine::commands::find(REPLACE_COLOR).unwrap().params;
+    let rows = params(&mut app, REPLACE_COLOR, spec);
+    assert!(rows.iter().any(|row| row.key == "localized"), "the dialog has Localized Color Clusters");
+    assert!(rows.iter().all(|row| row.key != "range"), "the dialog has no Range control");
     let id = open(&mut app, REPLACE_COLOR).unwrap();
     passes(&mut app, 2);
     assert!(color_eyedropper_sample(&mut app, 2.0, 5.0, egui::Modifiers::NONE));
     set(&mut app, id, "localized", json!(true));
-    set(&mut app, id, "range", json!(10));
     set(&mut app, id, "hue", json!(120));
     let fields = fields_of(&app, id);
     assert_eq!(fields.text(rows::SAMPLE_TOOL), Some("sample"));
     let params = command_params(REPLACE_COLOR, &fields);
     assert!(params.get(rows::SAMPLE_TOOL).is_none(), "the armed eyedropper is dialog state");
     assert_eq!((params["localized"].clone(), params["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
-    // OK applies the localized hue shift only near (2, 5).
+    // OK applies the hue shift near (2, 5) and far from it alike.
     let before = history(&app);
     assert!(ok(&mut app, id));
     assert_eq!(history(&app), before + 1);
     let doc = &app.session.active().unwrap().doc;
     let px = |x: i32| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(x, 5, x + 1, 6));
     assert!(px(2)[1] > 0.5, "near the point: shifted to green {:?}", px(2));
-    assert!(px(38)[0] > 0.9 && px(38)[1] < 0.1, "far away: still red {:?}", px(38));
+    assert!(px(38)[1] > 0.5, "far away: shifted to green too {:?}", px(38));
 }
 
 #[test]
