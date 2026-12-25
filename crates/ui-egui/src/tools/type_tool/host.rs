@@ -4,7 +4,8 @@ use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
 use craft::text::ui::editor::{
-    CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement, TextSelection,
+    AltDeleteKeys, CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement, TextSelection,
+    word_boundary,
 };
 use photocraft_doc::LayerId;
 use photocraft_doc::text::ParagraphStyle;
@@ -217,6 +218,20 @@ fn next_word_start(text: &str, offset: usize) -> Option<usize> {
     Some(offset + suffix.chars().count() + 1)
 }
 
+/// The characters a word delete takes from the caret at `at` to the word stop at `stop`: a paragraph break is a stop of
+/// its own, so the delete ends before one, or takes only the break the caret is beside.
+fn word_delete_range(text: &str, at: usize, stop: usize) -> Range<usize> {
+    let is_break = |c: char| matches!(c, '\n' | '\r');
+    let (before, after) = text.split_at(byte_of(text, at));
+    if stop > at {
+        let to_break = after.chars().position(is_break).map_or(stop, |n| at + n.max(1));
+        at..stop.min(to_break)
+    } else {
+        let to_break = before.chars().rev().position(is_break).map_or(stop, |n| at - n.max(1));
+        stop.max(to_break)..at
+    }
+}
+
 /// Whether this line contains a complete nonempty paragraph, including in clipped or wrapped text.
 fn whole_paragraph_line(text: &str, range: &Range<usize>) -> bool {
     !range.is_empty()
@@ -228,6 +243,22 @@ impl TabKeys for LayerHost<'_> {
     fn tab(&mut self, _: TextSelection, _: bool) -> Option<TextSelection> {
         // Use the editor's default text actions: Tab inserts a character and Shift+Tab does nothing.
         None
+    }
+}
+
+impl AltDeleteKeys for LayerHost<'_> {
+    fn alt_delete(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        let at = selection.caret;
+        // With text selected the keys do nothing here.
+        if !selection.range().is_empty() {
+            return None;
+        }
+        let stop = self.caret_stop(at, CaretStop::Word, forward).unwrap_or_else(|| word_boundary(self.text(), at, forward));
+        let range = word_delete_range(self.text(), at, stop);
+        if range.is_empty() {
+            return None;
+        }
+        self.replace(range, "", EditKind::Deleted).map(|done| done.selection)
     }
 }
 
@@ -243,6 +274,11 @@ impl TextEditorHost for LayerHost<'_> {
 
     fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
         Some(self)
+    }
+
+    fn alt_delete_keys(&mut self) -> Option<&mut dyn AltDeleteKeys> {
+        // On the Mac they stay the shared editor's word deletes.
+        if self.app.ctx().os() == egui::os::OperatingSystem::Mac { None } else { Some(self) }
     }
 
     fn text(&self) -> &str {
@@ -514,6 +550,10 @@ pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
 #[cfg(test)]
 #[path = "leading_baseline_step_tests.rs"]
 mod leading_baseline_step_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "alt_delete_word_tests.rs"]
+mod alt_delete_word_tests;
 
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_right_word_tests.rs"]
