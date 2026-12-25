@@ -158,6 +158,8 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     // runs outside the codec, which keeps that operand to itself. A new edit starts from the stored value.
     let edit_start_id = ui.scope_id().with(("feather-edit-start", tool));
     let edit_start = ui.data(|data| data.get_temp::<f64>(edit_start_id)).unwrap_or(value);
+    // Dragging the marquees' label moves the value 1 px per point (#27212). The lassos' was not measured and keeps 0.1 px.
+    let scrub = if matches!(app.ui.tool, Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso) { 0.1 } else { 1.0 };
     let shown = Field::new(caption.clone())
         .side(SideLabel::new().scrub(true))
         .id_salt(("feather", tool))
@@ -166,6 +168,7 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
             NumberField::new(caption.clone(), Bind::given(Some(value)))
                 .range(0.0..=1000.0)
                 .step(0.1)
+                .scrub_step(scrub)
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
                 .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(feather_fallback(reader.clone(), other, edit_start)))
@@ -729,6 +732,10 @@ mod marquee_ratio_range_tests;
 #[cfg(test)]
 #[path = "../../marquee_feather_other_separator_tests.rs"]
 mod feather_other_separator_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_feather_label_drag_tests.rs"]
+mod feather_label_drag_tests;
 
 #[cfg(test)]
 #[path = "../../selection_brush_options_tests.rs"]
