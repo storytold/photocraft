@@ -348,6 +348,8 @@ impl PhotocraftApp {
         // A close here follows the layout as it is now, also when an earlier request of the same control drain,
         // or an earlier step of an action, rearranged the windows without a sync in between.
         self.refresh_neighbour_closes();
+        // The open Type Mask, which the command may undo as a whole (#33252).
+        let mask = crate::type_tool::open_mask(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
@@ -398,6 +400,7 @@ impl PhotocraftApp {
         if r.is_ok() {
             crate::type_tool::remember_history_step(self);
         }
+        crate::type_tool::end_undone_mask(self, mask);
         r
     }
 
