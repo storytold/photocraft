@@ -906,7 +906,14 @@ impl BrushContext {
             // Only a plain round dual tip was measured (#17315); Flip, Count with Both Axes and other
             // tip shapes keep the previous combine.
             let measured = matches!(db.tip, TipShape::Round) && db.roundness >= 1.0 && !db.flip && !(db.both_axes && db.count > 1);
-            m = if measured { dual_combine(db.mode, m, dv) } else { mask_combine(db.mode, m, dv, 1.0) };
+            let combine = |v: f32| if measured { dual_combine(db.mode, v, dv) } else { mask_combine(db.mode, v, dv, 1.0) };
+            m = if b.aliased {
+                // The Pencil paints a pixel or leaves it (#33045): the two tips' shapes are cut together at
+                // half coverage. `m` holds only the stroke's strength here, which a painted pixel keeps.
+                if combine(1.0) >= 0.5 { m } else { 0.0 }
+            } else {
+                combine(m)
+            };
         }
         if self.texture.is_some() && !b.texture.each_tip {
             m = texture_combine_for_tip(
