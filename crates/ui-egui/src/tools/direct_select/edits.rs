@@ -194,8 +194,6 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     if app.ui.direct_selection.target != target || app.ui.direct_selection.anchors != anchors {
         app.nudge_bundle.reset();
     }
-    // Picking something on a shape path Escape put away brings it back (#33102).
-    app.ui.put_away_shape = app.ui.put_away_shape.filter(|(_, layer)| target != Some(PathRef::Layer(*layer)));
     let ds = &mut app.ui.direct_selection;
     let editing = ds.editing.take();
     let editing_mods = ds.editing_mods;

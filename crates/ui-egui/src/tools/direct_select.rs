@@ -295,14 +295,16 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
 }
 
 /// The active shape layer whose path Escape put away with Add Anchor Point (#33102): the tool neither shows nor edits
-/// it until another tool, layer, document or path is chosen, or ⌘/Ctrl selects something on it.
+/// it until another tool, layer, document or path is chosen, or something on it is picked, which ⌘/Ctrl (Direct
+/// Selection while held, so it shows the path) can do.
 pub(crate) fn escape_put_away_shape(app: &PhotocraftApp) -> Option<u64> {
     (app.ui.tool == Tool::AddAnchorPoint).then(|| put_away_target(app)).flatten()
 }
 
-/// The layer of `put_away_shape` while it is still the active shape layer and no path is selected in the Paths panel.
+/// The layer of `put_away_shape` while it is still the active shape layer, with nothing picked on it and no path
+/// selected in the Paths panel.
 fn put_away_target(app: &PhotocraftApp) -> Option<u64> {
-    let (doc, layer) = app.ui.put_away_shape?;
+    let (doc, layer) = app.ui.put_away_shape.filter(|(_, layer)| app.ui.direct_selection.target != Some(PathRef::Layer(*layer)))?;
     let st = app.session.active().filter(|st| st.doc.id == doc && app.ui.selected_path.is_none())?;
     let active = st.active_layer.filter(|id| id.0 == layer).and_then(|id| st.doc.layer(id))?;
     matches!(active.content, LayerContent::Shape(_)).then_some(layer)
