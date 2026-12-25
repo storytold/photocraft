@@ -306,6 +306,12 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
     ONE_LAYER_DISTORTS.contains(&id) && photocraft_engine::distort_cmds::several_layers_selected(doc, selected)
 }
 
+/// Rename Layer… is greyed in Indexed and Bitmap documents, and while the Background is the one selected layer (#30552).
+/// The Background selected together with other layers isn't measured and keeps the entry.
+fn rename_blocks(doc: &Document, selected: &[LayerId]) -> bool {
+    matches!(doc.mode, photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap) || matches!(selected, [one] if doc.is_background(*one))
+}
+
 /// Free Transform, every Transform submenu item (Again too), Puppet Warp and Perspective Warp are
 /// greyed while the one active layer is a hidden pixel layer or smart object, as the reference greys
 /// the whole Transform submenu there (#25398, #28115): they would open a box on, or transform, a
@@ -485,6 +491,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
     if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+        return true;
+    }
+    if id == "layer.renameLayer" && rename_blocks(&st.doc, st.selected_layers()) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -997,3 +1006,7 @@ mod transform_position_locked_pixel_layer_tests;
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
 mod combine_shapes_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "rename_background_tests.rs"]
+mod rename_background_tests;
