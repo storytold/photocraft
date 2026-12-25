@@ -1,7 +1,8 @@
 //! Filter › Render › Flame…, Picture Frame… and Tree…: procedural renderers
 //! (`photocraft_algo::render2`). They draw onto the active pixel layer (or a
-//! new layer with `newLayer: true`, or when the active layer has no pixels),
-//! inside the selection, in any colour mode and depth, as one undo step.
+//! new layer with `newLayer: true`, or when the active layer has no pixels;
+//! a type layer refuses, [`TYPE_LAYER`]), inside the selection, in any colour
+//! mode and depth, as one undo step.
 //! Results report what was drawn (`layer`, `bounds`, `primitives`) so agents
 //! can verify them without screenshots.
 
@@ -13,6 +14,9 @@ use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
+
+/// Why Flame, Picture Frame and Tree refuse a type layer without `newLayer: true` (#30315, #31611, #32291).
+pub const TYPE_LAYER: &str = "this filter can't draw on a type layer until the layer is rasterized";
 
 /// `[r, g, b(, a)]` (0–1) or `#rrggbb` → `[r, g, b, a]`.
 fn parse_colour(v: &Value) -> Option<[f32; 4]> {
@@ -106,8 +110,13 @@ fn draw(s: &mut Session, label: &str, p: &Value, prims: Vec<Prim>, extra: Value)
     let count = prims.len();
     let (layer, created, used) = s.edit(label, |doc, active| {
         let id = target.or(*active);
-        let raster = id.and_then(|i| doc.layer(i)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
-        let (id, created) = if want_new || !raster {
+        let content = id.and_then(|i| doc.layer(i)).map(|l| &l.content);
+        // Only the layer's own pixels need rasterizing. A targeted mask or channel was not measured and works as before.
+        let pixels = !crate::commands::is_mask_target(p) && !crate::channel_cmds::is_channel_target(p);
+        if !want_new && pixels && matches!(content, Some(LayerContent::Text(_))) {
+            return Err(EngineError::Other(TYPE_LAYER.into()));
+        }
+        let (id, created) = if want_new || !matches!(content, Some(LayerContent::Raster(_))) {
             let l = Layer::new(label.trim_end_matches('…'), LayerContent::Raster(Surface::new(doc.pixel_format())));
             let nid = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
             *active = Some(nid);
@@ -316,6 +325,30 @@ mod tests {
         let right = px.as_chunks::<4>().0.iter().enumerate().filter(|(i, p)| i % 160 >= 81 && p[3] > 0.0).count();
         assert_eq!(right, 0, "nothing drawn outside the selection");
         assert!(opaque(&s) > 50);
+    }
+
+    #[test]
+    fn a_type_layer_refuses_and_other_layers_without_pixels_get_a_new_one() {
+        for id in ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"] {
+            let mut s = session(8);
+            s.execute("type.create", json!({"text": "Hello", "x": 10, "y": 60})).unwrap();
+            let text = s.active().unwrap().active_layer.unwrap().0;
+            let state = |s: &Session| (s.active().unwrap().doc.layers.len(), s.active().unwrap().history.entries().len());
+            let before = state(&s);
+            for params in [json!({}), json!({"layer": text})] {
+                assert_eq!(s.execute(id, params).unwrap_err().to_string(), TYPE_LAYER, "{id}");
+            }
+            assert_eq!(state(&s), before, "{id}: no layer and no step");
+            assert_eq!(s.execute(id, json!({"newLayer": true})).unwrap()["newLayer"], json!(true), "{id}");
+            assert_eq!(state(&s).0, before.0 + 1, "{id}");
+
+            s.execute("layer.newFillLayer.solidColor", json!({"color": "#808080"})).unwrap();
+            assert_eq!(s.execute(id, json!({})).unwrap()["newLayer"], json!(true), "{id}: a fill layer gets a new layer as before");
+
+            s.execute("layer.layerMask.revealAll", json!({"layer": text})).unwrap();
+            let masked = s.execute(id, json!({"layer": text, "target": "mask"})).err().map(|e| e.to_string());
+            assert_ne!(masked.as_deref(), Some(TYPE_LAYER), "{id}: the mask of a type layer has pixels");
+        }
     }
 
     #[test]
