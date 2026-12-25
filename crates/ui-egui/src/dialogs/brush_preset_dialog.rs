@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::params;
+use crate::state::Tool;
 use crate::theme::Tokens;
 
 use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_name_fits, fit_brush_name};
@@ -105,6 +106,25 @@ fn taken<'a>(names: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
     names.into_iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
 }
 
+/// Whether the dialog offers Include Color with `tool` (#28229). The reference application has it for the Brush, the
+/// Pencil and the Mixer Brush and not for the tools listed here. The remaining tools were not measured: they keep it.
+fn offers_color(tool: Tool) -> bool {
+    !matches!(
+        tool,
+        Tool::Eraser
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+    )
+}
+
 fn preset_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
 }
@@ -114,6 +134,7 @@ fn preset_names(app: &PhotocraftApp) -> Vec<String> {
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
     let tools = &app.session.tools;
     let names = preset_names(app);
+    let with_color = offers_color(app.ui.tool);
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
     // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
     // ahead of the tool's brush by a frame.
@@ -128,14 +149,18 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
         let why = problem(&names, &typed);
         let tip = shown.clone();
         // As the reference leaves the boxes (#19843): Capture Brush Size off, Include Tool Settings on.
-        let rows = vec![
+        let mut rows = vec![
             Param::custom("tip", tl!("Tip"), move |ui, _fields, _cx| tip_row(ui, &tip)),
             Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_utf16_units(BRUSH_NAME_MAX_UTF16_UNITS),
             Param::new("captureSize", tl!("Capture Brush Size in Preset"), ParamKind::bool(false)),
             Param::new("toolSettings", tl!("Include Tool Settings"), ParamKind::bool(true)),
-            // Include Color belongs to the tool settings: only with them, as in Photoshop.
-            Param::new("color", tl!("Include Color"), ParamKind::bool(false)).enabled_when("toolSettings", true),
         ];
+        if with_color {
+            // Include Color belongs to the tool settings: indented under them, and there only while they are included.
+            // Hidden, it keeps its state.
+            let color = Param::new("color", tl!("Include Color"), ParamKind::bool(false));
+            rows.push(color.under_row("toolSettings").visible_when("toolSettings", true));
+        }
         let mut dialog = ParamDialog::command(KEY, tl!("New Brush"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
         if let Some(why) = why {
             dialog = dialog.ok_reason(Label::from(why));

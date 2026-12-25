@@ -45,6 +45,7 @@ fn tolerance_ignores_fully_transparent_samples() {
                     selection: None,
                     lock_transparent: false,
                     alpha: Some(ch - 1),
+                    white: None,
                 })
                 .unwrap();
                 if tolerance == 1.0 {
@@ -88,6 +89,7 @@ fn tolerance_skips_a_dab_whose_source_is_fully_transparent() {
                 selection: None,
                 lock_transparent: false,
                 alpha: Some(ch - 1),
+                white: None,
             })
             .unwrap();
             assert_eq!(written, 0, "channels={ch}, opaque={opaque}");
@@ -232,6 +234,7 @@ fn stamp_dabs(w: usize, h: usize, ch: usize, src: &[f32], dest: &mut [f32], dabs
         selection: None,
         lock_transparent: false,
         alpha: (ch > 1).then_some(ch - 1),
+        white: None,
     };
     stamp(&mut p).unwrap()
 }
@@ -338,6 +341,7 @@ fn tolerance_skips_an_unchanged_layer() {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     };
     let n = stamp(&mut p).unwrap();
     assert_eq!(n, 0);
@@ -369,6 +373,7 @@ fn tolerance_zero_writes_where_history_differs() {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     };
     let n = stamp(&mut p).unwrap();
     assert!(n > 0);
@@ -405,6 +410,7 @@ fn tolerance_ignores_unchanged_alpha() {
             selection: None,
             lock_transparent: false,
             alpha: Some(3),
+            white: None,
         };
         let n = stamp(&mut p).unwrap();
         assert_eq!(n > 0, paints, "tolerance {tolerance}");
@@ -442,6 +448,7 @@ fn tolerance_sees_an_erased_patch() {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     };
     assert!(stamp(&mut p).unwrap() > 0, "alpha 1 -> 0.6 is over tolerance 0.25");
     let i = (24 * w + 24) * ch;
@@ -471,6 +478,7 @@ fn empty_or_mismatched_buffers_error() {
         selection: None,
         lock_transparent: false,
         alpha: None,
+        white: None,
     };
     assert_eq!(stamp(&mut p), Err(StampError::Empty));
     let mut dest = vec![0.0f32; 16];
@@ -494,6 +502,7 @@ fn empty_or_mismatched_buffers_error() {
         selection: None,
         lock_transparent: false,
         alpha: None,
+        white: None,
     };
     assert!(stamp(&mut p).is_err());
     assert!(place_dabs(&[], 10.0, 50.0, Style::TightMedium, 0).is_err());
@@ -528,6 +537,7 @@ fn two_stamps_with_the_same_seed_match() {
             selection: None,
             lock_transparent: false,
             alpha: Some(3),
+            white: None,
         };
         stamp(&mut p).unwrap()
     };
