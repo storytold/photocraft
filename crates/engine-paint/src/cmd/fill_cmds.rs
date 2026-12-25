@@ -648,11 +648,11 @@ fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: 
 }
 
 /// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
-/// document's own swatch grey), or of an 8- or 16-bit RGB document (round(0.30 R + 0.59 G + 0.11 B), #17485). None
-/// elsewhere: 32-bit documents and the other modes, which were not measured, keep the channel's own conversion.
+/// document's own swatch grey), or of an RGB document at any depth (0.30 R + 0.59 G + 0.11 B, #17485, #28216). None
+/// elsewhere: other 32-bit documents and the remaining modes, which were not measured, keep the channel's own conversion.
 fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     let doc = &s.active()?.doc;
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.depth == SampleType::F32 {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || (doc.depth == SampleType::F32 && doc.mode != ColorMode::Rgb) {
         return None;
     }
     match doc.mode {
@@ -663,9 +663,9 @@ fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     }
 }
 
-/// An RGB colour's grey in the Quick Mask as the reference application writes it: round(0.30 R + 0.59 G + 0.11 B), so
-/// pure red gives 77 where the channel's own Rec.601 conversion gives 76 (#17485). Both depths work in whole levels,
-/// so the .5 cases round up.
+/// An RGB colour's grey in the Quick Mask: 0.30 R + 0.59 G + 0.11 B, so pure red gives 77 where the channel's own
+/// Rec.601 conversion gives 76 (#17485). 8 and 16 bit work in whole levels, so the .5 cases round up. 32 bit keeps the
+/// sum of the sRGB numbers unrounded (#28216); greys and colours outside 0..1 keep the channel's own conversion.
 fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
     let g = match depth {
         SampleType::U8 => {
@@ -676,7 +676,13 @@ fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
             let lv = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
             ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 65535.0
         }
-        _ => return None,
+        SampleType::F32 => {
+            let [r, gr, b, _] = c;
+            if (r == gr && gr == b) || [r, gr, b].iter().any(|v| !(0.0..=1.0).contains(v)) {
+                return None;
+            }
+            0.30 * r + 0.59 * gr + 0.11 * b
+        }
     };
     Some([g, g, g, c[3]])
 }
@@ -762,6 +768,10 @@ mod fill_quick_mask_gray_weights_tests;
 #[cfg(test)]
 #[path = "../fill_history_missing_layer_tests.rs"]
 mod fill_history_missing_layer_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_gray_weights_32_bit_tests.rs"]
+mod fill_quick_mask_gray_weights_32_bit_tests;
 
 #[cfg(test)]
 #[path = "fill_cmyk_profile_large_area_tests.rs"]
