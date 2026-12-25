@@ -145,9 +145,9 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Purge"], "Undo", None, "edit.purge.undo"),
     (&["Edit", "Purge"], "Clipboard", None, "edit.purge.clipboard"),
     (&["Edit", "Purge"], "Histories", None, "edit.purge.histories"),
-    (&["Edit", "Purge"], "Video Cache", None, "edit.purge.videoCache"),
-    (&["Edit", "Purge"], "---", None, "---"),
     (&["Edit", "Purge"], "All", None, "edit.purge.all"),
+    (&["Edit", "Purge"], "---", None, "---"),
+    (&["Edit", "Purge"], "Video Cache", None, "edit.purge.videoCache"),
     (&["Edit"], "---", None, "---"),
     // Edit › Presets as in the reference application (#14625): two rows, no separator. Exporting
     // and importing presets is the engine's `edit.presets.exportImportPresets`, for automation.
