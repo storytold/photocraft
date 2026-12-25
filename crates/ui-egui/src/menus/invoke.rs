@@ -1607,7 +1607,9 @@ fn language_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, St
 fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
         "view.darkenInterface" | "view.lightenInterface" => {
-            Some(crate::prefs_ui::step_brightness(app, ctx, id == "view.lightenInterface").map(|()| json!({"theme": app.ui.theme.id().as_str()})))
+            // The theme it saved: an unsaved pick of the open Preferences window can be the one on screen (#25942).
+            let stepped = crate::prefs_ui::step_brightness(app, ctx, id == "view.lightenInterface");
+            Some(stepped.map(|()| json!({"theme": crate::prefs_ui::saved_look(app, ctx).id().as_str()})))
         }
         THEME_COMMAND => Some(theme_command(app, ctx, params)),
         LANGUAGE_COMMAND => Some(language_command(app, params)),

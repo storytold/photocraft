@@ -495,7 +495,7 @@ impl UiSet {
         let crop = CropSet::parse(app, p)?;
         let panels = PanelSet::parse(app, p)?;
         let view = ViewSet::parse(app, p)?;
-        let theme = theme_param(app, p)?;
+        let theme = theme_param(app, ctx, p)?;
         let brush = BrushSet::parse(app, p)?;
         let selection_brush = SelectionBrushSet::parse(app, p)?;
         // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
@@ -548,12 +548,13 @@ impl UiSet {
     }
 }
 
-/// `theme`: a suite theme id, shown in the mode on screen, or a name PhotoCraft took before theme
+/// `theme`: a suite theme id, shown in the mode on screen (the saved one while
+/// Preferences previews another), or a name PhotoCraft took before theme
 /// ids (`proMedium`, `Pro (Medium Gray)`, `gnome`, ...), shown in its own mode.
-fn theme_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<(craft::theme::ThemeId, bool)>, String> {
+fn theme_param(app: &PhotocraftApp, ctx: &egui::Context, p: &Value) -> std::result::Result<Option<(craft::theme::ThemeId, bool)>, String> {
     let Some(name) = str_param(p, "theme") else { return Ok(None) };
     let (id, dark) = photocraft_engine::prefs::theme_ids::parse(name).ok_or_else(|| format!("unknown theme `{name}`"))?;
-    Ok(Some((id, dark.unwrap_or(app.ui.theme.is_dark()))))
+    Ok(Some((id, dark.unwrap_or_else(|| crate::prefs_ui::saved_look(app, ctx).is_dark()))))
 }
 
 // -- tools: stroke, tool, gradient, eyedropper, Content-Aware Move, tile grid, layer filter, marquee --
