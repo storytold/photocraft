@@ -178,6 +178,14 @@ pub(crate) fn refit(app: &mut PhotocraftApp, editing: bool) {
     handle_event(app, event);
 }
 
+/// Turns the frame, or fits it to the canvas anew, after the bar's swap button swapped the two sides (#32929).
+pub(crate) fn swap_frame(app: &mut PhotocraftApp) {
+    let Some(document) = document(app) else { return };
+    let (settings, units) = (settings(app), units(app));
+    let event = app.canvas_tools.crop.tool.swap_frame(&settings, &document, &units);
+    handle_event(app, event);
+}
+
 /// The Straighten button.
 pub(crate) fn toggle_straighten(app: &mut PhotocraftApp) {
     if upright(app) {

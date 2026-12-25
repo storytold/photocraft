@@ -5,7 +5,7 @@ use craft::draw::ui::crop::{CropBar, CropPresetList, CropRatioChange};
 use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::runtime::env::Env;
 
-use super::{document, handle_event, refit, reset, toggle_straighten, words};
+use super::{document, handle_event, refit, reset, swap_frame, toggle_straighten, words};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -87,7 +87,11 @@ pub(crate) fn preset_list(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// What a preset pick asks of the app, for the bar and the task bar alike.
 fn preset_outputs(app: &mut PhotocraftApp, ratio: Option<CropRatioChange>, new_preset: bool, delete_preset: bool, selection: bool) {
     if let Some(change) = ratio {
-        refit(app, change.editing);
+        if change.swapped {
+            swap_frame(app);
+        } else {
+            refit(app, change.editing);
+        }
     }
     if selection {
         let event = app.canvas_tools.crop.tool.take_selection_frame();
