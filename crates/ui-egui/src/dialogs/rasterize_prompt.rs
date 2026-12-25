@@ -100,16 +100,19 @@ pub fn paints_pixels(app: &PhotocraftApp, tool: Tool) -> bool {
 /// the layer's pixels (not its mask, an alpha channel or the Quick Mask) and the layer is a
 /// type, shape, Smart Object, fill or generative layer that isn't locked.
 pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
+    let (kind, id) = target(app)?;
+    let locks = app.session.active()?.doc.effective_locks(id);
+    (!locks.all && !locks.pixels).then_some((kind, id))
+}
+
+/// [`needed`] for a layer with any locks.
+fn target(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     if crate::canvas::paint_target(app) != json!("pixels") {
         return None;
     }
     let st = app.session.active()?;
     let id = st.active_layer?;
     let l = st.doc.layer(id)?;
-    let locks = st.doc.effective_locks(id);
-    if locks.all || locks.pixels {
-        return None;
-    }
     use photocraft_doc::LayerContent as C;
     let kind = match &l.content {
         _ if l.generative.is_some() => Kind::Generative,
@@ -165,23 +168,26 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
 }
 
 /// Whether a press of `tool` now paints a new layer above the active one: Preferences › General › Create new layer when
-/// brushing (#25924), on a type, shape, Smart Object or fill layer instead of asking to rasterize, and on an adjustment
-/// layer's content instead of the alert (#31693). Its cursor is not refused then (#28282). A generative layer was not
-/// measured and still asks.
+/// brushing (#25924), on a Smart Object, type, fill or shape layer instead of asking to rasterize, and on an adjustment
+/// layer's content instead of the alert (#31693). Its cursor is then not refused (#28282). A Smart Object's or type
+/// layer's own locks do not matter, as it stays as it is (#31702); a lock on a group around it does, as the new layer
+/// would be in that group too. The other kinds were not measured locked and keep the alert, and a generative layer still
+/// asks.
 pub(crate) fn press_paints_new_layer(app: &PhotocraftApp, tool: Tool) -> bool {
-    tool == Tool::Brush
-        && app.session.prefs().general.create_new_layer_when_brushing
-        && match needed(app) {
-            Some((kind, _)) => kind != Kind::Generative,
-            None => unlocked_adjustment_content(app),
-        }
-}
-
-/// Whether an adjustment layer's content, not its mask, is the target and the layer's pixels are not locked. A locked
-/// one was not measured and keeps its alert.
-fn unlocked_adjustment_content(app: &PhotocraftApp) -> bool {
-    let locks = app.session.active().and_then(|st| Some(st.doc.effective_locks(st.active_layer?)));
-    locks.is_some_and(|locks| !locks.all && !locks.pixels) && crate::brush_refusal::adjustment_content_targeted(app)
+    if tool != Tool::Brush || !app.session.prefs().general.create_new_layer_when_brushing {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    let Some(path) = st.active_layer.and_then(|id| st.doc.path_of(id)) else { return false };
+    let (own_locks_matter, paintable) = match target(app) {
+        Some((Kind::SmartObject | Kind::Type, _)) => (false, true),
+        Some((Kind::Fill | Kind::Shape, _)) => (true, true),
+        Some((Kind::Generative, _)) => (true, false),
+        None => (true, crate::brush_refusal::adjustment_content_targeted(app)),
+    };
+    let locked = if own_locks_matter { Some(path.as_slice()) } else { path.split_last().map(|(_, group)| group) };
+    let locks = locked.map_or_else(photocraft_doc::Locks::default, |path| st.doc.locks_at(path));
+    paintable && !locks.all && !locks.pixels
 }
 
 /// The coalesce keys of the steps Brush presses open with a new layer (#25924). Each press's key carries the
@@ -428,12 +434,9 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
     }
     let revision = app.session.active().map(|st| st.revision);
     let r = app.run(kind.command(), json!({ "layer": layer }))?;
-    // A painting tool's prompt names its step as the reference does (#12888, #17562): "Rasterize
-    // Layer" for type, smart object and fill layers. The shape prompt is not measured and keeps
-    // today's name; Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
-    if kind != Kind::Shape
-        && let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision)
-    {
+    // A painting tool's prompt names its step "Rasterize Layer" for every layer kind (#12888, #17562,
+    // #27756); Layer › Rasterize › … keeps its own names. Only a step this run added is renamed.
+    if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Rasterize Layer");
     }
     // The press that opened the prompt is not replayed: Photoshop only converts the layer, the
@@ -553,3 +556,7 @@ mod remove_smart_object_tests;
 #[cfg(test)]
 #[path = "gradient_smart_object_learn_more_tests.rs"]
 mod gradient_smart_object_learn_more_tests;
+
+#[cfg(test)]
+#[path = "shape_rasterize_history_tests.rs"]
+mod shape_rasterize_history_tests;

@@ -1540,6 +1540,33 @@ fn batch_open_source_edits_each_live_document_and_restores_the_active_one() {
     assert!(std::path::Path::new(&join(&dir, "02_SECOND.PNG")).is_file());
 }
 
+/// A PDF/X has no plate for a spot ink. An Opened Files batch and the layer export automation runs
+/// say which it left out.
+#[test]
+fn exports_of_several_files_name_the_spot_channels_a_pdf_x_leaves_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "Card", "width": 8, "height": 6})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Varnish"})).unwrap();
+    let x4 = json!({"format": "pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk"});
+    let report = export_layers_report_with(&s, &x4, |_, _| Ok(())).unwrap();
+    assert!(report.files.iter().all(|file| report.warnings.iter().any(|w| w.starts_with(file) && w.contains("Varnish"))), "{report:?}");
+    let mut layers = x4.clone();
+    layers["dir"] = json!(dir);
+    let r = s.execute("file.export.layersToFiles", layers).unwrap();
+    assert_eq!(r["warnings"].as_array().map(Vec::len), Some(report.warnings.len()), "the command says the same: {r}");
+    let mut batch = x4;
+    batch["source"] = json!("open");
+    batch["steps"] = json!([["image.imageRotation.90cw", {}]]);
+    batch["output"] = json!(dir);
+    let r = s.execute("file.automate.batch", batch).unwrap();
+    assert_eq!((&r["errors"], r["files"].as_array().map(Vec::len)), (&json!([]), Some(1)), "{r}");
+    assert_eq!(r["notices"][0]["file"], r["files"][0], "{r}");
+    assert!(r["notices"][0]["warnings"].to_string().contains("Varnish"), "{r}");
+}
+
 #[test]
 fn batch_open_source_exports_later_edits_if_saved_document_stays_active() {
     let dir = tmp("batch-open-save-point");
@@ -1947,6 +1974,29 @@ fn revert_reloads_as_one_undoable_step() {
     // An unsaved document cannot revert.
     s.execute("file.new", json!({})).unwrap();
     assert!(s.execute("file.revert", json!({})).is_err());
+}
+
+/// Whether Revert is enabled is asked while menus draw, so it must not ask the disk: a file on a network share that is
+/// off would hold the window. A missing file is refused when Revert runs, before a floating selection drops (#30124).
+#[test]
+fn revert_of_a_missing_file_is_refused_when_it_runs() {
+    let dir = tmp("revert-missing");
+    let path = png(&dir, "a.png", 16, 12, "#ff0000");
+    let mut s = crate::session();
+    open_bytes_as(&mut s, &path, &std::fs::read(&path).unwrap(), None, Some(path.clone())).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#0000ff");
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    std::fs::remove_file(&path).unwrap();
+    assert!(s.is_enabled("file.revert"), "enabled without a look at the disk");
+    let err = s.execute("file.revert", json!({})).unwrap_err();
+    assert!(matches!(&err, crate::EngineError::Disabled(_, why) if why.contains("a.png")), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some(), "the piece still floats");
+    assert_eq!(st.history.entries().len(), steps, "no history step");
+    assert!(st.is_dirty());
 }
 
 /// A 40 × 24 JPEG stored landscape and tagged with EXIF Orientation 6 (#25913).
@@ -5351,4 +5401,242 @@ fn file_info_preview_shows_an_author_edit_that_splits_into_the_same_names() {
     let written = write_file_info(Some(stored), &edited);
     assert!(written.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"), "{written}");
     assert_eq!(file_info_preview(Some(stored), &edited), written);
+}
+
+/// #28190: the flatten scripts bake the shown variation, so the layer stops being generative.
+#[test]
+fn flatten_scripts_leave_generative_layers_plain() {
+    for command in ["file.scripts.flattenAllLayerEffects", "file.scripts.flattenAllMasks"] {
+        let mut s = session(40, 40, 8);
+        let mut id = None;
+        s.edit("Add Layer", |doc, active| {
+            let mut l = Layer::raster("a cloud", doc.pixel_format());
+            l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 20, 20), &[1.0; 4]);
+            let shown = l.surface().unwrap().clone();
+            l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown.clone(), shown])));
+            l.effects.enabled = true;
+            l.effects.items.push(photocraft_doc::Effect::ColorOverlay {
+                common: photocraft_doc::effects::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+                color: photocraft_color::Color::rgb(0.0, 1.0, 0.0),
+            });
+            id = Some(l.id);
+            *active = Some(l.id);
+            doc.layers.push(l);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
+        s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+        let r = s.execute(command, json!({})).unwrap();
+        assert_eq!(r["flattened"], 1, "{command}");
+        assert!(doc(&s).layer(id.unwrap()).unwrap().generative.is_none(), "{command}");
+    }
+}
+
+/// `file.saveACopy` writes PDF/X-1a:2001 when its params ask: the output profile by path, the
+/// bleed as the trim box, RGB converted to device CMYK; a v4 profile and bad params are refused
+/// and write nothing.
+#[test]
+fn save_a_copy_writes_pdf_x1a_from_its_params() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut v2 = craft_cms::Builtin::CoatedCmyk.profile().to_bytes().to_vec();
+    v2[8] = 2;
+    v2[9] = 0x10;
+    let icc = join(&dir, "v2.icc");
+    std::fs::write(&icc, v2).unwrap();
+    let mut s = session(300, 150, 8);
+    s.edit("resolution", |doc, _| {
+        doc.resolution_dpi = 300.0;
+        Ok(())
+    })
+    .unwrap();
+    let out = join(&dir, "print.pdf");
+    s.execute("file.saveACopy", json!({"path": out, "pdfStandard": "x1a2001", "pdfOutputProfile": icc, "pdfBleedMm": 3})).unwrap();
+    let pdf = std::fs::read(&out).unwrap();
+    let has = |n: &str| pdf.windows(n.len()).any(|w| w == n.as_bytes());
+    assert!(pdf.starts_with(b"%PDF-1.3"));
+    assert!(has("/GTS_PDFXConformance (PDF/X-1a:2001)") && has("/S /GTS_PDFX"));
+    assert!(has("/TrimBox [8.50 8.50 63.50 27.50]"), "3 mm in from a 1 × 0.5 in page");
+    assert!(has("/ColorSpace /DeviceCMYK") && !has("/DeviceRGB"));
+
+    let plain = join(&dir, "plain.pdf");
+    s.execute("file.saveACopy", json!({"path": plain, "pdfStandard": "none"})).unwrap();
+    assert!(std::fs::read(&plain).unwrap().starts_with(b"%PDF-1.4"), "a plain PDF as before");
+
+    let refused = join(&dir, "refused.pdf");
+    for p in [
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfOutputProfile": "coated-cmyk"}),
+        json!({"path": refused, "pdfStandard": "x5"}),
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfOutputProfile": icc, "pdfSpotPlates": true}),
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfConvert": false}),
+        json!({"path": refused, "pdfConvert": true}),
+        json!({"path": refused, "pdfStandard": "x3-2002", "pdfConvert": "no"}),
+        json!({"path": refused, "pdfBleedMm": 3}),
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfBleedMm": 99}),
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfOutputProfile": 7}),
+    ] {
+        assert!(s.execute("file.saveACopy", p.clone()).is_err(), "{p}");
+    }
+    assert!(std::fs::metadata(&refused).is_err(), "nothing written");
+}
+
+/// `file.saveACopy` writes PDF/X-3:2002 and PDF/X-4 from its params: X-4 takes the built-in ICC v4
+/// CMYK and carries XMP; both keep RGB tagged with the document's profile when `pdfConvert` is
+/// false, and X-3 refuses a v4 profile it would have to embed.
+#[test]
+fn save_a_copy_writes_pdf_x3_and_x4_from_its_params() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = session(72, 36, 8);
+    let x4 = join(&dir, "x4.pdf");
+    s.execute("file.saveACopy", json!({"path": x4, "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk", "pdfConvert": false})).unwrap();
+    let own = json!({"path": join(&dir, "own.pdf"), "pdfStandard": "x4-2008", "pdfOutputProfile": "document"});
+    let e = s.execute("file.saveACopy", own).unwrap_err().to_string();
+    assert!(e.contains("needs a CMYK document"), "an RGB document has no printer profile of its own: {e}");
+    let pdf = std::fs::read(&x4).unwrap();
+    let has = |pdf: &[u8], n: &str| pdf.windows(n.len()).any(|w| w == n.as_bytes());
+    assert!(pdf.starts_with(b"%PDF-1.6"));
+    assert!(has(&pdf, "/GTS_PDFXVersion (PDF/X-4)") && has(&pdf, "<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>"));
+    assert!(has(&pdf, "/ColorSpace [/ICCBased 8 0 R]"), "RGB stays tagged");
+
+    let converted = join(&dir, "x4c.pdf");
+    s.execute("file.saveACopy", json!({"path": converted, "pdfStandard": "x4", "pdfOutputProfile": "coated-cmyk"})).unwrap();
+    // The exporter writes a PDF to a file named just `pdf` too.
+    let bare = join(&dir, "pdf");
+    s.execute("file.saveACopy", json!({"path": bare, "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk"})).unwrap();
+    assert!(String::from_utf8_lossy(&std::fs::read(&bare).unwrap()).contains("GTS_PDFX"));
+    let pdf = std::fs::read(&converted).unwrap();
+    assert!(has(&pdf, "/ColorSpace /DeviceCMYK") && !has(&pdf, "/ICCBased"), "converted by default");
+
+    let x3 = join(&dir, "x3.pdf");
+    let e = s.execute("file.saveACopy", json!({"path": x3, "pdfStandard": "x3-2002", "pdfOutputProfile": "coated-cmyk"})).unwrap_err().to_string();
+    assert!(e.contains("PDF/X-3:2002") && e.contains("version 2"), "{e}");
+    assert!(std::fs::metadata(&x3).is_err(), "nothing written");
+}
+
+/// A CMYK document keeps its numbers only when its profile is the output profile by data: one
+/// with the same name and other data is converted. A gray document goes out as the black ink,
+/// unless No Conversion keeps a gray profile it carries.
+#[test]
+fn pdf_x_keeps_numbers_only_for_the_same_profile_data() {
+    use craft_cms::{Builtin, Profile};
+    use photocraft_io::PdfXStandard;
+    let coated = Builtin::CoatedCmyk.profile().to_bytes();
+    let mut other = coated.to_vec();
+    other[64] ^= 1; // the header's rendering intent: other data, the same description
+    let other = Profile::parse(&other).unwrap();
+    let dest = Profile::parse(&coated).unwrap();
+    assert_eq!(other.description, dest.description);
+    assert!(!same_profile(&other, &dest) && same_profile(&dest, &Profile::parse(&coated).unwrap()));
+
+    let mut s = session(4, 4, 8);
+    s.execute("image.mode.cmyk", json!({"profile": "coated-cmyk"})).unwrap();
+    let mut d = doc(&s).clone();
+    let color = s.color();
+    let x = |d: &Document, dest: &Profile, convert: bool| {
+        let params = PdfParams { standard: Some(PdfXStandard::X4), profile: None, bleed_mm: 0.0, convert };
+        let request = PdfRequest::resolve(color, &params).unwrap().unwrap().with_output(&dest.to_bytes()).unwrap();
+        request.options_for(d).unwrap().x.unwrap()
+    };
+    d.icc_profile = Some(coated.clone());
+    assert!(x(&d, &dest, true).source.is_none(), "the same profile keeps the numbers");
+    assert!(x(&d, &other, true).source.is_some(), "the same name with other data is converted");
+
+    let mut g = session(4, 4, 8);
+    g.execute("image.mode.grayscale", json!({})).unwrap();
+    let mut gray = doc(&g).clone();
+    gray.icc_profile = None;
+    assert!(x(&gray, &dest, false).source.is_none(), "untagged gray is the black ink");
+    gray.icc_profile = Some(Builtin::SGray.profile().to_bytes());
+    assert!(x(&gray, &dest, true).source.is_none(), "converting keeps gray as the black ink");
+    assert!(x(&gray, &dest, false).source.is_some(), "No Conversion keeps its gray profile");
+}
+
+/// The PDF/X-4 params that convert to `profile`.
+fn x4_to(profile: Option<&str>) -> PdfParams {
+    PdfParams { standard: Some(photocraft_io::PdfXStandard::X4), profile: profile.map(str::to_owned), bleed_mm: 0.0, convert: true }
+}
+
+/// An untagged RGB document goes into a PDF/X in the working RGB the session shows it in, not in
+/// sRGB; a profile it carries comes first.
+#[test]
+fn pdf_x_reads_untagged_rgb_in_the_working_space() {
+    let mut s = session(4, 4, 8);
+    s.execute("edit.colorSettings", json!({"workingRgb": "prophoto-compat"})).unwrap();
+    let mut d = doc(&s).clone();
+    let source = |d: &Document| PdfRequest::resolve(s.color(), &x4_to(None)).unwrap().unwrap().options_for(d).unwrap().x.unwrap().source.unwrap();
+    d.icc_profile = None;
+    assert_eq!(source(&d), s.color().working(ColorMode::Rgb).to_bytes());
+    assert_ne!(source(&d), craft_cms::Builtin::Srgb.profile().to_bytes());
+    d.icc_profile = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes());
+    assert_eq!(source(&d), craft_cms::Builtin::DisplayP3.profile().to_bytes(), "the embedded profile stays in charge");
+}
+
+/// An automated save reads no working space that is a profile file, by name or by default, and is
+/// refused only when the document needs one.
+#[test]
+fn an_automated_pdf_x_reads_no_working_profile_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = |name: &str, profile: craft_cms::Builtin| {
+        let path = temp.path().join(name);
+        std::fs::write(&path, profile.profile().to_bytes().as_slice()).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let (cmyk, rgb) = (file("press.icc", craft_cms::Builtin::CoatedCmyk), file("screen.icc", craft_cms::Builtin::DisplayP3));
+    let mut s = session(4, 4, 8);
+    s.execute("edit.colorSettings", json!({"workingCmyk": cmyk, "workingRgb": rgb})).unwrap();
+    let mut tagged = doc(&s).clone();
+    tagged.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
+    let mut untagged = tagged.clone();
+    untagged.icc_profile = None;
+    let automated = |profile: Option<&str>| PdfRequest::resolve_automated(s.color(), &x4_to(profile)).map(Option::unwrap);
+
+    assert!(automated(Some("working-cmyk")).is_err(), "the working CMYK by name");
+    assert!(automated(None).unwrap().options_for(&tagged).is_err(), "the working CMYK as the default");
+    let built_in = automated(Some("coated-cmyk")).unwrap();
+    assert!(built_in.options_for(&untagged).is_err(), "the working RGB of an untagged document");
+    assert!(built_in.options_for(&tagged).is_ok(), "neither working space is needed");
+    let trusted = PdfRequest::resolve(s.color(), &x4_to(None)).unwrap().unwrap();
+    assert!(trusted.options_for(&untagged).is_ok(), "the user's own save reads both");
+}
+
+#[test]
+fn profile_files_are_told_from_profile_ids() {
+    for file in ["C:/x/ISOcoated.icc", "/usr/share/color/icc/a.icm", r"C:\Windows\a.ICC", "printer.icc", "D:x"] {
+        assert!(names_a_profile_file(file), "{file}");
+    }
+    for id in ["coated-cmyk", "working-cmyk", "document", "srgb"] {
+        assert!(!names_a_profile_file(id), "{id}");
+    }
+}
+
+/// PDF answers are resolved for a PDF target only: a PNG save with an unknown output profile
+/// writes its PNG, while the same answers on a PDF save are refused.
+#[test]
+fn pdf_answers_matter_only_for_a_pdf_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = session(8, 8, 8);
+    let png = join(&dir, "a.png");
+    s.execute("file.saveACopy", json!({"path": png, "pdfStandard": "x4-2008", "pdfOutputProfile": "no-such-profile"})).unwrap();
+    assert!(std::fs::metadata(&png).is_ok(), "the PNG is written");
+    let pdf = join(&dir, "a.pdf");
+    let e = s.execute("file.saveACopy", json!({"path": pdf, "pdfStandard": "x4-2008", "pdfOutputProfile": "no-such-profile"})).unwrap_err().to_string();
+    assert!(e.contains("pdfOutputProfile"), "{e}");
+    assert!(std::fs::metadata(&pdf).is_err(), "nothing written");
+}
+
+/// Recording a PDF choice into a step that already holds one replaces it, so the step stays
+/// valid: no output profile, bleed or conversion is left beside a plain PDF.
+#[test]
+fn recording_a_pdf_choice_replaces_the_old_one() {
+    let mut step = json!({"path": "a.pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk", "pdfBleedMm": 3.0, "pdfConvert": false});
+    PdfParams::PLAIN.record(&mut step);
+    assert_eq!(step, json!({"path": "a.pdf", "pdfStandard": "none"}));
+    assert!(pdf_params(&step, "file.saveACopy").is_ok(), "the step replays");
+    let x1a = PdfParams { standard: Some(photocraft_io::PdfXStandard::X1a2001), profile: None, bleed_mm: 0.0, convert: true };
+    let mut step = json!({"pdfStandard": "x4-2008", "pdfBleedMm": 3.0, "pdfConvert": false});
+    x1a.record(&mut step);
+    assert_eq!(step, json!({"pdfStandard": "x1a2001"}));
 }
