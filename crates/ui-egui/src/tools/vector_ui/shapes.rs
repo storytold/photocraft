@@ -322,14 +322,11 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         return;
     }
     if let ShapeGeometry::Custom { rect, keep_proportions } = &geometry {
-        // Multi-selection, Path/Pixels mode and multi-subpath presets were not measured.
-        // Their press keys keep the existing options-bar rule, including the compound-shape guard.
-        if kind == ShapeKind::Custom
-            && !press.ctrl
-            && !press.cmd
-            && (press.shift || press.alt)
-            && custom_shape_press_target(app)
-            && let Some(op) = custom_press_path_op(press)
+        // Multi-selection and Path/Pixels mode were not measured: their press keys keep the options-bar rule.
+        let press_op = custom_press_path_op(press).filter(|_| kind == ShapeKind::Custom && custom_shape_press_target(app));
+        // `shape.presets.place` gives every subpath the operation, so only a single contour can go through it.
+        if let Some(op) = press_op
+            && crate::panels::preset_browser::chosen_shape(app).is_some_and(|shape| shape.path.subpaths.len() == 1)
             && let Some(target) = super::options::selected_shape(&app.session)
             && let Ok(rect) = serde_json::from_value(json!(box_of(rect)))
         {
@@ -337,9 +334,9 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             return;
         }
         // With an operation other than New Layer the shape joins the active shape layer as one
-        // component, its holes joined to it as in Path mode. When the Custom Shape press did not
-        // choose an operation above, the options bar's operation decides as before.
-        if let Some(op) = drag_path_op(app, kind, press)
+        // component, its holes joined to it as in Path mode. The press chooses the operation first,
+        // then the options bar.
+        if let Some(op) = press_op.or_else(|| drag_path_op(app, kind, press))
             && let Some(id) = super::options::selected_shape(&app.session)
             && let Some(outline) = outline_of(app, kind, &geometry, mods.shift)
         {
@@ -349,7 +346,12 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
                 Some(one) => one,
                 None if outline.subpaths.len() <= 1 => outline,
                 None => {
-                    report(app, tl!("This custom shape can't be added to a shape layer with a path operation: choose New Layer").into());
+                    let why = if press_op.is_some() {
+                        tl!("This custom shape can't be added to a shape layer with a path operation: start the drag without Shift or Alt")
+                    } else {
+                        tl!("This custom shape can't be added to a shape layer with a path operation: choose New Layer")
+                    };
+                    report(app, why.into());
                     return;
                 }
             };
@@ -515,14 +517,11 @@ fn custom_press_path_op(press: Mods) -> Option<&'static str> {
     }
 }
 
+/// The Custom Shape press modifiers choose an operation in Shape mode with exactly one layer, a shape layer, selected.
 fn custom_shape_press_target(app: &PhotocraftApp) -> bool {
-    if app.ui.tool_options.shape_mode != super::VectorMode::Shape
-        || super::options::selected_shape(&app.session).is_none()
-        || app.session.active().is_none_or(|st| st.selected_layers().len() != 1)
-    {
-        return false;
-    }
-    crate::panels::preset_browser::chosen_shape(app).is_some_and(|shape| shape.path.subpaths.len() == 1)
+    app.ui.tool_options.shape_mode == super::VectorMode::Shape
+        && super::options::selected_shape(&app.session).is_some()
+        && app.session.active().is_some_and(|st| st.selected_layers().len() == 1)
 }
 
 #[cfg(test)]

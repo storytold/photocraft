@@ -202,20 +202,36 @@ fn a_pixel_target_keeps_shift_constraint_and_alt_color_sampling() {
 }
 
 #[test]
-fn unmeasured_multiple_selection_and_compound_presets_keep_new_layer_behavior() {
-    for compound in [false, true] {
+fn unmeasured_multiple_selection_keeps_new_layer_behavior() {
+    let mut app = app();
+    let first = active(&app);
+    app.run("shape.create", json!({"kind":"rect","rect":[600,100,40,40]})).unwrap();
+    app.run("layer.select", json!({"layer":first.0,"mode":"add"})).unwrap();
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+    let layers = count(&app);
+    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
+    assert_eq!(count(&app), layers + 1);
+}
+
+/// #13469: a shape with a hole joins as one piece, so its hole neither cuts nor adds to the layer under it.
+#[test]
+fn a_shape_with_a_hole_takes_the_press_operation_as_one_component() {
+    let both = Modifiers { shift: true, alt: true, ..Modifiers::NONE };
+    // Coverage of the rectangle outside the ring, of the ring's band and hole inside the
+    // rectangle, and of the band below the rectangle.
+    for (press, op, want) in [
+        (Modifiers::SHIFT, PathOp::Combine, [true, true, true, true]),
+        (Modifiers::ALT, PathOp::Subtract, [true, false, true, false]),
+        (both, PathOp::Intersect, [false, true, false, false]),
+    ] {
         let mut app = app();
-        if compound {
-            app.ui.presets_ui.custom_shape = "Ring".into();
-        } else {
-            let first = active(&app);
-            app.run("shape.create", json!({"kind":"rect","rect":[600,100,40,40]})).unwrap();
-            app.run("layer.select", json!({"layer":first.0,"mode":"add"})).unwrap();
-            assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
-        }
-        let layers = count(&app);
-        drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
-        assert_eq!(count(&app), layers + 1);
+        app.ui.presets_ui.custom_shape = "Ring".into();
+        let (target, layers, history) = (active(&app), count(&app), past(&app));
+        drag(&mut app, [450.0, 330.0], [550.0, 430.0], press, Modifiers::NONE);
+        assert_eq!((active(&app), count(&app), past(&app)), (target, layers, history + 1), "{op:?} edits the layer in one step");
+        assert_eq!(shape(&app).path.subpaths[1].op, op);
+        let got = [(420.0, 350.0), (459.0, 380.0), (500.0, 380.0), (500.0, 421.0)].map(|(x, y)| covered(&mut app, x, y));
+        assert_eq!(got, want, "{op:?}");
     }
 }
 
