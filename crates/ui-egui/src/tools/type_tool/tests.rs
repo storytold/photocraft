@@ -297,7 +297,7 @@ fn a_new_type_layer_is_named_layer_n_until_the_first_commit() {
     insert(&mut app, "Hello\nB CA");
     assert_eq!(name(&app), generic, "the text is still being edited, so the panel still reads {generic}");
     commit(&mut app);
-    assert_eq!(name(&app), "HelloB CA", "the first commit names it after every line of its text");
+    assert_eq!(name(&app), "Hello B CA", "the first commit names it after every line of its text");
     // From then on the name follows the text, as any automatic one does.
     app.run("type.edit", json!({"layer": id.0, "text": "Goodbye"})).unwrap();
     assert_eq!(name(&app), "Goodbye");
