@@ -152,13 +152,14 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
 /// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a
 /// view reads. The footer's "Add or generate images" flyout greys its entry exactly while File > Place Embedded... is
 /// greyed, which the active document and the file service decide (#16880): a document closed or a service released
-/// runs no command, so those two inputs are in the version and not only in the footer's own read.
+/// runs no command, so those two inputs are in the version and not only in the footer's own read. So are the Show flags,
+/// which the open Customize Toolbar dialog changes without a write to the preferences (#28257).
 pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let quick_mask = super::toolbar::QuickMaskState::of(app);
     let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
     // The chips show `chip_colors`, which also follows the document mode and the channel targeted, none of which runs a command.
     let chips = super::toolbar::chip_colors(app).map(|c| c.map(f32::to_bits));
-    chrome(app, (colours(app), chips, quick_mask, app.ui.view.screen_mode, place))
+    chrome(app, (colours(app), chips, quick_mask, app.ui.view.screen_mode, place, super::toolbar::shown(app)))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
