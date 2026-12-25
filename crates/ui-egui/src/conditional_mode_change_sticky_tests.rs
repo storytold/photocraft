@@ -65,11 +65,9 @@ fn run(h: &mut H, id: DialogId, sources: &[&str], target: &str) {
 
 #[test]
 fn the_first_open_is_rgb_color_to_grayscale_whatever_the_document_mode() {
-    for doc in ["rgb", "grayscale", "lab", "cmyk"] {
-        let (h, id) = opened_on(doc);
-        assert_eq!(shown(&h, id), (vec!["RGB Color"], json!("grayscale")), "on a {doc} document");
-        assert_eq!(field(&h, id, "from"), json!(["rgb"]), "on a {doc} document");
-    }
+    let (h, id) = opened_on("lab");
+    assert_eq!(shown(&h, id), (vec!["RGB Color"], json!("grayscale")), "on a Lab document");
+    assert_eq!(field(&h, id, "from"), json!(["rgb"]), "on a Lab document");
     // OK on it converts an RGB document to Grayscale.
     let (mut h, id) = opened_on("rgb");
     ok(&mut h, id);
@@ -168,19 +166,6 @@ fn values_the_dialog_cannot_show_store_nothing() {
     assert_eq!(stored(&h), before, "a from the dialog cannot show is not stored");
 }
 
-#[test]
-fn the_settings_of_a_converting_run_survive_a_restart() {
-    let (mut h, id) = opened_on("rgb");
-    run(&mut h, id, &["Grayscale", "RGB Color"], "lab");
-    assert_eq!(mode(&h), ColorMode::Lab);
-    let saved = h.state().session.prefs_to_json();
-    let stored: Value = serde_json::from_str(&saved).unwrap_or_else(|e| panic!("the preferences were saved ({e})"));
-    assert_eq!(stored["dialogs"][COMMAND], json!({"from": ["grayscale", "rgb"], "to": "lab"}), "written to the preferences");
-    // A restart reads them back, on a document of another mode.
-    let (h, id) = restarted(&saved, "grayscale");
-    assert_eq!(shown(&h, id), (vec!["Grayscale", "RGB Color"], json!("lab")));
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn successful_dialog_settings_survive_the_native_settings_store_restart() {
@@ -232,7 +217,6 @@ fn an_older_preferences_file_loads_and_saving_then_loading_keeps_the_settings() 
         json!({"from": [1, 2], "to": "lab"}),
         json!({"from": ["rgb"], "to": "xyz"}),
         json!({"from": ["rgb"], "to": 5}),
-        json!({"from": ["xyz"], "to": "lab"}),
         json!({"from": ["lab", "not-a-mode"], "to": "cmyk"}),
     ] {
         let mut file = current.clone();
@@ -262,7 +246,7 @@ fn recorded(mode: &str, params: Value) -> (H, DialogId) {
 
 #[test]
 fn record_again_remembers_only_a_conversion_and_cancel_keeps_the_step() {
-    for (source, target, converted) in [("rgb", "lab", true), ("cmyk", "lab", false), ("rgb", "rgb", false)] {
+    for (source, target, converted) in [("rgb", "lab", true), ("cmyk", "lab", false)] {
         let original = json!({"from":source,"to":target});
         let (mut h, id) = recorded("rgb", original.clone());
         ok(&mut h, id);

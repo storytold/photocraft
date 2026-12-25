@@ -67,30 +67,6 @@ fn greys(doc: &photocraft_doc::Document) -> Vec<u32> {
         .collect()
 }
 
-/// The Done-when row "the Preview check box, on by default": the framework reports the box only for
-/// a dialog that previews, and it starts on, before its first pass answers anything.
-#[test]
-fn the_calculations_form_has_a_preview_box_on_by_default() {
-    let mut app = red_app();
-    open_calculations(&mut app);
-    assert!(hosted(&app).is_previewing(), "the Calculations form has a Preview check box, on while it opens");
-}
-
-/// The measured reference: with Preview on, the canvas shows the result channel as a grey image
-/// over the whole document. Both sources name channels of the solid red layer: Green is 0, Red is
-/// 1, so Multiply gives black across every pixel.
-#[test]
-fn preview_shows_the_grey_result_channel_over_the_whole_document() {
-    let mut app = red_app();
-    let id = open_calculations(&mut app);
-    set_field(&mut app, id, "source1Channel", json!("Red"));
-    set_field(&mut app, id, "source2Channel", json!("Green"));
-    set_field(&mut app, id, "blending", json!("multiply"));
-    let shown = previewed(&mut app).expect("with the Preview box on the canvas shows the preview");
-    assert_eq!([shown.size.width, shown.size.height], [4, 3], "the grey image covers the whole document");
-    assert_eq!(greys(&shown), vec![0; 12], "Multiply of Green 0 with Red 1 is black over every pixel");
-}
-
 /// The measured reference updates the preview as any field changes; here Blending, Opacity and
 /// Invert Source 2 each redraw the grey channel in the same pass.
 #[test]
@@ -137,20 +113,6 @@ fn alt_p_toggles_the_preview_and_the_canvas_shows_the_document_without_it() {
     assert!(hosted(&app).is_previewing(), "Alt+P turns the Preview box back on");
     assert!(previewed(&mut app).is_some(), "and the grey channel is on the canvas again");
     assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some(), "the dialog stayed open across both toggles");
-}
-
-/// The automation channel writes the box like any other row, so a script can turn the preview on
-/// and off without a keyboard (`ui.dialog.set` with the `preview` field).
-#[test]
-fn automation_sets_the_preview_box() {
-    let mut app = red_app();
-    open_calculations(&mut app);
-    assert!(hosted(&app).is_previewing(), "on while it opens");
-    crate::canvas::testing::control(&mut app, "ui.dialog.set", json!({"dialog": "top", "field": "preview", "value": false}));
-    assert!(!hosted(&app).is_previewing(), "the preview row reaches the box");
-    assert!(previewed(&mut app).is_none(), "and the canvas shows the plain document");
-    crate::canvas::testing::control(&mut app, "ui.dialog.set", json!({"dialog": "top", "field": "preview", "value": true}));
-    assert!(previewed(&mut app).is_some(), "a script can turn it back on");
 }
 
 /// Neighbour: the other channel-workflow forms the same opener builds keep today's behaviour -

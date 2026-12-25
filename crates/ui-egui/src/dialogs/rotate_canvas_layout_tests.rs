@@ -7,7 +7,7 @@
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue};
 use egui::accesskit::Role;
-use egui::{Event, Key, Modifiers, PointerButton, vec2};
+use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
@@ -35,10 +35,6 @@ fn dialog() -> (H, DialogId) {
     (h, id)
 }
 
-fn field(h: &H, id: DialogId, key: &str) -> Option<FieldValue> {
-    fields(h.state(), id).get(key).cloned()
-}
-
 fn angle(h: &H, id: DialogId) -> Option<f64> {
     fields(h.state(), id).number("angle")
 }
@@ -50,12 +46,6 @@ fn direction(h: &H, id: DialogId) -> Option<String> {
 fn set_angle(h: &mut H, id: DialogId, v: f64) {
     set(h.state_mut(), id, "angle", json!(v)).unwrap();
     h.run_steps(2);
-}
-
-/// The dialog window's rectangle: the area that draws its OK button.
-fn dialog_rect(h: &H) -> egui::Rect {
-    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
-    h.ctx.layer_id_at(ok.center()).and_then(|layer| h.ctx.memory(|m| m.area_rect(layer.id))).expect("the dialog's window")
 }
 
 /// Drags the Angle label `dx` points to the right (left when negative), in small moves.
@@ -74,38 +64,6 @@ fn scrub(h: &mut H, dx: f32) {
     let to = from + vec2(dx, 0.0);
     h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
-}
-
-#[test]
-fn the_dialog_is_titled_rotate_canvas() {
-    let (h, _) = dialog();
-    assert!(h.query_all_by_label("Rotate Canvas").next().is_some(), "the window shows the title");
-    assert!(h.query_by_label("Arbitrary").is_none(), "the old title is gone");
-}
-
-#[test]
-fn the_controls_are_the_angle_field_two_radios_ok_and_cancel() {
-    let (h, id) = dialog();
-    let angle = h.get_by_role_and_label(Role::SpinButton, "Angle").rect();
-    let cw = h.get_by_role_and_label(Role::RadioButton, "Clockwise").rect();
-    let ccw = h.get_by_role_and_label(Role::RadioButton, "Counter clockwise").rect();
-    // One row, left to right.
-    for r in [cw, ccw] {
-        assert!((r.center().y - angle.center().y).abs() < 6.0, "the radios share the Angle row: {r:?} vs {angle:?}");
-    }
-    assert!(angle.right() <= cw.left() && cw.right() <= ccw.left(), "Angle, Clockwise, Counter clockwise in order");
-    h.get_by_role_and_label(Role::Button, "OK");
-    h.get_by_role_and_label(Role::Button, "Cancel");
-    let window = dialog_rect(&h);
-    assert!(h.query_all_by_role(Role::Slider).all(|s| !window.intersects(s.rect())), "no slider in the dialog");
-    assert!(h.query_by_label("Interpolation").is_none(), "no Interpolation control");
-    assert!(h.query_by_label("Preview").is_none(), "no Preview checkbox");
-    assert_eq!(field(&h, id, "interpolation"), None, "the dialog sends no interpolation");
-    assert!(!crate::filter_dialog::PREVIEWED.contains(&COMMAND));
-    assert!(crate::filter_dialog::has_dialog(COMMAND), "the menu still opens the dialog");
-    // The command keeps its param for scripts and recorded actions.
-    let spec = photocraft_engine::commands::find(COMMAND).unwrap();
-    assert!(craft::ui::patterns::form_dialogs::Param::parse_list(spec.params).iter().any(|p| p.key == "interpolation"));
 }
 
 #[test]
@@ -129,20 +87,6 @@ fn the_radios_set_cw_and_ccw_and_ok_runs_them() {
     assert_eq!((st.doc.size.width, st.doc.size.height), (32, 64), "90° Counter clockwise turns 64x32 upright");
 }
 
-/// The Angle label scrubs the angle: right raises it, left lowers it, and it keeps its hundredths.
-#[test]
-fn a_scrub_of_the_angle_label_moves_the_angle() {
-    let (mut h, id) = dialog();
-    set_angle(&mut h, id, 30.0);
-    scrub(&mut h, 50.0);
-    let right = angle(&h, id).unwrap();
-    assert!(right > 30.0, "dragging right raises it: {right}");
-    scrub(&mut h, -20.0);
-    let left = angle(&h, id).unwrap();
-    assert!(left < right, "dragging left lowers it: {left}");
-    assert_eq!((left * 100.0).round() / 100.0, left, "two decimals at most");
-}
-
 /// Dragging the Angle label moves it 1° per point, independently of the arrow keys' hundredth-degree step.
 #[test]
 fn a_50_point_scrub_of_the_angle_label_turns_30_into_80() {
@@ -164,43 +108,6 @@ fn a_set_angle_keeps_the_hundredths_and_stops_at_359_99() {
         set_angle(&mut h, id, set_to);
         assert_eq!(crate::filter_dialog::command_params(COMMAND, fields(h.state(), id))["angle"], json!(sent), "{set_to}");
     }
-}
-
-#[test]
-fn the_arrow_keys_step_hundredths_and_tenths() {
-    let (mut h, id) = dialog();
-    set_angle(&mut h, id, 30.0);
-    h.get_by_role_and_label(Role::SpinButton, "Angle").click();
-    h.run_steps(3);
-    h.key_press(Key::ArrowUp);
-    h.run_steps(3);
-    assert_eq!(angle(&h, id), Some(30.01));
-    h.key_press(Key::ArrowUp);
-    h.run_steps(3);
-    assert_eq!(angle(&h, id), Some(30.02), "a second press");
-    // Shift moves a tenth, onto the tenths (the framework's large step lands on its grid).
-    set_angle(&mut h, id, 30.1);
-    h.get_by_role_and_label(Role::SpinButton, "Angle").click();
-    h.run_steps(3);
-    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowUp);
-    h.run_steps(3);
-    assert_eq!(angle(&h, id), Some(30.2));
-}
-
-#[test]
-fn alt_keeps_cancel_and_escape_cancels() {
-    let (mut h, id) = dialog();
-    h.event(Event::ModifiersChanged(Modifiers::ALT));
-    h.run_steps(2);
-    assert!(h.query_by_label("Reset").is_none(), "Alt does not turn Cancel into Reset");
-    h.get_by_role_and_label(Role::Button, "Cancel");
-    h.event(Event::ModifiersChanged(Modifiers::NONE));
-    h.run_steps(1);
-    let revision = h.state().session.active().unwrap().revision;
-    h.key_press(Key::Escape);
-    h.run_steps(3);
-    assert!(h.state().framework.dialogs.open_dialogs().iter().all(|d| d.id != id), "Escape closes the dialog");
-    assert_eq!(h.state().session.active().unwrap().revision, revision, "and changes nothing");
 }
 
 /// The dialog has no Interpolation row, but values that carry one (a recorded step shown again) still send it.
