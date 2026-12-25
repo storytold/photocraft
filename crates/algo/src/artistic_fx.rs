@@ -417,13 +417,25 @@ fn voronoi(x: f32, y: f32, cell: f32, seed: u32) -> (f32, f32, (f32, f32)) {
     (d1, d2, p1)
 }
 
-/// Brightens highlights (Film Grain / Smudge Stick "Highlight Area" and "Intensity").
-fn highlights(p: Px, l: f32, area: f32, intensity: f32) -> Px {
-    if area <= 0.0 {
-        return p;
-    }
-    let m = smoothstep(1.0 - area / 20.0 * 0.75, 1.02, l) * (1.0 - intensity / 10.0 * 0.6);
-    map(p, |v| v + (1.0 - v) * m)
+/// The strongest channel.
+fn brightness(p: &Px) -> f32 {
+    p[0].max(p[1]).max(p[2])
+}
+
+/// `p` with `to` as its strongest channel and the proportions between the channels kept. Black has none and turns gray.
+fn with_brightness(p: Px, to: f32) -> Px {
+    let from = brightness(&p);
+    if from > 1e-6 { map(p, |v| v / from * to) } else { grey(to) }
+}
+
+/// Lifts the light tones of `p`, a pixel that Film Grain or Smudge Stick has drawn. `before` is its brightness without that.
+/// Highlight Area 0 to 20 moves the start of the lift from 201 down to 0 and the tone lifted all the way to white from 255
+/// down to 145, both measured (#28520). Intensity is how much of the lift is added.
+fn highlights(p: Px, before: f32, area: f32, intensity: f32) -> Px {
+    let area = area / 20.0;
+    let (start, full) = (0.787 * (1.0 - area), 1.0 - 0.432 * area);
+    let lift = clamp01((before - start) / (full - start)) * intensity / 10.0;
+    with_brightness(p, clamp01(brightness(&p) + lift))
 }
 
 /// Pixels an effect reads around an output pixel.
@@ -693,9 +705,10 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             let (area, inten) = (g("highlightArea"), g("intensity"));
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = lum(&win.c[i]);
-                let n = (hash01(x, y, 0, 31) - 0.5) * grain * 0.5 * (0.3 + 2.8 * l * (1.0 - l));
-                win.c[i] = highlights(map(win.c[i], |v| v + n), l, area, inten);
+                // Grain 20 leaves only noise, and at 4 a fifth of every tone is noise, as strong on black as on gray (#28464).
+                let v = brightness(&win.c[i]);
+                let grainy = with_brightness(win.c[i], v + (hash01(x, y, 0, 31) - v) * grain);
+                win.c[i] = highlights(grainy, v, area, inten);
             }
         }
         F::NeonGlow => {
@@ -791,9 +804,8 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") * 1.5) as usize);
             let (area, inten) = (g("highlightArea"), g("intensity"));
             for p in &mut win.c {
-                let l = lum(p);
-                let q = map(*p, |v| v * (0.7 + 0.3 * l));
-                *p = highlights(q, l, area, inten);
+                // All tones get darker by the same share, white too (#28520).
+                *p = highlights(map(*p, |v| v * 0.8275), brightness(p), area, inten);
             }
         }
         F::Sponge => {
