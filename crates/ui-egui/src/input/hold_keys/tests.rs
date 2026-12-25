@@ -748,6 +748,34 @@ fn cmd_arrows_nudge_with_the_tools_that_lend_the_pointer_to_move() {
     }
 }
 
+/// #27028: a shortcut the user gave ⌘→ runs once the canvas has the keys, and nudges nothing; ⌘←, bound to nothing, still
+/// nudges. An open type box keeps both for its caret.
+#[test]
+fn a_custom_cmd_arrow_shortcut_runs_with_the_canvas_focused() {
+    let mut h = harness(Tool::Type);
+    h.state_mut().session.prefs.edit(|p| p.shortcuts.insert("view.zoomIn".into(), "Cmd+Right".into()));
+    let id =
+        photocraft_doc::LayerId(h.state_mut().run("type.create", json!({"text": "HO", "size": 60, "x": 100, "y": 150})).unwrap()["layer"].as_u64().unwrap());
+    h.run_steps(2);
+    let press = |h: &mut Harness<'static, Box<PhotocraftApp>>, k: Key| {
+        key(h, k, true, Modifiers::COMMAND);
+        key(h, k, false, Modifiers::COMMAND);
+        (zoom(h), text_offset(h, id).0)
+    };
+    let (z0, x0) = (zoom(&h), text_offset(&h, id).0);
+    click(&mut h, 115.0, 130.0, Modifiers::NONE);
+    assert!(h.state().ui.text_edit.is_some(), "editing");
+    assert_eq!(press(&mut h, Key::ArrowRight), (z0, x0), "the type box keeps the bound arrow");
+    key(&mut h, Key::Enter, true, Modifiers::COMMAND);
+    key(&mut h, Key::Enter, false, Modifiers::COMMAND);
+    // The press gives the canvas the keys.
+    click(&mut h, 115.0, 130.0, Modifiers::COMMAND);
+    assert_eq!(press(&mut h, Key::ArrowLeft), (z0, x0 - 1.0), "the unbound arrow nudges");
+    let (zoomed, x) = press(&mut h, Key::ArrowRight);
+    assert!(zoomed > z0, "the bound arrow zooms in");
+    assert_eq!(x, x0 - 1.0, "and nudges nothing");
+}
+
 /// An open type box counts as editing whatever is in it, as in the reference app: ⌘ held is not the Move
 /// tool, ⌘-arrows and ⌘⌥-arrows leave the text layer where it is (no nudge, no copy), a ⌘ press
 /// on a guide does not take it, and the box stays open on `layer`.
