@@ -104,7 +104,14 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("closeOriginal").and_then(Value::as_bool).unwrap_or(true) {
         s.close(idx);
     }
-    let made: Vec<usize> = docs.into_iter().map(|d| s.add_document(d, None)).collect();
+    let mut made: Vec<usize> = Vec::with_capacity(docs.len());
+    for d in docs {
+        made.push(s.add_document(d, None));
+        if let Some(st) = s.active_mut() {
+            // No file holds it, and the original is closed: closing it must ask before discarding it.
+            st.saved_revision = 0;
+        }
+    }
     Ok(json!({ "documents": made }))
 }
 
