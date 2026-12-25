@@ -548,6 +548,19 @@ fn alpha_paint_tile(
     }
 }
 
+/// One colour at 100 % in Normal mode over an 8-bit Lab target, whose covered pixels store it by a rule of their own
+/// (#28550). Partial opacity and the other modes were not measured.
+pub fn lab8_source(surf: &Surface, source: &Source, mode: BlendMode, opacity: f32) -> Option<Source<'static>> {
+    let fmt = surf.format();
+    if (fmt.mode, fmt.sample) != (ColorMode::Lab, SampleType::U8) || mode != BlendMode::Normal || opacity < 1.0 {
+        return None;
+    }
+    match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if c[3] >= 1.0 => Some(Source::Lab8(*c)),
+        _ => None,
+    }
+}
+
 /// `c`'s colour as its nearest entry of `table`, keeping `c`'s alpha: Dissolve takes it as its odds,
 /// and the per-pixel table step maps what a partly transparent colour blends to.
 pub fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {

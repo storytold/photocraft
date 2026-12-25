@@ -5,7 +5,7 @@ use super::{
     Value, bad, json, parse_blend, sel, vector,
 };
 use crate::history_source;
-use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, table_color};
+use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, lab8_source, table_color};
 use photocraft_color::ColorMode;
 use photocraft_color::convert::CmykSpace;
 use photocraft_doc::ColorTable;
@@ -796,11 +796,11 @@ fn fill_keeping_alpha(
         true => 0.0,
         false => opacity,
     };
-    let nearest = match (table, source) {
+    let stored = match (table, source) {
         (Some(table), Source::Color(rgba) | Source::Cmyk { rgba, .. }) => Some(Source::Color(table_color(table, *rgba))),
-        _ => None,
+        _ => lab8_source(surf, source, mode, opacity),
     };
-    let source = nearest.as_ref().unwrap_or(source);
+    let source = stored.as_ref().unwrap_or(source);
     let in_table = table.map(|table| (table, surf.clone()));
     let blend = Blend { mode, opacity, keep_alpha, restore: false, threshold, mask_target: false };
     blend_into(surf, area, source, Some(&sel::mask_to_surface(coverage, area)), blend)?;
