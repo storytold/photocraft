@@ -21,6 +21,8 @@ use crate::PhotocraftApp;
 pub struct Runtime {
     loaded: bool,
     recovery_started: bool,
+    /// When to look again for entries another process still held at launch, and when to stop.
+    recovery_retry: Option<(web_time::Instant, web_time::Instant)>,
     recovery_queue: VecDeque<crate::Recoverable>,
     recovery_pending: Option<(JobId, String)>,
     log_len: usize,

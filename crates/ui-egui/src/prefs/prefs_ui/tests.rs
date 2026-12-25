@@ -1780,7 +1780,10 @@ fn recovered_documents_adopt_their_entries_until_saved_or_closed() {
         recover: Some(Box::new(move || {
             ["a", "b"].map(|key| crate::Recoverable { key: key.into(), name: "R".into(), path: None, load: Box::new(move || Ok(doc())) }).into()
         })),
-        adopt_autosave: Some(Box::new(move |id: u64, key: &str| l3.lock().unwrap().push(format!("adopt {id} {key}")))),
+        adopt_autosave: Some(Box::new(move |id: u64, key: &str| {
+            l3.lock().unwrap().push(format!("adopt {id} {key}"));
+            true
+        })),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);

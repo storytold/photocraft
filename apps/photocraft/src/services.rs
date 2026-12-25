@@ -233,11 +233,13 @@ fn with_store<R>(store: &SharedRecovery, f: impl FnOnce(&mut RecoveryStore) -> R
 
 /// Crash recovery: background incremental .pcraft autosaves into `dir` (`None`: no config
 /// directory, so autosaves fail and nothing is recovered). Recovered documents keep their entries
-/// until a newer autosave replaces them or they're saved or closed (see [`RecoveryStore`]).
+/// until a newer autosave replaces them or they're saved or closed (see [`RecoveryStore`]). Entries
+/// of documents open in another running PhotoCraft are that one's and are not recovered here.
 fn recovery_services(dir: Option<PathBuf>) -> Services {
-    let recover_dir = dir.clone();
     let store: SharedRecovery = Rc::new(RefCell::new(dir.map(RecoveryStore::new)));
-    let (s1, s2, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone());
+    let (s1, s2, s3, s4, s5, s6) = (store.clone(), store.clone(), store.clone(), store.clone(), store.clone(), store.clone());
+    let elsewhere = Rc::new(std::cell::Cell::new(false));
+    let left = elsewhere.clone();
     Services {
         autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>| {
             with_store(&s1, |s| s.autosave_checked(doc, revision, path.map(str::to_string)))?
@@ -248,8 +250,9 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
             let _ = with_store(&s2, |s| s.discard(id));
         })),
         recover: Some(Box::new(move || {
-            let Some(dir) = recover_dir.as_ref() else { return Vec::new() };
-            photocraft_format::list_recovery(dir)
+            let (entries, owned_elsewhere) = with_store(&s3, RecoveryStore::claim).unwrap_or_default();
+            elsewhere.set(owned_elsewhere);
+            entries
                 .into_iter()
                 .map(|e| Recoverable {
                     key: e.info.key.clone(),
@@ -259,9 +262,11 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
                 })
                 .collect()
         })),
-        adopt_autosave: Some(Box::new(move |id: u64, key: &str| {
-            let _ = with_store(&store, |s| s.adopt(id, key));
+        recovery_elsewhere: Some(Box::new(move || left.get())),
+        release_recovery: Some(Box::new(move |key: &str| {
+            let _ = with_store(&s6, |s| s.unclaim(key));
         })),
+        adopt_autosave: Some(Box::new(move |id: u64, key: &str| with_store(&store, |s| s.adopt(id, key)).unwrap_or(false))),
         ..Default::default()
     }
 }
