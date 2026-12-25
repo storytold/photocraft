@@ -49,12 +49,14 @@ enum Target {
 fn target(tool: Tool) -> Target {
     match tool {
         Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::HistoryBrush => Target::Brush { flow: true },
-        Tool::Pencil | Tool::ArtHistoryBrush => Target::Brush { flow: false },
+        Tool::Pencil => Target::Brush { flow: false },
         Tool::Gradient | Tool::PaintBucket => Target::ToolOpacity,
         Tool::BackgroundEraser => Target::BgTolerance,
         Tool::ColorReplacement => Target::CrTolerance,
         Tool::MixerBrush => Target::MixerBrush,
         Tool::MagicEraser => Target::MagicEraserOpacity,
+        // No Flow, like the Pencil (#31978).
+        Tool::ArtHistoryBrush => Target::Brush { flow: false },
         // Their options-bar number is a strength, exposure or tolerance, not this opacity.
         t if t.is_brushlike() => Target::None,
         _ => Target::Layer,
@@ -157,6 +159,10 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "art_history_digit_keys_tests.rs"]
+mod art_history_digit_keys_tests;
 
 #[cfg(test)]
 #[path = "opacity_keys_bucket_double_zero_tests.rs"]
