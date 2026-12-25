@@ -44,8 +44,10 @@ fn field(out: Rect, across: f32, down: f32, seed: u32) -> Vec<f32> {
     let (left, above) = ((across.len() / 2) as i32, (down.len() / 2) as i32);
     let (w, h) = (out.width() as usize, out.height() as usize);
     let mut rows = Vec::with_capacity(w * (h + down.len()));
-    for y in out.y0 - above..out.y1 + above {
-        let line: Vec<f32> = (out.x0 - left..out.x1 + left).map(|x| noise(x, y)).collect();
+    // The noise around `out` needs no pixels there, so past the last coordinate it goes on at the first.
+    for dy in -above..h as i32 + above {
+        let y = out.y0.wrapping_add(dy);
+        let line: Vec<f32> = (-left..w as i32 + left).map(|dx| noise(out.x0.wrapping_add(dx), y)).collect();
         rows.extend(line.windows(across.len()).map(|near| near.iter().zip(&across).map(|(v, k)| v * k).sum::<f32>()));
     }
     (0..w * h).map(|i| rows.iter().skip(i).step_by(w).zip(&down).map(|(v, k)| v * k).sum()).collect()
