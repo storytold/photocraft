@@ -9,11 +9,12 @@ use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamK
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::runtime::env::Label;
 use egui::{Color32, pos2, vec2};
-use photocraft_paint::{BrushPreset, BrushSettings};
+use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::params;
+use crate::state::Tool;
 use crate::theme::Tokens;
 
 use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_name_fits, fit_brush_name};
@@ -27,20 +28,43 @@ pub(crate) fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// The name the dialog suggests, as Photoshop does (#19843): the tip's name, the size in px and
-/// the first free number ("Hard Round 40 1"), so OK never overwrites a preset. The tip's name is
-/// the current preset's: the built-in presets are named after their tips. A preset this dialog
-/// named keeps its tip's name before the size and number, so saving again suggests "Hard Round
-/// 40 2", not "Hard Round 40 1 40 1" (#20457). A brush that isn't a preset's has no tip name, so it
-/// keeps "Brush N".
-pub fn suggested_name(presets: &[BrushPreset], current: Option<&str>, size: f32) -> String {
-    match current.filter(|n| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))).map(tip_name) {
-        Some(tip) => {
-            let size = size.round() as i64;
-            first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!(" {size} {n}"))))
-        }
-        None => crate::brush_panel::new_preset_name(presets),
+/// The tip name for `brush`: its own tip name. A sampled tip without one (a brush saved before tips
+/// kept their names, or an import that names no tip) goes by the first library preset with the same
+/// tip, which is the one the tip came with.
+fn tip_name<'a>(presets: &'a [BrushPreset], brush: &'a BrushSettings) -> &'a str {
+    if !matches!(*brush.tip, TipShape::Round)
+        && brush.tip_name.as_deref().is_none_or(|n| n.trim().is_empty())
+        && let Some(preset) = presets.iter().find(|p| same_tip(&p.brush, brush))
+    {
+        return match preset.brush.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            Some(name) => name,
+            None => without_numbers(&preset.name, preset.brush.size),
+        };
     }
+    brush.tip_display_name()
+}
+
+/// Whether two brushes have the same sampled tip. A stored tip may hold only its preview, which other
+/// tips can share, so it compares by its key: the hash of its full bitmap.
+fn same_tip(a: &BrushSettings, b: &BrushSettings) -> bool {
+    match (&*a.tip, &*b.tip) {
+        (TipShape::Stored(a), TipShape::Stored(b)) => a == b,
+        (TipShape::Sampled(a), TipShape::Sampled(b)) => a == b,
+        (TipShape::Sampled(tile), TipShape::Stored(stored)) | (TipShape::Stored(stored), TipShape::Sampled(tile)) => {
+            (tile.width, tile.height) == (stored.width, stored.height) && photocraft_engine::preset_store::tip_hash(tile) == stored.key
+        }
+        _ => false,
+    }
+}
+
+/// The name the dialog suggests, as the reference does (#19843, #20184): the tip's own name, the
+/// brush's size in px and the first free number ("Hard Round 40 1"), so OK never overwrites a
+/// preset. It comes from the brush's tip and size, whether or not the brush was picked from a
+/// preset, so saving again suggests "Hard Round 40 2" (#20457).
+pub fn suggested_name(presets: &[BrushPreset], brush: &BrushSettings) -> String {
+    let tip = tip_name(presets, brush);
+    let size = brush.size.round() as i64;
+    first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!(" {size} {n}"))))
 }
 
 /// An overlong Define Brush Preset default can come from the document's name. Keep the dialog's
@@ -58,24 +82,47 @@ fn first_available_name(presets: &[BrushPreset], mut candidates: impl Iterator<I
 }
 
 /// The tip's name in a preset's name: the name without the "<size> <number>" pairs this dialog
-/// appends ("Hard Round 40 1" is the Hard Round tip). A name that is only numbers stays whole.
-fn tip_name(preset: &str) -> &str {
+/// appends for a brush of `size` ("Leaf Stamp 40 1" at 40 px is the Leaf Stamp tip) and without the number an import gives an
+/// unnamed tip ("Sampled Brush 3"). A name that is only numbers stays whole.
+fn without_numbers(preset: &str, size: f32) -> &str {
+    const UNNAMED: &str = "Sampled Brush";
+    let numeric = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+    let own_size = (size.round() as i64).to_string();
     let mut tip = preset.trim();
     loop {
         let mut words = tip.rsplitn(3, ' ');
-        let (Some(number), Some(size), Some(rest)) = (words.next(), words.next(), words.next()) else { return tip };
-        let numeric = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+        let (Some(number), Some(size), Some(rest)) = (words.next(), words.next(), words.next()) else { break };
         let rest = rest.trim_end();
-        if !numeric(number) || !numeric(size) || rest.is_empty() {
-            return tip;
+        if !numeric(number) || size != own_size || rest.is_empty() {
+            break;
         }
         tip = rest;
     }
+    if tip.strip_prefix(UNNAMED).and_then(|n| n.strip_prefix(' ')).is_some_and(numeric) { UNNAMED } else { tip }
 }
 
 /// Whether `name` is one of `names`, as presets compare names.
 fn taken<'a>(names: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
     names.into_iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+}
+
+/// Whether the dialog offers Include Color with `tool` (#28229). The reference application has it for the Brush, the
+/// Pencil and the Mixer Brush and not for the tools listed here. The remaining tools were not measured: they keep it.
+fn offers_color(tool: Tool) -> bool {
+    !matches!(
+        tool,
+        Tool::Eraser
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+    )
 }
 
 fn preset_names(app: &PhotocraftApp) -> Vec<String> {
@@ -87,10 +134,11 @@ fn preset_names(app: &PhotocraftApp) -> Vec<String> {
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
     let tools = &app.session.tools;
     let names = preset_names(app);
+    let with_color = offers_color(app.ui.tool);
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
-    // The size in the name is the shown brush's, the number under the thumbnail and the size a
-    // preset keeps: the Brush Settings panel's copy can be ahead of the tool's brush by a frame.
-    let suggested = suggested_name(&tools.presets, tools.current_preset.as_deref(), shown.size);
+    // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
+    // ahead of the tool's brush by a frame.
+    let suggested = suggested_name(&tools.presets, &shown);
     let captured = match brush.and_then(|b| serde_json::to_value(b).ok()) {
         Some(b) => json!({ "brush": b }),
         None => Value::Null,
@@ -101,14 +149,18 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
         let why = problem(&names, &typed);
         let tip = shown.clone();
         // As the reference leaves the boxes (#19843): Capture Brush Size off, Include Tool Settings on.
-        let rows = vec![
+        let mut rows = vec![
             Param::custom("tip", tl!("Tip"), move |ui, _fields, _cx| tip_row(ui, &tip)),
             Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_utf16_units(BRUSH_NAME_MAX_UTF16_UNITS),
             Param::new("captureSize", tl!("Capture Brush Size in Preset"), ParamKind::bool(false)),
             Param::new("toolSettings", tl!("Include Tool Settings"), ParamKind::bool(true)),
-            // Include Color belongs to the tool settings: only with them, as in Photoshop.
-            Param::new("color", tl!("Include Color"), ParamKind::bool(false)).enabled_when("toolSettings", true),
         ];
+        if with_color {
+            // Include Color belongs to the tool settings: indented under them, and there only while they are included.
+            // Hidden, it keeps its state.
+            let color = Param::new("color", tl!("Include Color"), ParamKind::bool(false));
+            rows.push(color.under_row("toolSettings").visible_when("toolSettings", true));
+        }
         let mut dialog = ParamDialog::command(KEY, tl!("New Brush"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
         if let Some(why) = why {
             dialog = dialog.ok_reason(Label::from(why));
