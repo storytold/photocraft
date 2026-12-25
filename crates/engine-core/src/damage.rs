@@ -266,6 +266,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         file_encoding: _,
         content_credentials: _,
         from_artboard,
+        first_ids: _,
         // Only the menu's label: nothing composited.
         effects_hidden: _,
         // Session bookkeeping; the canvas size is compared above.
@@ -434,6 +435,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         content_credentials,
         // Compared with the pixels it changes.
         from_artboard: _,
+        first_ids,
         effects_hidden,
         // Session bookkeeping, not content.
         canvas_state: _,
@@ -463,6 +465,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *variables == b.variables
         && *timeline == b.timeline
         && *file_encoding == b.file_encoding
+        && *first_ids == b.first_ids
         && *content_credentials == b.content_credentials
 }
 
