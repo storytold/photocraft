@@ -15,6 +15,7 @@ use crate::PhotocraftApp;
 use crate::state::{MaskSelectionMode, TextEdit};
 
 pub(crate) mod character_menu_ui;
+pub(crate) mod chosen_preset;
 mod controls;
 mod defaults;
 mod dynamic_text;
