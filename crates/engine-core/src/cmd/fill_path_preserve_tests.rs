@@ -99,16 +99,18 @@ fn it_is_one_step_that_undo_takes_back() {
 
 #[test]
 fn the_background_fills_as_without_it() {
-    let filled = |preserve: bool| {
+    let filled = |mode: &str, preserve: bool| {
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": 90, "height": 40, "background": "white"})).unwrap();
+        s.execute("file.new", json!({"width": 90, "height": 40, "background": "white", "mode": mode})).unwrap();
         let bar = json!({"closed": true, "knots": [[5.5, 10], [85, 12], [85, 30], [5, 30]]});
         s.execute("path.set", json!({"path": {"subpaths": [bar]}})).unwrap();
         fill(&mut s, json!({"preserveTransparency": preserve, "opacity": 50, "feather": 2}));
         let st = s.active().unwrap();
         st.doc.layer(st.active_layer.unwrap()).unwrap().surface().cloned().unwrap()
     };
-    assert_eq!(filled(true), filled(false));
+    for mode in ["rgb", "bitmap"] {
+        assert_eq!(filled(mode, true), filled(mode, false), "{mode}");
+    }
 }
 
 #[test]

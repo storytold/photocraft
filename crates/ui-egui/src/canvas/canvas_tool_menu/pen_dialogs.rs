@@ -2,7 +2,8 @@
 //! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
 //! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
 //! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
-//! Path its Simulate Pressure (#10527); every other row opens at its default.
+//! Path its Simulate Pressure (#10527). Clipping Path's Flatness opens at the document's (#29185); every
+//! other row opens at its default.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
@@ -158,8 +159,17 @@ fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
-fn clipping_params(_: &PhotocraftApp) -> Vec<Param> {
-    vec![number("flatness", "Flatness:", (0.0, 100.0), 0.0, 1)]
+/// Opens at the document's stored flatness (#29185), rounded to one decimal. A stored value further than one PSD
+/// 16.16 step from that decimal, or outside 0.2 to 100, opens at 0.
+fn clipping_params(app: &PhotocraftApp) -> Vec<Param> {
+    // A PSD truncates flatness to 16.16 fixed point, so a saved and reopened 2.3 reads a little under 2.3.
+    const PSD_STEP: f64 = 1.0 / 65536.0;
+    let stored = app.session.active().and_then(|st| st.doc.clipping_path.as_ref()).map(|c| f64::from(c.flatness));
+    let flatness = stored
+        .map(|f| (f, (f * 10.0).round() / 10.0))
+        .filter(|&(f, shown)| (shown - f).abs() <= PSD_STEP && (0.2..=100.0).contains(&shown))
+        .map_or(0.0, |(_, shown)| shown);
+    vec![number("flatness", "Flatness:", (0.0, 100.0), flatness, 1)]
 }
 
 fn transform_params(_: &PhotocraftApp) -> Vec<Param> {
@@ -302,9 +312,15 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 
 /// Runs `path.stroke` with the brush of the tool it names, not the live brush (the last brush tool's,
 /// #16182), and puts the live brush back after.
-pub(crate) fn stroke(app: &mut PhotocraftApp, params: Value) -> Result<(), String> {
+pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), String> {
     let tool = params.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let Some(&(_, _, tool)) = STROKE_TOOLS.iter().find(|(key, _, _)| *key == tool) else { return app.run("path.stroke", params).map(drop) };
+    // Capture the chosen tool's mode in the command so Action replay keeps it too.
+    if tool == Tool::SpotHealing
+        && let Some(fields) = params.as_object_mut()
+    {
+        fields.entry("mode").or_insert_with(|| json!(app.ui.tool_options.spot_mode));
+    }
     let brush = crate::paint_mouse::tool_brush(app, tool);
     let live = std::mem::replace(&mut *app.session.tools.brush, brush);
     let result = app.run("path.stroke", params);
