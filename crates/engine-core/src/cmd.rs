@@ -84,6 +84,8 @@ pub mod gradient_fill_cmds;
 mod gradient_fill_convert_empty_tests;
 pub mod group_view_cmds;
 #[cfg(test)]
+mod grow_transparent_tests;
+#[cfg(test)]
 mod history_brush_default_source_tests;
 #[cfg(test)]
 mod history_brush_future_source_tests;
