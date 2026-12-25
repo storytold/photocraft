@@ -13,6 +13,8 @@
 //! font's vertical alternates (`vert`) for punctuation, brackets and the long-vowel mark. Roman
 //! letters stand upright one per em unless the run sets `rotate_roman`. Lines, clusters, carets
 //! and hit tests stay in line space; [`TextLayout::to_text`] / [`TextLayout::to_line`] convert.
+//!
+//! **Dynamic Text** in its Block layout sizes every line to span its box (`block`).
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -25,7 +27,8 @@ use skrifa::raw::types::Tag;
 use crate::fonts::FontDb;
 
 mod area;
-mod lines;
+pub(crate) mod block;
+pub(crate) mod lines;
 mod navigate;
 mod paragraphs;
 mod shaping;
@@ -152,7 +155,8 @@ pub struct TextLayout {
     pub decorations: Vec<DecorationRect>,
     pub lines: Vec<LineInfo>,
     pub clusters: Vec<ClusterInfo>,
-    /// Resolved character styles (one per run of the layer).
+    /// Resolved character styles (one per run of the layer; Dynamic Text Block has one per run of
+    /// each line, at the size the line is drawn at).
     pub styles: Vec<CharStyle>,
     /// Byte offset in the layer text where each run of [`Self::styles`] starts.
     pub run_starts: Vec<usize>,
@@ -160,6 +164,9 @@ pub struct TextLayout {
     pub px_per_pt: f32,
     /// Vertical type: line space is turned 90° clockwise into text space.
     pub vertical: bool,
+    /// Dynamic Text Block: what each of [`Self::styles`] was scaled by to fit its line. Empty for
+    /// ordinary type.
+    pub(crate) fitted: Vec<f32>,
 }
 
 impl TextLayout {
@@ -221,7 +228,12 @@ impl TextLayout {
                     0.0
                 }
             };
-            d(a.1).total_cmp(&d(b.1))
+            // A large fitted line reaches into the small one below it: the line whose middle is
+            // nearer, for its height, takes a point both cover.
+            let off = |l: &LineInfo| {
+                if !self.fitted.is_empty() { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 }
+            };
+            d(a.1).total_cmp(&d(b.1)).then_with(|| off(a.1).total_cmp(&off(b.1)))
         })
     }
 
@@ -305,20 +317,32 @@ impl TextLayout {
     }
 
     /// The baseline shift of the caret at byte `offset`: that of the character before it, whose
-    /// style text typed there takes (of the first character at the start).
+    /// style text typed there takes (of the first character at the start). At the start of a fitted
+    /// line that character is drawn at another line's size, so the line's own first one counts.
     pub fn caret_shift(&self, offset: usize) -> f32 {
-        self.run_shift(run_index_at(&self.run_starts, offset.saturating_sub(1)))
+        self.run_shift(self.caret_run(offset, false))
+    }
+
+    /// The run whose size the caret at byte `offset` has: `upstream` of a soft wrap it is at the end of the line above.
+    fn caret_run(&self, offset: usize, upstream: bool) -> usize {
+        let own_line = !upstream && !self.fitted.is_empty() && self.lines.iter().any(|l| l.range.start == offset);
+        run_index_at(&self.run_starts, if own_line { offset } else { offset.saturating_sub(1) })
     }
 
     /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.
-    /// Superscript and subscript come from the character the new text inherits from.
-    pub fn typing_shift(&self, offset: usize, shift_pt: f32, size_pt: Option<f32>) -> f32 {
+    /// Superscript and subscript come from the character the new text inherits from. `upstream` is for a caret shown
+    /// at the end of the line a soft wrap ends.
+    pub fn typing_shift(&self, offset: usize, upstream: bool, shift_pt: f32, size_pt: Option<f32>) -> f32 {
         let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
+        // The settings are the layer's; a fitted line draws them at its own scale.
+        let fitted = |run: usize| self.fitted.get(run).copied().filter(|s| *s > 0.0).unwrap_or(1.0);
+        let scale = fitted(self.caret_run(offset, upstream));
         let script = self.styles.get(run).map_or(0.0, |st| {
-            // Layout styles already have their superscript or subscript size reduction.
-            style::script_shift(st.baseline, size_pt.unwrap_or(st.size_pt / style::SCRIPT_SIZE))
+            // Layout styles already have their superscript or subscript size reduction and their own line's scale.
+            let size = size_pt.unwrap_or(st.size_pt / style::SCRIPT_SIZE / fitted(run));
+            style::script_shift(st.baseline, size * scale)
         });
-        let px = (shift_pt + script) * self.px_per_pt;
+        let px = (shift_pt * scale + script) * self.px_per_pt;
         if px.is_finite() { px } else { 0.0 }
     }
 
@@ -354,6 +378,9 @@ impl Layouter {
 
     /// Lays out text runs into positioned glyphs, shaped lines, and decoration rectangles at target DPI.
     pub fn layout(&mut self, fonts: &mut FontDb, t: &TextLayer, dpi: f32) -> TextLayout {
+        if let Some(block) = self.layout_block(fonts, t, dpi) {
+            return block;
+        }
         let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
         let runs = t.char_runs();
         let paras = t.paragraph_runs();
@@ -388,6 +415,7 @@ impl Layouter {
             wraps: is_box || area.is_some(),
             box_rect,
             path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
+            on_path: matches!(t.shape, TextShape::Path { .. }),
             area,
             whole_pixel: (!t.fractional_widths).then(|| document_pixel(&t.transform, vertical)),
         };
@@ -457,6 +485,8 @@ struct Env<'a> {
     /// Available explicit path span in text-space pixels, capped by the curve's capacity.
     /// `None` keeps legacy alignment around the start anchor (an alignment span of zero).
     path_range: Option<f32>,
+    /// Path text, with or without an explicit span.
+    on_path: bool,
     area: Option<crate::area::AreaShape>,
     /// Set when [`TextLayer::fractional_widths`] is off: one document pixel along the lines, in
     /// text-space pixels, the step characters' spacing is rounded to (with the exceptions listed
