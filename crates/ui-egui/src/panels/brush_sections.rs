@@ -6,7 +6,6 @@
 use std::ops::RangeInclusive;
 
 use craft::behavior::{EditEvents, IconId, Selection};
-use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
 use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
@@ -24,7 +23,7 @@ use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brush_panel::brushes::{BrushKey, brush_source, current_key};
+use super::brush_panel::brushes::{BrushKey, current_key, tip_source};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
 use crate::eraser_ui;
@@ -66,8 +65,10 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
 
 /// The largest dual brush tip, in pixels.
 const MAX_DUAL_SIZE: f64 = 2500.0;
-/// The tip grids' height before they scroll.
-const GRID_HEIGHT: f32 = 104.0;
+/// The tip grids' thumbnail size, as a factor of the grid's large thumbnail (48 pt): 32 pt.
+const TIP_ZOOM: f64 = 2.0 / 3.0;
+/// The rows of tips a grid keeps in a panel too short for its page, which then scrolls.
+const LEAST_TIP_ROWS: u16 = 2;
 /// The longest side of a tile made from a library pattern.
 const LIBRARY_TILE_SIDE: u32 = 256;
 
@@ -241,17 +242,17 @@ impl Pane<'_> {
         });
     }
 
-    /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. Returns the clicked preset's
-    /// key.
+    /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. It takes the height the page's
+    /// other controls leave, so a taller panel shows more tips (#28353). Returns the clicked preset's key.
     fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<BrushKey> {
-        let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
-        let source = brush_source(&self.app.session.tools.presets, parts);
+        let source = tip_source(&self.app.session.tools.presets);
         let mut state = PresetState::<BrushKey>::new();
+        state.zoom = TIP_ZOOM;
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
             .view_lock(PresetView::Grid)
             .toolbar(false)
-            .room_height(GRID_HEIGHT);
+            .min_rows(LEAST_TIP_ROWS);
         if let Some(key) = selected {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
@@ -691,3 +692,7 @@ mod brush_pressure_toggles_brush_tests;
 #[cfg(test)]
 #[path = "brush_sections_sampled_hardness_tests.rs"]
 mod brush_sections_sampled_hardness_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_tip_grid_layout_tests.rs"]
+mod brush_settings_tip_grid_layout_tests;

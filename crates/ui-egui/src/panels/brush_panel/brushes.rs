@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use craft::behavior::{EditEvent, EditEvents, GesturePhase};
-use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
+use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked, bind_tracked};
 use craft::ui::dialog::Alert;
@@ -231,6 +231,25 @@ pub(crate) fn brush_source(presets: &Tracked<Arc<Vec<BrushPreset>>>, parts: Brus
 /// The rows of [`brush_source`].
 fn brush_rows(input: &(&Tracked<Arc<Vec<BrushPreset>>>, BrushCardParts), env: &Env) -> Vec<PresetRow<BrushKey>> {
     preset_rows(input.0.as_slice(), env, input.1)
+}
+
+/// The rows of [`brush_source`] for a tip grid: a preset shows its tip over the size number alone. Its name is the
+/// tooltip, and its accessible name says both.
+pub(crate) fn tip_source(presets: &Tracked<Arc<Vec<BrushPreset>>>) -> PresetSource<'_, BrushKey> {
+    PresetSource::new((presets, BrushCardParts::ALL.set(BrushCardPart::Stroke, false)), PresetFns::new(tip_rows))
+}
+
+/// The rows of [`tip_source`].
+fn tip_rows(input: &(&Tracked<Arc<Vec<BrushPreset>>>, BrushCardParts), env: &Env) -> Vec<PresetRow<BrushKey>> {
+    let mut rows = brush_rows(input, env);
+    let presets = input.0.as_slice();
+    for row in &mut rows {
+        let Some(preset) = row.key.preset_in(presets) else { continue };
+        let size = env.format().integer(f64::from(preset.brush.size).round() as u64);
+        row.tooltip = Some(std::mem::replace(&mut row.label, size));
+        row.caption = None;
+    }
+    rows
 }
 
 /// The rows of every preset in the engine's panel order (the order `,` and `.` step through): a
