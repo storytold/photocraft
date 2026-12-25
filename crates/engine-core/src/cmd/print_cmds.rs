@@ -1355,7 +1355,7 @@ fn label_text(d: &crate::DocState, p: &Value) -> Option<String> {
         return None;
     }
     let title = p.get("labelText").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| headless_title(d), str::to_string);
-    Some(if d.is_dirty() { format!("{title} *") } else { title })
+    Some(if !d.at_saved_revision() { format!("{title} *") } else { title })
 }
 
 /// Lays out and renders the print page as a PDF for `cmd` and, when the params ask for it, sends

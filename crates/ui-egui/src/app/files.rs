@@ -9,7 +9,7 @@ use super::{
 use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
 
 /// Why a Save that names no file is refused on a held document ([`PhotocraftApp::detach_others_from_file`]).
-const FILE_IN_QUESTION: &str = "another document may just have been saved over this document's file; try again in a moment, or pass `path`";
+const FILE_IN_QUESTION: &str = "another document may just have been saved over this document's file; try again in a moment, or save it under a new name";
 
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
@@ -797,6 +797,10 @@ impl PhotocraftApp {
         // The documents detached, under the file written over them.
         let mut over: Vec<(String, Vec<String>)> = Vec::new();
         for answer in answered {
+            // Another file, and never held: nothing to change.
+            if answer.written_over.is_none() && !answer.held {
+                continue;
+            }
             let Some(st) = self.session.document_mut(answer.doc) else { continue };
             st.file_in_question = false;
             let Some(path) = answer.written_over else { continue };
@@ -883,6 +887,14 @@ impl PhotocraftApp {
             }
         };
         self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+        // Saved, so its earlier file is no question any more.
+        if !copy
+            && arm
+            && self.other_files.holds(doc)
+            && let Some(st) = self.session.document_mut(doc)
+        {
+            st.file_in_question = false;
+        }
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
         if !copy {
@@ -1062,6 +1074,9 @@ impl PhotocraftApp {
         use photocraft_engine::error::AutomationErrorCode;
 
         let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
+        if path.is_none() && self.session.active().is_some_and(|st| st.file_in_question) {
+            return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: FILE_IN_QUESTION.into() });
+        }
         // A pending Free Transform is refused as for the menu's Save over automation (#24995): the file
         // would hold the layer without it (#26171).
         crate::transform_tool::commit_for_save(self, true)
@@ -1070,9 +1085,6 @@ impl PhotocraftApp {
         crate::type_tool::commit_before_reading(self);
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
-            if path.is_none() && state.file_in_question {
-                return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: FILE_IN_QUESTION.into() });
-            }
             // As File › Save: without `path` only a layered file is written back (#416).
             path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or_else(|| {
                 EngineError::Automation {
@@ -1202,8 +1214,8 @@ mod tests {
         assert_eq!(ASKED_OFF.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    /// #32920: a document whose file answers after the save has stopped waiting cannot be closed or saved over that file
-    /// meanwhile, and is detached or given its file back by the answer.
+    /// #32920: a document whose file answers after the save has stopped waiting is not closed without asking or saved over that
+    /// file meanwhile, and is detached or given its file back by the answer.
     #[test]
     fn a_late_answer_settles_the_held_document() {
         static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1232,6 +1244,8 @@ mod tests {
             let st = &app.session.documents()[i];
             assert!(st.is_dirty() && st.file_to_save().is_none(), "held: closing it asks and its Save asks for a name");
         }
+        assert_eq!(app.replay_save("file.save", &json!({})).unwrap_err(), FILE_IN_QUESTION);
+        assert_eq!(app.save_automation_with(None, FormatChoices::default()).unwrap_err(), FILE_IN_QUESTION);
         assert!(app.ui.notices.is_empty(), "nothing is known yet");
         // Not an edit, so it leaves the document as clean as it was.
         app.session.set_active(2);

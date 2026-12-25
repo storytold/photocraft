@@ -43,6 +43,7 @@ enum Started {
 /// What became of a waiting document.
 pub(crate) struct Answered {
     pub(crate) doc: DocId,
+    pub(crate) held: bool,
     /// The written file that is the document's own; `None` when none of them is.
     pub(crate) written_over: Option<String>,
 }
@@ -189,8 +190,8 @@ impl OtherFiles {
     }
 
     fn settle(&mut self, at: usize, written_over: Option<String>) {
-        let doc = self.waiting.remove(at).doc;
-        self.answered.push(Answered { doc, written_over });
+        let Waiting { doc, held, .. } = self.waiting.remove(at);
+        self.answered.push(Answered { doc, held, written_over });
     }
 
     /// Holds each document that is still waiting and not yet held; `hold` returns `None` when there is no such document.

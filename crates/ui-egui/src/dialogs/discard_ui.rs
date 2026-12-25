@@ -431,6 +431,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // can't succeed never repeats on its own.
     // An Apply to All a control client chose keeps judging each Save as that client's.
     match app.discard.as_ref().and_then(|p| p.auto.map(|a| (a, p.auto_answered == Some(doc), p.auto_control))) {
+        // It was listed only because it was held, and its file turned out to be its own.
+        Some((Answer::Save, false, _)) if index_of(app, doc).is_some_and(|i| !app.session.documents()[i].is_dirty()) => {
+            advance(app, ctx);
+            ctx.request_repaint();
+            return;
+        }
         // Held until an earlier save hears whether it lives in the file written: a Save now would ask for a name.
         Some((Answer::Save, false, _)) if app.other_files.holds(doc) => {
             app.wait_for_held(doc);
@@ -473,6 +479,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         if apply_to_all {
             apply_to_rest(app, doc, answer, from_control);
+            // A held document is answered with the rest, once its file has answered.
+            if matches!(answer, Answer::Save) && app.other_files.holds(doc) {
+                if let Some(p) = app.discard.as_mut() {
+                    p.auto_answered = None;
+                }
+                app.wait_for_held(doc);
+                return;
+            }
         }
         if let Err(e) = apply(app, ctx, doc, answer, from_control) {
             app.ui.status = e.to_string();

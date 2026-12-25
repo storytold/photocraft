@@ -330,7 +330,7 @@ pub fn evaluate(s: &Session, condition: &str) -> Result<bool> {
         "depth8" => doc.depth == photocraft_color::SampleType::U8,
         "depth16" => doc.depth == photocraft_color::SampleType::U16,
         "depth32" => doc.depth == photocraft_color::SampleType::F32,
-        "unsaved" => d.is_dirty(),
+        "unsaved" => !d.at_saved_revision(),
         "hasSelection" => doc.selection.is_some(),
         // More than a lone Background: any layer that isn't the background.
         "hasLayers" => doc.walk().iter().any(|(_, _, l)| !doc.is_background(l.id)),

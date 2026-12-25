@@ -125,10 +125,20 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             ctx.request_repaint();
             save(app, ctx, doc);
         }
-        None => match app.other_files.any_held() {
-            Some(held) => app.wait_for_held(held),
-            None => finish(app),
-        },
+        None => {
+            // Before the wait, in which the user may turn to another tab.
+            let active = if run.queue.is_empty() { run.active.take() } else { None };
+            if let Some(i) = active.and_then(|doc| index_of(app, doc)) {
+                app.session.set_active(i);
+            }
+            match app.other_files.any_held() {
+                Some(held) => app.wait_for_held(held),
+                None => {
+                    ctx.request_repaint();
+                    finish(app);
+                }
+            }
+        }
     }
 }
 
@@ -258,7 +268,7 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     }
 }
 
-/// Ends the run: shows the tab that was active before it, and says what was saved and what not.
+/// Ends the run: says what was saved and what not.
 /// The report is of the documents open now: any that has unsaved changes again is named, whether
 /// a later save took its file (#6597, also from a document that had nothing to save) or it was
 /// edited meanwhile; one saved since its own save in the run failed, and a closed one, are left
@@ -266,9 +276,6 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 /// revision it wrote.
 fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
-    if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
-        app.session.set_active(i);
-    }
     // A document closed since its save was written, so it counts.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
         index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))
