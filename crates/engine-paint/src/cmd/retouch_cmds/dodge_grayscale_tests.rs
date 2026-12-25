@@ -3,8 +3,10 @@
 //! curve. The helpers live in `burn_grayscale_tests`.
 
 use super::burn_grayscale_tests::{
-    GREYS, assert_near, click_each, curve_is_monotone_and_bounded, doc, keeps_rgb_curve_where_not_measured, live_matches_commit, masked,
+    GREYS, alpha_channel, assert_near, click_each, curve_is_monotone_and_bounded, doc, keeps_rgb_curve_where_not_measured, live_matches_commit, masked,
+    quick_mask, rgb_curve,
 };
+use photocraft_algo::retouch::ToneRange;
 use serde_json::json;
 
 /// Measured in the reference: one default Dodge click in an 8-bit Grayscale document.
@@ -48,6 +50,10 @@ fn dodge_keeps_rgb_results() {
 #[test]
 fn dodge_keeps_the_rgb_curve_where_the_reference_was_not_measured() {
     keeps_rgb_curve_where_not_measured("paint.dodge", false);
+    // Measured for Burn only (#33247).
+    let want: Vec<f32> = rgb_curve(0.5, ToneRange::Midtones, false, true).iter().map(|v| v.round()).collect();
+    assert_near(&click_each(&mut alpha_channel(), "paint.dodge", &json!({"target": {"channel": 0}})), &want, 0.51, "Dodge, alpha channel");
+    assert_near(&click_each(&mut quick_mask(), "paint.dodge", &json!({"target": "quickMask"})), &want, 0.51, "Dodge, Quick Mask");
 }
 
 #[test]
