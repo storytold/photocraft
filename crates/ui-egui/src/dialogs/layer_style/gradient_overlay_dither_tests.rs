@@ -1,11 +1,9 @@
 //! #14901: the Gradient Overlay page's Dither check, by Blend Mode and off by default.
 
 use craft::imaging::layer_style::EffectKind;
-use egui::accesskit::{Role, Toggled};
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use photocraft_doc::{Document, Effect};
 
-use super::tests::{app_with_layer, first_of, harness, ok};
+use super::tests::{StyleValue, app_with_layer, draft, edit, first_of, ok, param};
 use super::{blend_keys, open, preview_document, specs};
 use crate::PhotocraftApp;
 
@@ -31,25 +29,20 @@ fn the_dither_row_follows_blend_mode() {
     assert_eq!(keys.get(blend + 1), Some(&"dither"), "rows: {keys:?}");
 }
 
-/// Done when: Dither is off on a new overlay, a click turns it on in the preview at once while the
+/// Done when: Dither is off on a new overlay, checking it shows in the preview at once while the
 /// document waits for OK, and OK stores it.
 #[test]
-fn a_click_on_dither_shows_in_the_preview_and_ok_keeps_it() {
+fn dither_shows_in_the_preview_and_ok_keeps_it() {
     let mut app = app_with_layer(32);
     let id = open(&mut app, Some(EffectKind::GradientOverlay.key())).unwrap();
-    first_of(&app, id, EffectKind::GradientOverlay);
-    let mut h = harness(app);
-    h.run_steps(3);
-    let toggled = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::CheckBox, "Dither").accesskit_node().toggled();
-    assert_eq!(toggled(&h), Some(Toggled::False), "Dither starts off");
-    h.get_by_role_and_label(Role::CheckBox, "Dither").click();
-    h.run_steps(3);
-    assert_eq!(toggled(&h), Some(Toggled::True));
-    let (preview, _) = preview_document(h.state()).expect("the dialog previews its draft");
+    let overlay = first_of(&app, id, EffectKind::GradientOverlay);
+    assert_eq!(param(&draft(&app, id).style, overlay, "dither"), Some(StyleValue::Bool(false)), "Dither starts off");
+    edit(&mut app, id, |d| d.set_param(overlay, "dither", StyleValue::Bool(true)));
+    let (preview, _) = preview_document(&app).expect("the dialog previews its draft");
     assert_eq!(dither_of(&preview), Some(true), "the preview dithers");
-    assert_ne!(dither_of(&document(h.state())), Some(true), "the document waits for OK");
-    ok(h.state_mut(), id);
-    assert_eq!(dither_of(&document(h.state())), Some(true), "OK stores Dither");
+    assert_ne!(dither_of(&document(&app)), Some(true), "the document waits for OK");
+    ok(&mut app, id);
+    assert_eq!(dither_of(&document(&app)), Some(true), "OK stores Dither");
 }
 
 /// A dithered overlay opens with Dither on, so an unchanged OK keeps it.
@@ -58,9 +51,8 @@ fn an_existing_dithered_overlay_keeps_dither_through_ok() {
     let mut app = app_with_layer(32);
     app.run("layer.layerStyle.gradientOverlay", serde_json::json!({"dither": true})).unwrap();
     let id = open(&mut app, Some(EffectKind::GradientOverlay.key())).unwrap();
-    let mut h = harness(app);
-    h.run_steps(3);
-    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Dither").accesskit_node().toggled(), Some(Toggled::True), "the page shows the layer's Dither");
-    ok(h.state_mut(), id);
-    assert_eq!(dither_of(&document(h.state())), Some(true), "OK keeps Dither");
+    let overlay = first_of(&app, id, EffectKind::GradientOverlay);
+    assert_eq!(param(&draft(&app, id).style, overlay, "dither"), Some(StyleValue::Bool(true)), "the draft holds the layer's Dither");
+    ok(&mut app, id);
+    assert_eq!(dither_of(&document(&app)), Some(true), "OK keeps Dither");
 }

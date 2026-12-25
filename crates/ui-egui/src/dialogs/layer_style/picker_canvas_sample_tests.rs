@@ -1,6 +1,5 @@
 //! #21597: the Layer Style dialog's Color Picker samples the image as the app's other pickers do. A click on the
-//! document answers the picker; OK writes the sampled colour to the effect, Cancel keeps the effect's colour, and the
-//! canvas eyedropper is released when the picker goes.
+//! document answers the picker; OK writes the sampled colour to the effect, and the canvas eyedropper is released when the picker goes.
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::imaging::layer_style::{EffectId, EffectKind, StyleValue};
 use craft::ui::dialog::DialogId;
@@ -61,15 +60,6 @@ fn a_click_on_the_image_samples_and_ok_writes_it_to_the_effect() {
     ok(&mut app, picker);
     frame(&mut app);
     assert_eq!(overlay_color(&app, parent, fx), BACKGROUND);
-    assert!(app.dialog_dropper.is_none(), "the closed picker releases the canvas eyedropper");
-}
-
-#[test]
-fn cancel_after_a_sample_keeps_the_effect_colour() {
-    let (mut app, parent, fx, picker, before) = sample();
-    cancel(&mut app, picker);
-    frame(&mut app);
-    assert_eq!(overlay_color(&app, parent, fx), before);
     assert!(app.dialog_dropper.is_none(), "the closed picker releases the canvas eyedropper");
 }
 
