@@ -20,10 +20,6 @@ fn app() -> Harness<'static, Box<PhotocraftApp>> {
     app_harness(app)
 }
 
-fn shift_press(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key) {
-    tap(h, key, Modifiers::SHIFT);
-}
-
 /// Every lettered tool group in toolbar order, with its letter.
 fn groups() -> Vec<(char, Vec<Tool>)> {
     let mut keys: Vec<char> = Tool::ALL.iter().map(|t| t.key()).filter(|k| *k != '\0').collect();
@@ -38,23 +34,8 @@ fn groups() -> Vec<(char, Vec<Tool>)> {
         .collect()
 }
 
-fn key_for(letter: char) -> Key {
-    crate::spring_tools::key_of(letter).unwrap()
-}
-
-fn sequence(letter: char, steps: usize) -> Vec<Tool> {
-    let mut h = app();
-    h.state_mut().ui.tool = Tool::Hand;
-    (0..steps)
-        .map(|_| {
-            shift_press(&mut h, key_for(letter));
-            h.state().ui.tool
-        })
-        .collect()
-}
-
-/// [`shift_press`] with two frames instead of three: the runtime takes the key in the first and the app picks the
-/// tool it fired in the second (`shortcut_dispatch::pick_tool`); the third only drew the toolbar again.
+/// A Shift+letter press in two frames: the runtime takes the key in the first and the app picks the
+/// tool it fired in the second (`shortcut_dispatch::pick_tool`); a third would only draw the toolbar again.
 fn quick_shift_press(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key) {
     h.input_mut().events.extend([
         egui::Event::ModifiersChanged(Modifiers::SHIFT),
@@ -68,7 +49,7 @@ fn quick_shift_press(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key) {
 /// The app with the same document as [`app`], but with no harness and no frames: the per-tool assertions below
 /// call [`crate::shortcut_dispatch::run_fired`], which is the entry a fired Shift+letter reaches once the runtime
 /// has taken the key. One whole-app frame costs more than the pick itself (#15651), and 64 tool members x two frames
-/// per press made these three tests the slowest of their file. The keyboard's way to this entry stays pressed for
+/// per press made these sweeps the slowest tests of their file. The keyboard's way to this entry stays pressed for
 /// one tool per kind of group in [`a_real_shift_letter_takes_the_next_tool_of_its_group`], and the chord itself is
 /// pinned for every group letter by [`every_group_letter_shift_chord_reaches_its_group_step`] below. These sweeps
 /// hand the command to [`crate::shortcut_dispatch::run_fired`] directly, and no menu shows a `tools.nextInGroup`
@@ -103,16 +84,6 @@ fn from_every_tool_shift_letter_lands_on_the_next_tool_in_toolbar_order() {
 }
 
 #[test]
-fn shift_letter_wraps_from_the_last_tool_to_the_first() {
-    let (mut app, ctx) = bare_app();
-    for (letter, group) in groups() {
-        app.ui.tool = *group.last().unwrap();
-        fire_next_in_group(&mut app, &ctx, letter);
-        assert_eq!(app.ui.tool, group[0], "Shift+{letter} wraps");
-    }
-}
-
-#[test]
 fn the_first_shift_letter_from_another_tool_lands_on_the_groups_first_tool() {
     let (mut app, ctx) = bare_app();
     for (letter, group) in groups() {
@@ -129,7 +100,7 @@ fn the_first_shift_letter_from_another_tool_lands_on_the_groups_first_tool() {
 /// The keyboard route itself, once per kind of group: a shared group's middle tool, the wrap from its last tool,
 /// the Pen group (whose flyout holds three anchor tools the letter never reaches), a group entered from a tool
 /// outside it, and a single-tool group. Every other member of every group goes through the same `pick_tool` line
-/// and is asserted tool by tool in the three tests above.
+/// and is asserted tool by tool in the two sweeps above.
 #[test]
 fn a_real_shift_letter_takes_the_next_tool_of_its_group() {
     let mut h = app();
@@ -169,25 +140,6 @@ fn every_group_letter_shift_chord_reaches_its_group_step() {
         let bound = craft::ui::runtime::commands::chord(&h.ctx, &command);
         let want = Chord::parse(&format!("Shift+{}", letter.to_ascii_uppercase())).ok();
         assert_eq!(bound, want, "Shift+{letter} reaches {id}");
-    }
-}
-
-#[test]
-fn w_cycles_object_selection_quick_selection_magic_wand() {
-    assert_eq!(sequence('W', 4), vec![Tool::ObjectSelection, Tool::QuickSelection, Tool::MagicWand, Tool::ObjectSelection]);
-}
-
-#[test]
-fn t_cycles_horizontal_vertical_vertical_mask_horizontal_mask() {
-    assert_eq!(sequence('T', 5), vec![Tool::Type, Tool::VerticalType, Tool::VerticalTypeMask, Tool::HorizontalTypeMask, Tool::Type]);
-}
-
-#[test]
-fn p_cycles_the_three_pens_and_never_reaches_an_anchor_point_tool() {
-    let seen = sequence('P', 7);
-    assert_eq!(&seen[..4], &[Tool::Pen, Tool::FreeformPen, Tool::CurvaturePen, Tool::Pen]);
-    for t in seen {
-        assert!(!matches!(t, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint), "{t:?}");
     }
 }
 
