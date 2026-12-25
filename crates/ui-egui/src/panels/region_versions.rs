@@ -678,7 +678,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         &ui.selected_guide,
         &ui.direct_selection,
         &ui.hidden_work_path,
-        (&ui.analysis, ui.analysis.hide_color_samplers, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
+        (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
     let sessions = (
         crate::transform_tool::bar_key(app),
