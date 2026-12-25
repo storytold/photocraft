@@ -5320,6 +5320,18 @@ fn outer_glow_issue_doc(anti_aliased: bool) -> Document {
     outer_glow_doc(10.0, 0.0, anti_aliased)
 }
 
+/// #26289: the Size 1 falloff is convolved after spread on whole and paged GPU renders.
+#[test]
+fn outer_glow_one_pixel_spread_remainder_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    for (size, spread) in [(5.0, 0.89), (3.0, 0.5), (2.0, 0.5), (5.0, 1.0), (5.0, 0.6)] {
+        for anti_aliased in [false, true] {
+            let doc = outer_glow_doc(size, spread, anti_aliased);
+            check(&mut g, &doc, &format!("#26289 Size {size} Spread {spread}, anti-aliased {anti_aliased}"));
+        }
+    }
+}
+
 /// The ten R levels outwards from each of the issue's four edges of a 400 x 300 flatten.
 fn outer_glow_ramps(px: &[[f32; 4]]) -> [Vec<f32>; 4] {
     let r = |x: i32, y: i32| px[(y * 400 + x) as usize][0] * 255.0;
