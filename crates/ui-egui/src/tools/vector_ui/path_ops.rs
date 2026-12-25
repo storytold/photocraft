@@ -206,6 +206,21 @@ pub(super) fn selected_document_geometry(app: &PhotocraftApp) -> Option<(String,
     }
 }
 
+/// The work path while it is the path selected in the Paths panel, whatever the tool, for Edit ›
+/// Transform's Rotate and Flip (#29734). `None` with a selection, a targeted mask or channel, and
+/// for saved paths: these transform what they did before.
+pub(crate) fn selected_work_path(app: &PhotocraftApp) -> Option<&Path> {
+    let st = app.session.active()?;
+    // `paint_target` answers "pixels" for a non-raster layer even with a colour channel targeted, so the
+    // engine's own colour selection is asked too: Rotate and Flip keep refusing there as before.
+    let other = st.doc.selection.is_some()
+        || targeted_vector_mask_id(app).is_some()
+        || crate::canvas::paint_target(app) != "pixels"
+        || photocraft_engine::color_channels::selected(&app.session).is_some();
+    let (name, path) = selected_document_geometry(app).filter(|_| !other)?;
+    (name == "work" && app.ui.selected_path.as_deref() == Some("work")).then_some(path)
+}
+
 /// The targeted vector mask of the active layer, if the Layers panel targets it.
 pub(crate) fn targeted_vector_mask(app: &PhotocraftApp) -> Option<(u64, Path)> {
     let id = targeted_vector_mask_id(app)?;
