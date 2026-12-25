@@ -202,24 +202,27 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         // warps them with the layer (#7278).
         for l in doc.layers.iter_mut() {
             let background = Some(l.id) == background_id;
-            if background && let Some(surf) = l.surface_mut() {
+            if background {
                 // The Background stays a Background: rotated pixels over the background colour.
-                let src = surf.content_bounds();
-                let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
-                if interp == Interp::Bicubic {
-                    clamp_float_overshoot(surf, &mut rotated, &h);
-                }
-                if transparent_index {
-                    // The Index layer's clear pixels stay clear: no background colour under them.
-                    *surf = rotated;
-                } else {
-                    let mut base = Surface::new(fmt);
-                    let fill = photocraft_raster::from_rgba(&fmt, bg);
-                    // One shared tile per full tile, not a canvas-sized float buffer.
-                    base.fill_rect(canvas, &fill);
-                    crate::transform_cmds::composite_over(&mut base, &rotated);
-                    base.prune();
-                    *surf = base;
+                // A generative Background's variations turn too, so picking another one shows it turned.
+                for surf in super::image_cmds::background_surfaces(l) {
+                    let src = surf.content_bounds();
+                    let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
+                    if interp == Interp::Bicubic {
+                        clamp_float_overshoot(surf, &mut rotated, &h);
+                    }
+                    if transparent_index {
+                        // The Index layer's clear pixels stay clear: no background colour under them.
+                        *surf = rotated;
+                    } else {
+                        let mut base = Surface::new(fmt);
+                        let fill = photocraft_raster::from_rgba(&fmt, bg);
+                        // One shared tile per full tile, not a canvas-sized float buffer.
+                        base.fill_rect(canvas, &fill);
+                        crate::transform_cmds::composite_over(&mut base, &rotated);
+                        base.prune();
+                        *surf = base;
+                    }
                 }
                 if let Some(m) = l.mask.as_mut() {
                     m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
