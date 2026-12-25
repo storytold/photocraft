@@ -294,6 +294,12 @@ pub(crate) fn current_key(tools: &photocraft_engine::ToolState) -> Option<BrushK
     tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(nth).map(|p| BrushKey::preset(&p.name, nth))
 }
 
+/// [`current_key`] once the current preset has loaded, for the place of a new preset: until then a preset in the list may
+/// only share its name.
+pub(crate) fn loaded_current_key(tools: &photocraft_engine::ToolState) -> Option<BrushKey> {
+    tools.current_preset_index().and_then(|_| current_key(tools))
+}
+
 /// Every input of the Brushes panel's view: the presets and the brush size it shows, and its own list state.
 #[derive(MemoProps)]
 struct BrushesProps<'a> {
@@ -387,7 +393,7 @@ fn panel_selection(app: &PhotocraftApp) -> Selection<BrushKey> {
             return shown;
         }
     }
-    current.map(Selection::single).unwrap_or_default()
+    loaded_current_key(&app.session.tools).map(Selection::single).unwrap_or_default()
 }
 
 /// Gives the outline back to the current preset: the panel's own selection is dropped and the browser's kept outline

@@ -13,7 +13,7 @@ use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::brush_panel::brushes::{BrushKey, current_key, last_in_group};
+use crate::brush_panel::brushes::{BrushKey, last_in_group, loaded_current_key};
 use crate::dialogs::params;
 use crate::state::Tool;
 use crate::theme::Tokens;
@@ -129,9 +129,7 @@ fn offers_color(tool: Tool) -> bool {
 /// Open the dialog for the tool's brush, or for `brush` (the Brush Settings panel's copy, which
 /// may be ahead of the tool's by a frame). The preset goes after the current one. Returns the dialog's id.
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
-    let tools = &app.session.tools;
-    // A remembered preset that has not loaded yet is no place: a visible preset may only share its name.
-    let current = tools.current_preset_index().and_then(|_| current_key(tools));
+    let current = loaded_current_key(&app.session.tools);
     open_at(app, brush, current)
 }
 

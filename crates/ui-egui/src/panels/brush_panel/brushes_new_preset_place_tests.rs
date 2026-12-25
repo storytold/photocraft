@@ -59,6 +59,21 @@ fn new_goes_into_the_group_clicked_then_after_the_preset_it_made() {
     assert_eq!(new_preset(&mut h), ("More".into(), made), "after the one just made");
 }
 
+/// While the remembered preset has not loaded, a preset in the list that shares its name gives a new one no place; a row
+/// the user selected still does.
+#[test]
+fn a_preset_that_has_not_loaded_is_no_place_for_a_new_one() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    *app.session.tools.presets = std::sync::Arc::new(vec![row("Alpha", "Kit"), row("Beta", "Kit")]);
+    app.run("tools.setBrush", json!({"preset": "Alpha"})).expect("Alpha is current");
+    assert_eq!(panel_selection(&app).items, [BrushKey::preset("Alpha", 0)]);
+    app.session.tools.pending_preset_entry = Some((Some("Alpha".into()), 0));
+    assert!(panel_selection(&app).items.is_empty());
+    let picked = BrushKey::preset("Beta", 0);
+    app.ui.brushes_selection = Some((current_key(&app.session.tools), Selection::single(picked.clone())));
+    assert_eq!(panel_selection(&app).items, [picked]);
+}
+
 /// A right-click selects a row without loading it, and Escape closes the row menu.
 fn right_click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
     let panel = crate::panel_docking::probe::group_rect(h, "brushes").expect("the Brushes panel is drawn");
