@@ -39,10 +39,10 @@ fn dodge_on_an_adjustment_layers_white_mask_keeps_it_white() {
 }
 
 #[test]
-fn dodge_keeps_rgb_results() {
-    // Pinned from main d5582062a0: neutral greys and a colour in an 8-bit RGB document.
+fn dodge_in_rgb_does_not_take_the_grayscale_curve() {
+    // Measured in the reference (#12680): greys 32, 128 and 224 in an 8-bit RGB document.
     let got = click_each(&mut doc("rgb", 8), "paint.dodge", &json!({}));
-    assert_near(&got, &[46.0, 140.0, 161.0, 198.0, 209.0, 228.0], 0.0, "Dodge, RGB greys");
+    assert_near(&[got[0], got[2], got[5]], &[34.0, 145.0, 230.0], 2.0, "Dodge, RGB greys");
 }
 
 #[test]

@@ -4,7 +4,7 @@
 
 use super::LiveDab;
 use crate::Session;
-use photocraft_algo::retouch::{ToneRange, dodge_burn, single_channel_midtones};
+use photocraft_algo::retouch::{ToneRange, dodge_burn, dodge_burn_by_luma, single_channel_midtones};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -103,8 +103,11 @@ pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {
         let tol = if depth == 16 { 0.05 } else { 0.01 };
-        assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &mid(0.5, true), tol, &format!("{cmd} gray {depth}-bit"));
-        assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &mid(0.5, true), tol, &format!("{cmd} mask {depth}-bit"));
+        // 32-bit documents keep moving luma.
+        let by_luma = |g: u8| dodge_burn_by_luma([f32::from(g) / 255.0; 3], 0.5, ToneRange::Midtones, burn)[0] * 255.0;
+        let want = if depth == 32 { GREYS.map(by_luma).to_vec() } else { mid(0.5, true) };
+        assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &want, tol, &format!("{cmd} gray {depth}-bit"));
+        assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &want, tol, &format!("{cmd} mask {depth}-bit"));
     }
     let cases = [
         (json!({"range": "shadows"}), rgb_curve(0.5, ToneRange::Shadows, burn, true)),
