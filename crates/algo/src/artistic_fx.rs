@@ -425,17 +425,19 @@ fn brightness(p: &Px) -> f32 {
 /// `p` with `to` as its strongest channel and the proportions between the channels kept. Black has none and turns gray.
 fn with_brightness(p: Px, to: f32) -> Px {
     let from = brightness(&p);
-    if from > 1e-6 { map(p, |v| v / from * to) } else { grey(to) }
+    if from > 0.0 { map(p, |v| v / from * to) } else { grey(to) }
 }
 
-/// Lifts the light tones of `p`, a pixel that Film Grain or Smudge Stick has drawn. `before` is its brightness without that.
+/// Lifts the light tones of `p`. `before` is its brightness without Film Grain's grain or the darker tones of Smudge Stick.
 /// Highlight Area 0 to 20 moves the start of the lift from 201 down to 0 and the tone lifted all the way to white from 255
 /// down to 145, both measured (#28520). Intensity is how much of the lift is added.
 fn highlights(p: Px, before: f32, area: f32, intensity: f32) -> Px {
     let area = area / 20.0;
     let (start, full) = (0.787 * (1.0 - area), 1.0 - 0.432 * area);
     let lift = clamp01((before - start) / (full - start)) * intensity / 10.0;
-    with_brightness(p, clamp01(brightness(&p) + lift))
+    let own = brightness(&p);
+    // Brighter than white, as in a 32-bit picture, there is nothing left to lift.
+    with_brightness(p, own.max(clamp01(own + lift)))
 }
 
 /// Pixels an effect reads around an output pixel.

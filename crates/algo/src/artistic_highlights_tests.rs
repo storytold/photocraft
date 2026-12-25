@@ -73,6 +73,29 @@ fn colours_brighten_in_proportion() {
     }
 }
 
+/// In 32 bits a colour can be fainter than a level of 8 bits, or brighter than white.
+#[test]
+fn faint_and_bright_colours_keep_their_channels() {
+    let area = Rect::new(0, 0, 8, 8);
+    let film = |color: [f32; 3], settings: &[(&str, f32)]| {
+        let mut s = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::F32, false));
+        s.fill_rect(area, &color);
+        let mut e = GalleryEffect::new(FilmGrain);
+        for (key, value) in settings {
+            e.set(key, *value);
+        }
+        apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, area, area, None, 64, Some(area)).read_region(area)
+    };
+    for faint in [5e-7, 2e-6] {
+        let out = film([faint, 0.0, 0.0], &[("grain", 4.0)]);
+        assert!(out.as_chunks::<3>().0.iter().any(|p| p[0] > 0.05) && out.as_chunks::<3>().0.iter().all(|p| p[1] == 0.0 && p[2] == 0.0), "{faint} stays red");
+    }
+    for intensity in [0.0, 10.0] {
+        let out = film([2.0, 0.5, 0.25], &[("grain", 0.0), ("highlightArea", 0.0), ("intensity", intensity)]);
+        assert!(out.as_chunks::<3>().0.iter().all(|p| (p[1] - 0.5).abs() < 1e-5 && (p[2] - 0.25).abs() < 1e-5), "Intensity {intensity}: {:?}", &out[..3]);
+    }
+}
+
 #[test]
 fn more_intensity_or_area_is_never_darker() {
     for filter in [FilmGrain, SmudgeStick] {
