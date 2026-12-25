@@ -45,6 +45,11 @@ pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
     }
 }
 
+/// Whether a tool preset is selected and still in the library, which a reset, a replace or a delete takes it out of.
+pub(crate) fn selected_exists(app: &PhotocraftApp) -> bool {
+    app.ui.presets_ui.selected.get("toolPresets").is_some_and(|name| app.session.presets().tool_presets.iter().any(|preset| &preset.name == name))
+}
+
 /// The tool presets the Tool Presets panel and the options bar's tool preset picker list, as (name, tool name): with
 /// Current Tool Only on, the current tool's alone.
 pub(crate) fn listed(app: &PhotocraftApp) -> Vec<(String, String)> {
