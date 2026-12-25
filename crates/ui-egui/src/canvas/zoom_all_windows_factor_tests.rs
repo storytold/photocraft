@@ -102,9 +102,8 @@ fn a_view_that_would_pass_its_limit_stops_there() {
     assert_eq!(zooms(&zoomed_out)[0], least);
 }
 
-/// One document docked at 66.67 %, and a New Window (3) of it, clicked, at 25 %.
-fn docked_and_new_window() -> (Box<PhotocraftApp>, egui::Rect) {
-    use craft::behavior::dock::DocumentGroup;
+/// One document docked at 66.67 %, and a New Window (3) of it, the pressed one, at 25 %.
+fn docked_and_window() -> (Box<PhotocraftApp>, ViewKey) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 2000, "height": 1500})).unwrap();
     app.sync_views();
@@ -112,7 +111,7 @@ fn docked_and_new_window() -> (Box<PhotocraftApp>, egui::Rect) {
     let doc = app.session.documents()[0].doc.id;
     let (docked, own) = (ViewKey::first(doc), ViewKey { doc, view: 3 });
     let group = |id: u64, key: ViewKey| {
-        let mut group = DocumentGroup::new(id, vec![key]);
+        let mut group = craft::behavior::dock::DocumentGroup::new(id, vec![key]);
         group.shown = Some(key);
         group
     };
@@ -125,20 +124,53 @@ fn docked_and_new_window() -> (Box<PhotocraftApp>, egui::Rect) {
     clicked.zoom = 0.25;
     app.ui.extra_views.insert(own, clicked);
     app.last_canvas_rect = area;
-    (app, area)
-}
-
-fn view_at(app: &PhotocraftApp, area: egui::Rect, zoom: f64) -> craft::behavior::CanvasView {
-    use craft::behavior::CanvasView;
-    CanvasView::new(area, craft::behavior::kurbo::Point::new(1000.0, 750.0), CanvasView::points_per_unit(zoom, app.ctx().pixels_per_point()))
+    (app, docked)
 }
 
 #[test]
-fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
-    let (mut app, area) = docked_and_new_window();
-    let (from, next) = (view_at(&app, area, 0.25).zoom, view_at(&app, area, 1.0 / 3.0));
-    super::follow(&mut app, super::Source::Window(3), from, next);
-    assert!((app.ui.views[0].zoom - 8.0 / 9.0).abs() < 1e-3, "x 4/3: {}", app.ui.views[0].zoom);
+fn a_scrub_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
+    use craft::behavior::CanvasView;
+    let (mut app, _) = docked_and_window();
+    let area = app.last_canvas_rect;
+    let next = CanvasView::new(area, craft::behavior::kurbo::Point::new(1000.0, 750.0), CanvasView::points_per_unit(1.0 / 3.0, app.ctx().pixels_per_point()));
+    let mut response = craft::ui::canvas::ToolHostResponse::default();
+    (response.view, response.zoom) = (Some(next), Some(craft::ui::canvas::ViewZoom::Scrub));
+    // The docked view follows behind the Home screen too, as in a hidden tab.
+    for home in [None, Some(app.session.documents().len())] {
+        app.ui.chrome.home = home;
+        app.ui.views[0].zoom = 2.0 / 3.0;
+        super::follow(&mut app, &mut None, super::Source::Window(3), &response, None, true);
+        assert!((app.ui.views[0].zoom - 8.0 / 9.0).abs() < 1e-3, "Home {home:?}, x 4/3: {}", app.ui.views[0].zoom);
+    }
+}
+
+#[test]
+fn a_zoom_rectangle_in_a_window_on_another_display_keeps_the_docked_views_scale() {
+    use craft::behavior::kurbo::{Point, Size};
+    use egui::{Pos2, Rect};
+    let (mut app, docked) = docked_and_window();
+    let ctx = app.ctx().clone();
+    let view = app.ui.views[0].clone();
+    let frame = |app: &mut PhotocraftApp, ppp: f32, shows: bool| {
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut out = ctx.run_ui(input, |ui| {
+            if shows {
+                let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+                crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view.clone(), true);
+            }
+        });
+        out.textures_delta.clear();
+    };
+    // The docked canvas is on a display with 2 device pixels per point, the window with the press on one with 1.
+    frame(&mut app, 2.0, true);
+    frame(&mut app, 1.0, false);
+    assert_eq!(ctx.pixels_per_point(), 1.0);
+    let canvas = super::super::document_windows::host_of(&app, docked).expect("the docked view is shown").canvas_id();
+    let room = ToolHost::shown_space(&ctx, canvas).expect("its canvas ran").view.rect.size();
+    super::frame(&mut app, super::Source::Window(3), Point::new(1000.0, 750.0), Size::new(200.0, 100.0), true);
+    let want = (room.x / 200.0).max(room.y / 100.0) * 2.0;
+    assert!((app.ui.views[0].zoom / want - 1.0).abs() < 1e-3, "{} is not {want}", app.ui.views[0].zoom);
 }
 
 /// Runs one pass with Zoom In queued on the clicked view and the primary button's `events` in it: straight into the
@@ -170,4 +202,25 @@ fn a_zoom_command_in_the_pass_of_a_click_stays_in_its_own_view() {
         let (clicked, factor) = if press_before && !animated { (1.0 / 3.0, 4.0 / 3.0) } else { (0.5, 1.5) };
         assert_zooms(&window, [0.5 * factor, 2.0 / 3.0 * factor, clicked], &format!("animated {animated}, pressed before {press_before}"));
     }
+}
+
+#[test]
+fn a_zoom_command_in_the_pass_a_rectangle_zooms_out_stays_in_its_own_view() {
+    let mut window = window([0.5, 2.0 / 3.0, 0.25], false, 1.0);
+    window.state_mut().ui.tool_options.zoom_scrubby = false;
+    let pos = ToolHost::shown_space(&window.ctx, CanvasHost::main(CLICKED).canvas_id()).expect("the active tile is shown").view.rect.center();
+    window.event(Event::ModifiersChanged(Modifiers::ALT));
+    window.hover_at(pos);
+    window.run_steps(2);
+    window.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT });
+    window.run_steps(2);
+    let end = pos + vec2(60.0, 40.0);
+    window.hover_at(end);
+    window.run_steps(2);
+    window.state_mut().ui.views[CLICKED].request(craft::ui::canvas::ViewCommands::ZoomIn);
+    window.input_mut().events.push(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT });
+    window.step();
+    window.run_steps(3);
+    // Zoom In takes the clicked view from 25 % to 33.3 %, and the rectangle steps out from there, x 3/4.
+    assert_zooms(&window, [0.375, 0.5, 0.25], "a rectangle that zooms out");
 }
