@@ -772,8 +772,12 @@ Done does not rewrite a sidecar that already holds what it would write. It keeps
 rating or label can't be saved. A failed move to the trash alone does not keep it open: the marked raw's changes are
 saved in its sidecar, the raw closes and the reply names it in `notTrashed`; only changes that can't be saved keep the
 dialog open. A file that is not the one the dialog opened when it is checked, just before the move, stays where it is,
-and nothing is written beside it, whether the raw is marked or not. The check and the move are not one step: a file put
-in its place between them may be moved to the trash, where it can be put back.
+and nothing is written beside it, whether the raw is marked or not. The same holds for a file rewritten in place, one that
+is gone and one that could not be identified when it was opened: its changes stay in the dialog. Where the system does not
+tell a rewrite with the old modification time (Windows), the file is read again to compare it. The check and the move, or
+the write, are not one step, as both go by the file's name: a file put in its place between them may be moved to the
+trash, where it can be put back, or get the sidecar, and a sidecar that another program puts there in that moment is
+replaced.
 Open also applies the other Camera Raw Defaults (Sharpen For as part of the Camera Raw step, then
 colour space, bit depth and Open as Smart Object, so the step works on the pixels the dialog
 previewed; Apply auto tone fills the dialog), reported as `defaults` in the commit's reply; the

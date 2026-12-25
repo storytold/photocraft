@@ -181,7 +181,7 @@ impl PhotocraftApp {
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
         let wants_raw = camera_raw_ui::wants_open_dialog(self, &warnings);
         #[cfg(not(target_arch = "wasm32"))]
-        if wants_raw && let Some(file) = path.and_then(|path| photocraft_io::OpenedFile::holding(std::path::Path::new(path), bytes)) {
+        if developed && let Some(file) = path.and_then(|path| photocraft_io::OpenedFile::holding(std::path::Path::new(path), bytes)) {
             self.session.note_opened_file(doc.id, file);
         }
         open_prompt::arrive(

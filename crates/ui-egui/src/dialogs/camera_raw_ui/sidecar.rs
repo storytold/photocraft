@@ -147,14 +147,21 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     // The crop it opened with stays in the file, though the dialog has no control for it; the rating and label go
     // beside the settings.
     let bytes = photocraft_io::camera_raw_xmp::save_sidecar(params, raw.crop, &raw.marks).into_bytes();
-    if matches!(previous, Some(Ok(packet)) if packet == bytes) {
+    if matches!(&previous, Some(Ok(packet)) if *packet == bytes) {
         return Stored::Unchanged;
     }
-    // What is at the path is another photograph now: these settings are not that one's.
+    // Only beside the photograph these settings were made for.
     if super::filmstrip::another_file_there(raw) {
         let error = tl!("the file has changed since it was opened");
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", error)]));
         return Stored::Skipped;
+    }
+    // That took a while where the photo was read: the writer replaces what is there, so look once more. A sidecar put
+    // there after this is still replaced.
+    if existing_packet(&sidecar).ok() != Some(previous) {
+        let error = tl!("the file has changed since it was opened");
+        crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", error)]));
+        return Stored::Failed;
     }
     let Some(write) = app.services.write.as_mut() else { return Stored::Skipped };
     if let Err(e) = write(&sidecar, &bytes) {
