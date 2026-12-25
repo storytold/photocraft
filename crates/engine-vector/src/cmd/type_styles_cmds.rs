@@ -129,6 +129,12 @@ fn perturbed_para() -> ParagraphStyle {
         auto_leading: -1.0,
         direction: TextDirection::Rtl,
         hyphenate: true,
+        hyphenate_word_size: 0,
+        hyphenate_after_first: 0,
+        hyphenate_before_last: 0,
+        hyphenate_limit: u32::MAX,
+        hyphenation_zone: -1.0,
+        hyphenate_capitalized: false,
         style_sheet: None,
         list: Some(photocraft_doc::text::ListStyle {
             tier: 7,

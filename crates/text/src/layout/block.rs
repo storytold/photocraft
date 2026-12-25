@@ -699,6 +699,14 @@ fn extends(c: char) -> bool {
     matches!(CodePointMapData::<G>::new().get(c), G::Extend | G::SpacingMark | G::ZWJ)
 }
 
+/// Whether an ordinary line may break between `a` and `b`: after spaces, hyphens and dashes, and as
+/// [`breaks_between`] does.
+pub(super) fn line_may_break(a: char, b: char) -> bool {
+    use LineBreak as L;
+    let after = matches!(CodePointMapData::<L>::new().get(a), L::Hyphen | L::BreakAfter | L::BreakBoth | L::ZWSpace);
+    !b.is_whitespace() && (breaking_space(a) || (after && b.is_alphabetic()) || breaks_between(a, b))
+}
+
 /// Whether a line may break between two characters without a space: around ideographs and kana,
 /// but not after an opening bracket or before closing punctuation.
 fn breaks_between(a: char, b: char) -> bool {
