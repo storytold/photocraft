@@ -58,7 +58,7 @@ fn a_drag_from_the_corner_of_the_active_shape_converts_it() {
     assert_eq!(active(&app), Some(shape));
 }
 
-/// #33383: a drag is refused with an alert, a click on the smooth anchor without one.
+/// #33383: a drag is refused with an alert, a click on the smooth anchor without one. ⌘ is still Direct Selection.
 #[test]
 fn a_position_locked_shape_keeps_its_path() {
     let (mut app, shape) = setup(Tool::ConvertPoint);
@@ -69,6 +69,14 @@ fn a_position_locked_shape_keeps_its_path() {
 
     changes_nothing(&mut app, shape, |app| drag(app, CORNER, CORNER, Modifiers::NONE));
     assert!(!app.dialog_open());
+    let n = steps(&app);
+    drag(&mut app, [450.0, 250.0], [440.0, 260.0], Modifiers::COMMAND);
+    assert_eq!(steps(&app), n + 1);
+    app.run("layer.lockLayers", json!({"position": false})).unwrap();
+    drag(&mut app, CORNER, CORNER, Modifiers::NONE);
+    assert_eq!(corner(&mut app, shape)["smooth"], json!(false), "the same click converts without the lock");
+
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
     changes_nothing(&mut app, shape, |app| drag(app, [650.0, 100.0], [690.0, 70.0], Modifiers::NONE));
     let alerts = app.framework.dialogs.open_dialogs();
     let message = alerts.first().and_then(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string));

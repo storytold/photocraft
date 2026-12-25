@@ -311,7 +311,7 @@ struct Release {
 /// an arrow-key nudge (`Set`) keeps the command's own step name, or is Direct Selection's
 /// "Nudge Path" (`nudge`), and takes no ⇧ handle lock. With ⇧ held at the gesture's end
 /// (`release`) the Convert Point tool's drags take its handle lock (#12739); every other edit is
-/// committed as it came.
+/// committed as it came. On a position-locked shape the Convert Point tool's edits run no command (#33383).
 fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], tool: Tool, mods: Mods, dragged: bool, release: Release) {
     let Some(r) = known(change.path(), refs) else { return };
     if r == PathRef::Pen {
