@@ -450,7 +450,7 @@ pub(crate) fn import_count_resource(doc: &mut Document) {
     }
 }
 
-/// Resource 1080 from the current groups, warning when PSD changes sizes or omits points.
+/// Resource 1080 from the current groups, warning when the PSD or TIFF changes sizes or omits points.
 pub(crate) fn fresh_count_resource(doc: &Document, warnings: &mut Vec<String>) -> Option<ImageResource> {
     if doc.measurement.count_groups.is_empty() {
         return None;
@@ -466,7 +466,7 @@ fn count_group_descriptor(group: &CountGroup, warnings: &mut Vec<String>) -> Val
     let label_size = group.label_size.clamp(8, 72);
     if marker_size != group.marker_size || label_size != group.label_size {
         warnings.push(format!(
-            "Count group {:?} sizes adjusted for PSD (marker {} to {marker_size}, label {} to {label_size})",
+            "Count group {:?} sizes adjusted for the file format (marker {} to {marker_size}, label {} to {label_size})",
             group.name, group.marker_size, group.label_size
         ));
     }
@@ -479,7 +479,7 @@ fn count_group_descriptor(group: &CountGroup, warnings: &mut Vec<String>) -> Val
         .collect();
     let omitted = group.points.len() - objects.len();
     if omitted != 0 {
-        warnings.push(format!("Count group {:?} had nonfinite points omitted from PSD export ({omitted} total)", group.name));
+        warnings.push(format!("Count group {:?} had nonfinite points omitted from the file ({omitted} total)", group.name));
     }
     Value::Descriptor(
         Descriptor::new("countGroup")

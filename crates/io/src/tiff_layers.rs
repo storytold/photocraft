@@ -774,7 +774,7 @@ fn ne_f32(b: &[u8]) -> Option<f32> {
 /// A flat TIFF's composite under Save Transparency (`ExportOptions::tiff_transparency`), then
 /// its alpha and spot channels ([`stamp_flat_channels`]). Off, the image is matted over white
 /// and keeps no transparency; on, it keeps it next to the channels; unset, it keeps it only
-/// when there are no channels.
+/// when there are no channels. The measurement scale and the count groups go in beside them.
 pub(crate) fn flat_transparency_and_channels(
     doc: &Document,
     img: &mut Image,

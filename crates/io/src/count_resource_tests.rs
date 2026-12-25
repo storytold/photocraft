@@ -125,6 +125,13 @@ fn count_groups_round_trip_through_a_flat_tiff() {
         assert_eq!(back.channels.len(), usize::from(extras));
         back.measurement.count_groups.clear();
         assert!(!resources(&export(&back).bytes).iter().any(|r| r.id == COUNT_INFO));
+        // Unreadable data is kept through a save, an open and another save.
+        let raw = vec![0, 0, 0, 16, 0];
+        back.metadata.psd_resources.push((COUNT_INFO, String::new(), std::sync::Arc::new(raw.clone())));
+        let back = crate::import("counts.tif", &export(&back).bytes).unwrap().document;
+        assert!(back.measurement.count_groups.is_empty());
+        let written = resources(&export(&back).bytes);
+        assert_eq!(written.iter().find(|r| r.id == COUNT_INFO).map(|r| &r.data), Some(&raw));
     }
 }
 
@@ -145,8 +152,8 @@ fn count_size_clamps_warn_without_changing_source_groups() {
         assert_eq!(
             warnings,
             [
-                "Count group \"Cells\" sizes adjusted for PSD (marker 0 to 1, label 73 to 72)",
-                "Count group \"Café\" sizes adjusted for PSD (marker 11 to 10, label 7 to 8)",
+                "Count group \"Cells\" sizes adjusted for the file format (marker 0 to 1, label 73 to 72)",
+                "Count group \"Café\" sizes adjusted for the file format (marker 11 to 10, label 7 to 8)",
             ]
         );
         assert_eq!(doc.measurement.count_groups, original);
@@ -234,7 +241,7 @@ fn nonfinite_count_points_warn_on_psd_export() {
         let original = doc.measurement.count_groups.clone();
         let exported = crate::export(&doc, "counts.psd", &options).unwrap();
         let warnings: Vec<_> = exported.warnings.iter().filter(|warning| warning.starts_with("Count group ")).map(String::as_str).collect();
-        assert_eq!(warnings, ["Count group \"Cells\" had nonfinite points omitted from PSD export (1 total)"]);
+        assert_eq!(warnings, ["Count group \"Cells\" had nonfinite points omitted from the file (1 total)"]);
         assert_eq!(doc.measurement.count_groups, original);
         let file = PsdFile::from_bytes(&exported.bytes).unwrap();
         assert_eq!(file.header.color_mode, wire_mode);
