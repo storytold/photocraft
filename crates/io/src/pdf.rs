@@ -487,10 +487,12 @@ fn text_string(text: &str) -> String {
 }
 
 /// The last cross-reference section's offset, the trailer's `/Size` and its `/Root` reference
-/// (as `N G R`), from the end of the shared writer's output.
+/// (as `N G R`), from the end of the shared writer's output. Only the bytes from the last
+/// `trailer` keyword on are decoded (plain ASCII): what comes before it can end in a binary
+/// stream or a multi-byte character.
 fn trailer_of(pdf: &[u8]) -> Option<(usize, u32, String)> {
-    let text = std::str::from_utf8(&pdf[pdf.len().saturating_sub(512)..]).ok()?;
-    let trailer = &text[text.rfind("trailer")?..];
+    let at = pdf.windows(b"trailer".len()).rposition(|w| w == b"trailer")?;
+    let trailer = std::str::from_utf8(&pdf[at..]).ok()?;
     let after = |key: &str| trailer.find(key).map(|i| trailer[i + key.len()..].trim_start());
     let size = after("/Size")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
     let root: Vec<&str> = after("/Root")?.split_whitespace().take(3).collect();

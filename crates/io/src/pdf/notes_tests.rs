@@ -99,6 +99,44 @@ fn the_saved_notes_read_back_unchanged() {
 }
 
 #[test]
+fn notes_are_saved_with_an_embedded_profile_and_xmp() {
+    // A flate-compressed profile (binary bytes) and an XMP packet with multi-byte characters
+    // are objects of the shared writer's output; the notes go in beside them.
+    let mut d = doc_with(Vec::new(), 72.0);
+    let profile: Vec<u8> = (0u32..6000).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    d.icc_profile = Some(std::sync::Arc::new(profile));
+    d.metadata.xmp = Some(std::sync::Arc::from(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><dc:title>Tätigkeitsbericht ✓ 日本語</dc:title></x:xmpmeta>\n<?xpacket end=\"w\"?>",
+    ));
+    let plain = pdf_of(&d);
+    assert!(plain.windows(11).any(|w| w == b"[/ICCBased "), "the profile is embedded");
+    d.notes = three();
+    let bytes = pdf_of(&d);
+    lopdf::Document::load_mem(&bytes).expect("another reader opens the saved PDF");
+    let (got, _) = read_notes(&bytes).unwrap();
+    assert_eq!(got.len(), 3, "the notes are saved next to the profile and metadata");
+}
+
+#[test]
+fn a_binary_last_object_does_not_hide_the_trailer() {
+    // The last 512 bytes of the writer's output can start inside a binary stream (or half way
+    // through a multi-byte character): the trailer is found on the raw bytes all the same.
+    let plain = pdf_of(&doc_with(Vec::new(), 72.0));
+    let xref = plain.windows(5).rposition(|w| w == b"\nxref").unwrap() + 1;
+    for junk in [&[0xFF_u8, 0x80, 0xC3][..], "日".as_bytes().get(..2).unwrap()] {
+        let mut pdf = plain[..xref].to_vec();
+        pdf.extend(junk.iter().copied().cycle().take(700));
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        pdf.extend_from_slice(&plain[xref..]);
+        assert!(std::str::from_utf8(&pdf[pdf.len() - 512..]).is_err(), "the last 512 bytes are not UTF-8");
+        let (prev, size, root) = trailer_of(&pdf).expect("the trailer is read");
+        assert_eq!(root, "1 0 R");
+        assert!(prev > 0 && size > 1);
+        assert!(with_notes(pdf, &three(), 1.0, 400.0).is_ok(), "notes are written");
+    }
+}
+
+#[test]
 fn notes_are_added_as_an_incremental_update() {
     let mut d = doc_with(Vec::new(), 72.0);
     let plain = pdf_of(&d);
