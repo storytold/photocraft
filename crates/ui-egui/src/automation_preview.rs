@@ -102,11 +102,24 @@ fn confirmed_as(app: &PhotocraftApp, dialog: DialogId) -> Option<(String, Value)
     Some((key, open.fields.unwrap_or(Value::Null)))
 }
 
+/// Whether dialog `dialog` is judged: an automation-driven one, or one the synthetic input being
+/// handled opened or edited.
+fn judged(app: &PhotocraftApp, dialog: DialogId) -> bool {
+    app.session.authorize.is_some() || marked(app, dialog) || synthetic_reached(app, dialog)
+}
+
+/// The policy that also judges what dialog `dialog`'s preview reads without naming it in its
+/// request: the files the filters already on a Smart Object take, which the preview renders again.
+/// `None` for the user's own dialogs.
+pub(crate) fn gate(app: &PhotocraftApp, dialog: DialogId) -> Option<crate::services::AutomationAuthorizeFn> {
+    if judged(app, dialog) { app.session.authorize.or(app.services.automation_authorize) } else { None }
+}
+
 /// Why the automation policy refuses to preview dialog `dialog` as `command` with `params`, or
 /// None when the preview may run. Only automation-driven dialogs, including those the synthetic
 /// input being handled opened or edited, are judged; the user's own dialogs never are.
 pub(crate) fn refusal(app: &PhotocraftApp, dialog: DialogId, command: &str, params: &Value) -> Option<String> {
-    if !(app.session.authorize.is_some() || marked(app, dialog) || synthetic_reached(app, dialog)) {
+    if !judged(app, dialog) {
         return None;
     }
     // What confirming would be judged as (the dialog's command and fields), then what the
@@ -312,6 +325,44 @@ mod tests {
         assert_eq!(preview_pixels(&mut app, &ctx), None, "a dialog the pass edited is judged");
         app.automation_input = false;
         app.automation_pass_dialogs = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A client's dialog on a Smart Object whose Displace names a map file: its preview renders that
+    /// filter again, and the policy refuses the map there as it does when the dialog is confirmed.
+    #[test]
+    fn a_preview_does_not_read_the_refused_map_of_a_filter_already_there() {
+        let dir = temp_dir("stored");
+        std::fs::write(dir.join("map.png"), displace_map()).unwrap();
+        let (mut app, ctx) = confined_app();
+        app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+        app.session.execute("filter.render.clouds", json!({"seed": 4})).unwrap();
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.session.active_mut().unwrap().path = Some(dir.join("work.pcraft").to_string_lossy().into_owned());
+        app.session.execute("filter.distort.displace", json!({"mapPath": "map.png", "horizontal": 50, "vertical": 50})).unwrap();
+        // A filter from a file made elsewhere keeps the path alone.
+        app.session
+            .edit("Fixture", |doc, active| {
+                let photocraft_doc::LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+                sm.smart_filters[0].params = json!({"mapPath": "map.png", "horizontal": 50, "vertical": 50});
+                Ok(())
+            })
+            .unwrap();
+
+        let r = call(&mut app, &ctx, "ui.dialog.open", json!({"kind": "command", "command": "filter.blur.gaussianBlur"}));
+        let dialog = dialog_of(&app, &r);
+        passes(&mut app);
+        assert_eq!(preview_pixels(&mut app, &ctx), None, "the client's preview reads no refused map");
+        let confirm = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": r["result"]["dialog"]}));
+        let photocraft_doc::LayerContent::Smart(sm) = &app.session.active().unwrap().doc.layers[0].content else { panic!("a smart object") };
+        assert_eq!(sm.smart_filters.len(), 1, "OK is refused too: {confirm}");
+        assert!(app.ui.status_error && app.ui.status.contains("filter.distort.displace"), "{}", app.ui.status);
+        // The refused OK may have closed it.
+        let _ = crate::dialogs::testing::cancel(&mut app, dialog);
+
+        crate::dialogs::open_command_dialog(&mut app, "filter.blur.gaussianBlur", "Gaussian Blur").unwrap();
+        passes(&mut app);
+        assert!(preview_pixels(&mut app, &ctx).is_some(), "the user's own preview runs");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
