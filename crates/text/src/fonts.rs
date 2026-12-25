@@ -470,6 +470,15 @@ impl FontDb {
         let _ = name;
     }
 
+    /// Registers every installed file that still waits, in the Catalog's order. The database
+    /// already lists their families, so no cache or generation changes.
+    fn register_all_waiting(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        for path in self.waiting.take_all() {
+            self.register_file(path);
+        }
+    }
+
     /// Registers one installed font file.
     #[cfg(not(target_arch = "wasm32"))]
     fn register_file(&mut self, path: std::path::PathBuf) {
@@ -791,14 +800,11 @@ impl FontDb {
     /// All family names, sorted.
     pub fn families(&mut self) -> Vec<String> {
         self.ask_font_service();
+        // The collection lists only what it could load: a file it rejects (a font without a
+        // character map, an empty suitcase font) must not be listed by its catalog name.
+        self.register_all_waiting();
         // Private system faces (a leading '.', e.g. macOS ".SF NS") are hidden, as in Photoshop.
         let mut v: Vec<String> = self.fcx.collection.family_names().map(str::to_string).collect();
-        #[cfg(not(target_arch = "wasm32"))]
-        for name in self.waiting.families() {
-            if self.fcx.collection.family_id(name).is_none() {
-                v.push(name.to_string());
-            }
-        }
         v.retain(|n| !is_hidden_family(n));
         v.sort_by_key(|s| s.to_lowercase());
         v.dedup();
@@ -1777,8 +1783,8 @@ mod tests {
         assert!(!super::holds_face(std::slice::from_ref(&face), &style(900)), "past the axis");
     }
 
-    /// Installed families are listed from the start, and each one's files are registered only when
-    /// text needs them: by name, or for a character the default family lacks (#27729).
+    /// Each installed family's files are registered only when text needs them: by name, or for a
+    /// character the default family lacks; a list of families takes in all of them (#27729).
     #[test]
     fn installed_files_register_when_text_needs_them() {
         use craft_font_catalog::{FontEnv, Os};
@@ -1795,8 +1801,13 @@ mod tests {
         engine.fonts.system_loaded = true;
         engine.fonts.load_installed(&catalog);
         let registered = |engine: &crate::TextEngine, family: &str| !engine.fonts.waiting.lists(family);
-        let listed = engine.fonts.families();
+        // A list registers every file (on an engine of its own, so the checks below see them wait).
+        let mut listing = crate::TextEngine::new();
+        listing.fonts.system_loaded = true;
+        listing.fonts.load_installed(&catalog);
+        let listed = listing.fonts.families();
         assert!(listed.iter().any(|f| f == plain) && listed.iter().any(|f| f == fallback), "{listed:?}");
+        assert!(registered(&listing, plain) && registered(&listing, fallback), "a list takes in every file");
 
         let text = |text: &str, family: &str| {
             let mut layer = photocraft_doc::TextLayer { text: text.to_string(), ..Default::default() };
@@ -1818,6 +1829,33 @@ mod tests {
         let layout = engine.layout(&text(&only_mono.to_string(), super::DEFAULT_FAMILY), 72.0);
         assert!(registered(&engine, fallback), "the default family lacks {only_mono:?}");
         assert!(layout.glyphs.iter().any(|g| g.id != 0), "the fallback draws {only_mono:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Catalog lists a font the collection cannot load (no `cmap` table); the list of families
+    /// holds only what the collection has, so a family that cannot draw is not offered.
+    #[test]
+    fn a_font_the_collection_rejects_is_not_listed() {
+        use craft_font_catalog::{FontEnv, Os};
+        let (good, rejected) = ("Zetbrains Fine", "Zetbrains Void");
+        let dir = std::env::temp_dir().join(format!("photocraft-rejected-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Good.ttf"), renamed_mono(good)).unwrap();
+        let mut bytes = renamed_mono(rejected);
+        // The table directory follows the 12-byte header, 16 bytes a table.
+        let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        let entry = (0..tables).map(|i| 12 + 16 * i).find(|&at| &bytes[at..at + 4] == b"cmap").expect("a cmap table");
+        bytes[entry..entry + 4].copy_from_slice(b"cmaX");
+        std::fs::write(dir.join("Void.ttf"), bytes).unwrap();
+        let catalog = super::Catalog::new(FontEnv { os: Os::None, font_store: Some(dir.clone()), ..FontEnv::default() }).with_font_service(false);
+        let mut engine = crate::TextEngine::new();
+        engine.fonts.system_loaded = true;
+        engine.fonts.load_installed(&catalog);
+        assert!(engine.fonts.waiting.lists(rejected), "the Catalog lists it");
+        let listed = engine.fonts.families();
+        assert!(listed.iter().any(|f| f == good), "{listed:?}");
+        assert!(!listed.iter().any(|f| f == rejected), "{listed:?}");
+        assert!(engine.fonts.faces(rejected).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

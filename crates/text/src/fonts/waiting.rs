@@ -74,14 +74,15 @@ impl WaitingFonts {
         !self.is_empty() && self.families.get(&name.to_lowercase()).is_some_and(|(_, group)| self.waits(*group))
     }
 
-    /// The families that still wait, in no order.
-    pub(super) fn families(&self) -> impl Iterator<Item = &str> {
-        self.families.values().filter(|(_, group)| self.waits(*group)).map(|(name, _)| name.as_str())
-    }
-
     /// The files that still wait.
     pub(super) fn files(&self) -> impl Iterator<Item = &Path> {
         self.groups.iter().flatten().map(PathBuf::as_path)
+    }
+
+    /// Every file that still waits, in the Catalog's order (group by group); none are left after.
+    pub(super) fn take_all(&mut self) -> Vec<PathBuf> {
+        self.left = 0;
+        self.groups.iter_mut().flat_map(std::mem::take).collect()
     }
 
     /// The files to register before looking up family `name`; none once they were taken.
