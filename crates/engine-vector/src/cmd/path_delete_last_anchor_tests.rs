@@ -1,5 +1,5 @@
-//! `path.deleteAnchor` on a path's last anchor (#12764): a saved path is left empty and stays
-//! listed; the Work Path and a vector mask keep refusing it.
+//! `path.deleteAnchor` on a path's last anchor: a saved path (#12764), the Work Path and a shape's
+//! path (#33463) are left empty; a vector mask and a Type Path keep refusing it.
 
 use photocraft_doc::text::TextShape;
 use photocraft_doc::{Document, LayerContent, LayerId, Path, Subpath};
@@ -66,14 +66,8 @@ fn deleting_the_only_anchor_with_its_segments_empties_a_saved_path_and_refuses_t
 }
 
 #[test]
-fn the_work_paths_and_a_vector_masks_last_anchor_are_still_refused() {
+fn a_vector_masks_last_anchor_is_still_refused() {
     let mut s = session();
-    s.execute("path.set", json!({"path": lone()})).unwrap();
-    let steps = s.active().unwrap().history.entries().len();
-    let e = s.execute("path.deleteAnchor", json!({"subpath": 0, "knot": 0})).unwrap_err();
-    assert!(e.to_string().contains("only anchor"), "{e}");
-    assert_eq!(s.active().unwrap().history.entries().len(), steps);
-    assert_eq!(doc(&s).work_path.as_ref().map(|p| p.subpaths.len()), Some(1));
     s.execute("layer.new.layer", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap().0;
     s.execute("layer.vectorMask.add", json!({"layer": id, "path": lone()})).unwrap();
@@ -82,6 +76,46 @@ fn the_work_paths_and_a_vector_masks_last_anchor_are_still_refused() {
     assert!(e.to_string().contains("only anchor"), "{e}");
     assert_eq!(doc(&s).layer(LayerId(id)).unwrap().vector_mask.as_ref().unwrap().path.subpaths.len(), 1);
     assert_eq!(s.active().unwrap().history.entries().len(), steps_mask);
+}
+
+/// #33463: the last anchor of the Work Path and of a shape goes in one step; the emptied shape layer stays, draws
+/// nothing (also when it was inverted, as a subtracting shape is read from a file) and survives saving.
+#[test]
+fn deleting_the_last_anchor_empties_the_work_path_and_a_shape_that_then_draws_nothing() {
+    let mut s = session();
+    let id = s.execute("shape.create", json!({"kind": "path", "path": lone(), "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("path.set", json!({"path": lone()})).unwrap();
+    s.edit("invert", |doc, _| {
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(id)).map(|l| &mut l.content) {
+            sh.path.inverted = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let shape = |d: &Document| {
+        d.walk().into_iter().find_map(|(_, _, l)| match &l.content {
+            LayerContent::Shape(sh) => Some((sh.path.subpaths.len(), sh.cache.as_ref().is_none_or(|c| c.content_bounds().is_empty()))),
+            _ => None,
+        })
+    };
+    let work = |d: &Document| d.work_path.as_ref().map(|p| p.subpaths.len());
+    for target in [json!({"subpath": 0, "knot": 0}), json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0})] {
+        let steps = s.active().unwrap().history.past_len();
+        s.execute("path.deleteAnchor", target).unwrap();
+        let history = &s.active().unwrap().history;
+        assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Delete Anchor Point")));
+    }
+    assert_eq!((work(doc(&s)), shape(doc(&s))), (Some(0), Some((0, true))));
+    let pcraft = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(doc(&s), &Default::default()).unwrap()).unwrap();
+    let psd = photocraft_io::export(doc(&s), "x.psd", &Default::default()).unwrap().bytes;
+    let psd = photocraft_io::import("x.psd", &psd).unwrap().document;
+    for back in [&pcraft, &psd] {
+        assert_eq!((work(back), shape(back)), (Some(0), Some((0, true))));
+    }
+    assert!(s.undo());
+    assert_eq!(shape(doc(&s)).map(|(subpaths, _)| subpaths), Some(1));
+    assert!(s.undo());
+    assert_eq!(work(doc(&s)), Some(1));
 }
 
 #[test]
