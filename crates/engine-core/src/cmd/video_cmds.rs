@@ -4,6 +4,8 @@
 //! writes it back into the playhead's frame before anything re-syncs. Headless and scriptable. Frame persistence in `.pcraft` is a
 //! follow-up; a saved document keeps the current frame as the layer's content.
 
+use std::sync::Arc;
+
 use photocraft_doc::{Document, Layer, LayerContent, Timeline, VideoData};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -180,11 +182,26 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0}))
 }
 
+/// Materialize the per-frame source index stack on a file-backed video layer before its frames are
+/// inserted, duplicated, or deleted. Legacy layers saved without `source_frames` may already have
+/// been reshaped before saving, so their existing slots are recorded as unknown (`None`) rather
+/// than fabricating positional file indices; `Replace Footage` re-establishes known provenance.
+fn ensure_source_frames(v: &mut VideoData) -> Option<&mut Vec<Option<usize>>> {
+    if !matches!(v.source, photocraft_doc::VideoSource::File { .. }) {
+        return v.source_frames.as_mut().map(Arc::make_mut);
+    }
+    let n = v.frames.len();
+    Some(Arc::make_mut(v.source_frames.get_or_insert_with(|| Arc::new(vec![None; n]))))
+}
+
 fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
     edit_video(s, "Insert Blank Frame", move |v, cur| {
         check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
         let at = cur.saturating_add(1).min(v.frames.len());
+        if let Some(sources) = ensure_source_frames(v) {
+            sources.insert(at.min(sources.len()), None);
+        }
         v.frames.insert(at, blank_of(fmt));
         if let Some(original) = &mut v.original_frames {
             // The stacks stay aligned, but never index past a shorter one.
@@ -199,6 +216,10 @@ fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         if let Some(f) = v.frames.get(cur) {
             check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
             let f = f.clone();
+            if let Some(sources) = ensure_source_frames(v) {
+                let src = sources.get(cur).copied().flatten();
+                sources.insert((cur + 1).min(sources.len()), src);
+            }
             if let Some(original) = &mut v.original_frames {
                 let orig = original.get(cur).cloned().unwrap_or_else(|| blank_of(f.format()));
                 original.insert((cur + 1).min(original.len()), orig);
@@ -212,6 +233,11 @@ fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 fn delete_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     edit_video(s, "Delete Frame", |v, cur| {
         if v.frames.len() > 1 && cur < v.frames.len() {
+            if let Some(sources) = ensure_source_frames(v)
+                && cur < sources.len()
+            {
+                sources.remove(cur);
+            }
             v.frames.remove(cur);
             if let Some(original) = &mut v.original_frames
                 && cur < original.len()
@@ -534,6 +560,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         let mut l = Layer::raster(name, fmt);
         let mut v = VideoData::new(frames, fps);
         v.original_frames = Some(v.frames.clone());
+        v.source_frames = Some(Arc::new((0..n).map(Some).collect()));
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         // The first frame is the layer's content before it is placed: an active artboard takes
         // the layer only when its content is on the board, as `frames_to_layers` does.
@@ -559,6 +586,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let Footage { frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     let mut out = edit_video(s, "Replace Footage", move |v, _| {
         v.original_frames = Some(frames.clone());
+        v.source_frames = Some(Arc::new((0..frames.len()).map(Some).collect()));
         v.frames = frames;
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         Ok(())
@@ -579,36 +607,59 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Layer › Video Layers › Reload Frame: re-read the frame at the playhead from the layer's file
-/// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: its
-/// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
-/// Restore Frame and Restore All Frames discard paint). On a layer saved before footage frames
-/// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
-/// its edits. A file that no longer reaches the frame is an error and changes nothing.
-fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    let (src, fmt) = {
-        let st = s.active().ok_or(EngineError::NoDocument)?;
-        let id = st.active_layer.ok_or(EngineError::NoDocument)?;
-        let v = st
-            .doc
-            .layer(id)
-            .and_then(|l| l.video.as_ref())
-            .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
-        (v.source.clone(), st.doc.pixel_format())
-    };
-    let photocraft_doc::VideoSource::File { path } = src else {
+/// Validate that the active layer is a file-backed video layer whose playhead slot has a known
+/// source frame index, returning `(footage_path, pixel_format, source_index)`.
+fn reload_frame_target(s: &Session) -> Result<(String, photocraft_color::PixelFormat, usize)> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let id = st.active_layer.ok_or(EngineError::NoDocument)?;
+    let v = st
+        .doc
+        .layer(id)
+        .and_then(|l| l.video.as_ref())
+        .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
+    let photocraft_doc::VideoSource::File { path } = &v.source else {
         return Err(EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "this layer has no file source to reload".into() });
     };
+    let cur = st.doc.timeline.as_ref().map_or(0, |t| t.current);
+    let at = cur.min(v.frames.len().saturating_sub(1));
+    let source_index = (!v.frames.is_empty()).then(|| v.source_frames.as_deref()?.get(at).copied().flatten()).flatten();
+    let Some(source_index) = source_index else {
+        return Err(EngineError::BadParams {
+            cmd: "layer.videoLayers.reloadFrame".into(),
+            msg: "this frame has no known source frame in the footage to reload".into(),
+        });
+    };
+    Ok((path.clone(), st.doc.pixel_format(), source_index))
+}
+
+/// Pre-drop admission check for `layer.videoLayers.reloadFrame` so refusing a blank layer,
+/// inserted blank slot, or legacy layer without source-frame provenance stops before
+/// `before_command` drops a pending floating selection.
+pub(crate) fn precheck_reload_frame(s: &Session) -> Result<()> {
+    reload_frame_target(s).map(|_| ())
+}
+
+/// Layer › Video Layers › Reload Frame: re-read the frame at the playhead from the layer's file
+/// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: its
+/// footage becomes the file's frame for that slot's tracked source index, and so does the frame
+/// shown unless it was painted on (only Restore Frame and Restore All Frames discard paint).
+/// Inserted blank frames and legacy layers saved without `source_frames` have no known source
+/// frame and are refused until Replace Footage rebinds provenance. On a layer saved before
+/// footage frames were stored, the frame shown stays, as it may be painted. Every other frame keeps
+/// its footage and its edits. A file that no longer reaches the frame is an error and changes
+/// nothing.
+fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
+    let (path, fmt, source_index) = reload_frame_target(s)?;
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
     let Footage { mut frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
     let mut out = edit_video(s, "Reload Frame", move |v, cur| {
         // The frame the layer shows at the playhead, as `sync` picks it.
         let at = cur.min(v.frames.len().saturating_sub(1));
-        if at >= frames.len() {
+        if source_index >= frames.len() {
             return Err(EngineError::BadParams {
                 cmd: "layer.videoLayers.reloadFrame".into(),
-                msg: format!("the footage now has {} frames, so it has no frame {} to reload", frames.len(), at + 1),
+                msg: format!("the footage now has {} frames, so it has no frame {} to reload", frames.len(), source_index.saturating_add(1)),
             });
         }
         // A layer saved before footage frames were stored has no footage stack, and what it shows
@@ -618,8 +669,16 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         // brings the new footage.
         let legacy = v.original_frames.is_none();
         let n = v.frames.len();
-        let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
-        let fresh = frames.swap_remove(at);
+        let source_frames = v.source_frames.as_deref();
+        let original = v.original_frames.get_or_insert_with(|| {
+            (0..n)
+                .map(|i| {
+                    let src = source_frames.and_then(|sources| sources.get(i).copied().flatten());
+                    src.and_then(|idx| frames.get(idx)).cloned().unwrap_or_else(|| blank_of(fmt))
+                })
+                .collect()
+        });
+        let fresh = frames.swap_remove(source_index);
         // Paint on the frame stays: the shown frame follows the file only while it is still the
         // footage. Restore Frame and Show Altered Video off then show the new file frame.
         let unpainted = !legacy && original.get(at).is_none_or(|footage| v.frames.get(at) == Some(footage));

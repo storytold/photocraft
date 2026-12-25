@@ -140,6 +140,9 @@ impl Session {
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        if id == "layer.videoLayers.reloadFrame" {
+            crate::video_cmds::precheck_reload_frame(self)?;
+        }
         for admit in &crate::registry::hooks().admit {
             admit(self, id, params)?;
         }

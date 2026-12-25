@@ -1021,3 +1021,284 @@ fn moving_a_video_layer_moves_every_frame() {
     }
     assert_eq!(frames(&s, id), 3, "still a video layer of 3 frames");
 }
+
+fn layer_pixel(s: &Session, id: LayerId) -> Vec<f32> {
+    match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Raster(r) => r.pixel(2, 2),
+        _ => panic!("not a raster"),
+    }
+}
+
+fn stack_pixels(s: &Session, id: LayerId, original: bool) -> Vec<Vec<f32>> {
+    let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    let stack = if original { v.original_frames.as_ref().unwrap() } else { &v.frames };
+    stack.iter().map(|f| f.pixel(2, 2)).collect()
+}
+
+fn write_sequence(dir: &str, colors: &[&str]) {
+    for (i, c) in colors.iter().enumerate() {
+        write_png(&format!("{dir}/f{i}.png"), 8, 8, c);
+    }
+}
+
+/// #25533: inserting a blank frame shifts later slots in the timeline, so Reload Frame must still
+/// reload each slot's own file frame and refuse to reload the inserted blank frame itself.
+#[test]
+fn reload_frame_after_insert_blank_reloads_shifted_source_frame_and_refuses_blank_slot() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
+    const BLANK: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+
+    let dir = tmpdir("reload-insert-blank");
+    write_sequence(&dir, &["#ff0000", "#00ff00", "#0000ff"]);
+    let mut s = session();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir})).unwrap()["layer"].as_u64().unwrap());
+
+    // Insert a blank frame after frame 0: slots now hold [f0, blank, f1, f2].
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    write_sequence(&dir, &["#00ffff", "#ff00ff", "#ffffff"]);
+
+    // Reloading the inserted blank frame must fail and leave the layer unchanged.
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    let before_shown = stack_pixels(&s, id, false);
+    let before_orig = stack_pixels(&s, id, true);
+    assert!(s.execute("layer.videoLayers.reloadFrame", json!({})).is_err(), "blank frame has no file source");
+    assert_eq!(stack_pixels(&s, id, false), before_shown);
+    assert_eq!(stack_pixels(&s, id, true), before_orig);
+
+    // Slot 2 holds file frame 1 (green), so reloading it must bring in the new file frame 1
+    // (magenta), not file frame 2 (white).
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(layer_pixel(&s, id), MAGENTA);
+    assert_eq!(stack_pixels(&s, id, false), [RED, BLANK, MAGENTA, BLUE]);
+    assert_eq!(stack_pixels(&s, id, true), [RED, BLANK, MAGENTA, BLUE]);
+
+    // Painting over slot 2 and restoring it brings back the reloaded file frame 1.
+    s.edit("paint", |doc, _| {
+        if let LayerContent::Raster(surf) = &mut doc.layer_mut(id).unwrap().content {
+            surf.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &[1.0, 1.0, 0.0, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
+    assert_eq!(layer_pixel(&s, id), MAGENTA, "Restore Frame brings back the reloaded source frame");
+    assert_eq!(before_orig[2], GREEN);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #25533: Duplicate Frame, Delete Frame, and undo/redo keep each slot mapped to its true source
+/// frame for Reload Frame.
+#[test]
+fn reload_frame_tracks_source_frames_across_duplicate_delete_and_undo_redo() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    const CYAN: [f32; 4] = [0.0, 1.0, 1.0, 1.0];
+    const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
+    const YELLOW: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+
+    let dir = tmpdir("reload-dup-del-undo");
+    write_sequence(&dir, &["#ff0000", "#00ff00", "#0000ff"]);
+    let mut s = session();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir})).unwrap()["layer"].as_u64().unwrap());
+
+    // Duplicate frame 0, then delete twice so slot 0 holds file frame 1 (green) and slot 1 holds file frame 2 (blue).
+    s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
+    s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
+    s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
+    write_sequence(&dir, &["#00ffff", "#ff00ff", "#ffffff"]);
+
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(layer_pixel(&s, id), MAGENTA, "slot 0 reloads file frame 1 after deleting frame 0");
+    assert_eq!(stack_pixels(&s, id, true), [MAGENTA, BLUE]);
+
+    // Undo the reload and the second delete: slot 0 is back to the duplicated file frame 0 (red).
+    assert!(s.undo());
+    assert!(s.undo());
+    assert_eq!(layer_pixel(&s, id), RED);
+
+    // Redo the second delete: slot 0 must again map to file frame 1.
+    assert!(s.redo());
+    assert_eq!(layer_pixel(&s, id), GREEN);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(layer_pixel(&s, id), MAGENTA, "redo preserves the shifted source-frame mapping");
+
+    // Undo back to [red (src 0), green (src 1), blue (src 2)] and verify slot 0 reloads file frame 0.
+    assert!(s.undo());
+    assert!(s.undo());
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(layer_pixel(&s, id), CYAN, "undo restores slot 0's mapping to file frame 0");
+
+    // Duplicate slot 1 (src 1) into slot 2; reloading slot 2 must read file frame 1, not file frame 2.
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
+    write_png(&format!("{dir}/f1.png"), 8, 8, "#ffff00");
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(layer_pixel(&s, id), YELLOW, "duplicated slot reloads its source frame, not its timeline index");
+    assert_eq!(stack_pixels(&s, id, false), [CYAN, GREEN, YELLOW, BLUE]);
+    assert_eq!(stack_pixels(&s, id, true), [CYAN, GREEN, YELLOW, BLUE]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A legacy file-backed layer loaded without `source_frames` has unknown provenance both when
+/// reloaded directly and after reshaping, so Reload Frame refuses instead of overwriting slots
+/// with shifted positional footage until Replace Footage rebinds provenance.
+#[test]
+fn reload_frame_refuses_reshaped_legacy_layer_without_source_frames() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLANK: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
+    let dir = tmpdir("reload-legacy-unknown");
+    write_sequence(&dir, &["#ff0000", "#00ff00", "#0000ff"]);
+    let mut s = session();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir})).unwrap()["layer"].as_u64().unwrap());
+
+    // Simulate a legacy document saved after an Insert Blank Frame, before `source_frames` existed:
+    // slots hold [red, blank, green, blue] with `source_frames == None`.
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    s.edit("simulate legacy document", |doc, _| {
+        if let Some(v) = doc.layer_mut(id).unwrap().video.as_mut() {
+            v.source_frames = None;
+        }
+        Ok(())
+    })
+    .unwrap();
+    write_sequence(&dir, &["#00ffff", "#ff00ff", "#ffff00"]);
+
+    // Reloading slot 2 (green) directly without any post-load reshape must refuse rather than
+    // loading positional file frame 2 (yellow) over green.
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    let before_direct_shown = stack_pixels(&s, id, false);
+    let before_direct_orig = stack_pixels(&s, id, true);
+    assert_eq!(before_direct_shown, [RED, BLANK, GREEN, BLUE]);
+    let err = s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err();
+    assert!(err.to_string().contains("no known source frame"), "unexpected error: {err}");
+    assert_eq!(stack_pixels(&s, id, false), before_direct_shown);
+    assert_eq!(stack_pixels(&s, id, true), before_direct_orig);
+
+    // Deleting the blank frame leaves [red, green, blue]; provenance must stay unknown (`None`),
+    // not be fabricated as [0, 2, 3].
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
+
+    let before_shown = stack_pixels(&s, id, false);
+    let before_orig = stack_pixels(&s, id, true);
+    assert_eq!(before_shown, [RED, GREEN, BLUE]);
+    let err = s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err();
+    assert!(err.to_string().contains("no known source frame"), "unexpected error: {err}");
+    assert_eq!(stack_pixels(&s, id, false), before_shown);
+    assert_eq!(stack_pixels(&s, id, true), before_orig);
+
+    // Replace Footage re-establishes known provenance so Reload Frame works again.
+    s.execute("layer.videoLayers.replaceFootage", json!({"path": dir})).unwrap();
+    write_png(&format!("{dir}/f1.png"), 8, 8, "#ffffff");
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(layer_pixel(&s, id), WHITE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Refusing Reload Frame on an inserted blank or unknown-provenance legacy slot must stop before
+/// dropping a pending floating selection, leaving it floating with zero new History steps.
+#[test]
+fn reload_frame_refusal_preserves_pending_floating_selection() {
+    let dir = tmpdir("reload-refusal-float");
+    write_sequence(&dir, &["#ff0000", "#00ff00"]);
+    let mut s = session();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir})).unwrap()["layer"].as_u64().unwrap());
+
+    // Case 1: inserted blank slot (painted so a region can be floated).
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.edit("paint blank slot", |doc, _| {
+        if let LayerContent::Raster(surf) = &mut doc.layer_mut(id).unwrap().content {
+            surf.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[0.0, 0.0, 1.0, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let history = s.active().unwrap().history.entries();
+    let err = s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err();
+    assert!(err.to_string().contains("no known source frame"), "unexpected error: {err}");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "refused Reload Frame must leave the moved piece floating");
+    assert_eq!(s.active().unwrap().history.entries(), history, "refused Reload Frame must record no History steps");
+
+    // Case 2: legacy file-backed layer with `source_frames == None`.
+    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+    s.edit("clear source_frames", |doc, _| {
+        if let Some(v) = doc.layer_mut(id).unwrap().video.as_mut() {
+            v.source_frames = None;
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let history = s.active().unwrap().history.entries();
+    let err = s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err();
+    assert!(err.to_string().contains("no known source frame"), "unexpected error: {err}");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "legacy unknown-provenance refusal must leave the moved piece floating");
+    assert_eq!(s.active().unwrap().history.entries(), history, "legacy refusal must record no History steps");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Loading a reshaped legacy `.pcraft` whose manifest omits `source_frames` must keep provenance
+/// unknown across deserialization so Reload Frame refuses immediately before any post-load reshape.
+#[test]
+fn loaded_reshaped_legacy_pcraft_without_source_frames_refuses_reload_frame() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLANK: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+    let dir = tempfile::tempdir().unwrap();
+    let footage = dir.path().join("footage");
+    std::fs::create_dir_all(&footage).unwrap();
+    let footage_str = footage.to_string_lossy().into_owned();
+    write_sequence(&footage_str, &["#ff0000", "#00ff00", "#0000ff"]);
+
+    let mut writer = session();
+    let id = LayerId(writer.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": &footage_str})).unwrap()["layer"].as_u64().unwrap());
+    writer.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    let mut legacy_doc = (*writer.active().unwrap().doc).clone();
+    legacy_doc.layer_mut(id).unwrap().video.as_mut().unwrap().source_frames = None;
+    let bytes = photocraft_format::save_to_bytes(&legacy_doc, &photocraft_format::SaveOptions::default()).unwrap();
+    let manifest = photocraft_format::read_manifest(&bytes).unwrap();
+    let saved_video = manifest.document.layers.iter().find_map(|l| l.video.as_ref()).expect("manifest holds video layer");
+    assert!(saved_video.source_frames.is_none(), "legacy fixture must omit source_frames in manifest");
+
+    let pcraft = dir.path().join("legacy.pcraft");
+    std::fs::write(&pcraft, &bytes).unwrap();
+    write_sequence(&footage_str, &["#00ffff", "#ff00ff", "#ffff00"]);
+
+    let mut loaded = crate::session();
+    let disk_bytes = std::fs::read(&pcraft).unwrap();
+    crate::file_cmds::open_bytes_as(&mut loaded, "legacy.pcraft", &disk_bytes, None, Some(pcraft.to_string_lossy().into_owned())).unwrap();
+    let loaded_id = loaded.active().unwrap().doc.layers.iter().find(|l| l.video.is_some()).expect("opened doc holds video layer").id;
+    loaded.execute("layer.select", json!({"layer": loaded_id.0})).unwrap();
+    assert!(loaded.active().unwrap().doc.layer(loaded_id).unwrap().video.as_ref().unwrap().source_frames.is_none());
+
+    // Reload Frame on shifted slot 2 (green) before any post-load reshape must refuse rather than
+    // loading positional file frame 2 (yellow) over green.
+    loaded.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    let before_shown = stack_pixels(&loaded, loaded_id, false);
+    let before_orig = stack_pixels(&loaded, loaded_id, true);
+    assert_eq!(before_shown, [RED, BLANK, GREEN, BLUE]);
+    let err = loaded.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err();
+    assert!(err.to_string().contains("no known source frame"), "unexpected error: {err}");
+    assert_eq!(stack_pixels(&loaded, loaded_id, false), before_shown);
+    assert_eq!(stack_pixels(&loaded, loaded_id, true), before_orig);
+}
