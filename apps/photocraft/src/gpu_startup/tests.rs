@@ -956,6 +956,61 @@ fn a_start_ended_without_a_crash_releases_its_marker() {
     }
 }
 
+/// #14027: a start ended while the app itself waits (here for a file on a dead share) is no driver
+/// crash; one that dies in the driver before or after such a wait still is.
+#[test]
+fn a_start_ended_while_the_app_waits_is_no_driver_crash() {
+    let earlier = crashed("vulkan", "vulkan");
+    for previous in [None, Some(&earlier)] {
+        let dir = temp_dir("app-work");
+        let (_, s) = Sentinel::begin(&dir);
+        let mut s = s.expect("sentinel");
+        s.write(crashed("dx12", "dx12")).unwrap();
+        let sentinel: SharedSentinel = Arc::new(Mutex::new(Some(s)));
+        // What the next start would find if this one ended now (Windows doesn't let another handle
+        // read a locked file, so it is read through this start's own).
+        let left = || {
+            let mut held = sentinel.lock().unwrap();
+            let mut file = held.as_mut().unwrap().file.as_ref().unwrap();
+            let mut text = String::new();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.read_to_string(&mut text).unwrap();
+            (!text.is_empty()).then(|| Marker::parse(&text))
+        };
+        let own = Some(crashed("dx12", "dx12"));
+        let wait_until_taken_back = || {
+            for _ in 0..500 {
+                if left() != own {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        // Work within the limit: a crash on another thread is still recorded.
+        let work = AppWork::begin(&sentinel, previous, std::time::Duration::from_secs(3600));
+        assert_eq!(left(), own);
+        drop(work);
+        assert_eq!(left(), own);
+
+        // Past the limit only an earlier start's crash is left, and the paint that follows is watched again.
+        let work = AppWork::begin(&sentinel, previous, std::time::Duration::ZERO);
+        wait_until_taken_back();
+        assert_eq!(left().as_ref(), previous);
+        drop(work);
+        assert_eq!(left(), own);
+
+        // The start succeeds during such a wait: nothing is written back.
+        let work = AppWork::begin(&sentinel, previous, std::time::Duration::ZERO);
+        wait_until_taken_back();
+        assert_eq!(left().as_ref(), previous);
+        sentinel.lock().unwrap().take().unwrap().finish();
+        drop(work);
+        assert!(!dir.join(MARKER_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// The child process of [`termination_signals_are_not_graphics_crashes`]: with
 /// `PHOTOCRAFT_TEST_TERMINATION_DIR` set it starts as the app does (marker written, signals taken
 /// over), says so on stdout and waits to be signalled. Without it, it does nothing.
