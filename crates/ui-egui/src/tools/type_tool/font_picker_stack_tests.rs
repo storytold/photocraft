@@ -2,8 +2,8 @@
 //! Windows with no error, while the floating type bar's plain family list worked. Windows runs the UI on its 1 MiB
 //! main-thread stack. The report does not name the interface language or the layer text; right-to-left text is a guess
 //! at the cause, since the list's samples and the canvas preview are drawn from the layer's text. So the picker runs
-//! here through the full app frame on such a stack, the options bar's in Arabic over Arabic text and the Character
-//! section's in English over Latin text: open the list, walk the rows by key (each lead previews on the canvas), pick one.
+//! here through the full app frame on such a stack, in English over Latin layer text and in Arabic over Arabic
+//! text: open the list, walk the rows by key (each lead previews on the canvas), pick one.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -115,7 +115,9 @@ fn scroll_properties_to(h: &mut Harness<'static, Box<PhotocraftApp>>, nth: usize
 fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
     on_main_thread_stack(format!("{lang}-{nth}"), move || {
         // Only a build with no catalogs at all is English only; with them embedded, a missing language is a failure.
-        let lang = if lang == "en" || crate::i18n::needs_catalogs() { lang } else { "en" };
+        if lang != "en" && !crate::i18n::needs_catalogs() {
+            return;
+        }
         assert!(crate::i18n::Lang::from_code(lang).is_some(), "{lang}: the language's catalog is embedded in this build");
         let mut h = harness(lang, text);
         assert_eq!(crate::i18n::current().code(), lang, "the frame draws in {lang}");
@@ -134,11 +136,8 @@ fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
             h.key_press(egui::Key::ArrowDown);
             h.run();
             previews.extend(crate::type_font_preview::canvas_key(h.state()));
-            previews.dedup();
-            if previews.len() > 1 {
-                break;
-            }
         }
+        previews.dedup();
         assert!(previews.len() > 1, "{lang}, field {nth}, text {text:?}: walking the rows previewed {} families on the canvas", previews.len());
         assert_eq!(layer_font(h.state()), START_FAMILY, "{lang}, field {nth}: a preview changes no family");
         h.key_press(egui::Key::Enter);
@@ -149,12 +148,19 @@ fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
     });
 }
 
+/// Interface language and layer text: the layer's text feeds the list's samples and the canvas preview.
+const CASES: [(&str, &str); 2] = [("en", "Sample"), ("ar", "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}")];
+
 #[test]
 fn the_options_bar_font_list_opens_and_picks_on_the_windows_main_thread_stack() {
-    open_walk_and_pick("ar", "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}", 0);
+    for (lang, text) in CASES {
+        open_walk_and_pick(lang, text, 0);
+    }
 }
 
 #[test]
 fn the_character_section_font_list_opens_and_picks_on_the_windows_main_thread_stack() {
-    open_walk_and_pick("en", "Sample", 1);
+    for (lang, text) in CASES {
+        open_walk_and_pick(lang, text, 1);
+    }
 }

@@ -82,6 +82,7 @@ fn escape_after_a_pick_leaves_the_field_so_q_toggles_quick_mask() {
     h.run();
     assert!(!field(&h).is_focused(), "Escape leaves the closed field");
     assert_eq!(tool_font(&h), "JetBrains Mono", "Escape keeps the picked font");
+    assert_eq!(shown(&h), "JetBrains Mono", "the field names the picked font");
     press_q(&mut h);
     assert!(quick_mask_on(&h), "the next Q toggles Quick Mask");
 }
