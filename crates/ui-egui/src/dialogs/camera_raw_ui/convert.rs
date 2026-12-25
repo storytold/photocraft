@@ -193,6 +193,7 @@ fn open_session(
         return Err(tl!("RAW Develop is already open").to_string());
     }
     let st = app.session.active().ok_or("no document")?;
+    let document = st.doc.id;
     let canvas = st.doc.bounds();
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     // The engine derives the same value for the command (`lens_cmds::camera_raw_cmd`).
@@ -216,6 +217,8 @@ fn open_session(
     let lab_transform = craft::cms::cached(&source, craft::cms::Builtin::LabD50.profile(), Default::default()).map_err(|e| e.to_string())?;
     let scope_transform = craft::cms::cached(&source, craft::cms::Builtin::Srgb.profile(), Default::default()).map_err(|e| e.to_string())?;
     let float = surf.format().sample == photocraft_color::SampleType::F32;
+    // Masks, channels and the layers of a Grayscale document.
+    let gray = surf.format().mode == photocraft_color::ColorMode::Grayscale;
     // Builds the GPU pass the first time any Camera Raw dialog opens.
     let gpu = crate::camera_raw_gpu::for_app(app);
     let detail = crate::dialogs::camera_raw_detail_ui::DetailPreview::new(
@@ -237,6 +240,7 @@ fn open_session(
     let source = Arc::new(PcRawSource::new(SourceInit {
         proxy,
         selection,
+        gray,
         proxy_size: (pw, ph),
         full_size: (w, h),
         block: k,
@@ -278,7 +282,7 @@ fn open_session(
         raw_open = Some(start.raw);
     }
     let raw_target = match target {
-        Target::NewFilter => RawTarget::Filter,
+        Target::NewFilter(_) => RawTarget::Filter,
         Target::SmartFilter(_) => RawTarget::SmartFilter,
         Target::OpenRaw => RawTarget::OpenRaw,
     };
@@ -307,6 +311,7 @@ fn open_session(
         app.framework.dialogs.open(HostedWorkspace::new(RawDevelopWorkspace::new(open), dyn_source).held_ok());
     }
     app.raw = Some(RawSession {
+        document,
         layer,
         target,
         raw_open,
@@ -315,7 +320,7 @@ fn open_session(
         #[cfg(test)]
         gpu,
     });
-    if target == Target::OpenRaw {
+    if raw_target == RawTarget::OpenRaw {
         super::filmstrip::sync_pictures(app, ctx);
     }
     Ok(())
