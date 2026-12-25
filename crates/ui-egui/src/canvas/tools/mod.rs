@@ -393,8 +393,15 @@ impl<'a> ToolScope<'a> {
 }
 
 /// Why a press with `tool` must not start: it would paint on or move a hidden target layer (the engine refuses the
-/// command; refusing the press keeps the live stroke from drawing first).
-fn hidden_target(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
+/// command; refusing the press keeps the live stroke from drawing first). `alt`: ⌥ is held, which flips the Eraser's
+/// Erase to History.
+fn hidden_target(app: &PhotocraftApp, tool: Tool, alt: bool) -> Option<&'static str> {
+    // A plain Eraser stroke may paint a mask inside a hidden group (#28515), so the check gets its flag and its target,
+    // which a filter mask targeted in the Layers panel has in the app only. Erase to History keeps the general check.
+    if tool == Tool::Eraser && crate::eraser_ui::planned_drag_tool(app, tool, alt, false) == Some(Tool::Eraser) {
+        let params = serde_json::json!({"erase": true, "target": super::paint_target(app)});
+        return photocraft_engine::hidden_target::refusal(&app.session, "paint.stroke", &params);
+    }
     let cmd = match tool {
         Tool::Move => "layer.translate",
         Tool::RedEye => "paint.redEye",
@@ -413,11 +420,11 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 /// The press-time refusals: a hidden target layer, and for the tools with an alert in `brush_refusal` a locked layer or
 /// a group's pixels. Those tools say why in an alert; the other tools say a hidden target in the status bar. True when
 /// the press is refused.
-fn press_refused(app: &mut PhotocraftApp, tool: Tool, context: crate::brush_refusal::PressContext) -> bool {
+fn press_refused(app: &mut PhotocraftApp, tool: Tool, alt: bool, context: crate::brush_refusal::PressContext) -> bool {
     if crate::eraser_ui::background_eraser_blocked(app, tool) {
         return true;
     }
-    let hidden = hidden_target(app, tool);
+    let hidden = hidden_target(app, tool, alt);
     if let Some(message) = crate::brush_refusal::alert_for_press(app, tool, hidden.is_some(), context) {
         let _ = crate::dialogs::alerts::alert(app, message);
         return true;
@@ -702,7 +709,7 @@ impl Preflight<'_, '_> {
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             let refused = crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
-                || (!picks && press_refused(app, tool, context))
+                || (!picks && press_refused(app, tool, mods.alt, context))
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
                 || crate::retouch_ui::clone_stamp_without_source(app, tool);

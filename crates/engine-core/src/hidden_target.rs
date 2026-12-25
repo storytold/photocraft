@@ -101,6 +101,13 @@ pub(crate) fn shown(doc: &Document, id: LayerId) -> bool {
     doc.path_of(id).is_some_and(|path| (1..=path.len()).all(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| l.visible)))
 }
 
+/// Whether the Eraser may paint `target` of `layer` whatever the groups around it: a group's mask or a smart object's
+/// filter mask, with the layer's own eye on (#28515). Pixels and the masks of other layers were not measured there and
+/// stay refused.
+fn eraser_ignores_hidden_parents(layer: &photocraft_doc::Layer, target: Target) -> bool {
+    layer.visible && matches!((&layer.content, target), (LayerContent::Group(_), Target::Mask) | (LayerContent::Smart(_), Target::FilterMask))
+}
+
 /// Whether the current target is an ordinary alpha channel whose own eye is off.
 /// The canvas uses this separately from the general hidden-layer probe, which is shared by painting tools.
 pub fn hidden_alpha_target(s: &Session) -> bool {
@@ -141,10 +148,10 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return Some(why);
     }
     let target = target_of(&params);
+    let eraser = matches!(id, "paint.stroke" | "paint.pencil")
+        && params.get("erase").and_then(Value::as_bool) == Some(true)
+        && !params.get("mode").and_then(Value::as_str).is_some_and(|mode| mode.eq_ignore_ascii_case("clear"));
     if let Target::Alpha(index) = target {
-        let eraser = matches!(id, "paint.stroke" | "paint.pencil")
-            && params.get("erase").and_then(Value::as_bool) == Some(true)
-            && !params.get("mode").and_then(Value::as_str).is_some_and(|mode| mode.eq_ignore_ascii_case("clear"));
         return (eraser && s.active().is_some_and(|st| hidden_alpha(st, index))).then_some(ERASER_ALPHA_HIDDEN);
     }
     if target == Target::QuickMask {
@@ -155,7 +162,7 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return None;
     }
     let layer = st.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
-    if shown(&st.doc, layer.id) {
+    if shown(&st.doc, layer.id) || (eraser && eraser_ignores_hidden_parents(layer, target)) {
         return None;
     }
     // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);

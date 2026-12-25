@@ -2977,6 +2977,10 @@ mod define_brush_spacing_tests;
 mod brush_indexed_bitmap_width_tests;
 
 #[cfg(test)]
+#[path = "../eraser_mask_hidden_parent_group_tests.rs"]
+mod eraser_mask_hidden_parent_group_tests;
+
+#[cfg(test)]
 #[path = "../eraser_mask_gray_level_tests.rs"]
 mod eraser_mask_gray_level_tests;
 
