@@ -98,8 +98,8 @@ pub(super) fn rgb_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> 
 }
 
 /// The cases neither tool was measured in keep the RGB curve: 32-bit Grayscale, a mask in a 16- or
-/// 32-bit document, the other ranges and exposures and Protect Tones off. So does Dodge in 16-bit
-/// Grayscale.
+/// 32-bit document, the other ranges and Protect Tones off, and in 8-bit Grayscale the other
+/// exposures. So does Dodge in 16-bit Grayscale.
 pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {

@@ -316,7 +316,7 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
 
 /// The single-channel reference was measured at Exposure 50 % only (#12675, #12689, #33247). Other
 /// exposures keep the RGB curve in 8-bit Grayscale and on layer masks; see [`single_channel_burn`]
-/// for the other targets.
+/// for Burn on the other targets, where Dodge keeps the RGB curve at every exposure.
 const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
@@ -369,7 +369,8 @@ impl ToneTarget {
 }
 
 /// [`single_channel_midtones`] for a Burn at any exposure `e`: measured at 50 %, and growing linearly
-/// with Exposure as the reference's RGB Burn does between 50 % and 100 % (#12659).
+/// with Exposure as the reference's RGB Burn with Protect Tones off does (#12659). The reference has no
+/// Protect Tones on these targets: they give its results with it off.
 fn single_channel_burn(c: [f32; 3], e: f32) -> [f32; 3] {
     c.map(|v| v + (single_channel_midtones(v, true) - v) * (e / MEASURED_SINGLE_CHANNEL_EXPOSURE))
 }
@@ -378,8 +379,8 @@ fn single_channel_burn(c: [f32; 3], e: f32) -> [f32; 3] {
 type ToneLimit = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send>;
 
 /// What one Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of Burn's held airbrush
-/// build-up (#12665). At 100 % the measured-exposure curves of [`DabTool::effect`] don't apply, so
-/// this is the curve that effect itself uses there.
+/// build-up (#12665). It is the curve [`DabTool::effect`] itself uses at 100 %, where the curves
+/// that are used at their measured exposure only don't apply.
 fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool, target: ToneTarget) -> ToneLimit {
     if protect && range == ToneRange::Midtones && target.measured_for_burn(fmt) {
         Box::new(move |c| single_channel_burn(c, 1.0))
