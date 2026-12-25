@@ -30,6 +30,10 @@ fn the_wand_takes_every_visible_pixel_of_the_colour() {
         for tolerance in [0, 32] {
             for at in [0, 2] {
                 assert_eq!(clicked(&mut s, at, tolerance, false), [true, true, true, false, false], "{mode}, tolerance {tolerance}, patch {at}");
+                // The far colour beside the 10 % patch gets its fringe by colour alone: the two
+                // opacities would leave it at most half as strong.
+                let fringe = s.active().unwrap().doc.selection.as_ref().unwrap().sample_channel(30, 5, 0);
+                assert!((0.25..1.0).contains(&fringe), "{mode}, tolerance {tolerance}, patch {at}: fringe {fringe}");
             }
             assert_eq!(clicked(&mut s, 4, tolerance, false), [false, false, false, false, true], "{mode}, tolerance {tolerance}, transparent");
         }

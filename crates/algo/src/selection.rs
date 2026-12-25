@@ -328,6 +328,13 @@ fn fringe_coverage(over: f32, alpha: f32) -> u8 {
     (k * 255.0).round() as u8
 }
 
+/// The opacity (0–255) [`fringe_coverage`] fades with: the lower of the two, or with `any_opacity`
+/// ([`WandMatch::any_opacity`]) full for two visible pixels.
+fn fringe_alpha(a: i32, b: i32, any_opacity: bool) -> f32 {
+    let low = a.min(b);
+    if any_opacity && low > 0 { 255.0 } else { low as f32 }
+}
+
 /// True when one of the 8 neighbours of `(x, y)` (inside a `w` x `h` area) is in the region.
 fn touches_region(x: usize, y: usize, w: usize, h: usize, selected: impl Fn(usize, usize) -> bool) -> bool {
     (-1i32..=1).any(|dy| {
@@ -743,7 +750,7 @@ fn alpha_on_8bit_step(surface: &Surface, x: i32, y: i32) -> bool {
 /// Which pixels count as "similar" to the clicked one.
 #[derive(Clone, Copy)]
 enum MatchRule<'a> {
-    /// The Magic Wand / Magic Eraser rule: colour and alpha each within Tolerance, except that
+    /// The rule of the Magic Eraser, and of the Magic Wand on the composite: colour and alpha each within Tolerance, except that
     /// two fully transparent pixels always match.
     Wand,
     /// The Magic Wand on a layer's own pixels ([`WandMatch::any_opacity`]).
@@ -968,7 +975,7 @@ fn region_levels_by_rule(
             // it gets a fringe by how far its colour is past the tolerance.
             if anti_alias && v == 0 && touches_region(x, y, w, h, |nx, ny| at(nx, ny) != 0) {
                 let p = px(y * w + x);
-                *o = fringe_coverage((distance.rgb_levels(p, target) - tol) as f32, p[3].min(target[3]) as f32);
+                *o = fringe_coverage((distance.rgb_levels(p, target) - tol) as f32, fringe_alpha(p[3], target[3], matches!(rule, MatchRule::WandAnyOpacity)));
             }
         }
     };
@@ -1001,7 +1008,8 @@ pub struct WandMatch<'a> {
     pub reference: Option<[u8; MAX_WAND_CHANNELS]>,
     /// Opacity plays no part beyond visible or not (#33312): a visible clicked pixel matches every
     /// visible pixel within Tolerance of its colour, a fully transparent one only fully transparent
-    /// pixels. Off, the two opacities have to be within Tolerance of each other as well.
+    /// pixels, and the anti-alias fringe does not fade with the opacity. Off, the two opacities have
+    /// to be within Tolerance of each other as well.
     pub any_opacity: bool,
 }
 
@@ -1013,7 +1021,8 @@ impl WandMatch<'_> {
 }
 
 /// [`wand_region`] over any [`WandPixels`] with the Tolerance bound chosen: RGBA with
-/// [`WandBound::AtMost`] is [`wand_region`] itself; [`WandBound::Below`] is how the Magic Wand
+/// [`WandBound::AtMost`] is [`wand_region`] itself, unless opacity is ignored
+/// ([`WandMatch::any_opacity`]); [`WandBound::Below`] is how the Magic Wand
 /// measures a document's own colour channels (#11785). `None` when the seed is outside the area
 /// or the picture is not something the wand can compare.
 ///
@@ -1028,8 +1037,8 @@ impl WandMatch<'_> {
 /// Tolerance 5 to x 100-140 and Tolerance 32 to x 100-340 — fall out either way, so the document
 /// channels share this one bound.
 pub fn wand_region_on(px: &WandPixels, seed: (i32, i32), how: &WandMatch) -> Option<Region> {
-    // RGBA under the inclusive bound is the RGB Magic Wand: it keeps the Magic Eraser's
-    // shared wand rule. A generic per-channel fill measured 1.2-1.6x slower on a
+    // RGBA under the inclusive bound is the RGB Magic Wand: it shares the Magic Eraser's
+    // fill. A generic per-channel fill measured 1.2-1.6x slower on a
     // full 24 MP contiguous fill (#11882 review), so only the document channels take it.
     if px.channels == 4 && px.alpha == Some(3) && how.bound == WandBound::AtMost {
         let (img, _) = px.data.as_chunks::<4>();
@@ -1072,8 +1081,8 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
     let alpha = px.alpha.filter(|&a| a < CH);
     let tol = wand_max_diff(how.tolerance, how.bound);
     let rgba = CH == 4 && alpha == Some(3);
-    // How far pixel `i` is from the clicked one in colour (alpha left out), and the lower of the
-    // two opacities (0-255; 255 without an alpha channel).
+    // How far pixel `i` is from the clicked one in colour (alpha left out), and the opacity
+    // its fringe fades with (255 without an alpha channel).
     let colour_diff = |i: usize| -> Option<(i32, f32)> {
         let v = px.data.get(i * CH..i * CH + CH)?;
         let d = if rgba {
@@ -1084,7 +1093,7 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         } else {
             (0..CH).filter(|&c| Some(c) != alpha).map(|c| (v[c] as i32 - target[c] as i32).abs()).max().unwrap_or(0)
         };
-        Some((d, alpha.map_or(255.0, |a| f32::from(v[a].min(target[a])))))
+        Some((d, alpha.map_or(255.0, |a| fringe_alpha(i32::from(v[a]), i32::from(target[a]), how.any_opacity))))
     };
     // Copying a selection can leave colour under zero alpha. Those invisible colours must not
     // split a transparent region into pieces, as if the copied source were still visible.
