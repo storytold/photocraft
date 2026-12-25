@@ -3,12 +3,12 @@
 //! those bounds with no background left to tell it from, so the search widens to the canvas
 //! (what Select Subject searches) instead of refusing with "no subject found".
 //!
-//! The documents are the ones the issue measured against the reference application.
+//! The documents are the ones the issue measured against the reference application, at half their size.
 
 use super::*;
 
-const W: u32 = 800;
-const H: u32 = 600;
+const W: u32 = 400;
+const H: u32 = 300;
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const CLEAR: [f32; 4] = [0.0; 4];
@@ -47,10 +47,10 @@ fn document(depth: u32, layers: &[(Fill, [f32; 4])]) -> Session {
     s
 }
 
-/// The issue's document: the red 300x200 rectangle at (100, 100) on a transparent layer.
-const RED_RECT: [i32; 4] = [100, 100, 400, 300];
-/// The issue's second layer: a blue 200x150 rectangle at (350, 350).
-const BLUE_RECT: [i32; 4] = [350, 350, 550, 500];
+/// The issue's document at half its size: the red 150x100 rectangle at (50, 50) on a transparent layer.
+const RED_RECT: [i32; 4] = [50, 50, 200, 150];
+/// The issue's second layer: a blue 100x75 rectangle at (175, 175).
+const BLUE_RECT: [i32; 4] = [175, 175, 275, 250];
 
 fn active_id(s: &Session) -> LayerId {
     s.active().unwrap().active_layer.unwrap()
@@ -142,7 +142,7 @@ fn remove_background_on_an_opaque_layer_keeps_masking_the_object() {
     assert_eq!(r["layer"], id.0);
     assert_eq!(steps(&s), before + 1);
     let mask = layer(&s, id).mask.as_ref().unwrap();
-    assert!(mask.value(250, 200) > 0.99 && mask.value(50, 50) < 0.01 && mask.value(600, 450) < 0.01);
+    assert!(mask.value(125, 100) > 0.99 && mask.value(25, 25) < 0.01 && mask.value(300, 225) < 0.01);
 }
 
 #[test]
