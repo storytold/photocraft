@@ -39,9 +39,6 @@ fn maximum_still_rejects_non_numeric_radius() {
     crate::install().unwrap();
 
     for bad in [json!("big"), json!(true), Value::Null, json!([]), json!({})] {
-        assert!(
-            validate_params("filter.other.maximum", &json!({ "radius": bad })).is_err(),
-            "expected non-numeric radius {bad:?} to be rejected"
-        );
+        assert!(validate_params("filter.other.maximum", &json!({ "radius": bad })).is_err(), "expected non-numeric radius {bad:?} to be rejected");
     }
 }
