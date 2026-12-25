@@ -316,6 +316,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             (colours(app), type_defaults(app), new_type_size(app), text_target(app), crate::type_tool::families_key(), crate::type_tool::box_size_key(app)),
         ),
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
+        // The styles panels show the style at the caret of the type being edited, which a caret move changes (#27585).
+        "characterStyles" | "paragraphStyles" => version(app, text_target(app)),
         "glyphs" => settings(app, (text_target(app), crate::type_tool::families_key(), super::type_panels_ui::glyphs::panel_key(app))),
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
         "swatches" => settings(app, (colours(app), super::swatches_ui::panel_key(app))),
