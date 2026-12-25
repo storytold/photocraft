@@ -6,7 +6,8 @@ use super::view::{
     ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
 };
 use super::{
-    AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
+    AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, LAST_CHANNEL, Layer, PixelFormat, Result, Session, Surface, Value,
+    is_last_channel, json, list, sel,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -216,16 +217,18 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
         None => {
             let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
-            view.refuse_all_inks(cmd)?;
+            // With one channel left, every ink is that channel: the last-channel refusal below is the reason.
+            if !is_last_channel(doc) {
+                view.refuse_all_inks(cmd)?;
+            }
             match view.target {
                 ChannelTarget::Alpha(i) => i,
                 _ => return Err(bad(cmd, "missing `channel`")),
             }
         }
     };
-    // The channels of a Multichannel document are its image; the Quick Mask does not count as one (#28412).
-    if doc.mode == ColorMode::Multichannel && doc.channels.len() == 1 {
-        return Err(bad(cmd, "a Multichannel document keeps at least one channel"));
+    if is_last_channel(doc) {
+        return Err(bad(cmd, LAST_CHANNEL));
     }
     // `edit` validates the view against the shorter channel list before we can remap it.
     // Keep the original indices and eyes so a surviving final channel is not discarded.

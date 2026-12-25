@@ -1,4 +1,5 @@
-//! `channel.delete` keeps the last channel of a Multichannel document, whose channels are its image (#28412).
+//! `channel.delete` and `channel.mergeSpot` keep the last channel of a Multichannel document, whose channels are its
+//! image (#28412).
 
 use photocraft_engine::Session;
 use serde_json::json;
@@ -9,13 +10,19 @@ fn document(mode: &str) -> Session {
     s
 }
 
-/// A Multichannel document with only its Cyan ink left, and that ink active.
-fn one_ink() -> Session {
+/// A Multichannel document with only its Cyan ink left, every ink still targeted as the conversion leaves it.
+fn one_ink_all_targeted() -> Session {
     let mut s = document("rgb");
     s.execute("image.mode.multichannel", json!({})).unwrap();
     for ink in ["Magenta", "Yellow"] {
         s.execute("channel.delete", json!({"channel": ink})).unwrap();
     }
+    s
+}
+
+/// The same, with Cyan targeted on its own.
+fn one_ink() -> Session {
+    let mut s = one_ink_all_targeted();
     s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
     s
 }
@@ -26,10 +33,12 @@ fn names(s: &Session) -> Vec<String> {
 
 fn assert_refused(s: &mut Session, params: serde_json::Value) {
     let history = s.active().unwrap().history.past_len();
-    let err = s.execute("channel.delete", params.clone()).unwrap_err().to_string();
-    assert!(err.contains("at least one channel"), "{params}: a clear refusal, got: {err}");
-    assert_eq!(names(s), ["Cyan"], "{params}: the channel stays");
-    assert_eq!(s.active().unwrap().history.past_len(), history, "{params}: no history state");
+    for command in ["channel.delete", "channel.mergeSpot"] {
+        let err = s.execute(command, params.clone()).unwrap_err().to_string();
+        assert!(err.contains("at least one channel"), "{command} {params}: a clear refusal, got: {err}");
+        assert_eq!(names(s), ["Cyan"], "{command} {params}: the channel stays");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{command} {params}: no history state");
+    }
 }
 
 #[test]
@@ -48,9 +57,33 @@ fn the_only_channel_is_refused_in_and_out_of_quick_mask() {
 #[test]
 fn a_call_that_names_no_channel_keeps_its_own_error() {
     let mut s = one_ink();
-    for params in [json!({"channel": 5}), json!({"channel": "Magenta"})] {
-        let err = s.execute("channel.delete", params.clone()).unwrap_err().to_string();
-        assert!(!err.contains("at least one channel"), "{params}: {err}");
+    for command in ["channel.delete", "channel.mergeSpot"] {
+        for params in [json!({"channel": 5}), json!({"channel": "Magenta"})] {
+            let err = s.execute(command, params.clone()).unwrap_err().to_string();
+            assert!(!err.contains("at least one channel"), "{command} {params}: {err}");
+        }
+    }
+}
+
+#[test]
+fn the_only_ink_is_refused_for_that_reason_while_every_ink_is_targeted() {
+    let mut s = one_ink_all_targeted();
+    assert!(s.active().unwrap().channel_view.all_inks);
+    assert_refused(&mut s, json!({}));
+}
+
+#[test]
+fn both_commands_are_unavailable_only_for_the_last_channel() {
+    let mut s = document("rgb");
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.delete", json!({"channel": "Yellow"})).unwrap();
+    for command in ["channel.delete", "channel.mergeSpot"] {
+        assert!(s.is_enabled(command), "{command}: two inks are left");
+    }
+    s.execute("channel.delete", json!({"channel": "Magenta"})).unwrap();
+    for command in ["channel.delete", "channel.mergeSpot"] {
+        let why = s.disabled_reason(command).unwrap_or_default();
+        assert!(why.contains("at least one channel"), "{command}: {why}");
     }
 }
 
