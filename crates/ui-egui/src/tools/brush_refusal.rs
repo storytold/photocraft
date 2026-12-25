@@ -25,7 +25,7 @@ pub const CONTENT: &str = "Could not use the {tool} because the content of the l
 pub const TARGET_GROUP: &str = "Could not use the {tool} because the target is a group.";
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
 pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.";
-/// The Brush's alert when more than one layer is selected (#31937).
+/// The Brush's (#31937) and the Eraser's (#28517) alert when more than one layer is selected.
 pub const SEVERAL_LAYERS: &str = "Could not use the {tool} because more than one layer is selected.";
 
 /// The colour-mode alerts (#12686); `{tool}` is [`mode_tool_name`]. The engine refuses the
@@ -172,13 +172,21 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if tool == Tool::Remove {
         return remove_alert(app, hidden);
     }
+    // Several selected layers give the Brush (#31937) and the Eraser (#28517) no single layer to paint, so this comes
+    // before the alerts about the active layer, a group's included. An alpha channel as the target still paints; the
+    // Quick Mask and a filter mask were not measured and paint as before.
+    let several_layers_name = match tool {
+        Tool::Brush => Some(tl!("brush tool")),
+        Tool::Eraser => Some(tl!("eraser")),
+        _ => None,
+    };
+    if let Some(name) = several_layers_name
+        && several_layers_targeted(app)
+    {
+        return Some(crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]));
+    }
     if let Some(message) = named_group_alert(app, tool, hidden) {
         return Some(message);
-    }
-    // Several selected layers give the Brush no single layer to paint, so this comes before the alerts about the active
-    // layer. An alpha channel, the Quick Mask or a filter mask as the target was not measured and paints as before.
-    if tool == Tool::Brush && several_layers_targeted(app) {
-        return Some(crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", tl!("brush tool"))]));
     }
     if tool == Tool::Brush && photocraft_engine::hidden_target::hidden_alpha_target(&app.session) {
         return Some(tl!("Could not use the brush tool because the target channel is hidden.").to_owned());
@@ -521,6 +529,10 @@ mod brush_adjustment_content_tests;
 #[cfg(test)]
 #[path = "brush_several_layers_alert_tests.rs"]
 mod brush_several_layers_alert_tests;
+
+#[cfg(test)]
+#[path = "../eraser_several_layers_alert_tests.rs"]
+mod eraser_several_layers_alert_tests;
 
 #[cfg(test)]
 #[path = "../brush_hidden_alpha_alert_tests.rs"]
