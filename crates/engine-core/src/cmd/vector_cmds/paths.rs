@@ -678,8 +678,10 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_id(s, p)?;
     let keep_alpha = keeps_alpha(s, p, id, mode)?;
     let percent = f64p(p, "opacity").unwrap_or(100.0);
-    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency and with History.
-    let as_edit_fill = keep_alpha || matches!(contents, FillContents::History(_));
+    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency, with History and in an
+    // Indexed Color document, where a colour fills as Edit › Fill does.
+    let indexed = s.active().is_some_and(|st| indexed_table(&st.doc).is_some());
+    let as_edit_fill = keep_alpha || indexed || matches!(contents, FillContents::History(_));
     let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
     let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
     s.edit("Fill Path", |doc, _| {
@@ -704,7 +706,7 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
         let cmyk = CmykSpace::for_profile(doc.icc_profile.as_ref());
-        let table = doc.color_table.clone().filter(|t| doc.mode == ColorMode::Indexed && !t.colors.is_empty());
+        let table = indexed_table(doc);
         let locks = doc.effective_locks(id);
         let background = doc.is_background(id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -719,8 +721,11 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
                 blend_into(surf, area, &history_pixels(source, id, background)?, Some(&sel::mask_to_surface(&cov, area)), blend)?;
                 surf.prune();
             }
-            FillContents::Color(_, source) | FillContents::Inks(source) if keep_alpha => {
-                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || fill_keeping_alpha(surf, area, &cov, source, (mode, opacity), table.as_ref()))?
+            // Preserve Transparency, and any colour in an Indexed Color document, which must stay in the colour table.
+            FillContents::Color(_, source) | FillContents::Inks(source) if keep_alpha || table.is_some() => {
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                    fill_keeping_alpha(surf, area, &cov, source, (mode, opacity), (keep_alpha || lock, table.as_ref()))
+                })?
             }
             FillContents::Inks(source) => {
                 let blend = Blend { mode, opacity, keep_alpha: lock, restore: false, threshold: false, mask_target: false };
@@ -733,6 +738,11 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The colour table an Indexed Color document's pixels must stay inside, if it has one.
+fn indexed_table(doc: &Document) -> Option<ColorTable> {
+    doc.color_table.clone().filter(|t| doc.mode == ColorMode::Indexed && !t.colors.is_empty())
 }
 
 /// Whether `path.fill` blends as Edit › Fill's Preserve Transparency on layer `id` (#29234). The Background has no
@@ -758,15 +768,16 @@ fn edit_fill_source(s: &Session, color: [f32; 4], inks: Option<[f32; 4]>) -> Sou
     }
 }
 
-/// Blends `source` over the path's `coverage` as Edit › Fill does with Preserve Transparency. In an Indexed Color
-/// document (`table`) the colour is a table entry, and a pixel is filled or left, never mixed.
+/// Blends `source` over the path's `coverage` as Edit › Fill does: with `keep_alpha` (Preserve Transparency or locked
+/// transparency) each pixel keeps its alpha. In an Indexed Color document (`table`) the colour is a table entry, and
+/// a pixel is filled or left, never mixed.
 fn fill_keeping_alpha(
     surf: &mut Surface,
     area: Rect,
     coverage: &[f32],
     source: &Source,
     (mode, opacity): (BlendMode, f32),
-    table: Option<&ColorTable>,
+    (keep_alpha, table): (bool, Option<&ColorTable>),
 ) -> Result<()> {
     let threshold = table.is_some() && mode != BlendMode::Dissolve;
     let opacity = match threshold {
@@ -780,10 +791,10 @@ fn fill_keeping_alpha(
     };
     let source = nearest.as_ref().unwrap_or(source);
     let in_table = table.map(|table| (table, surf.clone()));
-    let blend = Blend { mode, opacity, keep_alpha: true, restore: false, threshold, mask_target: false };
+    let blend = Blend { mode, opacity, keep_alpha, restore: false, threshold, mask_target: false };
     blend_into(surf, area, source, Some(&sel::mask_to_surface(coverage, area)), blend)?;
     if let Some((table, before)) = in_table {
-        keep_in_color_table(table, &before, surf, area, true);
+        keep_in_color_table(table, &before, surf, area, keep_alpha);
     }
     surf.prune();
     Ok(())
