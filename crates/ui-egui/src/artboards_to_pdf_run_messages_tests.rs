@@ -73,6 +73,26 @@ fn a_finished_run_says_so_with_the_destination_on_a_second_line() {
     let lines: Vec<&str> = message.lines().collect();
     assert_eq!(lines.first(), Some(&"Artboards To PDF was successful."), "{message}");
     assert_eq!(lines.get(1), Some(&dir.path().to_string_lossy().as_ref()), "{message}");
+    assert_eq!(lines.len(), 2, "no note about a profile the document never had: {message}");
+}
+
+#[test]
+fn a_finished_run_only_notes_an_omitted_profile_when_it_was_requested() {
+    for include in [true, false] {
+        let (mut app, ctx) = app();
+        app.run("image.mode.cmyk", json!({})).unwrap();
+        let cmyk = craft::cms::Builtin::CoatedCmyk.profile().to_bytes();
+        std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).icc_profile = Some(cmyk);
+        let dir = tempfile::tempdir().unwrap();
+        let dialog = open(&mut app, &ctx);
+        set(&mut app, &ctx, dialog, "dir", json!(dir.path()));
+        set(&mut app, &ctx, dialog, "includeIcc", json!(include));
+        press_run(&mut app, &ctx, dialog);
+        assert!(!is_open(&app, dialog));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let message = alert_message(&app);
+        assert_eq!(message.lines().nth(2), include.then_some("The document's ICC profile could not be embedded in the PDF."), "{message}");
+    }
 }
 
 /// Off Windows a Destination ending in a backslash is part of each file name, so the dialog checks the folder the
@@ -88,4 +108,26 @@ fn a_trailing_backslash_destination_is_checked_by_the_folder_the_files_go_to() {
     press_run(&mut app, &ctx, dialog);
     assert!(!is_open(&app, dialog), "{}", alert_message(&app));
     assert!(std::fs::read_dir(parent.path()).unwrap().count() > 0, "the files are written");
+}
+
+#[test]
+fn float_rgb_only_warns_when_a_requested_profile_cannot_describe_linear_samples() {
+    use craft::cms::Builtin;
+    use std::sync::Arc;
+
+    for (profile, include, warn) in [(Builtin::Srgb, true, true), (Builtin::Srgb, false, false), (Builtin::LinearSrgb, true, false)] {
+        let (mut app, ctx) = app();
+        app.run("file.new", json!({"width":64,"height":32,"depth":32})).unwrap();
+        app.run("layer.new.artboard", json!({"rect":[0,0,32,32],"name":"Float Board"})).unwrap();
+        Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).icc_profile = Some(profile.profile().to_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let dialog = open(&mut app, &ctx);
+        set(&mut app, &ctx, dialog, "dir", json!(dir.path()));
+        set(&mut app, &ctx, dialog, "includeIcc", json!(include));
+        press_run(&mut app, &ctx, dialog);
+        assert!(!is_open(&app, dialog));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let message = alert_message(&app);
+        assert_eq!(message.lines().nth(2), warn.then_some("The document's ICC profile could not be embedded in the PDF."), "{message}");
+    }
 }

@@ -57,8 +57,9 @@ fn a_new_mode_wand_click_beside_the_canvas_records_deselect_every_time() {
     app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     app.ui.tool = Tool::MagicWand;
     let (before, _) = history(&app);
-    // The first click clears the selection; the others find nothing selected. Left and right of the canvas.
-    for (n, at) in [[-30.0, 50.0], [430.0, 50.0], [-30.0, 250.0]].into_iter().enumerate() {
+    // The first click clears the selection; the others find nothing selected. Left and right of the canvas;
+    // the first one well below the selection, whose task bar hangs centred under it and past the canvas's left edge.
+    for (n, at) in [[-30.0, 250.0], [430.0, 50.0], [-30.0, 50.0]].into_iter().enumerate() {
         click(&mut app, at, Modifiers::NONE);
         assert_eq!(history(&app), (before + n + 1, Some("Deselect".to_owned())), "click {n}");
         assert!(app.session.active().unwrap().doc.selection.is_none(), "click {n}: nothing is selected");

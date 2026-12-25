@@ -155,10 +155,10 @@ fn a_one_layer_source_keeps_the_option_and_restores_into_the_new_layer() {
     assert!(h.state().framework.dialogs.open_dialogs().is_empty());
 }
 
-/// A selection and a mask target were not measured: they keep today's refusals, with no edit (the command's status-bar
-/// error with a selection, #17709's alert for a mask of a layer the source lacks).
+/// A selection, and a mask target in Pencil mode, were not measured: they keep today's refusals, with no edit (the
+/// command's status-bar error with a selection, #17709's alert for a mask of a layer the source lacks).
 #[test]
-fn a_selection_or_a_mask_target_keeps_the_existing_refusal() {
+fn a_selection_or_a_mask_target_in_pencil_mode_keeps_the_existing_refusal() {
     for case in ["selection", "mask"] {
         let mut app = app(2, true);
         match case {
@@ -168,6 +168,7 @@ fn a_selection_or_a_mask_target_keeps_the_existing_refusal() {
             _ => {
                 app.run("layer.layerMask.revealAll", json!({})).unwrap();
                 app.ui.mask_target = true;
+                app.ui.tool_options.eraser_mode = "pencil".into();
             }
         }
         let before = app.session.active().unwrap().doc.clone();
