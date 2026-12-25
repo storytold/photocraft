@@ -1,5 +1,6 @@
 //! #19770: in W x H x Resolution mode the Crop tool's W and H fields take 0.003 to 1000 inches, in the field's own
-//! unit. A typed length past either end keeps the closest end and, once the field is left, the range alert says so.
+//! unit. A typed length past the long end keeps the closest end, and one under the short end brings back the length
+//! from before the edit; once the field is left, the range alert says so.
 
 use craft::draw::ui::crop::{CropLength, CropRatio};
 use craft::ui::runtime::env::UnitKind;
@@ -83,13 +84,18 @@ fn an_out_of_range_length_alerts_once_and_keeps_a_value_in_range() {
         h.run_steps(5);
         let length = kept(&h, field);
         assert_eq!(length.unit, unit, "{field} {typed} {unit:?}: the field keeps its unit");
-        // The closest end, in the field's unit; the kept value may be rounded to the field's decimals, so it may sit up
-        // to half a step from the end (0.00762 cm shows as 0.01 cm), which still rejects the typed 0.001 cm and zero.
         let per_inch = unit.per_inch(72.0).expect("a physical unit");
         let typed_inches = typed.parse::<f64>().unwrap() / per_inch;
-        let closest = (if typed_inches < *INCHES.start() { *INCHES.start() } else { *INCHES.end() }) * per_inch;
-        let step = 10f64.powi(-((*unit.decimals().end()).max(2) as i32));
-        assert!((length.value - closest).abs() <= step / 2.0, "{field} {typed} {unit:?}: kept {} {unit:?}, the closest end is {closest}", length.value);
+        if typed_inches < *INCHES.start() {
+            // Too short: the length from before the edit comes back (the harness starts Width at 2 and Height at 1).
+            let before = if field == "Width" { 2.0 } else { 1.0 };
+            assert_eq!(length.value, before, "{field} {typed} {unit:?}: kept {} {unit:?}, the value from before the edit is {before}", length.value);
+        } else {
+            // Too long: the closest end, in the field's unit; the kept value may be rounded to the field's decimals.
+            let closest = *INCHES.end() * per_inch;
+            let step = 10f64.powi(-((*unit.decimals().end()).max(2) as i32));
+            assert!((length.value - closest).abs() <= step / 2.0, "{field} {typed} {unit:?}: kept {} {unit:?}, the closest end is {closest}", length.value);
+        }
         let open = crate::dialogs::alerts::alerts(h.state());
         assert_eq!(open.len(), 1, "{field} {typed} {unit:?}: one alert for one typed commit");
         crate::dialogs::testing::confirm(h.state_mut(), open[0]).unwrap();
