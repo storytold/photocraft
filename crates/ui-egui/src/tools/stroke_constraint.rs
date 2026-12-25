@@ -3,9 +3,10 @@
 //! - ⇧ while dragging a painting stroke keeps it on a straight line at 0°, 45° or 90° from where
 //!   the constraint began (the stroke's start, or the point where ⇧ went down mid-stroke). The
 //!   direction locks once the pointer has moved a few screen points.
-//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668) locks to
-//!   the dominant axis. Exact diagonal drags paint only their start dab. The **Background Eraser**
-//!   (#18054) locks to the dominant axis through the press, retaining its exact diagonal behaviour.
+//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668), Erase to
+//!   History included (#28497), locks to the dominant axis. Exact diagonal drags paint only their
+//!   start dab. The **Background Eraser** (#18054) locks to the dominant axis through the press,
+//!   retaining its exact diagonal behaviour.
 //! - ⇧-click after a stroke paints a straight line from the end of the previous stroke to the
 //!   click. The line is part of the new stroke, so it is one `paint.stroke` and one undo step.
 //!   The endpoint remembers pen pressure so size and opacity interpolate between the strokes.
@@ -16,7 +17,6 @@
 
 use craft::behavior::kurbo::{Point, Rect};
 use craft::ui::canvas_controls::StraightLinePreview;
-use craft::ui::canvas_controls::brush::TipCell;
 use craft::ui::contract::Show as _;
 
 use crate::state::Tool;
@@ -217,17 +217,47 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, c
     }
     // These canvas overlays have no layout size of their own. Give them the canvas as their paint bounds.
     StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show_at(ui, canvas);
-    if line_preview_footprint(app, tool) {
-        let half = f64::from(app.session.tools.brush.size) / 2.0;
-        let cell = Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half);
-        TipCell::new(cell, true).show_at(ui, canvas);
+    if let Some(outline) = line_preview_outline(app, tool, pointer) {
+        crate::tools::brush_feedback::show_outline(ui, &outline, canvas);
     }
+}
+
+/// The outline the line preview draws for the footprint at `pointer`: the Eraser's Block as a square, along its own
+/// path in a view turned by other than a multiple of 90°, and the other tools' footprints as discs.
+fn line_preview_outline(app: &crate::PhotocraftApp, tool: Tool, pointer: Point) -> Option<crate::tools::brush_feedback::TipCellOutline> {
+    let footprint = line_preview_footprint_cell(app, tool, pointer)?;
+    let boxed = !footprint.block || crate::canvas::document_display::active_view(app).is_none_or(|view| view.axis_aligned());
+    Some(crate::tools::brush_feedback::TipCellOutline { cell: footprint.cell, round: !footprint.block, boxed })
 }
 
 /// Whether the line preview for `tool` draws the brush footprint: exactly when the painting cursor shows no tip.
 pub(crate) fn line_preview_footprint(app: &crate::PhotocraftApp, tool: Tool) -> bool {
     let swaps = crate::tools::brush_cursor::caps_lock_swaps_precise(app, tool);
     preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock && swaps)
+}
+
+/// The footprint the Shift line preview draws at `pointer`, in document coordinates. Eraser Block
+/// uses the same zoom-sized, independently rounded square as its cursor and stroke; ordinary
+/// brush-shaped tools retain their stored brush-size square.
+fn line_preview_footprint_cell(app: &crate::PhotocraftApp, tool: Tool, pointer: Point) -> Option<LinePreviewFootprint> {
+    if !line_preview_footprint(app, tool) {
+        return None;
+    }
+    let (size, block) = crate::tools::brush_cursor::aliased(app, tool).unwrap_or((app.session.tools.brush.size, false));
+    if block {
+        let [x0, y0, x1, y1] = photocraft_engine::paint::block_square(pointer.x, pointer.y, size);
+        return Some(LinePreviewFootprint { cell: Rect::new(x0, y0, x1, y1), block });
+    }
+    let half = f64::from(size) / 2.0;
+    Some(LinePreviewFootprint { cell: Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half), block })
+}
+
+/// The footprint of the line preview: its cell, and whether it is the Eraser's square Block (drawn as a square,
+/// where the other tools' footprints are drawn as discs).
+#[derive(Clone, Copy, Debug)]
+struct LinePreviewFootprint {
+    cell: Rect,
+    block: bool,
 }
 
 /// Whether the line preview draws the brush footprint: only while the painting cursor shows no tip. Caps Lock swaps
@@ -263,6 +293,61 @@ mod tests {
         assert!(!preview_shows_footprint(PaintingCursor::Precise, true), "the cursor already shows the tip");
         assert!(preview_shows_footprint(PaintingCursor::Standard, true), "Standard + Caps Lock is the crosshair");
         assert!(!preview_shows_footprint(PaintingCursor::NormalTip, true));
+    }
+
+    #[test]
+    fn line_preview_block_cell_matches_eraser_at_each_cursor_preference_and_scale() {
+        use photocraft_engine::prefs::PaintingCursor;
+        let preferences = [
+            (PaintingCursor::Standard, "standard"),
+            (PaintingCursor::Precise, "precise"),
+            (PaintingCursor::NormalTip, "normalTip"),
+            (PaintingCursor::FullSizeTip, "fullSizeTip"),
+        ];
+        let mut app = app();
+        app.session.tools.brush.size = 40.0;
+        app.ui.tool = Tool::Eraser;
+        app.ui.tool_options.eraser_mode = "block".into();
+        let pointer = Point::new(20.375, 30.625);
+
+        for (zoom, ppp) in [(0.5, 1.0), (1.0, 1.0), (2.0, 1.0), (2.0, 2.0)] {
+            app.ui.views[0].zoom = zoom;
+            app.ppp = ppp;
+            let (size, block) = crate::tools::brush_cursor::aliased(&app, Tool::Eraser).unwrap();
+            assert!(block);
+            let expected = photocraft_engine::paint::block_square(pointer.x, pointer.y, size);
+            assert!((f64::from(size) * f64::from(zoom) - 16.0 * f64::from(ppp)).abs() < 1e-5, "Block remains 16 device pixels at zoom {zoom} and scale {ppp}");
+
+            for (preference, value) in preferences {
+                for caps_lock in [false, true] {
+                    app.run("prefs.set", json!({"path": "cursors.painting", "value": value})).unwrap();
+                    app.caps_lock = caps_lock;
+                    let actual = line_preview_footprint_cell(&app, Tool::Eraser, pointer).map(|footprint| footprint.cell);
+                    let shown = line_preview_footprint(&app, Tool::Eraser);
+                    let expected_visible = matches!(preference, PaintingCursor::Standard | PaintingCursor::Precise);
+                    assert_eq!(shown, expected_visible, "Block visibility: {preference:?}, Caps Lock {caps_lock}");
+                    assert_eq!(actual.is_some(), expected_visible, "Block footprint presence: {preference:?}, Caps Lock {caps_lock}");
+                    if let Some(cell) = actual {
+                        assert_eq!([cell.x0, cell.y0, cell.x1, cell.y1], expected, "Block cell follows the cursor's actual erase square");
+                        let outline = line_preview_outline(&app, Tool::Eraser, pointer).unwrap();
+                        assert_eq!(outline.cell, cell);
+                        assert!(!outline.round, "Block is outlined as the square it erases, not a disc");
+                    }
+                }
+            }
+
+            // Size-based controls stay on their stored brush diameter.
+            app.run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
+            app.ui.tool = Tool::Brush;
+            let brush = line_preview_footprint_cell(&app, Tool::Brush, pointer).unwrap().cell;
+            assert_eq!([brush.x0, brush.y0, brush.x1, brush.y1], [pointer.x - 20.0, pointer.y - 20.0, pointer.x + 20.0, pointer.y + 20.0]);
+            app.ui.tool = Tool::Eraser;
+            app.ui.tool_options.eraser_mode = "brush".into();
+            let eraser = line_preview_footprint_cell(&app, Tool::Eraser, pointer).unwrap().cell;
+            assert_eq!([eraser.x0, eraser.y0, eraser.x1, eraser.y1], [pointer.x - 20.0, pointer.y - 20.0, pointer.x + 20.0, pointer.y + 20.0]);
+            assert!(line_preview_outline(&app, Tool::Eraser, pointer).unwrap().round, "Eraser Brush mode keeps the disc");
+            app.ui.tool_options.eraser_mode = "block".into();
+        }
     }
 
     #[test]
@@ -413,12 +498,13 @@ mod tests {
         // Undo removes just the last line.
         app.session.undo();
         assert!(alpha(&app, 100, 60) == 0.0 && alpha(&app, 60, 60) > 0.9);
-        // The line start survives the undo (as in Photoshop). With smoothing on, the line still
-        // runs from (100, 20) exactly to the click.
+        // The next line starts at the end of the last stroke still in effect, (100, 100), as measured
+        // (#31941). With smoothing on, it still runs from there exactly to the click.
         app.session.tools.brush.smoothing.amount = 0.6;
         tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 100.0, pressure: 1.0 }, shift);
         tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 100.0 }, shift);
-        assert!(alpha(&app, 20, 100) > 0.9 && alpha(&app, 40, 80) > 0.9 && alpha(&app, 90, 30) > 0.9);
+        assert_eq!(last_stroke_points(&app), vec![[100.0, 100.0], [20.0, 100.0]]);
+        assert!(alpha(&app, 20, 100) > 0.9 && alpha(&app, 40, 100) > 0.9 && alpha(&app, 90, 30) == 0.0);
     }
 
     #[test]
@@ -615,6 +701,10 @@ mod tests {
 #[cfg(test)]
 #[path = "eraser_shift_drag_axis_tests.rs"]
 mod eraser_shift_drag_axis_tests;
+
+#[cfg(test)]
+#[path = "eraser_history_shift_drag_tests.rs"]
+mod eraser_history_shift_drag_tests;
 
 #[cfg(test)]
 #[path = "stroke_constraint_background_eraser_axis_tests.rs"]

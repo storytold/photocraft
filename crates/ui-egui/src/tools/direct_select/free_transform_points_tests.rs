@@ -3,11 +3,14 @@
 //! the anchors (300,300) and (100,500) of the closed square selected, the box spans 100,300 to
 //! 300,500; W 50 % (linked) and Enter moves them to (250,350) and (150,450) about the centre of the
 //! selection, the two unselected anchors of the square stay, and History holds one step "Transform
-//! Points". With nothing selected, and in the neighbouring cases the ticket leaves unmeasured, the
-//! whole path transforms as it does today.
+//! Points". With nothing selected or a segment on its own, the whole path transforms as it does
+//! today. A selection that spans no area frames its whole component and moves only those anchors
+//! (#19684). Anchors across subpaths, on a shape layer or a vector mask:
+//! `free_transform_points_paths_tests` (#16902).
 
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Vec2};
+use craft::draw::ui::transform::Interpolation;
 use egui::Modifiers;
 use photocraft_doc::vector::Path;
 use serde_json::json;
@@ -231,22 +234,25 @@ fn path_selection_transforms_the_whole_path() {
     assert_eq!(anchors(&path1(&app), 0), vec![[250.0, 300.0], [350.0, 300.0], [350.0, 500.0], [250.0, 500.0]]);
 }
 
-/// Neighbour the ticket leaves unmeasured: anchors on several subpaths keep today's whole-path
-/// transform.
+/// Anchors on two subpaths that lie on one line span no area: as collinear anchors of one subpath
+/// do (#19684), the box frames their components, here the square and the line, and only the two
+/// anchors move. Anchors across subpaths that span an area frame just themselves (#16902,
+/// `free_transform_points_paths_tests`).
 #[test]
-fn anchors_on_two_subpaths_keep_the_whole_path() {
+fn collinear_anchors_on_two_subpaths_frame_their_components_and_move_alone() {
     let mut app = saved_path_app();
     click(&mut app, [300.0, 300.0], Modifiers::NONE);
     click(&mut app, [400.0, 300.0], Modifiers::SHIFT);
     assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1], [1, 0]], "one anchor in each subpath");
     open_box(&mut app);
-    assert_eq!(box_rect(&app), [100.0, 300.0, 700.0, 500.0], "the box still frames the whole path");
-    assert_eq!(box_params(&app), json!({"name": "Path 1"}), "no anchors are named");
+    assert_eq!(box_rect(&app), [100.0, 300.0, 700.0, 500.0], "the box frames both components");
+    assert_eq!(box_params(&app), json!({"name": "Path 1", "anchors": [[0, 1], [1, 0]]}), "the anchors are named");
+    // Half as wide: x maps 100..700 onto 250..550.
     set_box(&mut app, [[250.0, 300.0], [550.0, 300.0], [550.0, 500.0], [250.0, 500.0]]);
     commit_box(&mut app);
-    assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
-    assert_eq!(anchors(&path1(&app), 0), vec![[250.0, 300.0], [350.0, 300.0], [350.0, 500.0], [250.0, 500.0]]);
-    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [550.0, 300.0]]);
+    assert_eq!(last_step(&app).as_deref(), Some("Transform Points"));
+    assert_eq!(anchors(&path1(&app), 0), vec![[100.0, 300.0], [350.0, 300.0], [300.0, 500.0], [100.0, 500.0]], "only (300,300) moved");
+    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]], "(400,300) maps onto itself; the line's end stayed");
 }
 
 /// Neighbour the ticket leaves unmeasured: a segment selected on its own keeps today's whole-path
@@ -266,8 +272,7 @@ fn a_segment_selection_keeps_the_whole_path() {
 }
 
 /// Neighbour: the box keeps the anchor selection while it is open and leaves it, as a path transform
-/// does today, when it commits. Same for the whole-path transform of the unmeasured multi-subpath
-/// selection, so the point decision changes nothing there.
+/// does today, when it commits. Same for a frame-less selection across subpaths (#19684).
 #[test]
 fn the_transform_leaves_the_anchor_selection_as_a_path_transform_does() {
     let mut app = saved_path_app();
@@ -284,7 +289,7 @@ fn the_transform_leaves_the_anchor_selection_as_a_path_transform_does() {
     open_box(&mut app);
     set_box(&mut app, [[250.0, 300.0], [550.0, 300.0], [550.0, 500.0], [250.0, 500.0]]);
     commit_box(&mut app);
-    assert_eq!(app.ui.direct_selection.anchors, Vec::<[usize; 2]>::new(), "and the same with the whole-path transform");
+    assert_eq!(app.ui.direct_selection.anchors, Vec::<[usize; 2]>::new(), "and the same with a frame-less selection");
 }
 
 /// The command on its own: `path.transform` with `anchors` pivots numeric scaling on the centre of
@@ -387,11 +392,13 @@ fn path_selection_with_ctrl_held_keeps_the_whole_path() {
     assert_eq!(box_params(&app), json!({"name": "Path 1"}), "today: no anchors are named");
 }
 
-/// Neighbour the ticket leaves unmeasured: anchors selected on a shape layer's path keep today's
-/// whole-path box, params and step name.
+/// One straight corner of a shape layer's path spans no area: the box frames the shape's component
+/// and only the corner moves (#16902, #19684), in one "Transform Points" step. The live-shape
+/// question is skipped here ("Don't show again"); `free_transform_points_paths_tests` answers it.
 #[test]
-fn anchors_on_a_shape_layer_keep_the_whole_path() {
+fn one_anchor_on_a_shape_layer_frames_the_shape_and_moves_alone() {
     let mut app = shape_app();
+    crate::dialogs::alerts::remember_skip(&mut app, crate::dialogs::live_shape_prompt::PREF);
     let layer = app.session.active().unwrap().active_layer.unwrap();
     click(&mut app, [750.0, 50.0], Modifiers::NONE);
     assert_eq!(app.ui.direct_selection.target, Some(crate::direct_select::PathRef::Layer(layer.0)), "the shape path is targeted");
@@ -399,11 +406,11 @@ fn anchors_on_a_shape_layer_keep_the_whole_path() {
     assert_eq!(selected.len(), 1, "the corner anchor is selected");
     let before = steps(&app);
     open_box(&mut app);
-    assert_eq!(box_rect(&app), [550.0, 50.0, 750.0, 200.0], "the box frames the whole shape path");
-    assert_eq!(box_params(&app), json!({"name": "layer", "layer": layer.0}), "no anchors are named");
+    assert_eq!(box_rect(&app), [550.0, 50.0, 750.0, 200.0], "the box frames the shape's component");
+    assert_eq!(box_params(&app), json!({"name": "layer", "layer": layer.0, "anchors": selected}), "the corner is named");
     move_box(&mut app, 20.0, 20.0);
     commit_box(&mut app);
-    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Path")), "{}", app.ui.status);
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
     let shape = app.session.active().unwrap().doc.layer(layer).and_then(|l| match &l.content {
         photocraft_doc::LayerContent::Shape(sh) => Some(sh.path.clone()),
         _ => None,
@@ -411,5 +418,114 @@ fn anchors_on_a_shape_layer_keep_the_whole_path() {
     let p = shape.expect("the layer is still a shape");
     let mut moved: Vec<[f64; 2]> = p.subpaths[0].knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
     moved.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap().then(a[1].partial_cmp(&b[1]).unwrap()));
-    assert_eq!(moved, vec![[570.0, 70.0], [570.0, 220.0], [770.0, 70.0], [770.0, 220.0]], "the whole rect moved");
+    assert_eq!(moved, vec![[550.0, 50.0], [550.0, 200.0], [750.0, 200.0], [770.0, 70.0]], "only the corner moved");
+}
+
+/// A whole straight path (nothing selected, so no anchors are named) also turns about its own line:
+/// the reference point of its flat box sits on the line, not at the middle of the padding (#27075).
+#[test]
+fn a_whole_straight_path_stays_on_its_line() {
+    let horizontal = [[100.0, 500.0], [300.0, 500.0]];
+    let vertical = [[500.0, 100.0], [500.0, 300.0]];
+    for (line, id, expected) in [
+        (horizontal, "edit.transform.flipVertical", horizontal),
+        (horizontal, "edit.transform.rotate180", [horizontal[1], horizontal[0]]),
+        (vertical, "edit.transform.flipHorizontal", vertical),
+        (vertical, "edit.transform.rotate180", [vertical[1], vertical[0]]),
+    ] {
+        let mut app = saved_path_app();
+        app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": line}]}})).unwrap();
+        open_box(&mut app);
+        assert_eq!(box_params(&app), json!({"name": "Path 1"}), "{id}: the box takes the whole path");
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        commit_box(&mut app);
+        let after = anchors(&path1(&app), 0);
+        // Within the turn's rounding, far below the one pixel the path used to move.
+        let same = after.len() == expected.len() && after.iter().zip(&expected).all(|(a, e)| (a[0] - e[0]).abs() < 1e-6 && (a[1] - e[1]).abs() < 1e-6);
+        assert!(same, "{id}: the path stays on its line: {after:?}, not {expected:?}");
+    }
+}
+
+/// With Snap Vector Tools and Transforms to Pixel Grid on, a pointer drag rounds every corner of an
+/// upright box to whole pixels. Whichever handle takes it, a straight path on a whole pixel has to
+/// stay on one (#27075).
+#[test]
+fn dragging_a_straight_paths_box_keeps_the_line_on_a_whole_pixel() {
+    // The press as fractions of the box (along the line, across it), then the pull in pixels.
+    let drags = [
+        // Inside, with a little and with no movement across.
+        ([0.25, 0.5], [3.4, 0.3]),
+        ([0.25, 0.5], [3.4, 0.0]),
+        // The handle at the line's far end.
+        ([1.0, 0.5], [5.4, 0.0]),
+        // Corners, scaling by factors that make the box two and three pixels across.
+        ([1.0, 1.0], [6.0, 0.0]),
+        ([1.0, 1.0], [12.0, 0.0]),
+        ([0.0, 0.0], [-6.0, -0.2]),
+        // Both long sides.
+        ([0.5, 0.0], [0.0, -1.0]),
+        ([0.5, 1.0], [0.0, 0.6]),
+    ];
+    // `across` is the axis the line is flat on: y for the horizontal line, x for the vertical one.
+    for (line, middle, across) in [([[30.0, 50.0], [50.0, 50.0]], [40.0, 50.0], 1), ([[50.0, 30.0], [50.0, 50.0]], [50.0, 40.0], 0)] {
+        for (at, pull) in drags {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.session.execute("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+            app.sync_views();
+            app.ui.extras.rulers = false;
+            app.ui.extras.snap = false;
+            app.ui.panels.context_task_bar = false;
+            app.ui.tool = Tool::DirectSelection;
+            assert!(app.session.prefs().tools.snap_vector_tools_and_transforms_to_pixel_grid, "the preference is on by default");
+            app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": line}]}})).unwrap();
+            app.ui.selected_path = Some("Path 1".into());
+            let idx = app.session.active_index().unwrap();
+            let ppp = app.ctx().pixels_per_point();
+            app.ui.views[idx].set_zoom(12.0, ppp);
+            app.ui.views[idx].center = middle;
+            app.ui.views[idx].clear_pending();
+            open_box(&mut app);
+            testing::shown(&mut app);
+            let quad = app.ui.transform.as_ref().unwrap().quad_array();
+            let along = 1 - across;
+            let mut press = [0.0; 2];
+            press[along] = quad[0][along] + at[0] * (quad[2][along] - quad[0][along]);
+            press[across] = quad[0][across] + at[1] * (quad[2][across] - quad[0][across]);
+            let mut to = press;
+            to[along] += pull[0];
+            to[across] += pull[1];
+            let before = anchors(&path1(&app), 0);
+            testing::press(&mut app, press, Modifiers::NONE);
+            testing::move_to(&mut app, to, Modifiers::NONE);
+            testing::release(&mut app, to, Modifiers::NONE);
+            commit_box(&mut app);
+            let after = anchors(&path1(&app), 0);
+            assert_ne!(after, before, "{press:?} to {to:?}: the drag moved the line");
+            for a in &after {
+                assert!((a[across] - a[across].round()).abs() < 1e-6, "{press:?} to {to:?}: the line stays on a whole pixel across: {after:?}");
+            }
+        }
+    }
+}
+
+/// A path's box opens with what every box opens with, though it starts on its own reference point:
+/// a 32-bit RGB document shows Bilinear for a stored Bicubic (#17881), and Show Reference Point
+/// follows the preference.
+#[test]
+fn a_straight_paths_box_keeps_the_settings_every_box_opens_with() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 100, "depth": 32})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::DirectSelection;
+    app.ui.tool_options.transform.interpolation = Some(Interpolation::Bicubic);
+    app.session.prefs.edit(|p| p.tools.show_reference_point = true);
+    app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": false, "knots": [[30, 50], [50, 50]]}]}})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    open_box(&mut app);
+    let session = &app.ui.transform.as_ref().unwrap().session;
+    assert_eq!(session.interpolation(), Interpolation::Bilinear);
+    assert!(session.reference_point());
+    assert!(session.allows().warp, "a path's box can warp");
+    assert_eq!(session.pivot(), Point::new(40.0, 50.0), "the reference point is on the line");
 }

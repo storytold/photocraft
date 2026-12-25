@@ -4,12 +4,12 @@
 use craft::behavior::{IconId, NumberCodec};
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
+use craft::ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::text::{NumberField, RangeAlert, TextWords};
 use photocraft_doc::{ColorMode, SampleType};
 
@@ -19,6 +19,10 @@ use crate::tools::option_cells::{hint, number};
 #[cfg(test)]
 #[path = "../../art_history_angle_invalid_entry_tests.rs"]
 mod art_history_angle_invalid_entry_tests;
+
+#[cfg(test)]
+#[path = "../../art_history_pasteboard_click_tests.rs"]
+mod art_history_pasteboard_click_tests;
 
 /// What the History Brush paints from.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,27 +96,37 @@ pub(super) fn art_history(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
         });
     }
     // Area: whole pixels 0..500, no slider; Tolerance: whole percents 0..100 with a slider. A value
-    // typed past either range becomes the closest one with the reference's own alert (#12630).
+    // typed past either range becomes the closest one with the reference's own alert (#12630), and text
+    // that is no number is undone with an alert of its own (#32244).
     let area = number(tl!("Area"), bind_tracked!(app.ui.tool_options => art_history_area), 0.0..=500.0)
         .whole()
         .unit("px")
+        .invalid_entries()
         .tooltip(tl!("Painting area diameter"))
-        .show(ui)
-        .out_of_range;
+        .show(ui);
     let tolerance = number(tl!("Tolerance"), bind_tracked!(app.ui.tool_options => art_history_tolerance), 0.0..=100.0)
         .whole()
         .unit("%")
         .popup_slider()
+        .invalid_entries()
         .tooltip(tl!("Painting tolerance"))
-        .show(ui)
-        .out_of_range;
+        .show(ui);
     // Angle and Pressure for Size follow Tolerance (#12629); an Angle typed past its range gets
     // the bar's own alert.
     let angle = art_history_angle_pressure(ui, app);
-    if area.is_some() {
-        let _ = crate::dialogs::alerts::alert(app, tl!(ART_HISTORY_AREA_ALERT));
-    } else if tolerance.is_some() {
-        let _ = crate::dialogs::alerts::alert(app, tl!(ART_HISTORY_TOLERANCE_ALERT));
+    let message = if area.out_of_range.is_some() {
+        Some(tl!(ART_HISTORY_AREA_ALERT))
+    } else if area.invalid_entry {
+        Some(tl!(ART_HISTORY_AREA_INVALID_ALERT))
+    } else if tolerance.out_of_range.is_some() {
+        Some(tl!(ART_HISTORY_TOLERANCE_ALERT))
+    } else if tolerance.invalid_entry {
+        Some(tl!(ART_HISTORY_TOLERANCE_INVALID_ALERT))
+    } else {
+        None
+    };
+    if let Some(message) = message {
+        let _ = crate::dialogs::alerts::alert(app, message);
     }
     angle
 }
@@ -129,6 +143,9 @@ fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
         let out = number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0)
             .whole()
             .unit("°")
+            // The field draws the degree symbol, so a typed "30°" is read back as 30 instead of being
+            // refused; past the range it still clamps and the bar shows its own alert (#18225).
+            .unit_kind(UnitKind::Degrees)
             .icon(IconSpec::svg(IconId::new("rotate_cw")))
             .tooltip(tl!("Set the brush angle"))
             .show(ui);
@@ -152,18 +169,21 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
     let range = -180.0..=180.0;
     let mut value = Some(f64::from(*angle));
     let shown = Field::new(tl!("Angle"))
-        .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
+        // An inside label draws a glyph only: `SideLabel::icon` decorates a text leaf that `FieldLayout::Inside` never
+        // shows, so the icon would get no slot to scrub from (#18226).
+        .side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::new(tl!("Angle"), Bind::bound(&mut value))
                 .range(range.clone())
                 .step(1.0)
-                .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
+                .codec(NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Degrees)), 0))
                 .whole_only(true)
                 .truncate_typed()
                 .cancel_rejected_submit()
                 .unit("°")
-                .scrub_by_label()
+                // Only the icon scrubs; a drag on the field selects its text (#16814).
+                .label_scrub_only()
                 .tooltip(tl!("Set the brush angle"))
                 .show(ui)
         })
@@ -208,6 +228,13 @@ pub(crate) const ART_HISTORY_AREA_ALERT: &str = "An integer between 0 pixel and 
 
 /// The reference's alert for an Art History Brush Tolerance typed past 0..100 (#12630).
 pub(crate) const ART_HISTORY_TOLERANCE_ALERT: &str = "An integer between 0 and 100 is required. Closest value inserted.";
+
+/// The reference's alert for text in the Art History Brush's Area that is no number (#32244).
+pub(crate) const ART_HISTORY_AREA_INVALID_ALERT: &str =
+    "Invalid numeric entry. An integer between 0 pixel and 500 Pixels is required. Restored last valid value.";
+
+/// The same for Tolerance, over its own range (#32244).
+pub(crate) const ART_HISTORY_TOLERANCE_INVALID_ALERT: &str = "Invalid numeric entry. An integer between 0% and 100% is required. Restored last valid value.";
 
 /// Pattern Stamp: the pattern swatch, Aligned, Impressionist, Scale, Angle.
 pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {

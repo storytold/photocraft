@@ -100,7 +100,10 @@ fn native_color_in(st: &DocState, at: [f64; 2], size: u32, zoom: f64, source: Sa
 /// other documents, a channel or mask view, and stacks the Lab compositor leaves to the RGB one.
 pub(crate) fn native_lab(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
     let st = app.session.active()?;
-    if st.channel_view.target != ChannelTarget::Composite || st.doc.quick_mask.is_some() || photocraft_engine::mask_view_cmds::current(st).is_some() {
+    if st.channel_view.target != ChannelTarget::Composite
+        || st.channel_view.quick_mask_takes_composite(&st.doc)
+        || photocraft_engine::mask_view_cmds::current(st).is_some()
+    {
         return None;
     }
     let zoom = f64::from(app.current_zoom());
@@ -151,7 +154,7 @@ fn inactive_pick_from(
     let source = SampleLayers::parse(source.id())?;
     let view = &st.channel_view;
     let shown_mask = view.shown_layer_mask(&st.doc);
-    let plane = if view.target == ChannelTarget::Composite
+    let plane = if view.quick_mask_targeted(&st.doc)
         && let Some(channel) = &st.doc.quick_mask
     {
         Some(&channel.surface)
@@ -206,10 +209,17 @@ fn sample_color_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize,
 /// What the Eyedropper picks at document point `at`: the targeted raster mask's value when the mask
 /// source applies, else the colour (grey unless the paint target is pixels).
 pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
+    let eyedropper = app.ui.tool == Tool::Eyedropper;
+    pick_for(app, at, size, source, eyedropper)
+}
+
+/// [`pick`] for a pick that is the Eyedropper's (`eyedropper`) whatever tool is selected, as Fill's pick is.
+/// Only the Eyedropper's pick reads a targeted mask.
+pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, eyedropper: bool) -> Option<[f32; 3]> {
     if let Some(target) = inactive_source(app) {
         return scoped_pick(app, target, at, size, source).map(|(rgb, _)| rgb);
     }
-    if let Some((surface, canvas)) = eyedropper_mask_source(app, source) {
+    if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
         return sample_gray_plane(surface, canvas, at, size.pixels());
     }
     sample_color(app, at, size, source)
@@ -228,7 +238,7 @@ pub fn samples_mask(app: &PhotocraftApp, source: SampleSource) -> bool {
     eyedropper_mask_source(app, source).is_some()
 }
 
-/// The pasteboard's colour as the canvas draws it (#11755): the canvas colour of the active document's slot in
+/// The pasteboard's plain fill (#11755), without the pattern, shadow and border line the canvas draws over it: the canvas colour of the active document's slot in
 /// Preferences › Interface (`prefs_ui::pasteboard_slot`), else black in Full Screen Mode and the theme's canvas surface otherwise (`document_display::pasteboard_color`).
 pub fn pasteboard_rgb(app: &PhotocraftApp) -> [f32; 3] {
     let color = match crate::prefs_ui::pasteboard_color(app) {
@@ -272,7 +282,7 @@ pub(crate) fn composite_color_in_view(app: &mut PhotocraftApp, key: crate::state
     sample_color_at_zoom(app, [x, y], size, SampleSource::All, zoom)
 }
 
-/// The Color Picker's Multichannel spot sample: an encoded working Gray tone and its sRGB preview.
+/// The Color Picker's Multichannel spot or alpha channel sample: an encoded working Gray tone and its sRGB preview.
 pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: SampleSize) -> Option<(f32, [f32; 3])> {
     use craft::cms::{Builtin, TransformOptions, cached};
     use photocraft_doc::ColorMode;
@@ -287,12 +297,13 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
     }
     let ink = match state.channel_view.target {
         ChannelTarget::Composite => doc.channels.iter().find(|ch| ch.spot.is_some()),
-        ChannelTarget::Alpha(index) => doc.channels.get(index).filter(|ch| ch.spot.is_some()),
+        ChannelTarget::Alpha(index) => doc.channels.get(index),
         _ => None,
     }?;
     let rect = sample_rect_at(at[0], at[1], size.pixels(), Some(f64::from(app.current_zoom())), doc.bounds())?;
-    // Spot channels store ink density, with white document tone at zero ink.
-    let gray = (1.0 - mean_plane(&ink.surface, rect)?).clamp(0.0, 1.0);
+    // Spot channels store ink density, with white document tone at zero ink; an alpha channel stores its tone directly.
+    let plane = mean_plane(&ink.surface, rect)?;
+    let gray = if ink.spot.is_some() { 1.0 - plane } else { plane }.clamp(0.0, 1.0);
     let profile = app.session.color().working(ColorMode::Grayscale);
     let transform = cached(&profile, Builtin::Srgb.profile(), TransformOptions::default()).ok()?;
     let mut rgb = [0.0; 3];
@@ -302,15 +313,24 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
 
 /// Only the Eyedropper's Current Layer and Current & Below modes pick the targeted raster mask.
 fn eyedropper_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
+    if app.ui.tool != Tool::Eyedropper {
+        return None;
+    }
+    targeted_mask_source(app, source)
+}
+
+/// The targeted raster mask a Current Layer or Current & Below pick reads, whatever tool is selected (Fill's
+/// Eyedropper pick, #14654); [`eyedropper_mask_source`] adds the selected-tool check.
+fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
     use photocraft_engine::{channel_cmds::ChannelTarget, mask_view_cmds};
 
-    if app.ui.tool != Tool::Eyedropper || app.ui.vector_mask_target || !matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) {
+    if app.ui.vector_mask_target || !matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) {
         return None;
     }
     let st = app.session.active()?;
     // Painting can implicitly edit an adjustment's mask even with its content thumbnail selected.
     let targeted = app.ui.mask_target || st.channel_view.target == ChannelTarget::LayerMask || mask_view_cmds::current(st).is_some_and(|v| !v.filter);
-    if !targeted || st.doc.quick_mask.is_some() || !app.layer_mask_targeted() {
+    if !targeted || st.channel_view.quick_mask_takes_composite(&st.doc) || !app.layer_mask_targeted() {
         return None;
     }
     let mask = st.doc.layer(st.active_layer?)?.mask.as_ref()?;

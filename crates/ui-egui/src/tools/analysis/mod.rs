@@ -135,6 +135,15 @@ pub struct AnalysisUi {
     pub(crate) hide_color_samplers: bool,
 }
 
+impl AnalysisUi {
+    fn restore_note_defaults(&mut self) {
+        self.note_author.clone_from(&self.note_default_author);
+        self.note_color = self.note_default_color;
+        self.note_shown = None;
+        self.note_loaded = None;
+    }
+}
+
 impl Default for AnalysisUi {
     fn default() -> Self {
         Self {
@@ -154,8 +163,7 @@ impl Default for AnalysisUi {
 }
 
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
-pub(crate) const SET_SCALE: &str = "image.analysis.setMeasurementScale";
-pub(crate) const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
+pub(crate) use crate::menu_catalog::{DEFAULT_SCALE, SET_SCALE};
 const RECORD: &str = "image.analysis.recordMeasurements";
 
 /// Menu ids implemented by this module rather than engine command specs.
@@ -349,6 +357,10 @@ pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Res
 /// After `notes.add` succeeds, select the note and open the Notes panel. Enable Show Notes
 /// while leaving the master Extras switch alone.
 pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Value, String> {
+    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164).
+    if app.ui.analysis.note_shown.is_some() && selected_note(app).is_none() {
+        app.ui.analysis.restore_note_defaults();
+    }
     let a = &app.ui.analysis;
     let params = json!({"x": x.round(), "y": y.round(), "author": a.note_author, "color": a.note_color});
     let result = app.run("notes.add", params)?;
@@ -375,6 +387,15 @@ pub(crate) fn show_note_options(app: &mut PhotocraftApp, i: usize) {
     app.ui.analysis.note_author = author;
     app.ui.analysis.note_color = color;
     app.ui.analysis.note_shown = app.session.active().map(|d| (d.doc.id.0, i));
+}
+
+/// Whether the Note tool's bar holds an Author typed over the selected note's and not committed yet (see
+/// [`refresh_note_options`]). The bar reloads over it once another document is active, also when another tool is
+/// selected meanwhile: the draft stays in `note_author` until the Note tool is selected again.
+pub(crate) fn author_draft_open(app: &PhotocraftApp) -> bool {
+    let a = &app.ui.analysis;
+    let shown_here = selected_note(app).is_some_and(|i| a.note_shown == app.session.active().map(|d| (d.doc.id.0, i)));
+    shown_here && a.note_loaded.as_ref().is_some_and(|(loaded, _)| *loaded != a.note_author)
 }
 
 /// Brings the bar up to date with note `i` when its author or colour changed since the bar read them (undo, redo, a

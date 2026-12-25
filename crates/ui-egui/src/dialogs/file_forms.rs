@@ -2,11 +2,14 @@
 //! Manager, Package and Export Paths to File. Each is a hosted command form whose key is the command id; OK runs
 //! the command through the `filter_dialog` family runner.
 
+use craft::host::{PickRequest, Picked};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Show as _, clicked};
+use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _, clicked};
 use craft::ui::dialog::{Alert, DialogId};
 use craft::ui::display::Text;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::layout_components::Stack;
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::requests::{PathFilter, PathKind, PathRequest};
 use serde_json::{Value, json};
@@ -16,8 +19,8 @@ use crate::dialogs::params;
 use crate::menus::view_cmds::dialogs::label_of;
 
 const CONTACT_SHEET: &str = crate::dialogs::contact_sheet_ui::COMMAND;
-const CREATE_DROPLET: &str = "file.automate.createDroplet";
-const SCRIPT_EVENTS: &str = "file.scripts.scriptEventsManager";
+pub(crate) const CREATE_DROPLET: &str = "file.automate.createDroplet";
+pub(crate) const SCRIPT_EVENTS: &str = "file.scripts.scriptEventsManager";
 const PACKAGE: &str = "file.package";
 const PATHS_TO_FILE: &str = "file.export.pathsToIllustrator";
 
@@ -81,7 +84,6 @@ pub(crate) fn open_contact_sheet(app: &mut PhotocraftApp) -> DialogId {
 
 /// File › Automate › Create Droplet, on the Actions panel's selected action. Refused without one.
 pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let dir = droplet_default_dir(app);
     let Some(action) = crate::actions::selected_action(app) else {
         return Err("record an action in the Actions panel first".into());
     };
@@ -124,9 +126,7 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         ),
     ));
     rows.push(Param::new("overrideSaveAs", tl!("Override Action \"Save As\" Commands"), ParamKind::bool(false)).enabled_when("destination", "folder"));
-    rows.push(
-        Param::new("output", tl!("Output"), ParamKind::text(format!("{dir}/droplet-output"))).browse(PathKind::Folder).enabled_when("destination", "folder"),
-    );
+    rows.push(droplet_output_row());
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
     // Errors (#13713), worded as the reference application words its two entries and in its order,
     // opening on Stop for Errors. The ids are the words `create_droplet` turns into Batch's own
@@ -148,6 +148,74 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
             .tooltip(tl!("Specify name and choose location for error log file")),
     );
     Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
+}
+
+/// The footer action of Create Droplet's Choose… under Destination Folder.
+pub(crate) const CHOOSE_DROPLET_OUTPUT: &str = "chooseDropletOutput";
+
+/// Create Droplet's Destination Folder row (#15872): Choose… opens the folder picker ([`choose_droplet_output`]), and
+/// the chosen folder shows under it as a path label ending in a path separator; nothing shows before a folder is
+/// chosen. The `output` value opens empty, so OK with Destination on Folder and no folder chosen gets the "You must
+/// choose a destination folder." alert of [`check`] (#13715). Automation sets `output` as before.
+fn droplet_output_row() -> Param {
+    Param::custom("output", tl!("Output"), |ui, fields, context| {
+        Stack::new()
+            .show(ui, |ui, _| {
+                let button = Button::new(tl!("Choose…")).show(ui);
+                if clicked(&button) {
+                    context.request_action(CHOOSE_DROPLET_OUTPUT);
+                }
+                if let Some(folder) = fields.text("output").filter(|path| !path.is_empty()) {
+                    Text::new(folder_label(folder)).show(ui);
+                }
+                button.response.clone()
+            })
+            .output
+    })
+    .opens_with(FieldValue::Text(String::new()))
+    .on_set(|fields, key, value| {
+        let Value::String(path) = value else { return Err("output must be a folder path".into()) };
+        fields.set(key, FieldValue::Text(path));
+        Ok(())
+    })
+    .enabled_when("destination", "folder")
+}
+
+/// A chosen folder as the dialog shows it: its path with a trailing path separator. `\` counts as one
+/// only where the platform says so (Windows); elsewhere it is a file name character.
+pub(crate) fn folder_label(path: &str) -> String {
+    if path.chars().next_back().is_some_and(std::path::is_separator) { path.to_owned() } else { format!("{path}{}", std::path::MAIN_SEPARATOR) }
+}
+
+/// Create Droplet's Choose…: the folder picker titled as the reference titles it; the chosen folder becomes `output`.
+/// The picker starts in the folder `output` names, else in its existing parent, else in the document's folder. A
+/// cancelled picker leaves the row as it was, and an answer that comes after the dialog closed is dropped.
+pub(crate) fn choose_droplet_output(app: &mut PhotocraftApp, id: DialogId) {
+    let current = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| match dialog.fields().get("output") {
+        Some(FieldValue::Text(text)) if !text.is_empty() => Some(std::path::PathBuf::from(text)),
+        _ => None,
+    });
+    let start = current
+        .and_then(|path| if path.is_dir() { Some(path) } else { path.parent().map(std::path::Path::to_path_buf) })
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| std::path::PathBuf::from(droplet_default_dir(app)));
+    let mut request = PickRequest::folder(CHOOSE_DROPLET_OUTPUT).title(tl!("Choose a folder for the droplet's output..."));
+    if start.is_dir() {
+        request = request.directory(start);
+    }
+    let result = app.ask_file(request, move |app, picked| {
+        let Picked::Paths(paths) = picked else { return Err("no folder chosen".into()) };
+        let folder = paths.first().and_then(|path| path.to_str()).ok_or("no folder chosen")?.to_owned();
+        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+            dialog.set_field("output", FieldValue::Text(folder));
+        }
+        Ok(Value::Null)
+    });
+    if let Err(error) = result
+        && error != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::alert(app, error);
+    }
 }
 
 const DROPLET_PATH_PICK: &str = "pickDropletPath";
@@ -219,15 +287,100 @@ pub(crate) fn droplet_path_request(key: Option<&str>, action: Option<&str>) -> O
 
 /// File › Scripts › Script Events Manager.
 pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
+    use photocraft_engine::automate_cmds::EVENTS;
+
     let enabled = app.session.prefs().script_events.enabled;
-    let events: Vec<&str> = photocraft_engine::automate_cmds::EVENTS.iter().map(|e| e.0).collect();
+    let events = EVENTS.iter().map(|(id, label)| ((*id).to_owned(), Label::from(tl!(label)))).collect();
+    // The browser's picker hands over a file's contents and no path, so the web build keeps the typed path.
+    let (script, help) = if cfg!(target_arch = "wasm32") {
+        (Param::new("script", tl!("Script"), ParamKind::text("")), tl!("Enter the path of the script file that runs when the event happens."))
+    } else {
+        (script_events_script_row(), tl!("Choose the script file that runs when the event happens. Browse… opens a file picker for script files."))
+    };
     let rows = vec![
         Param::new("enabled", tl!("Enabled"), ParamKind::bool(enabled)),
-        Param::new("event", tl!("Event"), ParamKind::choice(ids(&events), Some("openDocument".into()))),
-        Param::new("script", tl!("Script"), ParamKind::text("")),
+        Param::new("event", tl!("Event"), ParamKind::choice(events, Some(EVENTS[0].0.into()))).not_remembered(),
+        script,
+        Param::read_only_text("description", tl!("Description"), help),
         Param::new("name", tl!("Name"), ParamKind::text("")),
     ];
     open_form(app, SCRIPT_EVENTS, tl!("Script Events Manager"), rows)
+}
+
+/// The action the Script Events Manager's Browse… entry asks the host for (#26530).
+pub(crate) const SCRIPT_PATH_PICK: &str = "pickScriptEventScript";
+
+/// The Script dropdown's value of its Browse… entry, which no file path can equal.
+const SCRIPT_BROWSE: &str = "\u{0}browse";
+
+/// A script path as the Script dropdown shows it: its file name with extension, by the platform's path rules (`\` is a
+/// file name character outside Windows). A path with no file name shows whole, so the dropdown is never blank.
+fn script_label(path: &str) -> String {
+    std::path::Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
+}
+
+/// The Script Events Manager's Script dropdown (#26530): the picked file by its name with extension, a separator, then
+/// Browse…, which opens the file picker. The row holds the picked file's full path, which OK sends as `script`;
+/// Browse… itself never becomes the value, so a cancelled picker leaves the dropdown as it was. PhotoCraft bundles no
+/// event scripts yet, so nothing else is listed. Nothing is remembered between openings.
+fn script_events_script_row() -> Param {
+    let label = Label::from(tl!("Script"));
+    Param::custom("script", label.clone(), move |ui, fields, requests| {
+        let path = fields.text("script").unwrap_or_default().to_owned();
+        let mut entries = Vec::new();
+        if !path.is_empty() {
+            entries.push(Entry::new(path.clone(), Label::from(script_label(&path))));
+            entries.push(Entry::separator());
+        }
+        // An action only the open list offers: an arrow or the wheel over the closed dropdown never opens the picker.
+        entries.push(Entry::new(SCRIPT_BROWSE.to_owned(), Label::from(tl!("Browse…"))).stepped(false));
+        let out = Select::new(label.clone(), Bind::given(path), &entries).show(ui);
+        if out.events.committed().is_some_and(|picked| picked.as_str() == SCRIPT_BROWSE) {
+            requests.request_action(SCRIPT_PATH_PICK);
+        }
+        out.response
+    })
+    .opens_with(FieldValue::Text(String::new()))
+    // The control channel and MCP still write the command's script path directly.
+    .on_set(|fields, key, value| {
+        let path = value.as_str().ok_or_else(|| format!("{key} must be text"))?;
+        fields.set(key, FieldValue::Text(path.to_owned()));
+        Ok(())
+    })
+}
+
+/// The Script Events Manager's Browse…: the picker File › Scripts › Browse… shows (its title, its one filter and its
+/// script file types), and the two share the remembered scripts folder. The picker starts in the folder of the row's
+/// script while that exists, else where File › Scripts › Browse… starts. The picked file's full path becomes `script`.
+/// A cancelled picker leaves the row as it was. An answer that comes after the dialog was closed, or closed and opened
+/// again (its id repeats at every opening), is dropped: it sets no row and remembers no folder.
+pub(crate) fn browse_script_events_script(app: &mut PhotocraftApp, id: DialogId) {
+    let Some(serial) = app.framework.dialogs.open_serial(id) else { return };
+    let current = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| dialog.fields().text("script").map(std::path::PathBuf::from));
+    let start = current
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+        .filter(|dir| dir.is_dir())
+        .or_else(|| app.scripts_start_dir().map(std::path::PathBuf::from));
+    let mut request = PickRequest::open(SCRIPT_PATH_PICK).title(tl!("Load")).filter(tl!("Script Files"), crate::dialogs::file_ui::SCRIPT_EXTENSIONS);
+    if let Some(dir) = start {
+        request = request.directory(dir);
+    }
+    let result = app.ask_file(request, move |app, picked| {
+        let Picked::Paths(paths) = picked else { return Err("no script file chosen".into()) };
+        let script = paths.first().and_then(|path| path.to_str()).ok_or("no script file chosen")?.to_owned();
+        if app.framework.dialogs.open_serial(id) != Some(serial) {
+            return Ok(Value::Null);
+        }
+        let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
+        dialog.set_field("script", FieldValue::Text(script.clone()));
+        app.remember_scripts_folder(&script);
+        Ok(Value::Null)
+    });
+    if let Err(error) = result
+        && error != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::alert(app, error);
+    }
 }
 
 /// File › Package on the web build, which has no folder picker (the desktop asks with one, #14074).
@@ -366,6 +519,16 @@ mod paths_export_entries_tests;
 #[cfg(test)]
 #[path = "paths_export_save_dialog_tests.rs"]
 mod paths_export_save_dialog_tests;
+
+#[cfg(test)]
+#[path = "droplet_output_choose_tests.rs"]
+mod droplet_output_choose_tests;
+#[cfg(test)]
+#[path = "script_events_browse_tests.rs"]
+mod script_events_browse_tests;
+#[cfg(test)]
+#[path = "script_events_event_list_tests.rs"]
+mod script_events_event_list_tests;
 
 #[cfg(test)]
 mod tests;

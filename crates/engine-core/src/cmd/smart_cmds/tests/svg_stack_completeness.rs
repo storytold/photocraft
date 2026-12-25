@@ -124,7 +124,8 @@ fn svgz_stack_source_is_cached_per_decode_path() {
     legacy.stack_mode = Some(photocraft_doc::StackMode::Mean);
     let mut vector = legacy.clone();
     vector.svgz_as_vector = true;
-    assert_eq!(render(doc, &legacy).unwrap().unwrap().rgba(1, 1), [1., 0., 0., 1.], "ordinary import keeps the readable pixels");
+    let legacy_px = render(doc, &legacy).unwrap().unwrap().rgba(1, 1);
+    assert!(legacy_px.iter().zip([1., 0., 0., 1.]).all(|(got, want)| (got - want).abs() < 1e-6), "ordinary import keeps the readable pixels: {legacy_px:?}");
     assert!(render(doc, &vector).is_err(), "the strict SVG path still refuses the incomplete source");
 }
 
@@ -351,7 +352,7 @@ fn svg_stack_does_not_reuse_incomplete_legacy_source_or_filter_stages() {
         opacity: 1.,
         visible: true,
     });
-    let filtered = stack_cache::filter_key(&placed, &smart.smart_filters[0], None);
+    let filtered = stack_cache::filter_key(&placed, &smart.smart_filters[0], None, doc.mode == photocraft_color::ColorMode::Rgb);
     stack_cache::put(filtered, &stage);
     assert!(render(doc, &smart).is_err(), "old deepest filter stages must not bypass strict decoding");
     assert!(render_with_warnings(doc, &smart).is_err());

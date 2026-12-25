@@ -10,10 +10,14 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let i = match p.get("channel") {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
-        None => match s.active().ok_or(EngineError::NoDocument)?.channel_view.target {
-            ChannelTarget::Alpha(i) => i,
-            _ => doc.channels.iter().position(|c| c.spot.is_some()).ok_or_else(|| bad(cmd, "no spot channel"))?,
-        },
+        None => {
+            let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
+            view.refuse_all_inks(cmd)?;
+            match view.target {
+                ChannelTarget::Alpha(i) => i,
+                _ => doc.channels.iter().position(|c| c.spot.is_some()).ok_or_else(|| bad(cmd, "no spot channel"))?,
+            }
+        }
     };
     let (ink, solidity) = doc.channels[i].spot.ok_or_else(|| bad(cmd, "not a spot channel"))?;
     s.edit("Merge Spot Channel", |doc, active| {
@@ -139,6 +143,7 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(dup) = srcs.iter().find(|i| !seen.insert(**i)) {
         return Err(bad(cmd, format!("document {dup} is listed more than once")));
     }
+    super::limit::admit_merge(srcs.len())?;
     let Some(first) = srcs.first().and_then(|&i| s.documents().get(i)).map(|d| d.doc.clone()) else {
         return Err(bad(cmd, "bad document index"));
     };

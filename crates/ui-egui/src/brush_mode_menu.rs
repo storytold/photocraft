@@ -102,8 +102,9 @@ fn blend_items(behind: bool, clear: bool) -> Vec<Item> {
 
 /// `tool`'s menu, top to bottom. Empty for a tool without one (its Shift+right-click keeps its
 /// other route). Only what the tool's options bar offers is listed: the reference application's
-/// Behind for the Gradient and Paint Bucket, the Blur, Sharpen and
-/// Smudge modes, the Spot Healing modes and the Healing Brush's source have no setting here.
+/// Behind for the Paint Bucket, the Blur, Sharpen and Smudge modes, the Spot Healing modes and
+/// the Healing Brush's source have no setting here. The Gradient's list has no Behind either;
+/// `context_items` adds it on ordinary RGB 8-bit layers.
 pub(crate) fn items(tool: Tool) -> Vec<Item> {
     let with_brush = |rest: Vec<Item>| std::iter::once(Item::EditBrush).chain(std::iter::once(Item::Separator)).chain(rest).collect::<Vec<_>>();
     match tool {
@@ -272,8 +273,60 @@ const NOT_IN_RGB32: [BlendMode; 12] = [
 /// Can the Brush or Pencil paint in this Mode row on the active layer and document (#11815)?
 /// Behind and Clear need an open document with transparency (not the Background). Indexed documents paint only in
 /// Threshold (the Normal row) and Dissolve, Bitmap ones also in Darken and Lighten, and 32-bit
-/// RGB loses Behind, Clear and the [`NOT_IN_RGB32`] modes. Other documents keep every row.
+/// RGB loses Behind, Clear and the [`NOT_IN_RGB32`] modes. Other documents keep every row, except what the Pencil
+/// loses in Grayscale and Lab, on masks, on alpha channels and on the measured colour-channel targets
+/// ([`pencil_target_greys`]).
 pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
+    document_enabled(app, item) && !(app.ui.tool == Tool::Pencil && pencil_target_greys(app, item))
+}
+
+/// The modes the Pencil loses in Lab, on the layer's pixels (#28570) and with a + b targeted (#28559), measured in the
+/// reference application.
+const NOT_IN_LAB: [BlendMode; 8] = [
+    BlendMode::Darken,
+    BlendMode::ColorBurn,
+    BlendMode::Lighten,
+    BlendMode::ColorDodge,
+    BlendMode::Difference,
+    BlendMode::Exclusion,
+    BlendMode::Subtract,
+    BlendMode::Divide,
+];
+
+/// Does the target the stroke paints (the layer's pixels, a layer mask, an alpha channel, Quick Mask or some of the
+/// colour channels) take this row from the Pencil's list (#28559, #28570)? Behind and Clear on the layer's pixels are
+/// [`document_enabled`]'s. Only the combinations measured in the reference application count; the others, a
+/// filter mask among them, keep the document's list.
+fn pencil_target_greys(app: &PhotocraftApp, item: Item) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(st) = app.session.active() else { return false };
+    // Colour rows stay selected while the stroke goes to a mask, so they count only when it paints them.
+    let target = crate::canvas::paint_target(app);
+    let mask = target == json!("mask");
+    let pixels = target == json!("pixels");
+    if pixels && !matches!(item, Item::Blend(_)) {
+        return false;
+    }
+    let alpha = crate::panels::color::alpha_target(app);
+    let colors = st.channel_view.color_selection(photocraft_engine::channel_cmds::color_count(&st.doc)).filter(|_| target.get("colors").is_some());
+    let count = colors.map_or(0, |c| c.len());
+    let lab_ab = colors.is_some_and(|c| c.indices().eq([1, 2]));
+    let (limited, also): (bool, &[BlendMode]) = match (st.doc.mode, st.doc.depth) {
+        (ColorMode::Rgb, SampleType::U8) => (mask || count > 0 || alpha || target == json!("quickMask"), &[]),
+        (ColorMode::Cmyk, SampleType::U8) => (mask || count == 2, &[]),
+        (ColorMode::Lab, SampleType::U8) if pixels => (false, &NOT_IN_LAB),
+        (ColorMode::Lab, SampleType::U8) if lab_ab => (true, &NOT_IN_LAB),
+        (ColorMode::Lab, SampleType::U8) => (mask || colors.is_some_and(|c| c.indices().eq([0])), &[]),
+        (ColorMode::Rgb, SampleType::F32) if mask || count == 2 || alpha => (true, &NOT_IN_RGB32),
+        (ColorMode::Grayscale, SampleType::U8) => (pixels, &[]),
+        (ColorMode::Grayscale, SampleType::F32) if mask || pixels => (true, &NOT_IN_RGB32),
+        _ => (false, &[]),
+    };
+    (limited && !allowed_on_layer_mask(item)) || matches!(item, Item::Blend(m) if also.contains(&m))
+}
+
+/// [`painting_enabled`] without the Pencil's rule for its target.
+fn document_enabled(app: &PhotocraftApp, item: Item) -> bool {
     use photocraft_color::{ColorMode, SampleType};
     let Some(st) = app.session.active() else { return !matches!(item, Item::Behind | Item::Clear) };
     let (mode, depth) = (st.doc.mode, st.doc.depth);
@@ -284,7 +337,9 @@ pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
     };
     if blend.is_none()
         && app.ui.tool == Tool::Pencil
-        && (app.layer_mask_targeted() || st.active_layer.is_some_and(|id| st.doc.effective_locks(id).transparency))
+        && (app.layer_mask_targeted()
+            || crate::canvas::paint_target(app) == json!("mask")
+            || st.active_layer.is_some_and(|id| st.doc.effective_locks(id).transparency))
     {
         return false;
     }
@@ -299,9 +354,11 @@ pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
 }
 
 /// Whether a selected Pencil Behind or Clear mode reads Normal on this target.
-/// Quick Mask and alpha channels change the displayed value without changing their existing menu entries.
+/// Quick Mask and alpha channels do, also where their menu entries were not measured and stay enabled. The
+/// measured colour-channel targets grey both rows, but a stored Behind or Clear still paints there, so the bar keeps
+/// naming it (#28559).
 pub(crate) fn pencil_shows_normal(app: &PhotocraftApp) -> bool {
-    !painting_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
+    !document_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
 }
 
 /// [`painting_enabled`] for an options-bar Mode choice: `(mode, behind)`, `(None, false)` Clear.
@@ -379,7 +436,9 @@ pub(crate) fn stored(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
                 Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
             }
         }
-        // This menu has no Behind row for the Gradient, so no row is checked rather than Normal (#12011).
+        // Outside ordinary RGB 8-bit layers the menu has no Behind row for the Gradient, so no row
+        // is checked rather than Normal (#12011). On those layers `context_items` adds Behind and
+        // `checked` leaves every row unchecked.
         Tool::Gradient if o.gradient_behind => Item::Behind,
         Tool::Gradient => Item::Blend(o.gradient_blend_mode),
         Tool::PaintBucket if crate::panels::options_bar::fill::bucket_background_normal(app) => Item::Blend(BlendMode::Normal),

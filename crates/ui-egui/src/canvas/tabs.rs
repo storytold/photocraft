@@ -1,5 +1,6 @@
-//! The main window's document tab strip: one framework `DocumentTabs` over the docked documents and the files still
-//! opening, the tab menu, and the title a document's tab and canvas show.
+//! The main window's document tab strips: one framework `DocumentTabs` over the docked documents and the files still
+//! opening, or, while Window › Arrange's n-up or Tile panes show, one in each pane over that pane's documents; the tab
+//! menu, and the title a document's tab and canvas show.
 
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, BodyCx, Entry, Remember as _, Trigger};
@@ -9,7 +10,7 @@ use egui::{Pos2, Response};
 use photocraft_doc::DocId;
 use photocraft_engine::jobs::JobId;
 
-use super::document_windows::{activate_view, close_view, front_key, view_of, views_of};
+use super::document_windows::{activate_tab, active_key, close_view, front_key, view_of, views_of};
 use super::{PhotocraftApp, fmt_zoom, mode_label};
 use crate::file_open::DropTo;
 use crate::state::ViewKey;
@@ -24,18 +25,35 @@ pub(crate) enum DocTab {
     Opening(JobId),
 }
 
-/// The tab menu while it is open: the view it was asked for and where it hangs. It names the view, not its place on
-/// the strip, so a reorder while the menu is open cannot point it at another tab.
+/// The main strip's menu while it is open: the view it was asked for and where it hangs. It names the view, not its
+/// place on the strip, so a reorder while the menu is open cannot point it at another tab.
 #[derive(Clone, Debug, Default)]
-struct TabMenu(Option<(ViewKey, Pos2)>);
+struct TabMenu {
+    asked: Option<(ViewKey, Pos2)>,
+    /// What the right click was on.
+    on: MenuOn,
+    /// Whether the secondary button is held from a press on the strip's empty part.
+    pressed_here: bool,
+}
+
+/// What a right click on a strip was on: it decides which rows of [`tab_context_items`] the menu shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MenuOn {
+    /// A tab: every row, for that tab's view.
+    #[default]
+    Tab,
+    /// The empty part of the main window's bar (#27776): the rows for the bar as a whole, for the active view while the
+    /// menu is open.
+    EmptyBar,
+}
 
 /// The index of document `id` in the session's document list.
 pub(crate) fn document_index(app: &PhotocraftApp, id: DocId) -> Option<usize> {
     app.session.documents().iter().position(|st| st.doc.id == id)
 }
 
-/// The body of the canvas panel's tabs region: the strip, what the user did on it, and the tab menu a right click
-/// asked for.
+/// The body of the canvas panel's tabs region: the strip, what the user did on it, and the menu a right click on a tab
+/// or on the empty part of the bar asked for.
 pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>) {
     let ctx = ui.ctx().clone();
     let out = tabs(app, ui);
@@ -44,37 +62,128 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
     if response.rect.is_positive() {
         app.dock_drop_rect = Some(response.rect);
     }
-    if let Some(menu) = apply(app, &ctx, out) {
-        cx.keep::<TabMenu>().0 = Some(menu);
+    let mut menu = cx.keep::<TabMenu>().clone();
+    // The strip reports where the button came up; a drag that began elsewhere (a brush resize on the canvas, a tab) and
+    // ends over the bar asks for no menu.
+    let began_here = follow_secondary(&ctx, &response, out.hovered.is_some(), out.empty_context_release, &mut menu.pressed_here);
+    let empty = out.empty_context_release.filter(|_| began_here);
+    if let Some(asked) = apply(app, &ctx, out) {
+        menu.asked = Some(asked);
+        menu.on = MenuOn::Tab;
+    } else if let Some(at) = empty
+        && let Some(key) = active_key(app).filter(|&key| !view_floats(app, key))
+    {
+        menu.asked = Some((key, at));
+        menu.on = MenuOn::EmptyBar;
     }
-    tab_menu(app, ui, cx, &response);
+    // The bar's menu works on the active view: when another one becomes active, it closes instead of acting on the
+    // view that was active when it opened.
+    if menu.on == MenuOn::EmptyBar && menu.asked.is_some_and(|(key, _)| active_key(app) != Some(key)) {
+        menu.asked = None;
+    }
+    tab_menu(app, ui, &mut menu.asked, menu.on, &response);
+    *cx.keep::<TabMenu>() = menu;
+}
+
+/// Follows the secondary button through this pass's input, in order. `pressed_here` holds, from pass to pass,
+/// whether it is held from a press on the empty part of `bar`: not on a tab or its close button (`over_tab`: the
+/// strip reports a tab under the pointer at the end of this pass), nor on a menu or window over the bar. Returns
+/// whether the press that the release at `release` ended was one: a pass can hold another press after that release.
+fn follow_secondary(ctx: &egui::Context, bar: &Response, over_tab: bool, release: Option<Pos2>, pressed_here: &mut bool) -> bool {
+    let latest = ctx.input(|i| i.pointer.latest_pos());
+    let events: Vec<(Pos2, bool)> = ctx.input(|i| {
+        let secondary = i.events.iter().filter_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } => Some((*pos, *pressed)),
+            _ => None,
+        });
+        secondary.collect()
+    });
+    let mut began_here = false;
+    for (pos, pressed) in events {
+        if pressed {
+            // The strip names the tab under the pointer where this pass left it: a press elsewhere in the pass (the
+            // pointer moved on before the pass ended) has no answer, and counts for nothing.
+            let off_tab = latest == Some(pos) && !over_tab;
+            *pressed_here = off_tab && bar.rect.contains(pos) && ctx.layer_id_at(pos) == Some(bar.layer_id);
+        } else {
+            // A release whose press this strip never saw finds nothing left from an earlier click.
+            let held = std::mem::take(pressed_here);
+            if release == Some(pos) {
+                began_here = held;
+            }
+        }
+    }
+    began_here
 }
 
 /// The tab strip: a tab per docked view, in document order (a document's views side by side), then one per file
 /// still opening. The tab of the view the main canvas shows is selected, or the opening file whose progress is shown.
 /// A document's views carry the same title, each with its own zoom.
 pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput<DocTab> {
+    let selected = app.jobs.focus.map(DocTab::Opening).or_else(|| main_canvas_key(app).map(DocTab::View));
+    show_tabs(app, ui, &docked_view_keys(app), true, selected)
+}
+
+/// The tab strip of pane `group` of Window › Arrange's n-up or Tile panes (docked group `group`): a tab per view of
+/// that group, in document order, with the one the pane shows selected. The first pane's strip also holds the files
+/// still opening, as the documents they open into join it.
+pub(super) fn pane_tabs(app: &PhotocraftApp, ui: &mut egui::Ui, group: usize) -> DocumentTabsOutput<DocTab> {
+    let Some(docked) = app.ui.document_windows.docked.get(group) else { return show_tabs(app, ui, &[], false, None) };
+    let mut views: Vec<(usize, ViewKey)> = docked.documents.iter().filter_map(|&key| Some((document_index(app, key.doc)?, key))).collect();
+    // A stable sort keeps a document's views side by side in the group's order.
+    views.sort_by_key(|&(i, _)| i);
+    let selected = docked.shown.or_else(|| docked.documents.first().copied()).map(DocTab::View);
+    show_tabs(app, ui, &views, group == 0, selected)
+}
+
+/// A strip over the views at `views` (with their documents' session indices, in the order shown), then the files still
+/// opening when `opening`, with `selected` selected.
+fn show_tabs(app: &PhotocraftApp, ui: &mut egui::Ui, views: &[(usize, ViewKey)], opening: bool, selected: Option<DocTab>) -> DocumentTabsOutput<DocTab> {
     let docs = app.session.documents();
-    let mut tabs: Vec<DocumentTab<DocTab>> = docked_view_keys(app)
-        .into_iter()
-        .filter_map(|(i, key)| {
+    let mut tabs: Vec<DocumentTab<DocTab>> = views
+        .iter()
+        .filter_map(|&(i, key)| {
             let st = docs.get(i)?;
             let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::View(key), tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
+            let title = tab_title_at(app, i, zoom);
+            let tab = DocumentTab::new(DocTab::View(key), title.clone()).tooltip(title).modified(st.is_dirty()).spaced_mark(true);
+            // The overflow list names the document alone (#27808). Views of one document in the same bar keep their
+            // titles there, which tell them apart by zoom.
+            let shares_bar = views.iter().any(|&(_, other)| other.doc == key.doc && other != key);
+            Some(if shares_bar { tab } else { tab.list_label(titled_name(app, st)) })
         })
         .collect();
-    tabs.extend(
-        crate::jobs_ui::open_tabs(app)
-            .into_iter()
-            .map(|(job, name, fraction)| DocumentTab::new(DocTab::Opening(job), name).progress(fraction).close_label(tl!("Cancel opening"))),
-    );
-    let selected = app.jobs.focus.map(DocTab::Opening).or_else(|| main_canvas_key(app).map(DocTab::View));
-    let mut strip =
-        DocumentTabs::new(tl!("Documents"), &tabs).reorderable(true).tear_off(true).large(app.session.prefs().workspace.large_tabs).takes_files(true);
+    if opening {
+        tabs.extend(
+            crate::jobs_ui::open_tabs(app)
+                .into_iter()
+                .map(|(job, name, fraction)| DocumentTab::new(DocTab::Opening(job), name).progress(fraction).close_label(tl!("Cancel opening"))),
+        );
+    }
+    let mut strip = DocumentTabs::new(tl!("Documents"), &tabs).reorderable(true).tear_off(true).large(crate::prefs_ui::large_tabs(app)).takes_files(true);
     if let Some(tab) = selected {
         strip = strip.selected(tab);
     }
     strip.show(ui)
+}
+
+/// Applies what the user did on a pane's strip ([`pane_tabs`]) through [`apply`], and shows the tab menu a right click
+/// on it asked for, which the context keeps under `menu_key` between passes.
+pub(super) fn apply_pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, out: DocumentTabsOutput<DocTab>, menu_key: egui::Id) {
+    let ctx = ui.ctx().clone();
+    let response = out.response.clone();
+    let mut menu = ctx.data(|data| data.get_temp::<Option<(ViewKey, Pos2)>>(menu_key)).flatten();
+    if let Some(asked) = apply(app, &ctx, out) {
+        menu = Some(asked);
+    }
+    tab_menu(app, ui, &mut menu, MenuOn::Tab, &response);
+    ctx.data_mut(|data| {
+        if menu.is_some() {
+            data.insert_temp(menu_key, menu);
+        } else {
+            data.remove::<Option<(ViewKey, Pos2)>>(menu_key);
+        }
+    });
 }
 
 /// Applies what the user did on the strip this pass. The strip reports only the input its own pass received, so a
@@ -157,7 +266,7 @@ fn show_tab(app: &mut PhotocraftApp, tab: DocTab) {
     match tab {
         DocTab::View(key) => {
             if document_index(app, key.doc).is_some() {
-                activate_view(app, key);
+                activate_tab(app, key);
                 app.jobs.focus = None;
             }
         }
@@ -199,31 +308,39 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &'static str, params: s
     }
 }
 
-/// The tab menu for the document a right click (or the menu key) named, at the place the request gave. It closes
-/// when an entry runs, when it is dismissed and when its document is gone.
-fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, strip: &Response) {
-    let Some((key, at)) = cx.keep::<TabMenu>().0 else { return };
+/// The menu for the document a right click (or the menu key) named, at the place the request gave, with the rows for
+/// what the click was `on`. It closes when an entry runs, when it is dismissed and when its document is gone; the bar's
+/// menu also closes when another view becomes active (`strip`). `menu` is the strip's open menu.
+fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewKey, Pos2)>, on: MenuOn, strip: &Response) {
+    let Some((key, at)) = *menu else { return };
     let id = key.doc;
     // The menu goes with its view: a closed view's menu would name another view of the document, or the document.
     let Some(index) = document_index(app, id).filter(|_| views_of(app, id).contains(&key)) else {
-        cx.keep::<TabMenu>().0 = None;
+        *menu = None;
         return;
     };
     let count = app.session.documents().len();
     let has_path = app.session.documents()[index].path.is_some();
-    let items = tab_context_items(id, index, count, view_count(app), has_path);
+    let items = tab_context_items(id, index, count, can_consolidate(app), has_path);
     let mut entries = Vec::with_capacity(items.len() + TAB_MENU_SEPARATORS_AFTER.len());
-    for (row, (label, _, _, enabled)) in items.iter().enumerate() {
-        entries.push(Entry::new(row, tl!(*label)).enabled(*enabled));
-        if TAB_MENU_SEPARATORS_AFTER.contains(&row) {
-            entries.push(Entry::separator());
+    let mut separate = false;
+    for (row, (label, command, _, enabled)) in items.iter().enumerate() {
+        if on == MenuOn::Tab || !TAB_ONLY_COMMANDS.contains(command) {
+            if std::mem::take(&mut separate) {
+                entries.push(Entry::separator());
+            }
+            entries.push(Entry::new(row, tl!(*label)).enabled(*enabled));
         }
+        separate |= TAB_MENU_SEPARATORS_AFTER.contains(&row);
     }
+    let name = match on {
+        MenuOn::Tab => tl!("Document Tab"),
+        MenuOn::EmptyBar => tl!("Documents"),
+    };
     let mut open = true;
-    let picked =
-        Menu::new(tl!("Document Tab")).opened_by(strip, Trigger::Manual).anchor(Anchor::Point(at)).open(Bind::bound(&mut open)).pick(ui, &entries).picked;
+    let picked = Menu::new(name).opened_by(strip, Trigger::Manual).anchor(Anchor::Point(at)).open(Bind::bound(&mut open)).pick(ui, &entries).picked;
     if !open || picked.is_some() {
-        cx.keep::<TabMenu>().0 = None;
+        *menu = None;
     }
     if let Some((_, command, params, _)) = picked.and_then(|row| items.into_iter().nth(row)) {
         tab_item(app, ui.ctx(), key, command, params);
@@ -233,7 +350,7 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, str
 /// Runs the tab menu's `command` (with `params`) for the tab of the view `key`. When its document has another view,
 /// Close closes this view through the tab's guarded close ([`close_tab`]) and Move to New Window floats it; a
 /// document's last view closes through `file.close`, as the menu bar's Close does. A view that is gone runs nothing.
-pub(super) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKey, command: &'static str, params: serde_json::Value) {
+pub(crate) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKey, command: &'static str, params: serde_json::Value) {
     if !views_of(app, key.doc).contains(&key) {
         return;
     }
@@ -241,6 +358,11 @@ pub(super) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKe
     match command {
         "file.close" if others => close_tab(app, ctx, key),
         "window.arrange.floatInWindow" if others => run(app, ctx, command, json!({"document": key.doc.0, "view": key.view})),
+        "file.closeAll" | "file.closeOthers" => {
+            app.close_from_tab_menu = true;
+            run(app, ctx, command, params);
+            app.close_from_tab_menu = false;
+        }
         _ => run(app, ctx, command, params),
     }
 }
@@ -249,25 +371,38 @@ pub(super) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKe
 /// places for Consolidate All to gather.
 pub(crate) fn view_count(app: &PhotocraftApp) -> usize {
     let windows = &app.ui.document_windows;
-    let views: usize = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).map(|group| group.documents.len()).sum();
-    views.max(app.session.documents().len())
+    let groups = || windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group));
+    let views: usize = groups().map(|group| group.documents.len()).sum();
+    // A document no group lists yet (before the document area's first layout) still has its one view, also while
+    // another document's second view is already listed.
+    let unlisted = app.session.documents().iter().filter(|st| !groups().any(|group| group.documents.iter().any(|k| k.doc == st.doc.id))).count();
+    views + unlisted
+}
+
+/// Whether Consolidate All to Here has something to gather: two or more views that stand in several panes or with a
+/// floating window among them. Tabs that all share one bar are gathered already (#27789).
+pub(crate) fn can_consolidate(app: &PhotocraftApp) -> bool {
+    let windows = &app.ui.document_windows;
+    view_count(app) > 1 && (windows.docked.len() > 1 || !windows.floating.is_empty())
 }
 
 /// Rows of the document tab menu after which a separator is drawn: after Move to New Window and
 /// after Open Document…, as in the reference (#11403).
 pub(crate) const TAB_MENU_SEPARATORS_AFTER: [usize; 2] = [4, 6];
 
+/// The rows about one tab, which the menu on the empty part of the bar leaves out (#27776).
+const TAB_ONLY_COMMANDS: [&str; 2] = ["window.arrange.floatInWindow", "file.revealInFinder"];
+
 pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bool);
 
 /// All tab actions go through the same guarded commands as the menu bar, including the
 /// unsaved-changes prompt. The clicked tab's document `doc` (at `index` in the session's list now) is explicit even when
 /// another document is active: the file commands name it by its index, Move to New Window by its id. `count` is the
-/// number of open documents and `views` that of their tabs, panes and windows (a second view of a document, #16893,
-/// counts): Consolidate All has something to gather with two views of one document.
+/// number of open documents and `consolidate` whether there is something to gather (see [`can_consolidate`]).
 /// Order and separators follow the reference application (#11403); see [`TAB_MENU_SEPARATORS_AFTER`].
-pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, views: usize, has_path: bool) -> [TabMenuItem; 8] {
+pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolidate: bool, has_path: bool) -> [TabMenuItem; 8] {
     [
-        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({}), views > 1),
+        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true}), consolidate),
         ("Close", "file.close", json!({"document": index}), true),
         ("Close All", "file.closeAll", json!({}), true),
         ("Close Others", "file.closeOthers", json!({"document": index}), count > 1),
@@ -280,16 +415,23 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, views: u
 
 /// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
 /// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
-/// when a single colour or alpha channel is; the Background layer's name is omitted. The tab's modified mark shows
-/// unsaved changes, so the text carries none.
+/// when a single colour or alpha channel is; "(Layer 1, Red/8...)" names the first of several targeted colour channels
+/// (#28561). The Background layer is named only with the composite targeted in a document with other layers,
+/// "(Background, RGB/8)". The tab's modified mark shows unsaved changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
+    let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
     let Some(st) = app.session.documents().get(i) else { return String::new() };
     // Quick Mask mode targets the mask, not the layer (see `paint_target`): painting and Free
     // Transform change the red overlay, so the tab names it after the layer, as Photoshop's does.
-    let quick_mask = st.doc.quick_mask.is_some() && st.channel_view.target == ChannelTarget::Composite;
+    let quick_mask = st.channel_view.quick_mask_targeted(&st.doc);
     let active_layer = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| !st.doc.is_background(l.id));
     let mask = app.session.active_index() == Some(i) && app.ui.mask_target && active_layer.is_some_and(|l| l.mask.is_some());
+    // The Background stays out of `active_layer`: it is only named beside the composite, among other layers.
+    let background = st
+        .active_layer
+        .and_then(|id| st.doc.layer(id))
+        .filter(|l| st.doc.is_background(l.id) && st.doc.layers.len() > 1 && !quick_mask && st.channel_view.target == ChannelTarget::Composite);
     // A pending crop in default mode names the Crop Preview layer at depth 8 whatever the document's depth, as
     // Photoshop does (#17662). Measured on RGB and Lab documents with the composite targeted; the other modes and
     // targets keep the active layer.
@@ -299,7 +441,8 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         && !quick_mask
         && st.channel_view.target == ChannelTarget::Composite
         && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
-    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    let layer =
+        if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.or(background).map(|l| format!("{}, ", l.name)).unwrap_or_default() };
     let bits = st.doc.depth.bits();
     let mode = if quick_mask {
         // Indexed Quick Mask omits the bit depth (#19009).
@@ -382,14 +525,28 @@ pub(crate) fn docked_view_keys(app: &PhotocraftApp) -> Vec<(usize, ViewKey)> {
     docked_document_indices(app).into_iter().flat_map(|i| docked_views_of(app, i).into_iter().map(move |key| (i, key))).collect()
 }
 
-/// The document the main window's single canvas shows: the active one, or the first docked one while the active
-/// document floats.
+/// The document the main window's single canvas shows: the active one, or while the active document floats the docked
+/// one the strip showed last (its group's `shown`: Float in Window leaves the last tab there, #16892), else the first
+/// docked one.
 pub(crate) fn main_canvas_document(app: &PhotocraftApp) -> Option<usize> {
     let active = app.session.active()?;
     if is_docked(app, active.doc.id) {
         return app.session.active_index();
     }
-    docked_document_indices(app).into_iter().next()
+    let docked = docked_document_indices(app);
+    let shown = app.ui.document_windows.docked.first().and_then(|group| group.shown).and_then(|key| document_index(app, key.doc));
+    shown.filter(|idx| docked.contains(idx)).or_else(|| docked.first().copied())
+}
+
+/// The strip's group keeps the docked view the strip shows (the active document's front view), so it stays on that tab
+/// once the active document floats ([`main_canvas_document`]).
+pub(super) fn remember_shown_tab(app: &mut PhotocraftApp) {
+    let Some(active) = app.session.active_index().and_then(|idx| front_key(app, idx)) else { return };
+    if let Some(group) = app.ui.document_windows.docked.iter_mut().find(|group| group.documents.contains(&active))
+        && group.shown != Some(active)
+    {
+        group.shown = Some(active);
+    }
 }
 
 /// The view the main window's single canvas shows, of [`main_canvas_document`]: its front view while that is docked,
@@ -423,6 +580,10 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
 mod file_info_copyright_title_tests;
 
 #[cfg(test)]
+#[path = "document_tab_overflow_names_tests.rs"]
+mod document_tab_overflow_names_tests;
+
+#[cfg(test)]
 #[path = "crop_preview_title_tests.rs"]
 mod crop_preview_title_tests;
 
@@ -443,6 +604,10 @@ mod tabs_perspective_crop_close_tests;
 mod tab_title_channel_target_tests;
 
 #[cfg(test)]
+#[path = "../tab_title_several_channels_tests.rs"]
+mod tab_title_several_channels_tests;
+
+#[cfg(test)]
 #[path = "convert_profile_preview_title_tests.rs"]
 mod convert_profile_preview_title_tests;
 
@@ -453,3 +618,15 @@ mod tab_title_multichannel_tests;
 #[cfg(test)]
 #[path = "tab_unsaved_mark_spacing_tests.rs"]
 mod tab_unsaved_mark_spacing_tests;
+
+#[cfg(test)]
+#[path = "document_tab_background_title_tests.rs"]
+mod document_tab_background_title_tests;
+
+#[cfg(test)]
+#[path = "tab_switch_scroll_range_tests.rs"]
+mod tab_switch_scroll_range_tests;
+
+#[cfg(test)]
+#[path = "document_tab_tooltip_tests.rs"]
+mod document_tab_tooltip_tests;

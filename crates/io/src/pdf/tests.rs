@@ -7,7 +7,7 @@ use photocraft_doc::{AlphaChannel, Artboard, Group, Layer, LayerContent, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-fn solid(fmt: PixelFormat, x0: i32, y0: i32, x1: i32, y1: i32, px: &[f32]) -> Surface {
+pub(super) fn solid(fmt: PixelFormat, x0: i32, y0: i32, x1: i32, y1: i32, px: &[f32]) -> Surface {
     let mut s = Surface::new(fmt);
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let data: Vec<f32> = px.iter().copied().cycle().take(w * h * px.len()).collect();
@@ -24,7 +24,7 @@ fn paper(mode: ColorMode) -> Vec<f32> {
     }
 }
 
-fn doc(mode: ColorMode) -> Document {
+pub(super) fn doc(mode: ColorMode) -> Document {
     let fmt = PixelFormat::new(mode, SampleType::F32, true);
     let bg = paper(mode);
     let mut d = Document::new("t.pdf", Size { width: 4, height: 2 }, mode, SampleType::F32);
@@ -33,7 +33,7 @@ fn doc(mode: ColorMode) -> Document {
 }
 
 /// The bytes of the stream following `marker` (e.g. "/Subtype /Image"), inflated.
-fn stream_after(pdf: &[u8], marker: &str) -> Vec<u8> {
+pub(super) fn stream_after(pdf: &[u8], marker: &str) -> Vec<u8> {
     let at = pdf.windows(marker.len()).position(|w| w == marker.as_bytes()).expect("marker");
     let body = &pdf[at..];
     let len_at = body.windows(8).position(|w| w == b"/Length ").expect("length") + 8;
@@ -45,11 +45,11 @@ fn stream_after(pdf: &[u8], marker: &str) -> Vec<u8> {
     out
 }
 
-fn has(pdf: &[u8], needle: &str) -> bool {
+pub(super) fn has(pdf: &[u8], needle: &str) -> bool {
     pdf.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
-fn check_structure(pdf: &[u8]) {
+pub(super) fn check_structure(pdf: &[u8]) {
     assert!(pdf.starts_with(b"%PDF-1."), "PDF header");
     assert!(pdf.ends_with(b"%%EOF\n"), "EOF marker");
     let start = pdf.windows(9).rposition(|w| w == b"startxref").unwrap() + 9;
@@ -906,23 +906,36 @@ fn sparse_canvas_artboards_export_without_a_false_memory_limit() {
     assert_eq!(parsed.get_pages().len(), 2);
 }
 
-/// Seven US Letter boards at 300 dpi with the importer's gaps: the pages are retained as encoded
-/// data, but no whole-canvas buffer exists, so the old whole-canvas charge rejected this.
+/// Seven US Letter boards with the importer's gaps. Scale the original 300 dpi fixture's
+/// dimensions and DPI by ten, and its byte budget by 100, to keep its print size and memory ratios.
 #[test]
 fn seven_us_letter_artboards_export_without_a_false_memory_limit() {
-    const PAGE_W: u32 = 2550;
-    const PAGE_H: u32 = 3300;
-    const GAP: u32 = 80;
+    const SCALE: u32 = 10;
+    const PAGE_W: u32 = 2550 / SCALE;
+    const PAGE_H: u32 = 3300 / SCALE;
+    const GAP: u32 = 80 / SCALE;
     const PAGES: u32 = 7;
+    let budget = ARTBOARD_EXPORT_BUDGET / u64::from(SCALE * SCALE);
     let mut d = Document::new("letters.pdf", Size { width: PAGES * PAGE_W + (PAGES - 1) * GAP, height: PAGE_H }, ColorMode::Rgb, SampleType::F32);
-    d.resolution_dpi = 300.0;
+    d.resolution_dpi = 300.0 / SCALE as f32;
     for index in 0..PAGES {
         let x0 = (index * (PAGE_W + GAP)) as i32;
         let rect = Rect::new(x0, 0, x0 + PAGE_W as i32, PAGE_H as i32);
         let group = Group { children: Vec::new(), expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
         d.layers.push(Layer::new(format!("Letter {}", index + 1), LayerContent::Group(group)));
     }
-    let out = export(&d, true, &Interrupt::NONE).expect("seven US Letter pages at 300 dpi fit the export budget");
+    let refused = export_with_artboard_budget(&d, true, None, true, &Interrupt::NONE, 0);
+    assert!(matches!(refused, Err(IoError::Unsupported(message)) if message.contains("7 artboards")));
+    let out = export_with_artboard_budget(&d, true, None, true, &Interrupt::NONE, budget)
+        .expect("seven US Letter pages fit when the working buffer is charged per page");
     let parsed = lopdf::Document::load_mem(&out.bytes).unwrap();
-    assert_eq!(parsed.get_pages().len(), 7);
+    let pages = parsed.get_pages();
+    assert_eq!(pages.len(), 7);
+    for id in pages.values() {
+        let page = parsed.get_dictionary(*id).unwrap();
+        let media = page.get(b"MediaBox").unwrap().as_array().unwrap();
+        let width = media[2].as_float().or_else(|_| media[2].as_i64().map(|v| v as f32)).unwrap();
+        let height = media[3].as_float().or_else(|_| media[3].as_i64().map(|v| v as f32)).unwrap();
+        assert_eq!((width, height), (612.0, 792.0), "US Letter in points");
+    }
 }

@@ -1,5 +1,5 @@
 //! Record Again executes the selected command before replacing its stored settings.
-use super::{Result, Session, Value, bad, index, json, not_playing, resolve};
+use super::{Result, Session, Value, bad, index, json, not_playing};
 use crate::actions_cmds::ActionsExt;
 use crate::actions_cmds::{ActionStep, forget_attached_indices, list_error};
 
@@ -25,7 +25,7 @@ pub fn target(s: &Session, p: &Value) -> Result<RecordAgainTarget> {
             return Err(bad(COMMAND, "the actions changed; select the step again"));
         }
     }
-    let action = resolve(s.actions().list.actions(), p, COMMAND)?;
+    let action = crate::actions_cmds::resolve_call(s.actions().list.actions(), p, COMMAND)?;
     let step = index(p, "step", COMMAND)?.ok_or_else(|| bad(COMMAND, "select a step"))?;
     let ActionStep { command: id, params } =
         s.actions().list.action(action).and_then(|a| a.steps.get(step)).ok_or_else(|| bad(COMMAND, "step is out of range"))?;
@@ -43,6 +43,8 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let selected = target(s, p)?;
     let mut params = p.get("params").filter(|p| p.is_object()).cloned().ok_or_else(|| bad(COMMAND, "supply the step's new settings in `params`"))?;
     forget_attached_indices(&selected.command, &mut params);
+    // The step holds the size it runs with, also when the call gives none (#27720).
+    crate::filters_ext::supply_cell_size(s, &selected.command, &mut params);
     let original =
         s.actions().list.action(selected.action).and_then(|a| a.steps.get(selected.step)).cloned().ok_or_else(|| bad(COMMAND, "step is out of range"))?;
     let revision = s.actions().list.revision();

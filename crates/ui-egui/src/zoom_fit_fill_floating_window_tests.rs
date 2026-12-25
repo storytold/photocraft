@@ -1,7 +1,7 @@
 //! #18195: Fit Screen and Fill Screen in a floating document window size the window to the result, with Resize
 //! Windows to Fit on and off: Fit Screen to the image fitted to the free area, Fill Screen to the free area.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,6 +17,19 @@ type Windows = Rc<RefCell<ViewportIdMap<Rect>>>;
 const SCREEN: [u32; 2] = [1920, 1080];
 const APP_ORIGIN: Pos2 = Pos2::new(160.0, 90.0);
 const APP_SIZE: egui::Vec2 = vec2(1440.0, 900.0);
+
+thread_local! {
+    /// Events the floating windows' next pass gets, as the OS hands keys to the window that has the keyboard.
+    static FLOATING_EVENTS: RefCell<Vec<egui::Event>> = const { RefCell::new(Vec::new()) };
+    /// Whether a floating window, rather than the main window, has the keyboard.
+    static FLOATING_FOCUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Hands `events` to the floating windows' next pass and gives them the keyboard; the main window's passes get none.
+pub(super) fn send_to_floating(events: Vec<egui::Event>) {
+    FLOATING_FOCUSED.set(true);
+    FLOATING_EVENTS.with_borrow_mut(|queued| queued.extend(events));
+}
 
 fn apply(rects: &mut ViewportIdMap<Rect>, id: ViewportId, commands: &[ViewportCommand]) {
     for command in commands {
@@ -49,7 +62,7 @@ fn native_windows() -> Windows {
                     ViewportInfo {
                         inner_rect: Some(rect),
                         outer_rect: Some(rect),
-                        focused: Some(false),
+                        focused: Some(FLOATING_FOCUSED.get()),
                         native_pixels_per_point: Some(1.0),
                         minimized: Some(false),
                         ..Default::default()
@@ -59,8 +72,15 @@ fn native_windows() -> Windows {
             viewports.insert(ViewportId::ROOT, root);
             (rects[&id].size(), viewports)
         };
-        let input =
-            egui::RawInput { viewport_id: id, viewports, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), focused: false, ..Default::default() };
+        let events = FLOATING_EVENTS.with_borrow_mut(std::mem::take);
+        let input = egui::RawInput {
+            viewport_id: id,
+            viewports,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            focused: FLOATING_FOCUSED.get(),
+            events,
+            ..Default::default()
+        };
         let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
         output.textures_delta.clear();
         if let Some(out) = output.viewport_output.get(&id) {
@@ -70,13 +90,15 @@ fn native_windows() -> Windows {
     windows
 }
 
-fn pass(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows) {
+pub(super) fn pass(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows) {
+    pass_with(app, ctx, windows, Vec::new());
+}
+
+/// A pass of the main window with `events` in its own input; keys sent to it give it the keyboard.
+pub(super) fn pass_with(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows, events: Vec<egui::Event>) {
     use eframe::App as _;
-    // The window system has moved the windows by now; the app keeps their places as `follow_os_window` does.
-    for (_, rect) in &mut app.ui.document_windows.floating {
-        if let Some(moved) = windows.borrow().values().next() {
-            *rect = *moved;
-        }
+    if !events.is_empty() {
+        FLOATING_FOCUSED.set(false);
     }
     let scale = ctx.zoom_factor();
     let local = Rect::from_min_size(Pos2::ZERO, APP_SIZE / scale);
@@ -87,7 +109,7 @@ fn pass(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows) {
         ViewportInfo {
             inner_rect: Some(root),
             outer_rect: Some(root),
-            focused: Some(true),
+            focused: Some(!FLOATING_FOCUSED.get()),
             native_pixels_per_point: Some(1.0),
             minimized: Some(false),
             ..Default::default()
@@ -99,14 +121,15 @@ fn pass(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows) {
             ViewportInfo {
                 inner_rect: Some(rect),
                 outer_rect: Some(rect),
-                focused: Some(false),
+                focused: Some(FLOATING_FOCUSED.get()),
                 native_pixels_per_point: Some(1.0),
                 minimized: Some(false),
                 ..Default::default()
             },
         );
     }
-    let mut input = egui::RawInput { viewport_id: ViewportId::ROOT, screen_rect: Some(local), viewports, focused: true, ..Default::default() };
+    let mut input =
+        egui::RawInput { viewport_id: ViewportId::ROOT, screen_rect: Some(local), viewports, focused: !FLOATING_FOCUSED.get(), events, ..Default::default() };
     app.raw_input_hook(ctx, &mut input);
     let mut frame = eframe::Frame::_new_kittest();
     let mut output = ctx.run_ui(input, |ui| {
@@ -120,13 +143,17 @@ fn pass(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows) {
 }
 
 /// An 800 x 1200 document in a small floating window on a 1920 x 1080 screen, Resize Windows to Fit `resizes`.
-fn floating(resizes: bool) -> (Box<PhotocraftApp>, Context, Windows) {
+pub(super) fn floating(resizes: bool) -> (Box<PhotocraftApp>, Context, Windows) {
     floating_at_scale(resizes, 1.0)
 }
 
 /// [`floating`] with the Interface UI Scale's zoom factor `zoom` on the context: egui points are then `zoom` times
 /// smaller than the desktop's own points the window and the screen are measured in.
-fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
+pub(super) fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
+    // A fresh window system: the main window has the keyboard and no keys are queued, whatever an earlier setup on
+    // this thread sent to its floating window.
+    FLOATING_FOCUSED.set(false);
+    FLOATING_EVENTS.with_borrow_mut(Vec::clear);
     let ctx = Context::default();
     let system = FakeSystem::new();
     system.set_monitors(vec![
@@ -155,7 +182,7 @@ fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, 
     (app, ctx, windows)
 }
 
-fn window_rect(app: &PhotocraftApp, windows: &Windows) -> Rect {
+pub(super) fn window_rect(app: &PhotocraftApp, windows: &Windows) -> Rect {
     assert_eq!(app.ui.document_windows.floating.len(), 1, "the document floats");
     *windows.borrow().values().next().expect("the document's window opened")
 }
@@ -244,6 +271,32 @@ fn move_to_second_monitor(app: &mut PhotocraftApp, ctx: &Context, windows: &Wind
     *windows.borrow_mut().values_mut().next().unwrap() = initial.translate(second_origin.to_vec2());
     pass(app, ctx, windows);
     Rect::from_min_size(second_origin, vec2(SCREEN[0] as f32, SCREEN[1] as f32) / scale)
+}
+
+/// #27773: with a transform box larger than the image, Fit Screen sizes the window to the image and the box.
+#[test]
+fn fit_screen_sizes_the_floating_window_to_the_transform_box_too() {
+    let (mut app, ctx, windows) = floating(false);
+    for (command, params) in [
+        ("image.canvasSize", json!({"width": 3200, "height": 1200, "anchor": "topLeft"})),
+        ("layer.new.layer", json!({})),
+        ("edit.fill", json!({"contents": "color", "color": "#28a046"})),
+        ("image.canvasSize", json!({"width": 800, "height": 1200, "anchor": "topLeft"})),
+    ] {
+        app.run(command, params).unwrap();
+    }
+    app.ui.tool_options.move_show_transform = false;
+    run(&mut app, &ctx, &windows, "view.fitOnScreen");
+    let image = window_rect(&app, &windows);
+    assert!(image.width() < image.height(), "without a box the window is as tall as the image: {image:?}");
+
+    run(&mut app, &ctx, &windows, "edit.freeTransform");
+    run(&mut app, &ctx, &windows, "view.fitOnScreen");
+    let boxed = window_rect(&app, &windows);
+    // The image stays centred, so the window spans the box's far edge on both sides of the image's middle.
+    let reach = 2.0 * (3200.0 - 400.0) * app.ui.views[0].zoom / ctx.pixels_per_point();
+    assert!(boxed.width() > reach, "the window holds the box: {boxed:?}, {reach} wide");
+    assert!(boxed.width() > boxed.height(), "a wide box gives a wide window: {boxed:?}");
 }
 
 #[test]

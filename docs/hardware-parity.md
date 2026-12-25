@@ -66,11 +66,13 @@ rotation; its eraser end comes from the pointer hooks (#2285).
 | Touch screens (Windows) | yes | basic pointer only | partial |
 | 3D mouse, MIDI, Surface Dial | Surface Dial on Windows | no | missing (low value) |
 | Scanners (WIA / TWAIN) | WIA menu (Windows) | menu item live; no driver integration | partial |
+| Haptic mice (e.g. MX Master 4) | reports six haptic events: progress bar, slider limit, rotation snap, document drop target, layer reorder target, tool group flyout; how each feels was not measured | Windows: `craft-haptics` drives the mouse's standard HID Simple Haptic Controller directly (no plug-in), honoring Settings › Mouse › Haptic signals and Preferences › Enhanced Controls › Enable Haptic Feedback. Pulses (Step) when a Shift rotation of the view or of a transform box snaps to an angle, a dragged layer reaches a new position in the Layers panel (while Preview on Canvas When Reordering Layers is on, the default), a tool group's flyout opens, and a progress bar appears or goes away. Missing: the slider limit (sliders are craft-libs widgets, #12755) and the document drop target. The device path was confirmed on an MX Master 4 with an MX Keys on a Bolt receiver, before these moments; not tried on Bluetooth or another make | partial |
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-24 | minor | Haptic mice on Windows through `craft-haptics`: pulses at rotation snaps, new layer positions, tool flyouts and progress bars; Enable Haptic Feedback preference |
 | 2026-11-12 | minor | GPU filters: RAW Develop's preview, Detail (#6916 step 4) |
 | 2026-11-06 | minor | Windows eraser end: the pointer hooks read `PEN_FLAG_INVERTED` and the Eraser switch follows it (Windows Ink on; #2285) |
 | 2026-11-05 | minor | Optional WinTab driver mode on Windows: pressure and eraser; tilt with orientation axes; rotation with a twist-reporting pen, with Windows Ink off |

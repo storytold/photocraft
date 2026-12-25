@@ -8,6 +8,9 @@ use serde_json::Value;
 
 use crate::{EngineError, Result, Session, channel_cmds::ChannelTarget};
 
+#[cfg(test)]
+#[path = "color_and_alpha_target_tests.rs"]
+mod color_and_alpha_target_tests;
 mod tone;
 #[cfg(test)]
 mod tone_dialog_tests;
@@ -100,6 +103,7 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
         || matches!(
             id,
             "layer.translate"
+                | "layer.setPosition"
                 | "select.float"
                 | "edit.freeTransform"
                 | "edit.contentAwareScale"

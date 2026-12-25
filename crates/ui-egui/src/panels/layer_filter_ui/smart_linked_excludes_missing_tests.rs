@@ -17,6 +17,8 @@ struct Fixture {
     _directory: tempfile::TempDir,
     found: PathBuf,
     missing: PathBuf,
+    /// When the missing file was last written, as the link read it.
+    missing_modified: std::time::SystemTime,
     missing_layer: LayerId,
     app: Box<PhotocraftApp>,
 }
@@ -40,10 +42,11 @@ fn fixture() -> Fixture {
         s.execute("layer.setProps", json!({"layer": layer.0, "name": name})).unwrap();
     }
     let missing_layer = s.active().unwrap().active_layer.unwrap();
+    let missing_modified = std::fs::metadata(&missing).unwrap().modified().unwrap();
     std::fs::remove_file(&missing).unwrap();
     s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
     let app = PhotocraftApp::new(s, crate::Services::default());
-    Fixture { _directory: directory, found, missing, missing_layer, app }
+    Fixture { _directory: directory, found, missing, missing_modified, missing_layer, app }
 }
 
 fn smart(app: &mut PhotocraftApp, kinds: &[SmartKind]) -> Vec<String> {
@@ -61,12 +64,12 @@ fn linked_and_missing_are_disjoint_and_combined_as_a_union() {
     assert_eq!(smart(&mut f.app, &[]), ["Missing", "Local", "Embedded", "Pixel", "Background"]);
 }
 
-#[test]
-fn a_restored_file_rejoins_linked_locally_after_the_automatic_scan() {
-    let mut f = fixture();
-    assert_eq!(smart(&mut f.app, &[SmartKind::Linked]), ["Local"]);
-    let before = f.app.session.missing_links_revision();
+/// Puts the missing file back and lets the automatic scan find it.
+fn restore(f: &mut Fixture) {
+    // The same file comes back, its time of writing included: `std::fs::copy` keeps that time on Windows only, and a
+    // file written since the link read it is out of date, which lists only as out of date (#18180).
     std::fs::copy(&f.found, &f.missing).unwrap();
+    std::fs::File::options().write(true).open(&f.missing).unwrap().set_modified(f.missing_modified).unwrap();
     f.app.session.start_link_scan();
     let started = std::time::Instant::now();
     loop {
@@ -77,6 +80,14 @@ fn a_restored_file_rejoins_linked_locally_after_the_automatic_scan() {
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "the link scan never finished");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+}
+
+#[test]
+fn a_restored_file_rejoins_linked_locally_after_the_automatic_scan() {
+    let mut f = fixture();
+    assert_eq!(smart(&mut f.app, &[SmartKind::Linked]), ["Local"]);
+    let before = f.app.session.missing_links_revision();
+    restore(&mut f);
     assert_ne!(f.app.session.missing_links_revision(), before, "the panel's model invalidates when missing links change");
     assert_eq!(listed_app(&f.app), ["Missing", "Local"]);
     assert!(smart(&mut f.app, &[SmartKind::Missing]).is_empty());
@@ -135,4 +146,17 @@ fn switching_from_kind_to_smart_object_missing_keeps_the_missing_rows() {
     let linked = filter(FilterBy::SmartObject, |f| f.smart = vec![SmartKind::Linked]);
     assert!(tree.listed(&fx.missing_layer, &missing), "the missing row lists as missing after the switch");
     assert!(!tree.listed(&fx.missing_layer, &linked), "the missing row is not listed as linked after the switch");
+}
+
+/// #27780: the scan takes the selected layer out of the list, so it does not stay selected.
+#[test]
+fn a_selected_missing_layer_is_deselected_once_its_file_is_back() {
+    let mut f = fixture();
+    let ctx = f.app.ctx().clone();
+    assert_eq!(smart(&mut f.app, &[SmartKind::Missing]), ["Missing"]);
+    crate::layer_filter_ui::settle::settle(&mut f.app, &ctx);
+    assert_eq!(f.app.session.active().unwrap().selected_layers(), [f.missing_layer]);
+    restore(&mut f);
+    crate::layer_filter_ui::settle::settle(&mut f.app, &ctx);
+    assert!(f.app.session.active().unwrap().selected_layers().is_empty());
 }

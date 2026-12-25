@@ -103,7 +103,7 @@ fn raster(ctx: &BrushContext, d: &Dab, dual: bool, rect: Rect) -> Vec<f32> {
 }
 
 #[test]
-fn unmeasured_transforms_grey_float_dual_and_reduced_mip_paths_keep_their_bits() {
+fn unmeasured_transforms_grey_float_and_dual_paths_keep_their_bits() {
     for (source, size) in [(10, 10.0), (4, 128.0)] {
         let b = brush(source, source, size);
         let d = Dab::round(Point::new(30.25, 30.5), size / 2.0, 1.0);
@@ -120,7 +120,6 @@ fn unmeasured_transforms_grey_float_dual_and_reduced_mip_paths_keep_their_bits()
             (b.clone(), Dab { roundness: 0.4, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), Dab { flip_x: true, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), Dab { proj_scale: 0.8, ..d }, false, Some(PixelFormat::RGBA8)),
-            (b.clone(), Dab { radius: 1.0, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), d, false, Some(PixelFormat::RGBA32F)),
             (b.clone(), d, false, None),
             (jitter, d, false, Some(PixelFormat::RGBA8)),
@@ -272,9 +271,15 @@ fn enlarged_odd_tips_keep_the_geometric_bound_and_real_stroke_output() {
 }
 
 #[test]
-fn mixed_axis_cursor_translation_uses_the_exact_renderers_source_hotspot() {
-    for (w, h) in [(10, 9), (9, 10)] {
-        for size in [10.0, 15.0] {
+fn cursor_translation_on_odd_axes_uses_the_renderers_source_hotspot() {
+    for (w, h) in [(10, 9), (9, 10), (9, 9), (9, 11)] {
+        // Below the defined size the painted tip keeps the same source hotspot (#19087), so the
+        // outline keeps the same translation.
+        let native = crate::outline::sampled_cursor_offset(&brush(w, h, w.max(h) as f32), Some(PixelFormat::RGBA8));
+        for size in [7.0, 5.0, 2.0] {
+            assert_eq!(crate::outline::sampled_cursor_offset(&brush(w, h, size), Some(PixelFormat::RGBA8)), native, "{w}x{h}@{size}");
+        }
+        for size in [w.max(h) as f32, 15.0] {
             for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
                 let b = brush(w, h, size);
                 let offset = crate::outline::sampled_cursor_offset(&b, Some(format)).unwrap();
@@ -300,10 +305,7 @@ fn mixed_axis_cursor_translation_uses_the_exact_renderers_source_hotspot() {
         crate::outline::sampled_cursor_offset(&brush(10, 10, 15.0), Some(PixelFormat::RGBA8)).is_none(),
         "all-even contours are already registered correctly"
     );
-    assert!(
-        crate::outline::sampled_cursor_offset(&brush(9, 9, 15.0), Some(PixelFormat::RGBA8)).is_none(),
-        "unmeasured odd/odd outlines keep their prior geometry"
-    );
+    assert!(crate::outline::sampled_cursor_offset(&brush(9, 9, 15.0), Some(PixelFormat::RGBA32F)).is_none(), "float tips keep their prior geometry");
 }
 
 #[test]

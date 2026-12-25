@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind};
 use egui_kittest::Harness;
@@ -169,6 +171,29 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
     // The profile dialogs keep listing every destination profile.
     assert_eq!(rows::installed_choices("edit.convertToProfile", "profile", &installed).len(), 5);
     assert!(rows::installed_choices("filter.blur.gaussianBlur", "profile", &installed).is_empty());
+}
+
+#[test]
+fn profile_menus_draw_a_separator_before_the_installed_profiles() {
+    // #9851: the installed profiles follow the built-ins with a line between the two groups, so a long menu shows
+    // where they start.
+    let row = |options: &[(&str, &str)]| {
+        let options = options.iter().map(|(id, label)| ((*id).to_owned(), Label::from((*label).to_owned()))).collect();
+        Param::new("profile", Label::from("Profile"), ParamKind::choice(options, Some("srgb".to_owned())))
+    };
+    let built_ins = [("srgb", "sRGB"), ("display-p3", "Display P3")];
+    let both = [built_ins[0], built_ins[1], ("/profiles/matte-paper.icc", "Matte Paper"), ("/profiles/press.icc", "Press")];
+    let separated = rows::separate_installed("edit.convertToProfile", row(&both));
+    assert_ne!(separated, row(&both), "a separator joins the menu");
+    assert_eq!(separated, row(&both).separated_at(built_ins.len()), "it sits before the first installed profile");
+    // A refresh that runs again keeps one separator in the same place.
+    assert_eq!(rows::separate_installed("edit.convertToProfile", separated.clone()), separated);
+    // Built-ins alone, and menus that list no installed profiles, stay as they were.
+    assert_eq!(rows::separate_installed("view.proofSetup", row(&built_ins)), row(&built_ins));
+    assert_eq!(rows::separate_installed("filter.blur.gaussianBlur", row(&both)), row(&both));
+    // Color Settings' profile menus get the line when they are built, as after a refresh.
+    let working = |p: Param| Param::new("workingRgb", Label::from("RGB"), p.kind);
+    assert_eq!(rows::separate_installed("edit.colorSettings", working(row(&both))), working(row(&both)).separated_at(built_ins.len()));
 }
 
 #[test]
@@ -382,6 +407,18 @@ fn layer_id_params_stay_out_of_the_dialog() {
     assert!(!params(&mut app, "edit.autoAlignLayers", spec).iter().any(|p| p.key == "reference"), "no reference row");
     let id = open(&mut app, "edit.autoAlignLayers").expect("Auto-Align opens");
     assert!(!fields_of(&app, id).contains("reference"), "no reference field");
+}
+
+/// Round Corners' radius has no default in the command (it is required), but its dialog opens at 10 px, not at the
+/// range's 1 px minimum where the first preview shows almost no rounding (#9820).
+#[test]
+fn round_corners_dialog_opens_at_ten_pixels() {
+    const CMD: &str = "shape.roundCorners";
+    let mut app = new_app();
+    let spec = photocraft_engine::commands::find(CMD).unwrap().params;
+    let rows = params(&mut app, CMD, spec);
+    let radius = rows.iter().find(|row| row.key == "radius").expect("a radius row");
+    assert!(matches!(radius.kind, ParamKind::Range { default, .. } if default == 10.0), "the radius row opens at 10 px: {:?}", radius.kind);
 }
 
 #[test]
@@ -641,6 +678,59 @@ fn new_filters_have_dialogs_or_run_directly() {
     }
 }
 
+/// #26503: the Render menu's Clouds and Difference Clouds render at once, with no dialog, and draw a new
+/// pattern on every run, as in the reference application. An explicit seed still repeats a result.
+#[test]
+fn clouds_menu_items_render_at_once_with_a_new_pattern_each_time() {
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        photocraft_compose::flatten(&st.doc).px.clone()
+    };
+    for command in ["filter.render.clouds", "filter.render.differenceClouds"] {
+        let mut app = new_app();
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        let ctx = egui::Context::default();
+        let reply = crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
+        assert!(reply.get("dialog").is_none(), "{command}: opened a dialog: {reply}");
+        assert_eq!(app.session.journal.last().map(|(ran, _)| ran.as_str()), Some(command), "{command}: ran at once");
+        let first = pixels(&app);
+        app.run(command, json!({})).unwrap();
+        assert_ne!(first, pixels(&app), "{command}: the second run draws new clouds");
+        // The same explicit seed on the same pixels repeats the result.
+        let mut a = new_app();
+        let mut b = new_app();
+        for app in [&mut a, &mut b] {
+            app.background_jobs = false;
+            app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+            app.run(command, json!({"seed": 5})).unwrap();
+        }
+        assert_eq!(pixels(&a), pixels(&b), "{command}: an explicit seed repeats");
+    }
+}
+
+/// #26503: only the menu item runs at once. Double-clicking a Clouds smart filter still opens its seed editor.
+#[test]
+fn clouds_smart_filters_still_open_their_seed_editor() {
+    for command in ["filter.render.clouds", "filter.render.differenceClouds"] {
+        let mut app = new_app();
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#bf8040"})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run(command, json!({"seed": 5})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let photocraft_doc::LayerContent::Smart(sm) = app.session.active().unwrap().doc.layer(layer).unwrap().content.clone() else {
+            panic!("{command}: not a smart object")
+        };
+        assert_eq!(sm.smart_filters.last().map(|f| f.command.as_str()), Some(command), "{command}: added a smart filter");
+        let ctx = app.ctx().clone();
+        crate::smart_ui::open_editor(&mut app, &ctx, layer.0, &sm, sm.smart_filters.len() - 1);
+        assert!(app.framework.dialogs.stack().ids().next().is_some(), "{command}: the smart filter's seed editor opens");
+    }
+}
+
 #[test]
 fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
     use egui::accesskit::Role;
@@ -648,6 +738,7 @@ fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
     use egui_kittest::kittest::NodeT;
 
     let mut app = new_app();
+    app.use_en_us_number_region_in_raw_ui();
     app.background_jobs = false;
     app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
     let command = "filter.sharpen.unsharpMask";
@@ -787,6 +878,27 @@ fn match_color_source_layer_picker_keeps_references_with_the_source() {
     let reopened = open(&mut app, "image.adjustments.matchColor").unwrap();
     assert_eq!(fields_of(&app, reopened).text("source"), Some("-1"));
     assert!(field_json(&app, reopened, "sourceLayer").is_null(), "source references are never remembered");
+}
+
+/// CodeRabbit on #26601: Ignore Selection when Applying Adjustment follows the target's selection while the dialog is
+/// open, not only the selection it opened with.
+#[test]
+fn match_color_ignore_selection_follows_the_target_selection_while_open() {
+    use photocraft_doc::{Color, ColorMode, SampleType, Size};
+
+    let source = Document::with_background("reference", Size::new(16, 16), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut session = photocraft_engine::Session::new();
+    session.add_document(source, None);
+    session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let id = open(&mut app, "image.adjustments.matchColor").unwrap();
+    assert!(try_set(&mut app, id, "ignoreSelection", json!(true)).is_err(), "greyed with no selection on the target");
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    passes(&mut app, 2);
+    assert!(try_set(&mut app, id, "ignoreSelection", json!(true)).is_ok(), "a selection made while open enables it");
+    app.run("select.deselect", json!({})).unwrap();
+    passes(&mut app, 2);
+    assert!(try_set(&mut app, id, "ignoreSelection", json!(true)).is_err(), "a selection removed while open greys it again");
 }
 
 /// Send an actual control-protocol request and require its synchronous reply.
@@ -1096,16 +1208,23 @@ fn every_dialog_default_runs_without_float_type_errors() {
     let ids: Vec<&str> = photocraft_engine::command_specs().iter().map(|c| c.id).filter(|id| has_dialog(id)).collect();
     assert!(ids.len() > 100, "{} dialogs", ids.len());
     let mut failures = Vec::new();
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let (base_doc, base_active) = (st.doc.clone(), st.active_layer);
     for id in ids {
-        let mut app = new_app();
-        app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
         let Ok(dialog) = open(&mut app, id) else { continue };
         // PLAN: the params are the dialog's fields as JSON; dialogs-w24's `run_command` builds the same map.
         let params = params_json(&fields_of(&app, dialog));
-        let st = app.session.active().unwrap();
-        let (doc, active) = ((*st.doc).clone(), st.active_layer);
-        if let Err(e) = app.session.execute(id, params.clone()) {
+        app.framework.dialogs = craft::ui::dialog::DialogHost::new();
+        let (doc, active) = ((*base_doc).clone(), base_active);
+        let mut s_ok = photocraft_engine::Session::new();
+        s_ok.add_document(doc.clone(), None);
+        if let Some(a) = active {
+            s_ok.select_layer(a).unwrap();
+        }
+        if let Err(e) = s_ok.execute(id, params.clone()) {
             let e = e.to_string();
             if float_type_error(&e) {
                 failures.push(format!("{id} OK {params}: {e}"));
@@ -1267,6 +1386,32 @@ fn content_aware_fill_previews_at_full_resolution() {
     for params in [json!({}), json!({"sampling": "auto"}), json!({"sampling": "rectangular"})] {
         assert_eq!(preview_factor("edit.contentAwareFill", &params, 4), 1, "{params}");
     }
+}
+
+/// #27187: Color Decontaminate takes the colour of a strip one pixel wide, which a reduced layer mask would not have.
+#[test]
+fn color_decontaminate_previews_what_a_narrow_revealed_strip_gives() {
+    const CMD: &str = "layer.matting.colorDecontaminate";
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    s.edit("mask", |doc, active| {
+        let strip = photocraft_geom::Rect::new(101, 0, 102, 100);
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.surface_mut().unwrap().fill_rect(strip, &[0.0, 1.0, 0.0, 1.0]);
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 200, 100), &[0.5]);
+        mask.surface.fill_rect(strip, &[1.0]);
+        layer.mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let params = json!({"amount": 100});
+    let k = preview_factor(CMD, &params, 2);
+    let shown = preview_document(&st.doc, st.active_layer, CMD, &params, k).unwrap();
+    let pixel = shown.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(60 / k as i32, 50 / k as i32);
+    assert_eq!((k, pixel), (1, [0.0, 1.0, 0.0, 1.0]));
 }
 
 /// #2063: proxy previews scaled what isn't a length (Tree's canvas fraction, Lens Correction's
@@ -1627,19 +1772,38 @@ fn mean_abs(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
     a.iter().zip(b).map(|(p, q)| (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0).sum::<f32>() / a.len().max(1) as f32
 }
 
-/// `None` when the command can't run on `doc` at all (e.g. Displace without a map).
-fn preview_error(doc: &Document, command: &str, p: &Value, k: u32) -> Option<PreviewError> {
+struct PreviewSamples {
+    full: Vec<[f32; 4]>,
+    proxy: Vec<[f32; 4]>,
+}
+
+/// An unchanged input image and its reusable reference samples at each proxy factor.
+struct PreviewSource {
+    document: Document,
+    samples: HashMap<u32, PreviewSamples>,
+}
+
+impl PreviewSource {
+    fn new(document: Document) -> Self {
+        Self { document, samples: HashMap::new() }
+    }
+}
+
+/// `None` when the command can't run on the source document (e.g. Displace without a map).
+fn preview_error(source: &mut PreviewSource, command: &str, p: &Value, k: u32) -> Option<PreviewError> {
+    let doc = &source.document;
     let bg = doc.layers[0].id;
     let applied = preview_document(doc, Some(bg), command, p, 1)?;
     let shown = preview_document(doc, Some(bg), command, p, k).unwrap_or_else(|| panic!("{command} {p}: the k = {k} preview failed"));
     let (applied, shown) = (photocraft_compose::flatten(&applied), photocraft_compose::flatten(&shown));
     let (a, s) = (sample_every_kth(&applied, k), sample_every_kth(&shown, 1));
-    let (src, src_k) = (every_kth(doc, k), every_kth(&crate::proxy::proxy_document(doc, k), 1));
-    let applied_change = mean_abs(&a, &src);
+    let samples =
+        source.samples.entry(k).or_insert_with(|| PreviewSamples { full: every_kth(doc, k), proxy: every_kth(&crate::proxy::proxy_document(doc, k), 1) });
+    let applied_change = mean_abs(&a, &samples.full);
     Some(PreviewError {
         diff: mean_abs(&a, &s),
         scale: detail(&shown) / k as f32 / detail(&applied).max(1e-5),
-        change: if applied_change > 0.01 { mean_abs(&s, &src_k) / applied_change } else { f32::NAN },
+        change: if applied_change > 0.01 { mean_abs(&s, &samples.proxy) / applied_change } else { f32::NAN },
     })
 }
 
@@ -1692,13 +1856,13 @@ fn grayscale(d: &Document) -> Document {
 }
 
 /// Smooth, sharp and noisy test images, each in RGB and grayscale (for the modes that need it).
-fn test_images(n: u32) -> [(&'static str, Document, Document); 3] {
-    let with_gray = |d: Document| (grayscale(&d), d);
+fn test_images(n: u32) -> [(&'static str, PreviewSource, PreviewSource); 3] {
+    let with_gray = |doc: Document| (PreviewSource::new(grayscale(&doc)), PreviewSource::new(doc));
     let ((ws, w), (ss, s), (ns, no)) = (with_gray(waves(n)), with_gray(sharp(n)), with_gray(noisy(n)));
     [("smooth", w, ws), ("sharp", s, ss), ("noisy", no, ns)]
 }
 
-fn image_for<'a>(command: &str, rgb: &'a Document, gray: &'a Document) -> &'a Document {
+fn image_for<'a>(command: &str, rgb: &'a mut PreviewSource, gray: &'a mut PreviewSource) -> &'a mut PreviewSource {
     if command == "image.mode.bitmap" || command == "image.mode.duotone" { gray } else { rgb }
 }
 
@@ -1742,13 +1906,13 @@ fn every_preview_shows_what_ok_applies() {
     let bad: Vec<String> = std::thread::scope(|scope| {
         let runs: Vec<_> = test_images(256)
             .into_iter()
-            .map(|(image, rgb, gray)| {
+            .map(|(image, mut rgb, mut gray)| {
                 let cases = &cases;
                 scope.spawn(move || {
                     let mut bad = Vec::new();
                     for (id, label, p) in cases {
                         let k = preview_factor(id, p, 4);
-                        if let Some(why) = preview_error(image_for(id, &rgb, &gray), id, p, k).and_then(|e| mismatch(image, &e)) {
+                        if let Some(why) = preview_error(image_for(id, &mut rgb, &mut gray), id, p, k).and_then(|e| mismatch(image, &e)) {
                             bad.push(format!("{id} ({label}) at k = {k} on the {image} image: {why}"));
                         }
                     }
@@ -1857,13 +2021,13 @@ fn ok_at_clouds_seed_0_drops_the_earlier_seed_preview() {
 #[test]
 #[ignore]
 fn sweep_all_previews() {
-    let images = test_images(256);
+    let mut images = test_images(256);
     println!("command | params | image | k | diff k=4 | scale k=4 | change k=4 | diff k | scale k | change k");
     for (id, label, p) in previewed_cases() {
         let k = preview_factor(id, &p, 4);
-        for (image, rgb, gray) in &images {
-            let doc = image_for(id, rgb, gray);
-            match (preview_error(doc, id, &p, 4), preview_error(doc, id, &p, k)) {
+        for (image, rgb, gray) in &mut images {
+            let source = image_for(id, rgb, gray);
+            match (preview_error(source, id, &p, 4), preview_error(source, id, &p, k)) {
                 (Some(a), Some(b)) => println!(
                     "{id} | {label} | {image} | {k} | {:.4} | {:.2} | {:.2} | {:.4} | {:.2} | {:.2}",
                     a.diff, a.scale, a.change, b.diff, b.scale, b.change
@@ -1935,6 +2099,30 @@ fn artboard_from_layers_opens_at_the_selected_layers_size() {
     assert_eq!((boards[0].1, boards[0].2.rect), ("Artboard 1", photocraft_geom::Rect::new(10, 5, 30, 35)));
 }
 
+#[test]
+fn replace_color_only_a_plain_sample_changes_the_foreground_even_after_cancel() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    let original = app.session.tools.foreground;
+    let before = history(&app);
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    assert!(color_eyedropper_sample(&mut app, -1.0, 4.0, egui::Modifiers::NONE));
+    assert_eq!(app.session.tools.foreground, original);
+    for modifier in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, modifier));
+        assert_eq!(app.session.tools.foreground, original);
+    }
+    assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, egui::Modifiers::NONE));
+    let picked = app.session.tools.foreground;
+    assert_ne!(picked, original);
+    assert_eq!(fields_of(&app, id).color("color"), Some([picked[0], picked[1], picked[2]]));
+    cancel(&mut app, id);
+    assert_eq!(app.session.tools.foreground, picked);
+    assert_eq!(history(&app), before);
+}
+
 /// #4143: Replace Color shows the From colour (defaulting to the foreground) and its canvas
 /// eyedropper samples the merged image into the dialog.
 #[test]
@@ -1950,7 +2138,7 @@ fn replace_color_eyedropper_samples_the_image() {
     assert!(crate::dialogs::canvas_input::armed(&app).is_some());
     assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, egui::Modifiers::NONE));
     assert_eq!(fields_of(&app, id).color("color"), Some([0.0, 1.0, 0.0]));
-    // #4457: where it was picked, for Localized Color Clusters.
+    // #4457: where it was picked, kept in `points` (it plays no part in Localized Color Clusters, #26049).
     assert_eq!(field_json(&app, id, "points"), json!([[4.0, 4.0]]));
     // Off-image: the click is consumed, nothing changes and the eyedropper stays armed.
     assert!(color_eyedropper_sample(&mut app, -1.0, 4.0, egui::Modifiers::NONE));
@@ -1964,6 +2152,46 @@ fn color_eyedropper_sample(app: &mut PhotocraftApp, x: f64, y: f64, mods: egui::
     // The host applies the sampled colour on the next pass, as the frame after the press does.
     passes(app, 1);
     consumed
+}
+
+#[test]
+fn replace_color_reopens_neutral_and_resets_to_the_confirmed_fuzziness() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
+    let first = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    assert!(color_eyedropper_sample(&mut app, 2.0, 2.0, egui::Modifiers::NONE));
+    set(&mut app, first, "localized", json!(true));
+    for (key, n) in [("fuzziness", 77), ("hue", 30), ("saturation", -20), ("lightness", 10)] {
+        set(&mut app, first, key, json!(n));
+    }
+    assert!(ok(&mut app, first));
+    app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    let mut h = harness(app, egui::vec2(900.0, 800.0));
+    let id = open(h.state_mut(), REPLACE_COLOR).unwrap();
+    h.run_steps(3);
+    let opening = fields_of(h.state(), id);
+    assert_eq!(opening.bool("localized"), Some(true));
+    assert_eq!(opening.int("fuzziness"), Some(77));
+    assert_eq!(opening.color("color"), Some([0.0, 0.0, 1.0]));
+    for key in ["hue", "saturation", "lightness"] {
+        assert_eq!(opening.int(key), Some(0), "{key}");
+        set(h.state_mut(), id, key, json!(15));
+    }
+    set(h.state_mut(), id, "fuzziness", json!(120));
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(3);
+    let reset = fields_of(h.state(), id);
+    assert_eq!(reset.bool("localized"), Some(false));
+    for key in ["fuzziness", "hue", "saturation", "lightness", "color"] {
+        assert_eq!(reset.get(key), opening.get(key), "{key}");
+    }
+    set(h.state_mut(), id, "fuzziness", json!(120));
+    cancel(h.state_mut(), id);
+    let again = open(h.state_mut(), REPLACE_COLOR).unwrap();
+    h.run_steps(3);
+    assert_eq!(fields_of(h.state(), again).int("fuzziness"), opening.int("fuzziness"));
+    assert_eq!(fields_of(h.state(), again).bool("localized"), Some(true));
 }
 
 /// The app's samples follow the framework's Alt reset: after it, the next samples carry an
@@ -2021,33 +2249,36 @@ fn replace_color_result_swatch_sets_the_sliders() {
     assert_eq!(fields_of(h.state(), id).number("lightness"), Some(10.0));
 }
 
-/// #4457: Localized Color Clusters and its Range, as in Photoshop's dialog; the sampled point
-/// and both settings reach the command.
+/// #4457, #26049: Localized Color Clusters as in the reference application's dialog, which has no Range control; the
+/// sampled point and the setting reach the command, and the colour changes wherever it matches, far from the point too.
 #[test]
 fn replace_color_localized_color_clusters() {
-    // Left half red, right half red too: localized on the left point, the right half stays.
+    // All red: localized on the left point, the far right changes as the left does.
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 40, "height": 10, "background": "#ff0000"})).unwrap();
     let mut app = PhotocraftApp::new(s, crate::Services::default());
+    let spec = photocraft_engine::commands::find(REPLACE_COLOR).unwrap().params;
+    let rows = params(&mut app, REPLACE_COLOR, spec);
+    assert!(rows.iter().any(|row| row.key == "localized"), "the dialog has Localized Color Clusters");
+    assert!(rows.iter().all(|row| row.key != "range"), "the dialog has no Range control");
     let id = open(&mut app, REPLACE_COLOR).unwrap();
     passes(&mut app, 2);
     assert!(color_eyedropper_sample(&mut app, 2.0, 5.0, egui::Modifiers::NONE));
     set(&mut app, id, "localized", json!(true));
-    set(&mut app, id, "range", json!(10));
     set(&mut app, id, "hue", json!(120));
     let fields = fields_of(&app, id);
     assert_eq!(fields.text(rows::SAMPLE_TOOL), Some("sample"));
     let params = command_params(REPLACE_COLOR, &fields);
     assert!(params.get(rows::SAMPLE_TOOL).is_none(), "the armed eyedropper is dialog state");
     assert_eq!((params["localized"].clone(), params["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
-    // OK applies the localized hue shift only near (2, 5).
+    // OK applies the hue shift near (2, 5) and far from it alike.
     let before = history(&app);
     assert!(ok(&mut app, id));
     assert_eq!(history(&app), before + 1);
     let doc = &app.session.active().unwrap().doc;
     let px = |x: i32| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(x, 5, x + 1, 6));
     assert!(px(2)[1] > 0.5, "near the point: shifted to green {:?}", px(2));
-    assert!(px(38)[0] > 0.9 && px(38)[1] < 0.1, "far away: still red {:?}", px(38));
+    assert!(px(38)[1] > 0.5, "far away: shifted to green too {:?}", px(38));
 }
 
 #[test]
@@ -2188,12 +2419,12 @@ fn preview_source_revisions_follow_only_referenced_documents() {
 }
 
 /// The Indexed Color matte menu and its colour picker reach the command: each fixed choice and a
-/// colour picked under Other… change the edge colour OK applies.
+/// colour picked under Custom… change the edge colour OK applies.
 #[test]
 fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     use egui::accesskit::Role;
 
-    for (choice, matte) in [("Black", [0.0, 0.0, 0.0]), ("50% Gray", [128.0 / 255.0; 3]), ("Netscape Gray", [192.0 / 255.0; 3]), ("Other…", [0.0, 0.0, 1.0])]
+    for (choice, matte) in [("Black", [0.0, 0.0, 0.0]), ("50% Gray", [128.0 / 255.0; 3]), ("Netscape Gray", [192.0 / 255.0; 3]), ("Custom…", [0.0, 0.0, 1.0])]
     {
         let mut session = photocraft_engine::Session::new();
         session.execute("file.new", json!({"width": 2, "height": 1, "depth": 32, "background": "transparent"})).unwrap();
@@ -2213,7 +2444,7 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
         harness.run_steps(2);
         harness.get_by_label(choice).click();
         harness.run_steps(3);
-        if choice == "Other…" {
+        if choice == "Custom…" {
             assert_eq!(top_dialog(harness.state()), id, "the matte colour is a row of the dialog, not a child picker");
             set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
             harness.run_steps(3);
@@ -2230,9 +2461,9 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     }
 }
 
-/// Other… shows the Matte Color row in the same dialog, None hides it again.
+/// Custom… shows the Matte Color row in the same dialog, None hides it again.
 #[test]
-fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
+fn indexed_matte_custom_shows_the_color_row_and_none_hides_it() {
     use egui::accesskit::Role;
 
     let mut session = photocraft_engine::Session::new();
@@ -2244,13 +2475,13 @@ fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
     assert!(try_set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0])).is_err(), "no colour row while the matte is None");
     harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("None")).expect("Matte dropdown").click();
     harness.run_steps(2);
-    harness.get_by_label("Other…").click();
+    harness.get_by_label("Custom…").click();
     harness.run_steps(3);
-    assert_eq!(top_dialog(harness.state()), id, "Other… opens no child dialog");
+    assert_eq!(top_dialog(harness.state()), id, "Custom… opens no child dialog");
     assert_eq!(fields_of(harness.state(), id).text("matte"), Some("custom"));
     set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
 
-    harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("Other…")).expect("Matte dropdown").click();
+    harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("Custom…")).expect("Matte dropdown").click();
     harness.run_steps(2);
     harness.get_by_label("None").click();
     harness.run_steps(3);
@@ -2282,9 +2513,9 @@ fn lens_blur_alpha_channel_source_runs() {
     assert_eq!((&params["depthMap"], params.get("depthChannel")), (&json!("transparency"), None));
 }
 
-/// A Lens Blur depth channel is an index into the document the dialog opened on: when the control channel makes another
-/// document active under the open dialog, preview and OK refuse the channel instead of blurring by that document's
-/// channel at the same index; back on the first document, OK applies it there.
+/// A Lens Blur depth channel is an index into the document the dialog opened on. This test switches the active session
+/// document directly while the dialog stays open. Preview and OK refuse the channel on the other document, and OK
+/// applies it after switching back to the original document.
 #[test]
 fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     let mut app = new_app();

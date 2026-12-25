@@ -182,6 +182,16 @@ fn an_empty_name_gives_the_default_and_opacity_is_clamped() {
         h.run_steps(2);
         h.key_press(Key::Enter);
         h.run_steps(4);
+        if typed != "37" {
+            // Past the range, the Enter that leaves the field shows the range alert over the open dialog and keeps
+            // the clamped value (craft-libs form dialogs, as the reference does); OK then converts.
+            assert!(has_background(h.state()), "{typed}: the range alert holds the dialog");
+            h.get_by_role(Role::AlertDialog).get_by_role_and_label(Role::Button, "OK").click();
+            h.run_steps(3);
+            assert!(h.query_by_role(Role::AlertDialog).is_none(), "{typed}: the alert closed");
+            h.get_by_role_and_label(Role::Button, "OK").click();
+            h.run_steps(4);
+        }
         assert!(!has_background(h.state()), "{typed}: OK converted");
         let l = bottom(h.state());
         assert_eq!(l.name, "Layer 0", "{typed}: an empty Name gives the default");

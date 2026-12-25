@@ -26,7 +26,9 @@ fn run(s: &mut Session, params: &Value) -> Result<Value> {
     let LayerContent::Adjustment(current) = &layer.content else {
         return Err(bad(ID, "the target must be an adjustment layer"));
     };
-    let replacement = crate::adjust_params::default_for(kind, doc.mode)?;
+    let mut replacement = crate::adjust_params::default_for(kind, doc.mode)?;
+    // A document that holds no Light layers gets a Brightness/Contrast layer, as New Adjustment Layer makes there.
+    crate::adjust_params::fit_light(&mut replacement, doc.mode, doc.depth);
     if std::mem::discriminant(current) == std::mem::discriminant(&replacement) {
         return Ok(json!({"layer": id.0}));
     }

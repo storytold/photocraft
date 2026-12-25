@@ -2,7 +2,7 @@
 //! that opens the gradient presets, the style, then Mode and Opacity when painting a layer mask or using Classic
 //! gradient, followed by Reverse and Dither.
 
-use craft::behavior::{IconId, NumberCodec};
+use craft::behavior::{CancelReason, EditEvent, IconId, Mixed, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
@@ -14,7 +14,7 @@ use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::{Env, Label};
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, PopupSliderEscape};
 use photocraft_doc::BlendMode;
 use photocraft_engine::channel_cmds::ChannelTarget;
 use photocraft_engine::presets::PresetsExt;
@@ -45,7 +45,7 @@ fn blend_modes(behind_enabled: bool, on_mask: bool, indexed: bool, document: &'s
             .map(|mode| crate::panels::blend_entry(Some(mode), mode))
             .collect();
         let at = keys.iter().position(|k| k.key == Some(BlendMode::Dissolve)).map_or(keys.len(), |i| i + 1);
-        keys.insert(at, BlendKeyEntry::behind(None));
+        keys.insert(at, crate::panels::painting_mode_entry(None, true));
         blend_entries(&keys, |entry| {
             let label = match entry.key {
                 Some(BlendMode::Normal) if indexed => "Threshold",
@@ -57,12 +57,38 @@ fn blend_modes(behind_enabled: bool, on_mask: bool, indexed: bool, document: &'s
         .into_iter()
         .map(|entry| match entry.value().copied() {
             Some(None) => entry.enabled(behind_enabled && !indexed),
-            Some(Some(mode)) if indexed => entry.enabled(matches!(mode, BlendMode::Normal | BlendMode::Dissolve)),
-            Some(Some(mode)) if (on_mask && COLOUR_MODES.contains(&mode)) || document.contains(&mode) => entry.enabled(false),
+            Some(Some(mode)) if indexed => entry.enabled(!greyed(mode, on_mask, indexed, document)),
+            Some(Some(mode)) if greyed(mode, on_mask, indexed, document) => entry.enabled(false),
             _ => entry,
         })
         .collect()
     })
+}
+
+/// Whether the Mode list greys `mode`: in Indexed Color all but Threshold (Normal) and Dissolve, else the colour modes on
+/// a layer mask and the `document` modes.
+fn greyed(mode: BlendMode, on_mask: bool, indexed: bool, document: &[BlendMode]) -> bool {
+    if indexed {
+        return !matches!(mode, BlendMode::Normal | BlendMode::Dissolve);
+    }
+    (on_mask && COLOUR_MODES.contains(&mode)) || document.contains(&mode)
+}
+
+/// Whether the Mode list greys `mode` for the document and the target: the current one, or the one a request leaves
+/// that also sets the Layers panel's mask target to `mask_target`, or targets the smart object's filter mask
+/// (`filter_mask`), which takes the target off a layer mask. `ui.set` refuses it, as the list does (#26504).
+pub(crate) fn mode_greyed(app: &PhotocraftApp, mode: BlendMode, mask_target: Option<bool>, filter_mask: bool, layer: Option<photocraft_doc::LayerId>) -> bool {
+    let target = if filter_mask {
+        serde_json::json!("filterMask")
+    } else {
+        mask_target.map_or_else(|| crate::canvas::paint_target(app), |m| crate::canvas::paint_target_with_mask_target(app, m, layer))
+    };
+    greyed(
+        mode,
+        target.as_str() == Some("mask"),
+        app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed),
+        document_greyed(app),
+    )
 }
 
 /// Whether Behind can paint here: it paints under a layer's pixels, so it is greyed on a mask, channel, Quick Mask,
@@ -107,6 +133,8 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let before = app.ui.tool_options.clone();
     // A selected gradient fill layer is edited live whatever the stored choice: the Mode cell reads Gradient and is greyed.
     let locked_live = fill_layer_active(app);
+    // Any selected gradient fill layer, also a hidden or locked one, which the tool does not edit live.
+    let fill_selected = app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| super::fill_of(l).is_some()));
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let tool_stops = stops::of_preset(&app.session.presets().gradient, fg, bg);
     let sample = stops::sampler(fg, bg);
@@ -122,6 +150,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| super::fill_of(layer).is_none())
         });
     let blends = mode_entries(app);
+    let methods: Vec<Entry<String>> =
+        [("perceptual", "Perceptual"), ("linear", "Linear"), ("classic", "Classic"), ("smooth", "Smooth"), ("stripes", "Stripes")]
+            .iter()
+            .map(|(id, label)| Entry::new((*id).to_owned(), tl!(label).to_owned()))
+            .collect();
     let open_editor;
     let presets;
     {
@@ -138,8 +171,12 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             color.with_alpha(color.a * opacity)
         };
         let swatch = GradientSwatch::new(tl!("Gradient picker").to_string(), &tool_stops).sampler(&sampler).show(ui);
-        open_editor = swatch.clicked;
-        presets = preset_arrow(ui, swatch.response.rect);
+        // In Gradient mode the preview toggles the presets as the arrow does. With a modifier held, in Classic gradient
+        // or with a gradient fill layer selected it opens the Gradient Editor (#28938).
+        let picks = !classic && !fill_selected && ui.input(|input| input.modifiers.is_none());
+        open_editor = swatch.clicked && !picks;
+        let over = picks && swatch.response.contains_pointer();
+        presets = preset_arrow(ui, swatch.response.rect, over, picks && swatch.clicked);
         Divider::vertical().show(ui);
         let style = stops::style_named(&app.ui.tool_options.gradient_style);
         if let Some(next) = Segmented::new(Label::from(tl!("Gradient style").to_string()), Bind::given(style), &styles).show(ui).value().copied() {
@@ -178,28 +215,53 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let mut blank = false;
             labelled(ui, tl!("Opacity"), |ui| {
                 let reader = Env::of(ui).units().reader(None);
-                // The codec displays existing fractional values; the field rounds typed commits.
+                // Keep the typed number available to the range report before rounding it.
                 let codec = NumberCodec::new(reader, 3).filtered_decimal();
-                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
-                    .range(1.0..=100.0)
-                    .commit_decimals(0)
+                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity)))).range(1.0..=100.0);
+                let field = if classic { field.whole_only(true) } else { field.commit_decimals(0) };
+                let shown = field
                     .unit("%")
-                    .scrub_by_label()
-                    .codec(codec);
-                let shown = field.show(ui);
+                    // Only the label scrubs; a drag on the field selects its text (#16814).
+                    .label_scrub_only()
+                    .popup_slider(1.0..=100.0)
+                    // The arrow is a Tab stop of its own named "Opacity slider"; Enter or Space opens the slider (#18643).
+                    .popup_slider_focus_stop()
+                    // The open slider is one edit: Escape puts back the value from before it opened, also while a
+                    // track drag is held; Enter, a press outside and a drag's release keep the value (#18643).
+                    .step(1.0)
+                    .popup_slider_escape(PopupSliderEscape::Restore)
+                    .codec(codec)
+                    .show(ui);
                 match shown.value().copied() {
                     Some(Some(next)) => app.ui.tool_options.fill_opacity = next as f32,
                     // Empty text commits no number: the value stays, as the reference keeps it.
                     Some(None) => blank = true,
                     None => {}
                 }
-                // A value typed out of range is clamped, and the reference says so (#18640).
-                out_of_range = shown.out_of_range.clone();
+                // Escape in the open slider cancels its edit: the cancel carries the value from before it opened, as does a
+                // drag the window's focus loss ends. A field no longer drawn (the bar away) leaves the opacity as it is, so
+                // a value set meanwhile stays.
+                for event in &shown.edit.events {
+                    if let EditEvent::Cancel { reason, before: Some(Mixed::Same(Some(before))), .. } = event
+                        && *reason != CancelReason::Removed
+                    {
+                        app.ui.tool_options.fill_opacity = *before as f32;
+                    }
+                }
+                // Classic rounds first. A fraction that rounds into the range needs no alert.
+                // The whole-only field reports fractions as well as values outside the range.
+                out_of_range = shown.out_of_range.clone().filter(|alert| !classic || !(1.0..=100.0).contains(&alert.typed.round()));
+                if classic && (out_of_range.is_some() || blank) {
+                    // The alert takes the keyboard. Do not return it to the opacity field on close.
+                    ui.memory_mut(|memory| memory.surrender_focus(shown.edit.response.id));
+                }
             });
-            if let Some(out_of_range) = out_of_range {
+            if classic && (out_of_range.is_some() || blank) {
+                // The Classic field uses the same message for an empty or out-of-range commit.
+                crate::dialogs::alerts::alert(app, tl!("An integer between 1% and 100% is required. Closest value inserted."));
+            } else if let Some(out_of_range) = out_of_range {
                 crate::tools::option_cells::range_alert(app, ui, &out_of_range);
             } else if blank {
-                // The reference reports the range for an empty field too (#18640).
                 crate::tools::option_cells::blank_range_alert(app, ui, 1.0..=100.0, "%");
             }
         }
@@ -208,6 +270,23 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         if let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_dither)).label(tl!("Dither").to_owned()).show(ui).value().copied() {
             app.ui.tool_options.gradient_dither = on;
+        }
+        // Classic gradient only (the effective mode: a fill layer is live): Transparency, between Dither and Method
+        // (#12009).
+        if classic
+            && let Some(on) =
+                Checkbox::new(Bind::given(app.ui.tool_options.gradient_transparency)).label(tl!("Transparency").to_owned()).show(ui).value().copied()
+        {
+            app.ui.tool_options.gradient_transparency = on;
+        }
+        // Method: the interpolation, in both modes, Smooth by default (#12004).
+        let mut method = app.ui.tool_options.gradient_method.clone();
+        labelled(ui, tl!("Method:"), |ui| {
+            Select::new(tl!("Method:").to_owned(), Bind::bound(&mut method), &methods).show(ui);
+        });
+        // Only a pick writes: every write moves the tool options' revision, which an idle bar must leave alone.
+        if method != app.ui.tool_options.gradient_method {
+            app.ui.tool_options.gradient_method = method;
         }
     }
     if open_editor {
@@ -224,6 +303,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
+#[path = "../../gradient_opacity_slider_popup_tests.rs"]
+mod gradient_opacity_slider_popup_tests;
+#[cfg(test)]
 #[path = "../../gradient_preview_swatch_opacity_tests.rs"]
 mod gradient_preview_swatch_opacity_tests;
 
@@ -236,8 +318,10 @@ mod gradient_opacity_range_alert_tests;
 struct PresetPopup {
     /// The picker is open.
     open: bool,
-    /// The start time of the press on the arrow that closed the open picker: the click it ends in must not open it again.
-    closed_by_press: Option<f64>,
+    /// The press on the arrow or preview that closed the open picker, as its start time: the click it ends in must not
+    /// open it again. The outer option says a press closed it; the start time is `None` when egui has already
+    /// cleared it, as when the press and release come in one frame.
+    closed_by_press: Option<Option<f64>>,
 }
 
 fn preset_popup_id() -> egui::Id {
@@ -249,24 +333,31 @@ fn keep_popup(ui: &egui::Ui, popup: PresetPopup) {
 }
 
 /// The arrow right of the gradient swatch (`swatch`, its rect): a click, Enter or Space opens the gradient preset
-/// picker below the swatch, and closes it again. Returns where the picker hangs while it is open.
-fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect) -> Option<egui::Pos2> {
+/// picker below the swatch, and closes it again. A preview that toggles the picker too passes whether the pointer is
+/// over it and whether it was clicked. Returns where the picker hangs while it is open.
+fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect, over_preview: bool, preview_clicked: bool) -> Option<egui::Pos2> {
     let mut popup = ui.data(|data| data.get_temp::<PresetPopup>(preset_popup_id())).unwrap_or_default();
     let label = tl!("Gradient presets").to_string();
     let arrow = IconButton::new(IconId::new("chevron_down")).label(label.clone()).tooltip(label).popup(PopupKind::Listbox).expanded(popup.open).show(ui);
-    // The picker would read a press on the arrow as a press outside and close, and the click would open it again:
-    // the press closes it here, and its click is swallowed. Another press forgets it (a press dragged off the arrow
+    // The picker would read a press on the arrow or preview as a press outside and close, and the click would open it
+    // again: the press closes it here, and its click is swallowed. Another press forgets it (a press dragged off them
     // ends in no click); the same press seen again, in a frame egui lays out twice, keeps it.
     let (pressed, press_time) = ui.input(|input| (input.pointer.primary_pressed(), input.pointer.press_start_time()));
+    // A frame after the release ends the gesture, also one that opened the editor or was dragged off: a later Enter or
+    // Space on the arrow is not its click. The release frame keeps the marker, as egui may lay it out again before it
+    // reports the click.
+    if !ui.input(|input| input.pointer.primary_down() || input.pointer.primary_released()) {
+        popup.closed_by_press = None;
+    }
     if pressed {
-        if popup.open && arrow.response.contains_pointer() {
+        if popup.open && (arrow.response.contains_pointer() || over_preview) {
             popup.open = false;
-            popup.closed_by_press = press_time;
-        } else if popup.closed_by_press != press_time {
+            popup.closed_by_press = Some(press_time);
+        } else if popup.closed_by_press != Some(press_time) {
             popup.closed_by_press = None;
         }
     }
-    if arrow.clicked() && popup.closed_by_press.take().is_none() {
+    if (arrow.clicked() || preview_clicked) && popup.closed_by_press.take().is_none() {
         popup.open = !popup.open;
     }
     keep_popup(ui, popup);
@@ -277,7 +368,7 @@ fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect) -> Option<egui::Pos2> {
 /// arrow's popup too.
 fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
     let mut open = true;
-    crate::panels::preset_browser::gradient_picker_at(app, ui, at, &mut open);
+    let _ = crate::panels::preset_browser::gradient_picker_at(app, ui, at, &mut open, &crate::panels::preset_browser::GradientPickerFor::Tool);
     if !open && let Some(popup) = ui.data(|data| data.get_temp::<PresetPopup>(preset_popup_id())) {
         keep_popup(ui, PresetPopup { open: false, ..popup });
     }
@@ -294,6 +385,14 @@ mod gradient_mask_target_greyed_modes_tests;
 #[cfg(test)]
 #[path = "greyed_mode_reset_tests.rs"]
 mod greyed_mode_reset_tests;
+
+#[cfg(test)]
+#[path = "mode_by_document_tests.rs"]
+mod mode_by_document_tests;
+
+#[cfg(test)]
+#[path = "preview_click_by_mode_tests.rs"]
+mod preview_click_by_mode_tests;
 
 #[cfg(test)]
 #[path = "../gradient_bar_mask_target_tests.rs"]

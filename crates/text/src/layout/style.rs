@@ -146,7 +146,7 @@ pub(super) fn style_props(
     small_caps: SmallCapsMode,
     vertical: bool,
 ) -> Vec<StyleProperty<'static, RunBrush>> {
-    let px = (st.size_pt * k).max(0.01);
+    let px = (st.size_pt * k).max(0.001);
     let mut fam: Vec<String> = Vec::new();
     if !st.font_family.is_empty() {
         fam.push(quote(&st.font_family));
@@ -188,8 +188,10 @@ fn is_opening(c: char) -> bool {
 /// Basic Japanese punctuation squeeze (JIS X 4051 style) for one line in line space: between a
 /// closing mark and a following opening or closing mark, the closing mark's trailing half-em
 /// blank is removed; between two opening brackets, the second one's leading half-em. Clusters and
-/// glyphs from the squeezed point on move back. Returns the total length removed.
-pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph]) -> f32 {
+/// glyphs from the squeezed point on move back. With `whole_pixel` (fractional widths off, #5608:
+/// one document pixel in text-space pixels) each cut is a whole number of document pixels, so the
+/// squeezed characters keep whole-pixel spacing. Returns the total length removed.
+pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph], whole_pixel: Option<f32>) -> f32 {
     let first = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next());
     let last = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next_back());
     // Shift to apply from each cluster on.
@@ -208,6 +210,7 @@ pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyp
         } else {
             0.0
         };
+        let cut = whole_pixel.map_or(cut, |px| (cut / px).round() * px);
         if cut.is_finite() && cut > 0.0 {
             total += cut;
         }
@@ -238,9 +241,9 @@ pub(crate) fn synthetic_bold(matcher_says: bool, requested: u16, face_weight: f3
     matcher_says && requested >= 600 && face_weight <= 500.0
 }
 
-/// Height of the lowercase ascender ('d') of the tallest run on the line.
+/// How far the first baseline of box text lies below the box's top: the greatest [`first_line_height`]
+/// of the line's runs.
 pub(super) fn first_ascent(line: &parley::Line<'_, RunBrush>) -> Option<f32> {
-    use skrifa::MetadataProvider;
     let mut best: Option<f32> = None;
     for run in line.runs() {
         let fd = run.font();
@@ -248,17 +251,39 @@ pub(super) fn first_ascent(line: &parley::Line<'_, RunBrush>) -> Option<f32> {
             continue;
         };
         let coords: Vec<skrifa::instance::NormalizedCoord> = run.normalized_coords().iter().map(|&c| skrifa::instance::NormalizedCoord::from_bits(c)).collect();
-        let loc = skrifa::instance::LocationRef::new(&coords);
-        let size = skrifa::instance::Size::new(run.font_size());
-        let h = font.charmap().map('d').and_then(|g| font.glyph_metrics(size, loc).bounds(g)).map(|b| b.y_max).or_else(|| {
-            let m = font.metrics(size, loc);
-            m.cap_height.or(Some(m.ascent * 0.75))
-        });
-        if let Some(h) = h {
-            best = Some(best.map_or(h, |b: f32| b.max(h)));
-        }
+        let h = first_line_height(&font, &coords, run.font_size());
+        best = Some(best.map_or(h, |b: f32| b.max(h)));
     }
     best
+}
+
+/// What a font of `size` px takes up above the first baseline of box text: the height of its 'd'.
+/// Measured on the reference application (#27108): a font without a 'd' takes half its em plus half
+/// the capital height it states (an em box centred on the capitals), or 0.88 em when it states none.
+/// Its other metrics and its glyphs don't count.
+fn first_line_height(font: &skrifa::FontRef<'_>, coords: &[skrifa::instance::NormalizedCoord], size: f32) -> f32 {
+    use skrifa::MetadataProvider;
+    d_height(font, coords, size).unwrap_or_else(|| {
+        let m = font.metrics(skrifa::instance::Size::new(size), skrifa::instance::LocationRef::new(coords));
+        m.cap_height.filter(|cap| *cap > 0.0).map_or(size * 0.88, |cap| (size + cap) / 2.0)
+    })
+}
+
+/// The height of the ascenders ('d') of a font at `size` px.
+pub(super) fn ascender_height(font: &skrifa::FontRef<'_>, coords: &[skrifa::instance::NormalizedCoord], size: f32) -> f32 {
+    use skrifa::MetadataProvider;
+    d_height(font, coords, size).unwrap_or_else(|| {
+        let m = font.metrics(skrifa::instance::Size::new(size), skrifa::instance::LocationRef::new(coords));
+        m.cap_height.unwrap_or(m.ascent * 0.75)
+    })
+}
+
+/// The height of a font's 'd' at `size` px; `None` when it has none.
+fn d_height(font: &skrifa::FontRef<'_>, coords: &[skrifa::instance::NormalizedCoord], size: f32) -> Option<f32> {
+    use skrifa::MetadataProvider;
+    let glyph = font.charmap().map('d')?;
+    let bounds = font.glyph_metrics(skrifa::instance::Size::new(size), skrifa::instance::LocationRef::new(coords)).bounds(glyph)?;
+    Some(bounds.y_max)
 }
 
 /// Hangul (syllables and jamo).

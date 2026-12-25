@@ -16,8 +16,9 @@ const NEEDS_DOCUMENT: [&str; 7] = [
     "view.pixelAspectRatio.custom",
 ];
 
-/// Reachable with no document open, as today.
-const KEPT: [&str; 3] = ["view.show.grid", "view.snap", "view.lockGuides"];
+/// Reachable with no document open, as today. Show › Grid is not: without a document only Show Extras Options… is
+/// enabled in View › Show (#18528, measured, later than this test).
+const KEPT: [&str; 2] = ["view.snap", "view.lockGuides"];
 
 fn app_without_document() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
@@ -45,7 +46,8 @@ fn view_items_that_need_a_document_are_greyed_until_one_opens() {
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
     for id in NEEDS_DOCUMENT {
-        assert!(enabled(&app, id), "{id} is live with a document");
+        // A new document has square pixels, which leave nothing to correct (#27926).
+        assert_eq!(enabled(&app, id), id != "view.pixelAspectRatioCorrection", "{id} with a document");
     }
     assert!(enabled(&app, "view.snapTo.guides"), "Snap To Guides is live with a document and Extras");
     // The other items keep their state and Extras keeps its check mark.

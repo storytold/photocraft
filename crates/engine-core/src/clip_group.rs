@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use photocraft_doc::{Document, Layer, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 
 /// The sibling list holding the layer at `path`, and the layer's index in it.
 fn siblings<'a>(doc: &'a Document, path: &[usize]) -> Option<(&'a [Layer], usize)> {
@@ -31,6 +31,13 @@ fn neighbour(doc: &Document, id: LayerId, delta: isize) -> Option<&Layer> {
     let path = doc.path_of(id)?;
     let (list, idx) = siblings(doc, &path)?;
     list.get(idx.checked_add_signed(delta)?)
+}
+
+/// Where `id` sits: its group and the layer `delta` slots above (+) or below (−) it.
+pub(crate) fn place(doc: &Document, id: LayerId, delta: isize) -> Option<(Option<LayerId>, Option<LayerId>)> {
+    let path = doc.path_of(id)?;
+    let (_, parent) = path.split_last()?;
+    Some((doc.layer_at(parent).map(|group| group.id), neighbour(doc, id, delta).map(|layer| layer.id)))
 }
 
 /// The clip group `id` belongs to, base first, when it has one (a clipped layer, or a base with
@@ -115,6 +122,18 @@ impl Before {
         before
     }
 
+    /// [`Before::read`] for layers gathered into `block`, of which only `moved` left their place: the whole block
+    /// travels together, and only a base that moved leaves layers behind.
+    pub(crate) fn gathered(doc: &Document, block: &[LayerId], moved: &[LayerId]) -> Self {
+        if moved.is_empty() {
+            return Self::default();
+        }
+        let mut before = Self::read(doc, block);
+        let lost = Self::read(doc, moved).left;
+        before.left.retain(|id| lost.contains(id));
+        before
+    }
+
     fn group(&self, id: LayerId) -> &[LayerId] {
         self.groups.iter().find(|(m, _)| *m == id).map_or(&[], |(_, g)| g)
     }
@@ -135,12 +154,30 @@ pub(crate) fn settle(doc: &mut Document, placed: &[LayerId], before: &Before, fo
     let mut order: Vec<(Vec<usize>, LayerId)> = placed.iter().filter_map(|&id| Some((doc.path_of(id)?, id))).collect();
     // Paths sort bottom to top within a sibling list: walk them from the top.
     order.sort();
+    // What was clipped on arrival: layers lifted with a filter layer are judged again from this.
+    let arrived: Vec<LayerId> = placed.iter().copied().filter(|&id| doc.layer(id).is_some_and(|l| l.clipped)).collect();
     for (_, id) in order.into_iter().rev() {
-        let group = before.group(id);
-        let travelling = |n: LayerId| before.moving.contains(&n) && group.contains(&n);
-        let joins = neighbour(doc, id, 1).is_some_and(|a| a.clipped && !travelling(a.id));
-        let stays = before.clipped.contains(&id) && neighbour(doc, id, -1).is_some_and(|b| b.clipped || group.contains(&b.id));
-        set_clipped(doc, id, force || joins || stays);
+        let joins = joins_group(doc, id, before);
+        if is_filter(doc, id) {
+            // A filter layer is never clipped (#11408): landing in a clip group, it goes above
+            // that group instead, which keeps its base, as a new filter layer does. The placed
+            // layers directly above it go with it, so the moved block keeps its order.
+            if joins {
+                let lifted = lift_past_clipped(doc, id, placed);
+                // What they took on in the slot they left must not clip the ones above them.
+                for &above in &lifted {
+                    set_clipped(doc, above, arrived.contains(&above));
+                }
+                for &above in lifted.iter().rev() {
+                    let joins = joins_group(doc, above, before);
+                    let filter = is_filter(doc, above);
+                    set_clipped(doc, above, !filter && (force || joins || stays_clipped(doc, above, before)));
+                }
+            }
+            set_clipped(doc, id, false);
+            continue;
+        }
+        set_clipped(doc, id, force || joins || stays_clipped(doc, id, before));
     }
     for &id in &before.left {
         if !placed.contains(&id) {
@@ -148,6 +185,65 @@ pub(crate) fn settle(doc: &mut Document, placed: &[LayerId], before: &Before, fo
         }
     }
     release_orphans(doc);
+}
+
+fn is_filter(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Filter(_)))
+}
+
+/// Rule 1: the layer directly above `id` is clipped and not one of its own group travelling with it.
+fn joins_group(doc: &Document, id: LayerId, before: &Before) -> bool {
+    let group = before.group(id);
+    neighbour(doc, id, 1).is_some_and(|a| a.clipped && !(before.moving.contains(&a.id) && group.contains(&a.id)))
+}
+
+/// Rule 2: a clipped layer moved still sits on a clip group.
+fn stays_clipped(doc: &Document, id: LayerId, before: &Before) -> bool {
+    let group = before.group(id);
+    before.clipped.contains(&id) && neighbour(doc, id, -1).is_some_and(|b| b.clipped || group.contains(&b.id))
+}
+
+/// Move `id`, with the `placed` layers directly above it among its siblings, up past the run of
+/// clipped layers that sits on top of them, keeping their order. Returns the placed layers that
+/// went with `id`, bottom to top. When nothing but placed layers is clipped above `id`, `id` alone
+/// goes above the clipped run.
+fn lift_past_clipped(doc: &mut Document, id: LayerId, placed: &[LayerId]) -> Vec<LayerId> {
+    let Some(path) = doc.path_of(id) else { return Vec::new() };
+    let Some((&idx, parent)) = path.split_last() else { return Vec::new() };
+    let list = if parent.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(parent).and_then(Layer::children_mut) };
+    let Some(list) = list else { return Vec::new() };
+    if idx >= list.len() {
+        return Vec::new();
+    }
+    let with: Vec<LayerId> = list.iter().skip(idx + 1).map(|l| l.id).take_while(|id| placed.contains(id)).collect();
+    let block = with.len() + 1;
+    let run = list.iter().skip(idx + block).take_while(|l| l.clipped).count();
+    if run > 0 {
+        list[idx..idx + block + run].rotate_left(block);
+        return with;
+    }
+    let run = list.iter().skip(idx + 1).take_while(|l| l.clipped).count();
+    if run > 0 {
+        let layer = list.remove(idx);
+        list.insert(idx + run, layer);
+    }
+    Vec::new()
+}
+
+/// Before [`settle`], for layers gathered into `block` (bottom to top): above a filter layer of the block, release a
+/// clipped one unless the layer right below it is of its old clip group. Left clipped, it would send the filter above
+/// it (#11408), out of the block's order. A released layer leaves `before`'s clipped ones, so rule 2 doesn't clip it
+/// again. `old` is the document before the move.
+pub(crate) fn release_above_filters(old: &Document, doc: &mut Document, block: &[LayerId], before: &mut Before) {
+    let mut above_filter = false;
+    for pair in block.windows(2) {
+        let (below, id) = (pair[0], pair[1]);
+        above_filter |= is_filter(doc, below);
+        if above_filter && !group_of(old, id).contains(&below) {
+            set_clipped(doc, id, false);
+            before.clipped.retain(|&clipped| clipped != id);
+        }
+    }
 }
 
 /// Rule 4: release the clipped layers at the bottom of a sibling list (nothing below to clip to).
@@ -298,6 +394,26 @@ mod tests {
         // Each change is one history step.
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(shown(&s), "X B C1* C2*");
+    }
+
+    /// Layers dragged along with a filter layer into a clip group go above it with the filter: they are
+    /// judged there, not by the clipping they took on in the slot they were dropped in.
+    #[test]
+    fn a_filter_layer_lifted_past_a_group_leaves_no_clipping_behind() {
+        let mut s = stack("X U* B V C*");
+        select(&mut s, "U");
+        run(&mut s, "layer.newFilterLayer.blur.blur", json!({}));
+        let filter = s.active().unwrap().active_layer.unwrap();
+        s.edit("Rename", |doc, _| {
+            doc.layer_mut(filter).unwrap().name = "F".into();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(shown(&s), "X U* F B V C*");
+        let ids: Vec<Value> = ["F", "B", "C"].iter().map(|n| id(&s, n)).collect();
+        let x = id(&s, "X");
+        run(&mut s, "layer.moveTo", json!({"layers": ids, "target": x, "position": "above"}));
+        assert_eq!(shown(&s), "X U* F B C V");
     }
 
     /// A clipped run left at the bottom of a group has nothing to clip to: it is released (the

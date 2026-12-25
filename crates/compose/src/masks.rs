@@ -190,6 +190,16 @@ pub fn has_feather(layer: &Layer) -> bool {
         || layer.vector_mask.as_ref().is_some_and(|v| v.enabled && feather_sigma(v.feather) > 0.0)
 }
 
+/// How far past a change to `layer`'s pixel mask the composite can change: its feather blurs the
+/// change outwards by this many pixels (`photocraft_vector::feather::grow`). 0 without an enabled,
+/// feathered pixel mask. A brush dab's own rect misses this halo, so redraws must add it (#11351).
+pub fn pixel_feather_reach(layer: &Layer) -> i32 {
+    match &layer.mask {
+        Some(m) if m.enabled && feather_sigma(m.feather) > 0.0 => photocraft_vector::feather::grow_margin(feather_sigma(m.feather)),
+        _ => 0,
+    }
+}
+
 /// The layer's mask values (pixel mask with density × vector mask, each blurred by its feather,
 /// exactly as the CPU compositor applies them) as a single-channel f32 surface over `canvas`, or
 /// `None` when the layer has no enabled vector mask and no feathered pixel mask (use the pixel
@@ -216,7 +226,18 @@ fn build_mask(layer: &Layer, canvas: Rect) -> Surface {
     build_mask_within(layer, canvas, MAX_MASK_WORKING_BYTES)
 }
 
-fn build_mask_within(layer: &Layer, canvas: Rect, budget: u64) -> Surface {
+/// What a combined mask is computed from, and where it can differ from its constant outside value.
+struct MaskPlan<'a> {
+    compiled: Option<photocraft_vector::CompiledVectorMask>,
+    pixel: Option<&'a photocraft_doc::LayerMask>,
+    /// Gaussian sigmas of the vector and the pixel mask's feather.
+    sv: f32,
+    sp: f32,
+    outside: f32,
+    area: Rect,
+}
+
+fn mask_plan(layer: &Layer, canvas: Rect) -> MaskPlan<'_> {
     let vm = layer.vector_mask.as_ref().filter(|v| v.enabled);
     let pixel = layer.mask.as_ref().filter(|m| m.enabled);
     let (sv, sp) = (vm.map_or(0.0, |v| feather_sigma(v.feather)), pixel.map_or(0.0, |m| feather_sigma(m.feather)));
@@ -245,7 +266,49 @@ fn build_mask_within(layer: &Layer, canvas: Rect, budget: u64) -> Surface {
         };
     }
     let area = area.intersect(&canvas);
-    let mut s = Surface::with_default(FORMAT, &[p_def * v_out]);
+    MaskPlan { compiled, pixel, sv, sp, outside: p_def * v_out, area }
+}
+
+/// [`feathered_value_at`] blurs around the point alone while that is at most one part in this many
+/// of the mask's area.
+const LOCAL_SHARE: u64 = 4;
+
+/// One pixel of the [`combined_mask`] of a layer with a feathered mask. For hit tests, which ask
+/// for one point of many layers: unless the mask is cached already, only the feather's reach
+/// around the point is computed and nothing is cached, so a pointer moving over more large masks
+/// than the cache holds doesn't rebuild them all. A reach that covers much of the mask (a very
+/// large feather, or a small mask) builds and caches the whole mask instead.
+pub fn feathered_value_at(layer: &Layer, canvas: Rect, x: i32, y: i32) -> f32 {
+    let k = key(layer, canvas);
+    let cached = cache().lock().unwrap_or_else(|e| e.into_inner()).get(k);
+    if let Some(s) = cached {
+        return s.sample_channel(x, y, 0);
+    }
+    // Stored like the whole mask, so what rounds to no coverage there is none here either.
+    let stored = |v: f32| Surface::with_default(FORMAT, &[v]).sample_channel(0, 0, 0);
+    let plan = mask_plan(layer, canvas);
+    if !plan.area.contains(x, y) {
+        return stored(plan.outside);
+    }
+    let reach = photocraft_vector::feather::reach(plan.sv).max(photocraft_vector::feather::reach(plan.sp));
+    let reach = i32::try_from(reach).unwrap_or(i32::MAX);
+    let around =
+        Rect::new(x.saturating_sub(reach), y.saturating_sub(reach), x.saturating_add(reach).saturating_add(1), y.saturating_add(reach).saturating_add(1))
+            .intersect(&plan.area);
+    let px = |r: Rect| u64::from(r.width()) * u64::from(r.height());
+    if px(around) > px(plan.area) / LOCAL_SHARE
+        && let Some(s) = combined_mask(layer, canvas)
+    {
+        return s.sample_channel(x, y, 0);
+    }
+    let values = mask_values(plan.compiled.as_ref(), plan.pixel, around, plan.sv, plan.sp);
+    let at = (y - around.y0) as usize * around.width() as usize + (x - around.x0) as usize;
+    stored(values.get(at).copied().unwrap_or(plan.outside))
+}
+
+fn build_mask_within(layer: &Layer, canvas: Rect, budget: u64) -> Surface {
+    let MaskPlan { compiled, pixel, sv, sp, outside, area } = mask_plan(layer, canvas);
+    let mut s = Surface::with_default(FORMAT, &[outside]);
     if area.is_empty() {
         return s;
     }
@@ -310,11 +373,11 @@ fn mask_values(compiled: Option<&photocraft_vector::CompiledVectorMask>, pixel: 
         Some(vm) => vm.render_sequential(r),
         None => vec![1.0; w * h],
     };
-    gaussian(&mut v, w, h, sv);
+    super::par::nested(|| gaussian(&mut v, w, h, sv));
     if let Some(m) = pixel {
         let mut pm = Vec::new();
         m.values_into(r, &mut pm);
-        gaussian(&mut pm, w, h, sp);
+        super::par::nested(|| gaussian(&mut pm, w, h, sp));
         for (a, b) in v.iter_mut().zip(pm) {
             *a *= b;
         }

@@ -41,6 +41,7 @@ mod crash_guard;
 mod cursor;
 mod gpu_startup;
 mod launch_args;
+mod launch_keys;
 mod launch_profile;
 #[cfg(target_os = "macos")]
 mod mac_window;
@@ -121,6 +122,15 @@ fn automation_workspace_for_profile(
 
 /// The app's name in its default agent folder, `Documents/ArtCraft/Agents/PhotoCraft`.
 const AGENT_APP_NAME: &str = "PhotoCraft";
+
+/// The default agent folder of this launch's profile, as [`automation_workspace`] uses it; `None`
+/// when it can't be had.
+fn agent_default_folder() -> Option<std::path::PathBuf> {
+    match launch_profile::current().root() {
+        Some(root) => profile_root::agent_directory(root).ok(),
+        None => craft::control::agents::default_folder(AGENT_APP_NAME),
+    }
+}
 
 /// [`automation_workspace`] with `default` as the default agent folder (tests use a temporary one).
 fn automation_workspace_in(
@@ -238,6 +248,18 @@ fn attach_log_file(logger: Option<&'static logging::AppLogger>) {
             Ok(path) => log::info!("PhotoCraft {}, log file {}", photocraft_engine::build_info::long_version(), path.display()),
             // Standard error only by now (`attach_dir` gave up on the file); unlike `eprintln!`, never panics.
             Err(e) => log::warn!("no log file: {e}"),
+        }
+    }
+}
+
+/// Configure the user plug-ins folder next to the other settings and reload persisted WebAssembly
+/// plug-ins installed in previous sessions (`Filter › Plug-ins › Install Plug-in…`, #24159).
+fn init_user_plugins() {
+    if let Some(dir) = services::config_dir() {
+        photocraft_engine::plugin_cmds::set_user_dir(Some(dir.join("Plugins")));
+        let report = photocraft_engine::plugin_cmds::load_user_dir();
+        for (file, error) in &report.failed {
+            log::warn!("couldn't reload plug-in {file}: {error}");
         }
     }
 }
@@ -629,6 +651,8 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
 
+    init_user_plugins();
+
     // The primary's one-time work that doesn't need the window runs while the window and the
     // graphics device are created (#20818): opening the settings store (a second read of the
     // file), the brush tips, interface fonts and catalogs. The window's callback takes the store.
@@ -741,6 +765,7 @@ fn main() -> eframe::Result {
     let window_shown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shown_in_hook = window_shown.clone();
     let started_sentinel = sentinel.clone();
+    let crashed_before = previous.crashed().cloned();
     // After primary IPC claim, before entering the window loop. Stable and secondaries do not
     // own a Nightly record. No document names, paths or diagnostic payload is collected.
     let (nightly_session, session_health_warning) = match nightly_session::Session::begin_with_health(
@@ -773,6 +798,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+            gpu_startup::watch_passes(&cc.egui_ctx, &started_sentinel, crashed_before);
             let automation = control.as_ref().map(|(_, _, workspace)| workspace.clone());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
@@ -780,8 +806,15 @@ fn main() -> eframe::Result {
             };
             let settings = settings.and_then(|thread| thread.join().ok()).unwrap_or_else(services::settings_store);
             let interface = settings.0.get().prefs.interface.clone();
-            let mut services = services::native(automation, wake, settings);
+            let mut services = services::native(
+                automation,
+                wake,
+                settings,
+                #[cfg(target_os = "linux")]
+                cc.winit_window().cloned(),
+            );
             services.preset_store = presets;
+            services.scratch_disk_keys_held = launch_keys::ctrl_alt_held(cc);
             #[cfg(target_os = "linux")]
             {
                 use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
@@ -801,10 +834,13 @@ fn main() -> eframe::Result {
             #[cfg(not(target_os = "linux"))]
             let session = Session::new();
             // Before the first pass: the one install of the craft runtime must see every pass from
-            // the first (R71); the app then runs on that context.
-            PhotocraftApp::setup_window_with_preferences(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref(), &interface);
+            // the first (R71); the app then runs on that context. Its window system lists the
+            // connected monitors through winit, so menus and dialogs stay on the monitor that
+            // shows the window and a floating panel's window reopens on a monitor that is still there (#13599).
+            let windows = craft::ui::shell::embed::listed_monitors(cc);
+            PhotocraftApp::setup_window_with_preferences(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref(), &interface, windows);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
-            app.open_suite(&cc.egui_ctx);
+            app.open_suite(&cc.egui_ctx, app_dirs::suite_themes_dir(app_dirs::current()).as_deref());
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
             // Only the title bar's free gap drags the window, never the menus (mac_window.rs).
             #[cfg(target_os = "macos")]
@@ -918,6 +954,8 @@ fn main() -> eframe::Result {
                     craft::automation::agents::AgentLink::new(services::config_dir(), photocraft_engine::build_info::long_version())
                 };
                 app.services.agent_link = Some(link);
+                // Window › Agent works through the same link (`photocraft_automation::in_app`).
+                app.services.agent_tools = Some(services::agent_tools());
             }
 
             #[cfg(target_os = "macos")]
@@ -939,13 +977,18 @@ fn main() -> eframe::Result {
             app.services.cursor_pos = cursor::service(cc);
             // The physical primary button: it ends a floating document window's OS move by its title bar (#16415).
             app.services.primary_down = cursor::primary_down_service();
+            // Ctrl (Cmd on macOS) held in that move reverses Enable Floating Document Window Docking (#26018).
+            app.services.command_down = Some(Box::new(|| {
+                use craft::window::system::{SystemWindows, WindowSystem as _};
+                SystemWindows.command_held()
+            }));
             // The custom title bar's undecorated window must stay borderless, or its caption and
             // border offset the content and the pointer on some Windows systems (#2246).
             app.services.window_frame = window_frame::service(cc, integrated_frame);
             // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
             app.services.save_window = Some(Box::new(ui_state::save_window));
-            // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
-            // precise crosshair for painting tools while it is toggled on (#1758).
+            // Caps Lock state: the canvas shows the precise crosshair for painting tools while it is
+            // toggled on (#1758).
             app.services.caps_lock = caps_lock::service(cc);
             // Tablet pressure/tilt/eraser (winit drops them) into the stylus feed, and on native Wayland the pen's
             // moves and presses into the window's input. It starts here, not before the event loop: AppKit's shared
@@ -1494,7 +1537,8 @@ mod tests {
     /// have a trailing newline or CRLF (a Windows checkout), so it is trimmed, as every reader does.
     #[test]
     fn the_flatpak_manifests_pin_the_craft_i18n_rev() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let root = std::path::Path::new(&manifest_dir).join("../..");
         let rev = std::fs::read_to_string(root.join("craft-i18n.rev")).unwrap();
         let rev = rev.trim();
         assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "craft-i18n.rev holds one full SHA: {rev:?}");

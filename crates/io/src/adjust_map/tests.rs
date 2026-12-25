@@ -59,6 +59,41 @@ fn pencil_curves_read_and_write_the_map_form() {
     assert_eq!(write(&a)[0].1, block);
 }
 
+#[test]
+fn point_curves_write_the_extra_section_photoshop_does() {
+    // `curv` of the corpus file photoshop/adjustments/rgb16/curves-per-channel.psd: red and blue
+    // curves in the legacy lists, repeated after `Crv ` (version 4) with their channel index.
+    let reference: &[u8] = &[
+        0, 0, 1, 0, 0, 0, 10, 0, 3, 0, 20, 0, 0, 0, 150, 0, 128, 0, 255, 0, 255, 0, 3, 0, 0, 0, 0, 0, 100, 0, 128, 0, 230, 0, 255, 67, 114, 118, 32, 0, 4, 0,
+        0, 0, 2, 0, 1, 0, 3, 0, 20, 0, 0, 0, 150, 0, 128, 0, 255, 0, 255, 0, 3, 0, 3, 0, 0, 0, 0, 0, 100, 0, 128, 0, 230, 0, 255,
+    ];
+    let extra_at = |d: &[u8]| d.windows(4).position(|w| w == b"Crv ");
+    // Channel index -> point record (count and points) of the extra section.
+    let records = |d: &[u8]| {
+        let mut at = extra_at(d).expect("no `Crv ` section") + 4;
+        assert_eq!(&d[at..at + 2], [0, 4], "extra section version");
+        let n = u32::from_be_bytes(d[at + 2..at + 6].try_into().unwrap());
+        at += 6;
+        let mut out = std::collections::BTreeMap::new();
+        for _ in 0..n {
+            let channel = u16::from_be_bytes([d[at], d[at + 1]]);
+            let len = 2 + 4 * usize::from(u16::from_be_bytes([d[at + 2], d[at + 3]]));
+            out.insert(channel, d[at + 2..at + 2 + len].to_vec());
+            at += 2 + len;
+        }
+        out
+    };
+    let ours = &write(&parse(b"curv", reference, None, Channels::Rgb))[0].1;
+    let (theirs, ours_records) = (records(reference), records(ours));
+    for (channel, record) in &theirs {
+        assert_eq!(ours_records.get(channel), Some(record), "channel {channel}");
+    }
+    // Every curve in the legacy lists is in the extra section too, and the block still reads back.
+    let legacy = u32::from_be_bytes(ours[3..7].try_into().unwrap());
+    assert_eq!(ours_records.keys().map(|&c| 1u32 << c).sum::<u32>(), legacy);
+    assert_eq!(write(&parse(b"curv", ours, None, Channels::Rgb))[0].1, *ours);
+}
+
 /// A two-stop `grdm` (version 1) whose stops are the colour structures `a` and `b`.
 fn grdm_with(a: (u16, [u16; 4]), b: (u16, [u16; 4])) -> Vec<u8> {
     let mut v = write_gradient_map(&[(0.0, [0.0; 3]), (1.0, [1.0; 3])], false, false);
@@ -218,6 +253,7 @@ fn roundtrips() {
     rt(Adjustment::ColorBalance { shadows: [0.0; 3], midtones: [100.0, 0.0, 0.0], highlights: [0.0; 3], preserve_luminosity: false });
     rt(Adjustment::BlackWhite { weights: [40.0, 60.0, 40.0, 60.0, 20.0, 80.0], tint: None });
     rt(Adjustment::BlackWhite { weights: [-200.0, 300.0, 0.0, 10.0, 90.0, 30.0], tint: Some([0.9, 0.7, 0.5]) });
+    rt(Adjustment::BlackWhite { weights: [50000.0, -50000.0, 32767.0, -32768.0, 1e6, -1e6], tint: None });
     let q = |v: u16| f32::from(v) / 65535.0;
     rt(Adjustment::PhotoFilter { color: [q(60000), q(30000), q(0)], density: 0.25, preserve_luminosity: true });
     rt(Adjustment::PhotoFilter { color: [q(0), q(40000), q(65535)], density: 1.0, preserve_luminosity: false });
@@ -717,8 +753,9 @@ fn vdesc(d: Descriptor) -> Vec<u8> {
 /// is written back; Use Legacy on writes no key, the layout of older files, and reads back on.
 #[test]
 fn vibrance_use_legacy_key() {
+    // The reference's key order: `useLegacy` before the values (#28978).
     let current =
-        vdesc(Descriptor::new("null").with("vibrance", Value::Integer(40)).with("Strt", Value::Integer(-20)).with("useLegacy", Value::Boolean(false)));
+        vdesc(Descriptor::new("null").with("useLegacy", Value::Boolean(false)).with("vibrance", Value::Integer(40)).with("Strt", Value::Integer(-20)));
     let adj = Adjustment::Vibrance { vibrance: 40.0, saturation: -20.0, temperature: 0.0, tint: 0.0, use_legacy: false };
     assert_eq!(parse(b"vibA", &current, None, Channels::Rgb), adj);
     assert_eq!(write(&adj), vec![(*b"vibA", current)]);
@@ -745,13 +782,14 @@ fn vibrance_golden_block() {
         parse(b"vibA", &only, None, Channels::Rgb),
         Adjustment::Vibrance { vibrance: 0.0, saturation: 10.0, temperature: 0.0, tint: 0.0, use_legacy: true }
     );
-    // #18836: a `vibA` that carries temperature and tint reads both, and the writer puts them back.
+    // #18836: a `vibA` that carries temperature and tint reads both, and the writer puts them back, first, as the
+    // reference orders them (#28978).
     let warm = vdesc(
         Descriptor::new("null")
-            .with("vibrance", Value::Integer(20))
-            .with("Strt", Value::Integer(-5))
             .with("temperature", Value::Integer(60))
-            .with("tint", Value::Integer(-40)),
+            .with("tint", Value::Integer(-40))
+            .with("vibrance", Value::Integer(20))
+            .with("Strt", Value::Integer(-5)),
     );
     let adj = Adjustment::Vibrance { vibrance: 20.0, saturation: -5.0, temperature: 60.0, tint: -40.0, use_legacy: true };
     assert_eq!(parse(b"vibA", &warm, None, Channels::Rgb), adj);
@@ -1035,4 +1073,18 @@ fn hue2_keeps_the_hidden_set() {
     let back = parse(b"hue2", &bytes, None, Channels::Rgb);
     assert_eq!(back, defaults);
     assert_eq!(write(&back)[0].1, bytes);
+}
+
+/// A finite weight too large for `f32` reads as the bound, with its sign, not as a missing field that falls back to the
+/// default weight (CodeRabbit on #26447).
+#[test]
+fn black_white_weights_beyond_f32_read_as_the_bound() {
+    let mut desc = craft_psd::descriptor::Descriptor::new("null");
+    for (i, key) in BW_KEYS.iter().enumerate() {
+        let huge = if i % 2 == 0 { 1e300 } else { -1e300 };
+        desc = desc.with(key, craft_psd::descriptor::Value::Double(huge));
+    }
+    let bytes = craft_psd::descriptor::VersionedDescriptor::new(desc).to_bytes();
+    let Some(Adjustment::BlackWhite { weights, .. }) = parse_black_white(&bytes) else { panic!("a Black & White block") };
+    assert_eq!(weights, [1e6, -1e6, 1e6, -1e6, 1e6, -1e6]);
 }

@@ -1,6 +1,7 @@
 use super::{CustomShape, Deserialize, Document, EngineError, LayerContent, LayerId, Path, Result, Serialize, Session, Value, bad, json, str_or};
 use crate::preset_store::PresetStoreExt;
-use photocraft_doc::vector::PathOp;
+use crate::presets::PresetsExt;
+use photocraft_doc::vector::{PathOp, Subpath};
 
 // ------------------------------------------------------------------ Define Brush / Custom Shape
 
@@ -56,12 +57,15 @@ pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(defined)
 }
 
-/// The path Define Custom Shape uses: `"work"`, a saved path name, else the work path, the
-/// active shape layer or the active layer's vector mask. Never the last saved path (#14285).
+/// The path Define Custom Shape uses: `"work"`, `"layer"` (the active shape layer's path or the
+/// active layer's vector mask), a saved path name, else the work path, the active shape layer or
+/// the active layer's vector mask. Never the last saved path (#14285).
 pub(crate) fn current_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Option<Path> {
     let ok = |p: &Path| !p.subpaths.is_empty();
     match spec {
         Some("work") => return doc.work_path.clone().filter(ok),
+        // A saved path may be named "layer" too: it is the one meant where the active layer has no path (#14285).
+        Some("layer") if layer_path(doc, active).is_some() => return layer_path(doc, active).cloned(),
         Some(name) => return doc.paths.iter().find(|n| n.name == name).map(|n| n.path.clone()).filter(ok),
         None => {}
     }
@@ -139,8 +143,9 @@ pub fn custom_shape_name(typed: &str) -> Option<String> {
 /// targeted path combined with the active layer's shape or vector mask.
 pub fn custom_shape_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Result<Path> {
     let path = current_path(doc, active, spec).ok_or_else(|| bad("edit.defineCustomShape", "no such path"))?;
-    // A targeted path is stored together with the active shape layer's path or vector mask.
-    Ok(plain_outlines(match spec.and(layer_path(doc, active)) {
+    // A targeted work or saved path is stored together with the active shape layer's path or
+    // vector mask; `"layer"` already names that layer's own path.
+    Ok(plain_outlines(match spec.filter(|s| *s != "layer").and(layer_path(doc, active)) {
         Some(layer) => with_layer_path(layer, path).ok_or_else(|| {
             bad(
                 "edit.defineCustomShape",
@@ -175,24 +180,28 @@ fn refusal(path: &Path) -> Option<ShapeRefusal> {
     {
         return None;
     }
-    // Every flattened point on one line (or one point): nothing is enclosed. Not the signed area, which cancels for a
-    // self-crossing outline like a bow tie that does cover pixels (CodeRabbit on #16238).
-    let lines = photocraft_vector::flatten_path(path, 0.05);
-    let mut pts: Vec<(f64, f64)> = lines.iter().flat_map(|l| l.pts.iter().copied()).collect();
-    // A curve flattened to one piece keeps only its end points, so the handles that shape each segment count too: a path
-    // whose anchors are on a line but whose handles bulge encloses area (CodeRabbit on #16238).
-    for sp in &path.subpaths {
-        let n = sp.knots.len();
-        let segments = if sp.closed { n } else { n.saturating_sub(1) };
-        for i in 0..segments {
-            let (from, to) = (&sp.knots[i], &sp.knots[(i + 1) % n]);
-            pts.extend([(from.out_ctrl.x, from.out_ctrl.y), (to.in_ctrl.x, to.in_ctrl.y)]);
-        }
-    }
-    let Some(&p0) = pts.first() else { return Some(ShapeRefusal::Empty) };
-    if pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+    if path.subpaths.iter().flat_map(|sp| &sp.knots).any(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().any(|p| !p.x.is_finite() || !p.y.is_finite())) {
         return Some(ShapeRefusal::Empty);
     }
+    // Each subpath is judged on its own: two separate straight lines enclose nothing, though their points together are
+    // not on one line (#23968).
+    let lines = photocraft_vector::flatten_path(path, 0.05);
+    path.subpaths.iter().zip(&lines).all(|(sp, line)| encloses_nothing(sp, &line.pts)).then_some(ShapeRefusal::Empty)
+}
+
+/// Whether a subpath, flattened to `flat`, has every point on one line (or one point): nothing is enclosed. Not the
+/// signed area, which cancels for a self-crossing outline like a bow tie that does cover pixels (CodeRabbit on #16238).
+fn encloses_nothing(sp: &Subpath, flat: &[(f64, f64)]) -> bool {
+    let mut pts = flat.to_vec();
+    // A curve flattened to one piece keeps only its end points, so the handles that shape each segment count too: a path
+    // whose anchors are on a line but whose handles bulge encloses area (CodeRabbit on #16238).
+    let n = sp.knots.len();
+    let segments = if sp.closed { n } else { n.saturating_sub(1) };
+    for i in 0..segments {
+        let (from, to) = (&sp.knots[i], &sp.knots[(i + 1) % n]);
+        pts.extend([(from.out_ctrl.x, from.out_ctrl.y), (to.in_ctrl.x, to.in_ctrl.y)]);
+    }
+    let Some(&p0) = pts.first() else { return true };
     let far = pts.iter().copied().max_by(|a, b| ((a.0 - p0.0).hypot(a.1 - p0.1)).total_cmp(&((b.0 - p0.0).hypot(b.1 - p0.1)))).unwrap_or(p0);
     let len = (far.0 - p0.0).hypot(far.1 - p0.1);
     let off_line =
@@ -200,7 +209,7 @@ fn refusal(path: &Path) -> Option<ShapeRefusal> {
     // Collinear to floating-point noise only: a few dozen units in the last place of the largest coordinate, which
     // grows with the coordinates, not with the length of the line: a thin rectangle has area and is stored, however narrow and however long.
     let magnitude = pts.iter().fold(0.0_f64, |m, p| m.max(p.0.abs()).max(p.1.abs()));
-    (off_line <= 64.0 * f64::EPSILON * (1.0 + magnitude)).then_some(ShapeRefusal::Empty)
+    off_line <= 64.0 * f64::EPSILON * (1.0 + magnitude)
 }
 
 /// What Define Custom Shape would refuse for the path it would store on the active document (the menu checks this
@@ -524,14 +533,17 @@ mod outlines {
 
 // ------------------------------------------------------------------ presets
 
-/// Libraries the Preset Manager edits (patterns export as `.pat` with `pattern.export`).
-const PRESET_KINDS: [&str; 3] = ["brushes", "customShapes", "patterns"];
+/// Libraries the Preset Manager edits (patterns export as `.pat` with `pattern.export`). The dialog
+/// offers Contours and Tools; the other kinds stay for scripts.
+const PRESET_KINDS: [&str; 5] = ["contours", "tools", "brushes", "customShapes", "patterns"];
 
 fn preset_names(s: &Session, kind: &str) -> Option<Vec<String>> {
     Some(match kind {
         "brushes" => s.tools.presets.iter().map(|b| b.name.clone()).collect(),
         "customShapes" => s.edit_state.custom_shapes.iter().map(|c| c.name.clone()).collect(),
         "patterns" => s.patterns.items.iter().map(|p| p.name.clone()).collect(),
+        "contours" => crate::contour_lib_cmds::manager_names(s),
+        "tools" => s.presets().tool_presets.iter().map(|t| t.name.clone()).collect(),
         _ => return None,
     })
 }
@@ -570,6 +582,8 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
                 // preset follows, a renamed built-in is the user's preset now (and persists as one).
                 "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| crate::brush_preset_cmds::rename_at(s, i, &new, cmd))?,
                 "patterns" => s.patterns.items[i].name = new,
+                "contours" => crate::contour_lib_cmds::manager_rename(s, i, &new, cmd)?,
+                "tools" => crate::presets::tools::manager_rename(s, i, &new, cmd)?,
                 _ => s.edit_state.custom_shapes[i].name = new,
             }
         }
@@ -579,6 +593,8 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
                 crate::preset_store::forget_deleted_preset(s);
             }),
             "patterns" => drop(s.patterns.items.remove(i)),
+            "contours" => crate::contour_lib_cmds::manager_delete(s, i, cmd)?,
+            "tools" => crate::presets::tools::manager_delete(s, i, cmd)?,
             _ => drop(s.edit_state.custom_shapes.remove(i)),
         },
         "move" => {
@@ -586,6 +602,8 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
             match kind.as_str() {
                 "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| crate::move_item(std::sync::Arc::make_mut(&mut *s.tools.presets), i, to)),
                 "patterns" => crate::move_item(&mut s.patterns.items, i, to),
+                "contours" => crate::contour_lib_cmds::manager_move(s, i, to, cmd).map(|_| Some(to))?,
+                "tools" => crate::presets::tools::manager_move(s, i, to, cmd).map(|_| Some(to))?,
                 _ => crate::move_item(&mut s.edit_state.custom_shapes, i, to),
             };
         }
@@ -609,6 +627,10 @@ pub struct PresetFile {
 }
 
 pub const PRESET_FORMAT: &str = "photocraft-presets";
+
+#[cfg(test)]
+#[path = "preset_manager_types_tests.rs"]
+mod preset_manager_types_tests;
 
 #[cfg(test)]
 #[path = "define_custom_shape_name_tests.rs"]

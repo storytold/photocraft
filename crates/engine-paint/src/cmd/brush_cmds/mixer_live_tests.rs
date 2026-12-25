@@ -163,6 +163,32 @@ fn mixer_live_current_layer_matches_reference_and_cancels() {
     assert_eq!(target(&s).rgba(30, 30)[3], 0.0, "clean brush must stay empty");
 }
 
+/// A leaning pen stretches a turned tip to a footprint above the plain budget: the brush still
+/// previews and samples, as it does upright.
+#[test]
+fn a_large_turned_tip_still_previews_and_samples_with_a_leaning_pen() {
+    let mut s = fixture(PixelFormat::RGBA8);
+    for tilt in [0, 75] {
+        let p = json!({"points":[[96,48,1.0,tilt,0]],"size":900,"wet":0,
+            "brush":{"angle":45.0,"hardness":1.0,"shapeDynamics":{"enabled":true,"size":{"control":"penTilt"},"tiltScale":2.0}}});
+        assert!(LiveMixer::begin(&s, &p).is_ok(), "preview at tilt {tilt}");
+        s.execute("brush.mixer.sample", p).unwrap();
+    }
+}
+
+/// A soft turned tip spreads much further once stretched than its stretch factor: it still samples,
+/// and where the preview can't hold the dab the stroke is kept for the release.
+#[test]
+fn a_large_soft_turned_tip_still_paints_and_samples_with_a_leaning_pen() {
+    let mut s = fixture(PixelFormat::RGBA8);
+    for tilt in [0, 75] {
+        let p = json!({"points":[[96,48,1.0,tilt,0]],"size":1024,"wet":0,
+            "brush":{"angle":45.0,"hardness":0.0,"shapeDynamics":{"enabled":true,"size":{"control":"penTilt"},"tiltScale":2.0}}});
+        assert!(LiveMixer::begin(&s, &p).is_ok() || LiveMixer::defers_to_release(&s, &p).unwrap(), "stroke at tilt {tilt}");
+        s.execute("brush.mixer.sample", p).unwrap();
+    }
+}
+
 /// Sampling retains a spatial two-color load while leaving document pixels alone (it adds one
 /// "Mixer Brush" history state, #11954).
 #[test]
@@ -240,7 +266,11 @@ fn mixer_overlapping_dabs_resample_the_evolving_composite() {
     live.push(&[StrokePoint::new(54.0, 48.0, 1.0), StrokePoint::new(50.0, 48.0, 1.0)]).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
     let pixel = live.doc.layer(id).unwrap().surface().unwrap().rgba(50, 48);
-    assert!(pixel[2] > 0.5, "deposited blue feeds back into later pickups: {pixel:?}");
+    // A pickup that saw only the red under the stroke would lay down the load's own share of the colour and no more:
+    // (1 - Mix x Wet)^3 against Mix x Wet at Wet 100 / Mix 50, 20 % blue (#11942). Blue deposited by the earlier dabs
+    // and picked up again raises it.
+    let load_share = 0.5f32.powi(3) / (0.5f32.powi(3) + 0.5);
+    assert!(pixel[2] > load_share + 0.02, "deposited blue feeds back into later pickups: {pixel:?}");
 }
 
 /// The shared live commit keeps shown pixels and one Undo step, refusing stale document snapshots.

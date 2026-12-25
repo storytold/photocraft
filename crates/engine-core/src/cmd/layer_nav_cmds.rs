@@ -18,24 +18,34 @@ fn has_layers(s: &Session) -> std::result::Result<(), String> {
 /// The Layers panel's rows, top to bottom: each group before its children, collapsed groups
 /// without them.
 pub fn panel_rows(doc: &Document) -> Vec<LayerId> {
-    fn rec(layers: &[Layer], out: &mut Vec<LayerId>) {
+    rows(doc, false)
+}
+
+/// [`panel_rows`] with the children of collapsed groups too: the rows a filtered panel can list, which opens every group
+/// to show a match inside it.
+pub fn rows_with_closed_groups(doc: &Document) -> Vec<LayerId> {
+    rows(doc, true)
+}
+
+fn rows(doc: &Document, closed_too: bool) -> Vec<LayerId> {
+    fn rec(layers: &[Layer], closed_too: bool, out: &mut Vec<LayerId>) {
         for l in layers.iter().rev() {
             out.push(l.id);
             if let LayerContent::Group(g) = &l.content
-                && g.expanded
+                && (g.expanded || closed_too)
             {
-                rec(&g.children, out);
+                rec(&g.children, closed_too, out);
             }
         }
     }
     let mut out = Vec::new();
-    rec(&doc.layers, &mut out);
+    rec(&doc.layers, closed_too, &mut out);
     out
 }
 
 /// Where `id` is in `rows`; a layer inside a collapsed group counts as that group's row (the
 /// nearest enclosing one that has a row).
-fn row_of(doc: &Document, rows: &[LayerId], id: LayerId) -> Option<usize> {
+pub fn row_of(doc: &Document, rows: &[LayerId], id: LayerId) -> Option<usize> {
     let path = doc.path_of(id)?;
     (1..=path.len()).rev().find_map(|n| doc.layer_at(&path[..n]).and_then(|l| rows.iter().position(|r| *r == l.id)))
 }
@@ -49,8 +59,7 @@ enum Step {
 }
 
 /// Selects (or with `add`, adds to the selection) the row `step` away from the active layer.
-/// Selecting wraps around from the top row to the bottom one and back (#17631); adding stops at
-/// the top or bottom row.
+/// Both operations wrap at the ends. Adding stops once every panel row is selected.
 fn navigate(s: &mut Session, step: Step, add: bool) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let rows = panel_rows(&st.doc);
@@ -59,24 +68,32 @@ fn navigate(s: &mut Session, step: Step, add: bool) -> Result<Value> {
     let target = match (step, current) {
         (Step::Top, _) | (Step::Above, None) => 0,
         (Step::Bottom, _) | (Step::Below, None) => last,
-        (Step::Above, Some(0)) if !add => last,
-        (Step::Below, Some(i)) if i == last && !add => 0,
-        (Step::Above, Some(i)) => i.saturating_sub(1),
-        (Step::Below, Some(i)) => (i + 1).min(last),
+        (Step::Above, Some(0)) => last,
+        (Step::Below, Some(i)) if i == last => 0,
+        (Step::Above, Some(i)) => i - 1,
+        (Step::Below, Some(i)) => i + 1,
     };
     let id = rows.get(target).copied().ok_or_else(|| EngineError::Other("no layer there".into()))?;
     if add {
-        let mut sel = st.selected_layers().to_vec();
-        if !sel.contains(&id) {
-            sel.push(id);
+        let selected = st.selected_layers();
+        // A collapsed group can hide selected children, so the count alone isn't enough.
+        let full = selected.len() >= rows.len() && {
+            let ids: std::collections::HashSet<_> = selected.iter().copied().collect();
+            rows.iter().all(|row| ids.contains(row))
+        };
+        if !full {
+            let mut sel = selected.to_vec();
+            if !sel.contains(&id) {
+                sel.push(id);
+            }
+            let anchor = st.layer_anchor;
+            set_selection(s, sel, Some(id), anchor)?;
         }
-        let anchor = st.layer_anchor;
-        set_selection(s, sel, Some(id), anchor)?;
     } else {
         s.select_layer(id)?;
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    Ok(json!({"layer": id.0, "selected": st.selected_layers().iter().map(|l| l.0).collect::<Vec<_>>()}))
+    Ok(json!({"layer": st.active_layer.map(|l| l.0), "selected": st.selected_layers().iter().map(|l| l.0).collect::<Vec<_>>()}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -223,3 +240,7 @@ mod tests {
 #[cfg(test)]
 #[path = "layer_select_wrap_tests.rs"]
 mod layer_select_wrap_tests;
+
+#[cfg(test)]
+#[path = "layer_add_selection_wrap_tests.rs"]
+mod layer_add_selection_wrap_tests;

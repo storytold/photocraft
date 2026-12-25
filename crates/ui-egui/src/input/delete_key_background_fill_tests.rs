@@ -117,7 +117,7 @@ fn delete_opens_fill_on_content_aware_over_remembered_values() {
 fn edit_fill_on_the_background_keeps_its_opening_values() {
     let mut app = app_with_background_selection();
     crate::fill_ui::open(&mut app);
-    assert_eq!(fill_fields(&app).text("contents"), Some("foreground"));
+    assert_eq!(fill_fields(&app).text("contents"), Some("contentAware"), "the default Contents (#14642)");
 
     let mut app = app_with_background_selection();
     remember_another_fill(&app);
@@ -201,7 +201,7 @@ fn background_without_selection_or_with_a_channel_target_keeps_its_existing_key_
     assert_eq!(delete_key_command(&white_background(), "edit.clear".into()), "layer.delete");
     let mut app = app_with_background_selection();
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear");
+    assert_eq!(delete_key_command(&app, "edit.clear".into()), "layer.delete");
     app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     app.run("channel.new", json!({"name": "Alpha", "fill": "selection"})).unwrap();
     assert!(matches!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Alpha(_)));

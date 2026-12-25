@@ -116,7 +116,8 @@ fn create_honours_explicit_transparency_stops() {
             p[k] = v.clone();
         }
         s.execute(CREATE, p).unwrap();
-        let Fill::Gradient { opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient fill") };
+        // The stops as the editors show them: the rendered ones hold the Smooth method's baked curve (#27126).
+        let Fill::Gradient { opacity_stops, .. } = source_view(&active_fill(&s)) else { panic!("not a gradient fill") };
         assert_eq!(opacity_stops, vec![(0.0, 0.65), (1.0, 0.0)], "{extra}");
     }
 }
@@ -172,6 +173,81 @@ fn locked_gradient_fill_rejects_content_edits_without_history() {
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(active_fill(&s), original, "undo restores the fill after {command}");
         assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+}
+
+#[test]
+fn pixel_locked_gradient_preset_selection_refuses_before_tool_or_history_changes() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        let before_doc = s.active().unwrap().doc.clone();
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        let result = s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]}));
+        assert!(matches!(&result, Err(EngineError::Other(message)) if message.contains("locked")), "depth {depth}: {result:?}");
+        assert_eq!(s.active().unwrap().doc, before_doc, "depth {depth}: rejected preset changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history, "depth {depth}: rejected preset added history");
+        assert_eq!(s.execute("gradient.presets.list", json!({})).unwrap()["current"], before_tool, "depth {depth}: rejected preset changed the tool gradient");
+    }
+}
+
+#[test]
+fn unlocked_gradient_preset_selection_records_one_history_state_in_both_branches() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        let before_fill = active_fill(&s);
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+
+        assert_ne!(active_fill(&s), before_fill, "depth {depth}: preset did not change the fill");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history + 1, "depth {depth}: selection must record one state");
+        assert_ne!(s.execute("gradient.presets.list", json!({})).unwrap()["current"], before_tool, "depth {depth}: tool gradient did not change");
+    }
+}
+
+#[test]
+fn locked_gradient_preset_tool_only_selection_does_not_edit_the_layer() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        let before_doc = s.active().unwrap().doc.clone();
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        s.execute("gradient.presets.select", json!({"applyToLayer": false, "stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+
+        assert_eq!(s.active().unwrap().doc, before_doc, "depth {depth}: tool-only pick changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history, "depth {depth}: tool-only pick added history");
+        assert_ne!(
+            s.execute("gradient.presets.list", json!({})).unwrap()["current"],
+            before_tool,
+            "depth {depth}: tool-only pick did not change the tool gradient"
+        );
+    }
+}
+
+#[test]
+fn lock_all_gradient_preset_selection_is_tool_only_in_both_branches() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        let before_doc = s.active().unwrap().doc.clone();
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+
+        assert_eq!(s.active().unwrap().doc, before_doc, "depth {depth}: Lock All pick changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history, "depth {depth}: Lock All pick added history");
+        assert_ne!(s.execute("gradient.presets.list", json!({})).unwrap()["current"], before_tool, "depth {depth}: Lock All pick did not stay tool-only");
     }
 }
 
@@ -317,6 +393,9 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 480, "height": 320})).unwrap();
             s.execute(CREATE, json!({"from": from, "to": to, "style": style})).unwrap();
+            // Where create put the handles: an Angle drag's points snap to their pixel centres (#13061).
+            let made = s.execute(GET, json!({})).unwrap();
+            let (from, to) = (pt(&made, "from"), pt(&made, "to"));
             // End dragged almost onto the start: below 1 % on this larger canvas.
             let g = s.execute(SET, json!({"to": short})).unwrap();
             assert!((g["scale"].as_f64().unwrap() - 1.0).abs() < 1e-3, "{style}: {g}");
@@ -328,6 +407,7 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 480, "height": 320})).unwrap();
             s.execute(CREATE, json!({"from": from, "to": to, "style": style})).unwrap();
+            let to = pt(&s.execute(GET, json!({})).unwrap(), "to");
             let g = s.execute(SET, json!({"from": short_start})).unwrap();
             assert!(close(pt(&g, "to"), to), "{style}: end moved: {g}");
         }
