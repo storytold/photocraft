@@ -22,6 +22,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_doc::ColorIndicates;
 use serde_json::{Map, Value, json};
 
@@ -103,8 +104,8 @@ pub fn fields(app: &PhotocraftApp, channel: &Value) -> Option<DialogFields> {
 }
 
 /// The New Channel values: Channel Options' for a channel still to be made (the next "Alpha N"
-/// name, Masked Areas, red at 50%), or `None` without a document. OK runs `channel.new`, or `select.saveSelection`
-/// when [`open_save_selection`] opened the dialog.
+/// name, Masked Areas, red at 50%; the framework opens the values confirmed last over them), or `None` without a
+/// document. OK runs `channel.new`, or `select.saveSelection` when [`open_save_selection`] opened the dialog.
 pub fn new_channel_fields(app: &PhotocraftApp) -> Option<DialogFields> {
     let doc = &app.session.active()?.doc;
     let name = photocraft_engine::channel_cmds::next_alpha_name(doc, "Alpha");
@@ -146,8 +147,8 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     }
     let ink = kind == Kind::Spot;
     let mut color = Param::new("color", tl!("Color:"), ParamKind::color(Some([1.0, 0.0, 0.0])));
-    // New Spot keeps its ink; the others' default follows the document.
-    if !ink {
+    // New Spot keeps its ink and New Channel its overlay colour (#27561); the others show the channel they edit.
+    if !matches!(kind, Kind::New | Kind::Spot) {
         color = color.not_remembered();
     }
     rows.push(color);
@@ -265,7 +266,25 @@ pub fn new_spot_params(f: &DialogFields) -> Value {
     Value::Object(p)
 }
 
-/// OK: runs the dialog's command; New Spot Channel remembers its ink once the channel is made.
+/// Where the framework loads New Channel's remembered values from when it opens.
+fn new_channel_memory() -> SaveKey {
+    SaveKey::named(params::memory_scope(NEW_CHANNEL))
+}
+
+/// Keeps the confirmed Color Indicates, colour and opacity for the next new channel (#27561).
+fn remember_for_new_channel(ctx: &egui::Context, confirmed: &DialogFields) {
+    let kept = ["indicates", "color", "opacity"].into_iter().filter_map(|key| Some((key, confirmed.get(key)?.clone())));
+    set_saved_value(ctx, &new_channel_memory(), Some(DialogFields::from_pairs(kept)));
+}
+
+/// The `channel.new` params of a plain click on Create new channel: the settings confirmed last in New Channel or in
+/// an alpha channel's options, none before the first (#27561).
+pub(crate) fn last_new_channel_params(ctx: &egui::Context) -> Value {
+    saved_value::<Option<DialogFields>>(ctx, &new_channel_memory()).map_or_else(|| json!({}), |kept| params(&kept, &Value::Null))
+}
+
+/// OK: runs the dialog's command; New Spot Channel remembers its ink once the channel is made, New Channel and an
+/// alpha channel's options what the next new channel gets.
 pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let captured = params::captured(app, &result.key);
     let channel = captured.get("channel").cloned().unwrap_or(Value::Null);
@@ -289,7 +308,12 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
                 return;
             }
         }
-        app.run(captured.get("command").and_then(Value::as_str).unwrap_or(&result.key), command)
+        let done = app.run(captured.get("command").and_then(Value::as_str).unwrap_or(&result.key), command);
+        let alpha = channel.is_u64() && result.fields.text("indicates") != Some("spot");
+        if done.is_ok() && (result.key == NEW_CHANNEL || alpha) {
+            remember_for_new_channel(ctx, &result.fields);
+        }
+        done
     };
     if let Err(e) = outcome {
         crate::dialogs::alerts::report_error(app, e);
