@@ -143,6 +143,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(delete_layer_prompt::PREF)
     } else if prompt.tag_as::<delete_layer_comp_prompt::DeleteComp>().is_some() {
         Some(delete_layer_comp_prompt::PREF)
+    } else if prompt.tag_as::<super::delete_character_styles_prompt::DeleteStyles>().is_some() {
+        Some(super::delete_character_styles_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
         Some(live_shape_prompt::PREF)
     } else if prompt.tag_as::<video_transform_prompt::VideoTransform>().is_some() {
