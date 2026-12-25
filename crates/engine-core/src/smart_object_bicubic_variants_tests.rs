@@ -277,3 +277,130 @@ fn a_smart_objects_linked_mask_follows_its_whole_pixel_box() {
         assert!(i > 0.9 && o < 0.05, "the mask is {i} on the object's edge pixel {inside:?} and {o} next to it at {outside:?}");
     }
 }
+
+/// [`smart_lined`] with a linked mask, a filter mask and a vector mask on the object's edge, scaled onto a whole-pixel box.
+fn masked_on_a_whole_pixel_box() -> Session {
+    let mut s = smart_lined("rgb", 8);
+    s.edit("Masks", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(100, 75, 300, 225), &[1.0]);
+        let LayerContent::Smart(sm) = &mut layer.content else { panic!("a smart object") };
+        sm.filter_mask = Some(mask.clone());
+        layer.mask = Some(mask);
+        let path = photocraft_doc::Path {
+            subpaths: vec![photocraft_doc::Subpath::polygon(&[(100.0, 75.0), (300.0, 75.0), (300.0, 225.0), (100.0, 225.0)])],
+            ..Default::default()
+        };
+        layer.vector_mask = Some(photocraft_doc::VectorMask::new(path));
+        Ok(())
+    })
+    .unwrap();
+    prefer(&mut s, Pref::BicubicSmoother);
+    s.execute("edit.transform", json!({"matrix": [0.555, 0, 0, 0.555, 20.3, 20.3]})).unwrap();
+    s
+}
+
+/// The layer mask, filter mask and vector mask each cover the object's pixels and nothing next to them.
+fn assert_masks_on_the_object(s: &Session, what: &str) {
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let LayerContent::Smart(sm) = &layer.content else { panic!("a smart object") };
+    let pixels = layer.surface().unwrap();
+    let b = pixels.content_bounds();
+    let vector = &layer.vector_mask.as_ref().unwrap().path;
+    let (x0, y0, x1, y1) = vector.control_bounds().unwrap();
+    let (x, y) = ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+    for mask in [&layer.mask.as_ref().unwrap().surface, &sm.filter_mask.as_ref().unwrap().surface] {
+        for (inside, outside) in [((b.x0, y), (b.x0 - 1, y)), ((b.x1 - 1, y), (b.x1, y)), ((x, b.y0), (x, b.y0 - 1)), ((x, b.y1 - 1), (x, b.y1))] {
+            let (i, o) = (mask.pixel(inside.0, inside.1)[0], mask.pixel(outside.0, outside.1)[0]);
+            // The edge falls between the two pixels. A mask resampled again is softer than a fresh one.
+            assert!(i > 0.6 && o < 0.4, "{what}: the mask is {i} at {inside:?} and {o} at {outside:?}");
+        }
+    }
+    // The path is exact: within the pixel rounding of the object's box.
+    for (got, want) in [(x0, b.x0), (y0, b.y0), (x1, b.x1), (y1, b.y1)] {
+        assert!((got - f64::from(want)).abs() <= 0.5, "{what}: the vector mask is at {got}, the pixels at {want}");
+    }
+}
+
+fn vector_box(s: &Session) -> [f64; 4] {
+    let st = s.active().unwrap();
+    let (x0, y0, x1, y1) = st.doc.layer(st.active_layer.unwrap()).unwrap().vector_mask.as_ref().unwrap().path.control_bounds().unwrap();
+    [x0, y0, x1, y1]
+}
+
+/// The vector mask's box where the object's exact placement puts its source rect.
+fn assert_vector_mask_on_the_exact_placement(s: &Session, what: &str) {
+    let st = s.active().unwrap();
+    let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+    let b = crate::smart_cmds::source_box(&st.doc, sm).unwrap();
+    let h = crate::smart_cmds::placement(sm);
+    let corners = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])].map(|(x, y)| h.apply(x, y));
+    let want = [
+        corners.iter().map(|p| p.0).fold(f64::MAX, f64::min),
+        corners.iter().map(|p| p.1).fold(f64::MAX, f64::min),
+        corners.iter().map(|p| p.0).fold(f64::MIN, f64::max),
+        corners.iter().map(|p| p.1).fold(f64::MIN, f64::max),
+    ];
+    let got = vector_box(s);
+    assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "{what}: the vector mask is {got:?}, the placement {want:?}");
+}
+
+/// An object that leaves its whole-pixel box for an exact draw takes its masks with it.
+#[test]
+fn masks_leave_a_whole_pixel_box_with_the_object() {
+    let mut s = masked_on_a_whole_pixel_box();
+    assert_masks_on_the_object(&s, "the first draw");
+    for (method, step) in [
+        (Pref::Bicubic, json!({"scaleX": 200, "scaleY": 200})),
+        (Pref::BicubicSmoother, json!({"rotate": 30})),
+        (Pref::BicubicSmoother, json!({"matrix": [1, 0, 0.36397, 1, -54.6, 0]})),
+        // Back to 100 %.
+        (Pref::BicubicSmoother, json!({"scaleX": 100.0 / 0.555, "scaleY": 100.0 / 0.555})),
+    ] {
+        prefer(&mut s, method);
+        s.execute("edit.transform", step.clone()).unwrap();
+        assert_vector_mask_on_the_exact_placement(&s, &step.to_string());
+        assert!(s.undo());
+    }
+    prefer(&mut s, Pref::BicubicSmoother);
+    s.execute("layer.smartObjects.resetTransform", json!({})).unwrap();
+    assert_vector_mask_on_the_exact_placement(&s, "Reset Transform");
+}
+
+/// Drawn anew with another method where it is, by a move or by a method of its own, the object takes its masks along.
+#[test]
+fn masks_follow_a_redraw_with_another_method() {
+    let mut s = masked_on_a_whole_pixel_box();
+    prefer(&mut s, Pref::Bicubic);
+    s.execute("layer.translate", json!({"dx": 10, "dy": 0})).unwrap();
+    assert_vector_mask_on_the_exact_placement(&s, "a move by command");
+    prefer(&mut s, Pref::BicubicSmoother);
+    s.execute("layer.translate", json!({"dx": -10, "dy": 0})).unwrap();
+    assert_masks_on_the_object(&s, "a move back");
+    s.execute("layer.smartObjects.setInterpolation", json!({"interpolation": "bicubic"})).unwrap();
+    assert_vector_mask_on_the_exact_placement(&s, "setInterpolation");
+}
+
+/// An object that can't be drawn anew keeps its pixels, moved by the transform, and so do its masks.
+#[test]
+fn masks_follow_the_cached_pixels_when_the_redraw_fails() {
+    let mut s = masked_on_a_whole_pixel_box();
+    s.edit("Unsupported filter", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: "filter.doesNotExist".into(),
+            params: json!({}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        Ok(())
+    })
+    .unwrap();
+    let [x0, y0, x1, y1] = vector_box(&s);
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 1, 0]})).unwrap();
+    let got = vector_box(&s);
+    assert!(got.iter().zip([x0 + 1.0, y0, x1 + 1.0, y1]).all(|(g, w)| (g - w).abs() < 1e-9), "{got:?}");
+}

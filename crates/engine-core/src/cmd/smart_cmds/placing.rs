@@ -130,6 +130,11 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
     let mut drawn = Vec::new();
     for id in stale {
         let Some(mut l) = doc.layer(id).cloned() else { continue };
+        // The move shifted its masks along. The new method can draw it in another box, which they move onto too; the
+        // copy that holds them is kept only when the object is drawn.
+        if crate::transform_cmds::follow_redraw(doc, &mut l, preference).is_err() {
+            continue;
+        }
         if let LayerContent::Smart(sm) = &mut l.content {
             sm.drawn_interpolation = Some(preference);
         }
@@ -237,11 +242,8 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
-        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            sm.warp = None;
-        }
-        crate::transform_cmds::transform_by_map(doc, id, &rel, None, Interp::Bicubic)?;
-        // Required, not best-effort: `transform_by_map` re-renders too, but falls back to the old
+        crate::transform_cmds::reset_by_map(doc, id, &rel)?;
+        // Required, not best-effort: `reset_by_map` re-renders too, but falls back to the old
         // pixels when that isn't possible. `Session::edit` runs this on a copy, so an `Err` here
         // records no step and leaves the document exactly as it was. The state is unchanged since
         // that render, so the guarded refresh answers from the stack cache rather than placing the

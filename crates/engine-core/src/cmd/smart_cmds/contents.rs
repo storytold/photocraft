@@ -761,6 +761,11 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
+            // Its masks move onto the box the preference of now draws it in, read while it still says how it was drawn.
+            let mut l = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
+            let method = smart(doc, id)?.interpolation.unwrap_or(preference);
+            crate::transform_cmds::follow_redraw(doc, &mut l, method)?;
+            *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = l;
             let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
             if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
