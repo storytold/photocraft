@@ -338,10 +338,27 @@ fn dab_flows(preset: &BrushPreset, pressure: f32) -> Vec<f32> {
     dabs.iter().map(|d| d.alpha).collect()
 }
 
-/// Exports and imports `p`, and checks that every dab keeps its flow, from the first one on.
+/// Exports and imports `p`, and checks that every dab keeps its flow, from the first one on, and that
+/// picking it sets the same tool settings.
 fn assert_flow_survives(p: &BrushPreset) -> AbrExport {
     let out = export(std::slice::from_ref(p));
     let back = read_abr(&out.bytes, "g").unwrap();
+    assert_eq!(back.presets[0].captures, p.captures, "{}", p.name);
+    let tool = BrushSettings {
+        mode: photocraft_color::BlendMode::Multiply,
+        opacity: 0.5,
+        flow: 0.7,
+        pressure_size: true,
+        pressure_opacity: true,
+        ..Default::default()
+    };
+    let settings = |p: &BrushPreset| {
+        let b = p.picked_over(&tool);
+        (b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity)
+    };
+    if !p.captures.tool_settings {
+        assert_eq!(settings(&back.presets[0]), settings(p), "{}", p.name);
+    }
     for pressure in [1.0, 0.5, 0.0] {
         let (before, after) = (dab_flows(p, pressure), dab_flows(&back.presets[0], pressure));
         let first = (before[0], after[0]);
@@ -363,7 +380,8 @@ fn faint_built_ins_keep_their_flow_through_a_file() {
         let p = photocraft_paint::presets::find(&presets, name).unwrap();
         assert!(dab_flows(p, 1.0)[0] < 1.0, "{name} is faint");
         let out = assert_flow_survives(p);
-        assert!(out.warnings.iter().any(|w| w.contains("curves") && w.contains(name)), "{:?}", out.warnings);
+        // The curve went into the file as a Flow, so it is not reported lost.
+        assert!(!out.warnings.iter().any(|w| w.contains("curves")), "{:?}", out.warnings);
     }
 }
 
@@ -375,6 +393,20 @@ fn a_faint_flow_keeps_its_minimum_and_never_rounds_to_nothing() {
     let flat = Dynamic { curve: ResponseCurve::new(&[[0.0, 0.0], [1.0, 0.0]]), ..dynamic(Control::Fade, 0.0, 0.002) };
     let back = read_abr(&export(&[with_flow("Faintest", flat)]).bytes, "g").unwrap();
     assert!(dab_flows(&back.presets[0], 1.0)[0] > 0.0);
+}
+
+/// A preset without tool settings never applies its stored Flow, so that must not weaken the strength
+/// in the file.
+#[test]
+fn a_flow_the_preset_never_applies_is_left_out_of_its_strength() {
+    let flat = Dynamic { curve: ResponseCurve::new(&[[0.0, 0.0], [1.0, 0.0]]), ..dynamic(Control::Fade, 0.0, 0.1) };
+    let pressure = Dynamic { curve: ResponseCurve::new(&[[0.0, 0.0], [1.0, 0.5]]), ..dynamic(Control::PenPressure, 0.25, 0.2) };
+    for flow in [flat, pressure] {
+        let mut p = with_flow("Saved", flow);
+        p.brush.flow = 0.5;
+        p.captures.tool_settings = false;
+        assert_flow_survives(&p);
+    }
 }
 
 /// Any other curve changes neither the Flow nor what the preset captures.
