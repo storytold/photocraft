@@ -69,6 +69,10 @@ mod opening_zoom_ladder_tests;
 #[path = "hand_scroll_all_windows_tests.rs"]
 mod hand_scroll_all_windows_tests;
 
+#[cfg(test)]
+#[path = "hand_glide_own_document_tests.rs"]
+mod hand_glide_own_document_tests;
+
 /// Adds the time since `started` (ms), spent on `part` of this pass's picture, to `total`: what a Properties-panel drag
 /// step costs (`adjust_preview::live_drawn`).
 fn picture_cost(ctx: &egui::Context, total: &mut Option<f64>, part: &'static str, started: f64) {
