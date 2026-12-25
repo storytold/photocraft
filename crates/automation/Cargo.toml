@@ -39,8 +39,9 @@ cap-std = "4"
 clap = { workspace = true }
 # The framework through its facade: the control channel's handshake (`craft::automation::security`),
 # the agent settings, the ArtCraft Launcher's switch and the connection file (`craft::automation::agents`),
-# and the in-app agent's tool trait and bridge (`craft::agent`, `in_app`).
-craft = { workspace = true, features = ["agent", "automation-agents", "control-agents"] }
+# the in-app agent's tool trait and bridge (`craft::agent`, `in_app`),
+# and owner-only file creation on Windows (`craft::platform::owner_only`).
+craft = { workspace = true, features = ["agent", "automation-agents", "control-agents", "platform"] }
 # The in-app agent's tool thread reports what it could not do (`in_app`).
 log = { workspace = true }
 

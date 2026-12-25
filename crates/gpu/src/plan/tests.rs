@@ -57,6 +57,19 @@ fn clarity_and_dehaze_is_composited_on_the_cpu() {
 }
 
 #[test]
+fn a_light_layer_is_composited_on_the_cpu() {
+    // Its Contrast, Highlights, Shadows and Whites need the tones of the whole image (#6543).
+    let light = |exposure| Adjustment::Light { exposure, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 };
+    let mut doc = Document::new("light", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("light", LayerContent::Adjustment(light(1.0))));
+    assert!(plan(&doc).unwrap_err().0.contains("Light"));
+    assert!(!adjustment_on_gpu(&light(1.0), ColorMode::Rgb));
+    // All at 0 change nothing, and nothing keeps the document off the GPU.
+    doc.layers[0].content = LayerContent::Adjustment(light(0.0));
+    assert!(plan(&doc).is_ok());
+}
+
+#[test]
 fn raw_develop_layers_fall_back_to_the_cpu() {
     // The planner has no RAW Develop kernel (#1755): lowering it as the identity would hide the layer's look.
     let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
