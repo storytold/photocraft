@@ -67,7 +67,10 @@ pub(crate) fn fps_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
     let Some(v) = p.get("fps").filter(|v| !v.is_null()) else { return Ok(None) };
     v.as_f64()
         .filter(|f| f.is_finite() && *f > 0.0 && *f <= f64::from(MAX_FPS))
-        .map(|f| Some(f as f32))
+        .map(|f| f as f32)
+        // A rate too small for `f32` becomes 0, which is no rate.
+        .filter(|f| *f > 0.0)
+        .map(Some)
         .ok_or_else(|| bad(cmd, format!("`fps` must be a number above 0 and at most {MAX_FPS}, got {v}")))
 }
 
@@ -106,10 +109,11 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(fps) = fps {
             // A new rate keeps the length in seconds, so the frame count follows it (#32231); a
             // `duration` in the same call is that count, and an unusable stored rate has no length.
-            if duration.is_none() && t.fps.is_finite() && t.fps > 0.0 {
+            if duration.is_none() && fps != t.fps && t.fps.is_finite() && t.fps > 0.0 {
                 let frames = (t.duration as f64 * f64::from(fps) / f64::from(t.fps)).round();
                 let d = (frames as usize).clamp(1, MAX_DURATION);
-                if t.work_end >= t.duration {
+                // Only a work area over the whole timeline follows; a narrowed one keeps its frames.
+                if t.work_start == 0 && t.work_end >= t.duration {
                     t.work_end = d;
                 }
                 t.duration = d;
@@ -292,7 +296,14 @@ mod tests {
         s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
         s.execute("timeline.create", json!({"duration": 24, "fps": 24.0})).unwrap();
         let before = snapshot(&s);
-        for p in [json!({"duration": 0}), json!({"duration": u64::MAX}), json!({"fps": 0.0}), json!({"fps": -1.0}), json!({"fps": 30.0, "duration": 0})] {
+        for p in [
+            json!({"duration": 0}),
+            json!({"duration": u64::MAX}),
+            json!({"fps": 0.0}),
+            json!({"fps": -1.0}),
+            json!({"fps": 1e-50}),
+            json!({"fps": 30.0, "duration": 0}),
+        ] {
             let e = s.execute("timeline.setProps", p.clone()).expect_err(&format!("{p} must be rejected"));
             assert!(matches!(e, EngineError::BadParams { .. }), "{p}: {e}");
             assert_eq!(snapshot(&s), before, "{p}: nothing changes");
