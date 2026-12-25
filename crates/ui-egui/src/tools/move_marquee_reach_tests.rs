@@ -64,7 +64,7 @@ fn other_zooms_keep_their_box() {
 #[test]
 fn the_size_shown_is_the_travel_and_two_pixels() {
     let size_at = |zoom: f32, start: [f64; 2], end: [f64; 2]| {
-        let r = LayerBox { start, end, add: false, move_auto_select: true, clear_on_empty: false }.reach(zoom);
+        let r = LayerBox { start, end, add: false, move_auto_select: true, clear_on_empty: false, before: None }.reach(zoom);
         (r.width(), r.height())
     };
     let size = |start, end| size_at(1.0, start, end);
