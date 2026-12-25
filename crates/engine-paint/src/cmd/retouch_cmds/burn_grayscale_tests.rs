@@ -4,7 +4,7 @@
 
 use super::LiveDab;
 use crate::Session;
-use photocraft_algo::retouch::{ToneRange, dodge_burn, dodge_burn_by_luma, single_channel_midtones};
+use photocraft_algo::retouch::{ToneRange, dodge_burn, dodge_burn_by_luma, single_channel_burn_above_measured, single_channel_midtones};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -112,7 +112,11 @@ pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let cases = [
         (json!({"range": "shadows"}), rgb_curve(0.5, ToneRange::Shadows, burn, true)),
         (json!({"range": "highlights"}), rgb_curve(0.5, ToneRange::Highlights, burn, true)),
-        (json!({"exposure": 100}), mid(1.0, true)),
+        // Burn above the measured Exposure grows from the measured curve, never lighter than it.
+        (
+            json!({"exposure": 100}),
+            if burn { GREYS.iter().map(|&g| single_channel_burn_above_measured(f32::from(g) / 255.0, 1.0) * 255.0).collect() } else { mid(1.0, true) },
+        ),
         (json!({"exposure": 49}), mid(0.49, true)),
         (json!({"protectTones": false}), mid(0.5, false)),
     ];
@@ -214,6 +218,47 @@ fn burn_in_rgb_does_not_take_the_grayscale_curve() {
 #[test]
 fn burn_keeps_the_rgb_curve_where_the_reference_was_not_measured() {
     keeps_rgb_curve_where_not_measured("paint.burn", true);
+}
+
+#[test]
+fn burn_above_the_measured_exposure_is_never_lighter_than_at_it() {
+    // Every grey, on the layer and on a mask: more Exposure never leaves a grey lighter than 50 %.
+    for mask in [false, true] {
+        let extra = |e: u32| if mask { json!({"target": "mask", "exposure": e}) } else { json!({"exposure": e}) };
+        let click = |e: u32| {
+            let mut s = if mask { masked(8) } else { doc("gray", 8) };
+            click_each(&mut s, "paint.burn", &extra(e))
+        };
+        let at_50 = click(50);
+        for e in [51, 60, 75, 100] {
+            let more = click(e);
+            assert!(more.iter().zip(&at_50).all(|(m, h)| m <= h), "mask {mask}, {e} %: {more:?} against {at_50:?}");
+        }
+        let full = click(100);
+        assert!(full.iter().zip(&at_50).take(5).all(|(f, h)| f < h), "mask {mask}: 100 % darkens the greys below white: {full:?} against {at_50:?}");
+    }
+}
+
+#[test]
+fn a_held_airbrush_burn_in_grayscale_keeps_darkening_past_the_first_dab() {
+    let held = |holds: usize, exposure: u32, mask: bool| {
+        let mut s = if mask { masked(8) } else { doc("gray", 8) };
+        s.execute("tools.setBrush", json!({"buildUp": true})).unwrap();
+        let (x, y) = (SIDE / 2, SIDE / 2);
+        let points: Vec<Value> = (0..=holds).map(|k| json!([x, y, 1.0, 0.0, 0.0, 0.0, k as f64 * 100.0])).collect();
+        let mut p = json!({"points": points, "size": 40, "hardness": 100, "exposure": exposure});
+        if mask {
+            p["target"] = json!("mask");
+        }
+        s.execute("paint.burn", p).unwrap();
+        read(&s, &if mask { json!({"target": "mask"}) } else { json!({}) }, x, y)
+    };
+    for mask in [false, true] {
+        // The first band is grey 32.
+        let (first, held_long, full) = (held(0, 50, mask), held(400, 50, mask), held(0, 100, mask));
+        assert!(held_long < first, "mask {mask}: the hold darkens past the first dab: {first} -> {held_long}");
+        assert_eq!(held_long, full, "mask {mask}: a long hold ends at the 100 % dab: {held_long} against {full}");
+    }
 }
 
 #[test]

@@ -165,6 +165,26 @@ pub fn single_channel_midtones(v: f32, burn: bool) -> f32 {
     if burn { v - 0.236 * v * (1.0 - v).powf(1.15) } else { v + 0.094 * v.powf(0.2) * (1.0 - v) }
 }
 
+/// The Exposure the single-channel Midtones curves ([`single_channel_midtones`]) were measured at.
+pub const SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
+
+/// Burn of one grey value `v` (0..1) in a Grayscale document or on a layer mask at an Exposure `e`
+/// above [`SINGLE_CHANNEL_EXPOSURE`], with Protect Tones on and the Midtones range. Only 50 % was
+/// measured there, so the burn of [`single_channel_midtones`] grows linearly with Exposure, and the
+/// RGB curve ([`dodge_burn`]) still bounds the result where it burns more: every Exposure above
+/// 50 % leaves a grey at least as dark as 50 % does, and 100 % darkens most. Black and white stay put and values
+/// outside 0..1 are returned as they are.
+#[inline]
+pub fn single_channel_burn_above_measured(v: f32, e: f32) -> f32 {
+    if !(v > 0.0 && v < 1.0) {
+        return v;
+    }
+    let e = e.clamp(SINGLE_CHANNEL_EXPOSURE, 1.0);
+    let at_measured = single_channel_midtones(v, true);
+    let scaled = v - (v - at_measured) * (e / SINGLE_CHANNEL_EXPOSURE);
+    scaled.min(dodge_burn([v; 3], e, ToneRange::Midtones, true, true)[0]).max(0.0)
+}
+
 /// HSV-style saturation (chroma / max) of an RGB triple.
 #[inline]
 pub fn saturation(c: [f32; 3]) -> f32 {

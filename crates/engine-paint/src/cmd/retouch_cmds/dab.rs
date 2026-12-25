@@ -8,8 +8,8 @@ use super::{
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain,
-    sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
+    SINGLE_CHANNEL_EXPOSURE, SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, local_blur3x3, local_sharpen3x3, luma,
+    single_channel_burn_above_measured, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -315,21 +315,32 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
 }
 
 /// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
-/// other exposures keep the RGB curve.
-const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
+/// other exposures keep the RGB curve, except that Burn above it never leaves a grey lighter than
+/// 50 % does.
+const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = SINGLE_CHANNEL_EXPOSURE;
 
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
+
+/// Whether the Midtones Burn of `fmt` with Protect Tones has the reference's own single-channel
+/// curve (an 8-bit Grayscale document), for a layer's pixels or its layer mask.
+fn measured_single_channel_surface(fmt: PixelFormat, range: ToneRange, protect: bool) -> bool {
+    protect && range == ToneRange::Midtones && fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8
+}
 
 /// How far a held tone stroke may take a pixel, from its original colour ([`tone_stroke`]).
 type ToneLimit = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send>;
 
 /// What one Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of Burn's held airbrush
 /// build-up (#12665). At 100 % the measured-exposure curves of [`DabTool::effect`] don't apply, so
-/// this is the curve that effect itself uses there.
-fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool) -> ToneLimit {
-    if fmt.sample == SampleType::F32 {
+/// this is the curve that effect itself uses there. `single` is the layer's pixels or its layer
+/// mask, where an 8-bit Grayscale Midtones Burn with Protect Tones has its own curve: its 100 % is
+/// darker than the measured 50 % one, so the hold keeps darkening past the first dab.
+fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool, single: bool) -> ToneLimit {
+    if single && measured_single_channel_surface(fmt, range, protect) {
+        Box::new(move |c| c.map(|v| single_channel_burn_above_measured(v, 1.0)))
+    } else if fmt.sample == SampleType::F32 {
         Box::new(move |c| dodge_burn_float(c, 1.0, range, true, protect))
     } else {
         Box::new(move |c| dodge_burn(c, 1.0, range, true, protect))
@@ -538,17 +549,25 @@ impl DabTool {
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         let limit = match *self {
-            Self::Tone { burn: true, range, protect, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect)),
+            Self::Tone { burn: true, range, protect, single, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect, single)),
             _ => None,
         };
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
-            // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
-            // single-channel targets weren't measured and keep the RGB curve.
+            // (#12675, #12689). Other depths, ranges, Protect Tones off and the other
+            // single-channel targets weren't measured and keep the RGB curve, and so do the other
+            // exposures, except Burn above 50 % (next arm).
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
                 tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_midtones(v, burn)))
+            }
+            // Burn above the measured Exposure: the RGB curve there leaves dark greys lighter than
+            // the 50 % curve does, so the burn of the measured curve grows with Exposure instead.
+            Self::Tone { burn: true, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
+                if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && exposure > MEASURED_SINGLE_CHANNEL_EXPOSURE + 1e-4 =>
+            {
+                tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_burn_above_measured(v, exposure)))
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
