@@ -174,8 +174,8 @@ fn starting_values_match_the_reference() {
     assert_eq!(adj("invert"), Adjustment::Invert);
     assert_eq!(adj("posterize"), Adjustment::Posterize { levels: 4 });
     assert!(matches!(adj("threshold"), Adjustment::Threshold { level } if close(level * 255.0, 128.0)));
-    let Adjustment::GradientMap { stops, reverse, dither, .. } = adj("gradientMap") else { panic!() };
-    assert_eq!((stops.first().map(|s| s.1), stops.last().map(|s| s.1), reverse, dither), (Some([0.0; 3]), Some([1.0; 3]), false, false));
+    let Adjustment::GradientMap { source: Some(source), reverse, dither, .. } = adj("gradientMap") else { panic!() };
+    assert_eq!((source.stops, source.method.as_str(), reverse, dither), (vec![(0.0, [0.0; 3]), (1.0, [1.0; 3])], "smooth", false, false));
 }
 
 #[test]
