@@ -2077,8 +2077,9 @@ fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-fn name_param(p: &Value, cmd: &str) -> Result<String> {
-    p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, "missing `name`"))
+/// The `name` param as given, spaces around it included (#28232). A missing or blank one is refused.
+fn name_param<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
+    p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))
 }
 
 /// Replace the preset of that name, or append it at the end of the list.
@@ -2101,7 +2102,7 @@ fn library_pattern_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<Str
 
 fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.save";
-    let name = name_param(p, cmd)?;
+    let name = name_param(p, cmd)?.to_string();
     let mut brush = match p.get("brush").filter(|v| v.is_object()) {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
@@ -2389,7 +2390,7 @@ fn define_from_selection_with_renderer_budget(
     preparation_bytes: u64,
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
-    let name = name_param(p, "brush.defineFromSelection")?;
+    let name = name_param(p, "brush.defineFromSelection")?.trim().to_string();
     let (mut brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
     brush.tip_name = Some(name.clone());
     // Defining a tip adds a preset, even when its name already exists.

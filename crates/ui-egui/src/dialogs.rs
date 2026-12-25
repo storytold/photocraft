@@ -1195,6 +1195,8 @@ mod new_brush_empty_name_tests;
 #[cfg(test)]
 mod new_brush_name_counter_tests;
 #[cfg(test)]
+mod new_brush_name_spaces_tests;
+#[cfg(test)]
 mod new_brush_sampled_name_tests;
 pub mod new_doc_ui;
 #[cfg(test)]

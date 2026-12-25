@@ -105,12 +105,17 @@ pub fn occurrence_param(p: &Value, k: &str, cmd: &str) -> Result<usize> {
     }
 }
 
-/// The preset the name param `k` and the occurrence param `nth_key` address. A name some preset has as given is
-/// looked up as it is, because a preset's name may start or end with a space (an imported one); any other is trimmed.
+/// The name `given` addresses a preset by: as given when a preset has it, because a preset's name may start or end
+/// with a space (an imported or typed one, #28232); any other is trimmed.
+fn stored_name<'a>(presets: &[BrushPreset], given: &'a str) -> &'a str {
+    if index_of(presets, given).is_some() { given } else { given.trim() }
+}
+
+/// The preset the name param `k` and the occurrence param `nth_key` address.
 pub fn addressed(s: &Session, p: &Value, k: &str, nth_key: &str, cmd: &str) -> Result<usize> {
     let missing = || bad(cmd, format!("missing `{k}`"));
     let given = p.get(k).and_then(Value::as_str).ok_or_else(missing)?;
-    let name = if index_of(&s.tools.presets, given).is_some() { given } else { given.trim() };
+    let name = stored_name(&s.tools.presets, given);
     if name.is_empty() {
         return Err(missing());
     }

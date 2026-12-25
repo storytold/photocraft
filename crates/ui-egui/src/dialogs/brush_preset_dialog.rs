@@ -116,7 +116,7 @@ fn without_numbers(preset: &str, size: f32) -> &str {
 
 /// Whether `name` is one of `names`, as presets compare names.
 fn taken<'a>(names: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
-    names.into_iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+    names.into_iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
 /// Whether the dialog offers Include Color with `tool` (#28229). The reference application has it for the Brush, the
@@ -235,8 +235,9 @@ fn on(f: &DialogFields, key: &str) -> bool {
     f.bool(key).unwrap_or(false)
 }
 
+/// The typed name, spaces around it included (#28232); empty for one of only spaces.
 fn name(f: &DialogFields) -> &str {
-    f.text("name").unwrap_or("").trim()
+    f.text("name").filter(|n| !n.trim().is_empty()).unwrap_or("")
 }
 
 /// Why OK is refused, if it is.

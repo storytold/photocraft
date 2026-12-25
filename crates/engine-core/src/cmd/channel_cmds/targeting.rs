@@ -788,10 +788,8 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(list(s));
     }
     // The Quick Mask row shares the composite target; naming it makes it the active one again (#28363).
-    let quick_mask = s
-        .active()
-        .filter(|st| st.doc.quick_mask.is_some())
-        .is_some_and(|st| p.get("channel").and_then(|v| parse_ref(v, &st.doc)) == Some(ChanRef::QuickMask));
+    let quick_mask =
+        s.active().filter(|st| st.doc.quick_mask.is_some()).is_some_and(|st| p.get("channel").and_then(|v| parse_ref(v, &st.doc)) == Some(ChanRef::QuickMask));
     if quick_mask && !extend {
         if let Some(st) = s.active_mut() {
             st.channel_view.activate_quick_mask();
