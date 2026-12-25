@@ -175,7 +175,8 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
 const LOAD_BLANK_VIDEO_SELECTION: &str = "ui.loadBlankVideoSelection";
 
 /// The commands a click on a layer's thumbnail makes.
-fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerPart, mods: Mods, actions: &mut Vec<Action>) {
+fn thumb_click_actions(st: &photocraft_engine::DocState, id: LayerId, part: LayerPart, mods: Mods, actions: &mut Vec<Action>) {
+    let doc = &st.doc;
     let Some(l) = doc.layer(id) else { return };
     let m = egui_mods(mods);
     if mods.cmd || mods.ctrl {
@@ -183,6 +184,7 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
         // Ctrl+click on its name does (#20363). With Shift or Alt it keeps loading nothing (not measured).
         if part == LayerPart::Pixels && l.artboard().is_some() {
             if !mods.shift && !mods.alt {
+                target_composite(st, &SelectionChange::Toggle(id), actions);
                 actions.push(("layer.select".into(), json!({"layer": id.0, "mode": "toggle"})));
             }
             return;
@@ -212,19 +214,22 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
         actions.push(cmd);
     } else if part == LayerPart::Pixels && m.alt && !m.shift {
         // Alt-click the layer thumbnail: fit the layer on screen, as Photoshop does.
+        target_composite(st, &SelectionChange::Set(vec![id]), actions);
         actions.push(("layer.select".into(), json!({"layer": id.0, "mode": "replace"})));
         actions.push(("view.fitLayersOnScreen".into(), Value::Null));
     }
 }
 
-fn add_frame_content_selection(frame: Option<&Layer>, selection: &[LayerId], actions: &mut Vec<Action>) {
+fn add_frame_content_selection(st: &photocraft_engine::DocState, frame: Option<&Layer>, selection: &[LayerId], actions: &mut Vec<Action>) {
     if let Some(frame) = frame.filter(|layer| layer.frame.is_some())
         && let Some(child) = frame.children().and_then(|children| children.first())
     {
         let mut selected = selection.to_vec();
         selected.extend([frame.id, child.id].into_iter().filter(|candidate| !selection.contains(candidate)));
         if selected.len() != selection.len() {
-            selection_actions(SelectionChange::Set(selected), selection, actions);
+            let change = SelectionChange::Set(selected);
+            target_composite(st, &change, actions);
+            selection_actions(change, selection, actions);
         }
     }
 }
@@ -243,6 +248,8 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
     let filter_index = |id: &LayerId, row: usize| layers_tree::filter_index(&doc, id, row);
     match event {
         LayersEvent::Select(select) => {
+            // Before the select, so a click on a mask thumbnail targets its mask from the composite.
+            target_composite_on_click(st, &select, actions);
             match &select.row {
                 Some(LayerRowKey::Filters(id, row)) => {
                     let index = row.and_then(|r| filter_index(id, r));
@@ -290,7 +297,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             actions.push(("layer.setEffectsExpanded".into(), json!({"layer": layer.0, "expanded": open, "all": all})));
         }
         LayersEvent::ThumbClick { layer: id, part: LayerPart::FrameContent, mods, .. } if (mods.cmd || mods.ctrl) && !mods.shift && !mods.alt => {
-            add_frame_content_selection(layer(&id), selection, actions);
+            add_frame_content_selection(st, layer(&id), selection, actions);
         }
         LayersEvent::Rename { row: LayerRowKey::Layer(layer), text, .. } => {
             actions.push(("layer.renameLayer".into(), json!({"layer": layer.0, "name": text})));
@@ -300,10 +307,10 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         // rows selected it keeps doing nothing.
         LayersEvent::ThumbClick { layer: id, part: LayerPart::VectorMask, mods, .. } if mods.alt && !(mods.cmd || mods.ctrl) => {
             if selection.len() <= 1 {
-                map_event(app, ctx, LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![id]), Some(LayerPart::VectorMask))), actions);
+                map_event(app, ctx, LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![id]), Some(LayerPart::VectorMask)).by_click()), actions);
             }
         }
-        LayersEvent::ThumbClick { layer: id, part, mods, .. } => thumb_click_actions(&doc, id, part, mods, actions),
+        LayersEvent::ThumbClick { layer: id, part, mods, .. } => thumb_click_actions(st, id, part, mods, actions),
         LayersEvent::MaskLink { layer: id, part, linked, .. } => {
             let prefix = if part == LayerPart::VectorMask { "layer.vectorMask" } else { "layer.layerMask" };
             actions.push((format!("{prefix}.linked"), json!({"layer": id.0, "linked": linked})));
@@ -473,6 +480,55 @@ fn end_mask_view(app: &PhotocraftApp, l: &Layer, actions: &mut Vec<Action>) {
     }
 }
 
+/// [`target_composite`] for a row's select event: a primary-button click only. Keys, a right-click, a marquee and the
+/// filter bar keep the channel (not measured).
+fn target_composite_on_click(st: &photocraft_engine::DocState, select: &LayerSelect<LayerId>, actions: &mut Vec<Action>) {
+    if !select.click {
+        return;
+    }
+    // A plain click on a frame's content names the frame, but selects its child.
+    let child = match &select.change {
+        SelectionChange::Set(ids) if ids.len() == 1 && select.part == Some(LayerPart::FrameContent) && select.mods == Mods::default() => {
+            st.doc.layer(ids[0]).filter(|l| l.frame.is_some()).and_then(|l| l.children()).and_then(|children| children.first())
+        }
+        _ => None,
+    };
+    match child {
+        Some(child) => target_composite(st, &SelectionChange::Set(vec![child.id]), actions),
+        None => target_composite(st, &select.change, actions),
+    }
+}
+
+/// Targets the composite when a click that makes this selection leaves the active channel ([`click_targets_composite`]).
+fn target_composite(st: &photocraft_engine::DocState, change: &SelectionChange<LayerId>, actions: &mut Vec<Action>) {
+    if click_targets_composite(st, change) {
+        actions.push(("channel.target".into(), json!({"channel": "composite"})));
+    }
+}
+
+/// Whether a click that makes this selection takes the target off a single colour or alpha channel, so the next edit
+/// reaches the whole layer (#29031). The same selection again leaves an alpha channel, but keeps a colour channel.
+/// Quick Mask and Multichannel documents, and clearing the selection, keep the channel (not measured).
+fn click_targets_composite(st: &photocraft_engine::DocState, change: &SelectionChange<LayerId>) -> bool {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    if st.doc.quick_mask.is_some() || st.doc.mode == photocraft_color::ColorMode::Multichannel {
+        return false;
+    }
+    let alpha = match st.channel_view.target {
+        ChannelTarget::Alpha(_) => true,
+        ChannelTarget::Color(_) => false,
+        _ => return false,
+    };
+    let selected = st.selected_layers();
+    match change {
+        // The panel lists a range from its anchor to its lead, not in document order: compare the members.
+        SelectionChange::Set(ids) if !ids.is_empty() => alpha || ids.len() != selected.len() || !ids.iter().all(|id| selected.contains(id)),
+        // Ctrl+click on the only selected layer leaves it selected.
+        SelectionChange::Toggle(id) => alpha || selected != [*id],
+        _ => false,
+    }
+}
+
 /// A click that selected `l` alone: the thumbnail it landed on becomes the target, as the old
 /// thumbnail clicks did; a frame's click picks the frame tool target.
 fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: Option<LayerPart>, actions: &mut Vec<Action>) {
@@ -521,6 +577,22 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         None if !was_active => actions.push(("ui.maskTarget".into(), json!(false))),
         None => {}
     }
+}
+
+pub(crate) const CONTENT_OPTIONS: &str = "layer.layerContentOptions";
+
+/// Whether a double-click on the active layer's thumbnail and its Edit Adjustment… can open its content: always but
+/// during a crop. The menu entry for the same command is greyed for more layers (#27151, #27154, #27155).
+pub(crate) fn opens_content(app: &PhotocraftApp) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| !matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_)))
+        && !crate::perspective_crop_ui::blocks_menu(app, CONTENT_OPTIONS)
+        && !crate::crop_ui::blocks(app, CONTENT_OPTIONS)
+}
+
+/// Whether Edit Adjustment… in a row's menu is live: as [`opens_content`], but an open transform box greys it with the
+/// Layer menu (#27896). The double-click applies the box first.
+pub(crate) fn edits_adjustment(app: &PhotocraftApp) -> bool {
+    app.ui.transform.is_none() && opens_content(app)
 }
 
 /// A double click or Enter that isn't a rename.
@@ -578,7 +650,7 @@ fn activate(
                     return;
                 }
                 ActivateOn::Thumbnail(LayerPart::Pixels) if l.frame.is_none() => match &l.content {
-                    LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Shape(_) => "layer.layerContentOptions",
+                    LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Shape(_) => CONTENT_OPTIONS,
                     LayerContent::Smart(_) => "layer.smartObjects.editContents",
                     LayerContent::Text(_) => "type.editText",
                     _ => "layer.layerStyle.blendingOptions",
@@ -594,6 +666,9 @@ fn activate(
             if crate::menus::is_enabled_after_transform(app, command) {
                 // Null params: run like the menu item, dialog included.
                 actions.push((command.into(), Value::Null));
+            } else if command == CONTENT_OPTIONS && opens_content(app) {
+                // Its menu entry is greyed for more layers than this double-click (#27151, #27154, #27155).
+                actions.push((CONTENT_OPTIONS.into(), Value::Null));
             }
         }
         LayerRowKey::Effects(id, index) => {

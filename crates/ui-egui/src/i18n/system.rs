@@ -1,7 +1,7 @@
 //! The system language and number format, read through the framework's craft-i18n.
 
 use super::Lang;
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
 use super::lang_from_tag;
 
 /// Resolve Auto against the current registry: the framework reads the system's language
@@ -11,15 +11,32 @@ pub fn system_lang() -> Lang {
     {
         TEST_SYSTEM_TAGS.with(|tags| resolve(&tags.borrow()))
     }
-    #[cfg(not(test))]
+    // The web can leave out a registered language for want of a font (`super::offered`), which the
+    // framework doesn't know: the browser's next language is then tried.
+    #[cfg(all(not(test), target_arch = "wasm32"))]
+    {
+        static BROWSER_TAGS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| sys_locale::get_locales().take(64).collect());
+        resolve(&BROWSER_TAGS)
+    }
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
     {
         let i18n = super::framework_i18n();
         Lang::from_code(i18n.code(i18n.system_lang())).unwrap_or(Lang::EN)
     }
 }
 
-/// Tests resolve their own tag list so they do not depend on the developer's locale.
-#[cfg(test)]
+/// Whether languages are offered as in the web build ([`super::offered`]).
+pub(super) fn on_web() -> bool {
+    #[cfg(test)]
+    if TEST_ON_WEB.get() {
+        return true;
+    }
+    cfg!(target_arch = "wasm32")
+}
+
+/// The first of `tags` (most preferred first) that is offered; English if none is. The web build
+/// passes the browser's list, tests their own so they do not depend on the developer's locale.
+#[cfg(any(test, target_arch = "wasm32"))]
 fn resolve(tags: &[String]) -> Lang {
     tags.iter().find_map(|tag| lang_from_tag(tag)).unwrap_or(Lang::EN)
 }
@@ -44,6 +61,20 @@ thread_local! {
     // Keep ordinary tests independent of the developer's locale, without mutating OS or
     // process-global preferences. Startup tests supply the OS result on their own thread.
     static TEST_SYSTEM_TAGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TEST_ON_WEB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `run` with languages offered as in the web build.
+#[cfg(test)]
+pub(crate) fn as_on_web<R>(run: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_ON_WEB.set(self.0);
+        }
+    }
+    let _restore = Restore(TEST_ON_WEB.replace(true));
+    run()
 }
 
 #[cfg(test)]
