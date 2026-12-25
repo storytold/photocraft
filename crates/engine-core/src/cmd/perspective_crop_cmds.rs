@@ -379,6 +379,19 @@ fn map_samplers(points: &[[f64; 2]], h: &Homography, (w, ht): (u32, u32)) -> Vec
         .collect()
 }
 
+/// The size `image.perspectiveCrop` would give `doc` with the params `p`, or `None` where it would refuse them.
+pub fn output_size(doc: &Document, p: &Value) -> Option<(u32, u32)> {
+    let q = corners(p).ok()?;
+    let center = crop_center(p, Some(doc)).ok()?;
+    let (w, h) = out_size(p, &q, center).ok()?;
+    resolution(p, MAX_RESOLUTION).ok()?;
+    if refusal(doc).is_some() {
+        return None;
+    }
+    crate::image_cmds::check_resample_budget(CMD, doc, w, h, "").ok()?;
+    Some((w, h))
+}
+
 fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let recorded;
     let (p, max_resolution) = if p.get(crate::atn_cmds::CROP_SOURCE).is_some() {
@@ -455,7 +468,8 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let kept = map_samplers(&samplers, &map, (w, h));
     s.samplers_removed = removed + (samplers.len() - kept.len());
     if let Some(d) = s.active_mut() {
-        d.color_samplers = kept;
+        let live = std::mem::replace(&mut d.color_samplers, kept);
+        d.note_moved_samplers(&live);
     }
     let dpi = s.active().map(|d| d.doc.resolution_dpi);
     Ok(json!({"width": w, "height": h, "resolution": dpi, "corners": q}))

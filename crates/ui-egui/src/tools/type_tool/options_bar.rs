@@ -12,7 +12,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         character.size = Some(size);
     }
     let paragraph = values::bar_paragraph_values(app);
-    let families = fonts::families();
+    let families = fonts::families_unless_scanning();
     let styles = values::style_names(app, &character);
     let methods = values::anti_alias_methods();
     let mut font_state = fonts::font_state(app);
@@ -42,6 +42,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let mut out = bar.show(ui);
     fonts::finish_font_state(app, font_state);
+    super::dynamic_text::toggle(app, ui);
     values::apply_bar_events(app, &out.edits);
     values::follow_family(app, crate::type_font_preview::PreviewOwner::OptionsBar, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
@@ -77,9 +78,10 @@ fn automatic_size(zoom: f32, dpi: f32) -> f32 {
     (50.0 / zoom * 72.0 / dpi).round().clamp(1.0, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT) as f32
 }
 
-/// A display fallback that leaves a selected/existing type layer's properties authoritative.
+/// A display fallback that leaves a selected/existing type layer's properties authoritative, unless a preset chosen
+/// since then describes the next text (#31404).
 pub(crate) fn new_type_size(app: &PhotocraftApp) -> Option<f32> {
-    if target(app).is_some() {
+    if target(app).is_some() && !super::chosen_preset::in_force(app) {
         return None;
     }
     creation_size(app)

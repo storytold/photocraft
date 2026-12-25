@@ -11,6 +11,10 @@ use crate::state::Tool;
 #[path = "task_bar_free_transform_path_target_tests.rs"]
 mod task_bar_free_transform_path_target_tests;
 
+/// #28377: the same icon on a path that is active in the Paths panel but was not clicked.
+#[path = "task_bar_free_transform_unclicked_path_tests.rs"]
+mod task_bar_free_transform_unclicked_path_tests;
+
 /// The Edit › Free Transform row from `ui.menu.list`: `(label, shortcut)`.
 fn free_transform_row(app: &mut PhotocraftApp) -> (String, Option<String>) {
     let ctx = egui::Context::default();
@@ -46,10 +50,10 @@ fn a_selected_work_path_names_the_row_free_transform_path() {
 }
 
 /// Any anchor Direct Selection has selected is the Free Transform Points case (#13209, #19684), even one
-/// straight anchor whose frame has no area, so the row doesn't read Free Transform Path. One context
-/// throughout: the cached menu model follows the targeted path and the anchors selected on it.
+/// straight anchor whose frame has no area, so the row reads Free Transform Points (#16902), not Free Transform Path.
+/// One context throughout: the cached menu model follows the targeted path and the anchors selected on it.
 #[test]
-fn a_selected_anchor_keeps_the_plain_label() {
+fn a_selected_anchor_names_the_row_free_transform_points() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     app.sync_views();
@@ -69,5 +73,6 @@ fn a_selected_anchor_keeps_the_plain_label() {
 
     crate::canvas::testing::click(&mut app, [300.0, 300.0], egui::Modifiers::NONE);
     assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "one straight anchor is selected");
-    assert_eq!(label(&mut app), "Free Transform", "one anchor selected");
+    // The row names the point transform it opens (#16902), not the path.
+    assert_eq!(label(&mut app), "Free Transform Points", "one anchor selected");
 }

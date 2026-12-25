@@ -112,8 +112,8 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
             return Some(DialogPick::ParamDropper);
         }
     }
-    // Fill is the top dialog: the Eyedropper it made current picks the Foreground colour.
-    if dialogs.get_by_id::<HostedParamDialog>(top).and_then(|dialog| dialog.key()).is_some_and(super::fill_ui::owns) {
+    // Fill and Stroke both use the Eyedropper to pick the Foreground while on top.
+    if dialogs.get_by_id::<HostedParamDialog>(top).and_then(|dialog| dialog.key()).is_some_and(|key| super::fill_ui::owns(key) || super::stroke_ui::owns(key)) {
         return Some(DialogPick::FillForeground);
     }
     // PLAN: `pattern_fill_ui::drag_target(app)` takes the hosted dialog (dialogs-w60), not the base's field map.
@@ -124,7 +124,7 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     super::filter_preview_ui::locator(app).is_some().then_some(DialogPick::Locator)
 }
 
-/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill is open, since a click on the
+/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill or Stroke is open, since a click on the
 /// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
 /// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
 /// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
@@ -300,8 +300,10 @@ fn sampled(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Srgba> {
     crate::canvas::composite_color(app, at[0], at[1]).map(Srgba::from_rgb_array)
 }
 
-/// A physical canvas press outside the page, where the canvas draws its surround colour.
-pub(crate) fn pick_pasteboard(app: &mut PhotocraftApp, at: [f64; 2], pasteboard: PasteboardColor) -> bool {
+/// A physical canvas press outside the page, where the canvas draws its surround: the picker takes `drawn`, the colour
+/// shown under the pointer (a dot of the canvas pattern, the page's shadow or border line, or the fill), and the fill
+/// where the canvas reports none.
+pub(crate) fn pick_pasteboard(app: &mut PhotocraftApp, at: [f64; 2], pasteboard: PasteboardColor, drawn: impl FnOnce() -> Option<egui::Color32>) -> bool {
     let Some(state) = app.session.active() else { return false };
     let [x, y] = at;
     let outside = x.is_finite() && y.is_finite() && (x < 0.0 || y < 0.0 || x >= f64::from(state.doc.size.width) || y >= f64::from(state.doc.size.height));
@@ -310,7 +312,8 @@ pub(crate) fn pick_pasteboard(app: &mut PhotocraftApp, at: [f64; 2], pasteboard:
         return false;
     }
     let Some((id, key)) = app.dialog_dropper.clone() else { return false };
-    let fill = pasteboard.fill().map_or_else(|| StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill), |color| color.0);
+    let fill = drawn().or_else(|| pasteboard.fill().map(|color| color.0));
+    let fill = fill.unwrap_or_else(|| StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill));
     let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
     let color = Srgba::from_rgb_array([fill.r(), fill.g(), fill.b()].map(|value| f32::from(value) / 255.0));
     picker.requests().answer_eyedropper(key, color);

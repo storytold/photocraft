@@ -121,6 +121,9 @@ flags are present; explicit flags replace it, preserving CLI order. Similarly, o
 write-root flag overrides `PHOTOCRAFT_AUTOMATION_WRITE_ROOT`. These variables do not grant
 headless CLI file access.
 
+In the desktop app, Paste, Paste in Place, and New from Clipboard can read native SVG artwork
+from the system clipboard. `edit.paste` with `as: "path"` or `as: "shape"` can use the same source.
+
 A client has the full rights of the roots it is given: it can read any file below the read
 root, and `doc_save`, `doc_export` and the export tools can create files anywhere below the
 write root. `doc_save` and `doc_export` replace an existing file only when its extension is an
@@ -136,7 +139,7 @@ flags on `photocraft-cli mcp --bridge` are rejected. Explicit `--control-token` 
 `--control-token-file` flags require `--bridge` (or `PHOTOCRAFT_CONTROL_PORT`) and are mutually
 exclusive. Bridge credentials can also come from `PHOTOCRAFT_CONTROL_TOKEN` or `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
 
-MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu` and `--help`/`-h` take no
+MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu`, `--no-system-fonts` and `--help`/`-h` take no
 value. Value options take one non-empty value each; `--automation-read-root` may repeat to
 add ordered read directories, while other launch options cannot be repeated. Missing values, stray positional arguments and options for the wrong mode are
 usage errors (exit 2), reported on stderr before the server starts; stdout stays available for

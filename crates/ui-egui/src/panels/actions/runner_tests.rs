@@ -841,6 +841,35 @@ fn recorded_save_as_with_the_suggested_name_saves_each_document_under_its_own() 
     assert!(app.replay_save("file.saveAs", &json!({"folder": "out"})).is_err());
 }
 
+/// #17197: a recorded Save a Copy whose folder and format resolve to the document's own file replaces it only with
+/// `overwrite`, as the engine's command does; a copy into another folder is unaffected.
+#[test]
+fn a_recorded_folder_copy_onto_the_documents_own_file_needs_overwrite() {
+    let written = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let log = written.clone();
+    let services = crate::Services {
+        export: Some(Box::new(|doc, path, _| photocraft_io::export(doc, path, &Default::default()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))),
+        write: Some(Box::new(move |path, _| {
+            log.borrow_mut().push(path.to_string());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 16, "height": 16, "name": "first"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "out/first.psd"})).unwrap();
+    let saved = written.borrow().len();
+    let own = json!({"folder": "out", "extension": "psd"});
+    assert!(app.replay_save("file.saveACopy", &own).is_err(), "the document's own file is not replaced without consent");
+    assert_eq!(written.borrow().len(), saved, "nothing was written");
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "psd", "overwrite": true})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 1, "an approved replacement writes");
+    app.replay_save("file.saveACopy", &json!({"folder": "elsewhere", "extension": "psd"})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 2, "a different folder needs no consent");
+}
+
 fn layer_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().unwrap().doc.walk().iter().map(|(_, _, l)| l.name.clone()).filter(|n| n != "Background").collect()
 }
@@ -2215,7 +2244,7 @@ fn deferred_tool_preset_leaves_its_next_brush_step_live_after_a_step_by_step_edi
     app.ui.tool = Tool::Brush;
     app.ui.brush_tool = Tool::Brush;
     app.ui.tool_brushes.push((Tool::Eraser, photocraft_engine::BrushSettings { size: 12.0, ..Default::default() }));
-    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into()));
+    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into(), 0));
     app.run("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
     app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
     add_action(
@@ -2598,4 +2627,76 @@ fn a_conditional_mode_change_step_remembers_its_settings_when_the_action_fails_t
     assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Lab, "the document was converted");
     assert!(!layer_names(&app).contains(&"after".to_string()) && !layer_names(&app).contains(&"edited".to_string()), "the action did not resume");
     assert_eq!(app.session.prefs().dialogs.get(COMMAND), Some(&json!({"from": ["rgb"], "to": "lab"})));
+}
+
+/// #17197: a replayed Save a Copy into a folder writes what the engine's command does: flat with `layers: false`, and a
+/// TIFF without its layers unless the step asks for them.
+#[test]
+fn a_recorded_folder_copy_keeps_the_layers_the_command_keeps() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let services = crate::Services {
+        export: Some(Box::new(move |doc, _, settings| {
+            log.borrow_mut().push((doc.layers.len(), settings.tiff_layers));
+            Ok((vec![0], Vec::new()))
+        })),
+        write: Some(Box::new(|_, _| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 16, "height": 16, "name": "first"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "psd", "layers": false})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "tif"})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "tif", "tiffLayers": true})).unwrap();
+    let seen = seen.borrow();
+    assert_eq!(seen[0].0, 1, "one flat layer");
+    assert_eq!((seen[1].1, seen[2]), (false, (layers, true)));
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "the open document keeps its layers");
+}
+
+/// #31830: a preset step whose shape was deleted still plays, and the end of the Play says so, also when the step is
+/// in a called action and another action of the set plays after it.
+#[test]
+fn a_played_preset_step_reports_its_missing_shape_at_the_end() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "customShape", "options": {"customShape": {"name": "Gone"}}})).unwrap();
+    let first = app.session.actions().list.actions().len();
+    add_action(&mut app, new_action("Parent", vec![("actions.play".into(), json!({"action": "Child"}))]));
+    add_action(&mut app, new_action("Last", vec![("tools.swapColors".into(), json!({}))]));
+    add_action(&mut app, new_action("Child", vec![("tool.presets.select".into(), json!({"preset": "Old"}))]));
+
+    let played = runner::play_targets(&mut app, &[first, first + 1], 0, 0).unwrap().unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    report_play(&mut app, &played);
+    assert!(app.ui.status.contains("Gone"), "{:?}, {played}", app.ui.status);
+
+    let played = runner::play_targets(&mut app, &[first + 1], 0, 0).unwrap().unwrap();
+    report_play(&mut app, &played);
+    assert!(!app.ui.status.contains("Gone"), "the next Play reports only its own steps: {:?}", app.ui.status);
+}
+
+/// #31830: of two paused actions, only the one that played the preset reports its missing shape, whichever goes on first.
+#[test]
+fn a_paused_action_keeps_its_own_missing_shape_report() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "customShape", "options": {"customShape": {"name": "Gone"}}})).unwrap();
+    let blur = |id: &str| (id.to_owned(), json!({"radius": 1}));
+    let mut plain = new_action("Plain", vec![blur("filter.blur.gaussianBlur")]);
+    plain.dialogs.insert(0);
+    add_action(&mut app, plain);
+    let mut preset = new_action("Preset", vec![("tool.presets.select".into(), json!({"preset": "Old"})), blur("filter.blur.boxBlur")]);
+    preset.dialogs.insert(1);
+    add_action(&mut app, preset);
+
+    let [plain, preset] = ["Plain", "Preset"].map(|name| play(&mut app, &json!({"action": name})).unwrap()["paused"]["dialog"].as_u64().unwrap());
+    answer_ok(&mut app, plain).unwrap();
+    assert!(!app.ui.status.contains("Gone"), "{:?}", app.ui.status);
+    // The helper returns a warning in the status bar as an error.
+    let shown = answer_ok(&mut app, preset).unwrap_err();
+    assert!(shown.contains("Gone"), "{shown}");
 }

@@ -75,6 +75,13 @@ issue = 218
 note = "TextShape::Area (doc text.rs) laid out line by line into the spans the path leaves (text area.rs, layout.rs break_area), type.fillPath (engine type_area_cmds.rs), released to box text by type.detachFromPath, area/path cursors and click-to-place (ui-egui type_tool.rs path_target), .pcraft round trip. Missing: PSD area type (saves as paragraph text over the path's bounds, with an export warning); mixed type sizes in one area paragraph space at its largest line; area type takes paths of at most 4096 anchors: beyond that a Type tool click makes point text (the pointer shows the plain I-beam), and type.fillPath refuses the path with \"the path has too many anchor points\" (type.attachToPath still takes a subpath of up to 100,000 anchors); a word too wide for every span in the shape overflows its span (box text breaks it at the edge, #6694); the first line starts about 0.24 em lower than in a text box of the same size; Photoshop area type in a PSD opens as box text; the area path has no handles to edit it after the type is placed"
 
 [[item]]
+id = "TYPE-218-11"
+target = "Dynamic Text: text sized line by line to fill its box, in the Block, Circle, Arch and Bow layouts, with word and line spacing, PSD round trip"
+status = "partial"
+issue = 6653
+note = "Block (text layout/block.rs): line breaks are chosen for the box, every line spans it, a block taller than the box is shrunk as a whole (its lines are then narrower than the box), and the layer keeps its text and type sizes; text over 32 KiB or 1024 lines is laid out as ordinary type. type.dynamicText.block, .off and .set (engine-core type_dynamic_cmds.rs), the toggle in the type task bar and the Type options bar (#16203), Properties > Dynamic Text with Dynamic fit, Word spacing and Line spacing, Type > Convert to Dynamic Text > Block; read from and saved to PSD. Missing: Circle, Arch and Bow are kept from a PSD with the pixels the file has until the text is edited, and drawn as ordinary type without them, with an import warning; their menu rows are greyed"
+
+[[item]]
 id = "TYPE-10996-2"
 target = "Font menu filter by script, with the Indic scripts (Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam) beside Latin, East Asian, Japanese and Thai"
 status = "done"
