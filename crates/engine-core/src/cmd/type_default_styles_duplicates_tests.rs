@@ -119,6 +119,44 @@ fn a_missing_answer_refuses_the_whole_load() {
     }
 }
 
+/// Cancel loads nothing of its kind also on a document that has none of the saved names, where a recorded step meets
+/// no clash; Skip and Replace have nothing to answer there.
+#[test]
+fn cancel_holds_where_no_name_clashes() {
+    let (mut s, _) = session();
+    s.edit("lists", |doc, _| {
+        doc.text_styles.character.retain(|d| d.name != "Big");
+        Ok(())
+    })
+    .unwrap();
+    let before = past(&s);
+    let reply = s.execute(LOAD, json!({"paragraph": "skip", "character": "cancel"})).unwrap();
+    assert!(!has(&s, "Big") && !has(&s, "New"), "{reply}");
+    assert!(has(&s, "Fresh"), "{reply}");
+    assert_eq!(past(&s), before, "{reply}");
+    let reply = s.execute(LOAD, json!({"paragraph": "skip", "character": "replace"})).unwrap();
+    assert!(has(&s, "Big") && has(&s, "New"), "{reply}");
+}
+
+/// A step recorded before the answers existed, or read from an ATN file, carries none: played in an action it keeps
+/// the document's styles and adds the new ones, as it did, while the same call outside an action is refused.
+#[test]
+fn an_action_step_without_answers_skips() {
+    let (mut s, layer) = session();
+    let (doc, looks) = (s.active().unwrap().doc.clone(), look(&s, layer));
+    assert!(s.execute(LOAD, json!({})).is_err());
+    s.recording.playing = 1;
+    assert!(!crate::type_extra_cmds::default_styles_load_replaces(&s, &json!({})));
+    let reply = s.execute(LOAD, json!({})).unwrap();
+    s.recording.playing = 0;
+    assert_eq!(reply["loaded"], true, "{reply}");
+    assert_eq!(reply["replaced"], json!({"character": [], "paragraph": []}), "{reply}");
+    let styles = &s.active().unwrap().doc.text_styles;
+    assert!(styles.character.iter().any(|d| d.name == "New") && styles.paragraph.iter().any(|d| d.name == "Fresh"));
+    assert_eq!(look(&s, layer), looks);
+    assert_eq!(styles.character[0], doc.text_styles.character[0]);
+}
+
 /// Text the saved size makes too large to draw must not turn invisible: the whole load is refused.
 #[test]
 fn a_replace_that_cannot_be_drawn_changes_nothing() {

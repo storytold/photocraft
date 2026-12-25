@@ -1892,7 +1892,8 @@ fn takes_styles(s: &Session, doc: &Document) -> bool {
 /// which its text may use.
 ///
 /// For the names the document already has, `paragraph` and `character` say what happens ([`Clash`], #28285). Without
-/// the answer for a kind that needs one, the load is refused with the counts and changes nothing; so it is for text a
+/// the answer for a kind that needs one, the load is refused with the counts and changes nothing (a step of a playing
+/// action, recorded before the answers or read from an ATN file, keeps the document's styles as Skip does); so it is for text a
 /// Replace makes too large to draw and for a stored state with no free style id (`plan_load`, which the session also
 /// asks before a floating selection drops). Replace is one history state per kind; names left alone are listed under
 /// `skipped`. When nothing is loaded, `reason` says why.
@@ -1959,13 +1960,16 @@ enum Planned {
 }
 
 /// Works out what Load Default Type Styles does with the parameters `p` and refuses what it cannot do, changing
-/// nothing: a wrong or missing answer, text the saved styles make too large to draw, and no free style id for the
+/// nothing: a wrong or missing answer (an action step without one skips), text the saved styles make too large to draw, and no free style id for the
 /// styles to add (in the document or in a stored state). Every refusal of the load is here, so a caller that must know
 /// before the load runs (the session, before a floating selection drops; the editor, before an empty Type Mask ends)
 /// asks the same code.
 fn plan_load(s: &Session, p: &Value) -> Result<Planned> {
-    let paragraph = clash_choice(p, "paragraph")?;
-    let character = clash_choice(p, "character")?;
+    // A step of a playing action with no answer is one recorded before the answers existed or read from an ATN file,
+    // where the load kept the document's styles and added the new ones: it still does (Skip).
+    let unanswered = if s.recording.playing > 0 { Some(Clash::Skip) } else { None };
+    let paragraph = clash_choice(p, "paragraph")?.or(unanswered);
+    let character = clash_choice(p, "character")?.or(unanswered);
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let saved = s.default_type_styles.clone();
     if saved.character.is_empty() && saved.paragraph.is_empty() {
@@ -1987,8 +1991,9 @@ fn plan_load(s: &Session, p: &Value) -> Result<Planned> {
         let msg = format!("{}; set {} to \"replace\", \"skip\" or \"cancel\"", found.join("; "), keys.join(" and "));
         return Err(EngineError::BadParams { cmd: LOAD_DEFAULTS.into(), msg });
     }
-    // A choice answers the question about existing names, so it counts only for a kind that has some.
-    let choice = |choice: Option<Clash>, n: StyleCounts| choice.filter(|_| n.existing > 0);
+    // Replace and Skip answer the question about existing names, so they count only for a kind that has some. Cancel
+    // loads nothing of its kind, so it holds on any document, also where a recorded step meets no clash.
+    let choice = |choice: Option<Clash>, n: StyleCounts| choice.filter(|c| *c == Clash::Cancel || n.existing > 0);
     let (paragraph, character) = (choice(paragraph, counts.paragraph), choice(character, counts.character));
 
     // What the load adds is the saved styles whose names the document lacks. Every stored state gets exactly these, not
@@ -2345,7 +2350,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.loadDefaultTypeStyles",
             "Load Default Type Styles",
             &["Type"],
-            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind. Without it the load is refused with the counts)"##,
+            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind, also when the document has no such name. Without it the load is refused with the counts, except in a step of a playing action, which skips)"##,
             has_doc,
             load_defaults
         ),
