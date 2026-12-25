@@ -9,6 +9,10 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 #[cfg(test)]
 #[path = "paste_enabled_by_clipboard_tests.rs"]
 mod paste_enabled_by_clipboard_tests;
+
+#[cfg(test)]
+#[path = "close_others_enabled_tests.rs"]
+mod close_others_enabled_tests;
 #[cfg(test)]
 #[path = "type_load_default_styles_tests.rs"]
 mod type_load_default_styles_tests;
@@ -239,6 +243,11 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
 pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(on) = leading_rule(app, id) {
         return on;
+    }
+    // Close Others has something to close only with more than one document open, as in the reference (#29985).
+    // The engine's own check, which recorded and automated steps go through, stays as it is.
+    if id == "file.closeOthers" && app.session.documents().len() < 2 {
+        return false;
     }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
