@@ -422,6 +422,35 @@ fn saves_run_in_the_background_and_are_recorded_when_they_end() {
     assert!(h.state_mut().run("layer.new.layer", json!({})).is_ok(), "unlocked again");
 }
 
+/// A view change during a background save doesn't fail the save. A moved playhead isn't in the file, so the document
+/// stays unsaved; opening or closing a group is no change to save, so it is saved.
+#[test]
+fn a_view_change_during_a_background_save_keeps_the_save() {
+    for (command, params, unsaved) in [("timeline.setFrame", json!({"frame": 5}), true), ("layer.setExpanded", json!({"all": true, "expanded": true}), false)] {
+        let mut h = app_harness();
+        h.state_mut().run("timeline.create", json!({"duration": 48, "fps": 12.0})).unwrap();
+        h.state_mut().run("layer.new.group", json!({})).unwrap();
+        h.state_mut().run("layer.setExpanded", json!({"all": true, "expanded": false})).unwrap();
+        let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+        h.state_mut().services.save_file = Some(gates.save(None));
+        h.state_mut().save_as(Some("/tmp/photocraft-test/view.pcraft".into())).unwrap();
+        h.state_mut().run(command, params).unwrap();
+        assert!(h.state().saving());
+        gates.encode.store(true, Ordering::Relaxed);
+        step_until(&mut h, |a| !a.saving());
+        assert_eq!(gates.written(), ["/tmp/photocraft-test/view.pcraft"], "{command}");
+        assert!(h.state().ui.status.starts_with("Saved view.pcraft"), "{command}: {}", h.state().ui.status);
+        let st = h.state().session.active().unwrap();
+        assert_eq!(st.path.as_deref(), Some("/tmp/photocraft-test/view.pcraft"), "{command}: the save is recorded");
+        assert_eq!(st.is_dirty(), unsaved, "{command}");
+        if unsaved {
+            assert_eq!(st.doc.timeline.as_ref().unwrap().current, 5);
+        } else {
+            assert!(st.doc.layers.iter().any(|l| matches!(&l.content, photocraft_doc::LayerContent::Group(g) if g.expanded)));
+        }
+    }
+}
+
 /// A writer that can't confirm the bytes were stored (a mobile exporter the user may cancel)
 /// leaves the document unsaved after a background save, as after an inline one (#4962).
 #[test]
