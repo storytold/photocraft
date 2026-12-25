@@ -605,6 +605,13 @@ pub fn locked_for_transform(doc: &Document, id: LayerId) -> bool {
     locked_moving(doc, id, doc.selection.is_some())
 }
 
+/// [`locked_for_transform`] for a box opened by an Edit > Transform command, which first converts a video layer to a
+/// smart object. A smart object moves whole whatever is selected, so a video layer is judged that way.
+pub fn locked_once_converted(doc: &Document, id: LayerId) -> bool {
+    let video = doc.layer(id).is_some_and(|l| l.video.is_some());
+    locked_moving(doc, id, !video && doc.selection.is_some())
+}
+
 /// [`locked_for_transform`], where `selected` says whether a selection limits the layer itself.
 fn locked_moving(doc: &Document, id: LayerId, selected: bool) -> bool {
     let Some(l) = doc.layer(id) else { return false };
