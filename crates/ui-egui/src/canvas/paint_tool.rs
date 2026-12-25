@@ -701,7 +701,18 @@ impl CanvasTool for PaintTool<'_> {
             // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
             // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
             // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
-            let keep_brush = app.stylus.feed.get().is_none() && !app.session.tools.brush.build_up;
+            // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
+            // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
+            let mouse = app.stylus.feed.get().is_none();
+            let airbrush = app.session.tools.brush.build_up;
+            let keeps = |stroke: &PaintStroke| match stroke.tool {
+                Tool::Brush => mouse && !stroke.pen && !airbrush,
+                Tool::Eraser => {
+                    let no_airbrush = crate::eraser_ui::pencil_mode(app, stroke.tool) || crate::eraser_ui::block_mode(app, stroke.tool);
+                    mouse && !stroke.pen && (no_airbrush || !airbrush)
+                }
+                _ => false,
+            };
             match state.stroke.take() {
                 Some(stroke) if reason == CancelReason::Escape && stroke.tool == Tool::SelectionBrush => {
                     state.background_connection = None;
@@ -709,10 +720,10 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's
+                // As `release` ends it. A Brush or Eraser ⇧-click already holds its connecting point in the stroke's
                 // points (`background_connection` is only the Background Eraser's), and the live stroke stays
                 // for `finish`, whose commit reads its seed.
-                Some(mut stroke) if reason == CancelReason::Escape && stroke.tool == Tool::Brush && !stroke.pen && keep_brush => {
+                Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
                     state.background_connection = None;
                     // The release adds the pointer's end point when the last move was too small for one.
                     if let Some([x, y]) = stroke.pointer_at {
