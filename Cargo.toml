@@ -224,7 +224,7 @@ opt-level = 1
 [profile.test.package.craft-ui]
 opt-level = 1
 [profile.test.package.craft-ui-contract]
-opt-level = 1
+opt-level = 2
 [profile.test.package.craft-ui-shell]
 opt-level = 1
 [profile.test.package.craft-ui-canvas]
@@ -238,7 +238,7 @@ opt-level = 1
 [profile.test.package.craft-theme]
 opt-level = 1
 [profile.test.package.craft-behavior]
-opt-level = 1
+opt-level = 2
 [profile.test.package.craft-imaging]
 opt-level = 1
 [profile.test.package.craft-text]
@@ -268,7 +268,7 @@ opt-level = 0
 [profile.test.package.craft-update]
 opt-level = 0
 [profile.test.package.craft-keymap]
-opt-level = 0
+opt-level = 2
 [profile.test.package.craft-dialogs]
 opt-level = 0
 [profile.test.package.craft-settings]
