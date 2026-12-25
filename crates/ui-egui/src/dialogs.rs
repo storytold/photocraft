@@ -1128,6 +1128,8 @@ mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 #[cfg(test)]
+mod extrude_radio_buttons_tests;
+#[cfg(test)]
 mod filter_range_alert_tests;
 #[cfg(test)]
 mod new_brush_include_color_row_tests;
