@@ -75,6 +75,19 @@ fn set_style_fits_an_existing_layer_in_one_step() {
     assert_eq!(s.execute("type.info", json!({})).unwrap()["runs"], before["runs"]);
 }
 
+/// Coloured text too: pixels at its edge that are too faint to draw do not count as width.
+#[test]
+fn coloured_text_is_within_the_width_at_every_depth() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 900, "height": 480, "depth": depth})).unwrap();
+        for wanted in [203, 520] {
+            let made = s.execute("type.create", json!({"text": LONG, "x": 40.3, "y": 200, "color": "#ff8040", "fitWidth": wanted})).unwrap();
+            assert!((wanted - 3..=wanted).contains(&width(&made)), "{depth} bit: {made}");
+        }
+    }
+}
+
 #[test]
 fn text_too_wide_at_the_smallest_size_says_so() {
     let mut s = session();

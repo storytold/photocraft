@@ -998,11 +998,20 @@ fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usiz
     acc.chunks_mut(width * stride).skip(y0).take(sh).zip(cov.chunks(sw)).for_each(|(a, c)| row(a, c));
 }
 
-/// Divides the premultiplied accumulator back to straight colour. Each pixel stands alone.
+/// Divides the premultiplied accumulator back to straight colour. Each pixel stands alone. One too faint
+/// to draw at this depth stays empty: with a colour in it, it would count towards the layer's bounds.
 fn unpremultiply(acc: &mut [f32], width: usize, n: usize, stride: usize, sample: SampleType, dirty_rows: &[bool]) {
+    let faintest = match sample {
+        SampleType::U8 => 0.5 / 255.0,
+        SampleType::U16 => 0.5 / 65535.0,
+        // Rounding left by the coverage sums, which float pixels would keep.
+        SampleType::F32 => 1e-5,
+    };
     let one = |px: &mut [f32]| {
         let a = px[n];
-        if a > 0.0 {
+        if a < faintest {
+            px.fill(0.0);
+        } else {
             for v in &mut px[..n] {
                 let straight = *v / a;
                 // Float text can carry HDR and signed colours. Keep integer output bounded
