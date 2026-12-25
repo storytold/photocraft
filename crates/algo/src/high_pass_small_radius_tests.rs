@@ -54,12 +54,15 @@ fn an_edge_and_a_dot_give_the_measured_values() {
 
 #[test]
 fn a_larger_radius_never_gives_a_weaker_edge() {
+    // The strongest edge so far.
     let mut before = step(0.1, false);
     for tenth in 2..60 {
         let now = step(tenth as f32 / 10.0, false);
         // Down on the dark side and up on the bright one. What does not change is 127.5 in 8 bits and may round either way.
         let grows = now.iter().zip(&before).enumerate().all(|(i, (now, before))| if i < 2 { *now <= before + 1 } else { now + 1 >= *before });
         assert!(grows, "{tenth}: {before:?}, then {now:?}");
-        before = now;
+        for (i, (before, now)) in before.iter_mut().zip(now).enumerate() {
+            *before = if i < 2 { now.min(*before) } else { now.max(*before) };
+        }
     }
 }
