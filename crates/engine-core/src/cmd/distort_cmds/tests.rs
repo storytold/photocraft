@@ -824,17 +824,17 @@ fn liquify_cancelled_while_replaying_its_strokes_leaves_the_document_and_history
     assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
 }
 
-/// 600×600 document whose new layer holds a pattern over (20, 20)–(580, 580): its warps draw
-/// into several of the canvas's nine 256 px tiles. `tint` makes the pixels (and so a smart
+/// 320×320 document whose new layer holds a pattern over (20, 20)–(300, 300): its warps draw
+/// into the canvas's four 256 px tiles. `tint` makes the pixels (and so a smart
 /// object made of them, which the smart filter stage cache keys by) the caller's own.
 fn big_session(tint: f32) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 600, "height": 600, "depth": 8})).unwrap();
+    s.execute("file.new", json!({"width": 320, "height": 320, "depth": 8})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.edit("paint", move |doc, active| {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        for y in 20..580 {
-            for x in 20..580 {
+        for y in 20..300 {
+            for x in 20..300 {
                 let v = ((x / 7 + y / 7) % 2) as f32;
                 surf.write_pixel(x, y, &[v, 1.0 - v, tint, 1.0]);
             }
@@ -850,17 +850,17 @@ fn smart_filter_replay_stops_mid_warp_when_cancelled() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     // Content over several destination tiles, so a cancel halfway lands after tiles were drawn.
     let surf = active_surface(&big_session(0.31));
-    let canvas = Rect::new(0, 0, 600, 600);
-    let pins = json!([{"src": [300, 300], "dst": [320, 310]}]);
-    let verts = [[18.0, 18.0], [582.0, 18.0], [582.0, 582.0], [18.0, 582.0]];
+    let canvas = Rect::new(0, 0, 320, 320);
+    let pins = json!([{"src": [240, 240], "dst": [255, 248]}]);
+    let verts = [[18.0, 18.0], [302.0, 18.0], [302.0, 302.0], [18.0, 302.0]];
     let moved: Vec<[f64; 2]> = verts.iter().map(|v| [v[0] + 2.0, v[1] + 1.0]).collect();
     let mesh = json!({"pins": pins, "verts": verts, "deformed": moved, "tris": [[0, 1, 2], [0, 2, 3]]});
-    let q = [[20.0, 20.0], [580.0, 20.0], [580.0, 580.0], [20.0, 580.0]];
+    let q = [[20.0, 20.0], [300.0, 20.0], [300.0, 300.0], [20.0, 300.0]];
     let cases = [
-        ("liquify", LIQUIFY, json!({"strokes": [{"tool": "forwardWarp", "size": 400, "points": [[200, 300], [400, 300]]}]})),
+        ("liquify", LIQUIFY, json!({"strokes": [{"tool": "forwardWarp", "size": 260, "points": [[200, 240], [280, 240]]}]})),
         ("puppet, solved", PUPPET_SMART, json!({"pins": pins, "mode": "rigid"})),
         ("puppet, stored mesh", PUPPET_SMART, json!({"pins": pins, "mesh": mesh})),
-        ("perspective", PERSPECTIVE_SMART, json!({"planes": [{"src": q, "dst": [[30.0, 20.0], [570.0, 25.0], [580.0, 580.0], [20.0, 575.0]]}]})),
+        ("perspective", PERSPECTIVE_SMART, json!({"planes": [{"src": q, "dst": [[30.0, 20.0], [290.0, 25.0], [300.0, 300.0], [20.0, 295.0]]}]})),
     ];
     for (name, id, p) in cases {
         let calls = AtomicUsize::new(0);
@@ -887,10 +887,10 @@ fn smart_object_warp_cancelled_while_running_leaves_the_document() {
     // (with a default spelled out, so its rendered stage isn't cached for the cancelled run), and
     // the warp to cancel. The smart object's source is this test's own (`big_session`'s tint), so
     // no other test can have cached its stages. Each warp draws into several 256 px tiles.
-    let q = [[20.0, 20.0], [580.0, 20.0], [580.0, 580.0], [20.0, 580.0]];
-    let r = [[30.0, 22.0], [570.0, 20.0], [580.0, 580.0], [20.0, 570.0]];
-    let stroke = |pressure: u32| json!([{"tool": "forwardWarp", "size": 400, "pressure": pressure, "points": [[200, 300], [400, 300]]}]);
-    let pins = json!([{"src": [300, 300], "dst": [320, 310]}]);
+    let q = [[20.0, 20.0], [300.0, 20.0], [300.0, 300.0], [20.0, 300.0]];
+    let r = [[30.0, 22.0], [290.0, 20.0], [300.0, 300.0], [20.0, 290.0]];
+    let stroke = |pressure: u32| json!([{"tool": "forwardWarp", "size": 260, "pressure": pressure, "points": [[200, 240], [280, 240]]}]);
+    let pins = json!([{"src": [240, 240], "dst": [255, 248]}]);
     let cases = [
         (LIQUIFY, json!({"strokes": stroke(0)}), json!({"strokes": stroke(100), "meshSize": 2}), json!({"strokes": stroke(100)})),
         (
