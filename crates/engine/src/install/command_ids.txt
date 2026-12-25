@@ -1012,6 +1012,8 @@ slice.set
 slice.promote
 slice.delete
 slice.divide
+slice.align
+slice.distribute
 slice.list
 layer.newLayerBasedSlice
 view.lockSlices
