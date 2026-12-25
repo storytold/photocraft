@@ -50,14 +50,19 @@ fn fields(app: &PhotocraftApp, id: DialogId, values: &Value) -> Value {
     values.as_object().unwrap().keys().map(|key| (key.clone(), all[key].clone())).collect::<serde_json::Map<_, _>>().into()
 }
 
+/// Whether `shown` has all `values`, a number in either notation.
+fn holds(shown: &Value, values: &Value) -> bool {
+    let same = |(key, want): (&String, &Value)| shown[key] == *want || shown[key].as_f64().is_some_and(|n| Some(n) == want.as_f64());
+    values.as_object().unwrap().iter().all(same)
+}
+
 /// Whether the dialog opens with `values`; it is cancelled then.
 #[track_caller]
 fn assert_opens_with(app: &mut PhotocraftApp, command: &str, values: &Value, when: &str) {
     let ctx = app.ctx().clone();
     let id = open(app, command);
     let shown = fields(app, id, values);
-    let same = |(key, want): (&String, &Value)| shown[key] == *want || shown[key].as_f64().is_some_and(|n| Some(n) == want.as_f64());
-    assert!(values.as_object().unwrap().iter().all(same), "{command} {when}: {shown}, not {values}");
+    assert!(holds(&shown, values), "{command} {when}: {shown}, not {values}");
     crate::dialogs::cancel(app, &ctx, id).unwrap();
 }
 
@@ -129,9 +134,7 @@ fn a_smart_filter_shows_its_own_values() {
         let ctx = app.ctx().clone();
         let id = crate::filter_dialog::open_smart_edit(&mut app, command, confirmed.as_object().unwrap(), Value::Null).unwrap();
         let shown = fields(&app, id, &confirmed);
-        for (key, want) in confirmed.as_object().unwrap() {
-            assert!(shown[key] == *want || shown[key].as_f64() == want.as_f64(), "{command}: {shown}");
-        }
+        assert!(holds(&shown, &confirmed), "{command}: {shown}, not {confirmed}");
         crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
     }
 }
