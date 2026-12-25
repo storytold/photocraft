@@ -165,6 +165,46 @@ fn fit_scales_pictures_and_smart_objects_to_contain_or_cover() {
     refused(&mut s, "layer.place", json!({"layer": text, "fit": "cover"}), "neither");
 }
 
+/// A smart object keeps the sampler set for it, as Free Transform does, and covers the area with it.
+#[test]
+fn fit_keeps_a_smart_objects_own_sampler() {
+    let mut s = session();
+    let id = block(&mut s, "Pixel art", [10, 10, 90, 60]);
+    let id = s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": id})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.smartObjects.setInterpolation", json!({"layer": id, "interpolation": "nearest"})).unwrap();
+    let sampler = |s: &Session| match &s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        photocraft_doc::LayerContent::Smart(sm) => sm.interpolation,
+        _ => panic!("a smart object"),
+    };
+    let chosen = sampler(&s);
+    assert!(chosen.is_some());
+    let r = place(&mut s, json!({"layer": id, "to": [50, 40, 201, 101], "fit": "cover"}));
+    assert_eq!((r[0], r[2]), (50, 251));
+    assert_eq!(sampler(&s), chosen);
+}
+
+/// A layer mask cuts what counts, on a smart object too; one that hides everything leaves nothing to place.
+#[test]
+fn a_masked_layer_is_placed_by_the_part_its_mask_shows() {
+    for smart in [false, true] {
+        let mut s = session();
+        let mut id = block(&mut s, "Portrait", [100, 100, 100, 100]);
+        if smart {
+            id = s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": id})).unwrap()["layer"].as_u64().unwrap();
+        }
+        s.execute("select.rect", json!({"x": 120, "y": 120, "width": 60, "height": 60})).unwrap();
+        s.execute("layer.layerMask.revealSelection", json!({"layer": id})).unwrap();
+        assert_eq!(place(&mut s, json!({"layer": id, "at": "topLeft"})), [0, 0, 60, 60], "smart {smart}");
+        assert_eq!(listed(&mut s, id), [-20, -20, 80, 80], "smart {smart}: the hidden rim hangs over");
+        let other = block(&mut s, "Caption", [200, 200, 30, 10]);
+        assert_eq!(place(&mut s, json!({"layer": other, "to": id, "side": "below", "align": "start"})), [0, 60, 30, 70], "smart {smart}");
+    }
+    let mut s = session();
+    let id = block(&mut s, "Gone", [100, 100, 100, 100]);
+    s.execute("layer.layerMask.hideAll", json!({"layer": id})).unwrap();
+    refused(&mut s, "layer.place", json!({"layer": id, "at": "topLeft"}), "draws nothing");
+}
+
 #[test]
 fn an_artboard_is_the_default_target_and_a_target_itself() {
     let mut s = session();
@@ -199,6 +239,9 @@ fn refusals_say_why_and_change_nothing() {
         (json!({"layer": id, "at": "top", "to": "Empty"}), "draws nothing"),
         (json!({"layer": id, "fit": "cover", "margin": 200}), "no room"),
         (json!({"layer": "Background", "at": "top"}), "position-locked"),
+        // The corner is within the 32-bit coordinates, the far edge is not.
+        (json!({"layer": id, "at": "topLeft", "to": [i32::MAX - 7, 0, 20, 10]}), "32-bit"),
+        (json!({"layer": id, "fit": "cover", "to": [i32::MAX - 7, 0, 40, 10]}), "32-bit"),
     ] {
         refused(&mut s, "layer.place", params, why);
     }
@@ -246,11 +289,13 @@ fn a_stack_has_equal_gaps_and_is_placed_as_a_whole() {
     refused(&mut s, "layer.stack", json!({"layers": ["One", "Two"], "margin": 5}), "goes with `at`");
 }
 
-/// Recorded in one document and played in another, `to` still means the layer of that name.
+/// Recorded in one document and played in another, `to` still means the layer of that name, and of several
+/// with one name the same one, counted from the bottom.
 #[test]
 fn a_recorded_placement_finds_its_target_by_name() {
     let mut s = session();
     let head = block(&mut s, "Headline", [100, 100, 120, 40]);
+    block(&mut s, "Headline", [300, 10, 20, 20]);
     let sub = block(&mut s, "Subtitle", [0, 0, 60, 20]);
     s.execute("actions.record", json!({"name": "Under"})).unwrap();
     s.execute("layer.place", json!({"layer": sub, "to": head, "side": "below"})).unwrap();
@@ -260,6 +305,7 @@ fn a_recorded_placement_finds_its_target_by_name() {
         block(&mut s, &format!("Other {i}"), [0, 0, 5, 5]);
     }
     block(&mut s, "Headline", [20, 30, 60, 40]);
+    block(&mut s, "Headline", [300, 200, 60, 40]);
     let sub = block(&mut s, "Subtitle", [0, 0, 60, 20]);
     s.execute("actions.play", json!({"action": "Under"})).unwrap();
     assert_eq!(listed(&mut s, sub), [20, 70, 80, 90]);

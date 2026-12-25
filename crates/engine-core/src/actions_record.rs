@@ -206,12 +206,15 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     params
 }
 
-/// A layer id as `{"name": …}` when no other layer has that name, so the step finds it in another document;
-/// anything else as it is. The object form keeps a layer called "canvas" apart from the canvas.
+/// A layer id as `{"name": …}`, with which of several layers of that name it is, so the step finds it in
+/// another document; anything else as it is. The object form keeps a layer called "canvas" apart from the canvas.
 fn portable_layer(doc: &Document, value: Value) -> Value {
     let Some(layer) = value.as_u64().and_then(|id| doc.layer(LayerId(id))) else { return value };
-    let alone = doc.walk().iter().filter(|(_, _, l)| l.name == layer.name).count() == 1;
-    if alone { json!({"name": layer.name}) } else { value }
+    let same: Vec<LayerId> = doc.walk().iter().filter(|(_, _, l)| l.name == layer.name).map(|(_, _, l)| l.id).collect();
+    match same.iter().position(|id| *id == layer.id) {
+        Some(occurrence) if same.len() > 1 => json!({"name": layer.name, "occurrence": occurrence}),
+        _ => json!({"name": layer.name}),
+    }
 }
 
 /// Record the selection when the ordered list represents the whole selection. Otherwise keep the

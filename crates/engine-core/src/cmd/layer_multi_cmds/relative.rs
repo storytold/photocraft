@@ -106,6 +106,7 @@ impl Spot {
 
 /// What a layer shows, without its effects: a text's letters, a shape past the canvas too, a group's
 /// visible children, a picture as far as its layer mask shows it, an artboard's or frame's rectangle.
+/// An unlinked mask doesn't count: it stays where it is when the layer moves.
 fn drawn(l: &Layer, doc: &Document, paints: &ShapePaints<'_>) -> Option<Rect> {
     let r = if let Some(board) = l.artboard() {
         board.rect
@@ -116,7 +117,8 @@ fn drawn(l: &Layer, doc: &Document, paints: &ShapePaints<'_>) -> Option<Rect> {
             LayerContent::Group(g) => g.children.iter().filter(|c| c.visible).filter_map(|c| drawn(c, doc, paints)).fold(Rect::EMPTY, |a, b| a.union(&b)),
             _ => crate::damage::align_bounds_with(l, doc, paints, doc.pixel_format().sample)?,
         };
-        crate::transform_cmds::shown_through_mask(l, content)
+        let mask = l.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0);
+        mask.map_or(content, |m| crate::transform_cmds::mask_shows(m, content))
     };
     (!r.is_empty()).then_some(r)
 }
@@ -223,7 +225,15 @@ fn target(s: &Session, cmd: &str, p: &Value, home: LayerId) -> Result<(Area, Opt
     Ok((drawn_area(doc, id)?, Some(id)))
 }
 
+/// The layer `v` names, as a `layer` parameter does. A recorded step tells layers of one name apart by
+/// `occurrence`, counted in document order.
 fn named_layer(s: &Session, cmd: &str, key: &str, v: &Value) -> Result<LayerId> {
+    if let (Some(name), Some(nth)) = (v.get("name").and_then(Value::as_str), v.get("occurrence")) {
+        let nth = nth.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`occurrence` must be 0 or more"))?;
+        let layers = doc_of(s)?.walk();
+        let found = layers.iter().filter(|(_, _, l)| l.name == name).nth(nth).map(|(_, _, l)| l.id);
+        return found.ok_or_else(|| bad(cmd, format!("`{key}`: no layer named \"{name}\" at occurrence {nth}")));
+    }
     let id = crate::commands::explicit_layer(s, &json!({"layer": v}))?.ok_or_else(|| bad(cmd, format!("`{key}` must name a layer")))?;
     doc_of(s)?.layer(id).map(|l| l.id).ok_or(EngineError::NoLayer(id))
 }
@@ -323,6 +333,7 @@ pub fn place(s: &mut Session, p: &Value) -> Result<Value> {
         let moves = moving.into_iter().map(|l| (l, dx, dy)).collect();
         move_all(s, "Place Layer", moves)?;
     } else {
+        check_range(Area { at: corner, size })?;
         // The drawn rectangle maps onto the whole pixels of its new one.
         let scale = [0, 1].map(|i| size[i] as f64 / from.size[i] as f64);
         let shift = [0, 1].map(|i| corner[i] as f64 - from.at[i] as f64 * scale[i]);
@@ -337,12 +348,24 @@ pub fn place(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "bounds": drawn_area(doc_of(s)?, id)?.json()}))
 }
 
+/// Refuses a rectangle past the 32-bit coordinates, where pixels would be cut off.
+fn check_range(area: Area) -> Result<()> {
+    let fits = [area.at[0], area.at[1], area.end(0), area.end(1)].iter().all(|v| i32::try_from(*v).is_ok());
+    if fits { Ok(()) } else { Err(EngineError::Other("the place is outside the 32-bit coordinate range".into())) }
+}
+
 /// Moves the layers in one step; none when nothing moves.
 fn move_all(s: &mut Session, name: &str, moves: Vec<(LayerId, i32, i32)>) -> Result<()> {
     let before = doc_of(s)?.clone();
     let moves: Vec<_> = dedup_moves(&before, moves).into_iter().filter(|m| (m.1, m.2) != (0, 0)).collect();
     if moves.is_empty() {
         return Ok(());
+    }
+    for &(id, dx, dy) in &moves {
+        // All of its pixels, also those a mask hides; a layer without any has no edge to lose.
+        let Some(r) = before.layer(id).and_then(|l| crate::damage::align_bounds(l, &before, before.pixel_format().sample)) else { continue };
+        let old = Area::of(r);
+        check_range(Area { at: [old.at[0] + i64::from(dx), old.at[1] + i64::from(dy)], size: old.size })?;
     }
     let shift = s.edit(name, |doc, _| move_layers_fitting(doc, &before, &moves))?;
     crate::artboard_cmds::follow_shift(s, shift);

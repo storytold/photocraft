@@ -189,21 +189,24 @@ pub fn shown_frame(doc: &Document, layer: &Layer) -> Rect {
 /// it masks, and only an enabled one at full density (below it the hidden pixels show through). A
 /// smart object keeps its placed bounds and a frame its geometry. Unchanged when the mask hides
 /// all of `bounds`, so the frame still gets a size.
-pub(crate) fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
+fn shown_through_mask(layer: &Layer, bounds: Rect) -> Rect {
     if layer.frame.is_some() || matches!(layer.content, LayerContent::Smart(_)) || bounds.is_empty() {
         return bounds;
     }
     let Some(m) = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0) else { return bounds };
-    // A feathered mask shows its layer up to the blur's reach past its painted pixels.
+    match mask_shows(m, bounds) {
+        r if r.is_empty() => bounds,
+        r => r,
+    }
+}
+
+/// The part of `bounds` the mask shows, empty when it hides all of it. A feathered mask shows its layer up to
+/// the blur's reach past its painted pixels. All of `bounds` when that is too large to look at.
+pub(crate) fn mask_shows(m: &photocraft_doc::LayerMask, bounds: Rect) -> Rect {
     let sigma = photocraft_vector::feather::feather_sigma(m.feather);
     let grow = |r: Rect| if sigma > 0.0 { photocraft_vector::feather::grow(r, sigma) } else { r };
-    match photocraft_compose::bounds::nonzero_bounds(&m.surface, grow(bounds)) {
-        Some(shown) => match grow(shown).intersect(&bounds) {
-            r if r.is_empty() => bounds,
-            r => r,
-        },
-        None => bounds,
-    }
+    photocraft_compose::bounds::nonzero_bounds(&m.surface, grow(bounds))
+        .map_or(bounds, |shown| if shown.is_empty() { shown } else { grow(shown).intersect(&bounds) })
 }
 
 /// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
@@ -1278,7 +1281,8 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
 /// [`transform_by`] for a scale whose edges land on whole pixels (`layer.place` with `fit`): the
 /// picture stays opaque up to its edge and draws nothing past it. Plain Bicubic repeats the edge; a
 /// reduction fades it out all the same unless told where the picture ends, which 8-bit pixels don't
-/// need, as their scale has hard edges (#25183).
+/// need, as their scale has hard edges (#25183). A smart object keeps the sampler set for it, as in
+/// Free Transform when no method is named.
 pub(crate) fn transform_to_pixels(doc: &mut Document, id: LayerId, affine: Affine) -> Result<()> {
     let ends = doc.layer(id).and_then(Layer::surface).filter(|s| s.format().sample != SampleType::U8).map(Surface::content_bounds);
     let interp = LayerInterpolation { canvas: ends, ..LayerInterpolation::uniform(Interp::Bicubic) };
