@@ -438,6 +438,10 @@ fn anchor_params(app: &PhotocraftApp, path: PathRef, segments: bool, &[s, k]: &[
     let mut params = json!({"subpath": s, "knot": k});
     if segments {
         params["segments"] = json!(true);
+        // The Curvature Pen's curve closes up over the deleted anchor instead of opening there (#33124).
+        if app.ui.tool == Tool::CurvaturePen {
+            params["curvature"] = json!(true);
+        }
     }
     with_target(app, path, params)
 }

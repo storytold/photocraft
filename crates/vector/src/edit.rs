@@ -301,6 +301,17 @@ pub fn delete_anchor_allow_empty(path: &mut Path, [s, k]: [usize; 2]) -> Result<
     Ok(false)
 }
 
+/// ⌫ / Delete with the Curvature Pen: [`delete_anchor`], or with `allow_empty` [`delete_anchor_allow_empty`],
+/// then the subpath's smooth knots get their handles solved again, as after [`move_anchors_curvature`], so the
+/// curve closes up over the gap.
+pub fn delete_anchor_curvature(path: &mut Path, [s, k]: [usize; 2], allow_empty: bool) -> Result<bool, String> {
+    let removed = if allow_empty { delete_anchor_allow_empty(path, [s, k])? } else { delete_anchor(path, [s, k])? };
+    if !removed {
+        move_anchors_curvature(path, &[[s, 0]], [0.0, 0.0])?;
+    }
+    Ok(removed)
+}
+
 /// ⌫ / Delete on a selected anchor: removes the knot and the two segments that meet at it, where
 /// Delete Anchor Point joins its neighbours. A closed subpath opens there and starts at the next
 /// anchor; an open subpath loses an end segment, or splits in two at an inner anchor. The other

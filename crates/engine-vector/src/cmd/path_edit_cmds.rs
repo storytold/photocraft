@@ -253,11 +253,14 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     // a vector mask and a Type Path keep refusing it.
     let saved = p.get("name").and_then(Value::as_str).is_some_and(|n| !crate::vector_cmds::names_layer(p) && !crate::vector_cmds::is_work(Some(n)));
     let segments = p.get("segments").and_then(Value::as_bool).unwrap_or(false);
+    let curvature = p.get("curvature").and_then(Value::as_bool).unwrap_or(false);
     let mut removed = false;
     let mut r = edit_path(s, CMD, p, "Delete Anchor Point", |path| {
         // The path's only anchor has no segments: it goes, or is refused, as without `segments`.
         let only = path.subpaths.iter().map(|sp| sp.knots.len()).fold(0, usize::saturating_add) <= 1;
-        removed = if segments && !only {
+        removed = if curvature {
+            edit::delete_anchor_curvature(path, k, saved)?
+        } else if segments && !only {
             edit::delete_anchor_and_segments(path, k)?
         } else if saved {
             edit::delete_anchor_allow_empty(path, k)?
@@ -435,7 +438,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.deleteAnchor",
             "Delete Anchor Point",
-            r#""subpath":i,"knot":j,"segments":bool=false (its neighbours are joined, keeping their handles; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; a subpath's last anchor removes the subpath; the path's only anchor empties a saved path and is refused elsewhere) (the result also has subpathRemoved:bool)"#.into(),
+            r#""subpath":i,"knot":j,"segments":bool=false (its neighbours are joined, keeping their handles; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; a subpath's last anchor removes the subpath; the path's only anchor empties a saved path and is refused elsewhere),"curvature":bool=false (the Curvature Pen's ⌫/Delete: the neighbours are joined, also with segments, and every smooth knot of the subpath gets its handles recomputed) (the result also has subpathRemoved:bool)"#.into(),
             delete_anchor,
         ),
         spec(

@@ -1298,6 +1298,11 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         return;
     }
     if delete {
+        // The anchor a Curvature Pen click just added is selected without having the keyboard (#33124).
+        if let Some((path, anchors)) = crate::vector_ui::delete_key_curvature_anchors(app) {
+            crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
+            return;
+        }
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {

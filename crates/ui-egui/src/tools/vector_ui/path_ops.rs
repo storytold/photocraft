@@ -237,6 +237,22 @@ pub(crate) fn active_shape_path(app: &PhotocraftApp) -> Option<(u64, Path)> {
     }
 }
 
+/// The anchors ⌫ / Delete removes when the key reaches the app and not the path overlay, and their path: the
+/// Curvature Pen's selected ones. An anchor a click on a segment just added is selected but does not have the
+/// keyboard, so the overlay never sees the key (#33124).
+pub(crate) fn delete_key_curvature_anchors(app: &PhotocraftApp) -> Option<(PathRef, Vec<[usize; 2]>)> {
+    let ds = &app.ui.direct_selection;
+    let usable = app.ui.tool == Tool::CurvaturePen
+        && app.ui.pen.is_none()
+        && app.ui.transform.is_none()
+        && ds.editing.is_none()
+        && !ds.anchors.is_empty()
+        && app.ui.view.shows(app.active_show().target_path)
+        && crate::direct_select::still_valid(app, ds);
+    let target = ds.target.filter(|target| usable && crate::direct_select::writable(app, target))?;
+    Some((target, ds.anchors.clone()))
+}
+
 /// Does ⌫ / Delete delete the work path? With the Pen, Freeform Pen, Curvature Pen or Path
 /// Selection tool, no path being drawn and the work path the one these tools show and edit (no
 /// shape layer or targeted vector mask in front of it), as in Photoshop (#5702, #12695). It was
