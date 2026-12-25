@@ -404,6 +404,26 @@ fn tiles_leave_gaps_with_fill() {
 }
 
 #[test]
+fn tiles_move_only_the_visible_part_of_the_last_row_or_column() {
+    let (red, green, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+    let p = FilterParams::Tiles { count: 2, max_offset: 40.0, fill: TileFill::Foreground, foreground: green, background: WHITE, seed: 1 };
+    // The last tile is a one-pixel strip. Moving it inward exposes a gap on the
+    // right, but a lower blue tile underneath the strip at the bottom.
+    for (bounds, strip, area, exposed) in [
+        (Rect::new(0, 0, 21, 20), Rect::new(20, 0, 21, 20), Rect::new(17, 5, 19, 6), green),
+        (Rect::new(-7, 11, 13, 32), Rect::new(-7, 31, 13, 32), Rect::new(-2, 29, -1, 31), blue),
+    ] {
+        let mut s = flat(SampleType::U8, bounds, blue);
+        s.fill_rect(strip, &red);
+        let whole = apply(&s, &p, bounds, bounds, None);
+        assert_eq!(whole.pixel(area.x0, area.y0), red);
+        assert_eq!(whole.pixel(area.x1 - 1, area.y1 - 1), exposed);
+        let part = apply(&s, &p, area, bounds, None);
+        assert_eq!(part.read_region(area), whole.read_region(area));
+    }
+}
+
+#[test]
 fn extrude_blocks_and_pyramids_shade_cells() {
     let s = pattern(SampleType::F32, R);
     let blocks = run(
