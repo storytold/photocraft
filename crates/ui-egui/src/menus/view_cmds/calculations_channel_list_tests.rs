@@ -52,10 +52,8 @@ fn a_merged_source_without_a_background_keeps_the_list_of_today() {
     // plane of its own for.
     let want = ["RGB", "Red", "Green", "Blue", "Alpha 1", "transparency", "selection"].to_vec();
     let shared = rows(&app, "image.calculations");
-    for key in ["source1Channel", "source2Channel"] {
-        assert_eq!(ids(&shared, key), want, "{key} on a document without a Background");
-        assert_eq!(options(&shared, key).1.as_deref(), Some("RGB"), "{key} keeps the composite default");
-    }
+    assert_eq!(ids(&shared, "source1Channel"), want, "merged source without a Background");
+    assert_eq!(options(&shared, "source1Channel").1.as_deref(), Some("RGB"), "the merged source keeps the composite default");
     // The same document with a Background, which is the measured configuration, gets the per-source
     // list built from the merged source it reads.
     let measured = target();
@@ -89,13 +87,13 @@ fn labels(rows: &[Param], key: &str) -> Vec<String> {
     options(rows, key).0.iter().map(|(_, label)| label.clone()).collect()
 }
 
-/// The form sends no source layer until #14520 adds the Layer dropdown, which is Merged: the
+/// Source 1 opens at Merged when the document has multiple layers: the
 /// reference list for Merged is Gray, Red, Green, Blue, rule, Alpha 1.
 #[test]
 fn the_merged_channel_list_is_the_reference_list_in_its_order() {
     let rows = rows(&target(), "image.calculations");
     assert_eq!(ids(&rows, "source1Channel"), ["RGB", "Red", "Green", "Blue", "Alpha 1"], "the composite and the colour channels, then the alpha channels");
-    assert_eq!(ids(&rows, "source2Channel"), ids(&rows, "source1Channel"), "Source 2 offers the same list as Source 1");
+    assert_eq!(ids(&rows, "source2Channel"), ["RGB", "Red", "Green", "Blue", "mask", "transparency", "Alpha 1"], "Source 2 reads the active layer");
 }
 
 /// A merged source has no layer of its own, so neither Layer Mask nor Transparency is listed even
@@ -103,19 +101,17 @@ fn the_merged_channel_list_is_the_reference_list_in_its_order() {
 #[test]
 fn a_merged_source_lists_neither_layer_mask_nor_transparency() {
     let rows = rows(&target(), "image.calculations");
-    for key in ["source1Channel", "source2Channel"] {
-        for id in ["mask", "transparency"] {
-            assert!(!ids(&rows, key).contains(&id.to_string()), "{key} offers {id} for a merged source");
-        }
+    for id in ["mask", "transparency"] {
+        assert!(!ids(&rows, "source1Channel").contains(&id.to_owned()), "the merged source offers {id}");
+        assert!(ids(&rows, "source2Channel").contains(&id.to_owned()), "the active masked layer omits {id}");
     }
 }
-
 /// The entries read as the reference application names them, not as the engine's ids.
 #[test]
 fn the_channel_list_names_its_entries_as_the_reference_application_does() {
     let rows = rows(&target(), "image.calculations");
     assert_eq!(labels(&rows, "source1Channel"), ["Gray", "Red", "Green", "Blue", "Alpha 1"]);
-    assert_eq!(labels(&rows, "source2Channel"), ["Gray", "Red", "Green", "Blue", "Alpha 1"]);
+    assert_eq!(labels(&rows, "source2Channel"), ["Gray", "Red", "Green", "Blue", "Layer Mask", "Transparency", "Alpha 1"]);
 }
 
 /// The reference application has no selection entry in the Calculations channel lists.
@@ -144,6 +140,7 @@ fn a_grayscale_source_lists_gray() {
     app.run("file.new", json!({"width": 16, "height": 12, "mode": "grayscale"})).unwrap();
     app.run("edit.fill", json!({"color": "#808080"})).unwrap();
     app.run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
     app.sync_views();
     let rows = rows(&app, "image.calculations");
     assert_eq!(ids(&rows, "source1Channel"), ["Gray", "Alpha 1"], "Gray, rule, the alpha channels");
@@ -193,9 +190,7 @@ fn the_gray_entry_sends_the_composite_id_the_form_sent_before() {
     assert_eq!(a.surface.pixel(2, 3).len(), 1, "reduced to one grey channel");
 }
 
-/// The list of one source layer, built by the helper the two rows use: the Calculations form has no
-/// Layer dropdown until #14520, so the form itself only ever shows the merged list, and the rule for
-/// a chosen layer lives here.
+/// The list of one source layer, built by the helper the two rows use.
 fn for_layer(app: &PhotocraftApp, layer: &str) -> (Vec<String>, Vec<String>, String) {
     let st = app.session.active().expect("the document is open");
     let doc = &st.doc;

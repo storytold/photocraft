@@ -93,6 +93,11 @@ pub(super) fn alpha_index(doc: &Document, p: &Value, key: &str, cmd: &str) -> Re
 // ---------------------------------------------------------------------------------------------
 // Sources (Load Selection, Apply Image, Calculations)
 
+/// Whether a layer has native colour pixels, including a shape the source reader can rasterize.
+pub fn has_native_source_pixels(layer: &photocraft_doc::Layer) -> bool {
+    layer.surface().is_some() || matches!(&layer.content, LayerContent::Shape(_))
+}
+
 /// Native pixel values of a layer or of the merged image over the canvas.
 pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(Vec<f32>, usize)> {
     let r = doc.bounds();
@@ -133,7 +138,7 @@ pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(V
 
 /// `"layer"` param of a source: a layer id, a layer name (the topmost of that name, as a loaded
 /// Photoshop action refers to it), `{"name":"merged"}` for a literal name, `{"background":true}`,
-/// or `"merged"` (default).
+/// or `"merged"` (default). `{"active":true}` needs the document's state: see [`resolve_source_as`].
 /// An unknown name or a missing requested Background is an error.
 pub(super) fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>> {
     let name = match p.get("layer") {
@@ -145,7 +150,7 @@ pub(super) fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Optio
             .get("name")
             .filter(|_| selector.len() == 1)
             .and_then(Value::as_str)
-            .ok_or_else(|| bad(cmd, "a source layer selector must be {\"background\":true} or {\"name\":\"layer name\"}"))?,
+            .ok_or_else(|| bad(cmd, "a source layer selector must be {\"active\":true}, {\"background\":true} or {\"name\":\"layer name\"}"))?,
         Some(Value::String(name)) if !name.is_empty() && name != "merged" => name,
         _ => return Ok(None),
     };
@@ -362,7 +367,11 @@ fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray:
             .map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc).or_else(|| gray_for_rgb_name(cmd, rgb_as_gray, &st.doc, v)))
             .ok_or_else(|| bad(cmd, "unknown `channel`"))?
     };
-    let layer = source_layer(&st.doc, p, cmd)?;
+    let layer = if p.get("layer") == Some(&serde_json::json!({"active": true})) {
+        Some(st.active_layer.ok_or_else(|| bad(cmd, "the source document has no active layer"))?)
+    } else {
+        source_layer(&st.doc, p, cmd)?
+    };
     // An explicit merged transparency source reads all visible layers. An omitted layer
     // retains the existing active-layer transparency behavior.
     let merged_transparency = r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged");
@@ -377,7 +386,54 @@ fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray:
     })
 }
 
+/// Whether a lowered Calculations preview can reduce every source without changing its geometry.
+pub fn calculations_proxy_faithful(session: &Session, params: &Value) -> bool {
+    const CMD: &str = "image.calculations";
+    let faithful = |key, rgb_as_gray| {
+        let spec = source_spec(params, key, key).unwrap_or_else(|| serde_json::json!({}));
+        if key == "mask" && spec.get("channel").is_none_or(|c| c == "none") {
+            return true;
+        }
+        // A bad source is not previewable; OK still runs normal command validation.
+        resolve_source_as(session, &spec, CMD, true, rgb_as_gray).is_ok_and(|source| source.proxy_faithful())
+    };
+    faithful("source1", true) && faithful("source2", true) && faithful("mask", false)
+}
+
+fn uncached_shape(layer: &photocraft_doc::Layer) -> bool {
+    matches!(&layer.content, LayerContent::Shape(shape) if shape.cache.is_none())
+}
+
+fn visible_unscaled_content(layers: &[photocraft_doc::Layer]) -> bool {
+    layers.iter().filter(|layer| layer.visible).any(|layer| {
+        // The proxy downsamples a matching cache, but leaves procedural pattern placement unchanged.
+        let uncached_pattern = matches!(&layer.content, LayerContent::Fill(fill @ photocraft_doc::Fill::Pattern { .. })
+            if layer.fill_cache.as_ref().is_none_or(|cache| &cache.fill != fill));
+        uncached_shape(layer) || uncached_pattern || layer.children().is_some_and(visible_unscaled_content)
+    })
+}
+
 impl ResolvedSource {
+    fn proxy_faithful(&self) -> bool {
+        let doc = &self.doc;
+        let merged = || photocraft_compose::proxy::proxy_faithful(doc) && !visible_unscaled_content(&doc.layers);
+        match self.r {
+            ChanRef::Composite | ChanRef::Color(_) => {
+                if let Some(id) = self.layer {
+                    doc.layer(id).is_some_and(|layer| !uncached_shape(layer))
+                } else {
+                    merged()
+                }
+            }
+            ChanRef::Transparency if self.merged_transparency => merged(),
+            ChanRef::Transparency => self.layer.or(self.active).and_then(|id| doc.layer(id)).is_none_or(|layer| !uncached_shape(layer)),
+            ChanRef::VectorMask => {
+                self.layer.or(self.active).and_then(|id| doc.layer(id)).and_then(|layer| layer.vector_mask.as_ref()).is_none_or(|mask| mask.path.is_empty())
+            }
+            _ => true,
+        }
+    }
+
     /// Refuses a document-level channel the source doesn't have (an alpha or colour index, Quick
     /// Mask), without reading pixels: [`Self::planes`] refuses the same.
     pub(super) fn check_channel(&self) -> Result<()> {
