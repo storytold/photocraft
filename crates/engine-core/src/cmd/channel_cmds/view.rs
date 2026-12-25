@@ -144,6 +144,13 @@ impl ChannelView {
         }
         self.alpha_eye_set[i] = true;
     }
+    /// Alpha channel `i`'s eye was set by a command, not the user: forget the clicks on it.
+    pub(crate) fn forget_eye_clicks(&mut self, i: usize) {
+        if let Some(clicked) = self.alpha_eye_set.get_mut(i) {
+            *clicked = false;
+        }
+        self.alpha_hidden_by_user.clear();
+    }
     /// The user switched alpha channel `i`'s eye on or off: an eye switched off stays so through the
     /// redo of a Delete Channel (see [`Self::alpha_hidden_by_user`]).
     pub(crate) fn set_alpha_visible_by_user(&mut self, i: usize, v: bool) {

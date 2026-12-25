@@ -467,6 +467,11 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         let mut multichannel = false;
         if let Some(st) = s.active_mut() {
             multichannel = st.doc.mode == ColorMode::Multichannel;
+            // The only channel shows again whatever was clicked in Quick Mask, so those clicks no
+            // longer count as the user's choice for its eye.
+            if multichannel && st.doc.channels.len() == 1 {
+                st.channel_view.forget_eye_clicks(0);
+            }
             if let Some(ink) = ink
                 && st.channel_view.target == ChannelTarget::Composite
                 && multichannel
