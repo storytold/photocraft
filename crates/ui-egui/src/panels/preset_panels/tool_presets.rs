@@ -179,6 +179,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     let crop_before = app.ui.tool_options.crop.clone();
     // A preset saved by an older build holds the old option keys: read them once, here.
     crate::tool_memory::upgrade(&mut stored);
+    if let Some(stored) = stored.as_object_mut() {
+        crate::tool_memory::drop_unreadable_edges(stored);
+    }
     let keys = tool.map(crate::tool_reset::option_keys);
     // Resize Windows to Fit is the preference, not a ToolOptions field (#18192): only a Zoom preset sets it.
     let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool).filter(|_| tool.is_none_or(|tool| tool == Tool::Zoom));
@@ -222,7 +225,8 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             }
         }
     }
-    if let Ok(opts) = serde_json::from_value(cur) {
+    if let Ok(mut opts) = serde_json::from_value(cur) {
+        crate::tool_memory::drop_default_edges(&mut opts);
         *app.ui.tool_options = opts;
         // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
         if app.ui.tool_options.pencil_auto_erase != auto_erase_before {

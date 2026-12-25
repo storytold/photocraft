@@ -184,3 +184,37 @@ fn older_settings_reach_every_tool_and_saved_ones_come_back_per_tool() {
     let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
     assert_eq!(load(&saved.to_string()), *app.ui.tool_options);
 }
+
+/// The defaults are not stored: neither an upgrade nor a preset leaves an entry for a tool that has them.
+#[test]
+fn default_values_leave_no_entries() {
+    assert_eq!(load(&json!({"toolOptions": {"feather": 0.0, "anti_alias": true}}).to_string()), ToolOptions::default());
+
+    let mut app = app();
+    let preset = crate::panels::preset_panels::tool_presets::new_params(&app, Tool::Lasso);
+    app.run("tool.presets.new", preset).unwrap();
+    app.ui.tool_options.set_feather(Tool::Lasso, 9.0);
+    app.ui.tool_options.set_selection_anti_alias(Tool::Lasso, false);
+    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, Tool::Lasso.label()));
+    assert!(app.ui.tool_options.selection_feather.is_empty(), "{:?}", app.ui.tool_options.selection_feather);
+    assert!(app.ui.tool_options.selection_anti_aliases.is_empty(), "{:?}", app.ui.tool_options.selection_anti_aliases);
+}
+
+#[test]
+fn an_unreadable_entry_does_not_discard_the_other_tools() {
+    let options = json!({
+        "selection_feather": {"rectMarquee": 1e300, "lasso": 9.0},
+        "selection_anti_aliases": {"ellipseMarquee": "no", "lasso": false},
+    });
+    let saved = load(&json!({"toolOptions": options}).to_string());
+    assert_eq!((saved.feather(Tool::RectMarquee), saved.feather(Tool::Lasso)), (0.0, 9.0));
+    assert_eq!((saved.selection_anti_alias(Tool::EllipseMarquee), saved.selection_anti_alias(Tool::Lasso)), (true, false));
+
+    // A preset's entry that doesn't read leaves its tool's value as it is.
+    let mut app = app();
+    app.ui.tool_options.set_feather(Tool::Lasso, 9.0);
+    let options = json!({"selection_feather": {"lasso": 1e300}, "selection_anti_aliases": {"lasso": false}});
+    app.run("tool.presets.new", json!({"name": "Bad", "tool": Tool::Lasso.id(), "options": {"toolOptions": options}})).unwrap();
+    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, "Bad"));
+    assert_eq!((app.ui.tool_options.feather(Tool::Lasso), app.ui.tool_options.selection_anti_alias(Tool::Lasso)), (9.0, false));
+}

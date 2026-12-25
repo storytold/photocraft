@@ -193,23 +193,25 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         ui.data_mut(|data| data.insert_temp(field_id, shown.edit.response.rect));
     }
     let invalid_id = shown.edit.response.id.with("invalid-feather-entry");
-    // A refused letter abandons the draft: the commit its focus loss brings, a value or an alert, is dropped.
+    // A refused letter abandons the draft: the commit its focus loss brings in the next pass, a value or an alert, is
+    // dropped. The flag holds the pass of the refusal.
     let abandoned_id = field_id.with("abandoned");
+    let pass = ui.ctx().cumulative_pass_nr();
     if let Some(text) = focused.filter(|_| refused) {
-        // A letter that switched the tool took this field off the bar: no commit of it follows.
-        if app.ui.tool == tool {
-            ui.data_mut(|data| data.insert_temp(abandoned_id, true));
-        }
+        ui.data_mut(|data| data.insert_temp(abandoned_id, pass));
         if let Some(start) = start {
             app.ui.tool_options.set_feather(tool, start);
         }
         ui.memory_mut(|memory| memory.surrender_focus(text));
         return;
     }
-    if ui.data(|data| data.get_temp::<bool>(abandoned_id)).unwrap_or(false) {
-        let ended = shown.edit.text_lost_focus || shown.value().is_some() || shown.out_of_range.is_some();
-        if ended || focused.is_some() {
-            ui.data_mut(|data| data.remove_temp::<bool>(abandoned_id));
+    if let Some(refused_in) = ui.data(|data| data.get_temp::<u64>(abandoned_id)) {
+        // The letter's tool switch runs before the next pass. A field it takes off the bar gets no commit, and finds
+        // the flag stale when it comes back.
+        let fresh = pass.saturating_sub(refused_in) <= 1;
+        let ended = fresh && (shown.edit.text_lost_focus || shown.value().is_some() || shown.out_of_range.is_some());
+        if !fresh || ended || focused.is_some() {
+            ui.data_mut(|data| data.remove_temp::<u64>(abandoned_id));
         }
         if ended {
             ui.data_mut(|data| data.insert_temp(invalid_id, false));

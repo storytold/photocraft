@@ -657,6 +657,7 @@ pub fn restore(app: &mut PhotocraftApp) {
         upgrade(&mut saved);
         if let Some(saved) = saved.as_object_mut() {
             forget_reference_point(saved);
+            drop_unreadable_edges(saved);
             if !saved.is_empty()
                 && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
             {
@@ -875,6 +876,34 @@ fn upgrade_transform(o: &mut Map<String, Value>) {
     }
 }
 
+/// Drops the per-tool Feather and Anti-alias entries that don't read, in an object of tool options:
+/// one bad entry in a hand-edited or damaged file doesn't discard the other tools' values.
+pub(crate) fn drop_unreadable_edges(o: &mut Map<String, Value>) {
+    for (field, entries) in o {
+        let reads: fn(&Value) -> bool = match field.as_str() {
+            "selection_feather" => |v| v.as_f64().is_some_and(|v| v.abs() <= f64::from(f32::MAX)),
+            "selection_anti_aliases" => Value::is_boolean,
+            _ => continue,
+        };
+        if let Value::Object(entries) = entries {
+            entries.retain(|tool, v| {
+                let ok = reads(v);
+                if !ok {
+                    log::warn!("Ignoring the unreadable tool option `{field}.{tool}`: {v}");
+                }
+                ok
+            });
+        }
+    }
+}
+
+/// Keeps the per-tool Feather and Anti-alias to the entries that differ from the default, as their
+/// setters do: a tool that isn't listed has it.
+pub(crate) fn drop_default_edges(o: &mut ToolOptions) {
+    o.selection_feather.retain(|_, feather| *feather != 0.0);
+    o.selection_anti_aliases.retain(|_, on| !*on);
+}
+
 /// The values Width and Height take under a marquee or Slice tool Style: a size in px for Fixed
 /// Size, else a ratio.
 pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
@@ -896,6 +925,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     for feather in o.selection_feather.values_mut() {
         fit(feather, 0.0, 1000.0, 0.0);
     }
+    drop_default_edges(o);
     fit(&mut o.fill_opacity, 1.0, 100.0, d.fill_opacity);
     fit(&mut o.type_size, 0.1, 1296.0, d.type_size);
     fit(&mut o.pattern_stamp_scale, 1.0, 1000.0, d.pattern_stamp_scale);

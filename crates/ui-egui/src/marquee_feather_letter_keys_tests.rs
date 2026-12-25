@@ -75,6 +75,44 @@ fn a_letter_no_unit_holds_picks_its_tool_and_keeps_feather() {
     }
 }
 
+/// A letter no tool has leaves the field on the bar: the commit its focus loss brings is still dropped.
+#[test]
+fn a_letter_with_no_tool_keeps_feather() {
+    let mut h = harness(Tool::RectMarquee);
+    focus_field(&mut h, "Feather");
+    type_text(&mut h, "12q");
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::RectMarquee);
+    assert!(feather_unchanged(&h), "Feather unchanged");
+}
+
+/// A letter that switched the tool leaves nothing behind on the old tool's field: back on it, the first scrub of its
+/// label counts.
+#[test]
+fn the_first_scrub_after_a_tool_letter_counts() {
+    let mut h = harness(Tool::RectMarquee);
+    focus_field(&mut h, "Feather");
+    type_text(&mut h, "12a");
+    h.state_mut().ui.tool = Tool::RectMarquee;
+    h.run_steps(4);
+    assert!(feather_unchanged(&h), "the abandoned draft does not come back");
+    let from = h
+        .query_all(egui_kittest::kittest::by().include_labels())
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Label && n.accesskit_node().label().is_some_and(|label| label.starts_with("Feather")))
+        .expect("the Feather label")
+        .rect()
+        .center();
+    let to = from + egui::vec2(20.0, 0.0);
+    h.event(Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // One move, checked before the release: the release commits the whole drag, which would hide a lost step.
+    h.event(Event::PointerMoved(to));
+    h.run_steps(1);
+    assert!(h.state().ui.tool_options.feather(Tool::RectMarquee) > 7.0, "the first scrub step raised Feather");
+}
+
 #[test]
 fn unit_letters_stay_text_and_commit() {
     let mut h = harness(Tool::RectMarquee);
