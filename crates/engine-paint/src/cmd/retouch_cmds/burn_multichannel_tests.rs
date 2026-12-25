@@ -20,12 +20,16 @@ fn burn_darkens_and_dodge_lightens_every_ink() {
         let before = tones(&s.active().unwrap().doc);
         assert!(before.len() == 3 && before.iter().all(|v| (0.05..0.95).contains(v)), "{before:?}");
 
-        // The canvas names the first ink while every ink is targeted.
-        let p: Value = json!({"points": [[12.0, 12.0]], "size": 10, "hardness": 1.0, "exposure": 50, "target": {"channel": 0}});
-        let live = tones(&LiveDab::begin(&s, cmd, &p).unwrap().doc);
+        // A soft drag, so dabs overlap. The canvas names the first ink while every ink is targeted; a script names none.
+        let p: Value = json!({"points": [[8.0, 12.0], [16.0, 12.0]], "size": 10, "hardness": 0.3, "exposure": 50});
+        let mut canvas = p.clone();
+        canvas["target"] = json!({"channel": 0});
+        let live = LiveDab::begin(&s, cmd, &canvas).unwrap().into_commit(&s).unwrap().surface;
         s.execute(cmd, p).unwrap();
-        let after = tones(&s.active().unwrap().doc);
+        let doc = &s.active().unwrap().doc;
+        let after = tones(doc);
         assert!(before.iter().zip(&after).all(|(b, a)| if burn { a < b } else { a > b }), "{cmd}: {before:?} -> {after:?}");
-        assert_eq!(live[0], after[0], "{cmd}: the preview of the first ink is what the release commits");
+        let area = doc.bounds();
+        assert_eq!(live.read_region(area), doc.channels[0].surface.read_region(area), "{cmd}: the live stroke of the first ink is the commit");
     }
 }
