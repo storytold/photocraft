@@ -77,10 +77,17 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         && let Some(r) = known(delete.path, refs)
     {
         let anchors: Vec<[usize; 2]> = delete.anchors.iter().map(|k| [k.subpath, k.knot]).collect();
+        let expected = anchor_count(app, r).checked_sub(anchors.len());
         delete_anchors(app, r, &anchors, delete.segments);
-        // Nothing is left selected: the keyboard goes back to the canvas, or the overlay's focused anchor keeps taking
-        // the next Delete, which is the path's (`delete_key_edits_path`), and does nothing with it (#33084).
-        if delete.segments && repeats_delete(app.ui.tool) && matches!(r, PathRef::Saved(_) | PathRef::Work) && app.ui.direct_selection.anchors.is_empty() {
+        // All of them went and nothing is left selected: the keyboard goes back to the canvas, or the overlay's focused
+        // anchor keeps taking the next Delete, which is the path's (`delete_key_edits_path`), and does nothing with it
+        // (#33084).
+        if delete.segments
+            && repeats_delete(app.ui.tool)
+            && matches!(r, PathRef::Saved(_) | PathRef::Work)
+            && app.ui.direct_selection.anchors.is_empty()
+            && expected == Some(anchor_count(app, r))
+        {
             output.edit.response.surrender_focus();
         }
     }
@@ -115,7 +122,7 @@ pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
 }
 
 /// Deletes anchors `[subpath, knot]` of `path`, highest index first so the lower ones stay valid.
-/// A live shape asks first (`live_shape_prompt`); the selection then keeps only the path, or what `rest_of_subpath` selects.
+/// A live shape asks first (`live_shape_prompt`); the selection then keeps only the path, or what `rest_of_subpaths` selects.
 pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2]], segments: bool) {
     let mut order = anchors.to_vec();
     order.sort_unstable_by(|a, b| b.cmp(a));
@@ -141,7 +148,7 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
     let follower = (app.ui.tool == Tool::DeleteAnchorPoint && matches!(path, PathRef::Saved(_)) && order.len() == 1)
         .then(|| super::path_of(app, &path).map(|before| before.subpaths.len()))
         .flatten();
-    let subpaths_before = super::path_of(app, &path).map_or(0, |before| before.subpaths.len());
+    let mut counts = vec![subpath_count(app, path)];
     let mut deleted = false;
     for anchor in &order {
         let mut params = anchor_params(app, path, segments, anchor);
@@ -149,7 +156,10 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
             params["coalesce"] = json!(key);
         }
         match app.run("path.deleteAnchor", params) {
-            Ok(_) => deleted = true,
+            Ok(_) => {
+                deleted = true;
+                counts.push(subpath_count(app, path));
+            }
             Err(e) => {
                 fail(app, e);
                 break;
@@ -173,7 +183,7 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
                 ..Default::default()
             },
             None => segments
-                .then(|| rest_of_subpath(app, path, &order, subpaths_before))
+                .then(|| rest_of_subpaths(app, path, &order, &counts))
                 .flatten()
                 .unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() }),
         };
@@ -185,21 +195,44 @@ fn repeats_delete(tool: Tool) -> bool {
     matches!(tool, Tool::AddAnchorPoint | Tool::DirectSelection)
 }
 
-/// The selection after ⌫ / Delete removed `deleted`, anchors of one subpath of `path`, which had `subpaths_before`
-/// subpaths: every anchor that subpath has left, in both halves when it split, with only those shown, so the next
-/// Delete removes the rest of it (#33084). `None` when nothing of it is left, and when it is all that is left of a
+fn subpath_count(app: &PhotocraftApp, path: PathRef) -> usize {
+    super::path_of(app, &path).map_or(0, |path| path.subpaths.len())
+}
+
+fn anchor_count(app: &PhotocraftApp, path: PathRef) -> usize {
+    super::path_of(app, &path).map_or(0, |path| path.subpaths.iter().map(|sub| sub.knots.len()).fold(0, usize::saturating_add))
+}
+
+/// The selection after ⌫ / Delete removed `deleted` from `path`, highest first; `counts` is the number of subpaths
+/// before the first removal and after each. It is every anchor left in the subpaths that lost one, in both halves of
+/// one that split, with only those shown, so the next Delete removes the rest of them (#33084). `None` with another
+/// tool, when an anchor was refused, when nothing of these subpaths is left, and when they are all that is left of a
 /// path that can't be emptied (only a saved path can).
-fn rest_of_subpath(app: &PhotocraftApp, path: PathRef, deleted: &[[usize; 2]], subpaths_before: usize) -> Option<DirectSelection> {
-    let [subpath, _] = *deleted.first()?;
-    if !repeats_delete(app.ui.tool) || deleted.iter().any(|[s, _]| *s != subpath) {
+fn rest_of_subpaths(app: &PhotocraftApp, path: PathRef, deleted: &[[usize; 2]], counts: &[usize]) -> Option<DirectSelection> {
+    if !repeats_delete(app.ui.tool) || counts.len() != deleted.len().saturating_add(1) {
         return None;
+    }
+    // How many subpaths each one that lost an anchor is now: none, itself or its halves.
+    let mut parts = std::collections::BTreeMap::new();
+    for ([subpath, _], count) in deleted.iter().zip(counts.windows(2)) {
+        let &[before, after] = count else { continue };
+        let now = parts.entry(*subpath).or_insert(1usize);
+        *now = now.saturating_add(after).saturating_sub(before);
     }
     let current = super::path_of(app, &path)?;
-    let parts = current.subpaths.len().saturating_add(1).checked_sub(subpaths_before)?;
-    if parts == current.subpaths.len() && !matches!(path, PathRef::Saved(_)) {
+    let mut rest: Vec<usize> = Vec::new();
+    let mut next = 0usize;
+    for subpath in 0..*counts.first()? {
+        let edited = parts.get(&subpath).copied();
+        let end = next.saturating_add(edited.unwrap_or(1));
+        if edited.is_some() {
+            rest.extend(next..end);
+        }
+        next = end;
+    }
+    if rest.len() == current.subpaths.len() && !matches!(path, PathRef::Saved(_)) {
         return None;
     }
-    let rest: Vec<usize> = (subpath..subpath.saturating_add(parts)).collect();
     let anchors: Vec<[usize; 2]> =
         rest.iter().filter_map(|s| Some((*s, current.subpaths.get(*s)?))).flat_map(|(s, sub)| (0..sub.knots.len()).map(move |k| [s, k])).collect();
     (!anchors.is_empty()).then(|| DirectSelection { target: Some(path), anchors, shown: Some(rest), owner: Owner::current(app), ..Default::default() })
