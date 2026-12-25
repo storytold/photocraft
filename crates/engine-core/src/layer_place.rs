@@ -53,6 +53,13 @@ pub(crate) fn new_layer_selection_anchor(doc: &Document, selected: &[LayerId]) -
     index.roots(selected).last().copied()
 }
 
+/// New Layer's anchor with no layer selected: the topmost row when it is an open plain group, which
+/// takes the layer. A topmost artboard is not measured and gives no anchor (#32063).
+pub(crate) fn open_top_group(doc: &Document) -> Option<LayerId> {
+    let top = doc.layers.last()?;
+    matches!(&top.content, LayerContent::Group(g) if g.expanded && g.artboard.is_none()).then_some(top.id)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     /// New Layer, New Group, new adjustment and fill layers: inside the anchor when it is an open
