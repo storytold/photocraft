@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+const DE_INTERLACE: &str = "filter.video.deInterlace";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
@@ -69,6 +70,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        DE_INTERLACE => de_interlace(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -459,6 +461,21 @@ fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
         if let Some(p) = params.iter_mut().find(|p| p.key == key) {
             *p = order_row(key, label, default);
         }
+    }
+}
+
+// --- De-Interlace ----------------------------------------------------------------------------------------------
+
+/// Both choices as radio groups, so all four show at once (#28002).
+fn de_interlace(params: &mut [Param]) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    if let Some(p) = row(params, "eliminate") {
+        let options = vec![option("oddFields", tl!("Odd Lines")), option("evenFields", tl!("Even Lines"))];
+        *p = Param::new("eliminate", Label::from(tl!("Eliminate")), ParamKind::radio(options, Some("oddFields".to_owned())));
+    }
+    if let Some(p) = row(params, "createBy") {
+        let options = vec![option("duplication", tl!("Duplication")), option("interpolation", tl!("Interpolation"))];
+        *p = Param::new("createBy", Label::from(tl!("Create New Fields By")), ParamKind::radio(options, Some("interpolation".to_owned())));
     }
 }
 
