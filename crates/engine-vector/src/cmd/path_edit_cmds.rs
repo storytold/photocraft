@@ -260,14 +260,14 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let may_empty = saved || (!segments && (shape || !on_layer));
     let mut removed = false;
     let mut r = edit_path(s, CMD, p, "Delete Anchor Point", |path| {
-        // The path's only anchor has no segments: it goes, or is refused, as without `segments`.
+        // The path's only anchor has no segments to take: `may_empty` decides whether it goes or is refused.
         let only = path.subpaths.iter().map(|sp| sp.knots.len()).fold(0, usize::saturating_add) <= 1;
         removed = if segments && !only {
             edit::delete_anchor_and_segments(path, k)?
         } else if may_empty {
             let removed = edit::delete_anchor_allow_empty(path, k)?;
-            // An inverted path without subpaths covers the whole canvas; an emptied shape draws nothing.
-            if shape && path.is_empty() {
+            // An inverted path without anchors covers the whole canvas; an emptied one covers nothing.
+            if path.is_empty() {
                 path.inverted = false;
             }
             removed

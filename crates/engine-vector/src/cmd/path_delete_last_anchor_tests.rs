@@ -50,8 +50,8 @@ fn deleting_a_saved_paths_last_anchor_leaves_it_empty_in_one_undoable_step() {
     assert_eq!(s.execute("path.list", json!({})).unwrap()["paths"], json!([{"name": "Path 1", "knots": 0, "subpaths": 0}]));
 }
 
-/// ⌫ / Delete on the Add Anchor Point tool's selected anchor (`segments`, #12703) follows the same
-/// rule for the path's only anchor, which has no segments.
+/// ⌫ / Delete on the Add Anchor Point tool's selected anchor (`segments`, #12703) empties a
+/// saved path like the click, while the Work Path refuses it (not measured, #33463).
 #[test]
 fn deleting_the_only_anchor_with_its_segments_empties_a_saved_path_and_refuses_the_work_path() {
     let s = &mut session();
@@ -86,18 +86,22 @@ fn deleting_the_last_anchor_empties_the_work_path_and_a_shape_that_then_draws_no
     let id = s.execute("shape.create", json!({"kind": "path", "path": lone(), "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("path.set", json!({"path": lone()})).unwrap();
     s.edit("invert", |doc, _| {
+        let (format, canvas) = (doc.pixel_format(), doc.bounds());
         if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(id)).map(|l| &mut l.content) {
             sh.path.inverted = true;
+            sh.cache = Some(photocraft_vector::render_shape(sh, format, canvas));
         }
         Ok(())
     })
     .unwrap();
     let shape = |d: &Document| {
         d.walk().into_iter().find_map(|(_, _, l)| match &l.content {
-            LayerContent::Shape(sh) => Some((sh.path.subpaths.len(), sh.cache.as_ref().is_none_or(|c| c.content_bounds().is_empty()))),
+            LayerContent::Shape(sh) => Some((sh.path.clone(), sh.cache.as_ref().is_some_and(|c| c.content_bounds().is_empty()))),
             _ => None,
         })
     };
+    let before = shape(doc(&s)).unwrap();
+    assert!(!before.1, "inverted: it fills the canvas");
     let work = |d: &Document| d.work_path.as_ref().map(|p| p.subpaths.len());
     for target in [json!({"subpath": 0, "knot": 0}), json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0})] {
         let steps = s.active().unwrap().history.past_len();
@@ -105,15 +109,16 @@ fn deleting_the_last_anchor_empties_the_work_path_and_a_shape_that_then_draws_no
         let history = &s.active().unwrap().history;
         assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Delete Anchor Point")));
     }
-    assert_eq!((work(doc(&s)), shape(doc(&s))), (Some(0), Some((0, true))));
+    let emptied = (Some(0), Some((Path::default(), true)));
+    assert_eq!((work(doc(&s)), shape(doc(&s))), emptied);
     let pcraft = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(doc(&s), &Default::default()).unwrap()).unwrap();
     let psd = photocraft_io::export(doc(&s), "x.psd", &Default::default()).unwrap().bytes;
     let psd = photocraft_io::import("x.psd", &psd).unwrap().document;
     for back in [&pcraft, &psd] {
-        assert_eq!((work(back), shape(back)), (Some(0), Some((0, true))));
+        assert_eq!((work(back), shape(back)), emptied);
     }
     assert!(s.undo());
-    assert_eq!(shape(doc(&s)).map(|(subpaths, _)| subpaths), Some(1));
+    assert_eq!(shape(doc(&s)), Some(before));
     assert!(s.undo());
     assert_eq!(work(doc(&s)), Some(1));
 }
