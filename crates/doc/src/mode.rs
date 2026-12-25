@@ -26,12 +26,15 @@ pub struct ColorTable {
 impl ColorTable {
     /// Nearest palette index for an RGB colour in 0..=1 (squared distance, ties to the lower index).
     pub fn nearest(&self, c: [f32; 3]) -> usize {
-        // Compare in palette levels. Normalizing each entry independently can
-        // put two equidistant colors on opposite sides of a rounding error.
-        let c = c.map(|v| v * 255.0);
-        let mut best = (f32::MAX, 0);
+        // Recover the exact level of each normalized 8-bit component. Widen
+        // fractional components before scaling to preserve cross-channel ties.
+        let c = c.map(|v| {
+            let level = v * 255.0;
+            if level.fract() == 0.0 { f64::from(level) } else { f64::from(v) * 255.0 }
+        });
+        let mut best = (f64::MAX, 0);
         for (i, e) in self.colors.iter().enumerate() {
-            let d: f32 = (0..3).map(|k| (c[k] - f32::from(e[k])).powi(2)).sum();
+            let d: f64 = (0..3).map(|k| (c[k] - f64::from(e[k])).powi(2)).sum();
             if d < best.0 {
                 best = (d, i);
             }
@@ -273,7 +276,20 @@ mod tests {
 
         let table = ColorTable { colors: vec![[64, 0, 0], [192, 0, 0]], transparent: None };
         assert_eq!(table.nearest([128.0 / 255.0, 0.0, 0.0]), 0);
+        // A fractional level shared by both distances cannot change the tie.
+        assert_eq!(table.nearest([128.0 / 255.0, 0.5, 0.0]), 0);
         assert_eq!(table.nearest([128.25 / 255.0, 0.0, 0.0]), 1);
+    }
+
+    #[test]
+    fn color_table_nearest_preserves_a_tie_across_channels() {
+        let table = ColorTable { colors: vec![[128, 128, 0], [127, 127, 0]], transparent: None };
+        // These red and green components add up to exactly one.
+        let red = 0.6387713_f32;
+        let green = 1.0 - red;
+        assert_eq!(table.nearest([red, green, 0.0]), 0);
+        assert_eq!(table.nearest([red, green.next_down(), 0.0]), 1);
+        assert_eq!(table.nearest([red, green.next_up(), 0.0]), 0);
     }
 
     #[test]
