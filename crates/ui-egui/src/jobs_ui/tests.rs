@@ -1016,6 +1016,29 @@ fn a_cancelled_save_still_counts_until_its_worker_returns() {
     assert!(!h.state().jobs.close_after_saves, "the held close is repeated once the worker returns");
 }
 
+/// The command returns before anything moved, so the panels are asked to scroll when its job lands.
+#[test]
+fn a_landed_job_scrolls_the_history_and_layers_panels_to_its_result() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 320, "height": 240})).unwrap();
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    // HDR Toning adds a history step and replaces the layers.
+    let reply = app.run("image.adjustments.hdrToning", json!({})).unwrap();
+    assert!(crate::jobs_ui::pending_job(&reply).is_some(), "runs as a job: {reply}");
+    assert!(app.ui.history_reveal.is_none() && app.pending_reveal.is_none());
+
+    let started = Instant::now();
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(started.elapsed() < Duration::from_secs(10), "the job did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(app.ui.history_reveal.is_some(), "History scrolls to the new step");
+    assert_eq!(app.pending_reveal.map(|(layer, _)| layer), app.session.active().unwrap().active_layer, "Layers scrolls to the new layer");
+}
+
 #[test]
 fn jobs_that_only_keep_the_window_drawing_finish_without_beeping() {
     static BEEPS: AtomicUsize = AtomicUsize::new(0);
