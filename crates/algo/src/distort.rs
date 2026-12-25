@@ -163,17 +163,73 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     })
 }
 
-pub(crate) fn ripple(src: &Image, out: Rect, ctx: &Ctx, amount: f32, size: RippleSize) -> Vec<f32> {
-    let len = match size {
-        RippleSize::Small => 8.0,
-        RippleSize::Medium => 16.0,
-        RippleSize::Large => 32.0,
+/// A wave of Ripple: its height in pixels at Amount 100, then for the shift across and the shift down how many waves
+/// fit into [`RIPPLE_PERIOD`] across and down, and the phase.
+type RippleWave = (f32, (i32, i32, f32), (i32, i32, f32));
+
+/// Ripple's pattern repeats after this many pixels.
+const RIPPLE_PERIOD: i32 = 99;
+
+// Fitted to the measured shifts of every pixel (#31797).
+const RIPPLE_SMALL: [RippleWave; 8] = [
+    (0.496, (4, -4, 4.209), (4, -4, 5.152)),
+    (0.461, (20, -4, 3.65), (4, -20, 5.584)),
+    (0.311, (0, -6, 1.859), (6, 0, 2.805)),
+    (0.21, (28, -4, 3.2), (4, -28, 5.971)),
+    (0.205, (4, -6, 3.334), (6, -4, 4.441)),
+    (0.093, (28, -2, 3.974), (2, -28, 0.5)),
+    (0.086, (24, -8, 0.903), (8, -24, 1.984)),
+    (0.059, (12, -4, 4.271), (4, -12, 5.027)),
+];
+const RIPPLE_MEDIUM: [RippleWave; 12] = [
+    (0.517, (7, -2, 5.053), (2, -7, 0.374)),
+    (0.496, (1, -4, 3.449), (4, -1, 5.152)),
+    (0.468, (4, -6, 4.099), (6, -4, 3.676)),
+    (0.461, (5, -4, 6.127), (4, -5, 5.583)),
+    (0.347, (2, -8, 4.966), (8, -2, 2.809)),
+    (0.344, (3, -2, 0.79), (2, -3, 1.526)),
+    (0.311, (0, 6, 1.282), (6, 0, 2.806)),
+    (0.21, (7, -4, 4.153), (4, -7, 5.969)),
+    (0.205, (1, -6, 2.573), (6, -1, 4.44)),
+    (0.105, (3, -6, 1.195), (6, -3, 4.232)),
+    (0.086, (6, -8, 2.62), (8, -6, 1.981)),
+    (0.059, (3, -4, 1.988), (4, -3, 5.027)),
+];
+const RIPPLE_LARGE: [RippleWave; 5] = [
+    (2.046, (1, -2, 2.703), (2, -1, 1.201)),
+    (1.888, (3, -6, 2.078), (6, -3, 3.349)),
+    (1.806, (2, -2, 5.977), (2, -2, 0.275)),
+    (0.886, (3, -2, 2.668), (2, -3, 5.932)),
+    (0.735, (0, 2, 1.567), (2, 0, 6.263)),
+];
+
+/// The shift of every place in Ripple's pattern at Amount 100, row by row. Every tile needs it, so it is made once.
+fn ripple_pattern(size: RippleSize) -> &'static [(f32, f32)] {
+    use std::sync::OnceLock;
+    static SMALL: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+    static MEDIUM: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+    static LARGE: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+    let (pattern, waves): (_, &[RippleWave]) = match size {
+        RippleSize::Small => (&SMALL, &RIPPLE_SMALL),
+        RippleSize::Medium => (&MEDIUM, &RIPPLE_MEDIUM),
+        RippleSize::Large => (&LARGE, &RIPPLE_LARGE),
     };
-    let amp = amount / 100.0 * len / 8.0;
-    let b = ctx.bounds;
+    // Whole waves fit the period, so the angle can be reduced before it is a float.
+    let wave = |(n, m, phase): (i32, i32, f32), x: i32, y: i32| {
+        ((n * x + m * y).rem_euclid(RIPPLE_PERIOD) as f32 / RIPPLE_PERIOD as f32 * std::f32::consts::TAU + phase).sin()
+    };
+    let shift = |x, y| waves.iter().fold((0.0, 0.0), |(dx, dy), &(height, across, down)| (dx + height * wave(across, x, y), dy + height * wave(down, x, y)));
+    pattern.get_or_init(|| (0..RIPPLE_PERIOD).flat_map(|y| (0..RIPPLE_PERIOD).map(move |x| (x, y))).map(|(x, y)| shift(x, y)).collect())
+}
+
+/// Ripple shifts each pixel by a fixed sum of waves that starts at the top left of the bounds.
+pub(crate) fn ripple(src: &Image, out: Rect, ctx: &Ctx, amount: f32, size: RippleSize) -> Vec<f32> {
+    let pattern = ripple_pattern(size);
+    let (k, b) = (amount / 100.0, ctx.bounds);
     remap(src, out, ctx, Edge::Repeat, |x, y| {
-        let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
-        (x + amp * (std::f32::consts::TAU * ly / len).sin(), y + amp * (std::f32::consts::TAU * lx / len).sin())
+        let place = |at: f32, start: i32| (at.floor() as i32).saturating_sub(start).rem_euclid(RIPPLE_PERIOD);
+        let (dx, dy) = pattern.get((place(y, b.y0) * RIPPLE_PERIOD + place(x, b.x0)) as usize).copied().unwrap_or_default();
+        (x + k * dx, y + k * dy)
     })
 }
 
