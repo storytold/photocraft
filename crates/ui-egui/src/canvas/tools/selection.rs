@@ -27,9 +27,10 @@ use crate::magnetic_lasso_ui::{self, PcEdges};
 use crate::state::Tool;
 
 /// The snap targets of the selection tools, as in the reference application: a drawn rectangle or ellipse marquee's
-/// corners snap to guides, the grid, the document's centre and the selection, but not to other layers' edges and
-/// centres or the canvas edge (#16862); a dragged selection outline snaps to guides, the grid and the canvas edges but
-/// not to other layers' edges or centres (#16863). The Magnetic Lasso drags no selection.
+/// corners snap to guides, the grid and the document's centre, but not to other layers' edges and centres or the canvas
+/// edge (#16862), nor to the selection, which `snap_ui::options` leaves out of the targets (#28094); a dragged selection
+/// outline snaps to guides, the grid and the canvas edges but not to other layers' edges or centres (#16863). The
+/// Magnetic Lasso drags no selection.
 const SNAP: SelectSnap = SelectSnap::PHOTOSHOP;
 
 /// The state of every selection tool, kept across passes in `CanvasTools`.
