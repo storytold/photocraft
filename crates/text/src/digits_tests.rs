@@ -54,6 +54,19 @@ fn devanagari_extended_letters_set_the_context() {
     assert_eq!(drawn("\u{A8FE}12", Digits::Contextual), "\u{A8FE}१२");
 }
 
+#[test]
+fn typed_indic_digits_set_the_paragraph_direction() {
+    use crate::digits::starts_rtl;
+
+    for digit in ['१', '১', '੧', '૧', '୧', '௧', '౧', '೧', '൧'] {
+        assert!(!starts_rtl(&format!("{digit} אב")), "{digit}");
+    }
+    for text in ["12 אב", "١٢ אב", "۱۲ אב", "אב १२", "\u{2066}१२\u{2069} אב"] {
+        assert!(starts_rtl(text), "{text:?}");
+    }
+    assert!(!starts_rtl("\u{2067}אב\u{2069} १२ אב"));
+}
+
 /// Drawn Indic digits are left-to-right letters to the bidi algorithm; a paragraph of automatic
 /// direction that opens with them still takes its direction from the typed text.
 #[test]
