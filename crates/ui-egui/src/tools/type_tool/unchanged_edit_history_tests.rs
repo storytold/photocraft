@@ -283,8 +283,7 @@ fn commit_recognizes_either_surviving_type_row() {
     }
 }
 
-/// The ⇧⌘ style keys are one step per press for the same reason; the commit must not add an empty
-/// state after them either.
+/// A ⇧⌘ style key opens the session's step; the commit must not add an empty state after it.
 #[test]
 fn a_styled_session_ends_with_its_own_step_and_no_empty_one() {
     let (mut app, id) = app();
@@ -292,7 +291,7 @@ fn a_styled_session_ends_with_its_own_step_and_no_empty_one() {
     let before = history(&app);
     super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
     let styled = history(&app);
-    assert_eq!(styled.len(), before.len() + 1, "the style key is its own step, in {styled:?}");
+    assert_eq!(styled.len(), before.len() + 1, "the style key opens the step, in {styled:?}");
     crate::type_tool::commit(&mut app);
     assert_eq!(history(&app), styled, "ending the session adds no state of its own");
 }
@@ -360,7 +359,7 @@ fn an_unchanged_edit_ended_by_a_layers_panel_click_on_another_layer_records_one_
     click_into(&mut app, id);
     let before = history(&app);
     // The panel's order: commit first, then select.
-    crate::type_tool::commit_before_selecting(&mut app, &[other.0]);
+    crate::type_tool::commit_before_selecting(&mut app, &[other.0], false);
     app.run("layer.select", json!({"layer": other.0})).unwrap();
     assert_eq!(app.session.active().unwrap().active_layer, Some(other));
     ended(&app, id, &before, "click on another layer's row");
@@ -373,7 +372,7 @@ fn a_layers_panel_click_on_the_edited_layers_row_records_one_state() {
     let (mut app, id) = app();
     click_into(&mut app, id);
     let before = history(&app);
-    crate::type_tool::commit_before_selecting(&mut app, &[id.0]);
+    crate::type_tool::commit_before_selecting(&mut app, &[id.0], false);
     ended(&app, id, &before, "click on the edited layer's row");
 }
 

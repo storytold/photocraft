@@ -136,7 +136,7 @@ pub(crate) fn mark(app: &PhotocraftApp) -> HistoryMark {
 /// Undo, a state row) or another document came up, files the current state's row for the panel's next
 /// draw, which scrolls it into view only if it is hidden (#5909). Other changes (a layer click, a
 /// channel eye) and a selected snapshot leave the list where the user put it. The command dispatch
-/// calls this beside `layer_reveal::file`.
+/// and the frame's job poll (`jobs_ui::tick`) call this beside `layer_reveal::file`.
 pub(crate) fn file(app: &mut PhotocraftApp, before: HistoryMark) {
     if before != mark(app) && selected_snapshot(app).is_none() {
         app.ui.history_reveal = current_key(app);
@@ -265,6 +265,8 @@ pub(crate) fn step_icon(step: &str) -> IconId {
         "Patch Selection" | "Content-Aware Move Selection" => "adjustments",
         // The Layers panel's controls (layer.setProps).
         "Master Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
+        // The Layers panel's fx drag (layer.layerStyle.transferEffects).
+        "Move all layer effects" | "Duplicate all layer effects" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
         // The selections the Patch and Content-Aware Move tools draw (select.lasso's historyName).

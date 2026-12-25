@@ -53,20 +53,21 @@ fn preserve(p: &Value) -> Preserve {
 /// algorithm's) and the fixed parameters, tuned to match the reference app's fixed-strength filters.
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
     Some(match id {
-        "filter.blur.blur" => ("Blur", FilterParams::GaussianBlur { radius: 0.6 }),
-        // Photoshop 27.11's Blur More is the 3×3 kernel [1 2 1; 2 2 2; 1 2 1] / 14 (its response
-        // to a single white pixel, exactly).
+        "filter.blur.blur" => ("Blur", FilterParams::Blur { transparency_locked: false }),
+        // In the reference application Blur More is the 3×3 kernel [1 2 1; 2 2 2; 1 2 1] / 14 (its response
+        // to a single white pixel, exactly). Written as halves over 7, the same result: Custom's
+        // rounding of whole weights was not measured for this filter (#27886).
         "filter.blur.blurMore" => (
             "Blur More",
             FilterParams::Custom {
                 kernel: vec![
                     0.0, 0.0, 0.0, 0.0, 0.0, //
-                    0.0, 1.0, 2.0, 1.0, 0.0, //
-                    0.0, 2.0, 2.0, 2.0, 0.0, //
-                    0.0, 1.0, 2.0, 1.0, 0.0, //
+                    0.0, 0.5, 1.0, 0.5, 0.0, //
+                    0.0, 1.0, 1.0, 1.0, 0.0, //
+                    0.0, 0.5, 1.0, 0.5, 0.0, //
                     0.0, 0.0, 0.0, 0.0, 0.0,
                 ],
-                scale: 14.0,
+                scale: 7.0,
                 offset: 0.0,
             },
         ),
@@ -77,6 +78,10 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
         _ => return None,
     })
 }
+
+/// What Box Blur says on a pixel layer with nothing on it, with or without a selection, as the reference application
+/// does (#27243).
+pub const BOX_BLUR_EMPTY: &str = "Could not complete the Box Blur command because the selected area is empty.";
 
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
@@ -241,6 +246,11 @@ pub(crate) fn apply_filter_to_surface_in(
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
         return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None);
     }
+    // Levels saved with Auto (from a PSD): measured again on what the filter gets, with the clip of the Image menu's
+    // commands. A channel whose clipped range is empty stays as it is; those commands stretch at least one level.
+    if let Some(kind) = auto_levels_kind(id) {
+        return auto_levels(kind, surf, bounds, &ctl).map(Some);
+    }
     // WebAssembly plug-in smart filters (plugin_cmds).
     if id == crate::plugin_cmds::RUN {
         return Ok(crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas));
@@ -263,6 +273,32 @@ pub(crate) fn apply_filter_to_surface_in(
         distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
     };
     algo::try_apply_in_with(surf, &fp, area, frame, selection, canvas.union(&content), &ctl).map(Some).map_err(filter_error)
+}
+
+/// The analysis of an Image menu Auto command a Levels smart filter can hold (#28028).
+fn auto_levels_kind(id: &str) -> Option<algo::tone::auto_levels::Kind> {
+    use algo::tone::auto_levels::Kind;
+    match id {
+        "image.autoTone" => Some(Kind::Tone),
+        "image.autoContrast" => Some(Kind::Contrast),
+        _ => None,
+    }
+}
+
+/// `surf` with the Levels that `kind` finds for its pixels inside `bounds`.
+fn auto_levels(kind: algo::tone::auto_levels::Kind, surf: &Surface, bounds: Rect, ctl: &photocraft_raster::Interrupt<'_>) -> Result<Surface> {
+    use algo::tone::auto_levels::{Error, analyze};
+    use photocraft_doc::adjust::LevelsChannel;
+    let rows = analyze(surf, bounds, kind, ctl).map_err(|e| match e {
+        Error::Cancelled => EngineError::Cancelled,
+        e => EngineError::Other(e.to_string()),
+    })?;
+    let per_channel = rows.map(|[in_black, in_white, gamma]| LevelsChannel { in_black, in_white, gamma, ..LevelsChannel::default() });
+    let levels =
+        photocraft_doc::Adjustment::Levels { master: LevelsChannel::default(), per_channel, space: Default::default(), black: LevelsChannel::default() };
+    let mut out = surf.clone();
+    crate::pixels::adjust_surface(&mut out, &levels, None, surf.format().mode).map_err(EngineError::Other)?;
+    Ok(out)
 }
 
 /// Average uses the layer's pixel rectangle inside the canvas or selection. The implicit
@@ -431,12 +467,17 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
         ) || layer.surface().is_none_or(|surface| surface.format().alpha))
 }
 
-/// The reference application's alert for Crystallize on a pixel layer with nothing on it (#27719).
+/// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
-/// Why Crystallize with `p` (its target filled in) must stop before it edits anything (#27719): the pixel layer it runs
-/// on has no visible pixel. Masks, channels and an empty selected part of a painted layer run as before.
-pub(crate) fn crystallize_refusal(s: &Session, p: &Value) -> Result<()> {
+/// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
+pub(crate) fn requires_pixels(id: &str) -> bool {
+    matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
+}
+
+/// Check the resolved pixel target before editing (#27719, #31760). Masks, channels and
+/// an empty selected part of a painted layer still run.
+pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -456,8 +497,8 @@ pub(crate) fn crystallize_refusal(s: &Session, p: &Value) -> Result<()> {
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
 /// opaque by default, as some imported backgrounds are, `has_visible_pixels` looks at the canvas alone, because the fill
-/// beside it can't be told from paint. Only Crystallize asks this: the commands that share that function stay as they
-/// are.
+/// beside it can't be told from paint. Only the filters in [`requires_pixels`] ask this: the other commands that share
+/// that function stay as they are.
 fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     let (fmt, default) = (s.format(), s.default_bytes());
     let (alpha, bpp, side) = (fmt.channels() - 1, fmt.bytes_per_pixel(), photocraft_geom::TILE_SIZE as usize);
@@ -470,6 +511,25 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
+
+/// Refuses Box Blur with `p` (its target filled in) on a pixel layer with nothing on it (#27243). Also run before a
+/// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
+pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+        return Ok(());
+    }
+    let layer = crate::commands::layer_param(s, p)?;
+    if let Some(LayerContent::Raster(surface)) = s.active().and_then(|d| d.doc.layer(layer)).map(|l| &l.content)
+        // A default pixel that is not clear covers the layer without any tile.
+        && surface.default_is_clear()
+        && surface.content_bounds().is_empty()
+    {
+        return Err(EngineError::Other(BOX_BLUR_EMPTY.into()));
+    }
+    Ok(())
 }
 
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
@@ -498,15 +558,18 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
+    let colors = crate::color_channels::target(s, p)?;
+    if id == BOX_BLUR_ID {
+        box_blur_empty_refusal(s, p)?;
+    }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
     }
-    let colors = crate::color_channels::target(s, p)?;
-    if id == "filter.pixelate.crystallize" {
-        crystallize_refusal(s, p)?;
+    if requires_pixels(id) {
+        empty_layer_refusal(s, p)?;
     }
     let id = id.to_string();
     let p = p.clone();
@@ -518,12 +581,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         &label,
         move |doc, _, ctx| {
             ctx.check()?;
+            // Custom divides and rounds by the document's colour mode, which a layer's RGB format does not tell.
+            let doc_mode = Some(doc.mode);
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
                 let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(fp, area, bounds, surf.format().channels(), extent))
                     .map_err(EngineError::Other)?;
                 let apply = if ctx.fast_filter_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_in_with };
-                ctx.stage(0.1, 1.0, &msg, |ctl| apply(surf, fp, area, bounds, sel, extent, ctl)).map_err(filter_error)
+                ctx.stage(0.1, 1.0, &msg, |ctl| algo::paint::in_document_mode(doc_mode, || apply(surf, fp, area, bounds, sel, extent, ctl)))
+                    .map_err(filter_error)
             };
             let selection = doc.selection.clone();
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);
@@ -589,6 +655,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 }
                 _ => return Err(EngineError::Other("not a pixel layer".into())),
             };
+            if let FilterParams::Blur { transparency_locked } = &mut fp {
+                *transparency_locked = locks.transparency;
+            }
             prepare_kernel(&mut fp)?;
             if let Some(colors) = colors {
                 if changes_alpha {
@@ -773,8 +842,13 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Alt+F"),
             params: "{}",
             enabled: |s| {
+                // RAW Develop refuses more document modes than the other filters do. The mode comes first:
+                // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
+                if last_filter(s).is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
+                    crate::lens_cmds::raw_mode(s)?;
+                }
                 has_filterable_layer(s)?;
-                last_filter(s).map(|_| ()).ok_or_else(|| "no filter applied yet".into())
+                last_filter(s).map(drop).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
@@ -798,12 +872,53 @@ pub fn specs() -> Vec<CommandSpec> {
 /// such as the Filter Gallery record the layer they ran on, and Last Filter applies to the
 /// current layer, as in Photoshop (#1270).
 pub fn last_filter(s: &Session) -> Option<(String, Value)> {
-    let (id, mut params) = s.journal.iter().rev().find(|(id, _)| params_for(id, &Value::Null).is_some() && id.starts_with("filter.")).cloned()?;
+    // RAW Develop has no `FilterParams`; Last Filter runs its own command (see `repeat_last_filter`).
+    let repeats = |id: &str, p: &Value| {
+        if id == crate::lens_cmds::RAW {
+            return p.get(crate::lens_cmds::OPEN_DEVELOP).is_none();
+        }
+        params_for(id, &Value::Null).is_some() && id.starts_with("filter.")
+    };
+    let (id, mut params) = s.journal.iter().rev().find(|(id, p)| repeats(id, p)).cloned()?;
     if let Value::Object(m) = &mut params {
         m.remove("layer");
         m.remove("target");
     }
     Some((id, params))
+}
+
+/// What a filter last ran with (#27720). Kept apart from the journal: a Conditional replaces the runs of its steps there
+/// by its own entry, and a Batch that goes on after a pause leaves none.
+#[derive(Clone, Default)]
+pub(crate) struct LastRun {
+    values: serde_json::Map<String, Value>,
+    /// Not taken by the app yet ([`Session::take_filter_run`]).
+    new: bool,
+}
+
+/// Keeps the values command `id` ran with if it is a filter. A value the run did not have stays as it was.
+pub(crate) fn note_run(s: &mut Session, id: &str, p: &Value) {
+    if !id.starts_with("filter.") {
+        return;
+    }
+    let run = s.last_runs.entry(id.to_owned()).or_default();
+    run.new = true;
+    for (key, value) in p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        run.values.insert(key.clone(), value.clone());
+    }
+}
+
+/// The `key` value of the last run of filter `id` in this session that had one (#27720).
+pub(crate) fn last_param(s: &Session, id: &str, key: &str) -> Option<Value> {
+    s.last_runs.get(id)?.values.get(key).cloned()
+}
+
+impl Session {
+    /// The values filter `id` last ran with, once for each run: a dialog that follows the runs asks after it (#27720).
+    pub fn take_filter_run(&mut self, id: &str) -> Option<Value> {
+        let run = self.last_runs.get_mut(id)?;
+        std::mem::take(&mut run.new).then(|| Value::Object(run.values.clone()))
+    }
 }
 
 /// The `redirect` hook: Last Filter runs as the filter it repeats, journaled, recorded in an
@@ -833,3 +948,7 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 mod crystallize_empty_layer_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "filters_last_raw_develop_tests.rs"]
+mod last_raw_develop_tests;
