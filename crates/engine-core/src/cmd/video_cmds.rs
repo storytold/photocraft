@@ -570,7 +570,15 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
-    let fps = crate::timeline_cmds::fps_param("layer.videoLayers.interpretFootage", p)?;
+    // Interpret Footage has its own range; timeline fps limits are unchanged.
+    let fps = p.get("fps").filter(|v| !v.is_null())
+        .map(|v| v.as_f64()
+            .filter(|f| f.is_finite() && (1.0..=5000.0).contains(f))
+            .map(|f| ((f * 1000.0).round() / 1000.0) as f32)
+            .ok_or_else(|| EngineError::BadParams {
+                cmd: "layer.videoLayers.interpretFootage".into(),
+                msg: format!("`fps` must be a number from 1 to 5000, got {v}"),
+            })).transpose()?;
     edit_video(s, "Interpret Footage", move |v, _| {
         if let Some(f) = fps {
             v.fps = f;
@@ -983,3 +991,5 @@ mod render_video_alpha_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_enabled_tests.rs"]
 mod render_video_enabled_tests;
+#[cfg(test)]
+mod interpret_range_tests;
