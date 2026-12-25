@@ -178,6 +178,24 @@ fn properties_shows_the_pending_values_while_preview_is_on() {
     assert_eq!(properties_size(&h), old, "Cancel brings the old size back");
 }
 
+/// A chosen type preset describes the next text until the selected type is formatted, which OK in the dialog does.
+#[test]
+fn the_pending_values_stand_over_a_chosen_type_preset() {
+    let (mut h, [_, active], style) = window();
+    h.state_mut().run("type.edit", json!({"layer": active, "transform": [2.0, 0.0, 0.0, 2.0, 10.0, 60.0]})).unwrap();
+    assert!(crate::panels::preset_panels::tool_presets::select(h.state_mut(), "Body Text 12 pt"));
+    h.run_steps(4);
+    let preset = properties_size(&h);
+    open(&mut h, style);
+    assert_eq!(properties_size(&h), preset, "nothing is pending yet");
+    set(&mut h, "attrs", json!({"size_pt": 44.0}));
+    assert_eq!(properties_size(&h), 88.0, "on: the pending size at the scale of the layer");
+    click(&mut h, Role::CheckBox, "Preview");
+    assert_eq!(properties_size(&h), preset, "off: the preset again");
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(properties_size(&h), 88.0, "OK formats the selected type and so ends the preset");
+}
+
 #[test]
 fn a_colour_picked_with_preview_off_stays_pending() {
     let (mut h, _, style) = window();
