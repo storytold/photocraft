@@ -31,3 +31,40 @@ fn overlapping_dodge_dabs_build_up_to_the_full_exposure_dab() {
     assert_eq!(dodged(&[&passes], 100), limit, "at 100 % the first dab is the limit");
     assert!(dodged(&[&drag, &drag], 100) > limit, "a second stroke starts from the dodged pixels");
 }
+
+/// The middle pixel after one Dodge stroke over `colour` with the params of `extra`.
+fn dodged_colour(depth: u64, colour: [f32; 3], points: &Value, exposure: u32, extra: &Value) -> [f32; 4] {
+    let mut s = session(80, 24, depth, "rgb");
+    paint_layer(&mut s, |_, _| [colour[0], colour[1], colour[2], 1.0]);
+    let mut p = json!({"points": points, "size": 20, "hardness": 100, "spacing": 25, "exposure": exposure});
+    for (k, v) in extra.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    s.execute("paint.dodge", p).unwrap();
+    rgba(&s, 40, 12)
+}
+
+#[test]
+fn every_channel_ends_at_the_full_exposure_dab_of_its_own_curve() {
+    let click = json!([[40, 12]]);
+    let passes = Value::from((0..17).map(|i| json!([if i % 2 == 0 { 10 } else { 70 }, 12])).collect::<Vec<_>>());
+    for (depth, colour, extra) in [
+        // A Shadows stroke swapped from Burn has its own 100 % curve.
+        (8, [0.0; 3], json!({"range": "shadows", "protectTones": false, "altSwap": true})),
+        // Blue stays 0 in a 50 % dab, and rises in the 100 % one.
+        (8, [0.75, 0.4, 0.0], json!({})),
+        (32, [0.75, 0.4, 0.0], json!({})),
+    ] {
+        let limit = dodged_colour(depth, colour, &click, 100, &extra);
+        for exposure in [50, 100] {
+            let got = dodged_colour(depth, colour, &passes, exposure, &extra);
+            assert!((0..3).all(|c| (got[c] - limit[c]).abs() < 0.01), "{depth} bit {colour:?} at {exposure} %: {got:?}, limit {limit:?}");
+        }
+    }
+}
+
+#[test]
+fn an_infinite_channel_leaves_the_others_a_number() {
+    let got = dodged_colour(32, [f32::INFINITY, 0.0, 0.3], &json!([[10, 12], [70, 12]]), 50, &json!({}));
+    assert!(got[1].is_finite() && got[2].is_finite(), "{got:?}");
+}

@@ -193,9 +193,12 @@ fn put_colour(fmt: &PixelFormat, px: &mut [f32], c: [f32; 3]) {
 /// How far one full dab moves a channel from `o` towards the furthest the stroke may take it, and
 /// that furthest value: `toned` is the channel after one dab, `limit` the stroke's limit. Where one
 /// dab already does as much as the limit or more, or goes the other way, the dab is the limit.
+/// A channel whose curve gives no number (an infinite one of a float document) stays as it is.
 fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
     let (d, full) = (toned - o, limit - o);
-    if d == 0.0 {
+    if !d.is_finite() || !full.is_finite() {
+        (o, 0.0)
+    } else if d == 0.0 {
         (limit, 0.0)
     } else if d * full > 0.0 && d.abs() < full.abs() {
         (limit, d / full)
@@ -219,7 +222,8 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 ///
 /// `later`, when given, is the curve that sets the share of the dabs after a pixel's first, where it
 /// is more than `toned` gives: `toned` may leave a channel (almost) alone that the limit moves, and
-/// the stroke would not get to the limit there.
+/// the stroke would not get to the limit there. A channel that still has no share, such as a 0 that
+/// only the limit's gamut compression lifts, takes the largest share of the other two.
 ///
 /// `past_limit` is Dodge with Airbrush on (#12682): there a dab of the airbrush's clock on a pixel the
 /// stroke already touched tones the pixel as it stands, so a held pointer goes on past the limit. The
@@ -269,6 +273,12 @@ fn build_up_stroke(
                         for c in 0..3 {
                             (p.limit[c], step[c]) = build_up_step(o[c], t[c], l[c]);
                             p.step[c] = next.map_or(step[c], |next| build_up_step(o[c], next[c], l[c]).1.max(step[c]));
+                        }
+                        let most = p.step.iter().copied().fold(0.0, f32::max);
+                        for share in &mut p.step {
+                            if *share == 0.0 {
+                                *share = most;
+                            }
                         }
                     }
                     let cov = p.cov;
@@ -337,7 +347,8 @@ type BoxedTone = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send>;
 
 /// What one Dodge or Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of a stroke's
 /// build-up, dragged (#12681, #12664) or, for Burn, held with Airbrush on (#12665). At 100 % the
-/// measured-exposure curves of [`DabTool::effect`] don't apply, so this is the curve that effect itself uses there.
+/// measured-exposure curves of [`DabTool::effect`] don't apply (but for a ⌥-swapped Shadows Dodge, which
+/// brings its own limit), so this is the curve that effect itself uses there.
 fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool) -> BoxedTone {
     if fmt.sample == SampleType::F32 {
         Box::new(move |c| dodge_burn_float(c, 1.0, range, burn, protect))
@@ -565,7 +576,7 @@ impl DabTool {
             // That curve leaves each channel at 0, at 1 and above white as it is, while the
             // stroke's limit, the 100 % Protect Tones curve, scales them by luma: the dabs after the
             // first take their share from that curve at the stroke's exposure where it is more, so a
-            // drag or a hold reaches the limit there too (#12681, #12664, #12665).
+            // drag, or a held Burn, reaches the limit there too (#12681, #12664, #12665).
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
@@ -580,9 +591,13 @@ impl DabTool {
             Self::Tone { burn, range, exposure, protect: false, alt_swap: true, .. }
                 if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 && alt_swap_tone_curve(0.5, exposure, range, burn).is_some() =>
             {
-                build_up_stroke(fmt, full_exposure(fmt, range, burn, false), None, airbrush && !burn, move |c| {
-                    c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v))
-                })
+                // Shadows Dodge was measured at 100 % as well, and that is its stroke's limit.
+                let limit: BoxedTone = if alt_swap_tone_curve(0.5, 1.0, range, burn).is_some() {
+                    Box::new(move |c| c.map(|v| alt_swap_tone_curve(v, 1.0, range, burn).unwrap_or(v)))
+                } else {
+                    full_exposure(fmt, range, burn, false)
+                };
+                build_up_stroke(fmt, limit, None, airbrush && !burn, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
                 build_up_stroke(fmt, full_exposure(fmt, range, burn, protect), None, airbrush && !burn, move |c| {
