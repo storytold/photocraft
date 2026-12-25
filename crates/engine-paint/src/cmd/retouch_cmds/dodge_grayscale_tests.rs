@@ -1,9 +1,9 @@
 //! Dodge in an 8-bit Grayscale document and on a layer mask uses the reference's single-channel
-//! curve (#12689); RGB documents and the cases the reference wasn't measured in keep the RGB
+//! curve (#12689); RGB documents and the cases the reference wasn't measured in keep the luma
 //! curve. The helpers live in `burn_grayscale_tests`.
 
 use super::burn_grayscale_tests::{
-    GREYS, assert_near, click_each, curve_is_monotone_and_bounded, doc, keeps_rgb_curve_where_not_measured, live_matches_commit, masked,
+    GREYS, assert_near, click_each, curve_is_monotone_and_bounded, doc, keeps_luma_curve_where_not_measured, live_matches_commit, masked,
 };
 use serde_json::json;
 
@@ -46,8 +46,8 @@ fn dodge_keeps_rgb_results() {
 }
 
 #[test]
-fn dodge_keeps_the_rgb_curve_where_the_reference_was_not_measured() {
-    keeps_rgb_curve_where_not_measured("paint.dodge", false);
+fn dodge_keeps_the_luma_curve_where_the_reference_was_not_measured() {
+    keeps_luma_curve_where_not_measured("paint.dodge", false);
 }
 
 #[test]
