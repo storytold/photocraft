@@ -1321,6 +1321,8 @@ mod artboard_from_group_label_tests;
 #[cfg(test)]
 mod free_transform_fill_layer_alert_tests;
 #[cfg(test)]
+mod free_transform_near_click_tests;
+#[cfg(test)]
 mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
 mod free_transform_rotate_cursor_zone_tests;
