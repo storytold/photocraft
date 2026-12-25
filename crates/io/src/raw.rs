@@ -499,11 +499,23 @@ fn preview_document(name: &str, raw: &[u8], mut img: Image, note: String) -> Res
 /// a preview fallback): what the open-time Camera Raw dialog looks for.
 pub const DEVELOPED_NOTE: &str = "developed with default settings";
 
+/// Whether the import `warnings` hold the [`DEVELOPED_NOTE`] of a developed raw. Other warnings can name parts of the
+/// file, as those of a damaged `.pcraft` name its layers, so the words alone say nothing: the note also ends with the
+/// space the raw was developed into.
+pub fn was_developed(warnings: &[String]) -> bool {
+    warnings.iter().any(|w| is_developed_note(w))
+}
+
+/// Whether `warning` is the note [`was_developed`] looks for.
+pub fn is_developed_note(warning: &str) -> bool {
+    warning.contains(DEVELOPED_NOTE) && warning.strip_suffix(photocraft_raw::OUTPUT_SPACE).is_some_and(|w| w.ends_with(" into 16-bit "))
+}
+
 /// The demosaic method a default open developed with, read back from its [`DEVELOPED_NOTE`]
 /// warning: the open-time dialog starts from it, whatever the preference says by the time the
 /// (background) open lands.
 pub fn developed_demosaic(warnings: &[String]) -> Option<Demosaic> {
-    let note = warnings.iter().find(|w| w.contains(DEVELOPED_NOTE))?;
+    let note = warnings.iter().find(|w| is_developed_note(w))?;
     let after = &note[note.find(DEVELOPED_NOTE)? + DEVELOPED_NOTE.len()..];
     let id = after.trim_start().strip_prefix('(')?.split(" demosaic").next()?;
     Demosaic::from_id(id)
@@ -610,9 +622,13 @@ mod tests {
 
     #[test]
     fn the_developed_note_says_which_demosaic_method_was_used() {
-        let note = format!("NEF: {DEVELOPED_NOTE} (mhc demosaic, as-shot white balance) into 16-bit ProPhoto RGB");
+        let note = format!("NEF: {DEVELOPED_NOTE} (mhc demosaic, as-shot white balance) into 16-bit {}", photocraft_raw::OUTPUT_SPACE);
         assert_eq!(developed_demosaic(&["unrelated".to_string(), note]), Some(Demosaic::Mhc));
         assert_eq!(developed_demosaic(&[format!("{DEVELOPED_NOTE} (amaze demosaic)")]), None);
+        // A layer of a damaged file can be named like the note.
+        let named = format!("layer \"NEF: {DEVELOPED_NOTE} (mhc demosaic) into 16-bit {}\": one area is left blank", photocraft_raw::OUTPUT_SPACE);
+        assert_eq!(developed_demosaic(std::slice::from_ref(&named)), None);
+        assert!(!was_developed(&[named]));
         assert_eq!(developed_demosaic(&["opened the embedded preview".to_string()]), None);
     }
 
