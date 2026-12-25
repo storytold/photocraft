@@ -8,6 +8,16 @@ fn u8_rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
 }
 
 #[test]
+fn moving_between_fully_saturated_colours_leaves_saturation_alone() {
+    let (from, to) = (u8_rgb(255, 200, 200), u8_rgb(255, 201, 201));
+    assert_eq!(replace_color_shift(from, to).1, 0.0);
+    for level in 1..=255 {
+        assert_eq!(rgb_to_hsl(u8_rgb(level, 0, 0))[1], 1.0);
+        assert_eq!(rgb_to_hsl(u8_rgb(255 - level, 255, 255))[1], 1.0);
+    }
+}
+
+#[test]
 fn measured_blue_to_sage_green_sets_plain_lightness_difference() {
     let (h, s, l) = replace_color_shift(u8_rgb(0, 0, 255), u8_rgb(128, 192, 128));
     assert_eq!((h.round(), s.round(), l.round()), (-120.0, -66.0, 13.0), "got ({h}, {s}, {l})");
