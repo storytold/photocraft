@@ -8,7 +8,7 @@ use craft::behavior::geometry::quad::{BoxPart, TransformMode};
 use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{
-    ApplyBy, BoundsReach, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
+    ApplyBy, BoundsReach, ControlZones, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
 };
 use craft::imaging::ui::selection::PointMap;
 use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, PreviewTextures, StyledFrame, StyledPreview, StyledSource, TransformPreview};
@@ -217,7 +217,9 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                         overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH)))
                     };
                     let overlay = match box_bands(ui, t) {
-                        Some(MeasuredBands { line, edge, corner, rotate, handle }) => overlay.control_bands(-line, edge, corner, rotate, handle),
+                        Some(MeasuredBands { line, edge, corner, rotate, handle }) => {
+                            overlay.control_bands(ControlZones::new().inside(-line).outside(edge).corner(corner).rotate(rotate).handles(handle))
+                        }
                         None => overlay,
                     };
                     overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(rows).show_at(ui, rect)
