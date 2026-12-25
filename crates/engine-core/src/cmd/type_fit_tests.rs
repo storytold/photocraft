@@ -195,6 +195,7 @@ fn a_box_holds_the_letters_where_they_are_drawn() {
         json!({"verticalScale": 1000}),
         json!({"startIndent": -1000}),
         json!({"startIndent": 1000}),
+        json!({"orientation": "vertical", "startIndent": -1000, "color": [0, 0, 0, 0]}),
     ] {
         assert_eq!(fits(style.clone()), false, "{style}");
     }

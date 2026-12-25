@@ -92,9 +92,11 @@ impl TextEngine {
                 if laid.breaks_word || laid.overflows(&layer.text) {
                     return false;
                 }
-                let Some([x0, _, x1, y1]) = laid.bounds() else { return true };
+                let Some([x0, y0, x1, y1]) = laid.bounds() else { return true };
                 let (right, bottom) = (x + width, y + height);
-                if x0 < x - BOX_EPS || x1 > right + BOX_EPS || y1 > bottom + BOX_EPS {
+                // A row's top is its font's, which may be above the box; a column's is where its text starts.
+                let starts_above = laid.vertical && y0 < y - BOX_EPS;
+                if starts_above || x0 < x - BOX_EPS || x1 > right + BOX_EPS || y1 > bottom + BOX_EPS {
                     return false;
                 }
                 let Some(ink) = render::drawn_bounds(&laid, &Affine::IDENTITY, warp.as_ref()) else { return true };
