@@ -65,6 +65,9 @@ fn flick(window: &mut Window, idx: usize) {
 fn a_flick_glide_leaves_the_document_beside_it_alone() {
     // The second document leads the arrangement, so its canvas runs before the flicked one's.
     let mut window = window(true);
+    let ctx = window.ctx.clone();
+    crate::menus::invoke(window.state_mut(), &ctx, "window.nextDocument", json!({})).unwrap();
+    window.run_steps(4);
     let before = centers(&window);
     flick(&mut window, 0);
     let flicked = centers(&window)[0];
