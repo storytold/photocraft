@@ -41,6 +41,8 @@ fn deleting_from_the_menu_leaves_no_shifted_anchor_selected() {
 fn no_anchor_is_selected_once_the_menu_deleted_one() {
     for (tool, by_click) in [(Tool::ConvertPoint, true), (Tool::ConvertPoint, false), (Tool::DirectSelection, true), (Tool::AddAnchorPoint, false)] {
         let mut app = setup(tool);
+        // Direct Selection's menu has the point entry over an unlocked pixel layer only.
+        app.run("layer.new.layer", serde_json::json!({})).unwrap();
         crate::canvas::testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
         assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "{tool:?}: the click selects the corner");
         let mut h = harness(app);
