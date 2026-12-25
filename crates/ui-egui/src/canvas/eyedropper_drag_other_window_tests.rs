@@ -203,6 +203,8 @@ fn an_alt_drag_onto_another_window_puts_its_colour_in_the_background() {
             near(desktop.h.state().session.tools.background, shown_in_b(b));
         }
         desktop.event(false, button(from_a, false));
+        // The tool gets the release a pass later: without these passes B's frame would be there first.
+        desktop.steps(2);
         if changed {
             desktop.h.state_mut().run("tools.setColors", json!({"background": "#112233"})).unwrap();
         }
@@ -231,6 +233,8 @@ fn a_quick_release_outside_the_image_area_takes_the_colour_once_the_frame_arrive
         let rect = ToolHost::shown_space(&desktop.h.ctx, host.canvas_id()).unwrap().view.rect;
         let bar = pos2(rect.center().x, rect.max.y + 4.0);
         desktop.event(false, button(bar, false));
+        // The tool gets the release a pass later: without these passes the frame would be there first.
+        desktop.steps(2);
         let swatch = |desktop: &Desktop| {
             let tools = &desktop.h.state().session.tools;
             if modifiers.alt { tools.background } else { tools.foreground }
