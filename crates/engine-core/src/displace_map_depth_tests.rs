@@ -96,3 +96,38 @@ fn a_refused_map_leaves_a_floating_selection_floating() {
     assert_eq!(pixels(&s), before);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Last Filter repeats Displace with the map file it last ran with: if that file is 16-bit by now, the repeat is
+/// refused like Displace itself, and a floating piece still floats.
+#[test]
+fn last_filter_refused_for_a_replaced_map_leaves_a_floating_selection_floating() {
+    let dir = std::env::temp_dir().join(format!("pcraft-displace-depth-last-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let map = |depth: SampleType| {
+        let white = Document::with_background("map", Size::new(32, 32), ColorMode::Rgb, depth, Color::rgba(1.0, 1.0, 1.0, 1.0));
+        photocraft_io::export(&white, "map.psd", &Default::default()).unwrap().bytes
+    };
+    let path = dir.join("map.psd");
+    std::fs::write(&path, map(SampleType::U8)).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("pattern", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 12, 12), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("filter.distort.displace", json!({"horizontal": 10, "vertical": 10, "mapPath": path.to_str().unwrap()})).unwrap();
+    std::fs::write(&path, map(SampleType::U16)).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let before = pixels(&s);
+    let steps = s.active().unwrap().history.past_len();
+    let error = s.execute("filter.lastFilter", json!({})).unwrap_err().to_string();
+    assert!(error.contains("8 bits per channel"), "{error}");
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!(st.history.past_len(), steps, "no history step");
+    assert_eq!(pixels(&s), before);
+    std::fs::remove_dir_all(&dir).ok();
+}
