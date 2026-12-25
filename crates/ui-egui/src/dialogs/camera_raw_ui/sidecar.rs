@@ -150,6 +150,12 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     if matches!(previous, Some(Ok(packet)) if packet == bytes) {
         return Stored::Unchanged;
     }
+    // What is at the path is another photograph now: these settings are not that one's.
+    if super::filmstrip::another_file_there(raw) {
+        let error = tl!("the file has changed since it was opened");
+        crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", error)]));
+        return Stored::Skipped;
+    }
     let Some(write) = app.services.write.as_mut() else { return Stored::Skipped };
     if let Err(e) = write(&sidecar, &bytes) {
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &e)]));
