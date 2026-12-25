@@ -468,7 +468,7 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
     (paths, refs)
 }
 
-/// The anchor tools ignore a click on a shape with only its own position lock set (#12730, #12825).
+/// The Add, Delete and Convert Point tools leave a shape with only its own position lock set as it is (#12730, #12825, #33383).
 pub(crate) fn ignores(app: &PhotocraftApp, r: &PathRef) -> bool {
     if let PathRef::Layer(id) = *r
         && let Some(st) = app.session.active()
