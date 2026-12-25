@@ -39,17 +39,20 @@ use crate::tone::{self, HistSource};
 
 const PREFIX: &str = "image.adjustments.";
 
-/// The shared adjustment host, with a side-button form for Exposure.
+/// The shared adjustment host, with a side-button form for Exposure and Posterize.
 pub(crate) struct HostedAdjustDialog {
     inner: FrameworkDialog<DialogValue, AdjustAsk>,
-    exposure: Option<ExposureForm>,
+    side: Option<SideForm>,
     /// Session memory for an ordinary Selective Color opening.
     preview_key: Option<egui::Id>,
     /// Alt+P toggles the shared form's Preview, announced as Exposure's (#25745): Levels.
     alt_p_preview: bool,
 }
 
-struct ExposureForm {
+struct SideForm {
+    kind: &'static str,
+    title: String,
+    rows: fn(&mut egui::Ui, &mut AdjustValue) -> bool,
     open: bool,
     held: HeldAnswer<DialogValue>,
     comparing: bool,
@@ -82,18 +85,18 @@ impl HostedAdjustDialog {
     }
 
     pub(crate) fn is_comparing(&self) -> bool {
-        self.exposure.as_ref().map_or_else(|| self.inner.is_comparing(), |form| form.comparing)
+        self.side.as_ref().map_or_else(|| self.inner.is_comparing(), |form| form.comparing)
     }
 
     fn take_ok(&mut self) -> Option<DialogValue> {
-        match &mut self.exposure {
+        match &mut self.side {
             Some(form) => form.held.take(),
             None => self.inner.take_ok(),
         }
     }
 
     fn answer_ok(&mut self, answer: Result<(), Label>) {
-        match &mut self.exposure {
+        match &mut self.side {
             Some(form) => {
                 form.held.answer(answer);
             }
@@ -114,7 +117,7 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
-        let Some(form) = &mut self.exposure else { return self.inner.confirm(ctx) };
+        let Some(form) = &mut self.side else { return self.inner.confirm(ctx) };
         if form.held.is_accepted() {
             return form.held.finish();
         }
@@ -125,7 +128,7 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn held_state(&self) -> Option<HeldOk> {
-        match &self.exposure {
+        match &self.side {
             Some(form) => form.held.state(),
             None => self.inner.held_state(),
         }
@@ -153,7 +156,7 @@ impl StackDialog for HostedAdjustDialog {
             let announcement = if preview { tl!("Preview on").to_string() } else { tl!("Preview off").to_string() };
             announce(ui.ctx(), announcement, Politeness::Polite);
         }
-        let Some(form) = &mut self.exposure else {
+        let Some(form) = &mut self.side else {
             let before = self.inner.is_previewing();
             let result = self.inner.show(ui, stack);
             self.remember_preview(ui.ctx(), before);
@@ -169,9 +172,10 @@ impl StackDialog for HostedAdjustDialog {
         let before = self.inner.value();
         let mut value = before.clone();
         let mut comparing = false;
-        let reset = reset_target("exposure".into(), None);
+        let reset = reset_target(form.kind.into(), None);
+        let (title, rows) = (form.title.clone(), form.rows);
         let stale = form.setup.lock().map_or(true, |setup| setup.stale);
-        let shown = FormDialog::new(tl!("Exposure").to_string(), Bind::bound(&mut value))
+        let shown = FormDialog::new(title, Bind::bound(&mut value))
             .opened(Bind::bound(&mut form.open))
             .button_place(ButtonPlace::Side)
             .shaped(|dialog| dialog.initial_focus(Initial::FirstField))
@@ -187,7 +191,7 @@ impl StackDialog for HostedAdjustDialog {
                 }
                 if stale {
                     ui.label(tl!("The adjustment target is missing or unavailable.").to_string());
-                } else if adjust_editors::exposure_dialog_rows(ui, &mut value.value) {
+                } else if rows(ui, &mut value.value) {
                     cx.accept();
                 }
                 true
@@ -951,8 +955,13 @@ fn open_hosted(
     if kind == "curves" {
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
     }
-    let exposure = (kind == "exposure").then(|| ExposureForm { open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
-    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure, preview_key, alt_p_preview: kind == "levels" });
+    let side = match kind.as_str() {
+        "exposure" => Some(("exposure", tl!("Exposure").to_string(), adjust_editors::exposure_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
+        "posterize" => Some(("posterize", tl!("Posterize").to_string(), adjust_editors::posterize_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
+        _ => None,
+    }
+    .map(|(kind, title, rows)| SideForm { kind, title, rows, open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
+    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, side, preview_key, alt_p_preview: kind == "levels" });
     app.adjust_open = Some(OpenAdjust {
         id,
         kind,

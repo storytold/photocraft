@@ -1375,9 +1375,10 @@ fn free_transform_keeps_the_layer_under_the_layers_over_it() {
 }
 
 /// #9387: a layer under others keeps its place in the stack when something over it blends or
-/// adjusts (a PSD usually has one): the plain layers over the moving one still cover it.
+/// adjusts (a PSD usually has one). Under an adjustment the plain layers over the moving one are drawn
+/// over the box; under a layer that blends with them, the box composites them with it (#27067).
 #[test]
-fn plain_layers_still_cover_the_moving_one_under_a_blend_or_adjustment_layer() {
+fn plain_layers_keep_their_place_over_the_moving_one_under_a_blend_or_adjustment_layer() {
     use photocraft_color::BlendMode;
     for adjustment in [false, true] {
         let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
@@ -1408,16 +1409,22 @@ fn plain_layers_still_cover_the_moving_one_under_a_blend_or_adjustment_layer() {
         app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
         begin(&mut app, &gpu_ctx()).unwrap();
         let pv = app.transform_preview.as_ref().unwrap();
-        assert!(!pv.doc.layer(blue).unwrap().visible, "adjustment={adjustment}: the plain layer is drawn over the box, not under it");
-        assert!(pv.doc.layer(top).unwrap().visible, "adjustment={adjustment}: the layer that blends stays in the document under the box");
+        assert_eq!(pv.doc.layer(blue).unwrap().visible, !adjustment, "adjustment={adjustment}: the plain layer under the box");
+        assert!(pv.doc.layer(top).unwrap().visible, "adjustment={adjustment}: the top layer stays in the document under the box");
         assert!(pv.doc.layer(bg).unwrap().visible);
+        assert_eq!(styled_composite(&app, 1.0).is_some(), !adjustment, "adjustment={adjustment}: composited in its place");
         let plan = AbovePlan::new(&app.session.active().unwrap().doc, red);
-        assert_eq!(plan.ids, [blue], "adjustment={adjustment}: the plain layer covers the moving one");
+        if !adjustment {
+            assert!(plan.ids.is_empty(), "the blend layer blends with the plain layer too");
+            cancel(&mut app);
+            continue;
+        }
+        assert_eq!(plan.ids, [blue], "the plain layer covers the moving one");
         let (image, _) = plan.image(4096).expect("the composite of the covering layer");
-        assert_eq!(image.size, [24, 24], "adjustment={adjustment}");
+        assert_eq!(image.size, [24, 24]);
         let centre = image.pixels[12 * image.size[0] + 12];
         // The adjustment is composited with the layer it covers: inverted blue is yellow.
-        assert_eq!(centre, if adjustment { Color32::from_rgb(255, 255, 0) } else { Color32::BLUE }, "adjustment={adjustment}");
+        assert_eq!(centre, Color32::from_rgb(255, 255, 0));
         cancel(&mut app);
     }
 }
@@ -1581,22 +1588,20 @@ fn plain_layers_from_the_top_cover_the_moving_one() {
     };
     assert_eq!(inside, [false, false, true]);
 
-    // A layer that blends with what is under it can't be drawn on its own: it stays in the
-    // document under the box, and the plain layers around it still cover (#9387).
+    // A layer that blends with what is under it can't be drawn on its own, and blends with the
+    // plain layers under it: only those over it cover (#27067).
     layers[2].blend = BlendMode::Multiply;
-    assert_eq!(covers(&layers, t), [inner]);
+    assert!(covers(&layers, t).is_empty());
     layers[2].blend = BlendMode::Normal;
     let mut multiply = px("multiply");
     multiply.blend = BlendMode::Multiply;
-    let m = multiply.id;
     layers.insert(2, multiply);
-    assert_eq!(covers(&layers, t), [tp, inner]);
-    assert!(!covers(&layers, t).contains(&m));
+    assert_eq!(covers(&layers, t), [tp]);
     // A group that isn't Normal or Pass Through keeps what is inside it.
     layers[1].blend = BlendMode::Screen;
     layers.remove(2);
     assert_eq!(covers(&layers, t), [tp]);
-    assert_eq!(covers(&layers, LayerId::fresh()), [tp, layers[0].id], "not in the stack: every plain layer, the Screen group passed over");
+    assert_eq!(covers(&layers, LayerId::fresh()), [tp], "not in the stack: the plain layers over the Screen group");
 }
 
 /// #9387: an adjustment layer over covering layers is composited with them as well as staying
@@ -2524,13 +2529,17 @@ fn free_transform_a_copy_of_a_targeted_mask_on_a_linked_layer_still_copies() {
 fn linked_mask_target_transforms_the_layer() {
     let mut app = masked_app(true);
     app.ui.mask_target = true;
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let controls = crate::canvas::transform_controls_frame(&app).expect("the Move tool's transform controls");
+    assert_eq!([controls.x0, controls.y0, controls.x1, controls.y1], [8.0, 8.0, 24.0, 24.0], "the controls show the box that opens");
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(open(&app).target, None);
-    // The box frames what the mask shows, not the hidden left half of the square (#12724).
-    assert_eq!(rect_of(open(&app)), [16.0, 8.0, 24.0, 24.0]);
+    // The box frames the whole square, its hidden left half too (#28490).
+    assert_eq!(rect_of(open(&app)), [8.0, 8.0, 24.0, 24.0]);
     // Moved 10 px right, the hidden pixels go along with the shown ones.
-    set_quad(&mut app, [[26.0, 8.0], [34.0, 8.0], [34.0, 24.0], [26.0, 24.0]]);
+    set_quad(&mut app, [[18.0, 8.0], [34.0, 8.0], [34.0, 24.0], [18.0, 24.0]]);
     commit(&mut app);
     let st = app.session.active().unwrap();
     let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
@@ -3133,6 +3142,9 @@ mod warp_toggle_guides_tests;
 #[path = "warp_remove_split_tests.rs"]
 mod warp_remove_split_tests;
 
+#[path = "warp_convert_anchor_tests.rs"]
+mod warp_convert_anchor_tests;
+
 #[path = "group_warp_greyed_tests.rs"]
 mod group_warp_greyed_tests;
 
@@ -3433,6 +3445,10 @@ fn free_transform_selection_of_pixel_layer_targeted_linked_mask_previews_mask() 
     let m = &l.mask.as_ref().unwrap().surface;
     assert!(m.sample_channel(4, 4, 0) > 0.99 && m.sample_channel(24, 4, 0) < 0.01, "selected mask moved");
 }
+
+#[cfg(test)]
+#[path = "live_mask_tests.rs"]
+mod live_mask_tests;
 
 #[cfg(test)]
 #[path = "warp_arrow_keys_tests.rs"]
