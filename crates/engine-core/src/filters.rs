@@ -145,7 +145,11 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
             FilterParams::DustAndScratches { radius: f(p, "radius", 1.0).clamp(1.0, 500.0), threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0) }
         }
         "filter.other.minimum" => FilterParams::Minimum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
-        "filter.other.maximum" => FilterParams::Maximum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
+        "filter.other.maximum" => {
+            let preserve = preserve(p);
+            let min_radius = if preserve == Preserve::Squareness { 1.0 } else { 0.2 };
+            FilterParams::Maximum { radius: f(p, "radius", 1.0).clamp(min_radius, 500.0), preserve }
+        }
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
         "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
         "filter.stylize.emboss" => FilterParams::Emboss {
