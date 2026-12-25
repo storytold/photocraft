@@ -46,15 +46,14 @@ fn new_preset(h: &mut Harness<'_, Box<PhotocraftApp>>) -> (String, String) {
 fn new_goes_into_the_group_clicked_then_after_the_preset_it_made() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 150})).expect("a document");
-    *app.session.tools.presets =
-        std::sync::Arc::new(vec![row("Alpha", "Kit"), row("Beta", "Kit"), row("Gamma", "More"), row("Delta", "More"), row("Last", "End")]);
+    *app.session.tools.presets = std::sync::Arc::new(vec![row("Alpha", "Kit"), row("Gamma", "More"), row("Delta", "More"), row("Last", "End")]);
     app.ui.brushes_panel.view = PresetView::List;
     app.run("window.panel.brushes", json!({})).expect("the Brushes panel shows");
     let mut h = app_harness(app);
     h.run_steps(4);
     click(&mut h, "Alpha, 20 px");
     assert_eq!(new_preset(&mut h), ("Kit".into(), "Alpha".into()), "after the preset picked");
-    click(&mut h, "More");
+    click(&mut h, "More, 2 presets");
     assert_eq!(new_preset(&mut h), ("More".into(), "Delta".into()), "into the group selected");
     let made = h.state().session.tools.current_preset.clone().expect("a current preset");
     assert_eq!(new_preset(&mut h), ("More".into(), made), "after the one just made");
