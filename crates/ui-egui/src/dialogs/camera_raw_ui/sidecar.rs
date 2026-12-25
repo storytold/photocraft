@@ -396,6 +396,11 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", name), ("error", error)]));
         Stored::Failed
     };
+    // A photo marked for deletion whose file is another one now stays in the dialog, and nothing is written for it.
+    if raw.trash && super::filmstrip::another_file_there(raw) {
+        let _ = failed(app, &crate::file_open::display_name(&sidecar_path(path)), tl!("the file has changed since it was opened"));
+        return Stored::Skipped;
+    }
     if let Err(error) = settle(app, path) {
         return failed(app, &crate::file_open::display_name(&sidecar_path(path)), &error);
     }
@@ -414,7 +419,7 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     // Settings the user didn't choose (Auto, or the first settings of a raw nothing was read for) never go into a
     // sidecar there is: only a new one gets them.
     let starting = raw.sidecar_saved.is_none() && raw.initial_auto.as_deref().map_or(opened.is_none(), |auto| auto == params);
-    let opened = if starting { Some(params) } else { raw.sidecar_saved.as_deref().or(opened) };
+    let opened = if starting { Some(params) } else { raw.sidecar_saved.as_deref().or(raw.initial_auto.as_deref()).or(opened) };
     // A sidecar that was there but not read is not written over: nothing tells what it held.
     if let Some(error) = &raw.sidecar_unread
         && (opened != Some(params) || changed_marks(raw) != (None, None))
@@ -427,6 +432,11 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
             let name = crate::file_open::display_name(&sidecar);
             match update_sidecar(app, &sidecar, raw, params, opened) {
                 Ok(Updated::Unchanged) => Stored::Unchanged,
+                // Someone else gave the file the same values: going back from them is a change to write.
+                Ok(Updated::Held(seen)) => {
+                    remember_saved(app, raw, params, seen);
+                    Stored::Unchanged
+                }
                 Ok(Updated::Written(seen)) => {
                     remember_saved(app, raw, params, seen);
                     Stored::Written(name)
@@ -472,7 +482,13 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
                     remember_saved(app, raw, params, Some(std::sync::Arc::new(bytes)));
                     Stored::Written(name)
                 }
-                Err(error) => failed(app, &name, &error),
+                Err(error) => {
+                    // Published, though the save could not be completed: later changes count from what is there.
+                    if sidecar_bytes(path).is_some_and(|now| *now == bytes) {
+                        remember_saved(app, raw, params, Some(std::sync::Arc::new(bytes)));
+                    }
+                    failed(app, &name, &error)
+                }
             }
         }
     }
@@ -517,6 +533,8 @@ type Seen = Option<std::sync::Arc<Vec<u8>>>;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 enum Updated {
     Unchanged,
+    /// The file holds the user's changes already.
+    Held(Seen),
     Written(Seen),
     /// The file holds them, but the save could not be completed.
     Unrecorded(Seen, String),
@@ -546,13 +564,27 @@ fn update_sidecar(app: &PhotocraftApp, sidecar: &str, raw: &RawOpen, params: &Ca
     let old = read_bounded(sidecar).ok_or(tl!("not a readable file of a supported size"))?;
     let merge = |into: &[u8], seen: Option<&[u8]>| photocraft_io::camera_raw_xmp::merge_sidecar(into, seen, opened, params, rating, label);
     let new = merge(&old, raw.sidecar_seen.as_deref().map(Vec::as_slice))?;
+    let seen = match &raw.sidecar_seen {
+        Some(seen) if new == old => {
+            let noted = photocraft_io::camera_raw_xmp::note_held(seen, opened, params, rating, label);
+            Some(noted.map_or_else(|_| seen.clone(), std::sync::Arc::new))
+        }
+        // A snapshot that can't be merged into stays as it was, which at worst gives a conflict later.
+        Some(seen) => Some(merge(seen, Some(seen)).map_or_else(|_| seen.clone(), std::sync::Arc::new)),
+        // The sidecar appeared after the photo opened. Only these changes are known of it.
+        None => {
+            let settings = if opened == Some(params) { "" } else { r#" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:HasSettings="False""# };
+            let nothing = format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""{settings}/></rdf:RDF></x:xmpmeta>"#
+            );
+            merge(nothing.as_bytes(), Some(nothing.as_bytes())).ok().map(std::sync::Arc::new)
+        }
+    };
     if new == old {
-        return Ok(Updated::Unchanged);
+        return Ok(Updated::Held(seen));
     }
     let backups = app.services.sidecar_backups.as_deref().ok_or(tl!("there is no private folder for its backup"))?;
     let outcome = photocraft_io::xmp_sidecar::update(std::path::Path::new(sidecar), &old, &new, backups);
-    // A snapshot that can't be merged into stays as it was, which at worst gives a conflict later.
-    let seen = raw.sidecar_seen.as_ref().map(|seen| merge(seen, Some(seen)).map_or_else(|_| seen.clone(), std::sync::Arc::new));
     match outcome {
         Ok(()) => Ok(Updated::Written(seen)),
         Err(error) => match photocraft_io::xmp_sidecar::write_state(&error) {

@@ -243,6 +243,19 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
+    /// Whether `now` can be this file after a move, a link or a change of its permissions: only its change time (Unix)
+    /// is another. It can as well be a rewrite with the modification time put back, so the content has to be compared.
+    /// Never on Windows, whose identity has no change time.
+    pub fn only_change_time_differs(&self, now: &Self) -> bool {
+        #[cfg(unix)]
+        return self != now && *self == Self { ctime_secs: self.ctime_secs, ctime_nanos: self.ctime_nanos, ..now.clone() };
+        #[cfg(not(unix))]
+        {
+            let _ = now;
+            false
+        }
+    }
+
     /// Identity of an open file handle.
     ///
     /// Reads the handle's own metadata, never the path, so replacing the path cannot change what

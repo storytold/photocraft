@@ -771,17 +771,19 @@ changed for (the Auto settings a raw starts with) and those of an open without t
 settings are only ever put in a new sidecar, never into one that is there. Done leaves a raw that
 was queued after the dialog opened for the next dialog. A sidecar already there, whichever application wrote it, is edited in
 place; when it can't be written the dialog stays open. That includes a value another program changed
-there since the photo was opened, which is not overwritten. A save that fails is undone at once, and one that was
-interrupted is undone when the photo is next opened, but only where that save alone can have left the file as it is:
+there since the photo was opened, which is not overwritten. A save that fails is undone at once where it can be
+checked that the earlier version is back. One that can't be, and one that was interrupted, is undone when the photo is next opened, but only where that save alone can have left the file as it is:
 the same file, empty or holding a start of the new bytes that is not complete XML. Otherwise the file stays as it is,
 both versions are kept, the dialog refuses to write, and a notice says where the versions are. No sidecar is created beside a DNG, and none is written for a control
 or MCP request. Open first saves every changed raw of the filmstrip, selected or not, then opens
 exactly the selected ones. It is refused, and the dialog stays, when a save fails or a change can't be kept: with
-Ignore XMP Sidecars on, or for a DNG without a sidecar, that is any change to a raw file. A control or MCP request's
+Ignore XMP Sidecars on, or for a DNG without a sidecar, that is any change to a raw file
+(the demosaic method of a photo that opens needs no sidecar). A control or MCP request's
 edits of selected raws go only to their documents. An edit of a raw marked for deletion is saved before its file is moved, and while a
 Done or Open would move files, an edit of any raw that can't be saved (a DNG without a sidecar, for
-one) refuses it; the refusal names the raws. Files marked for deletion go to the trash only after every
-selected raw has opened, background develops included; a file that is no longer the one opened stays; a
+one) refuses it; the refusal names the raws. An Open moves files marked for deletion to the trash only after every
+selected raw has opened, background develops and conversions included; a Done, which opens nothing, once everything is
+saved. A file that is not the one opened when it is checked, just before the move, stays, and nothing is written beside it; a
 control or MCP request never moves files. A raw's own sidecar goes to the trash with it, as in Camera Raw:
 `IMG.CR2.xmp`, and `IMG.xmp` unless another raw file named `IMG` is in the folder, whose sidecar it may be. A sidecar
 that does not follow its raw is reported. A failed Open clears no delete mark that a dialog still shows or will list,
