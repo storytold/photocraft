@@ -316,6 +316,52 @@ fn escape_during_a_pen_stroke_still_discards() {
     assert!(alpha(&app, 100, 70) < 0.1, "nothing stays on the layer");
 }
 
+/// #33270: Escape ends a Clone Stamp stroke as a release there does, the rest of the drag paints nothing, one Undo takes
+/// the kept stroke back, and the next stroke paints as usual. A Build-up setting does not count: it does nothing in this tool.
+#[test]
+fn escape_keeps_the_clone_stamp_stroke_like_a_release_there() {
+    let cloning = || {
+        let mut app = app();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 40})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.tool = Tool::CloneStamp;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+        app.session.tools.brush.build_up = true;
+        crate::retouch_ui::set_source(&mut app, 30.0, 20.0);
+        press(&mut app, [30.0, 90.0], NONE);
+        move_to(&mut app, [90.0, 90.0], NONE);
+        app
+    };
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface();
+        (0..150).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| surface.map_or([0.0; 4], |s| s.rgba(x, y))).collect::<Vec<_>>()
+    };
+    let mut released = cloning();
+    release(&mut released, [90.0, 90.0], NONE);
+
+    let mut app = cloning();
+    let (before, unpainted) = (steps(&app), pixels(&app));
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&app), "Clone Stamp");
+    move_to(&mut app, [170.0, 90.0], NONE);
+    release(&mut app, [170.0, 90.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    assert!(alpha(&app, 60, 90) > 0.5, "the cloned pixels stay");
+    assert!(pixels(&app) == pixels(&released), "the same pixels as a release at that point");
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(pixels(&app) == unpainted, "one Undo takes the kept stroke back");
+    press(&mut app, [30.0, 90.0], NONE);
+    move_to(&mut app, [60.0, 90.0], NONE);
+    release(&mut app, [60.0, 90.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the next stroke is one state");
+    assert!(alpha(&app, 45, 90) > 0.5, "and paints");
+}
+
 /// #33097: Escape ends an Eraser stroke as a release there does, the rest of the drag erases nothing, and the next
 /// Shift+click line starts where Escape ended it. Pencil and Block mode have no
 /// Airbrush, so a setting left on does not count.
