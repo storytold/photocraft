@@ -584,9 +584,9 @@ impl FillCoverage {
                 }
             }
         };
-        let mut far = area.render(Rect::from_xywh(canvas.x0.saturating_sub(1_000_000), canvas.y0.saturating_sub(1_000_000), 1, 1));
-        soften(&mut far);
-        let outside = far.first().copied().unwrap_or(0.0);
+        // A distant sample can land inside an off-canvas contour. Beyond every contour
+        // the path has zero winding, so only inversion and density affect the coverage.
+        let outside = if area.is_inverted() { 1.0 } else { 1.0 - density };
         let region = feather::path_area(&shape.path, sigma).intersect(&canvas);
         let (w, h) = (region.width() as usize, region.height() as usize);
         // The plane spans the path's whole bounds, so a few distant contours can make it

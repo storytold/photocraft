@@ -658,6 +658,22 @@ fn gradient_stops_are_found_by_bisection_and_agree_with_a_scan() {
 }
 
 #[test]
+fn distant_feathered_shape_keeps_the_canvas_outside_its_path() {
+    let canvas = Rect::new(0, 0, 8, 8);
+    let mut shape =
+        ShapeLayer { path: shapes::rect(-1_000_000.0, -1_000_000.0, 16.0, 16.0), fill: Some(Fill::Solid(Color::BLACK)), feather: 1.0, ..Default::default() };
+    for (inverted, density, alpha) in [(false, 1.0, 0.0), (true, 1.0, 1.0), (false, 0.6, 0.4)] {
+        shape.path.inverted = inverted;
+        shape.density = density;
+        let compiled = CompiledShape::new(&shape, DEFAULT_TOLERANCE, canvas);
+        for p in compiled.render_rgba(canvas) {
+            assert!((p[3] - alpha).abs() < 1e-6, "expected alpha {alpha}, got {}", p[3]);
+        }
+        assert_eq!(compiled.bounds().is_none(), alpha == 0.0);
+    }
+}
+
+#[test]
 fn feathered_fill_plane_is_bounded_by_the_mask_budget() {
     // 512 MiB / 12 bytes a pixel: about 44.7 Mpx.
     assert!(fits_feather_budget(6000, 7000));
