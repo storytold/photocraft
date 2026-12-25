@@ -134,12 +134,15 @@ fn a_panel_dropped_at_the_documents_right_edge_becomes_a_column_beside_the_right
     invoke(&mut h, "window.panel.iconic", json!({"panel": "layers", "iconic": true})).expect("the column collapses");
     assert!(column(&h, "layers").unwrap().1.iconic && h.state().last_canvas_rect.right() > expanded.right());
 
-    // Its own edge takes it nowhere: the release leaves the column where it is instead of floating the panel.
+    // Its own edge takes it nowhere: the release leaves the column where it is, as wide, instead of floating the panel.
     invoke(&mut h, "window.panel.iconic", json!({"panel": "layers", "iconic": false})).unwrap();
-    let before = h.state().ui.docking.layout().clone();
+    crate::panel_docking::apply(h.state_mut(), vec![Action::resize_column("layers".to_owned(), 380.0)]).unwrap();
+    h.run_steps(6);
+    let before = column(&h, "layers");
+    assert!(before.as_ref().is_some_and(|(_, layers)| layers.width.is_some()), "the user's own width: {before:?}");
     let at = beside_documents(&h, false);
     drag_tab(&mut h, "Layers", at);
-    assert!(h.state().ui.docking.layout().same_arrangement(&before));
+    assert_eq!(column(&h, "layers"), before, "the same column, as wide as the user made it");
 }
 
 /// A layout saved while such a drop still made a split opens with the split, and the panel moves on from there.
