@@ -127,7 +127,7 @@ fn empty_layer_hint() -> &'static str {
 pub(crate) fn lets_find(app: &PhotocraftApp) -> bool {
     match app.ui.tool {
         Tool::ObjectSelection => app.ui.tool_options.object_finder,
-        Tool::AdjustmentBrush => app.ui.tool_options.adjustment_brush_choose_object,
+        Tool::AdjustmentBrush => crate::adjustment_brush::choose_on(app),
         _ => false,
     }
 }
