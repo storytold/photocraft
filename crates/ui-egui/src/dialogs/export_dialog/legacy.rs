@@ -36,7 +36,7 @@ use crate::PhotocraftApp;
 
 const KEY: &str = "file.exportAs";
 const SAVED: SaveKey = SaveKey::new("photocraft.file.export.legacy");
-const GUIDE: &str = "https://github.com/storytold/photocraft/blob/main/docs/user/guides/export-an-image.md";
+const GUIDE: &str = "https://getartcraft.com/docs/photocraft/guides/export-an-image";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
