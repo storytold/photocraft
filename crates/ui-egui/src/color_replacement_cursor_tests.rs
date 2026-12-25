@@ -23,9 +23,8 @@ fn other_brush_tools_follow_the_preference() {
     }
     for show_crosshair in [false, true] {
         for option in [false, true] {
-            // Quick Selection leaves the centre clear for the Alt badge.
             assert!(brush_tip_centre(Tool::BackgroundEraser, option, show_crosshair));
-            assert_eq!(brush_tip_centre(Tool::QuickSelection, option, show_crosshair), show_crosshair && !option);
+            assert_eq!(brush_tip_centre(Tool::QuickSelection, option, show_crosshair), show_crosshair);
         }
     }
 }

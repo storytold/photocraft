@@ -26,7 +26,7 @@ use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, FieldLayout, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel, TooltipSpec, Trigger};
-use craft::ui::form::{Field, FieldGroup, SliderField};
+use craft::ui::form::{AfterSlider, Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
@@ -167,6 +167,11 @@ pub enum AdjustValue {
     SelectiveColor {
         /// The value.
         value: SelectiveColor,
+    },
+    /// Clarity and Dehaze (#22746): Clarity, Dehaze.
+    ClarityDehaze {
+        /// The two rows.
+        values: Vec<f64>,
     },
 }
 
@@ -359,6 +364,11 @@ pub fn curve_field_levels(depth: SampleType) -> Option<u32> {
 
 fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: bool) -> BrightnessContrast {
     if reset && value.legacy != previous_legacy { BrightnessContrast::new(0.0, 0.0, value.legacy) } else { value }
+}
+
+/// Clarity and Dehaze's rows (#22746): Clarity and Dehaze, −100..100, default 0; keys `clarity`, `dehaze`.
+fn clarity_dehaze_fields() -> [AdjustField; 2] {
+    [AdjustField::new("clarity", tl!("Clarity").to_string(), -100.0..=100.0, 0.0), AdjustField::new("dehaze", tl!("Dehaze").to_string(), -100.0..=100.0, 0.0)]
 }
 
 /// Grain uses whole values and locks the Size and Roughness rows while Amount is zero.
@@ -625,6 +635,11 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = SelectiveColorEditor::new("Selective Color", Bind::bound(value)).context(context).show(ui);
             lifted(out.edit.events, |value| AdjustValue::SelectiveColor { value })
         }
+        ("clarityDehaze", AdjustValue::ClarityDehaze { values }) => {
+            let fields = clarity_dehaze_fields();
+            let out = AdjustSliders::new(tl!("Clarity and dehaze").to_string(), &fields, Bind::bound(values)).context(context).show(ui);
+            lifted(out.events, |values| AdjustValue::ClarityDehaze { values })
+        }
         // A value of another kind than the editor's: nothing to draw.
         _ => AdjustOut::default(),
     }
@@ -647,21 +662,38 @@ pub fn dialog_editor(kind: &str, setup: EditorSetup) -> impl Fn(&mut Ui, &mut Ad
 pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Exposure { values } = value else { return false };
     let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
+    side_dialog_rows(ui, tl!("Exposure"), &fields, values, "exposure")
+}
+
+/// The modal Posterize controls: the Levels field and slider, as in Properties.
+pub(crate) fn posterize_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
+    let AdjustValue::Posterize { values } = value else { return false };
+    let fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
+    side_dialog_rows(ui, tl!("Posterize"), &fields, values, "levels")
+}
+
+/// The slider rows of a side-button adjustment dialog, in a group named for the adjustment; the `select_key` field
+/// selects its text on focus, and focus moves to a row's number field after a slider press, as in the other dialogs.
+fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], values: &mut [f64], select_key: &str) -> bool {
     let mut submitted = false;
     with_env(
         ui,
         |scope| scope.wheel = Some(WheelScope::Free),
         |ui| {
-            for (field, value) in fields.into_iter().zip(values) {
-                let step = field.step.unwrap_or(0.01);
-                let slider = SliderField::new(field.label, Bind::bound(value).reset(field.default), field.range)
-                    .id_salt(field.key)
-                    .step(step)
-                    .wheel_step(step.max(0.01));
-                let slider = if field.key == "exposure" { slider.select_on_focus() } else { slider };
-                let edit = slider.show(ui).edit;
-                submitted |= edit.submitted && !edit.unparsed;
-            }
+            FieldGroup::new(name).show(ui, |ui, _| {
+                for (field, value) in fields.iter().zip(values.iter_mut()) {
+                    // The row's own step, as `AdjustSliders` takes it: 0.01 for a range 10 wide or less, else 1 (Levels).
+                    let step = field.step.unwrap_or(if field.range.end() - field.range.start() <= 10.0 { 0.01 } else { 1.0 });
+                    let slider = SliderField::new(field.label.clone(), Bind::bound(value).reset(field.default), field.range.clone())
+                        .id_salt(field.key)
+                        .step(step)
+                        .wheel_step(step.max(0.01))
+                        .after_slider(AfterSlider::FocusNumber);
+                    let slider = if field.key == select_key { slider.select_on_focus() } else { slider };
+                    let edit = slider.show(ui).edit;
+                    submitted |= edit.submitted && !edit.unparsed;
+                }
+            });
         },
     );
     submitted
@@ -669,6 +701,9 @@ pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool
 
 #[cfg(test)]
 mod exposure_layout_tests;
+
+#[cfg(test)]
+mod posterize_layout_tests;
 
 /// Writes the colour a picker answered for the request `key` into `value`; `false` when no field of this value has
 /// that key. The key table lives here, beside the editors that issue the requests.
