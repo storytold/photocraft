@@ -309,11 +309,13 @@ fn full_screen_hiding(app: &crate::PhotocraftApp) -> bool {
 }
 
 /// Whether Tab shows the bars and panels in a body-only window. The toolbar's dock shows there by Tab or by its edge's
-/// reveal, and Shift+Tab leaves it alone.
+/// reveal; Shift+Tab alone shows every dock without the toolbar (#28305).
 pub(crate) fn tab_shows_bars(shell: &craft::ui::runtime::env::ShellCx) -> bool {
     use craft::ui::contract::PaneEdge;
     use craft::ui::runtime::env::{BodyMode, RevealEdge};
-    shell.body_mode() == BodyMode::Only && shell.dock_visible(PaneEdge::Start) && !shell.edge_revealed(RevealEdge::Start)
+    // Under the bars Tab shows, Shift+Tab hides the end dock instead.
+    let docks_alone = shell.dock_flipped() && shell.dock_visible(PaneEdge::End);
+    shell.body_mode() == BodyMode::Only && shell.dock_visible(PaneEdge::Start) && !docks_alone && !shell.edge_revealed(RevealEdge::Start)
 }
 
 /// [`chrome_hiding`] while drawing in `ui`: the shell publishes its stored state after the body, so a bar drawn in
