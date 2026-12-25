@@ -309,7 +309,9 @@ fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<
     let mut paras: Vec<(std::ops::Range<usize>, ParagraphStyle, Option<u32>)> = Vec::new(); // range, new style, old ref
     for pr in photocraft_text::layout::split_paragraphs(&text) {
         let old_p = para_at(pr.start);
-        let touches = whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || pr.end == text.len()));
+        // A bare caret is in one paragraph: after a trailing line break, in the empty one that follows it.
+        let holds_caret = a >= pr.start && (a < pr.end || pr.start == pr.end || (pr.end == text.len() && !text.ends_with(['\r', '\n'])));
+        let touches = whole || (pr.start < b && pr.end > a) || (a == b && holds_caret);
         let new_ref = match op.set_para {
             Some(r) if touches => r,
             _ => old_p.style_sheet,
@@ -451,13 +453,14 @@ fn target_ranges(s: &Session, p: &Value) -> Result<Vec<Target>> {
         .collect())
 }
 
-/// The index of the character run that byte range `a..b` starts in. A bare caret between two runs belongs to the run
-/// before it, whose style typed text takes and the Character panel shows.
-fn char_run_at(runs: &[TextRun], a: usize, b: usize) -> usize {
+/// The index of the character run that holds byte `a`. With `before`, for a bare caret, a run that ends at `a` holds
+/// it: between two runs the caret belongs to the one before it, whose style typed text takes and the Character panel
+/// shows.
+fn char_run_at(runs: &[TextRun], a: usize, before: bool) -> usize {
     let mut end = 0;
     let hit = runs.iter().position(|r| {
         end += r.len;
-        a < end || (a == b && a > 0 && a == end)
+        a < end || (before && a > 0 && a == end)
     });
     hit.unwrap_or(runs.len().saturating_sub(1))
 }
@@ -472,20 +475,27 @@ fn paragraph_at(paras: &[ParagraphRun], a: usize) -> usize {
     hit.unwrap_or(paras.len().saturating_sub(1))
 }
 
-/// The run and paragraph at the start of the target (for new/redefine), with the layer and the
-/// run's byte range.
-fn sample(s: &Session, p: &Value) -> Option<(CharStyle, ParagraphStyle, LayerId, (usize, usize))> {
+/// The run and paragraph New and Redefine read at the start of the target, with the layer and the byte range Redefine
+/// applies the style to. A character style reads the run at a bare caret with the paragraph that run's character is
+/// in, and applies to the run. A paragraph style reads the caret's paragraph and, at its start, that paragraph's own
+/// text (an empty last line has none, so the run before it); at a bare caret it applies to that paragraph only.
+fn sample(s: &Session, p: &Value, paragraph: bool) -> Option<(CharStyle, ParagraphStyle, LayerId, (usize, usize))> {
     let st = s.active()?;
     let id = *targets(s, p).ok()?.first()?;
     let t = text_of(&st.doc, id)?;
     let (a, b) = range_of(&t.text, p);
-    let runs = t.char_runs();
-    let at = char_run_at(&runs, a, b);
-    let run = runs.get(at)?;
-    let start: usize = runs[..at].iter().map(|r| r.len).sum();
     let paras = t.paragraph_runs();
-    let para = paras.get(paragraph_at(&paras, a))?;
-    Some((run.style.clone(), para.style.clone(), id, (start, start + run.len)))
+    let para_index = paragraph_at(&paras, a);
+    let para_start: usize = paras.get(..para_index)?.iter().map(|r| r.len).sum();
+    let runs = t.char_runs();
+    let at = char_run_at(&runs, a, a == b && !(paragraph && a == para_start));
+    let run = runs.get(at)?;
+    let start: usize = runs.get(..at)?.iter().map(|r| r.len).sum();
+    let end = start + run.len;
+    // A run that ends at the caret is read for the character before it, which can be in the paragraph above.
+    let base_index = if !paragraph && a == b && a > 0 && a == end { paragraph_at(&paras, a - 1) } else { para_index };
+    let span = if paragraph && a == b { (a, b) } else { (start, end) };
+    Some((run.style.clone(), paras.get(base_index)?.style.clone(), id, span))
 }
 
 /// Character / paragraph style state of the target: (char id, char override, para id, para
@@ -514,7 +524,7 @@ fn current(s: &Session, p: &Value) -> Option<Value> {
             para_spans.push((s0, e0, x.style.style_sheet));
         }
         let runs = t.char_runs();
-        let caret_run = (a == b).then(|| char_run_at(&runs, a, b));
+        let caret_run = (a == b).then(|| char_run_at(&runs, a, true));
         let mut at = 0;
         for (i, x) in runs.iter().enumerate() {
             let (s0, e0) = (at, at + x.len);
@@ -567,7 +577,7 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     if from_text {
         crate::commands::explicit_layer(s, p)?;
     }
-    if from_text && let Some((run, para, _, _)) = sample(s, p) {
+    if from_text && let Some((run, para, _, _)) = sample(s, p, paragraph) {
         if paragraph {
             let base_c = st.resolve_char(None, None, FAMILY);
             let mut c = ts::diff_attrs(&CharStyle { style_sheet: None, ..run }, &base_c);
@@ -933,7 +943,7 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
 fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.redefine" } else { "type.characterStyle.redefine" };
     let mut st = styles(s)?;
-    let (run, para, layer, span) = sample(s, p).ok_or_else(|| bad(cmd, "select type to redefine the style from"))?;
+    let (run, para, layer, span) = sample(s, p, paragraph).ok_or_else(|| bad(cmd, "select type to redefine the style from"))?;
     let id = match id_param(cmd, p)? {
         Some(_) => lookup_id(cmd, &st, p, paragraph, paragraph)?,
         None if paragraph => para.style_sheet.unwrap_or(0),
@@ -956,7 +966,7 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         d.attrs.extend(over);
     }
-    // The sampled run gets the style (its overrides are now part of it); others follow.
+    // The sampled text gets the style (its overrides are now part of it); others follow.
     let target = [(layer, Some(span))];
     // Two states, as in the reference application: the text lets go of its overrides, then the style takes them.
     // Anything else stays the one state it was.

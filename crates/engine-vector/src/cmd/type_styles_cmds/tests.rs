@@ -195,6 +195,40 @@ fn a_bare_caret_on_an_empty_last_line_has_that_paragraphs_style() {
 }
 
 #[test]
+fn a_paragraph_style_at_a_bare_caret_changes_only_the_carets_paragraph() {
+    for (text, caret) in [("One\n", 4), ("One\nTwo", 4)] {
+        let (mut s, id) = session(text);
+        let new = |s: &mut Session, attrs: Value| s.execute("type.paragraphStyle.new", json!({"fromSelection": false, "attrs": attrs})).unwrap()["id"].as_u64();
+        let title = new(&mut s, json!({"size": 48}));
+        let body = new(&mut s, json!({"align": "center"}));
+        s.execute("type.paragraphStyle.apply", json!({"id": title, "layer": id, "range": [0, 1]})).unwrap();
+        let ids = |s: &Session| layer(s, id).paragraph_runs().iter().map(|p| p.style.style_sheet.map(u64::from)).collect::<Vec<_>>();
+        let size = |s: &Session| s.active().unwrap().doc.text_styles.resolve_char(body.map(|i| i as u32), None, FAMILY).size_pt;
+        let before = size(&s);
+        let at = json!({"id": body, "layer": id, "range": [caret, caret]});
+
+        s.execute("type.paragraphStyle.apply", at.clone()).unwrap();
+        assert_eq!(ids(&s), [title, body], "{text:?}: apply");
+        s.execute("type.paragraphStyle.redefine", at.clone()).unwrap();
+        assert_eq!(ids(&s), [title, body], "{text:?}: redefine");
+        // An empty last line has no text of its own: typing there continues the line above.
+        if caret < text.len() {
+            assert_eq!(size(&s), before, "{text:?}: redefine reads the text of the caret's paragraph");
+        }
+    }
+}
+
+#[test]
+fn a_character_style_read_at_a_paragraph_start_is_based_on_the_runs_paragraph() {
+    let (mut s, id) = session("One\nTwo");
+    let title = s.execute("type.paragraphStyle.new", json!({"fromSelection": false, "attrs": {"size": 48}})).unwrap()["id"].as_u64();
+    s.execute("type.paragraphStyle.apply", json!({"id": title, "layer": id, "range": [0, 1]})).unwrap();
+    let new = s.execute("type.characterStyle.new", json!({"layer": id, "range": [4, 4]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let attrs = &s.active().unwrap().doc.text_styles.char_style(new).unwrap().attrs;
+    assert!(!attrs.contains_key("size_pt"), "the size is the paragraph style's, not the text's own: {attrs:?}");
+}
+
+#[test]
 fn disabled_states() {
     let mut s = crate::session();
     assert!(!s.is_enabled("type.characterStyle.new"));
