@@ -9,7 +9,7 @@ use egui_kittest::{Harness, Node};
 
 use super::open;
 use super::pattern_field::{PatternLook, remembered_look};
-use super::pattern_overlay_picker_tests::app_with_patterns;
+use super::pattern_overlay_picker_tests::{app_with_patterns, app_with_patterns_on};
 use super::tests::{EffectKind, HostedLayerStyle, LayerStylePage, StyleValue, harness};
 use crate::PhotocraftApp;
 
@@ -206,4 +206,21 @@ fn deleting_a_library_only_pattern_moves_the_field_off_it() {
     let now = field(&h);
     assert_ne!(now, "tile-1", "the field no longer holds the deleted pattern");
     assert!(after.contains(&now), "the field holds a library pattern: {now:?} in {after:?}");
+}
+
+/// #31106: Export Selected Patterns… opens a save picker that suggests "Untitled Patterns.pat", as the Gradients and
+/// Brushes panels suggest their own default names, whatever the field's pattern is called.
+#[test]
+fn export_selected_patterns_suggests_untitled_patterns() {
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+    let services = crate::Services { files: Some(files.clone()), ..Default::default() };
+    let mut h = harness(app_with_patterns_on(services));
+    open(h.state_mut(), Some(EffectKind::PatternOverlay.key())).expect("the Layer Style dialog opens");
+    h.run_steps(6);
+    gear_row(&mut h, "Export Selected Patterns…");
+    let request = files.requests().pop().expect("the save picker is open");
+    assert_eq!(request.kind, craft::host::PickKind::Save);
+    assert_eq!(request.file_name.as_deref(), Some("Untitled Patterns.pat"));
+    assert_eq!(request.filters.len(), 1);
+    assert_eq!(request.filters[0].extensions, ["pat"]);
 }

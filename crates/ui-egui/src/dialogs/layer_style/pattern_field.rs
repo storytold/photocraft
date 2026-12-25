@@ -271,10 +271,18 @@ fn import(app: &mut PhotocraftApp) {
     }
 }
 
+/// The save picker of Export Selected Patterns…: the Gradients and Brushes panels suggest "Untitled Gradients.GRD" and
+/// "Untitled Brushes.abr", so this suggests the same kind of name whatever the pattern is called.
+pub(super) fn export_request() -> craft::host::PickRequest {
+    craft::host::PickRequest::save("patterns").file_name(tl!("Untitled Patterns.pat")).suggested_extension("pat").filter(tl!("Patterns (*.pat)"), &["pat"])
+}
+
 /// Export Selected Patterns…: the field's pattern to a `.pat` file the user names, through `pattern.export`.
 fn export(app: &mut PhotocraftApp, pattern: String) {
-    let name = app.session.patterns.items.iter().find(|held| held.id == pattern).map_or_else(|| tl!("Patterns").to_string(), |held| held.name.clone());
-    let result = app.pick_save_unnamed(&format!("{name}.pat"), move |app, path| app.run("pattern.export", json!({"path": path, "patterns": [pattern]})));
+    let result = app.ask_file(export_request(), move |app, picked| {
+        let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or_else(|| tl!("Choose a pattern file to save.").to_string())?;
+        app.run("pattern.export", json!({"path": path, "patterns": [pattern]}))
+    });
     if let Err(error) = result
         && error != crate::file_dialog::CANCELLED
     {
