@@ -218,8 +218,8 @@ fn cell_filters_match_scalar_models_edges_and_fractional_cells() {
                                 let got = cells::crystallize(&src, out, &ctx, cell, seed).unwrap();
                                 assert_bits(&got, &crystallize_direct(&src, out, &ctx, cell, seed));
                                 for bg in [[1.0; 4], [0.1, 0.8, 0.4, 0.25]] {
-                                    let got = cells::pointillize(&src, out, &ctx, cell, seed, bg).unwrap();
-                                    assert_bits(&got, &pointillize_direct(&src, out, &ctx, cell, seed, bg));
+                                    let got = pointillize(&src, out, &ctx, cell, seed, bg);
+                                    assert_bits(&got, &reference::pointillize(&src, out, &ctx, cell, seed, bg));
                                 }
                             }
                         }
@@ -262,7 +262,9 @@ fn cell_filters_tiled_storage_matches_scalar_with_soft_selection() {
                         };
                         let mut expected_data = match params {
                             FilterParams::Crystallize { cell_size, seed } => crystallize_direct(&image, bounds, &ctx, cell_size, seed),
-                            FilterParams::Pointillize { cell_size, seed, background } => pointillize_direct(&image, bounds, &ctx, cell_size, seed, background),
+                            FilterParams::Pointillize { cell_size, seed, background } => {
+                                reference::pointillize(&image, bounds, &ctx, cell_size, seed, background)
+                            }
                             _ => Vec::new(),
                         };
                         crate::mix_selection(&mut expected_data, bounds, &selection, &image, ctx.alpha);
