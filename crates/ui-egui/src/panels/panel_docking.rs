@@ -839,9 +839,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
     // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
-    // which starts with Tab Group, the tabs of the panel's group (#19814).
+    // which starts with Tab Group, the tabs of the panel's group (#19814). A double click on a tab minimizes its group
+    // (#28302).
     let config = DockConfig::default()
         .group_order_items(true)
+        .tab_double_click_minimizes(true)
         .tab_context_menu(true)
         .tab_group_item(true)
         .native_windows(cfg!(not(target_arch = "wasm32")))
@@ -1182,18 +1184,13 @@ fn one_panel(app: &mut PhotocraftApp, params: &Value, action: fn(String) -> Acti
     run(app, vec![action(panel)])
 }
 
-/// Whether the group holding `panel` is minimized.
-fn minimized(layout: &Layout<String>, panel: &String) -> bool {
-    layout.place(panel).is_some_and(|place| layout.group(&place).is_some_and(|group| group.minimized))
-}
-
 /// `window.panel.minimize {panel, minimized?}`: minimizes the panel's group to its tab strip or restores it; without
 /// `minimized`, toggles.
 fn minimize_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let fields = fields(params)?;
     let panel = required_panel(&fields)?;
     let on = match fields.get("minimized") {
-        None | Some(Value::Null) => !minimized(app.ui.docking.layout(), &panel),
+        None | Some(Value::Null) => !app.ui.docking.layout().minimized(&panel),
         Some(value) => value.as_bool().ok_or("minimized must be a boolean")?,
     };
     run(app, vec![Action::set_minimized(panel, on)])
@@ -1593,7 +1590,7 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
         for (key, first) in &shown {
             let Some(first) = first else { continue };
             let minimize = collapsed.contains(key);
-            if minimize != minimized(layout, first) || !layout.contains(first) {
+            if minimize != layout.minimized(first) || !layout.contains(first) {
                 actions.push(Action::set_minimized(first.clone(), minimize));
             }
         }
@@ -1715,6 +1712,10 @@ mod dock_collapsed_column_names_tests;
 #[cfg(test)]
 #[path = "dock_shift_tab_left_column_tests.rs"]
 mod dock_shift_tab_left_column_tests;
+
+#[cfg(test)]
+#[path = "dock_bottom_row_minimize_tests.rs"]
+mod dock_bottom_row_minimize_tests;
 
 #[cfg(test)]
 #[path = "panel_menu_tab_group_tests.rs"]
