@@ -99,10 +99,9 @@ mod tests {
             app.ui.tool = Tool::Eyedropper;
             app.ui.mask_target = true;
             click(&mut app, 5.0, 5.0, egui::Modifiers::NONE);
-            let gray = photocraft_color::convert::rgb_to_gray([1.0, 0.0, 0.0]);
-            assert_eq!(fg(&app), [gray, gray, gray, 1.0], "depth {depth}");
+            assert_eq!(fg(&app), [1.0; 4], "the white mask, not the red's grey, at depth {depth}");
             click(&mut app, 5.0, 5.0, egui::Modifiers::ALT);
-            assert_eq!(app.session.tools.background, [gray, gray, gray, 1.0]);
+            assert_eq!(app.session.tools.background, [1.0; 4]);
             app.ui.mask_target = false;
             click(&mut app, 5.0, 5.0, egui::Modifiers::NONE);
             assert_eq!(fg(&app), [1.0, 0.0, 0.0, 1.0]);
