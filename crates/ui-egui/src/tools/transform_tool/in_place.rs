@@ -278,8 +278,8 @@ impl<'a> InPlaceSource<'a> {
                 (x0, y0, x1, y1) = (x0.min(rect[0]), y0.min(rect[1]), x1.max(rect[2]), y1.max(rect[3]));
             }
             // Smart objects without their filters can reach past the box, where they are and where it puts them,
-            // those shown since it opened too.
-            let sources = super::preview::unfiltered_bounds(layer, unfiltered);
+            // those shown since it opened too. So can a paragraph's letters past its text box.
+            let sources = super::preview::unfiltered_bounds(layer, unfiltered).union(&pv.texture_rect.unwrap_or(Rect::EMPTY));
             if !sources.is_empty() {
                 let still = corners([sources.x0, sources.y0, sources.x1, sources.y1].map(f64::from));
                 let map = t.session.homography();

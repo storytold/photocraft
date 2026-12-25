@@ -154,6 +154,34 @@ fn a_masked_groups_own_effects_follow_the_mask() {
     }
 }
 
+/// A paragraph's letters that hang out of its text box stay whole in a masked group with effects.
+#[test]
+fn letters_outside_the_text_box_show_in_a_styled_masked_group() {
+    let (mut app, _) = document("pixels");
+    app.run("type.create", json!({"text": "gjpqy", "size": 60, "x": 10, "y": 60, "box": [10, 10, 190, 60]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    let around = group(&mut app, |g| g.mask = Some(hiding(Rect::new(190, 0, 200, 160))));
+    app.session.execute("layer.select", json!({ "layer": around.0 })).unwrap();
+    app.run("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
+    app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
+    open_box(&mut app);
+    let bottom = app.ui.transform.as_ref().unwrap().rect_array()[3] as i32;
+    move_box(&mut app, 0.0, 40.0);
+    // Under the moved box and what the style's area adds around it.
+    let points: Vec<(i32, i32)> = (bottom + 43..bottom + 56).flat_map(|y| (2..198).map(move |x| (x, y))).collect();
+    let shown = preview_points(&app, 1.0, &points);
+    commit(&mut app);
+    let mut ink = 0;
+    for ((x, y), p) in points.into_iter().zip(shown) {
+        let committed = document_at(&app, x, y);
+        if committed[0] > 250 && committed[1] < 5 {
+            assert!(p[0] > 250 && p[1] < 5, "at {x},{y}: preview {p:?}, committed {committed:?}");
+            ink += 1;
+        }
+    }
+    assert!(ink > 20, "the letters hang out of the box: {ink} pixels under it");
+}
+
 /// A filtered Smart Object shown in a moving group while the box is open is drawn without its filters,
 /// also when the group is composited for the effects of the masked group around it.
 #[test]
