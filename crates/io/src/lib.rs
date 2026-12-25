@@ -111,6 +111,7 @@ pub use flat::{
     export_flat, export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames,
     import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
 };
+pub use pdf::{PdfOptions, PdfX, PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output, pdf_x_takes_source, pdf_x_trim_box};
 pub use png_steps::PngImport;
 // How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
 pub use pdf_import::page_count as pdf_page_count;
@@ -523,6 +524,9 @@ pub struct ExportOptions {
     /// Grayscale or CMYK document loses its plates and a Multichannel document, which has no
     /// image to write, is refused.
     pub pdf_spot_plates: bool,
+    /// PDF: a plain PDF, or PDF/X for a print shop ([`PdfOptions::x`]), which is always one
+    /// flattened page without spot plates or the document's own XMP.
+    pub pdf: PdfOptions,
     /// `.pcraft`: request the flattened document at its canvas size as `composite/full.png`
     /// (Preferences › File Handling › Save Full-Size Composite in .pcraft Files). The save may
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
@@ -555,6 +559,7 @@ impl Default for ExportOptions {
             pcraft_cache: None,
             read_linked_files: true,
             pdf_spot_plates: true,
+            pdf: PdfOptions::default(),
             pcraft_full_composite: false,
             layer_alpha: false,
         }
@@ -1320,7 +1325,8 @@ pub fn is_svg_input(name: &str, bytes: &[u8]) -> bool {
     matches!(photocraft_formats::detect(name, bytes), Some(photocraft_formats::Format::Svg | photocraft_formats::Format::Svgz))
 }
 
-fn extension(name_or_ext: &str) -> String {
+/// The format [`export`] reads in a file name, path or bare extension, in lower case.
+pub fn extension(name_or_ext: &str) -> String {
     name_or_ext.rsplit(['.', '/', '\\']).next().unwrap_or(name_or_ext).to_ascii_lowercase()
 }
 
@@ -1497,16 +1503,28 @@ fn export_stages_with_renderer(
     }
     if ext == "pdf" {
         let xmp = if opts.xmp == XmpEmbed::All { doc.metadata.xmp.as_deref() } else { None };
-        // Notes carry text, author names and dates: a save that leaves metadata out has none.
-        let without_notes = (opts.xmp != XmpEmbed::All && !doc.notes.is_empty()).then(|| {
-            let mut copy = doc.clone();
-            copy.notes.clear();
-            copy
-        });
-        let mut res = pdf::export_with_icc(without_notes.as_ref().unwrap_or(doc), opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?;
-        if without_notes.is_some() {
-            res.warnings.push("notes were not written: document metadata was left out".into());
-        }
+        let mut res = match &opts.pdf.x {
+            Some(x) => {
+                let mut res = pdf::pdfx::export(doc, x, ctl)?;
+                if !doc.notes.is_empty() {
+                    res.warnings.push("notes were not written: a PDF/X file keeps no notes".into());
+                }
+                res
+            }
+            None => {
+                // Notes carry text, author names and dates: a save that leaves metadata out has none.
+                let without_notes = (opts.xmp != XmpEmbed::All && !doc.notes.is_empty()).then(|| {
+                    let mut copy = doc.clone();
+                    copy.notes.clear();
+                    copy
+                });
+                let mut res = pdf::export_with_icc(without_notes.as_ref().unwrap_or(doc), opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?;
+                if without_notes.is_some() {
+                    res.warnings.push("notes were not written: document metadata was left out".into());
+                }
+                res
+            }
+        };
         if let Some(r) = renderer {
             res.warnings.push("PDF export uses CPU compositor; GPU rendering applies to flat formats".into());
             res.warnings.extend(r.drain_diagnostics());

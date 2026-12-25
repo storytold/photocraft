@@ -30,7 +30,28 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
     use craft::theme::variant::Tone;
     use craft::ui::dialog::Alert;
     use craft::ui::runtime::env::Label;
-    if result.get("pending").and_then(Value::as_bool) == Some(true) || result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+    if result.get("pending").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+    // What the written files could not hold, also of a canceled run; the notices about opening the
+    // inputs stay in the reply.
+    let files = result["files"].as_array();
+    let written = |notice: &&Value| files.is_some_and(|files| files.contains(&notice["file"]));
+    let lost: Vec<String> = result["notices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(written)
+        .flat_map(|notice| {
+            let file = notice["file"].as_str().unwrap_or_default();
+            notice["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |warning| format!("{file}: {warning}"))
+        })
+        .collect();
+    crate::notices::io_warnings(app, tl!("Batch"), &lost);
+    if result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        // The notice stays; a stop the user asked for isn't an error.
+        app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", tl!("Batch"))]);
+        app.ui.status_error = false;
         return;
     }
     if let Some(error) = result.get("errorLogError").and_then(Value::as_str) {
@@ -751,6 +772,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     export_dialog::take,
     file_ui::take,
     format_prompts::take,
+    pdf_options_ui::take,
     pattern_fill_ui::take,
     fill_script_ui::take,
     crate::workspace_ui::take,
@@ -1244,6 +1266,7 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;
 pub mod shape_dialog;

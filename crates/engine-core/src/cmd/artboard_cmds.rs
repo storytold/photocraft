@@ -1475,8 +1475,8 @@ fn artboards_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         board.apply(&mut one, extension);
         let path = join(&dir, &format!("{name}.{extension}"));
         let (bytes, warned) = match &ext {
-            Some(_) if truecolour && one.mode != ColorMode::Rgb => encode(&rgb_copy(&one)?, &path, save)?,
-            Some(_) => encode(&one, &path, save)?,
+            Some(_) if truecolour && one.mode != ColorMode::Rgb => encode(&rgb_copy(&one)?, &path, save.clone())?,
+            Some(_) => encode(&one, &path, save.clone())?,
             // The PNG-8 writer does not interlace; say so, as the palette PNG path of a save does.
             None if save.png_interlaced == Some(true) => {
                 (png8(&one, cmd)?, vec!["written without interlacing: the PNG-8 exporter does not interlace".to_owned()])
@@ -1867,7 +1867,7 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         // shows the board, so its visibility is read from the source.
         let visible = doc.layer(id).is_some_and(|l| l.visible);
         let masked = !background && visible && drop_white_fill(&mut one);
-        let (jpeg, mask) = jpeg_page_masked(&one, save, zip, masked, cmd)?;
+        let (jpeg, mask) = jpeg_page_masked(&one, save.clone(), zip, masked, cmd)?;
         pages.push((one.size.width, one.size.height, doc.resolution_dpi, jpeg, mask));
         names.push(one.name);
     }

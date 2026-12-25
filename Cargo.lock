@@ -7365,6 +7365,7 @@ name = "photocraft-io"
 version = "0.24.6"
 dependencies = [
  "blake3",
+ "chrono",
  "craft",
  "craft-affinity",
  "craft-cms",
@@ -7408,6 +7409,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ttf-parser",
+ "web-time",
  "winapi-util",
  "zune-core",
  "zune-jpegxl",

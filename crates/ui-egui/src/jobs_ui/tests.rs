@@ -1071,7 +1071,7 @@ fn cancelled_batch_with_partial_results_reports_cancellation_without_beeping() {
                 while !ctx.cancelled() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                Ok(json!({"files": ["done.png"], "cancelled": true}))
+                Ok(json!({"files": ["done.png"], "notices": [{"file": "done.png", "warnings": ["Varnish was left out"]}], "cancelled": true}))
             },
             |_, result| Ok(result),
         )
@@ -1108,6 +1108,8 @@ fn cancelled_batch_with_partial_results_reports_cancellation_without_beeping() {
     assert_eq!(reply["ok"], false);
     assert_eq!(reply["error"], "cancelled");
     assert_eq!(reply["result"]["files"], json!(["done.png"]));
+    let told = h.state().ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.contains("Varnish")));
+    assert!(told, "the file it finished still says what it left out");
 }
 
 #[test]

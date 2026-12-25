@@ -1052,7 +1052,7 @@ pub fn profile_from_bytes(bytes: &Arc<Vec<u8>>) -> std::result::Result<Arc<Profi
 }
 
 /// The document's embedded profile, when it parses and fits its mode.
-pub(crate) fn embedded_profile(doc: &Document) -> Option<Arc<Profile>> {
+pub fn embedded_profile(doc: &Document) -> Option<Arc<Profile>> {
     doc.icc_profile.as_ref().and_then(|b| profile_from_bytes(b).ok()).filter(|p| p.color_space == mode_space(doc.mode))
 }
 

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use photocraft_engine::color_cmds::ColorExt as _;
 use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome, Started};
 use photocraft_engine::{Session, command_specs, file_cmds};
 use photocraft_format::PcraftWriter;
@@ -167,7 +168,7 @@ impl Headless {
         }
     }
 
-    fn doc_index(&self, index: Option<usize>) -> Result<usize, AutomationError> {
+    pub(crate) fn doc_index(&self, index: Option<usize>) -> Result<usize, AutomationError> {
         use photocraft_engine::error::AutomationErrorCode;
         let missing = |message| AutomationError::Engine(photocraft_engine::EngineError::Automation { code: AutomationErrorCode::NoDocument, message });
         match index {
@@ -422,12 +423,15 @@ impl Headless {
             let report = file_cmds::export_layers_report_with(&this.session, params, |name, bytes| {
                 outputs.write(name, bytes).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
             });
-            let (written, skipped) = match report {
-                Ok(report) => (Ok(report.files), report.skipped),
-                Err(error) => (Err(error), Vec::new()),
+            let (written, skipped, warnings) = match report {
+                Ok(report) => (Ok(report.files), report.skipped, report.warnings),
+                Err(error) => (Err(error), Vec::new(), Vec::new()),
             };
             let mut result = exported(dir, written, &mut outputs)?;
             result["skipped"] = json!(skipped);
+            if !warnings.is_empty() {
+                result["warnings"] = json!(warnings);
+            }
             Ok(result)
         })
     }
@@ -491,6 +495,28 @@ impl Headless {
             this.sync_jobs();
             Ok(photocraft_engine::import_data_sets_text(&mut this.session, &text, params)?)
         })
+    }
+
+    /// The PDF/X options `params` ask for the document at `index`. A profile named by its file is
+    /// read with this session's read authority, as an opened image is: its bytes go into the PDF.
+    pub(crate) fn pdf_options(&self, index: Option<usize>, params: &file_cmds::PdfParams) -> Result<photocraft_io::PdfOptions, AutomationError> {
+        let bad = |e: String| AutomationError::BadRequest(e);
+        let file = params.profile.as_deref().filter(|spec| file_cmds::names_a_profile_file(spec));
+        let request = match (file, &self.filesystem) {
+            (Some(spec), Filesystem::Workspace(workspace)) => {
+                let icc = workspace.read(spec)?;
+                let named = file_cmds::PdfParams { profile: None, ..params.clone() };
+                let request = file_cmds::PdfRequest::resolve_automated(self.session.color(), &named).map_err(|e| bad(e.to_string()))?;
+                request.map(|request| request.with_output(&icc)).transpose().map_err(|e| bad(e.to_string()))?
+            }
+            (Some(_), Filesystem::Denied) => {
+                return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
+            }
+            (_, Filesystem::TrustedLocal) => file_cmds::PdfRequest::resolve(self.session.color(), params).map_err(|e| bad(e.to_string()))?,
+            (None, _) => file_cmds::PdfRequest::resolve_automated(self.session.color(), params).map_err(|e| bad(e.to_string()))?,
+        };
+        let doc = &self.session.documents()[self.doc_index(index)?].doc;
+        Ok(request.map(|request| request.options_for(doc)).transpose().map_err(|e| bad(e.to_string()))?.unwrap_or_default())
     }
 
     /// Save (`.pcraft` or any export format by extension). With no path,

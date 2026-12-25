@@ -2,6 +2,7 @@
 //!
 //! This module projects document rasters, vectors, spot channels and print policy into the
 //! neutral page records in craft-pdf. PDF object layout and serialization live in craft-pdf.
+//! PDF/X files for a print shop are written by [`pdfx`].
 
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::Document;
@@ -13,8 +14,24 @@ use crate::{ExportResult, IoError};
 
 const ARTBOARD_EXPORT_BUDGET: u64 = 1 << 30;
 
+pub(crate) mod pdfx;
 mod shapes;
 mod text;
+
+pub use pdfx::{
+    PdfOptions, PdfX, PdfXStandard, describes_colour as pdf_x_takes_source, describes_printer as pdf_x_takes_output, millimetres_to_points,
+    page_size as pdf_page_size, trim_box as pdf_x_trim_box,
+};
+
+/// Whether a PDF (`pdf_x`: a PDF/X file) can hold a document of `doc`'s mode. A plain PDF also
+/// takes a Multichannel document that has channels, as its spot plates.
+pub fn pdf_saves(doc: &Document, pdf_x: bool) -> bool {
+    match doc.mode {
+        ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk => true,
+        ColorMode::Multichannel => !pdf_x && !doc.channels.is_empty(),
+        _ => false,
+    }
+}
 
 /// Neutral page records and PDF syntax are owned by craft-pdf; this module only maps the
 /// PhotoCraft document to those records and supplies its product-level cancellation policy.

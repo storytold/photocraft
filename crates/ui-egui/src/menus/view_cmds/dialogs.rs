@@ -1348,8 +1348,10 @@ pub(crate) fn batch_playback_params(app: &PhotocraftApp, fields: &DialogFields, 
     }
     if folder && let Some(params) = pdf_save {
         map.insert("overrideSaveAs".into(), json!(true));
-        if let Some(spot_plates) = params.get("pdfSpotPlates") {
-            map.insert("pdfSpotPlates".into(), spot_plates.clone());
+        for key in ["pdfSpotPlates", "pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert"] {
+            if let Some(choice) = params.get(key) {
+                map.insert(key.into(), choice.clone());
+            }
         }
     }
 }
@@ -2948,6 +2950,11 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
                 crate::tiff_options_ui::park(app, path.clone(), true, "file.saveACopy")?;
                 return Ok(true);
             }
+            if crate::pdf_options_ui::is_pdf_path(&path) {
+                let waiting = crate::pdf_options_ui::Parked { copy_of: Some(doc.clone()), ..Default::default() };
+                crate::pdf_options_ui::park(app, path.clone(), "file.saveACopy", waiting)?;
+                return Ok(true);
+            }
             Ok(false)
         })?;
         if parked {
@@ -2966,11 +2973,16 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// path and saved state are untouched. `choices` are the Targa, DDS and JPEG answers, when there
 /// are any.
 pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, choices: crate::FormatChoices) -> Result<Value, String> {
-    let settings = choices.apply(app.save_settings());
+    let settings = app.with_pdf_choice(&choices, doc, path, choices.apply(app.save_settings()), false)?;
+    write_copy_with(app, doc, path, &settings)
+}
+
+/// [`write_copy`] with the export settings worked out.
+pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, settings: &crate::ExportSettings) -> Result<Value, String> {
     app.check_mockup_export(doc, path, false)?;
-    crate::app::ensure_memory_to_save(doc, path, &settings)?;
+    crate::app::ensure_memory_to_save(doc, path, settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-    let (bytes, warnings) = export(doc, path, &settings)?;
+    let (bytes, warnings) = export(doc, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);
