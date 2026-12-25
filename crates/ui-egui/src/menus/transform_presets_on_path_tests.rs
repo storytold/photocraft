@@ -81,12 +81,21 @@ fn rotate_and_flip_turn_the_selected_work_path_with_any_tool() {
 fn without_a_selected_path_or_with_a_selection_the_layer_turns() {
     for selection in [false, true] {
         let mut app = app(Tool::Move, selection);
+        // A blue mark in the layer's top left corner shows which way it turns.
+        app.run("select.rect", json!({"x": 200, "y": 150, "width": 20, "height": 20})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
         if selection {
             app.run("select.rect", json!({"x": 200, "y": 150, "width": 400, "height": 300})).unwrap();
         }
         let before = path(&app);
         preset(&mut app, "rotate90Cw");
-        assert_eq!(layer(&app).1, Rect::new(250, 100, 550, 500), "selection: {selection}");
+        let (surface, bounds) = layer(&app);
+        assert_eq!(bounds, Rect::new(250, 100, 550, 500), "selection: {selection}");
+        // Clockwise, the top left corner goes to the top right; counter-clockwise, to the bottom left.
+        let (mark, plain) = (surface.pixel(540, 110), surface.pixel(260, 110));
+        assert!(mark[2] > 0.5 && mark[0] < 0.5, "selection: {selection}: the mark is at the top right, {mark:?}");
+        assert!(plain[0] > 0.5 && plain[2] < 0.5, "selection: {selection}: the top left is plain, {plain:?}");
         assert_eq!(path(&app), before, "the path stays");
     }
 }
@@ -103,4 +112,20 @@ fn a_targeted_vector_mask_keeps_its_own_rotation() {
     let st = app.session.active().unwrap();
     let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().vector_mask.as_ref().unwrap();
     assert_eq!(mask.path.control_bounds().map(|(x0, y0, x1, y1)| [x0, y0, x1, y1].map(f64::round)), Some([350.0, 150.0, 450.0, 350.0]));
+    // About its centre (400,250), clockwise: a counter-clockwise turn has the same bounds.
+    let anchors: Vec<[f64; 2]> = mask.path.subpaths[0].knots.iter().map(|k| [k.anchor.x, k.anchor.y].map(f64::round)).collect();
+    assert_eq!(anchors, [[450.0, 150.0], [450.0, 350.0], [350.0, 350.0], [350.0, 150.0]]);
+}
+
+#[test]
+fn a_targeted_colour_channel_of_a_shape_layer_keeps_the_path_and_the_layer() {
+    let mut app = app(Tool::Move, true);
+    app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#ff0000"})).unwrap();
+    app.run("channel.target", json!({"channel": "red"})).unwrap();
+    let (before, steps_before) = (path(&app), steps(&app).0);
+    let ctx = app.ctx().clone();
+    // The engine refuses Rotate on a non-raster layer with a colour channel targeted; the path stays too.
+    assert!(crate::menus::invoke(&mut app, &ctx, "edit.transform.rotate90Cw", json!({})).is_err());
+    assert_eq!(path(&app), before, "the work path is not turned");
+    assert_eq!(steps(&app).0, steps_before);
 }
