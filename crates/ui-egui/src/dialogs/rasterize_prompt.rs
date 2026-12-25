@@ -12,7 +12,8 @@
 //! A filter on a type layer asks the same question (#4303), with Photoshop's Convert to Smart
 //! Object / Rasterize / Cancel: the layer is converted or rasterized, then the filter is chosen
 //! again from the menu (its dialog, window or mode opens, or it runs), a smart filter on the Smart
-//! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion.
+//! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion (the control adapter's `smartObject`);
+//! on a painting tool's question the same Alternate is Learn More (the adapter's `learnMore`).
 //!
 //! The Classic gradient asks nothing on a type layer or a Smart Object: it shows the reference's
 //! alert and paints nothing (#12016). The Smart Object's alert also has Learn More, which opens the
@@ -55,6 +56,14 @@ pub(crate) struct Rasterize {
     /// With a Content-Aware Move drop, then run `paint.contentAwareMove` for it (#12187). Behind a lock
     /// because a second drop while the prompt is open replaces it and an open prompt's tag is read-only.
     cam: Option<Mutex<CamDrop>>,
+}
+
+impl Rasterize {
+    /// Whether this is a filter's question, the only one whose Alternate converts to a Smart Object; on a painting
+    /// tool's question Alternate is Learn More (#28508).
+    pub(crate) fn is_filter(&self) -> bool {
+        self.filter.is_some()
+    }
 }
 
 impl Kind {
