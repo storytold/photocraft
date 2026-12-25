@@ -404,24 +404,28 @@ pub(crate) struct MenusSearch {
 impl MenusSearch {
     /// Whether the menu item `row` is listed: every word is in its path and label as shown, or in the English ones.
     pub(crate) fn finds(&self, row: &Row) -> bool {
-        let words: Vec<&str> = self.text.split_whitespace().collect();
+        // The "›" of a typed path only separates its parts.
+        let words: Vec<&str> = self.text.split_whitespace().filter(|word| *word != "›").collect();
         if words.is_empty() {
             return true;
         }
         let lang = crate::i18n::current();
-        let english = format!("{} › {}", row.path.join(" › "), row.label);
-        let shown_path: Vec<&str> = row.path.iter().map(|p| crate::i18n::tr(lang, p)).collect();
-        let shown = format!("{} › {}", shown_path.join(" › "), crate::i18n::tr_id(lang, row.command.id.as_str(), &row.label));
-        let has_all = |text: &str, locale: &str| {
-            if self.match_case {
-                words.iter().all(|w| text.contains(*w))
-            } else {
-                let folder = craft::i18n::Folder::new(locale).keep_accents();
-                let text = folder.fold(text);
-                words.iter().all(|w| text.find(&folder.fold(w)).is_some())
-            }
+        let english: Vec<&str> = row.path.iter().map(|part| &**part).chain([&*row.label]).collect();
+        let mut shown: Vec<&str> = row.path.iter().map(|part| crate::i18n::tr(lang, part)).collect();
+        shown.push(crate::i18n::tr_id(lang, row.command.id.as_str(), &row.label));
+        let has_all = |parts: &[&str]| {
+            words.iter().all(|word| {
+                parts.iter().zip(&english).any(|(part, source)| {
+                    if self.match_case {
+                        return part.contains(word);
+                    }
+                    // A part without a translation is shown in English, so it keeps the English rules.
+                    let locale = if part == source { "en" } else { lang.code() };
+                    craft::i18n::Folder::new(locale).keep_accents().contains(part, word)
+                })
+            })
         };
-        has_all(&english, "en") || has_all(&shown, lang.code())
+        has_all(&english) || has_all(&shown)
     }
 }
 

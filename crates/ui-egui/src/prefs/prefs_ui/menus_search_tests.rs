@@ -50,7 +50,7 @@ fn match_case_needs_the_exact_case() {
 
 #[test]
 fn localized_words_follow_the_search_language_without_changing_english_fallback() {
-    const CATALOG: &str = "\tLayer\tIŞIK\n\tLayer Via Copy\tİŞLEM\n";
+    const CATALOG: &str = "\tLayer\tIŞIK\n\tLayer Via Copy\tİŞLEM\n\tImage\tGÖRÜNTÜ\n";
     let h = harness();
     let item = "Layer › New › Layer Via Copy";
     for code in ["tr", "az"] {
@@ -60,6 +60,9 @@ fn localized_words_follow_the_search_language_without_changing_english_fallback(
         assert!(has(&found(h.state(), "LAYER VIA COPY", false), item), "{code}: English case folding");
         assert!(!has(&found(h.state(), "işik işlem", false), item), "{code}: dotted and dotless I stay distinct");
         assert!(!has(&found(h.state(), "ışık işlem", true), item), "{code}: Match Case still applies");
+        assert!(has(&found(h.state(), "IŞIK İŞLEM", true), item), "{code}: Match Case finds the exact letters");
+        // "Image Size…" has no translation here, so its row shows "GÖRÜNTÜ › Image Size…".
+        assert!(has(&found(h.state(), "görüntü image", false), "Image › Image Size…"), "{code}: an English part keeps the English I");
     }
 }
 
