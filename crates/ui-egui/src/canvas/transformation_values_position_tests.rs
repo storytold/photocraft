@@ -81,9 +81,14 @@ type Edges = fn(Rect, Pos2) -> [f32; 2];
 #[test]
 fn the_chosen_corner_puts_the_move_readout_where_the_reference_application_measured_it() {
     // (value, edge across from the pointer, edge up or down from it): the box's near edges, as measured.
-    // Two opposite corners: the others are the same two edges, mixed.
-    let cases: [(&str, Edges, [f32; 2]); 2] =
-        [("topLeft", |r, at| [r.right() - at.x, r.bottom() - at.y], [-15.0, -16.0]), ("bottomRight", |r, at| [r.left() - at.x, r.top() - at.y], [17.0, 17.0])];
+    // One case per corner: each has its own arm in the app's mapping, so swapping two of them must fail. The unset
+    // default is left out: it selects the same corner as topRight.
+    let cases: [(&str, Edges, [f32; 2]); 4] = [
+        ("topRight", |r, at| [r.left() - at.x, r.bottom() - at.y], [17.0, -16.0]),
+        ("topLeft", |r, at| [r.right() - at.x, r.bottom() - at.y], [-15.0, -16.0]),
+        ("bottomLeft", |r, at| [r.right() - at.x, r.top() - at.y], [-15.0, 17.0]),
+        ("bottomRight", |r, at| [r.left() - at.x, r.top() - at.y], [17.0, 17.0]),
+    ];
     for (value, edges, want) in cases {
         let mut app = app_with_layer();
         set(&mut app, json!(value));
