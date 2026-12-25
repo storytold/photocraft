@@ -246,6 +246,9 @@ fn object(base: &Value) -> Map<String, Value> {
 // ---------------------------------------------------------------------------------------------
 // Params -> value
 
+/// Light's slider keys (engine params), in row order.
+pub const LIGHT_KEYS: [&str; 6] = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks"];
+
 /// Grain's slider keys (engine params), in row order.
 pub const GRAIN_KEYS: [&str; 3] = ["amount", "size", "roughness"];
 
@@ -339,6 +342,7 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
             let method = if v.get("method").and_then(Value::as_str) == Some("absolute") { SelectiveMethod::Absolute } else { SelectiveMethod::Relative };
             AdjustValue::SelectiveColor { value: SelectiveColor::new(ranges, method) }
         }
+        "light" => AdjustValue::Light { values: LIGHT_KEYS.iter().map(|key| number(&v, key, 0.0)).collect() },
         "clarityDehaze" => AdjustValue::ClarityDehaze { values: vec![number(&v, "clarity", 0.0), number(&v, "dehaze", 0.0)] },
         other => return Err(format!("no editor for adjustment `{other}`")),
     })
@@ -457,6 +461,7 @@ pub(crate) fn kind_name(value: &AdjustValue) -> &'static str {
         AdjustValue::GradientMap { .. } => "gradientMap",
         AdjustValue::SelectiveColor { .. } => "selectiveColor",
         AdjustValue::ClarityDehaze { .. } => "clarityDehaze",
+        AdjustValue::Light { .. } => "light",
     }
 }
 
@@ -571,6 +576,11 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
             out.insert("method".into(), json!(if value.method == SelectiveMethod::Absolute { "absolute" } else { "relative" }));
             for (key, row) in photocraft_engine::adjust_cmds::RANGES.iter().zip(value.ranges) {
                 out.insert((*key).into(), json!(row));
+            }
+        }
+        AdjustValue::Light { values } => {
+            for (key, x) in LIGHT_KEYS.into_iter().zip(values) {
+                out.insert(key.into(), json!(x));
             }
         }
         AdjustValue::ClarityDehaze { values } => {

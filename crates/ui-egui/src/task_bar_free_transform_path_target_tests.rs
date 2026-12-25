@@ -121,6 +121,22 @@ fn pixel_layer_icon_transforms_the_selected_path_not_the_pixels() {
     assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Transform Path"));
 }
 
+/// #29037: a layer held in place greys the icon for itself, not for the path the icon transforms instead.
+#[test]
+fn a_held_pixel_layer_keeps_the_icon_for_the_selected_path() {
+    for held in [json!({"locks": {"all": true}}), json!({"locks": {"position": true}}), json!({"visible": false})] {
+        let (mut h, layer) = pixel_layer_with_selected_component();
+        let mut params = held.clone();
+        params["layer"] = json!(layer.0);
+        h.state_mut().run("layer.setProps", params).unwrap();
+        h.run_steps(4);
+        assert!(icon_enabled(&h), "{held}: live for the path");
+        click_icon(&mut h);
+        let t = h.state().ui.transform.as_ref().expect("the icon opens a box");
+        assert_eq!(t.path, Some(json!({"name": "work"})), "{held}: the box is on the work path");
+    }
+}
+
 #[test]
 fn pixel_layer_cancel_leaves_the_path_and_history_alone() {
     let (mut h, _) = pixel_layer_with_selected_component();
