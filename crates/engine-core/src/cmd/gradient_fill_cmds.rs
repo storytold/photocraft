@@ -427,8 +427,8 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         align: false,
         interpolation: None,
     };
-    // Baked from the colours as given, then converted once to the document's mode (`fill_in_mode`).
-    let fill = fill_in_mode(with_default_method(fill), doc.mode);
+    // Baked from the colours as given, then converted once for the document (`fill_in_mode`).
+    let fill = fill_in_mode(with_default_method(fill), None, doc);
     let mut l = Layer::new(doc.next_numbered_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
     l.blend = blend;
@@ -451,9 +451,9 @@ pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
     crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
 }
 
-/// A new Gradient Fill layer's fill: Smooth method, converted to `mode` ([`fill_in_mode`]).
-pub(crate) fn default_method_in_mode(f: Fill, mode: ColorMode) -> Fill {
-    fill_in_mode(with_default_method(f), mode)
+/// A new Gradient Fill layer's fill: Smooth method, converted for `doc` ([`fill_in_mode`]).
+pub(crate) fn default_method_in_mode(f: Fill, doc: &Document) -> Fill {
+    fill_in_mode(with_default_method(f), None, doc)
 }
 
 /// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
@@ -721,14 +721,17 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         (d.doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?, d.doc.bounds())
     };
     let new = apply_set(&layer, &fill, canvas, p, fg, bg)?;
+    let edited = new != fill;
+    let new = stored_fill(s, &fill, new);
     // A midpoint's drag records a state even where it leaves the gradient as it was (#17495), and so does a colour
     // stop's drag that ends back where it was, off the line short of its tear-off (#17498), and an elliptical ratio
     // drag outward past the radius (#18676).
-    if new != fill || matches!(gesture, Some(Gesture::ChangeColorSpread | Gesture::MoveColorStop | Gesture::ChangeEllipticalRatio)) {
+    if (edited && new != fill) || matches!(gesture, Some(Gesture::ChangeColorSpread | Gesture::MoveColorStop | Gesture::ChangeEllipticalRatio)) {
         let label = if let Some(gesture) = gesture {
             gesture.label()
         } else {
             let style_only = style_param(SET, p)?.and_then(|style| style_history_view(&layer, &fill, canvas, p, style, fg, bg));
+            let style_only = style_only.map(|only| stored_fill(s, &fill, only));
             edit_history_label(&fill, &new, style_only.as_ref())
         };
         replace_fill(s, id, label, new)?;
@@ -812,15 +815,25 @@ impl Gesture {
     }
 }
 
+/// `new`, an edit of `fill`, as the active document stores it ([`fill_in_mode`]). A CMYK document
+/// keeps colours that differ from the 8-bit ones the editors send back, so an edit can end as the
+/// fill it started from.
+fn stored_fill(s: &Session, fill: &Fill, new: Fill) -> Fill {
+    match s.active() {
+        Some(st) => fill_in_mode(new, Some(fill), &st.doc),
+        None => new,
+    }
+}
+
+/// Puts `new`, a [`stored_fill`], on layer `id` as one History state named `label`.
 fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<()> {
     {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         check_pixels_unlocked(doc, id)?;
     }
     s.edit(label, |doc, _| {
-        let mode = doc.mode;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        l.content = LayerContent::Fill(fill_in_mode(new, mode));
+        l.content = LayerContent::Fill(new);
         Ok(())
     })
 }
@@ -992,7 +1005,9 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor, Gesture::ChangeOpacityStopOpacity])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
-    if new != fill {
+    let edited = new != fill;
+    let new = stored_fill(s, &fill, new);
+    if edited && new != fill {
         let label = gesture.map_or_else(|| edit_history_label(&fill, &new, None), Gesture::label);
         replace_fill(s, id, label, new)?;
     }
@@ -1098,6 +1113,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../gradient_live_collapsed_artboard_tests.rs"]
 mod gradient_live_collapsed_artboard_tests;
+
+#[cfg(test)]
+#[path = "../gradient_fill_cmyk_profile_tests.rs"]
+mod gradient_fill_cmyk_profile_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]

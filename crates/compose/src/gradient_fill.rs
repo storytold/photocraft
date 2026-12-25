@@ -202,6 +202,49 @@ pub fn render_prepared_into(f: &Fill, ramp: &Ramp, rect: Rect, frame: Rect, quan
     render_ramp_into(f, rect, frame, Some(ramp), quantum, px);
 }
 
+/// How far a Classic gradient at 100 % Smoothness is from its first stop to its second at `u`
+/// (`0..=1`): half straight, half smoothstep. The reference application's weights, within 0.0012,
+/// and the same for every ink (#28532).
+pub fn classic_weight(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    0.5 * u + 0.5 * u * u * (3.0 - 2.0 * u)
+}
+
+/// The ink ramp of a Classic gradient in a CMYK document with its own profile (#28532): the two stops
+/// become inks, and each ink runs on its own between them. `None` for every gradient this was not
+/// measured for, which blends as its render stops do: Dither on, another Smoothness, a moved midpoint,
+/// transparency, more than two stops, stops given in inks, or render stops that replaced the kept gradient.
+fn classic_ink_ramp(f: &Fill, native: impl Fn(photocraft_doc::Color) -> [f32; 5]) -> Option<Ramp<5>> {
+    let Fill::Gradient { stops, opacity_stops, midpoints, dither: false, interpolation: Some(src), .. } = f else { return None };
+    let halfway = |mids: &[f32]| mids.iter().all(|m| (m - 0.5).abs() < 1e-3);
+    let opaque = |o: &[(f32, f32)]| o.iter().all(|o| o.1 >= 1.0 - 1e-4);
+    let [(t0, c0), (t1, c1)] = src.stops[..] else { return None };
+    let ((t0, c0), (t1, c1)) = if t0 <= t1 { ((t0, c0), (t1, c1)) } else { ((t1, c1), (t0, c0)) };
+    let measured = src.method.eq_ignore_ascii_case("classic")
+        && src.smoothness >= 100.0
+        && halfway(midpoints)
+        && halfway(&src.midpoints)
+        && opaque(opacity_stops)
+        && opaque(&src.opacity_stops)
+        && [c0, c1].iter().all(|c| c.mode == photocraft_color::ColorMode::Rgb && c.alpha >= 1.0 - 1e-4)
+        && t0 < t1
+        && stops.len() > 2;
+    if !measured {
+        return None;
+    }
+    let (a, b) = (native(c0), native(c1));
+    let mix = |a: f32, b: f32, w: f32| a + (b - a) * w;
+    let color = stops
+        .iter()
+        .map(|(t, c)| {
+            let w = classic_weight((t - t0) / (t1 - t0));
+            let kept = (0..3).all(|i| (c.c[i] - mix(c0.c[i], c1.c[i], w)).abs() <= 1e-3);
+            (kept && c.mode == photocraft_color::ColorMode::Rgb).then(|| (*t, std::array::from_fn(|i| mix(a[i], b[i], w))))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Ramp { color, mids: Vec::new(), opacity: Vec::new() })
+}
+
 /// Native CMYK solid/gradient pixels at document depth; patterns return `None`.
 /// Use the same samples for rendering and PSD caches to avoid a lossy RGB separation.
 pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_color::SampleType) -> Option<photocraft_raster::Surface> {
@@ -213,7 +256,10 @@ pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_col
     match f {
         Fill::Solid(c) => surface.fill_rect(rect, &native(*c)),
         Fill::Gradient { .. } => {
-            let px = render_ramp(f, rect, frame, Ramp::with_colors(f, native), None);
+            // 32 bit and the built-in conversion were not measured: they keep the ramp of the render stops.
+            let own_profile = depth != photocraft_color::SampleType::F32 && photocraft_color::convert::active_cmyk_space().is_some();
+            let inks = if own_profile { classic_ink_ramp(f, native) } else { None };
+            let px = render_ramp(f, rect, frame, inks.or_else(|| Ramp::with_colors(f, native)), None);
             surface.write_region(rect, px.as_flattened());
         }
         Fill::Pattern { .. } => return None,

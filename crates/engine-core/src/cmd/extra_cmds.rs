@@ -1124,6 +1124,34 @@ fn check_content_area(canvas: photocraft_geom::Rect) -> Result<()> {
     crate::allocation::check_dense_within(canvas, 16, 16 * photocraft_compose::MAX_RENDER_PIXELS, "Rasterize Layer")
 }
 
+/// A solid or gradient fill layer's content in a CMYK document, in the inks the compositor draws:
+/// the layer's cached rendering while it is current, else the fill through the document's own
+/// profile, laid out in the layer's frame. A trip through RGB would give the built-in conversion's
+/// inks. `None` for anything else, and past the compositor's per-render limit.
+fn cmyk_fill_content(doc: &Document, l: &Layer) -> Option<photocraft_raster::Surface> {
+    let LayerContent::Fill(f) = &l.content else { return None };
+    let canvas = doc.bounds();
+    if doc.mode != photocraft_color::ColorMode::Cmyk
+        || matches!(f, photocraft_doc::Fill::Pattern { .. })
+        || u64::from(canvas.width()) * u64::from(canvas.height()) > photocraft_compose::MAX_RENDER_PIXELS
+    {
+        return None;
+    }
+    let surface = match &l.fill_cache {
+        Some(c) if c.fill == *f => {
+            let mut s = photocraft_raster::Surface::new(c.surface.format());
+            s.write_region(canvas, &c.surface.read_region(canvas));
+            s.prune();
+            s
+        }
+        _ => photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || {
+            photocraft_compose::gradient_fill::render_cmyk_fill(f, canvas, photocraft_compose::fill_frame(l, canvas), doc.depth)
+        })?,
+    };
+    let fmt = doc.pixel_format();
+    Some(if surface.format() == fmt { surface } else { surface.convert(fmt) })
+}
+
 /// Pixels of a fill or smart-object layer's content alone (no mask, effects or opacity).
 fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surface> {
     let mut tmp = l.clone();
@@ -1135,6 +1163,9 @@ fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surfac
     tmp.blend = photocraft_color::BlendMode::Normal;
     tmp.clipped = false;
     tmp.visible = true;
+    if let Some(s) = cmyk_fill_content(doc, l) {
+        return Ok(s);
+    }
     let canvas = doc.bounds();
     let fmt = doc.pixel_format();
     let n = fmt.channels();
