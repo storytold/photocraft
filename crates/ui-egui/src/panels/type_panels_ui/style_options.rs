@@ -302,19 +302,24 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
                 return None;
             }
             Some(Edit::Set(if *on {
-                let value = resolved(style, paragraph, *attribute)[key].clone();
-                json!({ "attrs": { key: value } })
+                let resolved = resolved(style, paragraph, *attribute);
+                let mut attrs = json!({ key: resolved[key] });
+                // A shown number is `kerning: Off` and its `kern`.
+                if *attribute == StyleAttribute::Kerning {
+                    attrs["kern"] = resolved["kern"].clone();
+                }
+                json!({ "attrs": attrs })
             } else {
                 let clear: Vec<&str> = std::iter::once(key).chain(further_keys(*attribute).iter().copied()).collect();
                 json!({ "clear": clear })
             }))
         }
-        // The command stores a number as `kerning` and `kern`. Metrics and Optical add `kern` to the pairs, so an old
-        // number goes.
+        // The command stores a number as `kerning` and `kern`. Metrics and Optical add `kern` to the pairs, so they store
+        // 0: without it the number of a paragraph style below would still space the text.
         StyleOptionsChange::Character(CharacterChange::Kerning(kerning)) => Some(Edit::Set(match kerning {
             Kerning::Manual(value) => json!({ "attrs": { "kerning": value } }),
-            Kerning::Optical => json!({ "attrs": { "kerning": "Optical" }, "clear": ["kern"] }),
-            _ => json!({ "attrs": { "kerning": "Metrics" }, "clear": ["kern"] }),
+            Kerning::Optical => json!({ "attrs": { "kerning": "Optical", "kern": 0.0 } }),
+            _ => json!({ "attrs": { "kerning": "Metrics", "kern": 0.0 } }),
         })),
         other => change_attrs(other).map(|attrs| Edit::Set(json!({ "attrs": attrs }))),
     }
