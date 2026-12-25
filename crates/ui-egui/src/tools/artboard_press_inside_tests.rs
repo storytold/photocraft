@@ -134,6 +134,28 @@ fn a_click_on_a_layer_in_a_board_selects_it_and_the_move_tool() {
     }
 }
 
+/// #33116: outside the boards a click selects the layer there and the Move tool, on an empty spot the Move tool alone.
+/// (That a drag from there still draws, and that a click still places, are the framework's and the add mode's tests.)
+#[test]
+fn a_click_outside_the_boards_selects_the_layer_there_and_the_move_tool() {
+    let (mut app, board) = board();
+    app.run("layer.new.layer", json!({"name": "Loose"})).unwrap();
+    let loose = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.moveTo", json!({"layer": loose.0, "target": board.0, "position": "above"})).unwrap();
+    app.run("select.rect", json!({"x": 500, "y": 500, "width": 100, "height": 100})).unwrap();
+    app.run("edit.fill", json!({"color": "#2040c0"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    for (at, picked) in [([700.0, 700.0], board), ([550.0, 550.0], loose)] {
+        app.run("layer.select", json!({"layer": board.0})).unwrap();
+        app.ui.tool = Tool::Artboard;
+        let s0 = steps(&app);
+        drag(&mut app, at, at, |_| {});
+        assert_eq!(app.ui.tool, Tool::Move, "{at:?}");
+        assert_eq!(app.session.active().unwrap().selected_layers(), [picked], "{at:?}");
+        assert_eq!(steps(&app), s0, "a click adds no history step");
+    }
+}
+
 #[test]
 fn a_hidden_layer_is_no_content_to_press() {
     let (mut app, board) = board();

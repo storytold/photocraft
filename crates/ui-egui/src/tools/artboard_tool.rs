@@ -2,7 +2,8 @@
 //! new artboard, drag a board's name label to move it with its contents, and drag the
 //! selected board's edge and corner handles to resize it (⇧ on a corner keeps its proportions).
 //! A board moves by its name label; a press inside a board selects the Move tool, which picks the
-//! layer there and takes the drag (#19827, #33046). With the Move tool, a press on a board's name label selects the board and
+//! layer there and takes the drag (#19827, #33046), and so does a click outside the
+//! boards (#33116). With the Move tool, a press on a board's name label selects the board and
 //! this tool, which takes the press's drag (#25451).
 //! The "+" buttons beside the selected board's sides add a board of the same size there (⌥: a copy
 //! with its contents). The options bar sets the selected board's size and switches on Add New
@@ -172,7 +173,8 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut ArtboardTool, _h
 
 /// Takes the tool's events after the host ran. A press inside a board selects the Move tool and hands it the press: the
 /// host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A press the host already
-/// ended in the same pass (a quick click) is the Move tool's click at once.
+/// ended in the same pass (a quick click) is the Move tool's click at once, and so is a click outside the boards
+/// (#33116).
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, response: &ToolHostResponse) {
     let mut events = state.take_events();
     let ended = matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel));
@@ -184,6 +186,11 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &m
             } else if matches!(response.gesture, Some(GesturePhase::Commit)) {
                 click_handed_over(app, [at.x, at.y], *mods);
             }
+            false
+        }
+        ArtboardEvent::HandOffClick { at, mods, .. } => {
+            crate::tool_memory::select(app, Tool::Move);
+            click_handed_over(app, [at.x, at.y], *mods);
             false
         }
         _ => true,
