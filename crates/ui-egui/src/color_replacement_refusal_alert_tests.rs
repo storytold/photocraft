@@ -1,4 +1,4 @@
-//! #11924: when the Color Replacement tool can't paint (a hidden target layer, Lock All, a group),
+//! #11924: when the Color Replacement tool can't paint (a hidden target layer, Lock All, a group, several layers),
 //! a press opens the reference application's alert with OK and changes nothing. Lock transparent
 //! pixels still recolours. Other tools keep their alerts.
 
@@ -41,6 +41,32 @@ fn a_group_is_active() {
     let mut app = app(Tool::ColorReplacement);
     app.run("layer.new.group", json!({})).unwrap();
     refused(&mut app, "Could not use the Color Replacement tool because the target is a group.");
+}
+
+/// #33324: the press recoloured the active one of the selected layers without a word. A targeted mask keeps its alert.
+#[test]
+fn several_selected_layers_until_one_is_selected() {
+    let mut app = app(Tool::ColorReplacement);
+    let target = active(&app);
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let top = active(&app);
+    app.run("layer.select", json!({"layers": [top, target]})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_views();
+    let doc = std::sync::Arc::clone(&app.session.active().unwrap().doc);
+    refused(&mut app, "Could not use the Color Replacement tool because more than one layer is selected.");
+    app.ui.mask_target = true;
+    refused(&mut app, "Could not use the Color Replacement tool because it only works in full color modes.");
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "nothing recoloured");
+
+    app.run("layer.select", json!({"layer": target})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_views();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!(steps(&app), before + 1, "one selected layer is recoloured");
 }
 
 #[test]
