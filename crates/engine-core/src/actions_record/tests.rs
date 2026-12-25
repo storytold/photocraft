@@ -359,14 +359,36 @@ fn recorded_edit_targets_a_named_nonactive_type_layer_on_another_document() {
 }
 
 #[test]
-fn liquify_on_pixels_records_no_target() {
+fn workspace_filters_on_pixels_record_no_target() {
     let s = session();
     let before = super::Before::capture(&s);
-    let strokes = json!([{"tool": "forwardWarp"}]);
-    let recorded = super::portable(&s, "filter.liquify", json!({"strokes": strokes, "target": "pixels"}), &before);
-    assert_eq!(recorded, json!({"strokes": strokes}), "a step on plain pixels follows the panel target at replay");
-    let mask = json!({"strokes": strokes, "target": "mask"});
-    assert_eq!(super::portable(&s, "filter.liquify", mask.clone(), &before), mask, "a mask target stays");
+    for (id, params) in [("filter.liquify", json!({"strokes": [{"tool": "forwardWarp"}]})), ("filter.cameraRaw", json!({"exposure": 1.0}))] {
+        let on = |target: &str| {
+            let mut p = params.clone();
+            p["target"] = json!(target);
+            p
+        };
+        assert_eq!(super::portable(&s, id, on("pixels"), &before), params, "{id}: a step on plain pixels follows the panel target at replay");
+        assert_eq!(super::portable(&s, id, on("mask"), &before), on("mask"), "{id}: a mask target stays");
+    }
     let other = json!({"target": "pixels"});
     assert_eq!(super::portable(&s, "edit.fill", other.clone(), &before), other, "other commands keep theirs");
+}
+
+#[test]
+fn content_credentials_switched_on_the_active_document_follow_the_active_document_at_replay() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Credentials on"})).unwrap();
+    s.execute("file.setContentCredentials", json!({"document": 0, "enabled": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("file.setContentCredentials", json!({"enabled": false})).unwrap();
+
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Credentials on"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.documents().iter().map(|st| st.doc.content_credentials).collect::<Vec<_>>(), [false, true]);
+
+    let other = json!({"document": 0, "enabled": true});
+    let before = super::Before::capture(&s);
+    assert_eq!(super::portable(&s, "file.setContentCredentials", other.clone(), &before), other, "another document keeps its position");
 }

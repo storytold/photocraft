@@ -6,6 +6,7 @@ mod agent_tasks_more;
 mod bridge;
 mod bridge_token;
 mod content_credentials_save;
+mod document_fonts_folder;
 mod gpu_backend;
 mod ignore_rotation;
 mod inactive_save;

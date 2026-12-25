@@ -95,6 +95,8 @@ fn steps(h: &H) -> Vec<usize> {
 fn the_entry_is_last_in_its_own_group_and_enables_the_clicked_document_at_once() {
     let mut h = harness();
     let before = steps(&h);
+    let dirty = |h: &H| h.state().session.documents()[0].is_dirty();
+    assert!(!dirty(&h));
     open_menu(&mut h, "docA");
     let menu = rows(&h);
     let gap = |at: usize| menu[at].2.top() - menu[at - 1].2.bottom();
@@ -107,6 +109,7 @@ fn the_entry_is_last_in_its_own_group_and_enables_the_clicked_document_at_once()
     pick_last(&mut h, "docA");
     assert!(!asked(&h), "enabling asks nothing");
     assert_eq!(flags(&h), [true, false, false]);
+    assert!(dirty(&h), "a .pcraft stores the setting, so closing asks to save");
     assert_eq!(h.state().session.active_index(), Some(2));
     assert_eq!(entry(&mut h, "docA"), DISABLE);
     assert_eq!(entry(&mut h, "docC"), ENABLE);

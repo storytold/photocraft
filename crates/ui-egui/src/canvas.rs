@@ -265,6 +265,12 @@ mod tabs_tests;
 mod document_tab_credentials_entry_tests;
 
 #[cfg(test)]
+mod document_tab_consolidate_here_tests;
+
+#[cfg(test)]
+mod document_tab_cycle_order_tests;
+
+#[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
 mod screen_mode_floating_documents_tests;
 #[cfg(test)]

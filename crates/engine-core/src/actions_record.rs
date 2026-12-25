@@ -140,15 +140,24 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         return serde_json::json!({"offset": offset});
     }
-    // The Liquify workspace captures its target when it opens, "pixels" included. A step on plain
-    // pixels records no target, so replay follows what the Channels or Layers panel targets then.
-    if id == "filter.liquify"
+    // The Liquify and RAW Develop workspaces capture their target when they open, "pixels" included. A step on
+    // plain pixels records no target, so replay follows what the Channels or Layers panel targets then.
+    if matches!(id, "filter.liquify" | crate::lens_cmds::RAW)
         && params.get("target").is_some_and(|t| t.as_str() == Some("pixels"))
         && let Some(object) = params.as_object_mut()
     {
         object.remove("target");
     }
     let Some(doc) = before.doc.as_deref() else { return params };
+    // The tab menu always names the document by its position; on the active document the step follows whichever is
+    // active at replay (#27779).
+    if id == crate::file_cmds::SET_CONTENT_CREDENTIALS
+        && let Some(index) = params.get("document").and_then(Value::as_u64)
+        && s.documents().iter().position(|st| st.doc.id == doc.id).is_some_and(|active| active as u64 == index)
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("document");
+    }
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()
         && params.get("center").is_none_or(Value::is_null)
