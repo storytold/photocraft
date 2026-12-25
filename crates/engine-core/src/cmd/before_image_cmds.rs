@@ -31,8 +31,9 @@ pub(crate) enum CanvasStep {
     Turn(Turn),
     /// Image Rotation by any other angle, clockwise in degrees. `flush`: the turned image starts at the canvas's corner.
     Rotate { degrees: f64, flush: bool, interp: Interp, image_rotation: bool },
-    /// A new resolution, then with `resample` a new size in pixels (`scale_styles`: layer effects follow it).
-    Resize { resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool },
+    /// A new resolution, then with `resample` a new size in pixels (`scale_styles`: layer effects follow it). `cmd`: the
+    /// command that made it, as Image Size resamples layer edges by a rule of its own.
+    Resize { cmd: &'static str, resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool },
     /// The canvas gets `size` with the old one's origin at `offset`. `cut_background`: the Background lost what is outside.
     Canvas { offset: (i32, i32), size: Size, cut_background: bool },
     /// The first step of a turned crop: only the pixels in this area are kept, so the turn costs the frame's size.
@@ -371,7 +372,7 @@ impl CanvasStep {
             Self::Rotate { degrees, flush, interp, image_rotation } => {
                 turn_with_fill_pixels(doc, |doc| crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, true).map(|_| ()))?;
             }
-            Self::Resize { resolution, resample, scale_styles } => {
+            Self::Resize { cmd, resolution, resample, scale_styles } => {
                 if let Some(dpi) = resolution {
                     canvas_geom::set_resolution(doc, *dpi);
                 }
@@ -380,7 +381,7 @@ impl CanvasStep {
                 {
                     let f = filter(doc, *f);
                     check_resample(doc, *size)?;
-                    image_cmds::resample_doc_with_styles(doc, "image.imageSize", size.width, size.height, f, *scale_styles)?;
+                    image_cmds::resample_doc_with_styles(doc, cmd, size.width, size.height, f, *scale_styles)?;
                 }
             }
             Self::Canvas { offset: (dx, dy), size, cut_background } => {
@@ -479,7 +480,9 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
         "layers": before.layers.len(),
     });
     if let (Some((x, y)), Some(o)) = (at, out.as_object_mut()) {
+        let scratch = crate::artboard_cmds::ScratchGuard::new(&before)?;
         let pixel = photocraft_compose::render(&before, Rect::from_xywh(x, y, 1, 1)).px.first().copied().unwrap_or_default();
+        scratch.check()?;
         o.insert("pixel".into(), json!(pixel));
     }
     Ok(out)

@@ -910,7 +910,7 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
-    s.set_canvas_step(CanvasStep::Resize { resolution: Some(dpi), resample: Some((Size::new(nw, nh), Resample::Bicubic)), scale_styles: true });
+    s.set_canvas_step(CanvasStep::Resize { cmd: CMD, resolution: Some(dpi), resample: Some((Size::new(nw, nh), Resample::Bicubic)), scale_styles: true });
     s.edit("Bitmap", |doc, active| {
         // The whole image converts and the selection goes with this step (#29000). Quick Mask is left as it was.
         if doc.quick_mask.is_none() {

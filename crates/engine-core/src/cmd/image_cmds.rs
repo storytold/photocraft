@@ -437,7 +437,12 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         Method::Automatic if nw > ow || nh > oh => Some(Resample::PreserveDetails),
         Method::Automatic => Some(Resample::BicubicSharper),
     };
-    s.set_canvas_step(CanvasStep::Resize { resolution: dpi.map(|r| r as f32), resample: filter.map(|f| (Size::new(nw, nh), f)), scale_styles });
+    s.set_canvas_step(CanvasStep::Resize {
+        cmd: "image.imageSize",
+        resolution: dpi.map(|r| r as f32),
+        resample: filter.map(|f| (Size::new(nw, nh), f)),
+        scale_styles,
+    });
     s.edit("Image Size", |doc, _| {
         // Image Size clears the active Ruler Tool line for both resampled and resolution-only
         // changes, while keeping the measurement scale and logged rows (#16545).
