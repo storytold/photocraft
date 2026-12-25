@@ -1,9 +1,11 @@
 //! The Layer Comps panel's trash button asks before it deletes a comp (#30484).
 
+use craft::automation::actions::{Action, ActionStep};
 use craft::ui::dialog::{StackDialog as _, StandardPrompt};
 use egui::{Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_engine::actions_cmds::ActionsExt as _;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -137,6 +139,46 @@ fn dont_show_again_lasts_until_the_warnings_are_reset() {
     h.run_steps(2);
     trash(&mut h, Modifiers::NONE);
     assert!(asking(&h));
+}
+
+/// The question names one comp: an answer never deletes another one that took its id, or the comp once it was changed.
+#[test]
+fn a_late_yes_deletes_no_other_comp() {
+    let mut h = harness();
+    let warm = comp(h.state(), "Warm");
+    comps_ui::select(h.state_mut(), Some(warm));
+    h.run_steps(2);
+    trash(&mut h, Modifiers::NONE);
+    h.state_mut().run("layerComp.delete", json!({"comp": "Warm"})).unwrap();
+    h.state_mut().run("layerComp.new", json!({"name": "New"})).unwrap();
+    assert_eq!(comp(h.state(), "New"), warm, "the id is used again");
+    answer(&mut h, "proceed", true);
+    assert_eq!(names(h.state()), ["Cool", "Plain", "New"]);
+    assert!(h.state().ui.status_error && !alerts::dismissed(h.state(), PREF), "a refused delete keeps nothing");
+
+    trash(&mut h, Modifiers::NONE);
+    h.state_mut().run("layerComp.rename", json!({"comp": "New", "name": "Renamed"})).unwrap();
+    answer(&mut h, "proceed", false);
+    assert_eq!(names(h.state()), ["Cool", "Plain", "Renamed"]);
+}
+
+#[test]
+fn applying_the_applied_comp_again_highlights_it() {
+    let mut h = harness();
+    trash(&mut h, Modifiers::NONE);
+    answer(&mut h, "proceed", false);
+    let warm = comp(h.state(), "Warm");
+    h.state_mut().run("layerComp.apply", json!({"comp": "Missing"})).unwrap_err();
+    assert_eq!(comps_ui::highlighted(h.state()), None, "a refused apply selects nothing");
+    h.state_mut().run("layerComp.apply", json!({"comp": "Warm"})).unwrap();
+    assert_eq!(comps_ui::highlighted(h.state()), Some(warm));
+
+    comps_ui::clear_selection(h.state_mut());
+    let step = ActionStep::new("layerComp.apply", json!({"comp": "Warm"}));
+    h.state_mut().session.actions_mut().list.push(Action::new("Apply", vec![step])).unwrap();
+    let played = h.state_mut().run("actions.play", json!({"action": "Apply"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(comps_ui::highlighted(h.state()), Some(warm), "as a step of an action too");
 }
 
 #[test]

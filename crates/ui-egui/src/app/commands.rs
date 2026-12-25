@@ -571,6 +571,7 @@ impl PhotocraftApp {
                     self.ui.status.clear();
                     self.ui.status_error = false;
                 }
+                crate::panels::comps_ui::highlight_applied(self, id);
                 self.sync_views();
                 self.tell_side_results(id, reply);
             }

@@ -49,10 +49,11 @@ fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
     }
 }
 
-/// Runs a command that applies a comp: its row is highlighted, also when it was the applied one already.
-fn apply(app: &mut PhotocraftApp, id: &str, p: Value) {
-    app.ui.layer_comps_cleared = None;
-    run(app, id, p);
+/// After a command that applied a comp, its row is highlighted again, also when it was the applied one already.
+pub(crate) fn highlight_applied(app: &mut PhotocraftApp, command: &str) {
+    if matches!(command, "layerComp.apply" | "layerComp.previous" | "layerComp.next") {
+        app.ui.layer_comps_cleared = None;
+    }
 }
 
 /// The panel menu has no rows: Move Up and Move Down belong to the row menu.
@@ -141,7 +142,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             LayerCompsEvent::Select(id) => select(app, Some(id as u32)),
-            LayerCompsEvent::Apply(comp) => apply(app, "layerComp.apply", json!({ "comp": comp })),
+            LayerCompsEvent::Apply(comp) => run(app, "layerComp.apply", json!({ "comp": comp })),
             LayerCompsEvent::Rename { comp, name, .. } => run(app, "layerComp.rename", json!({ "comp": comp, "name": name })),
             LayerCompsEvent::Reorder { comp, index, .. } => {
                 select(app, Some(comp as u32));
@@ -153,8 +154,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             LayerCompsEvent::ClearWarning(comp) => run(app, "layerComp.updateWarnings", json!({ "clear": true, "comp": comp })),
-            LayerCompsEvent::Previous => apply(app, "layerComp.previous", json!({})),
-            LayerCompsEvent::Next => apply(app, "layerComp.next", json!({})),
+            LayerCompsEvent::Previous => run(app, "layerComp.previous", json!({})),
+            LayerCompsEvent::Next => run(app, "layerComp.next", json!({})),
             LayerCompsEvent::Update(comp) => run(app, "layerComp.update", json!({ "comp": comp })),
             LayerCompsEvent::New => {
                 run(app, "layerComp.new", json!({}));

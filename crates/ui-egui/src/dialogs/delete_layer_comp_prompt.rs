@@ -3,7 +3,7 @@
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
-use photocraft_doc::DocId;
+use photocraft_doc::{DocId, LayerComp};
 use serde_json::json;
 
 use super::alerts;
@@ -13,17 +13,17 @@ use crate::panels::comps_ui;
 /// Its "Don't show again", under `Preferences::dialogs`.
 pub const PREF: &str = "layerComp.delete.confirmation";
 
-/// The comp the open question is about.
-#[derive(Clone, Copy)]
+/// The comp the open question is about, as it was then: a deleted comp's id can go to a new one.
 pub(crate) struct DeleteComp {
     document: DocId,
-    comp: u32,
+    comp: LayerComp,
 }
 
 /// The trash button on `comp`: opens the question, or deletes at once after "Don't show again".
 pub(crate) fn delete(app: &mut PhotocraftApp, comp: u32) {
     let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
-    let Some(name) = doc.comp(comp).map(|comp| comp.name.clone()) else { return };
+    let Some(comp) = doc.comp(comp).cloned() else { return };
+    let name = comp.name.clone();
     let asked = DeleteComp { document: doc.id, comp };
     if alerts::dismissed(app, PREF) {
         let deleted = run(app, asked);
@@ -46,20 +46,20 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     if answer.choice != PromptChoice::Proceed {
         return true;
     }
-    if answer.skip {
-        alerts::remember_skip(app, PREF);
+    match run(app, asked) {
+        Ok(()) if answer.skip => alerts::remember_skip(app, PREF),
+        deleted => report(app, deleted),
     }
-    let deleted = run(app, asked);
-    report(app, deleted);
     true
 }
 
 /// Deletes the comp from the document it was asked about and leaves none selected.
 fn run(app: &mut PhotocraftApp, asked: DeleteComp) -> Result<(), String> {
-    if app.session.active().map(|st| st.doc.id) != Some(asked.document) {
+    let unchanged = app.session.active().is_some_and(|st| st.doc.id == asked.document && st.doc.comp(asked.comp.id) == Some(&asked.comp));
+    if !unchanged {
         return Err(tl!("The document changed before the comp could be deleted.").into());
     }
-    app.run("layerComp.delete", json!({"comp": asked.comp}))?;
+    app.run("layerComp.delete", json!({"comp": asked.comp.id}))?;
     comps_ui::clear_selection(app);
     Ok(())
 }
