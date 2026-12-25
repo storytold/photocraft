@@ -1406,7 +1406,8 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
 /// Whether Trim refuses Transparent pixels in `doc`: a visible Background covers the canvas, so the reference
 /// application greys the choice and refuses it from a script (#26687). An ordinary bottom layer with its transparency
 /// and position locked looks like a Background, but it still trims where it can leave a margin of the flattened image
-/// clear: with pixels short of an edge of the canvas, opacity or fill below full, a layer or vector mask, or Blend If.
+/// clear: with a pixel inside the canvas that is clear (pixels outside it do not count), opacity or fill below full,
+/// a layer or vector mask, or Blend If.
 pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
     doc.background().is_some_and(|background| {
         background.visible
@@ -1415,7 +1416,27 @@ pub fn trim_transparent_refused(doc: &photocraft_doc::Document) -> bool {
             && !photocraft_compose::blend_if_active(background, doc.mode)
             && background.mask.is_none()
             && background.vector_mask.is_none()
-            && background.surface().is_some_and(|surface| !surface.default_is_clear() || surface.covered_bounds().contains_rect(&doc.bounds()))
+            && background.surface().is_some_and(|surface| covers_canvas(surface, doc.bounds()))
+    })
+}
+
+/// Whether no pixel of `surface` inside `canvas` is clear. Pixels outside the canvas are not looked at: a crop that
+/// keeps them leaves them in the layer, but the flattened image only has the canvas. Reads one tile at a time.
+fn covers_canvas(surface: &Surface, canvas: Rect) -> bool {
+    if !surface.format().alpha {
+        return true;
+    }
+    // A clear default with the covered pixels short of the canvas, off-canvas ones included, already settles it.
+    if surface.default_is_clear() && !surface.covered_bounds().contains_rect(&canvas) {
+        return false;
+    }
+    let mut pixels = Vec::new();
+    canvas.tiles().all(|tile| {
+        let part = tile.rect().intersect(&canvas);
+        pixels.clear();
+        pixels.resize(part.width() as usize * part.height() as usize, [0.0; 4]);
+        surface.read_rgba_into(part, &mut pixels);
+        pixels.iter().all(|pixel| pixel[3] > 0.0)
     })
 }
 

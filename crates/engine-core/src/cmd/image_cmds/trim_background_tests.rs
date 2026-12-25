@@ -124,6 +124,52 @@ fn a_locked_bottom_layer_with_clear_margins_still_trims() {
     assert_eq!(size(&s), (100, 80));
 }
 
+/// Only the canvas counts: pixels a crop kept outside it, or a few at its corners, make the layer's bounds contain the
+/// canvas without covering it, and the flattened image still has clear margins to trim.
+#[test]
+fn a_locked_bottom_layer_is_judged_by_the_pixels_inside_the_canvas() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    paint(&mut s, Rect::new(50, 40, 150, 120), [1.0, 0.0, 0.0, 1.0]);
+    for outside in [Rect::new(-10, -10, -9, -9), Rect::new(400, 300, 401, 301)] {
+        paint(&mut s, outside, [0.0, 0.0, 1.0, 1.0]);
+    }
+    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    assert!(s.active().unwrap().doc.background().is_some(), "the locks give it a Background's traits");
+    assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "pixels outside the canvas");
+    s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+    assert_eq!(size(&s), (100, 80));
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    for rect in [Rect::new(50, 40, 150, 120), Rect::new(0, 0, 1, 1), Rect::new(399, 299, 400, 300)] {
+        paint(&mut s, rect, [1.0, 0.0, 0.0, 1.0]);
+    }
+    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "pixels at two corners");
+}
+
+/// A floating copy can make the stored Background cover the canvas, which Trim then refuses: the refusal puts the
+/// piece, the pixels and the History back as they were.
+#[test]
+fn a_trim_refused_after_the_drop_restores_the_floating_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    paint(&mut s, Rect::new(0, 0, 200, 300), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "the left half only");
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 300})).unwrap();
+    s.execute("select.float", json!({"copy": true, "dx": 200})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let past = steps(&s);
+    let err = s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap_err().to_string();
+    assert!(err.contains("the parameters are not valid at this time"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some(), "the piece dropped");
+    assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "the document changed");
+    assert_eq!(steps(&s), past, "a step was recorded");
+}
+
 /// The compositor multiplies a layer by its mask, so a masked-out margin is clear in the flattened image even where
 /// the layer's own pixels are opaque; such a bottom layer is no Background and trims to the masked area.
 #[test]

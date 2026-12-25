@@ -57,6 +57,7 @@ fn a_remembered_transparent_choice_opens_on_top_left_and_keeps_the_sides() {
     h.run_steps(4);
     assert!(set(&mut h, id, "basedOn", json!("transparent")));
     assert!(set(&mut h, id, "top", json!(false)));
+    assert!(set(&mut h, id, "right", json!(false)));
     let ctx = h.ctx.clone();
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(4);
@@ -67,6 +68,8 @@ fn a_remembered_transparent_choice_opens_on_top_left_and_keeps_the_sides() {
     assert_eq!(field(&h, id, "basedOn"), Some(json!("topLeft")));
     assert_eq!(field(&h, id, "top"), Some(json!(false)), "the sides keep their stored values");
     assert_eq!(field(&h, id, "left"), Some(json!(true)));
+    assert_eq!(field(&h, id, "bottom"), Some(json!(true)));
+    assert_eq!(field(&h, id, "right"), Some(json!(false)));
 }
 
 #[test]

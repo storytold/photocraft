@@ -1968,10 +1968,13 @@ impl Session {
         // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
         // Crystallize too, for its empty-layer refusal (#27719): `admit` judges the layer before the
         // drop, and a drop that could not allocate a tile can leave it empty.
+        // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
+        // the canvas, which Trim then refuses (#26687).
         let crystallize = id == "filter.pixelate.crystallize";
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || id == "edit.fill"
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == "image.trim"
             || crystallize
         {
             self.active.and_then(|index| {
