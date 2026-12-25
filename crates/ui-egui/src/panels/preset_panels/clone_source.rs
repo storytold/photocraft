@@ -9,7 +9,7 @@ use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::text::{LinkedFields, NumberField};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
@@ -25,28 +25,58 @@ fn edit(app: &mut PhotocraftApp, command: &str, mut params: Value, gesture: Opti
     run(app, command, params);
 }
 
+/// What an X or Y field has besides the angle's: a length in document pixels that takes other units (#27599).
+struct Offset<'a> {
+    /// The field's own accessible name.
+    name: &'a str,
+    pixels_per_inch: f64,
+    /// The active clone slot: each slot remembers its own unit.
+    slot: usize,
+    /// Whether there is an offset to edit; without one the field reads 0 px whatever unit was typed before.
+    editable: bool,
+}
+
 /// A number field of `value`: the value an edit landed on with its gesture, `None` when nothing changed. With
-/// `name`, the field sits in a `Field` labelled `label` and keeps `name` as its own accessible name, so the label
-/// describes it.
+/// `offset`, the field sits in a `Field` labelled `label` and keeps the offset's name as its own accessible name, so
+/// the label describes it.
 fn number(
     ui: &mut egui::Ui,
     label: &str,
-    name: Option<&str>,
+    offset: Option<Offset<'_>>,
     value: f64,
     range: std::ops::RangeInclusive<f64>,
     unit: UnitKind,
 ) -> Option<(f64, Option<GestureId>)> {
     let mut shown = Some(value);
-    let out = match name {
-        Some(name) => {
-            Field::new(label.to_owned())
-                .show(ui, |ui, _| NumberField::new(name.to_owned(), Bind::bound(&mut shown)).keeps_name(true).range(range.clone()).unit_kind(unit).show(ui))
-                .inner?
+    let mut whole = false;
+    let out = match offset {
+        Some(Offset { name, pixels_per_inch, slot, editable }) => {
+            // The field stays in the unit typed last, until a value with another one is typed; X and Y of each slot
+            // keep their own.
+            let memory = egui::Id::unique(("clone source offset unit", slot, name));
+            let unit = if editable { ui.data(|d| d.get_temp(memory)).unwrap_or(unit) } else { unit };
+            let lengths = LengthUnits::new(UnitKind::Pixels, unit, pixels_per_inch);
+            let out = Field::new(label.to_owned())
+                .show(ui, |ui, _| NumberField::length(name.to_owned(), Bind::bound(&mut shown), lengths).keeps_name(true).range(range.clone()).show(ui))
+                .inner?;
+            let typed = out.typed_unit.unwrap_or(unit);
+            if editable && typed != unit {
+                ui.data_mut(|d| d.insert_temp(memory, typed));
+                ui.ctx().request_repaint();
+            }
+            // Pixels are whole; whether other units round to a pixel was not measured, so they keep their length.
+            whole = typed == UnitKind::Pixels;
+            out
         }
         // The angle, with one decimal (#27603).
         None => NumberField::new(label.to_owned(), Bind::bound(&mut shown)).range(range).unit_kind(unit).commit_decimals(1).fixed_decimals(1).show(ui),
     };
     let landed = (*out.events.landed()?)?;
+    // A commit that leaves the shown value as it was is no edit, however fractional the value is.
+    if (landed - value).abs() <= 1e-9 {
+        return None;
+    }
+    let landed = if whole { landed.round() } else { landed };
     ((landed - value).abs() > 1e-9).then(|| (landed, out.events.last().and_then(EditEvent::id)))
 }
 
@@ -96,16 +126,18 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut set: Option<(Value, Option<GestureId>)> = None;
     // X/Y show the pairing at the last hover point (or the last committed one), in document pixels;
     // an edit moves exactly that pairing, before the first stroke or with Aligned off too (#13124).
-    let off = super::clone_offset_readout(app).unwrap_or([0.0, 0.0]);
+    let pairing = super::clone_offset_readout(app);
+    let off = pairing.unwrap_or([0.0, 0.0]);
+    let pixels_per_inch = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
+    let offset = |name| Some(Offset { name, pixels_per_inch, slot: cs.active, editable: pairing.is_some() });
     let mut offset_edit = None;
     FieldGroup::new(tl!("Transform")).show(ui, |ui, _| {
-        if slot.source.is_some() {
-            if let Some((x, id)) = number(ui, "X", Some("Clone Source X Offset"), off[0], -30000.0..=30000.0, UnitKind::Pixels) {
-                offset_edit = Some(([x, off[1]], id));
-            }
-            if let Some((y, id)) = number(ui, "Y", Some("Clone Source Y Offset"), off[1], -30000.0..=30000.0, UnitKind::Pixels) {
-                offset_edit = Some(([off[0], y], id));
-            }
+        // Also without a source: they read 0 px and an edit stores nothing (#27599).
+        if let Some((x, id)) = number(ui, "X", offset("Clone Source X Offset"), off[0], -300_000.0..=300_000.0, UnitKind::Pixels) {
+            offset_edit = Some(([x, off[1]], id));
+        }
+        if let Some((y, id)) = number(ui, "Y", offset("Clone Source Y Offset"), off[1], -300_000.0..=300_000.0, UnitKind::Pixels) {
+            offset_edit = Some(([off[0], y], id));
         }
         // The W/H chain: with it on, a new W or H scales the other by the same factor.
         let mut size = Mixed::each([Some(slot.scale[0]), Some(slot.scale[1])]);
