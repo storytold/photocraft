@@ -209,7 +209,7 @@ fn a_selection_does_not_carry_over_to_the_document_opened_again() {
     let app = h.state_mut();
     let doc = app.session.active().unwrap().doc.clone();
     app.run("file.close", json!({"save": false})).unwrap();
-    app.session.add_document(doc.clone(), None);
+    app.session.add_document((*doc).clone(), None);
     h.run_steps(8);
     assert_eq!(h.state().session.active().unwrap().doc.id, doc.id);
     assert!(picked(&h).is_empty(), "{:?}", picked(&h));
