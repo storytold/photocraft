@@ -139,6 +139,8 @@ fn drag(a: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
 /// #32926: a drag in Gradient mode makes a layer with the options bar's method; drawing that layer again keeps its own.
 #[test]
 fn a_live_gradient_drag_stores_and_draws_the_method() {
+    // Stripes turns white at the drag's end. A fill layer samples a pixel further right than a painted gradient, so its
+    // step may already show at x 700: that column is left out.
     let stripes = ("stripes", [0; 11]);
     for (method, want) in TABLE.into_iter().chain([stripes]) {
         let mut a = app();
@@ -148,7 +150,8 @@ fn a_live_gradient_drag_stores_and_draws_the_method() {
         assert_eq!(a.run("gradient.fill.get", json!({})).unwrap()["method"], method);
         let flat = photocraft_compose::flatten(&a.session.active().unwrap().doc);
         let got = XS.map(|x| (flat.px[300 * 800 + x as usize][0] * 255.0).round() as i32);
-        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 2), "{method}: {got:?} vs {want:?}");
+        let compared = if method == "stripes" { 10 } else { 11 };
+        assert!(got.iter().zip(want).take(compared).all(|(g, w)| (g - w).abs() <= 2), "{method}: {got:?} vs {want:?}");
 
         a.ui.tool_options.gradient_method = "smooth".into();
         drag(&mut a, [100.0, 100.0], [100.0, 500.0]);
