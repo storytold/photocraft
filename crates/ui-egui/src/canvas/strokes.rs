@@ -908,6 +908,11 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
+    // After an Undo the Brush goes on from the last stroke still in effect, if there is one (#31941).
+    let in_effect = app.session.active()?.history.stroke_end();
+    if tool == Tool::Brush && in_effect != app.brush_history_end {
+        return in_effect;
+    }
     Some(point)
 }
 
@@ -969,6 +974,7 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
+        let revision_before = app.session.active().map(|st| st.revision);
         let new_layer = crate::rasterize_prompt::brush_new_layer_step(app, d.tool);
         let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()));
         crate::rasterize_prompt::name_brush_new_layer_step(app, new_layer);
@@ -980,6 +986,9 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
         if let (Some(mut chain), Some(background)) = (d.pencil_auto_erase_chain, background) {
             chain.background = Some(background);
             app.pencil_auto_erase_chain = Some(chain);
+        }
+        if d.tool == Tool::Brush {
+            note_brush_end(app, revision_before);
         }
     }
     if let Some(before) = auto_erase_start {
@@ -997,6 +1006,20 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     if let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, end));
     }
+}
+
+/// Keeps the Brush stroke's end with the History state it made, so Undo brings back the end of the stroke before it
+/// (#31941). A stroke that painted nothing (the document is still at `revision_before`) leaves the state's end alone.
+fn note_brush_end(app: &mut PhotocraftApp, revision_before: Option<u64>) {
+    let end = app.last_stroke_end;
+    let Some(st) = app.session.active_mut() else { return };
+    if Some(st.revision) != revision_before
+        && let Some((doc, point)) = end
+        && doc == st.doc.id
+    {
+        st.history.set_stroke_end(Some(point));
+    }
+    app.brush_history_end = st.history.stroke_end();
 }
 
 /// Where a Brush, Pencil or Eraser stroke's paint ended: Smoothing without Catch-up on Stroke End
@@ -1265,6 +1288,10 @@ mod eraser_shift_click_undo_tests;
 #[cfg(test)]
 #[path = "eraser_shift_click_tool_switch_tests.rs"]
 mod eraser_shift_click_tool_switch_tests;
+
+#[cfg(test)]
+#[path = "brush_shift_click_undo_tests.rs"]
+mod brush_shift_click_undo_tests;
 
 #[cfg(test)]
 #[path = "eraser_history_build_up_tests.rs"]
