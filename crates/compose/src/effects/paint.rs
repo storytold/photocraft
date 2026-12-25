@@ -315,14 +315,50 @@ pub fn ranged_lut(contour: &Contour, range: f32) -> Option<Vec<f32>> {
     )
 }
 
-/// The bevel Contour element's height transfer: the contour alone. Unlike a glow's, its Range is
-/// not a `v / range` stretch: that flattened a Linear contour at the default 50 % to a bevel half
-/// as wide as Photoshop's (a real 18 px smooth inner bevel at 136 % depth: top-edge highlight gone
-/// 15 px in, Photoshop's still 0.19 at 16 px), and dropping it lowers the bad pixels of every
-/// contour oracle (bevel-inner-contour-ramp-peak 25.9 → 21.8 %, -double-ring-aa-r70 25.2 → 21.0 %,
-/// bevel-pillow-chisel-hard-gloss-and-contour 11.4 → 7.2 %). What Range does instead is still open.
-pub fn bevel_contour_lut(c: &photocraft_doc::BevelContour) -> Vec<f32> {
-    contour_lut(&c.contour).unwrap_or_else(|| (0..4096).map(|k| k as f32 / 4095.0).collect())
+/// The bevel Contour element's height transfer over `BevelContour::range` (#25685), or `None`
+/// without a Contour. Measured on the reference application over every technique and style:
+///
+/// The Contour runs over one height profile that crosses the layer's edge halfway: an Outer
+/// Bevel climbs its lower half, an Inner Bevel its upper half. Range `r` is the share of that
+/// profile the Contour covers, counted from the bevel's far end: `0..=r` for an Outer Bevel (level
+/// above it) and `1 - r..=1` for an Inner Bevel (below it the curve continues at its first slope).
+/// Emboss and Pillow Emboss cover both halves and ignore Range.
+///
+/// A Smooth height map is that profile already; a chisel's `0..=1` ramp is one half of it, so it is
+/// placed on its half here and the result scaled back by 2. An Inner table starts at 0, so nothing
+/// outside the shape is raised.
+pub fn bevel_contour_lut(b: &photocraft_doc::Bevel) -> Option<Vec<f32>> {
+    use photocraft_doc::{BevelStyle, BevelTechnique};
+    const N: usize = 4096;
+    const STEPS: f32 = (N - 1) as f32;
+    const MIN_RANGE: f32 = 1.0 / 255.0;
+    const MAX_SLOPE: f32 = 64.0;
+
+    let c = b.contour.as_ref()?;
+    let base = contour_lut(&c.contour);
+    let range = if c.range.is_finite() { c.range.clamp(MIN_RANGE, 1.0) } else { 1.0 };
+    let emboss = matches!(b.style, BevelStyle::Emboss | BevelStyle::PillowEmboss);
+    let half = b.technique != BevelTechnique::Smooth;
+    if emboss || (range >= 0.999 && (!half || base.is_none())) {
+        return Some(base.unwrap_or_else(|| (0..N).map(|k| k as f32 / STEPS).collect()));
+    }
+    let outer = b.style == BevelStyle::OuterBevel;
+    let (y0, slope0) = match base.as_deref() {
+        Some([a, b, ..]) => (*a, ((*b - *a) * STEPS).clamp(-MAX_SLOPE, MAX_SLOPE)),
+        _ => (0.0, 1.0),
+    };
+    let eval = |v: f32| -> f32 {
+        let w = match (half, outer) {
+            (false, _) => v,
+            (true, true) => v / 2.0,
+            (true, false) => 0.5 + v / 2.0,
+        };
+        let u = if outer { w / range } else { 1.0 - (1.0 - w) / range };
+        let y = if u < 0.0 { y0 + slope0 * u } else { base.as_deref().map_or(u.min(1.0), |l| lut_at(l, u)) };
+        if half { 2.0 * y } else { y }
+    };
+    let start = if outer { 0.0 } else { eval(0.0) };
+    Some((0..N).map(|k| eval(k as f32 / STEPS) - start).collect())
 }
 
 pub(super) fn apply_lut(m: Map, l: Option<Vec<f32>>) -> Map {
