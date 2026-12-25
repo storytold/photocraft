@@ -174,11 +174,35 @@ fn a_strip_too_far_from_the_pixels_stays_transparent() {
         let grown = plain(&mut s, &json!({"x": r.x0, "y": r.y0, "width": r.width(), "height": r.height()}), true);
         let fill = |cap| {
             let mut doc = grown.clone();
-            let filled = super::fill_uncovered_within(&mut doc, Some(id), &super::Coverage::crop(r, 40, 400), true, cap).unwrap();
+            let filled = super::fill_uncovered_within(&mut doc, Some(id), &super::Coverage::crop(r, 40, 400), None, cap).unwrap();
             let alpha = |y| doc.layer(id).unwrap().surface().unwrap().rgba(20, y)[3];
             (filled, alpha(5) > 0.9, near && alpha(415) > 0.9)
         };
         assert_eq!(fill(super::MAX_WIDENED_SAMPLE_BYTES), (true, true, near), "within the limit, bottom {bottom}");
         assert_eq!(fill(0), (near, false, near), "past the limit, bottom {bottom}");
     }
+}
+
+/// A new strip so long that its normal sampling window holds nothing of the old canvas: past the
+/// limit there is not even transparency to sample, and the crop is still a plain one.
+#[test]
+fn a_long_strip_past_the_limit_is_a_plain_crop() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 50, "background": "transparent"})).unwrap();
+    let id = s
+        .edit("Left", |doc, active| {
+            let fmt = doc.pixel_format();
+            let mut layer = Layer::raster("Left", fmt);
+            layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 20, 50), &from_rgba(&fmt, TEAL));
+            let id = layer.id;
+            doc.layers = vec![layer].into();
+            *active = Some(id);
+            Ok(id)
+        })
+        .unwrap();
+    let mut grown = plain(&mut s, &json!({"x": 0, "y": 0, "width": 1800, "height": 50}), true);
+    let before = grown.clone();
+    let cov = super::Coverage::crop(Rect::new(0, 0, 1800, 50), 100, 50);
+    assert!(!super::fill_uncovered_within(&mut grown, Some(id), &cov, None, 0).unwrap());
+    assert_eq!(grown, before);
 }

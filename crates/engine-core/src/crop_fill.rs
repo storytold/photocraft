@@ -5,17 +5,21 @@
 //!
 //! Which layer: the active pixel layer alone, sampled from its own pixels; the Background keeps the
 //! background colour the crop gave its new area (#28485). The Background is synthesised when it is
-//! the active layer, and in the unmeasured cases (Delete Cropped Pixels off, or a hidden, locked,
-//! nonpixel or empty active layer), which retain the Background-else-active target. An eligible
-//! active layer that is translucent, blended, masked, clipped, has Blend If, excluded channels,
-//! layer effects or advanced blending options, or sits in a frame or an artboard is unmeasured
-//! too: the Background is filled as well as that layer. Without a Background the active layer,
-//! whatever its look, is sampled from its own pixels too, with Delete Cropped Pixels on or off
-//! (#28486). Other layers keep their transparency, as after a plain crop, and a fill that would add
-//! only transparency is left out: that is a plain crop. Without a Background a piece whose nearest
-//! pixels are too far away to sample within [`MAX_WIDENED_SAMPLE_BYTES`] is left out too.
+//! the active layer, and in the unmeasured cases (a hidden, locked, nonpixel or empty active layer),
+//! which retain the Background-else-active target. An eligible active layer that is translucent,
+//! blended, masked, clipped, has Blend If, excluded channels, layer effects or advanced blending
+//! options, or sits in a frame or an artboard is unmeasured too: the Background is filled as well as
+//! that layer. With Delete Cropped Pixels off the crop has made the Background a normal layer,
+//! "Layer 0", before the fill: the same layers are synthesised, and a Layer 0 that isn't stays
+//! transparent in its new area (#28487). Without a Background the active layer, whatever its look,
+//! is sampled from its own pixels too, with Delete Cropped Pixels on or off (#28486). Other layers
+//! keep their transparency, as after a plain crop, and a fill that would add only transparency is
+//! left out: that is a plain crop. A piece whose nearest pixels are too far away to sample within
+//! [`MAX_WIDENED_SAMPLE_BYTES`] is left out too without a Background; with a Layer 0, that layer is
+//! then synthesised as well.
 //! A layer whose own pixels are all fully opaque or fully transparent is extended with fully opaque
-//! ones (#28489). Each connected piece of the
+//! ones (#28489).
+//! Each connected piece of the
 //! uncovered area (each corner, each edge strip) is filled on its own, with Photoshop's sampling
 //! window around that piece, and only pixels the image covers are sampled.
 //!
@@ -70,10 +74,10 @@ impl Coverage {
     /// surfaces are shared, not copied), so hidden pixels past the old canvas count as covered.
     pub fn holding(mut self, doc: &Document, active: Option<LayerId>) -> Self {
         self.held = Some(
-            target_layer(doc, active)
+            target_layer(doc, active, None)
                 .ok()
                 .into_iter()
-                .chain(active_target(doc, active, true))
+                .chain(active_target(doc, active))
                 .filter_map(|id| doc.layer(id).and_then(|l| l.surface()).map(|surface| (id, surface.clone())))
                 .collect(),
         );
@@ -148,44 +152,72 @@ const UNLABELLED: u32 = u32::MAX;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Filled,
+    /// Filled, except pieces whose nearest pixels are too far away to sample: those are left as they were.
+    PartlyFilled,
     /// The target's image covers the whole canvas.
     NothingUncovered,
     /// The target has no visible pixels inside the crop to sample; it is left as it was.
     NoDonor,
 }
 
+impl Outcome {
+    fn filled(self) -> bool {
+        matches!(self, Outcome::Filled | Outcome::PartlyFilled)
+    }
+}
+
+/// How [`fill_layer`] fills [`active_target`]'s layer: from its own pixels, not its transparent area.
+#[derive(Clone, Copy, Debug)]
+struct OwnPixels {
+    /// The bytes it may read to reach pixels beyond the normal sampling window.
+    widened_cap: usize,
+    /// Whether [`background_below`] can take the fill instead.
+    below: bool,
+}
+
 /// Fills the area of the cropped `doc` that `cov` says the original image doesn't cover (see the
 /// module docs). Nothing uncovered: nothing changes. Errors leave `doc` to be rolled back by the
-/// caller's history step. Returns whether any uncovered pixels were filled, for the history name.
-pub(crate) fn fill_uncovered(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, delete: bool) -> Result<bool> {
-    fill_uncovered_within(doc, active, cov, delete, MAX_WIDENED_SAMPLE_BYTES)
+/// caller's history step. `layer_0` is the Background the crop made a normal layer, if it did.
+/// Returns whether any uncovered pixels were filled, for the history name.
+pub(crate) fn fill_uncovered(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, layer_0: Option<LayerId>) -> Result<bool> {
+    fill_uncovered_within(doc, active, cov, layer_0, MAX_WIDENED_SAMPLE_BYTES)
 }
 
 /// [`fill_uncovered`] with `widened_cap` bytes for a sampling window beyond the normal one.
-fn fill_uncovered_within(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, delete: bool, widened_cap: usize) -> Result<bool> {
-    if let Some(id) = active_target(doc, active, delete) {
-        if doc.background().is_some() && !measured_look(doc, id) {
+fn fill_uncovered_within(doc: &mut Document, active: Option<LayerId>, cov: &Coverage, layer_0: Option<LayerId>, widened_cap: usize) -> Result<bool> {
+    if let Some(id) = active_target(doc, active) {
+        let below = background_below(doc, id, layer_0);
+        let own = Some(OwnPixels { widened_cap, below });
+        if below && !measured_look(doc, id) {
             // Not a plain look: unmeasured, so as before the Background is filled and the active
             // layer too, and the Background's continued image shows where the layer's doesn't.
-            let background = fill_layer(doc, target_layer(doc, active), cov, None)? == Outcome::Filled;
-            let own = fill_layer(doc, Ok(id), cov, Some(widened_cap))? == Outcome::Filled;
+            let background = fill_layer(doc, target_layer(doc, active, layer_0), cov, None)?.filled();
+            let own = fill_layer(doc, Ok(id), cov, own)?.filled();
             return Ok(background || own);
         }
-        match fill_layer(doc, Ok(id), cov, Some(widened_cap))? {
+        match fill_layer(doc, Ok(id), cov, own)? {
             Outcome::Filled => return Ok(true),
             Outcome::NothingUncovered => return Ok(false),
+            // Without a Background or Layer 0 the fallback is the same layer, whose transparency is all
+            // that is left to sample: a plain crop.
+            Outcome::NoDonor if !below => return Ok(false),
+            Outcome::PartlyFilled if !below => return Ok(true),
             Outcome::NoDonor => {}
+            // Layer 0 shows its continued image where the active layer couldn't be filled.
+            Outcome::PartlyFilled => {
+                fill_layer(doc, target_layer(doc, active, layer_0), cov, None)?;
+                return Ok(true);
+            }
         }
     }
-    let target = target_layer(doc, active);
-    Ok(fill_layer(doc, target, cov, None)? == Outcome::Filled)
+    let target = target_layer(doc, active, layer_0);
+    Ok(fill_layer(doc, target, cov, None)?.filled())
 }
 
-/// Fills the uncovered area of one layer. `widened_cap`: the target is [`active_target`]'s, which
-/// samples only its own pixels, not its transparent area, and may read this many bytes to reach
-/// distant ones.
-fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_cap: Option<usize>) -> Result<Outcome> {
-    let own_pixels = widened_cap.is_some();
+/// Fills the uncovered area of one layer. `own`: the target is [`active_target`]'s.
+fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own: Option<OwnPixels>) -> Result<Outcome> {
+    let own_pixels = own.is_some();
+    let has_background = doc.background().is_some();
     let canvas = doc.bounds();
     let (w, h) = (canvas.width(), canvas.height());
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
@@ -210,7 +242,7 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
         return Ok(Outcome::NothingUncovered);
     }
     if !labels.contains(&0) {
-        return if own_pixels {
+        return if own.is_some_and(|own| own.below) {
             Ok(Outcome::NoDonor)
         } else {
             Err(EngineError::Other("Content-Aware fill needs some of the image inside the crop to sample from".into()))
@@ -218,7 +250,6 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
     }
     // Resolve an absent target only after the no-fill/sample checks, preserving the legacy path.
     let id = id?;
-    let has_background = doc.background().is_some();
     let surf = doc.layer(id).and_then(|l| l.surface()).ok_or_else(|| EngineError::Other("Content-Aware fill needs a pixel layer".into()))?;
     let n = surf.format().channels().max(1);
     let has_alpha = surf.format().alpha;
@@ -262,22 +293,22 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
         // patches from doesn't mix in its transparent surroundings.
         options.alpha_channel = Some(n - 1);
     }
-    let fill_piece = |(k, bounds): (usize, &Rect)| -> Result<(Rect, Vec<f32>, bool)> {
+    let fill_piece = |(k, bounds): (usize, &Rect)| -> Result<Option<(Rect, Vec<f32>, bool)>> {
         let k = k as u32 + 1;
         // A partial active layer can have no donor near a distant turned corner. Only the
         // active target may widen its sampling envelope; its hole and output stay unchanged.
         let usable = |x, y| label(x, y) == 0 && (!own_pixels || has_pixel(x, y));
-        let sampling_bounds = if let Some((donor_bounds, cap)) = donor_bounds.zip(widened_cap) {
+        let sampling_bounds = if let Some((donor_bounds, own)) = donor_bounds.zip(own) {
             let window = crate::content_sampling::sampling_window(*bounds, canvas).intersect(&donor_bounds);
             if contains_donor(window, usable) {
                 *bounds
-            } else if let Some(widened) = widened_sampling_bounds(*bounds, donor_bounds, canvas, n, cap) {
+            } else if let Some(widened) = widened_sampling_bounds(*bounds, donor_bounds, canvas, n, own.widened_cap) {
                 widened
             } else if has_background {
                 return Err(EngineError::Other("the expanded Content-Aware crop sampling window is too large".into()));
             } else {
                 // Without a Background the piece stays as the plain crop left it.
-                return Ok((*bounds, crate::allocation::read_region(surf, *bounds, "Content-Aware crop output")?, false));
+                return Ok(None);
             }
         } else {
             *bounds
@@ -313,23 +344,24 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, widened_c
                 }
             }
         }
-        Ok((*bounds, out, visible))
+        Ok(Some((*bounds, out, visible)))
     };
-    let filled: Vec<(Rect, Vec<f32>, bool)> = if own_pixels {
+    let filled: Vec<Option<(Rect, Vec<f32>, bool)>> = if own_pixels {
         // A fallback window can span the canvas: keep only one active-target window live.
         pieces.iter().enumerate().map(fill_piece).collect::<Result<_>>()?
     } else {
         pieces.par_iter().enumerate().map(fill_piece).collect::<Result<_>>()?
     };
     // Synthesised from transparency alone: writing it would only erase pixels hidden past the canvas.
-    if !filled.iter().any(|(_, _, visible)| *visible) {
+    if !filled.iter().flatten().any(|(_, _, visible)| *visible) {
         return Ok(Outcome::NoDonor);
     }
     let surf = doc.layer_mut(id).and_then(|l| l.surface_mut()).ok_or_else(|| EngineError::Other("Content-Aware fill needs a pixel layer".into()))?;
-    for (r, px, _) in filled {
+    let outcome = if filled.iter().any(Option::is_none) { Outcome::PartlyFilled } else { Outcome::Filled };
+    for (r, px, _) in filled.into_iter().flatten() {
         surf.write_region(r, &px);
     }
-    Ok(Outcome::Filled)
+    Ok(outcome)
 }
 
 /// Whether an alpha value is partly transparent.
@@ -366,8 +398,8 @@ fn widened_sampling_bounds(piece: Rect, donors: Rect, canvas: Rect, channels: us
 /// that adds. Photoshop then synthesises nothing and names the step "Crop", whatever the layer's
 /// kind; content past the canvas elsewhere keeps the fill (#17689). The fill targets' own hidden
 /// pixels are filled over instead (#8060). A frame growing on several sides keeps the fill: that
-/// case wasn't measured.
-pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerId>, r: Rect, delete: bool) -> bool {
+/// case wasn't measured. `layer_0`: as for [`fill_uncovered`].
+pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerId>, r: Rect, layer_0: Option<LayerId>) -> bool {
     let canvas = doc.bounds();
     let added = match [r.x0 < canvas.x0, r.y0 < canvas.y0, r.x1 > canvas.x1, r.y1 > canvas.y1] {
         [true, false, false, false] => Rect::new(r.x0, r.y0, canvas.x0.min(r.x1), r.y1),
@@ -379,11 +411,11 @@ pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerI
     // The layers `fill_uncovered` fills: the active layer when it has pixels to sample, else the
     // Background; both when the active layer's look wasn't measured. In that unmeasured fallback the
     // active layer's own hidden pixels still don't count as another layer's, as before. Without a
-    // Background both are the active layer.
-    let own = active_target(doc, active, delete);
-    let samples_own = own.is_some_and(|id| measured_look(doc, id))
+    // Background or Layer 0 both are the active layer, so its pixels needn't be looked through.
+    let own = active_target(doc, active);
+    let samples_own = own.is_some_and(|id| background_below(doc, id, layer_0) && measured_look(doc, id))
         && own.and_then(|id| doc.layer(id)?.surface()).is_some_and(|surf| has_pixels_in(surf, canvas.intersect(&r)));
-    let filled = [own, if samples_own { None } else { target_layer(doc, active).ok() }];
+    let filled = [own, if samples_own { None } else { target_layer(doc, active, layer_0).ok() }];
     let sample = doc.pixel_format().sample;
     let paints = photocraft_compose::shape_paint::ShapePaints::new(doc);
     doc.walk().into_iter().any(|(_, _, layer)| {
@@ -414,20 +446,25 @@ fn has_pixels_in(surf: &Surface, area: Rect) -> bool {
 }
 
 /// The active pixel layer the fill synthesises from its own pixels: above a Background, instead of
-/// it (or as well as it, unless the layer has [`measured_look`]) and only with Delete Cropped Pixels
-/// on; without a Background either way (#28486). Only an editable one: ancestor visibility and locks
+/// it (or as well as it, unless the layer has [`measured_look`]); without a Background (#28486), or
+/// after the crop unlocked it (#28487), the same. Only an editable one: ancestor visibility and locks
 /// count too, and all unmeasured cases are [`target_layer`]'s. A generative layer is left out, as a
 /// smart object is:
 /// its variations would not keep the fill (#17243).
-fn active_target(doc: &Document, active: Option<LayerId>, delete: bool) -> Option<LayerId> {
+fn active_target(doc: &Document, active: Option<LayerId>) -> Option<LayerId> {
     let id = active?;
-    if doc.background().is_some_and(|background| !delete || background.id == id) {
+    if doc.background().is_some_and(|background| background.id == id) {
         return None;
     }
     let path = doc.path_of(id)?;
     let layer = doc.layer_at(&path)?;
     (matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.generative.is_none() && doc.shown_at(&path) && !doc.locks_at(&path).any())
         .then_some(id)
+}
+
+/// Whether the Background, or the Layer 0 the crop made of it, is there besides the layer `id`.
+fn background_below(doc: &Document, id: LayerId, layer_0: Option<LayerId>) -> bool {
+    doc.background().map(|l| l.id).or(layer_0).is_some_and(|background| background != id)
 }
 
 /// Whether the active layer `id` shows its pixels plainly, the look measured for the active-only
@@ -457,13 +494,13 @@ fn measured_look(doc: &Document, id: LayerId) -> bool {
     })
 }
 
-/// The Background, else the active pixel layer. A generative target (the active layer, or a
+/// The Background (`layer_0` once the crop unlocked it), else the active pixel layer. A generative target (the active layer, or a
 /// generative layer that became the Background) is refused as a brush stroke is, until it is
 /// rasterized: the fill would reach only the variation it shows, and showing that variation
 /// again would take the fill back (#17243).
-fn target_layer(doc: &Document, active: Option<LayerId>) -> Result<LayerId> {
-    let target = match doc.background() {
-        Some(bg) => bg.id,
+fn target_layer(doc: &Document, active: Option<LayerId>, layer_0: Option<LayerId>) -> Result<LayerId> {
+    let target = match doc.background().map(|bg| bg.id).or(layer_0) {
+        Some(id) => id,
         None => active
             .filter(|id| doc.layer(*id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))))
             .ok_or_else(|| EngineError::Other("Content-Aware crop fill needs a Background or an active pixel layer".into()))?,
@@ -529,6 +566,10 @@ mod no_background_tests;
 mod opaque_tests;
 
 #[cfg(test)]
+#[path = "crop_fill_delete_off_tests.rs"]
+mod delete_off_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -584,7 +625,7 @@ mod tests {
                     d.layers.push(group);
                 }
             }
-            (active_target(&d, Some(id), true), id)
+            (active_target(&d, Some(id)), id)
         };
         let (got, id) = with(Layer::raster("Active", fmt), None);
         assert_eq!(got, Some(id), "a visible, unlocked raster");
@@ -609,7 +650,7 @@ mod tests {
         assert_eq!(with(Layer::raster("Active", fmt), Some(hidden_group)).0, None, "a hidden ancestor");
         let locked_group: fn(&mut Layer) = |g| assert!(g.locks.set("pixels", true));
         assert_eq!(with(Layer::raster("Active", fmt), Some(locked_group)).0, None, "a locked ancestor");
-        assert_eq!(active_target(&base, Some(background), true), None, "the Background itself");
-        assert_eq!(active_target(&base, None, true), None, "no active layer");
+        assert_eq!(active_target(&base, Some(background)), None, "the Background itself");
+        assert_eq!(active_target(&base, None), None, "no active layer");
     }
 }
