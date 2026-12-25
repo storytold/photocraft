@@ -1,5 +1,7 @@
 //! Color Sampler points in PSD, TIFF, JPEG and PCRAFT files (#11742).
 
+use std::sync::Arc;
+
 use craft_psd::ImageResource;
 use craft_psd::color_samplers::{COLOR_SAMPLERS, COLOR_SAMPLERS_OLD, to_bytes, to_legacy_bytes};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
@@ -29,9 +31,29 @@ fn points_come_back_from_every_format_that_keeps_them() {
         assert_eq!(reopened(&doc(ColorMode::Rgb), ext, &all), POINTS, "{ext}");
         assert_eq!(reopened(&layered, ext, &all), POINTS, "{ext}, layered");
     }
-    assert_eq!(reopened(&layered, "tif", &ExportOptions { tiff_layers: false, ..Default::default() }), POINTS, "flat TIFF");
+    let layered_tiff = ExportOptions { tiff_layers: true, ..Default::default() };
+    assert_eq!(reopened(&layered, "tif", &layered_tiff), POINTS, "layered TIFF");
     assert!(reopened(&doc(ColorMode::Rgb), "png", &all).is_empty());
-    assert!(reopened(&doc(ColorMode::Rgb), "jpg", &ExportOptions { xmp: XmpEmbed::None, ..Default::default() }).is_empty(), "without metadata");
+    for xmp in [XmpEmbed::None, XmpEmbed::Contact] {
+        let opts = ExportOptions { xmp, ..layered_tiff.clone() };
+        assert!(reopened(&doc(ColorMode::Rgb), "jpg", &opts).is_empty(), "JPEG, {xmp:?}");
+        assert!(reopened(&doc(ColorMode::Rgb), "tif", &opts).is_empty(), "flat TIFF, {xmp:?}");
+        assert!(reopened(&layered, "tif", &opts).is_empty(), "layered TIFF, {xmp:?}");
+    }
+}
+
+/// A `.pcraft` file from a version that kept the records of a PSD without reading them.
+#[test]
+fn an_older_pcraft_gets_its_points_from_the_kept_records() {
+    let mut old = doc(ColorMode::Rgb);
+    old.color_samplers.clear();
+    old.metadata.psd_resources.push((COLOR_SAMPLERS_OLD, String::new(), Arc::new(to_legacy_bytes(&POINTS[..1]))));
+    old.metadata.psd_resources.push((COLOR_SAMPLERS, String::new(), Arc::new(to_bytes(&POINTS))));
+    let bytes = export(&old, "s.pcraft", &ExportOptions::default()).unwrap().bytes;
+    let mut d = import("s.pcraft", &bytes).unwrap().document;
+    assert_eq!(d.color_samplers, POINTS);
+    d.color_samplers.clear();
+    assert!(reopened(&d, "psd", &ExportOptions::default()).is_empty(), "cleared points stay cleared");
 }
 
 /// What a PSD holding `resources` opens with, and the warnings.

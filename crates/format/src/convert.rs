@@ -864,6 +864,9 @@ impl Loader<'_> {
             from_artboard: Vec::new(),
         };
         doc.set_color_samplers(m.color_samplers.iter().copied());
+        if m.color_samplers.is_empty() {
+            adopt_color_sampler_records(&mut doc);
+        }
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,
         // are dropped (Color Table then maps by nearest colour) rather than failing the open.
@@ -877,6 +880,20 @@ impl Loader<'_> {
 
     fn channel(&mut self, c: &ChannelM) -> Result<AlphaChannel> {
         Ok(AlphaChannel { name: c.name.clone(), surface: self.surface(&c.surface)?, spot: c.spot, color: c.color, opacity: c.opacity, indicates: c.indicates })
+    }
+}
+
+/// Older versions kept a PSD's Color Sampler records (1073 and the legacy 1038) as unmodelled
+/// resources. Those that can be read become the document's points, as when a PSD opens, so that
+/// cleared points do not come back with the next PSD save. Unreadable ones stay.
+fn adopt_color_sampler_records(doc: &mut Document) {
+    use craft_psd::color_samplers::{COLOR_SAMPLERS, COLOR_SAMPLERS_OLD, parse};
+    let ids = [COLOR_SAMPLERS, COLOR_SAMPLERS_OLD];
+    let kept = &doc.metadata.psd_resources;
+    let points = ids.iter().flat_map(|id| kept.iter().filter(move |r| r.0 == *id)).find_map(|(_, _, data)| parse(data).ok());
+    if let Some(points) = points {
+        doc.set_color_samplers(points);
+        doc.metadata.psd_resources.retain(|(id, ..)| !ids.contains(id));
     }
 }
 

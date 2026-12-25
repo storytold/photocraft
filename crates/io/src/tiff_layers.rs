@@ -449,7 +449,15 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     // The profile and XMP are written as TIFF tags, not as resources. EXIF stays a resource
     // (1058), which the PSD importer reads back unchanged; a block rebuilt from the TIFF's own
     // Exif directory keeps only the Exif, GPS and descriptive tags.
-    let mut resources: Vec<ImageResource> = file.resources.iter().filter(|r| !matches!(r.id, ids::ICC_PROFILE | ids::XMP)).cloned().collect();
+    // As in a flat TIFF, a file saved without all of its metadata (Export As) gets no Color
+    // Sampler records, neither the document's points nor ones nobody could read.
+    let samplers = opts.xmp == crate::XmpEmbed::All;
+    let mut resources: Vec<ImageResource> = file
+        .resources
+        .iter()
+        .filter(|r| !matches!(r.id, ids::ICC_PROFILE | ids::XMP) && (samplers || !crate::color_samplers::IDS.contains(&r.id)))
+        .cloned()
+        .collect();
 
     let fmt = doc.pixel_format();
     let cc = fmt.mode.color_channels();
