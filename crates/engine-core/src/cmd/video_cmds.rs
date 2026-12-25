@@ -398,6 +398,10 @@ fn tiff_page_error(display: &std::path::Path, name: &str, page: usize, error: ph
 /// directory of images (sorted = an image sequence). Each becomes a full raster frame in the
 /// document's format.
 fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft_io::ImportOptions) -> Result<Footage> {
+    load_frames_for(path, fmt, opts, false)
+}
+
+fn load_frames_for(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft_io::ImportOptions, replacing: bool) -> Result<Footage> {
     let p = std::path::Path::new(path);
     let is_img = |f: &std::path::Path| {
         matches!(
@@ -442,7 +446,8 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         let bytes = crate::allocation::read_file_within(f, max_footage_bytes).map_err(|e| EngineError::Other(format!("read `{}`: {e}", f.display())))?;
         let name = f.to_string_lossy();
         // A GIF (a still one is its only frame) or an animated WebP brings every frame.
-        let animation = match photocraft_formats::detect(&name, &bytes) {
+        let format = photocraft_formats::detect(&name, &bytes);
+        let animation = match format {
             Some(photocraft_formats::Format::Gif) => Some(photocraft_io::import_gif_frames as ImportFrames),
             Some(photocraft_formats::Format::WebP) if photocraft_codecs::webp_is_animated(&bytes) => Some(photocraft_io::import_webp_frames as ImportFrames),
             _ => None,
@@ -473,7 +478,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         }
         // A multi-page TIFF: every full-resolution page of the main chain, in order, as the
         // GIF's frames are (#6379). Thumbnails, reduced-resolution copies and masks are left out.
-        if photocraft_formats::detect(&name, &bytes) == Some(photocraft_formats::Format::Tiff) {
+        if format == Some(photocraft_formats::Format::Tiff) {
             let (pages, complete) = tiff_pages(&bytes);
             if pages.len() > 1 {
                 // A damaged or looping page chain, or one past the 10,000-directory limit, lists
@@ -500,6 +505,15 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
             }
         }
         let mut doc = crate::file_cmds::import_with_options(&name, &bytes, opts)?;
+        // Animations and multi-page TIFFs were handled above. A folder is already a
+        // sequence, and single-frame GIFs and WebPs remain valid footage.
+        if replacing
+            && f == p
+            && format != Some(photocraft_formats::Format::WebP)
+            && !p.file_stem().is_some_and(|stem| stem.as_encoded_bytes().iter().any(u8::is_ascii_digit))
+        {
+            return Err(EngineError::Other(format!("Cannot replace footage: `{path}` is not part of a numbered series.")));
+        }
         // A Targa's alpha opens as a channel (as in Photoshop); a frame's alpha is transparency.
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
@@ -556,7 +570,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { frames, warnings, .. } = load_frames_for(&path, fmt, &footage_import_options(s), true)?;
     let mut out = edit_video(s, "Replace Footage", move |v, _| {
         v.original_frames = Some(frames.clone());
         v.frames = frames;
@@ -983,3 +997,6 @@ mod render_video_alpha_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_enabled_tests.rs"]
 mod render_video_enabled_tests;
+
+#[cfg(test)]
+mod replace_footage_still_tests;
