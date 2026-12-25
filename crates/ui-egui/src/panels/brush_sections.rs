@@ -422,8 +422,9 @@ impl Pane<'_> {
         self.check(ui, tl!("Both Axes"), both_axes);
     }
 
-    /// The Spacing switch with its percent field (1 to 1000 %) beside it, enabled with the switch.
-    fn spacing(&mut self, ui: &mut Ui, b: &mut BrushSettings, reset: f32) {
+    /// The Spacing switch with its percent field (1 to 1000 %) beside it, enabled with the switch. `alert`: a value typed
+    /// past the range takes the closest one and asks for the range alert, as the bristle and airbrush pages' rows do.
+    fn spacing(&mut self, ui: &mut Ui, b: &mut BrushSettings, reset: f32, alert: bool) {
         Row::new().show(ui, |ui, _| {
             self.check(ui, tl!("Spacing"), &mut b.spacing_enabled);
             let s = Shown::percent(1.0, 1000.0);
@@ -435,6 +436,9 @@ impl Pane<'_> {
                 .unit_kind(UnitKind::Percent)
                 .enabled(b.spacing_enabled);
             let edit = self.tip_field(field).show(ui);
+            if alert {
+                self.out.out_of_range = edit.out_of_range.clone().or(self.out.out_of_range.take());
+            }
             if self.out.note(&edit) {
                 b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
             }
@@ -504,12 +508,12 @@ impl Pane<'_> {
         self.size(ui, &mut b.size, f64::from(b.tip.max_size()), &b.tip.clone());
         if let Some(bristles) = b.tip.bristles().copied() {
             self.bristles(ui, b, bristles);
-            self.spacing(ui, b, d.spacing);
+            self.spacing(ui, b, d.spacing, true);
             return;
         }
         if let Some(spray) = b.tip.airbrush().copied() {
             self.airbrush(ui, b, spray);
-            self.spacing(ui, b, d.spacing);
+            self.spacing(ui, b, d.spacing, true);
             return;
         }
         Row::new().show(ui, |ui, _| {
@@ -526,7 +530,7 @@ impl Pane<'_> {
             b.roundness = tip.roundness as f32;
         }
         self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
-        self.spacing(ui, b, d.spacing);
+        self.spacing(ui, b, d.spacing, false);
     }
 
     fn shape_dynamics(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {

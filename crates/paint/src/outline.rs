@@ -26,8 +26,10 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
     if !b.size.is_finite() || b.size <= 0.0 || !b.angle.is_finite() || !b.roundness.is_finite() {
         return None;
     }
-    let ro = effective_roundness(b);
-    let (sn, cs) = b.angle.to_radians().sin_cos();
+    // An airbrush tip paints round and upright whatever the brush stores ([`BrushSettings::bounded_for_render`]).
+    let airbrush = b.tip.airbrush().is_some();
+    let ro = if airbrush { 1.0 } else { effective_roundness(b) };
+    let (sn, cs) = if airbrush { (0.0, 1.0) } else { b.angle.to_radians().sin_cos() };
     let (fx, fy) = (if b.flip_x { -1.0 } else { 1.0 }, if b.flip_y { -1.0 } else { 1.0 });
     match &*b.tip {
         TipShape::Round | TipShape::Airbrush(_) => {
@@ -450,6 +452,16 @@ mod tests {
             let full = tip_outline(&b, true).expect("a rotated round tip traces");
             assert!((max_radius(&normal) - crate::half_coverage_radius(1.0, hardness)).abs() < 1e-4, "hardness {hardness}");
             assert!((max_radius(&full) - 1.0).abs() < 1e-4, "hardness {hardness}");
+        }
+    }
+
+    /// An airbrush tip paints round and upright, so its cursor ignores a stored Angle and Roundness.
+    #[test]
+    fn airbrush_outline_ignores_stored_angle_and_roundness() {
+        let neutral = BrushSettings { size: 40.0, tip: TipShape::Airbrush(Default::default()).into(), ..Default::default() };
+        let odd = BrushSettings { angle: 45.0, roundness: 0.2, flip_x: true, ..neutral.clone() };
+        for full in [false, true] {
+            assert_eq!(tip_outline(&odd, full), tip_outline(&neutral, full), "full {full}");
         }
     }
 

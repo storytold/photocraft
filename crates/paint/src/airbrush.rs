@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::rng::{hash2, rand01, stream};
 use crate::{Dab, StrokePoint, TipProfile};
 
+/// Smallest diameter of an airbrush tip, in pixels.
+pub const MIN_AIRBRUSH_SIZE: f32 = 1.0;
 /// Largest diameter of an airbrush tip, in pixels.
 pub const MAX_AIRBRUSH_SIZE: f32 = 300.0;
 

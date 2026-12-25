@@ -516,17 +516,27 @@ fn bitmaps(b: &BrushSettings) -> [Option<Bitmap<'_>>; 3] {
     [tip(&b.tip), tip(&b.dual_brush.tip), texture]
 }
 
-/// A copy of `b` without its bitmaps (stored as tip files): no bitmap is cloned.
+/// Whether the tip is a bitmap the store keeps as a tip file, as [`bitmaps`] lists it.
+fn tip_bitmap(t: &TipShape) -> bool {
+    matches!(t, TipShape::Sampled(_) | TipShape::Stored(_))
+}
+
+/// A copy of `b` without its bitmaps (stored as tip files): no bitmap is cloned. A computed tip
+/// (bristle, airbrush) has no bitmap and stays in the copy, as it is the only place it is saved.
 fn settings_only(b: &mut BrushSettings) -> BrushSettings {
-    let tip = std::mem::take(&mut b.tip);
-    let dual = std::mem::take(&mut b.dual_brush.tip);
+    let tip = tip_bitmap(&b.tip).then(|| std::mem::take(&mut b.tip));
+    let dual = tip_bitmap(&b.dual_brush.tip).then(|| std::mem::take(&mut b.dual_brush.tip));
     let texture = match b.texture.pattern {
         Pattern::Procedural { .. } => None,
         _ => Some(std::mem::take(&mut b.texture.pattern)),
     };
     let out = b.clone();
-    b.tip = tip;
-    b.dual_brush.tip = dual;
+    if let Some(t) = tip {
+        b.tip = t;
+    }
+    if let Some(t) = dual {
+        b.dual_brush.tip = t;
+    }
     if let Some(t) = texture {
         b.texture.pattern = t;
     }

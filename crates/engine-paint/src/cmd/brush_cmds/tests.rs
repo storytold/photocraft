@@ -2298,3 +2298,20 @@ fn bristle_and_airbrush_tips_are_set_by_command_within_their_ranges() {
     assert_eq!(s.tools.brush.hardness, 0.01);
     assert!(s.execute("tools.setBrush", json!({"dualBrush": {"tip": {"airbrush": {}}}})).is_err());
 }
+
+/// #28361: capping or raising the size to what an airbrush tip takes keeps a Dual Brush size the call sets, and a nested
+/// `brush` that caps the size does not cap one a later patch of the same call keeps.
+#[test]
+fn an_airbrush_tip_takes_sizes_from_one_to_three_hundred_and_keeps_an_explicit_dual_size() {
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"size": 1000, "tip": {"airbrush": {}}, "dualBrush": {"enabled": true, "size": 9}})).unwrap();
+    assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (300.0, 9.0));
+    // A call without a dual size keeps the Dual Brush at its relative size.
+    s.execute("tools.setBrush", json!({"size": 100, "dualBrush": {"size": 50}})).unwrap();
+    s.execute("tools.setBrush", json!({"size": 0.5})).unwrap();
+    assert_eq!(s.tools.brush.size, 1.0, "an airbrush tip is at least 1 px");
+    assert!(s.tools.brush.dual_brush.size > 0.0 && s.tools.brush.dual_brush.size < 50.0);
+    // The final tip decides the size: a round tip keeps the 1000 px the nested patch set.
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000, "tip": {"airbrush": {}}}, "tip": "round"})).unwrap();
+    assert_eq!(s.tools.brush.size, 1000.0);
+}

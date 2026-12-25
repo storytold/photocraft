@@ -160,8 +160,31 @@ fn merge(base: &mut Value, patch: &Value) {
     }
 }
 
+/// Whether `patch` sets the Dual Brush's size itself, so a cap on the main tip must not rescale it.
+fn sets_dual_size(patch: &Value) -> bool {
+    patch.get("dualBrush").and_then(|d| d.get("size")).is_some()
+}
+
+/// Brings a bristle or airbrush tip to the values it takes ([`BrushSettings::fit_to_tip`]); an explicit Dual Brush
+/// size (`keep_dual`) is kept when that caps the main size, as the patch asked for exactly that diameter.
+fn fit_keeping_dual(b: &mut BrushSettings, keep_dual: bool) {
+    let dual = b.dual_brush.size;
+    b.fit_to_tip();
+    if keep_dual {
+        b.dual_brush.size = dual;
+    }
+}
+
 /// Apply a JSON brush patch onto a brush.
 pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<BrushSettings> {
+    let mut out = merge_patch(base, patch, cmd)?;
+    fit_keeping_dual(&mut out, sets_dual_size(patch));
+    Ok(out)
+}
+
+/// [`merge_brush`] without the final fit to the tip: for a call that merges more than one patch and fits once, after
+/// the last, so an earlier tip does not cap a size a later patch keeps.
+fn merge_patch(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<BrushSettings> {
     // Bitmaps the patch doesn't touch (sampled tips, pattern tiles: up to megabytes of base64) skip
     // the JSON round trip, so a Brush Settings slider on an imported tip stays cheap.
     let touches = |path: &[&str]| {
@@ -209,7 +232,6 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
         out.size = base.size;
         out.resize_with_dual_brush(new_size);
     }
-    out.fit_to_tip();
     Ok(out)
 }
 
@@ -2354,14 +2376,17 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
             o.remove(k);
         }
         if let Some(inner) = o.remove("brush") {
-            let tmp = merge_brush(&b, &inner, cmd)?;
+            let tmp = merge_patch(&b, &inner, cmd)?;
             // Before the second merge: a non-finite value would serialise as `null` there and be
             // reported as a type error instead of naming the value (#977).
             validate_brush(&tmp, cmd)?;
             b = tmp;
         }
     }
-    b = merge_brush(&b, &patch, cmd)?;
+    b = merge_patch(&b, &patch, cmd)?;
+    // Once, for the final tip: the nested `brush` merge above must not cap a size the top-level patch keeps (a later
+    // round tip takes up to 5000 px), nor rescale a Dual Brush size either patch sets.
+    fit_keeping_dual(&mut b, sets_dual_size(&patch) || p.get("brush").is_some_and(sets_dual_size));
     validate_brush(&b, cmd)?;
     // The painting tools' Opacity takes 1-100 %, as in Photoshop: a 0 % brush paints nothing (#11812).
     // The on-canvas HUD opacity drag is allowed to reach 0 % (#17618).

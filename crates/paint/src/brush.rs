@@ -11,7 +11,7 @@ use craft_tracked::Tracked;
 use photocraft_color::BlendMode;
 use serde::{Deserialize, Serialize};
 
-use crate::airbrush::{AirbrushTip, MAX_AIRBRUSH_SIZE};
+use crate::airbrush::{AirbrushTip, MAX_AIRBRUSH_SIZE, MIN_AIRBRUSH_SIZE};
 use crate::bristle::{BristleTip, MAX_BRISTLE_SIZE};
 use crate::curve::ResponseCurve;
 use crate::mixer::MixerSettings;
@@ -176,6 +176,13 @@ impl TipShape {
         match self {
             TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) => true,
             TipShape::Bristle(_) | TipShape::Airbrush(_) => false,
+        }
+    }
+    /// The smallest diameter the tip takes, in pixels: 1 for an airbrush tip, the brush's own 0.5 for the others.
+    pub fn min_size(&self) -> f32 {
+        match self {
+            TipShape::Airbrush(_) => MIN_AIRBRUSH_SIZE,
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) | TipShape::Bristle(_) => 0.5,
         }
     }
     /// The largest diameter the tip takes, in pixels.
@@ -871,7 +878,7 @@ impl BrushSettings {
         self.size = new_size;
     }
 
-    /// Brings a bristle or airbrush tip's size and settings to the closest values it takes. A size no brush takes is left for the
+    /// Brings a bristle or airbrush tip's size and settings to the closest values it takes (an airbrush tip's size is 1 to 300 px). A size no brush takes is left for the
     /// caller to refuse; other tips are unchanged.
     pub fn fit_to_tip(&mut self) {
         let fitted = match &*self.tip {
@@ -890,6 +897,11 @@ impl BrushSettings {
         let max = self.tip.max_size();
         if self.size > max && self.size <= MAX_BRUSH_SIZE {
             self.resize_with_dual_brush(max);
+        }
+        // A size no brush takes (under 0.5 px, not a number) stays for the caller to refuse.
+        let min = self.tip.min_size();
+        if self.size.is_finite() && self.size >= 0.5 && self.size < min {
+            self.resize_with_dual_brush(min);
         }
     }
 

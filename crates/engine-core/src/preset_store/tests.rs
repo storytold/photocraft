@@ -220,6 +220,30 @@ fn group_with_sampled_8_and_16_bit_tips_round_trips() {
     assert_eq!(DirBackend::new(&dir.0).list().unwrap(), before);
 }
 
+/// A computed tip has no bitmap file: the group file is where it is saved, so it comes back as it was.
+#[test]
+fn computed_tips_survive_a_restart() {
+    let dir = TempDir::new("computed-tips");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let computed = |name: &str, tip: TipShape| {
+        let brush = BrushSettings { size: 42.0, tip: tip.into(), ..Default::default() };
+        BrushPreset { name: name.into(), brush, builtin: false, group: "Computed".into(), folder: Vec::new(), captures: Default::default() }
+    };
+    let airbrush = computed("Spray", TipShape::Airbrush(photocraft_paint::AirbrushTip { distortion: 0.37, ..Default::default() }));
+    let mut bristle = computed("Hairs", TipShape::Bristle(Default::default()));
+    bristle.brush.dual_brush.tip = TipShape::Bristle(Default::default());
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([airbrush, bristle]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(user(&s).iter().all(|p| !matches!(&*p.brush.tip, TipShape::Round)));
+
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(user(&t), user(&s));
+    assert!(matches!(&*user(&t)[0].brush.tip, TipShape::Airbrush(_)));
+}
+
 #[test]
 fn startup_with_many_groups_loads_them_all() {
     let dir = TempDir::new("many");
