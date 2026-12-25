@@ -167,7 +167,7 @@ pub struct DocState {
     /// [`Self::former_background`]: the Art History Brush (not measured) still finds that layer
     /// under its old id in a source from before the step, as before #12621. Kept for the session only.
     pub(crate) layer_from_background: Option<LayerId>,
-    /// The id each layer Layer > New > Layer from Background converted had as the Background, for every such
+    /// The first id each layer Layer > New > Layer from Background converted had as the Background, for every such
     /// conversion of the session, not only the latest one ([`Self::id_as_background`]). Kept for the session only.
     pub(crate) ids_as_background: std::collections::HashMap<LayerId, LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
@@ -207,6 +207,7 @@ impl DocState {
     /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
     /// id (#12621), whether or not another layer holds the old id now. It is kept for every such conversion,
     /// so a layer converted earlier keeps it after a later Background from Layer and Layer from Background.
+    /// A layer converted again under the id an earlier conversion gave it goes back to the first one.
     pub fn id_as_background(&self, id: LayerId) -> Option<LayerId> {
         self.ids_as_background.get(&id).copied()
     }

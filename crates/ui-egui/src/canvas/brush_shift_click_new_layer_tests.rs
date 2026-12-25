@@ -137,4 +137,15 @@ fn an_earlier_converted_background_keeps_the_start_point_after_a_later_conversio
     assert!(preview(&app).is_some(), "the latest converted layer keeps the start point");
     app.run("layer.select", json!({"layer": first.0})).unwrap();
     assert!(preview(&app).is_some(), "the first converted layer keeps the start point after the second conversion");
+
+    // Another layer takes the old Background id and keeps it as a normal layer, so the first converted layer becomes the
+    // Background under its own new id. Converting it again still leads back to the id it was painted under.
+    app.run("layer.select", json!({"layer": second.0})).unwrap();
+    app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
+    app.run("layer.setProps", json!({"layer": background.0, "opacity": 0.5})).unwrap();
+    app.run("layer.select", json!({"layer": first.0})).unwrap();
+    app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.background().unwrap().id, first);
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    assert!(preview(&app).is_some(), "a layer converted twice keeps the start point");
 }

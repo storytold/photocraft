@@ -599,7 +599,9 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(st) = s.active_mut() {
         st.former_background = Some(old_id);
         st.layer_from_background = Some(id);
-        st.ids_as_background.insert(id, old_id);
+        // A Background that is itself a converted layer passes on the id it had first (#32202).
+        let first_id = st.id_as_background(old_id).unwrap_or(old_id);
+        st.ids_as_background.insert(id, first_id);
     }
     Ok(json!({"layer": id.0}))
 }
