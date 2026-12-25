@@ -1,7 +1,8 @@
 //! #28285: Load Default Type Styles and saved styles whose names the document already has.
 
+use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
 use photocraft_doc::text_styles::{BASIC_PARAGRAPH, CharacterStyleDef, NO_CHARACTER_STYLE, ParagraphStyleDef};
-use photocraft_doc::{LayerContent, LayerId, TextStyles};
+use photocraft_doc::{LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -17,10 +18,12 @@ fn para_def(id: u32, name: &str, indent: f32) -> ParagraphStyleDef {
     ParagraphStyleDef { id, name: name.into(), para_attrs, ..Default::default() }
 }
 
-/// The saved set has "Big", "New", "Head" and "Fresh"; the document has "Big" and "Head", which its text uses.
+/// The saved set has "Big", "New", "Head" and "Fresh"; the document has "Big" and "Head", which the text of the
+/// returned layer uses. A second type layer, as read from a file, uses no style.
 fn session() -> (Session, LayerId) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let imported = LayerId(s.execute("type.create", json!({"text": "Def", "x": 10, "y": 90})).unwrap()["layer"].as_u64().unwrap());
     let layer = LayerId(s.execute("type.create", json!({"text": "Abc", "x": 10, "y": 60})).unwrap()["layer"].as_u64().unwrap());
     s.default_type_styles = TextStyles {
         // The two implicit names never count.
@@ -31,6 +34,10 @@ fn session() -> (Session, LayerId) {
     s.edit("styles", |doc, _| {
         doc.text_styles.character = vec![char_def(5, "Big", 20.0), char_def(6, NO_CHARACTER_STYLE, 7.0)];
         doc.text_styles.paragraph = vec![para_def(8, "Head", 10.0), para_def(9, BASIC_PARAGRAPH, 7.0)];
+        let LayerContent::Text(t) = &mut doc.layer_mut(imported).unwrap().content else { panic!("type") };
+        // The file's paragraph run covers the closing paragraph mark too.
+        t.paragraphs = vec![ParagraphRun { len: t.text.len() + 1, style: ParagraphStyle::default() }];
+        t.cache_from_file = Some(true);
         let LayerContent::Text(t) = &mut doc.layer_mut(layer).unwrap().content else { panic!("type") };
         for run in &mut t.runs {
             (run.style.style_sheet, run.style.size_pt) = (Some(5), 20.0);
@@ -48,6 +55,13 @@ fn session() -> (Session, LayerId) {
 fn look(s: &Session, layer: LayerId) -> (f32, f32) {
     let LayerContent::Text(t) = &s.active().unwrap().doc.layer(layer).unwrap().content else { panic!("type") };
     (t.char_runs()[0].style.size_pt, t.paragraph_runs()[0].style.start_indent_pt)
+}
+
+/// The type layer that uses none of the styles.
+fn imported(s: &Session) -> TextLayer {
+    let doc = &s.active().unwrap().doc;
+    let texts = doc.walk().into_iter().filter_map(|(_, _, l)| if let LayerContent::Text(t) = &l.content { Some(t) } else { None });
+    texts.into_iter().find(|t| t.text == "Def").unwrap().clone()
 }
 
 fn has(s: &Session, name: &str) -> bool {
@@ -70,11 +84,12 @@ fn each_kind_follows_its_own_answer() {
     ] {
         let what = format!("{paragraph}, {character}");
         let (mut s, layer) = session();
-        let before = past(&s);
+        let (before, unrelated) = (past(&s), imported(&s));
         // A caller's coalesce key does not join the two states.
         let r = s.execute(LOAD, json!({"paragraph": paragraph, "character": character, "coalesce": "k"})).unwrap();
         assert_eq!(look(&s, layer), expected, "{what}: {r}");
         assert_eq!((past(&s) - before, has(&s, "Fresh"), has(&s, "New")), (states, fresh, new), "{what}: {r}");
+        assert!(imported(&s) == unrelated, "{what}: text that uses none of the styles keeps its pixels and runs");
         for _ in 0..states {
             assert!(s.undo());
         }
@@ -110,7 +125,9 @@ fn a_replace_that_cannot_be_drawn_changes_nothing() {
     let (mut s, _) = session();
     s.default_type_styles.character[0] = char_def(1, "Big", 1e8);
     let (doc, states) = (s.active().unwrap().doc.clone(), past(&s));
-    let refused = s.execute(LOAD, json!({"paragraph": "replace", "character": "replace"}));
+    let answers = json!({"paragraph": "replace", "character": "replace"});
+    assert!(!crate::type_extra_cmds::default_styles_load_replaces(&s, &answers), "an open type mask must not end for it");
+    let refused = s.execute(LOAD, answers);
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!((&s.active().unwrap().doc, past(&s)), (&doc, states));
 }

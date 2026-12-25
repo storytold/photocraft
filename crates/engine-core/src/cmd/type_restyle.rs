@@ -24,9 +24,11 @@ pub struct Op {
 }
 
 /// Re-resolves every run and paragraph of `t` against `new` (keeping overrides made against
-/// `old`), applying `op` to bytes `a..b`. Returns whether anything changed.
+/// `old`), applying `op` to bytes `a..b`. Returns whether any style changed; if not, `t` stays exactly as it was: the
+/// runs a file stored can be cut differently and cover the closing paragraph mark, which is no change of its look.
 fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> bool {
-    let before = (t.runs.clone(), t.paragraphs.clone());
+    let stored = (t.runs.clone(), t.paragraphs.clone());
+    let before = styled_runs(t);
     let text = t.text.clone();
     let (a, b) = range.unwrap_or((0, text.len()));
     let whole = range.is_none();
@@ -100,8 +102,25 @@ fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<
     }
     t.runs = runs.into_iter().map(|(len, style)| TextRun { len, style }).collect();
     t.paragraphs = pruns.into_iter().map(|(len, style)| ParagraphRun { len, style }).collect();
+    if styled_runs(t) == before {
+        (t.runs, t.paragraphs) = stored;
+        return false;
+    }
     t.sync_summary();
-    (t.runs.clone(), t.paragraphs.clone()) != before
+    true
+}
+
+/// The runs of `t` over exactly its text, neighbours of one style joined.
+fn styled_runs(t: &TextLayer) -> (Vec<TextRun>, Vec<ParagraphRun>) {
+    let (mut runs, mut paragraphs) = (t.char_runs(), t.paragraph_runs());
+    runs.dedup_by(|b, a| a.style == b.style && add_len(&mut a.len, b.len));
+    paragraphs.dedup_by(|b, a| a.style == b.style && add_len(&mut a.len, b.len));
+    (runs, paragraphs)
+}
+
+fn add_len(len: &mut usize, more: usize) -> bool {
+    *len += more;
+    true
 }
 
 /// Replaces the styles of `doc` with `new` and re-renders every type layer that looks different then, applying `op` to

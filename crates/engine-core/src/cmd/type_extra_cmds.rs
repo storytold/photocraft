@@ -1845,11 +1845,29 @@ pub fn default_style_counts(s: &Session) -> Result<DefaultStyleCounts> {
 }
 
 /// Whether Load Default Type Styles with the parameters `p` replaces styles of the active document, and so records
-/// history. A load that is refused, or whose Replace meets no existing name, does not.
+/// history. A load that is refused, also for text it would make too large to draw, or whose Replace meets no existing
+/// name, does not.
 pub fn default_styles_load_replaces(s: &Session, p: &Value) -> bool {
     let (Ok(paragraph), Ok(character), Ok(n)) = (clash_choice(p, "paragraph"), clash_choice(p, "character"), default_style_counts(s)) else { return false };
-    let asked = [(paragraph, n.paragraph), (character, n.character)].into_iter().filter(|(_, n)| n.existing > 0);
-    asked.clone().all(|(choice, _)| choice.is_some()) && asked.clone().any(|(choice, _)| choice == Some(Clash::Replace))
+    let asks = |choice: Option<Clash>, n: StyleCounts| n.existing > 0 && choice.is_none();
+    let replaces = |choice: Option<Clash>, n: StyleCounts| n.existing > 0 && choice == Some(Clash::Replace);
+    let (replace_paragraph, replace_character) = (replaces(paragraph, n.paragraph), replaces(character, n.character));
+    !asks(paragraph, n.paragraph)
+        && !asks(character, n.character)
+        && (replace_paragraph || replace_character)
+        && s.active().is_some_and(|st| try_replace(&st.doc, &s.default_type_styles, replace_paragraph, replace_character).is_ok())
+}
+
+/// Replaces on a copy of `doc`: an error when text would get too large to draw.
+fn try_replace(doc: &Document, saved: &TextStyles, paragraph: bool, character: bool) -> Result<()> {
+    let mut tried = Document::clone(doc);
+    if paragraph {
+        replace_paragraph_styles(&mut tried, saved)?;
+    }
+    if character {
+        replace_character_styles(&mut tried, saved)?;
+    }
+    Ok(())
 }
 
 fn count_styles(saved: &TextStyles, own: &TextStyles) -> DefaultStyleCounts {
@@ -1931,14 +1949,8 @@ fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (replace_paragraph, replace_character) = (paragraph == Some(Clash::Replace), character == Some(Clash::Replace));
     if replace_paragraph || replace_character {
-        // Tried on a copy first: text the saved styles make too large to draw refuses the load before anything changes.
-        let mut tried = Document::clone(doc);
-        if replace_paragraph {
-            replace_paragraph_styles(&mut tried, &saved)?;
-        }
-        if replace_character {
-            replace_character_styles(&mut tried, &saved)?;
-        }
+        // Tried first: text the saved styles make too large to draw refuses the load before anything changes.
+        try_replace(doc, &saved, replace_paragraph, replace_character)?;
         // Each kind is a history state of its own, whatever key the caller gave the command.
         s.coalesce_request = None;
     }
