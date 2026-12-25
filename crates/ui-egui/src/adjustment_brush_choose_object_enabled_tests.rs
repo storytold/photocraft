@@ -69,5 +69,7 @@ fn a_stroke_without_a_layer_makes_one_on_top() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layers.len(), layers + 1, "{}", app.ui.status);
     assert_eq!(st.active_layer, st.doc.layers.last().map(|layer| layer.id));
+    let mask = &st.doc.layers.last().unwrap().mask.as_ref().unwrap().surface;
+    assert!(mask.sample_channel(80, 80, 0) > mask.sample_channel(2, 2, 0), "a dab where the stroke was, not an object");
     assert!(!app.ui.tool_options.adjustment_brush_choose_object, "the mode ended with the selection");
 }
