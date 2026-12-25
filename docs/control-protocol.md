@@ -776,8 +776,10 @@ earlier save is undone when the photo is next opened, but only where that save a
 the same file, empty or holding a start of the new bytes that is not complete XML. Otherwise the file stays as it is,
 both versions are kept, and a notice says where they are. Auto's settings are only put in a new sidecar. No sidecar is
 created beside a DNG, and none is written for a control or MCP request. Done keeps the dialog open when an edit, rating
-or label can't be saved. A file that is not the one the dialog opened when it is checked,
-just before the move, stays where it is, and nothing is written beside it.
+or label can't be saved. A failed move to the trash alone does not keep it open: the marked raw's changes are saved,
+the raw closes and the reply names it in `notTrashed`. A file that is not the one the dialog opened when it is checked,
+just before the move, stays where it is, and nothing is written beside it, whether the raw is marked or not. The check
+and the move are not one step: a file put in its place between them may be moved to the trash, where it can be put back.
 Done, Open and Cancel act only on the photos the dialog shows; a raw that arrives after it opened waits for the next
 dialog. Open first saves every changed raw of the filmstrip, selected or not, then opens exactly the selected ones; it is
 refused, and the dialog stays, when a save fails or a change can't be kept; with Ignore XMP Sidecars on, that includes
