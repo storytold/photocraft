@@ -363,6 +363,7 @@ impl LiveMixer {
             points: self.points,
             surface,
             bounds,
+            truncated: false,
             mixer: Some((self.original_state, after)),
         });
         Ok(params)

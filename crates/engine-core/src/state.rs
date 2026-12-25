@@ -342,6 +342,8 @@ pub struct LiveCommit {
     pub points: Vec<StrokePoint>,
     pub surface: Surface,
     pub bounds: Rect,
+    /// True when the dab scheduler dropped dabs because the stroke hit its step budget (#26103).
+    pub truncated: bool,
 }
 
 impl LiveCommit {

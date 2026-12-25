@@ -163,6 +163,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
         }
+        if matches!(id, "paint.dodge" | "paint.burn" | "paint.sponge" | "paint.blur" | "paint.sharpen" | "paint.smudge")
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Stroke cut short"));
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {
