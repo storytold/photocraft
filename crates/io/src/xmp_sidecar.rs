@@ -337,6 +337,11 @@ pub fn recover(sidecar: &Path, backups: &Path) -> io::Result<()> {
 fn settle(sidecar: &Path, destination: &Destination) -> io::Result<()> {
     // Everything is decided under the claim, so a write that is still running keeps its backup.
     let _claim = destination.claim()?;
+    settle_claimed(sidecar, destination)
+}
+
+/// [`settle`] for a caller that holds the claim.
+fn settle_claimed(sidecar: &Path, destination: &Destination) -> io::Result<()> {
     match open_locked(sidecar) {
         Ok(mut file) => reconcile(&mut file, destination),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -370,25 +375,32 @@ pub struct Unsettled {
 /// them is a sidecar that is no longer where it was: one whose folder was renamed or moved on its
 /// volume is settled when it is next opened, as the same file. An error when the folder can't be listed.
 pub fn recover_all(backups: &Path) -> io::Result<Vec<Unsettled>> {
+    recover_all_at(backups, |_| {})
+}
+
+/// [`recover_all`], telling `read` of each record once it has been read and its claim is not taken yet: a test puts
+/// another record there.
+fn recover_all_at(backups: &Path, mut read: impl FnMut(&Path)) -> io::Result<Vec<Unsettled>> {
     let mut left = Vec::new();
     for backup in backups_in(backups)? {
-        let record = match read_record(&backup) {
-            Ok(Some(record)) => record,
+        let destination = match read_record(&backup) {
+            Ok(Some(record)) => Destination::of(&backup, &record),
             Ok(None) => continue,
             Err(error) => {
                 left.push(Unsettled { sidecar: None, backup, error });
                 continue;
             }
         };
-        let destination = Destination::of(&backup, &record);
-        // A write that is still running, here or in another window of the app, is not an interrupted one.
-        if destination.as_ref().is_some_and(|destination| destination.claim().is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)) {
-            continue;
-        }
-        let (sidecar, outcome) = match destination.as_ref().map(|destination| (destination, destination.decode(&record))) {
-            Some((destination, Some(Record::Committed))) => (None, retire(destination, &record)),
-            Some((destination, Some(Record::Pending { sidecar, .. }))) => (Some(sidecar.to_string()), settle(Path::new(sidecar), destination)),
-            _ => (None, Err(io::Error::new(io::ErrorKind::InvalidData, format!("{DAMAGED}: {}", backup.display())))),
+        read(&backup);
+        let mut sidecar = None;
+        let outcome = match &destination {
+            Some(destination) => match destination.claim() {
+                Ok(_claim) => settle_record(destination, &mut sidecar),
+                // A write that is still running, here or in another window of the app, is not an interrupted one.
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(error) => Err(error),
+            },
+            None => Err(damaged(&backup)),
         };
         if let Err(error) = outcome {
             left.push(Unsettled { sidecar, backup, error });
@@ -397,13 +409,21 @@ pub fn recover_all(backups: &Path) -> io::Result<Vec<Unsettled>> {
     Ok(left)
 }
 
-/// Removes the record of a verified write, read as `seen` before the claim was taken. Another window of the app may
-/// have started a write since then: a record that is no longer that one is left for the write it belongs to.
-fn retire(destination: &Destination, seen: &[u8]) -> io::Result<()> {
-    let _claim = destination.claim()?;
-    match read_record(&destination.backup)? {
-        Some(now) if now.as_slice() == seen => fs::remove_file(&destination.backup),
-        _ => Ok(()),
+fn damaged(backup: &Path) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{DAMAGED}: {}", backup.display()))
+}
+
+/// Settles the record there is now, whose claim the caller holds: another window of the app may have finished the
+/// write read of before the claim was taken, or started one since. `sidecar` is given the one the record names.
+fn settle_record(destination: &Destination, sidecar: &mut Option<String>) -> io::Result<()> {
+    let Some(record) = read_record(&destination.backup)? else { return Ok(()) };
+    match destination.decode(&record) {
+        Some(Record::Committed) => fs::remove_file(&destination.backup),
+        Some(Record::Pending { sidecar: named, .. }) => {
+            *sidecar = Some(named.to_string());
+            settle_claimed(Path::new(named), destination)
+        }
+        None => Err(damaged(&destination.backup)),
     }
 }
 
@@ -502,6 +522,12 @@ fn reconcile(file: &mut File, destination: &Destination) -> io::Result<()> {
     let current = read(file)?;
     if current == intended {
         photocraft_format::atomic::sync_file(file)?;
+        if original.starts_with(intended) {
+            // Putting a longer earlier version back leaves the same when it is cut off just here: that version is
+            // nowhere but in the record, which is set aside.
+            fs::rename(backup, destination.beside(&record, "kept"))?;
+            return Ok(());
+        }
         photocraft_format::atomic_write(backup, &destination.committed())?;
         fs::remove_file(backup)?;
         return Ok(());
@@ -660,12 +686,39 @@ fn rewrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// The backup folder, made with the folders above it that are missing. Each new one is flushed into the folder it is
+/// in: without that a power loss can take the folder and the backup in it, after the sidecar was written over.
 fn create_private(dir: &Path) -> io::Result<()> {
+    create_private_with(dir, photocraft_format::atomic::sync_dir)
+}
+
+/// [`create_private`] with the flush of a folder given: a test fails it.
+fn create_private_with(dir: &Path, sync: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    let mut missing = Vec::new();
+    for folder in dir.ancestors().filter(|folder| !folder.as_os_str().is_empty()) {
+        if folder.is_dir() {
+            break;
+        }
+        missing.push(folder);
+    }
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    for folder in missing.into_iter().rev() {
+        match builder.create(folder) {
+            // Another window of the app has just made it, and may not have flushed it yet.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => {}
+            made => made?,
+        }
+        let parent = folder.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        if let Err(error) = sync(parent) {
+            // Still empty: gone, it is made and flushed again the next time instead of being taken as it is.
+            let _ = fs::remove_dir(folder);
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 const DAMAGED: &str = "its backup is damaged";

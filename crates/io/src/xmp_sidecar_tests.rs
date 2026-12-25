@@ -653,22 +653,70 @@ fn a_raw_of_the_same_name_in_another_letter_case_shares_the_sidecar() {
     assert!(!sorted("dir/IMG.dng", &listed(&["IMG.dng", "IMG.JPG", "IMG.xmp"])).shared);
 }
 
-/// Another window can start a write between the reading of a verified write's record and its removal.
+/// Another window can start a write between the reading of a verified write's record and the claim on it. When that
+/// write is cut off in its turn, it is settled in this pass, or named when it can't be.
 #[test]
-fn a_record_replaced_since_it_was_read_is_not_removed_as_the_verified_one() {
+fn a_write_started_after_its_record_was_read_is_settled_or_named() {
     let (dir, sidecar, backups) = folder("newer-record");
     let destination = Destination::new(&sidecar, &backups);
-    let seen = destination.committed();
-    fs::write(&destination.backup, &seen).unwrap();
-    let newer = pending(&sidecar, &backups, OLD, NEW);
-    retire(&destination, &seen).unwrap();
-    assert_eq!(fs::read(&destination.backup).unwrap(), newer, "the newer write keeps its record");
-    fs::write(&sidecar, &NEW[..20]).unwrap();
+    for (now, settled) in [(&NEW[..20], true), (OTHER, false)] {
+        fs::write(&sidecar, OLD).unwrap();
+        fs::write(&destination.backup, destination.committed()).unwrap();
+        let left = recover_all_at(&backups, |_| {
+            pending(&sidecar, &backups, OLD, NEW);
+            fs::write(&sidecar, now).unwrap();
+        });
+        assert_eq!(left.unwrap().len(), usize::from(!settled), "a write that is not settled is reported");
+        assert_eq!(fs::read(&sidecar).unwrap(), if settled { OLD } else { OTHER });
+        assert_eq!(destination.backup.exists(), !settled);
+    }
+    fs::write(&destination.backup, destination.committed()).unwrap();
     assert!(recover_all(&backups).unwrap().is_empty());
-    assert_eq!(fs::read(&sidecar).unwrap(), OLD, "so its cut-off write can still be undone");
-    fs::write(&destination.backup, &seen).unwrap();
-    retire(&destination, &seen).unwrap();
-    assert!(!destination.backup.exists(), "the record that was read is removed");
+    assert!(!destination.backup.exists(), "a verified write's record is removed");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Where the new version is a start of the earlier one, putting the earlier one back and being cut off can leave
+/// exactly the new version. It can't be told from a finished save, so the earlier version is kept.
+#[test]
+fn a_restore_cut_off_where_the_new_version_ends_keeps_the_earlier_one() {
+    let (dir, sidecar, backups) = folder("prefix");
+    let old = [NEW, b"<!-- a note another program keeps after the packet -->\n"].concat();
+    fs::write(&sidecar, &old).unwrap();
+    let record = pending(&sidecar, &backups, &old, NEW);
+    fs::write(&sidecar, NEW).unwrap();
+    recover(&sidecar, &backups).unwrap();
+    assert_eq!(fs::read(&sidecar).unwrap(), NEW);
+    assert!(files(&backups, ".xmpbak").is_empty(), "the next save is not held up");
+    let kept = files(&backups, ".kept");
+    assert_eq!(kept.len(), 1, "the earlier version is still in its record");
+    assert_eq!(fs::read(&kept[0]).unwrap(), record);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The folder of the backups must be on disk before a sidecar is emptied on the strength of a backup in it.
+#[test]
+fn a_new_backup_folder_is_flushed_into_the_folders_above_it() {
+    let dir = std::env::temp_dir().join(format!("photocraft-xmp-new-folder-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let backups = dir.join("app").join("sidecar-backups");
+    let synced = std::cell::RefCell::new(Vec::new());
+    let sync = |parent: &Path| {
+        synced.borrow_mut().push(parent.to_path_buf());
+        Ok(())
+    };
+    create_private_with(&backups, sync).unwrap();
+    assert!(backups.is_dir());
+    assert_eq!(*synced.borrow(), [dir.clone(), dir.join("app")]);
+    create_private_with(&backups, sync).unwrap();
+    assert_eq!(synced.borrow().len(), 2, "a folder that is there needs no flush");
+    fs::remove_dir_all(dir.join("app")).unwrap();
+    let failed = |parent: &Path| if parent == dir { Ok(()) } else { Err(io::Error::other("the disk is gone")) };
+    for _again in 0..2 {
+        assert!(create_private_with(&backups, failed).is_err(), "a folder that may not last is not used");
+        assert!(!backups.exists(), "and is made and flushed again the next time");
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
 
