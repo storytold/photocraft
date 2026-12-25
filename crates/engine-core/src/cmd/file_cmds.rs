@@ -588,12 +588,12 @@ mod place_history_names_tests;
 mod place_linked_history_names_tests;
 
 #[cfg(test)]
-#[path = "file_cmds/open_as_smart_object_tests.rs"]
-mod open_as_smart_object_tests;
-
-#[cfg(test)]
 #[path = "file_cmds/open_as_smart_object_number_tests.rs"]
 mod open_as_smart_object_number_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/open_as_smart_object_tests.rs"]
+mod open_as_smart_object_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/batch_serial_skip_failed_tests.rs"]
