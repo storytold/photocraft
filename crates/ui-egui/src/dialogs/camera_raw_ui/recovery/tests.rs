@@ -585,3 +585,44 @@ fn a_pass_writes_the_record_at_most_once_a_second() {
     frames(&mut app, 1);
     assert_eq!(recorded(&shoot), Some(1.0));
 }
+
+/// A rating, label or delete mark is put back only over the sidecar it was made over, with an edit beside it or not: the
+/// whole record stays for the next start. An edit alone has the settings it was made from to go by.
+#[test]
+fn marks_with_an_edit_are_not_put_back_after_the_sidecar_changed() {
+    let packet = |city: &str| {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:City="{city}" crs:HasSettings="True" crs:Contrast2012="+10"/></rdf:RDF></x:xmpmeta>"#
+        )
+    };
+    let cases = [
+        ("rating", json!({"exposure": 0.5, "rating": 3})),
+        ("label", json!({"exposure": 0.5, "label": "approved"})),
+        ("delete", json!({"exposure": 0.5, "markedForDeletion": true})),
+        ("edit", json!({"exposure": 0.5})),
+    ];
+    for (case, change) in cases {
+        for changed in [false, true] {
+            let (shoot, mut app, ctx) = Shoot::new(&format!("marks-edit-{case}-{changed}"), 1);
+            std::fs::write(sidecar_path(&shoot.raws[0]), packet("Bonn")).unwrap();
+            shoot.review(&mut app, &ctx);
+            ui(&mut app, &ctx, json!({"set": change.clone()})).unwrap();
+            super::save(&mut app);
+            drop(app);
+            if changed {
+                std::fs::write(sidecar_path(&shoot.raws[0]), packet("Berlin")).unwrap();
+            }
+            let (mut app, _) = shoot.start();
+            super::offer(&mut app);
+            super::reopen(&mut app);
+            let back = !changed || case == "edit";
+            let held = &app.raw_shelf[0];
+            assert_eq!(held.kept.as_ref().is_some_and(|(to, _)| to.exposure == 0.5), back, "{case}, changed: {changed}");
+            let marked = held.raw.trash || held.raw.marks != held.raw.read_marks;
+            assert_eq!(marked, back && case != "edit", "{case}, changed: {changed}");
+            super::save(&mut app);
+            assert_eq!(app.raw_recovery.applied.len(), usize::from(back), "{case}, changed: {changed}");
+            assert_eq!(app.raw_recovery.offered.len(), 1, "{case}, changed: {changed}: the record stays until the changes are recorded again");
+        }
+    }
+}

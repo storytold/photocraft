@@ -476,7 +476,8 @@ pub(super) fn joined(app: &mut PhotocraftApp, index: usize) {
 }
 
 /// Puts `photo`'s changes on the waiting raw `index`; `false`, with nothing changed, unless the raw is the file the
-/// record was made for and starts from the settings, rating and label the changes were made from.
+/// record was made for and starts from the settings, rating and label the changes were made from. With a changed rating
+/// or label, or a delete mark, among them its sidecar must also hold what it held then.
 fn give_back(app: &mut PhotocraftApp, index: usize, photo: &Photo) -> bool {
     let Some(held) = app.raw_shelf.get(index) else { return false };
     let raw = &held.raw;
@@ -488,8 +489,10 @@ fn give_back(app: &mut PhotocraftApp, index: usize, photo: &Photo) -> bool {
     if !same_file || raw.sidecar_unread.is_some() || raw.read_marks != read {
         return false;
     }
-    // Edits are checked against the settings they were made from. Marks alone have none: the sidecar is as it was.
-    if photo.settings.is_none() && raw.sidecar_seen.as_deref().map(|bytes| photocraft_io::content_digest(bytes)) != photo.sidecar {
+    // Edits alone are checked against the settings they were made from. Marks have none, with an edit beside them or
+    // not: they are given back only to the sidecar they were made over.
+    let marks = photo.delete || super::filmstrip::marks_differ(&Marks { rating: photo.rating, label: photo.label.clone() }, &read);
+    if (marks || photo.settings.is_none()) && raw.sidecar_seen.as_deref().map(|bytes| photocraft_io::content_digest(bytes)) != photo.sidecar {
         return false;
     }
     if let Some(edited) = &photo.settings
