@@ -9,13 +9,14 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use super::*;
 use crate::state::Tool;
 
-/// Whether each way to New Brush Preset is live: the Brushes panel's button, the Brush Settings panel's, its menu row.
-fn live(h: &Harness<'_, Box<PhotocraftApp>>) -> [bool; 3] {
+/// Each way to New Brush Preset: whether the Brushes panel's button and the Brush Settings panel's are live, and its menu
+/// row's state, which has to be there: a command without one is not greyed.
+fn live(h: &Harness<'_, Box<PhotocraftApp>>) -> ([bool; 2], CommandState) {
     let button = |label: &str| !h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled();
     let row = CommandRef::from(BrushSettingsCommand::NewPreset);
     let states = source_states(h.state(), "brushSettings");
-    let menu = states.iter().find(|(command, _)| *command == row).map(|(_, state)| state.clone());
-    [button("New"), button("Create new brush from these settings"), menu == Some(CommandState::new().enabled(true))]
+    let (_, menu) = states.iter().find(|(command, _)| *command == row).expect("a state for the menu row");
+    ([button("New"), button("Create new brush from these settings")], menu.clone())
 }
 
 #[test]
@@ -50,6 +51,6 @@ fn new_brush_preset_needs_a_tool_with_a_brush_preset() {
         h.state_mut().ui.tool = tool;
         crate::canvas::strokes::set_eraser_mode(h.state_mut(), mode);
         h.run_steps(3);
-        assert_eq!(live(&h), [enabled; 3], "{tool:?}, Eraser mode {mode}");
+        assert_eq!(live(&h), ([enabled; 2], CommandState::new().enabled(enabled)), "{tool:?}, Eraser mode {mode}");
     }
 }
