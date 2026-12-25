@@ -250,6 +250,31 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
         && matches!(target_path(app), Some((PathRef::Work, _)))
 }
 
+/// What ⌫ / Delete does with a shape tool in Path mode and the Work Path selected, as a drag leaves it (#33236): the
+/// shape just drawn goes, and the next press deletes the rest of the path. The layer is never touched.
+fn delete_key_after_path_drag(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
+    let usable = super::is_shape_tool(app.ui.tool)
+        && super::options::draws_path(&app.ui.tool_options)
+        && app.ui.selected_path.as_deref() == Some("work")
+        && app.ui.pen.is_none()
+        && app.ui.transform.is_none()
+        && app.ui.view.shows(app.active_show().target_path);
+    usable.then_some(())?;
+    let doc = &app.session.active()?.doc;
+    let path = doc.work_path.as_ref()?;
+    // Any other change of the path (an edit, Undo) leaves no shape just drawn on it.
+    let drawn = app.ui.drawn_work_path.as_ref().filter(|(id, left, _)| *id == doc.id.0 && left == path);
+    Some(match drawn {
+        Some(&(.., first)) if first > 0 => {
+            // A custom shape can add more than one component.
+            let heads: Vec<usize> = path.components().iter().map(|c| c.start).filter(|start| *start >= first).collect();
+            ("path.deleteComponents", json!({"name": "work", "subpaths": heads}))
+        }
+        Some(_) => ("path.delete", json!({"name": "work", "historyName": "Delete Selection"})),
+        None => ("path.delete", json!({"name": "work"})),
+    })
+}
+
 /// What ⌫ / Delete edits besides an anchor (the overlay's own key): the command and its params.
 /// With Direct Selection and a clicked segment (`[subpath, knot]` it leaves) and no selected
 /// anchor, the segment goes on its own: its anchors stay and the subpath opens there, as in
@@ -258,10 +283,14 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
 /// Curvature Pen or Path Selection is [`delete_key_deletes_work_path`]. With Path Selection on a
 /// shape layer, a saved path or a vector mask, the selected components go
 /// (`path.deleteComponents`), or with none selected the targeted saved path (#13269); the layer
-/// stays. Direct Selection on a shape layer with nothing selected deletes the layer (#13291).
+/// stays. Direct Selection on a shape layer with nothing selected deletes the layer (#13291). A shape
+/// tool in Path mode is [`delete_key_after_path_drag`].
 pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
     if delete_key_deletes_work_path(app) {
         return Some(("path.delete", json!({"name": "work"})));
+    }
+    if let Some(edit) = delete_key_after_path_drag(app) {
+        return Some(edit);
     }
     if app.ui.tool == Tool::PathSelection
         && app.ui.pen.is_none()
