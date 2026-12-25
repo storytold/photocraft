@@ -242,19 +242,19 @@ fn clone_preview_matches_source_without_mutating_session() {
     }
 }
 
-fn session(w: u32, h: u32, depth: u64, mode: &str) -> Session {
+pub(super) fn session(w: u32, h: u32, depth: u64, mode: &str) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": w, "height": h, "depth": depth, "mode": mode})).unwrap();
     s
 }
 
 /// Straight RGBA of the active layer at a pixel.
-fn rgba(s: &Session, x: i32, y: i32) -> [f32; 4] {
+pub(super) fn rgba(s: &Session, x: i32, y: i32) -> [f32; 4] {
     let d = s.active().unwrap();
     d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
 }
 
-fn paint_layer(s: &mut Session, f: impl Fn(i32, i32) -> [f32; 4]) {
+pub(super) fn paint_layer(s: &mut Session, f: impl Fn(i32, i32) -> [f32; 4]) {
     s.edit("setup", |doc, active| {
         let b = doc.bounds();
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
