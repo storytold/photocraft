@@ -270,7 +270,8 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
             command.arrangement().enabled(crate::canvas::tabs::view_count(app), windows.docked.len(), floating)
         }),
         // Embedded placement reads the picker's bytes on every platform. Linked placement keeps
-        // the engine's native filesystem guard because its source must remain reachable.
+        // the engine's native filesystem guard because its source must remain reachable. Neither
+        // places into Bitmap or Indexed Color (#30968); the engine's check covers Place Linked.
         "file.placeEmbedded" => {
             app.services.files.is_some() && app.session.active().is_some_and(|st| !matches!(st.doc.mode, ColorMode::Bitmap | ColorMode::Indexed))
         }

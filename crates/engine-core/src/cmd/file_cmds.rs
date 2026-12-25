@@ -110,14 +110,14 @@ pub fn native_doc(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)
 }
 
-/// The enabled check of `file.placeEmbedded` and `file.placeLinked`: native filesystem and an
-/// open document that is not in Bitmap or Indexed Color mode (#30968).
+/// The enabled check of `file.placeEmbedded` and `file.placeLinked`: an open document that is not in
+/// Bitmap or Indexed Color mode (#30968), and a native filesystem. The mode is named first, as it is
+/// what greys Place Embedded on the web too.
 fn can_place(s: &Session) -> std::result::Result<(), String> {
-    native_doc(s)?;
     match s.active().map(|d| d.doc.mode) {
         Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
         Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
-        _ => Ok(()),
+        _ => native_doc(s),
     }
 }
 
