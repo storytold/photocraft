@@ -274,6 +274,34 @@ pub fn round_corners_where(path: Path, r: f64, rounds: impl Fn(usize) -> bool) -
     Path { subpaths, ..path }
 }
 
+/// `shape` with its corner radius, or a rectangle's radii, limited to the largest that fits. It draws the same outline: the
+/// radius of a triangle or polygon is the largest that any of its corners can take, and the others stay limited in the
+/// drawing.
+pub fn fit_radii(shape: LiveShape) -> LiveShape {
+    let limit = |sharp: Path, radius: f64, rounds: &dyn Fn(usize) -> bool| {
+        let corners = sharp.subpaths.iter().flat_map(|sp| {
+            let n = sp.knots.len();
+            let at = move |i: usize| [sp.knots[i % n].anchor.x, sp.knots[i % n].anchor.y];
+            (0..n).filter(|i| rounds(*i)).filter_map(move |i| fillet(at(i + n - 1), at(i), at(i + 1), f64::INFINITY))
+        });
+        radius.min(corners.map(|corner| corner.radius).fold(0.0, f64::max))
+    };
+    match shape {
+        LiveShape::Rect { rect, radii } => LiveShape::Rect { rect, radii: clamp_radii(rect[2].abs(), rect[3].abs(), radii) },
+        LiveShape::Triangle { rect, corner_radius } => {
+            let [x, y, w, h] = rect;
+            LiveShape::Triangle { rect, corner_radius: limit(triangle(x, y, w, h), corner_radius, &|_| true) }
+        }
+        LiveShape::Polygon { rect, sides, star_ratio, corner_radius, fills_box } => {
+            let [x, y, w, h] = rect;
+            let sharp = regular_polygon(x, y, w, h, sides, star_ratio, fills_box);
+            let corner_radius = limit(sharp, corner_radius, &|i| polygon_rounds_vertex(star_ratio, i));
+            LiveShape::Polygon { rect, sides, star_ratio, corner_radius, fills_box }
+        }
+        other => other,
+    }
+}
+
 /// A line drawn as a filled bar of `weight` px from `a` to `b`.
 pub fn line(a: (f64, f64), b: (f64, f64), weight: f64) -> Path {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);

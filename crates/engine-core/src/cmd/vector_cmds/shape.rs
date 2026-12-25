@@ -881,7 +881,10 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             // A transformed live shape's path may carry nonuniform corner scaling
             // that its scalar radii cannot represent. Re-entering unchanged values
             // must not regenerate the outline and silently discard that geometry.
-            if sh.live.as_ref() != Some(&l) {
+            let unchanged = sh.live.as_ref() == Some(&l);
+            // A new radius is limited to what fits, as measured (#31383). A new size leaves the radii as they are.
+            let l = if ["radii", "radius", "cornerRadius"].iter().any(|k| p.get(*k).is_some()) { vector::shapes::fit_radii(l) } else { l };
+            if !unchanged && sh.live.as_ref() != Some(&l) {
                 sh.path = vector::shapes::live_path(&l);
                 sh.live = Some(l);
                 sh.psd_raw = None;

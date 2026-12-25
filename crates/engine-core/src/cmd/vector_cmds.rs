@@ -457,6 +457,9 @@ mod combine_shapes_history_names_tests;
 mod polygon_history_names_tests;
 
 #[cfg(test)]
+mod radius_fit_tests;
+
+#[cfg(test)]
 mod round_corners_tests;
 
 #[cfg(test)]
