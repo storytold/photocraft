@@ -181,7 +181,7 @@ impl PhotocraftApp {
         let mut warnings = file_open::with_missing_fonts_of(&doc, warnings);
         warnings.extend(extra);
         // A developed raw has no embedded profile to ask about.
-        let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
+        let developed = photocraft_io::raw::was_developed(&warnings);
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
         let wants_raw = camera_raw_ui::wants_open_dialog(self, &warnings);
         open_prompt::arrive(
