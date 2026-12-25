@@ -169,6 +169,9 @@ mod tab_key_tests;
 #[cfg(test)]
 mod keypad_enter_commit_tests;
 
+#[cfg(all(test, not(target_os = "macos")))]
+mod ctrl_shift_delete_keys_tests;
+
 #[cfg(test)]
 mod tests;
 

@@ -95,8 +95,8 @@ pub(crate) fn clear_editor_keyboard(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove_temp::<egui::ViewportId>(editor_keyboard_key()));
 }
 
-/// [`keypad_enter_commits`] and [`drop_ctrl_shift_deletes`] for the document windows: the app's `raw_input_hook` runs for the main window only (#16897).
-/// It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes the keys.
+/// [`keypad_enter_commits`] and [`drop_ctrl_shift_deletes`] for the document windows: the app's `raw_input_hook`
+/// runs for the main window only (#16897). It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes the keys.
 pub(crate) struct WindowKeypadEnter;
 
 impl egui::Plugin for WindowKeypadEnter {
