@@ -112,11 +112,27 @@ fn a_first_use_has_the_tools_own_links_whatever_was_used_before() {
             assert_eq!(links(&first), want, "{tool:?} after {before:?}");
             assert_eq!(links(&fresh_brush(tool, &first)), want, "Reset Tool: {tool:?}");
         }
-        if before != Tool::SpotHealing {
-            let (first, _) = brush_for_tool(&app, Tool::SpotHealing).unwrap();
-            assert!(!links(&first).1, "Spot Healing after {before:?} takes no link of Flow");
-        }
+        let (first, _) = brush_for_tool(&app, Tool::SpotHealing).unwrap();
+        let (size, strength) = links(&first);
+        assert!(!strength, "Spot Healing after {before:?} takes no link of Flow");
+        assert!(!size || !matches!(before, Tool::Brush | Tool::Healing | Tool::PatternStamp), "nor the size of {before:?}");
     }
+}
+
+#[test]
+fn a_changed_brush_leaves_the_start_link_of_its_tool_behind() {
+    let after = |before: Tool, change: serde_json::Value, tool: Tool| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.ui.tool = before;
+        sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({ "brush": change })).unwrap();
+        brush_for_tool(&app, tool).unwrap().0
+    };
+    let healing = after(Tool::Dodge, json!({"transfer": {"opacity": {"jitter": 0.5}}}), Tool::SpotHealing);
+    assert_eq!((healing.transfer.opacity.jitter, healing.transfer.flow.control), (0.5, Control::Off), "the jitter goes along");
+    assert!(healing.transfer.enabled);
+    let mixer = after(Tool::Brush, json!({"pressureSize": true}), Tool::MixerBrush);
+    assert!(!mixer.pressure_size, "the Mixer Brush starts at its full size");
 }
 
 #[test]
