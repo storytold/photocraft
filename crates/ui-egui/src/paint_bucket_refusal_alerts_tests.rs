@@ -218,16 +218,18 @@ fn a_group_s_targeted_mask_takes_a_step_that_fills_nothing() {
 }
 
 #[test]
-fn the_brush_alerts_stay_as_they_are_and_the_other_tools_stay_quiet() {
-    // The Brush (#11898): Lock all only, never Lock Image Pixels.
+fn the_brush_and_the_blur_tool_keep_their_own_alerts() {
+    // The Brush: Lock all (#11898), and Lock Image Pixels alone (#32201), which paints nothing and adds no step.
     let mut brush = app(Tool::Brush);
     brush.run("layer.lockLayers", json!({"all": true})).unwrap();
     stroke(&mut brush);
     assert_eq!(alerts(&brush), ["Could not use the brush tool because the layer is locked."], "the Brush's Lock all alert is unchanged");
     let mut brush = app(Tool::Brush);
     brush.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+    let before = steps(&brush);
     stroke(&mut brush);
-    assert!(alerts(&brush).is_empty(), "the Brush keeps no alert for Lock Image Pixels: {:?}", alerts(&brush));
+    assert_eq!(alerts(&brush), ["Could not use the brush tool because the layer is locked."]);
+    assert_eq!(steps(&brush), before);
     // Blur also reports a hidden pixel layer at press time (#12653).
     let mut blur = app(Tool::Blur);
     let id = active(&blur);
