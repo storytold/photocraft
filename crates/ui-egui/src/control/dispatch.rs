@@ -729,7 +729,6 @@ impl ToolSet {
     }
 
     fn apply_gradient_and_trace(&self, app: &mut PhotocraftApp) {
-        let gradient_before = app.ui.tool_options.clone();
         if let Some(mode) = self.gradient_blend {
             app.ui.tool_options.gradient_blend_mode = mode;
             app.ui.tool_options.gradient_behind = false;
@@ -739,9 +738,6 @@ impl ToolSet {
         }
         if let Some(classic) = self.gradient_classic {
             app.ui.tool_options.gradient_classic = classic;
-        }
-        if self.gradient_blend.is_some() {
-            crate::gradient_ui::options_changed(app, &gradient_before);
         }
     }
 }
