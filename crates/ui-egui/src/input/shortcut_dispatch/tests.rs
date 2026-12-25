@@ -197,6 +197,26 @@ fn brush_bracket_repeats_step_size_and_hardness() {
     assert_eq!(h.state().ui.tool_options.magnetic.width, width);
 }
 
+/// #32956: with the Gradient tool the Next Brush key steps the active gradient layer's preset and leaves the brush alone.
+#[test]
+fn period_with_the_gradient_tool_steps_the_layer_preset_not_the_brush() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("gradient.fill.create", json!({"from": [2, 5], "to": [20, 5]})).unwrap();
+    app.run("tools.firstBrush", json!({})).unwrap();
+    app.ui.tool = Tool::Gradient;
+    h.run_steps(2);
+    let state = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let session = &h.state().session;
+        (session.active().unwrap().history.past_len(), session.tools.current_preset.clone())
+    };
+    let (steps, brush) = state(&h);
+    h.key_press(Key::Period);
+    h.run_steps(3);
+    assert_eq!(state(&h), (steps + 1, brush));
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Change gradient preset"));
+}
+
 fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
     h.hover_at(at);
     h.run_steps(1);

@@ -955,6 +955,7 @@ gradient.presets.list
 gradient.presets.select
 gradient.presets.stop
 gradient.presets.apply
+gradient.fill.nextPreset
 gradient.presets.new
 gradient.presets.edit
 gradient.presets.reset
