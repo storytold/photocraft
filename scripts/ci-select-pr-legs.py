@@ -44,6 +44,7 @@ WEB = re.compile(r'^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.
 # The paths the Windows legs are built from: the apps, the crates with platform-specific code,
 # the shared build inputs, and the shard wiring.
 WINDOWS = re.compile(r'^(apps/|crates/(ui-egui|text|gpu|tablet|heif|format)/|Cargo\.lock$'
+                     r'|crates/raster/(Cargo\.toml|src/(spill|scratch_file|memory/system)\.rs)$'
                      r'|craft-i18n\.rev$|(.*/)?build\.rs$|\.cargo/config\.toml$|\.config/nextest\.toml$'
                      r'|\.config/ci-test-times\.tsv$|xtask/|scripts/ci-test-shard\.sh$'
                      r'|\.github/workflows/(ci|windows-xwin-gate)\.yml$)')
