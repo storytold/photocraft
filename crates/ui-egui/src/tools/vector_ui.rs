@@ -462,7 +462,7 @@ impl VectorOwner {
 use photocraft_doc::DocId;
 use std::sync::{Arc, Weak};
 
-use path_ops::{selected_document_geometry, targeted_vector_mask_id};
+use path_ops::selected_document_geometry;
 use shapes::{fill_param, stroke_param};
 
 /// Whether Edit Undo currently belongs to the active tool's live or refused Freeform draft.

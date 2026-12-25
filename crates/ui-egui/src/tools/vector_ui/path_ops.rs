@@ -174,7 +174,7 @@ pub(crate) fn saved_path_components_selected(app: &PhotocraftApp) -> bool {
 /// Is the active document's Work Path drawn and edited on the canvas? Not after
 /// [`deselect_loaded_path`] hid it, until the Work Path is selected again in the Paths panel (which
 /// ends the hide; a saved path or a layer's path doesn't show it) or it changes (a new one drawn, Make Work Path,
-/// `path.set`…) (#6079).
+/// `path.set`…) (#6079), and not with Convert Point after its Escape put it away (#12745).
 pub(crate) fn work_path_shown(app: &PhotocraftApp) -> bool {
     app.session.active().is_none_or(|st| work_path_shown_in(app, &st.doc))
 }
@@ -186,6 +186,9 @@ pub(crate) fn work_path_shown_in(app: &PhotocraftApp, doc: &Document) -> bool {
     let active = app.session.active().is_some_and(|st| st.doc.id == doc.id);
     if active && app.ui.selected_path.as_deref() == Some("work") {
         return true;
+    }
+    if active && crate::direct_select::work_path_put_away(app) {
+        return false;
     }
     let Some((id, hidden)) = &app.ui.hidden_work_path else { return true };
     doc.id.0 != *id || doc.work_path.as_ref() != Some(hidden)

@@ -119,6 +119,7 @@ fn convert_point_escape_puts_the_shape_path_and_the_work_path_away() {
     escape(&mut app);
     assert!(paths.iter().all(|path| shown(&app, *path).is_none()), "both outlines are hidden");
     assert_eq!(app.ui.selected_path, None);
+    assert!(!crate::vector_ui::work_path_shown(&app), "the path commands of the menus do not reach it either");
     for [x, y] in corners {
         drag(&mut app, [x, y], [x + 40.0, y - 30.0], Modifiers::NONE);
     }
@@ -126,6 +127,7 @@ fn convert_point_escape_puts_the_shape_path_and_the_work_path_away() {
 
     // Another tool brings both back.
     crate::tool_memory::select(&mut app, Tool::DirectSelection);
+    assert!(paths.iter().all(|path| shown(&app, *path).is_some()));
     crate::tool_memory::select(&mut app, Tool::ConvertPoint);
     assert!(paths.iter().all(|path| shown(&app, *path).is_some()));
 

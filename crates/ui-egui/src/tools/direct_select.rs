@@ -311,9 +311,9 @@ fn put_away_target(app: &PhotocraftApp) -> Option<u64> {
     matches!(active.content, LayerContent::Shape(_)).then_some(layer)
 }
 
-/// Whether Convert Point's Escape put the Work Path away (#12745), until another tool or document is chosen, a path is
-/// selected in the Paths panel, the Work Path changes, or something on it is picked with ⌘/Ctrl held.
-fn work_path_put_away(app: &PhotocraftApp) -> bool {
+/// Whether Convert Point's Escape put the Work Path away (#12745), until another tool or document is chosen, it or a
+/// saved path is selected in the Paths panel, it changes, or something on it is picked with ⌘/Ctrl held.
+pub(crate) fn work_path_put_away(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::ConvertPoint && put_away_work_holds(app)
 }
 
@@ -380,8 +380,8 @@ pub(crate) fn escape_put_away(app: &mut PhotocraftApp, PutAway { shape, work }: 
     }
 }
 
-/// Drop the first Escape's hidden handles once its saved path is no longer targeted, and a put away shape path once
-/// it no longer applies.
+/// Drop the first Escape's hidden handles once its saved path is no longer targeted, and a put away shape path or
+/// Work Path once it no longer applies.
 pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
     // A tool held by its key gives the anchor tool back on release, so it ends nothing.
     let other_tool = app.ui.put_away_shape.is_some_and(|(_, _, tool)| app.ui.tool != tool);
