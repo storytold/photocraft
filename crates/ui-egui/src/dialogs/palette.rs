@@ -96,6 +96,9 @@ pub(crate) fn toggle(app: &mut PhotocraftApp) {
     if app.home_screen_up() {
         app.ui.chrome.dismiss_home(app.session.documents().len());
         app.ui.palette.open = true;
+        // Home frames skip `dock`, so `was_open` still holds the last workspace frame: the panel opens anew, and the
+        // query resets if the active document changed meanwhile.
+        app.ui.palette.was_open = false;
     } else {
         app.ui.palette.open = !app.ui.palette.open;
     }
