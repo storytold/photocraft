@@ -151,7 +151,9 @@ fn composite_area(
         fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && RGB_DOCUMENT.with(std::cell::Cell::get);
     let tiles: Vec<Rect> = area.tiles().map(|tc| tc.rect().intersect(&area)).filter(|r| !r.is_empty()).collect();
     let src: &Surface = s;
-    let work = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
+    // The document's CMYK profile is active per thread, so each tile enters it again (#28529).
+    let cmyk = photocraft_color::convert::active_cmyk_space();
+    let work_tile = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
         let w = r.width() as usize;
         let mut any = false;
         let mut region: Vec<f32> = Vec::new();
@@ -229,6 +231,7 @@ fn composite_area(
         }
         any.then_some((*r, region))
     };
+    let work = |r: &Rect| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || work_tile(r));
     #[cfg(not(target_arch = "wasm32"))]
     let done: Vec<(Rect, Vec<f32>)> = {
         use rayon::prelude::*;
