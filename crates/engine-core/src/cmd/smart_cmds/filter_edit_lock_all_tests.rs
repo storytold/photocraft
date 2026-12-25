@@ -30,7 +30,12 @@ fn filter_settings_respect_lock_all_on_the_object_or_its_group() {
 
         // Refused before a floating piece of another layer drops, which would add a History step.
         s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("edit.fill", json!({"contents":"black"})).unwrap();
+        s.edit("fill", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 16), &[0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
         s.execute("select.rect", json!({"x":2, "y":2, "width":4, "height":4})).unwrap();
         s.execute("select.float", json!({"dx":1})).unwrap();
         let history = s.active().unwrap().history.entries();
