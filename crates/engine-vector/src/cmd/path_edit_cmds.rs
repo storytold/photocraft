@@ -263,6 +263,7 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let k = knot(CMD, p)?;
     let whole = p.get("whole").and_then(Value::as_bool).unwrap_or(false);
     let segments = whole || p.get("segments").and_then(Value::as_bool).unwrap_or(false);
+    let curvature = p.get("curvature").and_then(Value::as_bool).unwrap_or(false);
     // A saved path may lose its last anchor and stay listed, empty (#12764). So may the Work Path and a shape's path
     // with the tool's click (#33463), but not with Delete (`segments`), which isn't measured there. A vector mask and
     // a Type Path keep refusing it.
@@ -287,7 +288,14 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // The path's only anchor has no segments to take: `may_empty` decides whether it goes or is refused.
         let only = path.subpaths.iter().map(|sp| sp.knots.len()).fold(0, usize::saturating_add) <= 1;
-        removed = if segments && !only {
+        removed = if curvature {
+            let removed = edit::delete_anchor_curvature(path, k, saved)?;
+            // As below: an emptied path is not inverted.
+            if path.is_empty() {
+                path.inverted = false;
+            }
+            removed
+        } else if segments && !only {
             edit::delete_anchor_and_segments(path, k)?
         } else if may_empty {
             let removed = edit::delete_anchor_allow_empty(path, k)?;
@@ -474,7 +482,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.deleteAnchor",
             "Delete Anchor Point",
-            r#""subpath":i,"knot":j,"segments":bool=false,"whole":bool=false (its neighbours are joined, their facing handles fitted to keep roughly the curve's shape; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; whole = ⌫/Delete with every anchor of the subpath selected: the subpath goes; a subpath's last anchor removes the subpath; the path's only anchor, or with whole its only subpath, empties a saved path; without segments or whole, the only anchor also empties the work path or a shape layer's path, whose layer stays and, at full density, draws nothing; it is refused elsewhere) (the result also has subpathRemoved:bool)"#.into(),
+            r#""subpath":i,"knot":j,"segments":bool=false,"whole":bool=false (its neighbours are joined, their facing handles fitted to keep roughly the curve's shape; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; whole = ⌫/Delete with every anchor of the subpath selected: the subpath goes; a subpath's last anchor removes the subpath; the path's only anchor, or with whole its only subpath, empties a saved path; without segments, whole or curvature, the only anchor also empties the work path or a shape layer's path, whose layer stays and, at full density, draws nothing; it is refused elsewhere),"curvature":bool=false (the Curvature Pen's ⌫/Delete: the neighbours are joined, also with segments, and every smooth knot of the subpath gets its handles recomputed) (the result also has subpathRemoved:bool)"#.into(),
             delete_anchor,
         ),
         spec(
