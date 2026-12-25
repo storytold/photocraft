@@ -69,7 +69,7 @@ fn alt_with_dodge_burns_at_the_measured_values_with_protect_tones_off() {
 }
 
 /// The tool's own Midtones Burn is much weaker (#12659), so a swapped stroke must not fall back to it:
-/// more Exposure, or a held airbrush, burns further than one 50 % dab.
+/// more Exposure burns further than one 50 % dab, and a held airbrush goes on to the 100 % result.
 #[test]
 fn a_swapped_midtones_burn_grows_with_exposure_and_with_a_hold() {
     let at = |exposure| click(GREY, 8, "paint.burn", &swapped("midtones", exposure, false)).0[0];
@@ -83,7 +83,7 @@ fn a_swapped_midtones_burn_grows_with_exposure_and_with_a_hold() {
     s.execute("paint.burn", p).unwrap();
     let d = s.active().unwrap();
     let got = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(SIDE / 2, SIDE / 2)[0] * 255.0;
-    assert!(got < half && got >= full, "held at 50 %: {got}, one dab {half}, one 100 % dab {full}");
+    assert!((got - full).abs() <= 1.0, "held at 50 %: {got}, one dab {half}, one 100 % dab {full}");
 }
 
 /// With Protect Tones on, and where the reference wasn't measured (other exposures, Burn
