@@ -71,6 +71,21 @@ fn a_name_param_sets_the_filter_text_without_changing_the_selection() {
     assert!(h.ctx.memory(|m| m.focused()).is_none(), "a script does not take the keyboard focus");
 }
 
+/// #27829: the spaces around the Name text count, in the panel and in the reply; only spaces filter nothing.
+#[test]
+fn spaces_around_the_name_text_count() {
+    let mut h = harness();
+    h.state_mut().run("layer.new.layer", json!({"name": "Inside Pixel"})).unwrap();
+    let every = ["LinkB", "Inside Pixel", "Other", "LinkA", "Background"];
+    for (name, matching) in [("link ", &[][..]), (" link", &[]), ("inside ", &["Inside Pixel"]), (" ", &every)] {
+        let reply = find(&mut h, json!({"name": name}));
+        assert_eq!(listed(&h), matching, "{name:?} in the panel");
+        let mut ids: Vec<u64> = matching.iter().map(|layer| id(&h, layer).0).collect();
+        ids.reverse();
+        assert_eq!(reply["selected"], json!(ids), "{name:?} in the reply");
+    }
+}
+
 #[test]
 fn a_hidden_filter_row_stays_hidden_and_does_not_take_the_focus_later() {
     // Measured in Photoshop: with Filter Options › Hide, Find Layers switches to Name but leaves

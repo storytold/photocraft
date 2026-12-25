@@ -125,6 +125,40 @@ fn every_canvas_change_keeps_before_aligned_through_undo_and_redo() {
     }
 }
 
+/// A canvas change that runs in the background takes "before" along when it lands, and no edit of another document made
+/// meanwhile does. Noise Image Size takes out of the current image goes from "before" too.
+#[test]
+fn a_canvas_change_in_the_background_moves_before_of_its_own_document() {
+    for (id, p) in [
+        ("image.imageSize", json!({"width": 40})),
+        ("image.imageSize", json!({"width": 160, "resample": "preserveDetails", "noise": 60})),
+        ("image.rotation.arbitrary", json!({"angle": 7})),
+    ] {
+        let open = || {
+            let mut s = crate::session();
+            s.add_document(picture(), None);
+            s
+        };
+        let mut inline = open();
+        run(&mut inline, id, p.clone());
+        let mut s = open();
+        let crate::jobs::Started::Job(job) = s.start(id, p.clone()).unwrap() else { panic!("{id} {p}: ran inline") };
+        s.add_document(picture(), None);
+        paint(&mut s);
+        let other = before(&s);
+        s.wait_job(job).unwrap();
+        assert_eq!((other.size, before(&s).size), (Size::new(80, 60), Size::new(80, 60)), "{id} {p}: the other document stays");
+        run(&mut s, "document.activate", json!({"document": 0}));
+        let (now, was) = (s.active().unwrap().doc.clone(), before(&s));
+        assert_eq!(was.size, now.size, "{id} {p}");
+        let (now, was, straight) = (photocraft_compose::flatten(&now), photocraft_compose::flatten(&was), photocraft_compose::flatten(&before(&inline)));
+        assert_eq!(was.px, straight.px, "{id} {p}: as without a job");
+        if id == "image.imageSize" {
+            assert!(was.px.iter().flatten().zip(now.px.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.01), "{p}: nothing was edited");
+        }
+    }
+}
+
 /// Trim's result depends on the current pixels, not on those of "before".
 #[test]
 fn trim_cuts_before_to_the_current_image() {

@@ -135,3 +135,105 @@ fn move_controls_only_offer_rotation_near_the_frame() {
     let [top_left, top_right, ..] = transform.quad_array();
     assert!((top_right[1] - top_left[1]).abs() > 1.0, "the drag rotates the upper edge");
 }
+
+// ---- A middle drag over an open Free Transform box (#27076) ----
+
+/// A 400 x 300 picture at 500 %, larger than the window, with a red square on a layer, and Free Transform open on it.
+fn open_box_on_a_zoomed_picture() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.sync_views();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, layer| {
+            let square = photocraft_geom::Rect::new(160, 110, 240, 190);
+            doc.layer_mut(layer.unwrap()).unwrap().surface_mut().unwrap().fill_rect(square, &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.ui.panels.context_task_bar = false;
+    app.ui.extras.snap = false;
+    crate::canvas::testing::window(&mut app, vec2(1400.0, 1000.0));
+    app.ui.views[0].zoom = 5.0;
+    app.ui.views[0].center = [200.0, 150.0];
+    app.ui.views[0].clear_pending();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    crate::canvas::testing::shown(&mut app);
+    app
+}
+
+/// Drags with `button` from the document point `at` by `by` screen points, and returns how far the picture moved on
+/// screen.
+fn drag_and_measure_pan(app: &mut PhotocraftApp, button: egui::PointerButton, at: [f64; 2], by: egui::Vec2) -> egui::Vec2 {
+    use crate::canvas::testing;
+    let from = testing::to_screen(app, at);
+    let canvas = testing::view(app).expect("the canvas shows the picture").rect;
+    assert!(canvas.shrink(20.0).contains(from), "the press at {at:?} lands on the canvas: {from:?} in {canvas:?}");
+    let change = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+    for event in [
+        egui::Event::PointerMoved(from),
+        change(from, true),
+        egui::Event::PointerMoved(from + by / 2.0),
+        egui::Event::PointerMoved(from + by),
+        change(from + by, false),
+    ] {
+        testing::raw_frame(app, vec![event]);
+    }
+    testing::shown(app);
+    testing::to_screen(app, at) - from
+}
+
+const MIDDLE_DRAG: egui::Vec2 = vec2(40.0, 30.0);
+
+#[test]
+fn a_middle_drag_pans_the_canvas_under_an_open_transform_box() {
+    for (place, at) in [("inside", [180.0, 130.0]), ("a corner handle", [240.0, 190.0]), ("outside", [130.0, 140.0])] {
+        let mut app = open_box_on_a_zoomed_picture();
+        let before = *app.ui.transform.as_ref().unwrap().session.state();
+        let panned = drag_and_measure_pan(&mut app, egui::PointerButton::Middle, at, MIDDLE_DRAG);
+        assert!((panned - MIDDLE_DRAG).length() < 1.0, "{place}: the canvas pans by the distance dragged: {panned:?}");
+        let session = &app.ui.transform.as_ref().expect("the box stays open").session;
+        assert_eq!(*session.state(), before, "{place}: the box keeps its place, size and angle in the document");
+
+        let panned = drag_and_measure_pan(&mut app, egui::PointerButton::Primary, at, MIDDLE_DRAG);
+        assert!(panned.length() < 1.0, "{place}: a primary drag does not pan: {panned:?}");
+        let session = &app.ui.transform.as_ref().expect("the box stays open").session;
+        assert_ne!(*session.state(), before, "{place}: a primary drag still edits the box");
+    }
+}
+
+#[test]
+fn a_middle_drag_pans_the_canvas_under_the_warp_controls() {
+    use crate::state::SessionWarp;
+    use craft::draw::ui::transform::TransformEdit;
+    use photocraft_geom::warp::{Warp, WarpStyle};
+    let bounds = [160.0, 110.0, 240.0, 190.0];
+    let arc = Warp { style: WarpStyle::Arc, bend: 50.0, ..Warp::none(bounds) };
+    let bend = arc.bend_handle().expect("a preset style has a bend handle");
+    let cylinder = Warp::cylinder(&[160.0, 190.0, 240.0, 110.0, 0.5, 0.5, 0.85], bounds).expect("a cylinder");
+    for (kind, warp, handle) in [("grid", None, [160.0, 110.0]), ("preset", Some(arc), bend), ("cylinder", Some(cylinder), [240.0, 110.0])] {
+        for (place, at) in [("inside", [185.0, 140.0]), ("a handle", handle), ("outside", [130.0, 140.0])] {
+            let mut app = open_box_on_a_zoomed_picture();
+            let ctx = app.ctx().clone();
+            crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
+            if let Some(warp) = &warp {
+                let _ = app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Warp(SessionWarp::new(warp.clone(), false)), 0.0);
+            }
+            crate::canvas::testing::shown(&mut app);
+            let before = app.ui.transform.as_ref().unwrap().session.warp().expect("Warp mode").clone();
+            let box_before = *app.ui.transform.as_ref().unwrap().session.state();
+            let panned = drag_and_measure_pan(&mut app, egui::PointerButton::Middle, at, MIDDLE_DRAG);
+            assert!((panned - MIDDLE_DRAG).length() < 1.0, "{kind}, {place}: the canvas pans by the distance dragged: {panned:?}");
+            let session = &app.ui.transform.as_ref().expect("Warp mode stays open").session;
+            assert_eq!(session.warp(), Some(&before), "{kind}, {place}: the warp is unchanged");
+            assert_eq!(*session.state(), box_before, "{kind}, {place}: the box is unchanged");
+
+            if place == "a handle" {
+                drag_and_measure_pan(&mut app, egui::PointerButton::Primary, at, MIDDLE_DRAG);
+                let session = &app.ui.transform.as_ref().expect("Warp mode stays open").session;
+                assert_ne!(session.warp(), Some(&before), "{kind}: a primary drag at the same point edits the warp");
+            }
+        }
+    }
+}
