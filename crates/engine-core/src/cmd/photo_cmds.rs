@@ -1818,6 +1818,31 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
     true
 }
 
+/// Whether `ext` names a file format the app opens, so a document opened from it carries it in its name: the formats of
+/// the registry, the ones Open As reads (codecs, camera raws, Affinity, Krita, GIMP...) and `.tx` textures.
+fn is_file_extension(ext: &str) -> bool {
+    photocraft_formats::from_extension(ext).is_some() || crate::file_cmds::is_open_as_format(ext) || ext.eq_ignore_ascii_case("tx")
+}
+
+/// The name of the `n`th copy, counted from 1 (#29948): the document's name without the extension of a file format the app
+/// opens (`.xcf.gz` included) and " copy", from the second one on with the number.
+fn copy_name(name: &str, n: usize) -> String {
+    // `.xcf.gz` is two suffixes; the last one alone would leave `.xcf` in the name.
+    let gimp = name
+        .len()
+        .checked_sub(".xcf.gz".len())
+        .and_then(|at| name.get(..at).zip(name.get(at..)))
+        .filter(|(_, tail)| tail.eq_ignore_ascii_case(".xcf.gz"))
+        .map(|(stem, _)| stem);
+    let stem = match (gimp, name.rsplit_once('.')) {
+        (Some(stem), _) if !stem.is_empty() => stem,
+        // `Scan 1.5`, `Scan.v2` and `Report.draft` have no extension: their tails name no file format.
+        (_, Some((stem, ext))) if !stem.is_empty() && !ext.is_empty() && is_file_extension(ext) => stem,
+        _ => name,
+    };
+    if n < 2 { format!("{stem} copy") } else { format!("{stem} copy {n}") }
+}
+
 /// Why Crop and Straighten Photos stops when several layers are selected (#29953); its menu item stays enabled for them.
 /// A group among them was not measured.
 pub(crate) fn several_layers_refusal(s: &Session) -> Result<()> {
@@ -1887,7 +1912,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
             q[n - 1] = 1.0;
         }
         px.write_region(keep, &data);
-        let mut nd = Document::new(format!("{} copy {}", doc.name, k + 1), Size::new(pw, ph), doc.mode, doc.depth);
+        let mut nd = Document::new(copy_name(&doc.name, k + 1), Size::new(pw, ph), doc.mode, doc.depth);
         nd.icc_profile = doc.icc_profile.clone();
         nd.resolution_dpi = doc.resolution_dpi;
         nd.duotone = doc.duotone.clone();
@@ -1973,6 +1998,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod crop_straighten_active_document_tests;
+#[cfg(test)]
+mod crop_straighten_names_tests;
 #[cfg(test)]
 mod crop_straighten_selection_tests;
 #[cfg(test)]
