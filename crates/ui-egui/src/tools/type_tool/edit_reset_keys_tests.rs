@@ -10,6 +10,9 @@ use crate::shortcut_dispatch::tests::{app_harness, tap};
 
 const TEXT: &str = "One Two";
 
+/// Puts one setting of a style back to its default.
+type Reset = fn(&mut CharStyle);
+
 /// Each key puts only its own setting back, on the selected characters or, at a bare caret, on the ones typed next.
 /// The filters on the same keys (Liquify, Adaptive Wide Angle) stay out.
 #[test]
@@ -29,7 +32,7 @@ fn reset_keys_change_their_own_setting_only() -> Result<(), String> {
     };
     let shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let tracking = if cfg!(target_os = "macos") { shift | Modifiers::CTRL } else { shift };
-    let keys: [(Key, Modifiers, fn(&mut CharStyle)); 4] = [
+    let keys: [(Key, Modifiers, Reset); 4] = [
         (Key::Q, tracking, |s| s.tracking = 0.0),
         (Key::X, shift, |s| s.horizontal_scale = 1.0),
         (Key::X, shift | Modifiers::ALT, |s| s.vertical_scale = 1.0),
