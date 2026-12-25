@@ -57,17 +57,17 @@ fn assert_resize_quad(q: [[f64; 2]; 4], bounds: [f64; 4], at: [f64; 2]) {
 }
 
 #[test]
-fn every_edge_resizes_from_inside_and_outside_with_a_matching_press() {
-    // Off the middle handles, on both halves of each edge and on opposite sides. The edge moves by the drag
-    // (9, 13) from either side of it: it does not jump to the pointer (#28326).
+fn every_edge_resizes_from_outside_and_its_middle_handle_from_inside_with_a_matching_press() {
+    // Outside, off the middle handles and on both halves; inside, only at the middle handles (#28324). The edge moves
+    // by the drag (9, 13) from either side of it: it does not jump to the pointer (#28326).
     for (at, expected, bounds) in [
         ([150.0, 90.0], CursorIcon::ResizeVertical, [100.0, 113.0, 300.0, 220.0]),
-        ([250.0, 110.0], CursorIcon::ResizeVertical, [100.0, 113.0, 300.0, 220.0]),
-        ([150.0, 210.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 233.0]),
+        ([200.0, 110.0], CursorIcon::ResizeVertical, [100.0, 113.0, 300.0, 220.0]),
+        ([200.0, 210.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 233.0]),
         ([250.0, 230.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 233.0]),
         ([90.0, 130.0], CursorIcon::ResizeHorizontal, [109.0, 100.0, 300.0, 220.0]),
-        ([110.0, 190.0], CursorIcon::ResizeHorizontal, [109.0, 100.0, 300.0, 220.0]),
-        ([290.0, 130.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 309.0, 220.0]),
+        ([110.0, 160.0], CursorIcon::ResizeHorizontal, [109.0, 100.0, 300.0, 220.0]),
+        ([290.0, 160.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 309.0, 220.0]),
         ([310.0, 190.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 309.0, 220.0]),
     ] {
         let mut app = app([200, 120], 1.0);
@@ -191,6 +191,7 @@ fn measured_pixel_distances_scale_with_display_density() {
     let frame = frame(&app).unwrap();
     let mut view = testing::view(&app).unwrap();
     view.zoom = 0.5;
-    assert_eq!(measured_bands(&view, frame, 2.0).unwrap(), [5.25, 5.25, 3.75, 11.75]);
+    let bands = measured_bands(&view, frame, 2.0).unwrap();
+    assert_eq!(bands, MeasuredBands { line: 0.25, edge: 5.25, corner: 3.75, rotate: 11.75, handle: 5.5 });
     assert!(measured_bands(&view, frame, 0.0).is_none());
 }
