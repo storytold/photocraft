@@ -317,8 +317,9 @@ impl Setup {
     fn default_size(&self) -> DocumentOptions {
         if self.inches {
             let default = PresetCategory::standard().into_iter().flat_map(|c| c.presets).find(|p| p.id == "default");
-            return default.map_or_else(DocumentOptions::default, |preset| {
-                DocumentPreset { listed_resolution: false, ..preset }.options(self.print_ppi, self.screen_ppi)
+            return default.map_or_else(DocumentOptions::default, |mut preset| {
+                preset.listed_resolution = false;
+                preset.options(self.print_ppi, self.screen_ppi)
             });
         }
         let paper = [16.0 / 2.54, 12.0 / 2.54];
