@@ -65,7 +65,7 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
 /// past the last row repeats that row, as a clamped edge; each source row is still read once,
 /// weighted by the block rows it stands for (a one-row domain read the same row `k` times, which
 /// is quadratic in its width).
-fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[f32; 4]> {
+pub(super) fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[f32; 4]> {
     let (w, h) = (area.width() as usize, area.height() as usize);
     let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
     let mut proxy = vec![[0.0f32; 4]; pw * ph];
