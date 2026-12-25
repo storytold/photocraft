@@ -11,8 +11,7 @@ use crate::PhotocraftApp;
 type App = Harness<'static, Box<PhotocraftApp>>;
 
 fn point_at(h: &mut App, row: &str) {
-    let rows = h.query_all_by_role(Role::ListBoxOption);
-    let at = rows.into_iter().find(|n| n.accesskit_node().label().as_deref() == Some(row)).unwrap_or_else(|| panic!("no row {row}")).rect().center();
+    let at = h.get_by_role_and_label(Role::ListBoxOption, row).rect().center();
     h.event(Event::PointerMoved(at));
     h.run_steps(4);
 }
@@ -24,8 +23,12 @@ fn callout(h: &App) -> Option<(String, Rect)> {
 }
 
 fn type_query(h: &mut App, query: &str) {
-    h.state_mut().ui.palette.search.query = query.into();
+    h.state_mut().ui.palette.search = Default::default();
     h.run_steps(4);
+    h.get_by_label("Search commands").click();
+    h.run_steps(2);
+    h.event(Event::Text(query.into()));
+    h.run_steps(6);
 }
 
 #[test]
