@@ -66,6 +66,10 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }
+    if shows_empty_workspace(app) {
+        // No canvas to register: Tab still hides the panels, as over a document (#27196).
+        craft::ui::runtime::focus::host_empty_canvas(ctx);
+    }
     crate::gradient_ui::live_overlay::prune_shared_selections(app);
     retain_gpu_documents(app);
     publish_shown(app);
@@ -83,6 +87,12 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::layer_picker::prune(app);
     // A crop left pending when another tool was picked is applied or dropped.
     crate::crop_ui::each_pass(app);
+}
+
+/// Whether the document area is the empty workspace: no document open, opening or waiting on its open
+/// prompt, and not the Home screen.
+fn shows_empty_workspace(app: &mut PhotocraftApp) -> bool {
+    app.session.documents().is_empty() && app.jobs.opens.is_empty() && !crate::open_prompt::waiting(app) && !app.home_screen_up()
 }
 
 /// Where each pane of Window › Arrange's n-up or Tile arrangement is in `rect`, with the document it shows: pane `i` is
@@ -484,3 +494,7 @@ mod eyedropper_inactive_document_tests;
 #[cfg(test)]
 #[path = "eyedropper_views_tests.rs"]
 mod eyedropper_views_tests;
+
+#[cfg(test)]
+#[path = "tab_without_document_tests.rs"]
+mod tab_without_document_tests;
