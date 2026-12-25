@@ -92,7 +92,9 @@ impl Session {
 
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a
     /// refused command leaves it floating) and again after: the precondition (on a named layer
-    /// for commands that take one), a job running on the document, a hidden target, then the
+    /// for commands that take one), a job running on the document, a hidden target, a refusal
+    /// that would otherwise come after the drop (Black & White, Shadows/Highlights, a Levels
+    /// pick in CMYK or Lab), then the
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
@@ -119,6 +121,10 @@ impl Session {
         }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
+        }
+        // A Levels pick in a CMYK or Lab document that cannot move its target refuses likewise (#25748).
+        if id == "image.adjustments.levels" && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_params::levels_pick_refusal(self, &run_params)?;
         }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {

@@ -119,6 +119,25 @@ fn cmyk_pick_on_the_black_ink_target_is_refused() {
     assert!(stored(&s)[0] < before[0], "the cyan ink lightens: {before:?} -> {:?}", stored(&s));
 }
 
+/// A refused pick leaves a floating selection floating: no drop, so no Move step in History.
+#[test]
+fn a_refused_pick_leaves_a_floating_selection_floating() {
+    let cases = [
+        (ColorMode::Cmyk, INKS.to_vec(), json!({"target": {"color": 3}, "eyedropper": {"point": "white", "at": [8, 8]}})),
+        (ColorMode::Lab, LAB.to_vec(), json!({"target": {"color": 1}, "eyedropper": {"point": "white", "at": [8, 8]}})),
+        (ColorMode::Lab, LAB.to_vec(), json!({"eyedropper": {"point": "gray", "at": [8, 8]}})),
+    ];
+    for (mode, values, p) in cases {
+        let mut s = session(mode, SampleType::U8, &values);
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+        s.execute("select.float", json!({"dx": 1})).unwrap();
+        let (steps, revision) = (s.active().unwrap().history.past_len(), s.active().unwrap().revision);
+        s.execute("image.adjustments.levels", p.clone()).unwrap_err();
+        let st = s.active().unwrap();
+        assert_eq!((st.history.past_len(), st.revision), (steps, revision), "{mode:?} {p}: nothing dropped, no step");
+    }
+}
+
 /// Stored Lab values with a and b away from neutral, so a pick that moved them would show.
 const LAB: [f32; 3] = [0.4, 0.6, 0.3];
 

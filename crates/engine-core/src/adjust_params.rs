@@ -1340,6 +1340,41 @@ pub fn check_cmyk_pick_target(colors: crate::state::ColorChannels) -> Result<()>
     Err(bad(EYEDROPPER, "the CMYK points set the cyan, magenta and yellow inks, which the target leaves out"))
 }
 
+/// What `image.adjustments.levels` refuses about an `eyedropper` in a CMYK or Lab document from its params alone (#25748):
+/// the Neutral Gray point in Lab, a CMYK colour set without cyan, magenta or yellow, a Lab one without Lightness. The
+/// dispatcher runs it before a floating selection drops, so a refused pick leaves the piece floating; `run` repeats the
+/// target checks on the Levels it resolved. A pick on a mask, alpha channel or Quick Mask, or without an `eyedropper`,
+/// passes.
+pub(crate) fn levels_pick_refusal(s: &crate::Session, p: &Value) -> Result<()> {
+    let Some(e) = p.get("eyedropper").filter(|e| !e.is_null()) else { return Ok(()) };
+    let Some(mode) = s.active().map(|st| st.doc.mode).filter(|mode| matches!(mode, ColorMode::Cmyk | ColorMode::Lab)) else { return Ok(()) };
+    if crate::channel_cmds::gray_target(p).is_some() {
+        return Ok(());
+    }
+    let picker = match e.get("point").and_then(Value::as_str) {
+        Some("black") => Some(CurvesEyedropper::Black),
+        Some("gray") => Some(CurvesEyedropper::NeutralGray),
+        Some("white") => Some(CurvesEyedropper::White),
+        _ => None,
+    };
+    if let Some(picker) = picker {
+        check_eyedropper("levels eyedropper", picker, [0.0; 3], mode, true)?;
+    }
+    let Some(colors) = crate::color_channels::target(s, p)? else { return Ok(()) };
+    match mode {
+        ColorMode::Cmyk => check_cmyk_pick_target(colors),
+        _ => check_lab_pick_target(colors),
+    }
+}
+
+/// Refuses a Levels pick on a Lab colour set without Lightness (#25748): the black and white points set that row alone.
+fn check_lab_pick_target(colors: crate::state::ColorChannels) -> Result<()> {
+    if colors.indices().any(|k| k == 0) {
+        return Ok(());
+    }
+    Err(bad(EYEDROPPER, "the Lab black and white points set Lightness, which the target leaves out"))
+}
+
 /// The params of a Levels pick on the Lab colour set `colors` (#25748): `p` without its
 /// `eyedropper`, with the Lightness row of the pick `adj` named, so the set keeps it beside `p`'s
 /// combined record. The pick moves Lightness alone, so a set without Lightness is refused instead
@@ -1348,9 +1383,7 @@ pub fn check_cmyk_pick_target(colors: crate::state::ColorChannels) -> Result<()>
 /// with `gray` over it; in a set of several components, where those are the combined record, a
 /// row of its own.
 pub(crate) fn lab_set_pick_params(s: &crate::Session, kind: &str, p: &Value, adj: &Adjustment, colors: crate::state::ColorChannels) -> Result<Value> {
-    if !colors.indices().any(|k| k == 0) {
-        return Err(bad(EYEDROPPER, "the Lab black and white points set Lightness, which the target leaves out"));
-    }
+    check_lab_pick_target(colors)?;
     let own;
     let adj = if p.get("lightness").is_none_or(Value::is_null) {
         let mut q = p.clone();
