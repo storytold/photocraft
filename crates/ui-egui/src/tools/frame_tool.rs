@@ -739,7 +739,7 @@ fn release_image(app: &mut PhotocraftApp, m: ImageMove, at: KPoint, mods: Mods, 
     if let Some(frame) = frame {
         select(app, frame, Target::Content);
     }
-    // A move by hand names `nest`, as the Move tool's does: a smart object keeps its pixels (#28338).
+    // `nest`: a move by hand keeps a smart object's pixels, as the drag showed them (#28338).
     let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy,"nest":false}));
     report(app, r);
 }

@@ -158,7 +158,8 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
     }
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
     if dx != 0 || dy != 0 {
-        let params = crate::move_ui::pattern_wrap(app, json!({"layer": layer.id.0, "dx": dx, "dy": dy}));
+        // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
+        let params = crate::move_ui::pattern_wrap(app, json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false}));
         run(app, "layer.translate", params);
     }
 }

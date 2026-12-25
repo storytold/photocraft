@@ -114,8 +114,8 @@ pub(crate) fn transform_placement(sm: &mut SmartObject, a: &Affine) {
 
 /// Draws the smart objects in the trees of the just moved layers `ids` anew where General › Image Interpolation
 /// (`preference`) is no longer the method they were drawn with (#28338). While it is the same, a whole-pixel move keeps
-/// the pixels. So do an object with a method of its own, and one that can't be re-rendered.
-pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Interp) {
+/// the pixels. So do an object with a method of its own, and one that can't be re-rendered. Says whether it drew any.
+pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Interp) -> bool {
     let mut stale = Vec::new();
     let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
     while let Some(l) = pending.pop() {
@@ -127,6 +127,7 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
         }
         pending.extend(l.children().into_iter().flatten());
     }
+    let mut drawn = Vec::new();
     for id in stale {
         let Some(mut l) = doc.layer(id).cloned() else { continue };
         if let LayerContent::Smart(sm) = &mut l.content {
@@ -137,10 +138,22 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
             && let Some(dst) = doc.layer_mut(id)
         {
             *dst = l;
-            // Drawn from the linked file as it is now, so the layer is no longer out of date.
-            crate::link_watch::record_read(doc, id);
+            drawn.push(id);
         }
     }
+    if drawn.is_empty() {
+        return false;
+    }
+    // A linked file's read is recorded once for all the layers that show it: while one of them keeps its pixels, the
+    // file stays as out of date as it was.
+    for (_, layers) in crate::link_watch::linked_files(doc) {
+        if let Some(&first) = layers.first()
+            && layers.iter().all(|&id| drawn.contains(&LayerId(id)))
+        {
+            crate::link_watch::record_read(doc, LayerId(first));
+        }
+    }
+    true
 }
 
 /// Moves a smart object by whole pixels without re-rendering.
