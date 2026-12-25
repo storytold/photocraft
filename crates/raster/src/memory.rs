@@ -252,7 +252,7 @@ pub fn make_room(bytes: u64) -> Result<(), String> {
             return refused(&b, reserved, "the scratch disk is full or failing");
         }
         admission.set(tiles.saturating_sub(bytes - free).max(1));
-        crate::spill::maintain_budget();
+        crate::spill::make_room_pass();
         moved |= (crate::spill::stats().resident_bytes as u64) < tiles;
     }
     // The last pass may have made the room: measure once more.
