@@ -129,10 +129,26 @@ fn vector_alpha_quick_mask_and_temporary_samples_keep_their_source() {
 
     app.run("channel.new", json!({"name": "Alpha"})).unwrap();
     app.run("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    app.session
+        .edit("Paint alpha", |doc, _| {
+            doc.channels[0].surface.fill_rect(Rect::new(1, 1, 3, 3), &[0.5]);
+            Ok(())
+        })
+        .unwrap();
+    // An alpha channel gives its own value, and Quick Mask white inside the selection and black outside, in every
+    // Sample mode and to the Brush's Alt-click as well (#32957).
+    for mode in ["all", "current"] {
+        set_source(&mut app, mode);
+        for (at, want) in [(1.5, 128.0 / 255.0), (4.5, 0.0)] {
+            click(&mut app, at, at, Modifiers::NONE);
+            assert_eq!(app.session.tools.foreground, gray(want), "alpha channel, {mode} at {at}");
+        }
+    }
+    app.run("channel.newSpot", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": {"alpha": 1}})).unwrap();
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
-    assert_eq!(app.session.tools.foreground, gray(0.0), "a new alpha channel is black, unlike the white raster mask");
+    assert_eq!(app.session.tools.foreground, red_gray, "a spot channel stores ink, not a grey to pick");
 
-    // Quick Mask gives white inside the selection and black outside in every Sample mode (#32957).
     app.run("channel.target.layerMask", json!({})).unwrap();
     app.run("select.rect", json!({"x": 1, "y": 1, "width": 2, "height": 2})).unwrap();
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
@@ -143,6 +159,10 @@ fn vector_alpha_quick_mask_and_temporary_samples_keep_their_source() {
             assert_eq!(app.session.tools.foreground, gray(want), "Quick Mask, {mode} at {at}");
         }
     }
+    app.ui.tool = Tool::Brush;
+    click(&mut app, 1.5, 1.5, Modifiers::ALT);
+    assert_eq!(app.session.tools.foreground, gray(1.0), "the Brush's Alt-click in Quick Mask");
+    app.ui.tool = Tool::Eyedropper;
     app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     app.run("channel.target.composite", json!({})).unwrap();
     click(&mut app, 4.5, 4.5, Modifiers::NONE);

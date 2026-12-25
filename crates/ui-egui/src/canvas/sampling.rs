@@ -151,13 +151,15 @@ fn inactive_pick_from(
     let source = SampleLayers::parse(source.id())?;
     let view = &st.channel_view;
     let shown_mask = view.shown_layer_mask(&st.doc);
-    let plane = if view.target == ChannelTarget::Composite && st.doc.quick_mask.is_some() {
-        targeted_channel(st)
+    let plane = if view.target == ChannelTarget::Composite
+        && let Some(channel) = &st.doc.quick_mask
+    {
+        Some(&channel.surface)
     } else if mask_source && let Some((mask, _)) = shown_mask {
         Some(&mask.surface)
     } else {
         match view.target {
-            ChannelTarget::Alpha(_) => targeted_channel(st),
+            ChannelTarget::Alpha(i) => st.doc.channels.get(i).map(|channel| &channel.surface),
             ChannelTarget::LayerMask if mask_source => st.doc.layer(st.active_layer?).and_then(|layer| layer.mask.as_ref()).map(|mask| &mask.surface),
             _ => None,
         }
@@ -336,21 +338,21 @@ fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&p
     Some((&mask.surface, st.doc.bounds()))
 }
 
-/// The plane of the Quick Mask or the alpha channel that is the target instead of the layer, as in `paint_target`.
-/// Every pick on the image reads it, in every Sample mode (#32957).
-fn targeted_channel(st: &DocState) -> Option<&photocraft_raster::Surface> {
-    match st.channel_view.target {
-        ChannelTarget::Composite => st.doc.quick_mask.as_ref(),
-        ChannelTarget::Alpha(i) => st.doc.channels.get(i),
-        _ => None,
-    }
-    .map(|channel| &channel.surface)
-}
-
 /// Read the stored grayscale plane, including its sparse default value.
 fn sample_gray_plane(surface: &photocraft_raster::Surface, canvas: photocraft_geom::Rect, at: [f64; 2], size: u32) -> Option<[f32; 3]> {
     let rect = photocraft_engine::cmd::sample_cmds::sample_rect(at[0], at[1], size, canvas)?;
     mean_plane(surface, rect).map(|gray| [gray; 3])
+}
+
+/// The plane of the Quick Mask or the alpha channel that is the target instead of the layer: [`pick`] reads it in every
+/// Sample mode, whatever tool is selected (#32957). A spot channel stores ink, not tone, and is left out.
+fn targeted_channel(st: &DocState) -> Option<&photocraft_raster::Surface> {
+    match st.channel_view.target {
+        ChannelTarget::Composite => st.doc.quick_mask.as_ref(),
+        ChannelTarget::Alpha(i) => st.doc.channels.get(i).filter(|channel| channel.spot.is_none()),
+        _ => None,
+    }
+    .map(|channel| &channel.surface)
 }
 
 fn mean_plane(surface: &photocraft_raster::Surface, rect: photocraft_geom::Rect) -> Option<f32> {
