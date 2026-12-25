@@ -1142,6 +1142,17 @@ mod tests {
     use photocraft_color::{PixelFormat, SampleType};
     use photocraft_geom::Rect;
 
+    #[test]
+    fn disabled_antialiasing_produces_only_binary_coverage() {
+        use super::{AntiAlias, shape_antialias_coverage};
+
+        for step in 0..=1024 {
+            let coverage = step as f32 / 1024.0;
+            let shaped = shape_antialias_coverage(coverage, AntiAlias::None);
+            assert!(shaped == 0.0 || shaped == 1.0, "partial coverage at {coverage}");
+        }
+    }
+
     /// Verifies underline and strikethrough decoration drawing bounds clip strictly to the text shape's explicit path span.
     #[test]
     fn path_decorations_respect_explicit_range() {
