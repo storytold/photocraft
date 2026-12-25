@@ -112,6 +112,21 @@ fn selection_mask(sel: Option<&photocraft_raster::Surface>, rect: Rect) -> Optio
     Some(v)
 }
 
+/// White in a colour mode's own channels, which Tolerance also measures from (#28459); `None` for
+/// the modes that were not measured.
+fn mode_white(mode: photocraft_color::ColorMode) -> Option<&'static [f32]> {
+    use photocraft_color::ColorMode;
+    match mode {
+        ColorMode::Rgb => Some(&[1.0; 3]),
+        ColorMode::Grayscale => Some(&[1.0]),
+        // No ink.
+        ColorMode::Cmyk => Some(&[0.0; 4]),
+        // L 100, a 0, b 0.
+        ColorMode::Lab => Some(&[1.0, 128.0 / 255.0, 128.0 / 255.0]),
+        ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Duotone => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stamp_region(
     dest: &mut Region,
@@ -125,6 +140,7 @@ fn stamp_region(
     sel: Option<&[f32]>,
     lock: bool,
     alpha: Option<usize>,
+    white: Option<&[f32]>,
     blend: Option<NativeBlend>,
 ) -> Result<u32> {
     if dest.ch != src.ch {
@@ -156,6 +172,7 @@ fn stamp_region(
         selection: sel,
         lock_transparent: lock,
         alpha,
+        white,
     };
     match art_history::stamp_strokes(&mut p, strokes, blend) {
         Ok(n) => Ok(n),
@@ -402,7 +419,14 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // The four modes mix a pixel's channels together: a mask or one targeted channel has nothing
     // to mix, and was not measured, so it refuses instead of painting as Normal.
     // A single selected colour component (`target: {"color": i}` or one component of the Channels panel) is one channel too.
-    let one_component = crate::color_channels::target(s, p)?.is_some_and(|c| c.len() == 1);
+    let components = crate::color_channels::target(s, p)?;
+    let one_component = components.as_ref().is_some_and(|c| c.len() == 1);
+    // Masks, alpha channels, the Quick Mask and strokes on some of the colour channels were not
+    // measured: Tolerance compares them with the source alone.
+    let white = s
+        .active()
+        .filter(|st| pixel_target(p) && components.as_ref().is_none_or(|c| c.len() == crate::channel_cmds::color_count(&st.doc)))
+        .and_then(|st| mode_white(st.doc.mode));
     if blend.is_some() && (!pixel_target(p) || one_component) {
         return Err(err("only the Normal mode is supported on a single channel or a mask"));
     }
@@ -443,18 +467,27 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let mut outer = bounds.inflate(4);
     let too_large = |r: Rect| r.is_empty() || (r.width() as u64).saturating_mul(r.height() as u64) > MAX_COVERAGE;
     if too_large(outer) {
-        // Strokes reach out from a large tip: what lies beyond the canvas is not painted.
+        // Strokes reach out from a large tip: what lies beyond the canvas is not painted. That can
+        // leave nothing of strokes beside the canvas, which paint nothing (#27170).
         outer = outer.intersect(&canvas);
         bounds = bounds.intersect(&outer);
-        if too_large(outer) || bounds.is_empty() {
+        if !bounds.is_empty() && too_large(outer) {
             return Err(err("stroke too large"));
         }
     }
 
     // A stroke that writes nothing even at tolerance 0 (wholly outside the selection, locked
-    // transparency) is a quiet no-op; one the tolerance alone holds back adds an unchanged state (#12636).
+    // transparency) is a quiet no-op; one the tolerance alone holds back adds an unchanged state (#12636),
+    // and so does one on the pasteboard (#27170).
+    let on_canvas = |&[x, y, _]: &[f32; 3]| canvas.contains(x.floor() as i32, y.floor() as i32);
+    let on_pasteboard = !pts.iter().any(on_canvas);
+    // `pasteboardState: false`: a stroke that writes nothing adds no state, also when the tolerance alone holds it
+    // back. The caller judges the pointer's own path: a held press adds stroke starts that can lie on the canvas.
+    let stateless = p.get("pasteboardState").and_then(Value::as_bool) == Some(false);
     let mut nothing_written = false;
-    let dmg = run_stroke(s, "Art History Brush", id, p, |_, surf, sel, lock| {
+    let dmg = run_stroke(s, "Art History Brush", id, p, |doc, surf, sel, lock| {
+        // Not measured with a selection or Lock Transparency, which the Background always has.
+        let adds_state = on_pasteboard && !stateless && sel.is_none() && (!lock || id.is_some_and(|id| doc.is_background(id)));
         let fmt = surf.format();
         // Only the tiles the stamp reads are converted (#11594).
         let src = super::heal::source_in_format(src_surface.clone(), fmt, outer);
@@ -467,6 +500,9 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // none near it paints nothing (#18336, not measured).
         let src_rect = outer.intersect(&canvas);
         if src_rect.is_empty() {
+            if adds_state {
+                return Ok(Rect::EMPTY);
+            }
             nothing_written = true;
             return Err(err("the stroke changed no pixel"));
         }
@@ -475,11 +511,28 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(err("source and destination do not match"));
         }
         let sel_mask = selection_mask(sel, outer);
-        let n = stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, tolerance, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)?;
+        let n =
+            stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, tolerance, sel_mask.as_deref(), lock, alpha_index(&fmt), white, blend)?;
         if n == 0 {
             // `dest` is unchanged, so the same stroke at tolerance 0 tells whether it would paint.
-            if tolerance > 0.0
-                && stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, 0.0, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)? > 0
+            if adds_state
+                || !stateless
+                    && tolerance > 0.0
+                    && stamp_region(
+                        &mut dest,
+                        &src_reg,
+                        &dabs,
+                        &strokes,
+                        hardness,
+                        opacity,
+                        flow,
+                        0.0,
+                        sel_mask.as_deref(),
+                        lock,
+                        alpha_index(&fmt),
+                        white,
+                        blend,
+                    )? > 0
             {
                 return Ok(Rect::EMPTY);
             }
@@ -901,3 +954,11 @@ mod art_history_mask_refusal_tests;
 #[cfg(test)]
 #[path = "art_history_hsl_lab_cmyk_tests.rs"]
 mod art_history_hsl_lab_cmyk_tests;
+
+#[cfg(test)]
+#[path = "art_history_pasteboard_state_tests.rs"]
+mod art_history_pasteboard_state_tests;
+
+#[cfg(test)]
+#[path = "art_history_near_white_tests.rs"]
+mod art_history_near_white_tests;
