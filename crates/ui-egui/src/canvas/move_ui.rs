@@ -630,7 +630,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         return None;
     }
     // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
-    // stopped. The canvas stays at the last step until its picture lands, which asks for the next frame.
+    // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
+    // in view of its change) lands, which asks for the next frame.
     if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
         && p.area(last).is_none_or(|r| r.size().area() >= limit)
     {

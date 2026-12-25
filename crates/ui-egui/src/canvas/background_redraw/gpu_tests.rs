@@ -1025,3 +1025,58 @@ fn a_small_layer_follows_the_pointer_while_the_document_is_redrawn() {
     let revision = app.session.active().expect("document").revision;
     assert_eq!(crate::move_ui::shown_layer_offset(app, doc, revision, layer), Some((80, 0)));
 }
+
+/// A layer over the defer threshold but under half of the view, dragged while blocks of the whole
+/// view are left from an earlier redraw. Zoomed out, its step still gets a reduced picture; at
+/// 100 %, it waits only for the blocks of its own change.
+#[test]
+fn a_move_step_does_not_wait_for_blocks_left_from_an_earlier_redraw() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    for zoom in [0.2, 1.0] {
+        let Some(mut g) = small_gpu_app() else { return };
+        let doc = zoomed_out_document(&mut g, zoom);
+        let app = g.harness.state_mut();
+        app.run("layer.new.layer", json!({})).expect("layer");
+        app.run("select.rect", json!({"x": 352, "y": 224, "width": 320, "height": 320})).expect("select");
+        app.run("edit.fill", json!({"color": "#22ee22"})).expect("fill");
+        app.run("select.deselect", json!({})).expect("deselect");
+        let layer = app.session.active().and_then(|st| st.active_layer).expect("layer");
+        settle(&mut g);
+        let ctx = g.harness.ctx.clone();
+        let app = g.harness.state_mut();
+        let d = app.session.active().expect("document").doc.clone();
+        let (display, _) = crate::canvas::canvas_display(app, &d, None);
+        let gpu = app.gpu.clone().expect("the app's GPU canvas");
+        app.kept.trim(0);
+        start(app, &ctx, &gpu, d.clone(), display, d.bounds(), zoom, d.bounds(), None, 0.0);
+        let (tx, _) = take_over_worker(&mut g, doc);
+        if zoom <= 0.5 {
+            // The earlier redraw's picture is in; its blocks are still to come.
+            let r = &g.harness.state().redraws[&doc];
+            let (level, rect) = (2, Rect::new(0, 0, SMALL_W as i32 >> 2, SMALL_H as i32 >> 2));
+            let texels = crate::gpu_canvas::display_texels(r.format, None, &photocraft_compose::render(&preview_document(&r.doc, 1 << level), rect));
+            tx.send(Piece::Preview { level, rect, texels }).expect("the redraw takes the picture");
+            g.harness.step();
+        }
+        drag_layer(&mut g, &[40.0]);
+        let (tx, _) = take_over_worker(&mut g, doc);
+        let r = &g.harness.state().redraws[&doc];
+        let change = Rect::new(352, 224, 712, 544);
+        if zoom <= 0.5 {
+            assert!(r.preview.is_some(), "the step has a reduced picture to wait for");
+        } else {
+            let own: Vec<(usize, Rect)> = r.blocks.iter().copied().enumerate().filter(|(_, b)| !b.intersect(&change).is_empty()).collect();
+            assert!(r.left > own.len(), "blocks outside the step's change are left");
+            let (format, state) = (r.format, r.doc.clone());
+            for (block, b) in own {
+                let texels = crate::gpu_canvas::display_texels(format, None, &photocraft_compose::render(&state, b));
+                tx.send(Piece::Block { block, texels }).expect("the redraw takes blocks");
+                g.harness.step();
+            }
+            drag_layer_on(&mut g, &[80.0]);
+            let app = g.harness.state();
+            let revision = app.session.active().expect("document").revision;
+            assert_eq!(crate::move_ui::shown_layer_offset(app, doc, revision, layer), Some((80, 0)));
+        }
+    }
+}
