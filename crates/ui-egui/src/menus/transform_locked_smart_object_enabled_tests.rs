@@ -1,6 +1,6 @@
 //! One smart object selected with Lock position or Lock all (#25397): Edit > Free Transform and the transform items
-//! are greyed, in the menu and in `enabled` of the menu rows. Lock image pixels alone and a locked pixel layer keep
-//! today's state.
+//! are greyed, in the menu and in `enabled` of the menu rows. Lock image pixels alone keeps today's state. A
+//! position-locked pixel layer greys them as well (#29740).
 
 use serde_json::json;
 
@@ -47,11 +47,11 @@ fn lock_image_pixels_alone_keeps_the_items_enabled() {
 }
 
 #[test]
-fn unlocked_smart_object_and_locked_pixel_layer_keep_the_items_enabled() {
+fn an_unlocked_smart_object_keeps_the_items_and_a_position_locked_pixel_layer_greys_them() {
     let app = app_with(true, json!({"pixels": false}));
     assert!(enabled(&app, "edit.freeTransform"));
     let app = app_with(false, json!({"position": true}));
     for id in IDS {
-        assert!(enabled(&app, id), "{id} on a locked pixel layer keeps today's state");
+        assert!(!enabled(&app, id), "{id} on a position-locked pixel layer");
     }
 }
