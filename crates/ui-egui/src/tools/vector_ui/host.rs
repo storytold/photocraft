@@ -386,8 +386,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
         pen::sync_live_path_from_draft(app);
         if let Some(pen) = app.ui.pen.as_mut() {
             pen.pressed_anchor = false;
-            pen.nudged = false;
         }
+    }
+    if let Some(pen) = app.ui.pen.as_mut() {
+        pen.nudged = false;
     }
     end_for_other_tool(app);
     if presses.press.is_some() {

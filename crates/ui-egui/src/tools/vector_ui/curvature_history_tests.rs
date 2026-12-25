@@ -175,23 +175,38 @@ fn arrow_keys_nudge_only_the_pressed_anchor_in_one_step() {
         }
         path
     };
-    for finished in [false, true] {
-        let mut app = app(craft::draw::ui::VectorMode::Path);
+    let shape = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("no shape layer") };
+        shape.path.clone()
+    };
+    type Read<'a> = &'a dyn Fn(&PhotocraftApp) -> Path;
+    let cases: [(_, bool, Read<'_>); 3] = [
+        (craft::draw::ui::VectorMode::Path, false, &work),
+        (craft::draw::ui::VectorMode::Path, true, &work),
+        (craft::draw::ui::VectorMode::Shape, false, &shape),
+    ];
+    for (mode, finished, path) in cases {
+        let what = format!("{mode:?}, finished {finished}");
+        let mut app = app(mode);
         draw(&mut app, &ANCHORS[..3]);
         if finished {
             testing::key(&mut app, Key::Escape, Modifiers::NONE);
         }
         pause(&mut app);
         click(&mut app, ANCHORS[1]);
-        let before = work(&app);
-        assert_eq!(added(&mut app, nudge), ["Nudge Path"], "finished {finished}");
-        assert_eq!(work(&app), moved(&before), "finished {finished}");
+        let before = path(&app);
+        assert_eq!(added(&mut app, nudge), ["Nudge Path"], "{what}");
+        assert_eq!(path(&app), moved(&before), "{what}");
         menu(&mut app, "edit.undo");
-        assert_eq!(work(&app), before, "finished {finished}: one Undo takes back the run");
+        assert_eq!(path(&app), before, "{what}: one Undo takes back the run");
+        menu(&mut app, "edit.redo");
+        assert_eq!(path(&app), moved(&before), "{what}");
+        if !finished {
+            assert_eq!(added(&mut app, nudge), ["Nudge Path"], "{what}: the same anchor after Undo and Redo");
+            let twice = moved(&moved(&before));
+            assert_eq!(added(&mut app, |a| testing::key(a, Key::Escape, Modifiers::NONE)), [""; 0], "{what}: the finish adds none");
+            assert_eq!(path(&app), twice, "{what}: and solves nothing");
+        }
     }
-
-    // In Shape mode the layer takes the run the same way.
-    let mut app = app(craft::draw::ui::VectorMode::Shape);
-    draw(&mut app, &ANCHORS[..3]);
-    assert_eq!(added(&mut app, nudge), ["Nudge Path"]);
 }
