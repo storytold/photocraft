@@ -141,10 +141,10 @@ fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
     Ok(json!({ "preset": name }))
 }
 
-/// ⇧[ / ⇧]: a sampled tip has no hardness, so the keys leave it as it is (#17635): no change, no
+/// ⇧[ / ⇧]: a sampled or bristle tip has no hardness, so the keys leave it as it is (#17635): no change, no
 /// alert, no error (the result says `unchanged`). Round tips step by quarters ([`hardness_step`]).
 fn hardness(s: &mut Session, up: bool) -> Result<Value> {
-    if s.tools.brush.tip.bitmap().is_some() {
+    if !matches!(*s.tools.brush.tip, photocraft_paint::TipShape::Round) {
         return Ok(json!({ "unchanged": true }));
     }
     let hardness = hardness_step(s.tools.brush.hardness, up);

@@ -1087,11 +1087,13 @@ pub struct DabBuilder {
     history_brush: bool,
     // Brush Clear erases too, but keeps the ordinary Brush response.
     eraser: bool,
+    /// Where a bristle tip touches: soft bristles trail behind the pointer.
+    contact: Option<Point>,
 }
 
 impl DabBuilder {
     pub fn new(brush: &BrushSettings) -> Self {
-        Self { brush: brush.clone(), seed: brush.seed, stroke_color: None, next_index: 0, history_brush: false, eraser: brush.erase }
+        Self { brush: brush.clone(), seed: brush.seed, stroke_color: None, next_index: 0, history_brush: false, eraser: brush.erase, contact: None }
     }
 
     pub fn step_len(&self, p: &StrokePoint) -> f64 {
@@ -1124,6 +1126,19 @@ impl DabBuilder {
         // A zero Size Fade ends the stroke; pressure, jitter and other fades keep their floors.
         if sd.enabled && sd.size.control == Control::Fade && sd.size.minimum <= 0.0 && base_d <= 0.0 {
             return;
+        }
+        let mut at = Point::new(s.point.x, s.point.y);
+        let (mut reach, mut strength) = (1.0, 1.0);
+        if let Some(tip) = b.tip.bristles() {
+            match tip.drag(self.contact, at, base_d / 2.0) {
+                Some(contact) => at = contact,
+                // The airbrush keeps painting where the bristles are.
+                None if s.timed => at = self.contact.unwrap_or(at),
+                None => return,
+            }
+            self.contact = Some(at);
+            let (size, paint) = tip.touch(&s.point);
+            (reach, strength) = (tip.reach() * size, paint);
         }
         for _ in 0..count {
             let i = self.next_index;
@@ -1184,7 +1199,7 @@ impl DabBuilder {
             let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
             let radius = fine.map_or((diameter / 2.0).max(0.5), |(shape, _)| shape.core + shape.shoulder);
             // Scatter.
-            let mut c = Point::new(s.point.x, s.point.y);
+            let mut c = at;
             if sc.enabled && sc.scatter.jitter > 0.0 {
                 let cv = dynamic_value(&sc.scatter, s);
                 let amt = f64::from(sc.scatter.jitter * cv * radius);
@@ -1245,8 +1260,8 @@ impl DabBuilder {
             };
             out.push(Dab {
                 center: c,
-                radius,
-                alpha: flow.clamp(0.0, 1.0),
+                radius: radius * reach,
+                alpha: flow.clamp(0.0, 1.0) * strength,
                 angle: angle.to_radians(),
                 roundness,
                 flip_x: fx,

@@ -44,6 +44,18 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
                 .collect();
             Some(vec![ring])
         }
+        TipShape::Bristle(t) => {
+            // The brush head: as wide as the Size across the stroke at Angle 0, thinner along it for a flat one.
+            let depth = t.shape.depth();
+            let ring = (0..ELLIPSE_SEGMENTS)
+                .map(|i| {
+                    let t = std::f32::consts::TAU * i as f32 / ELLIPSE_SEGMENTS as f32;
+                    let (lx, ly) = (t.cos() * depth, t.sin());
+                    [lx * cs - ly * sn, -(lx * sn + ly * cs)]
+                })
+                .collect();
+            Some(vec![ring])
+        }
         TipShape::Sampled(_) | TipShape::Stored(_) => {
             let t = b.tip.bitmap()?;
             if !t.is_valid() {

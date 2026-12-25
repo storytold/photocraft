@@ -465,8 +465,12 @@ impl BrushContext {
             Some(g) if g.is_valid() => Some(crate::mip_cache::tip_mips(g)),
             _ => None,
         };
+        let tip = match brush.tip.bristles() {
+            Some(bristles) => Some(crate::mip_cache::tip_mips(&bristles.print(brush.size))),
+            None => mips(&brush.tip),
+        };
         Self {
-            tip: mips(&brush.tip),
+            tip,
             dual_tip: if brush.dual_brush.enabled { mips(&brush.dual_brush.tip) } else { None },
             texture: prepare_pattern(&brush),
             pixel_hotspot: false,
