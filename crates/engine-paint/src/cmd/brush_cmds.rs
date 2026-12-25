@@ -2430,10 +2430,11 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(c) = picked_color {
             s.tools.foreground = c;
         }
-        // A pick without a pattern leaves the pending one alone: a script picks several presets before the shell
-        // takes it, and the last one with a pattern wins, as separate commands would.
-        if picked_pattern.is_some() {
-            s.tools.picked_pattern = picked_pattern;
+        // A pick without a pattern, or with one the library no longer has, leaves the pending one alone: a script
+        // picks several presets before the shell takes it, and the last one with a usable pattern wins, as separate
+        // commands would.
+        if let Some(pattern) = picked_pattern.filter(|id| s.patterns.items.iter().any(|p| &p.id == id)) {
+            s.tools.picked_pattern = Some(pattern);
         }
         if picked_eraser_mode.is_some() {
             s.tools.picked_eraser_mode = picked_eraser_mode;

@@ -41,3 +41,23 @@ fn a_preset_made_with_tool_settings_brings_the_eraser_mode_back() {
     assert_eq!(pick(Tool::Eraser, "block", "Pencil"), "block", "Block mode stays");
     assert_eq!(pick(Tool::Brush, "brush", "Pencil"), "brush", "another tool leaves the Eraser alone");
 }
+
+/// A pick an action step makes under another tool is not left pending for a later command to apply to the Eraser.
+#[test]
+fn an_action_pick_under_another_tool_does_not_reach_the_eraser_later() {
+    use craft::automation::actions::ActionStep;
+    use photocraft_engine::actions_cmds::{Action as RecordedAction, ActionsExt};
+
+    let mut app = PhotocraftApp::with_context(egui::Context::default(), photocraft_engine::Session::new(), Default::default());
+    app.run("brush.presets.save", json!({"name": "Pencil", "eraserMode": "pencil"})).unwrap();
+    app.ui.tool = Tool::Brush;
+    app.ui.tool_options.eraser_mode = "brush".into();
+    app.session.actions_mut().list.push(RecordedAction::new("Pick", vec![ActionStep::new("tools.setBrush", json!({"preset": "Pencil"}))])).unwrap();
+    let played = app.run("actions.play", json!({"action": "Pick"})).unwrap();
+    assert_eq!(played["ran"], 1, "{played}");
+    assert_eq!(app.session.tools.picked_eraser_mode, None, "the step took it");
+
+    app.ui.tool = Tool::Eraser;
+    app.run("tools.setBrush", json!({"brush": {"size": 12}})).unwrap();
+    assert_eq!(app.ui.tool_options.eraser_mode, "brush", "a later command leaves the mode alone");
+}

@@ -667,6 +667,8 @@ impl ActionRunner for ShellRunner<'_> {
                 }
                 let journal_start = app.session.journal.len();
                 let r = app.session.execute(id, p.clone());
+                // A pick in this step (`tools.setBrush`, a script) applies to the tool active now, not to a later step's.
+                app.apply_picked_preset_captures();
                 if id == "tools.swapColors" && r.is_ok() {
                     crate::tool_memory::colors_swapped(app);
                 }
