@@ -1088,7 +1088,14 @@ fn baseline_from_files(root: &Path, budgets: &Budgets, old: Option<&Value>, o: &
         .iter()
         .map(|p| {
             let t = std::fs::read_to_string(p).map_err(|e| format!("read {}: {e}", p.display()))?;
-            serde_json::from_str::<Value>(&t).map_err(|e| format!("{}: {e}", p.display()))
+            let run = serde_json::from_str::<Value>(&t).map_err(|e| format!("{}: {e}", p.display()))?;
+            if run.pointer("/machine/class").and_then(Value::as_str).is_none_or(|class| class.trim().is_empty())
+                || run.get("mode").is_some_and(|m| !matches!(m.as_str(), Some("full" | "quick")))
+                || !run.get("scenarios").is_some_and(Value::is_object)
+            {
+                return Err(format!("{}: invalid perf results.json (check machine.class, scenarios and mode)", p.display()));
+            }
+            Ok(run)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let (could, flaky) = enforce_report(budgets, &runs);
@@ -1612,6 +1619,34 @@ row = "r99"
         for args in &modes {
             assert!(run(&root, args).is_err_and(|e| e.starts_with(&format!("read {BASELINE}:"))), "{args:?}");
         }
+    }
+
+    #[test]
+    fn invalid_saved_runs_leave_the_baseline_untouched() {
+        let root = std::env::temp_dir().join(format!("photocraft-perf-invalid-run-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = BaselineFixture(root.clone());
+        std::fs::create_dir(root.join("perf")).unwrap();
+        std::fs::write(root.join(BUDGETS), "[settings]\nbaseline_min_runs = 1\n").unwrap();
+        let baseline = r#"{"machine_class":"test","modes":{"full":{"sentinel":true}}}"#;
+        std::fs::write(root.join(BASELINE), baseline).unwrap();
+        let saved = root.join("bench.json");
+        for input in [
+            json!({"rows": [{"name": "move row", "samples_ms": [1.0]}]}),
+            json!({"mode": "full", "machine": {"class": " "}, "scenarios": {}}),
+            json!({"mode": "other", "machine": {"class": "test"}, "scenarios": {}}),
+            json!({"mode": "full", "machine": {"class": "test"}, "scenarios": []}),
+        ] {
+            std::fs::write(&saved, input.to_string()).unwrap();
+            let result = run(&root, &["--update-baseline", "--from", saved.to_str().unwrap()]);
+            assert_eq!(std::fs::read_to_string(root.join(BASELINE)).unwrap(), baseline, "{input}");
+            assert!(result.is_err_and(|e| e.contains("bench.json")), "{input}");
+        }
+        // A saved run without an explicit mode still defaults to full.
+        std::fs::write(&saved, r#"{"machine":{"class":"test"},"scenarios":{}}"#).unwrap();
+        run(&root, &["--update-baseline", "--from", saved.to_str().unwrap()]).unwrap();
+        let updated: Value = serde_json::from_str(&std::fs::read_to_string(root.join(BASELINE)).unwrap()).unwrap();
+        assert!(updated["modes"]["full"]["scenarios"].is_object());
     }
 
     #[test]
