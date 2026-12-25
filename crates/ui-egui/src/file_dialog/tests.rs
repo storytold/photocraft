@@ -1111,8 +1111,49 @@ fn export_contents_suggests_the_contents_file_name() {
 }
 
 #[test]
+fn export_contents_of_a_linked_or_unknown_layer_opens_no_picker() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("linked.pcraft");
+    // A call that names a layer and no path reaches the desktop handler, which refuses an unknown layer with the engine's
+    // reason before it opens a picker.
+    let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": 999_999})).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(files.open(), 0, "no picker for an unknown layer");
+    app.run("layer.smartObjects.convertToLinked", json!({"layer": a, "path": linked.to_str().unwrap()})).unwrap();
+    for params in [json!({}), json!({"layer": a})] {
+        let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", params.clone()).unwrap_err();
+        assert!(err.contains("linked"), "{params}: {err}");
+        assert_eq!(files.open(), 0, "no picker for a linked smart object: {params}");
+    }
+    assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn export_contents_naming_its_layer_asks_for_that_smart_object_or_writes_to_the_path() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    // A pixel layer on top is the active one: only the named layer can be what is exported.
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert!(menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).is_err(), "the active pixel layer is refused");
+    assert_eq!(files.open(), 0);
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a})).unwrap();
+    assert_eq!(asked_save(&files), "Layer 1.pcraft", "the picker is for the named smart object");
+    answer(&files, chose("/out/named.pcraft"));
+    app.poll_file_dialog();
+    assert_eq!(*written.borrow(), ["/out/named.pcraft"]);
+    // With a path the engine writes the file, and no picker opens.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("direct.pcraft");
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a, "path": out.to_str().unwrap()})).unwrap();
+    assert_eq!(files.open(), 0, "no picker when the call gives its path");
+    assert!(std::fs::metadata(&out).is_ok_and(|m| m.len() > 0));
+}
+
+#[test]
 fn convert_to_linked_asks_where_to_write_the_contents() {
-    let (mut app, files, _, ids) = smart_app();
+    let (mut app, files, _, [id, copy]) = smart_app();
     let ctx = egui::Context::default();
     let dir = std::env::temp_dir().join(format!("pcraft-convert-linked-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1124,9 +1165,8 @@ fn convert_to_linked_asks_where_to_write_the_contents() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0));
     std::fs::remove_dir_all(&dir).ok();
-    for id in ids {
-        assert_eq!(smart_source(&app, id), photocraft_doc::SmartSource::Linked { path: path.clone() });
-    }
+    assert_eq!(smart_source(&app, id), photocraft_doc::SmartSource::Linked { path });
+    assert!(matches!(smart_source(&app, copy), photocraft_doc::SmartSource::Embedded { .. }), "the copy stays embedded (#26917)");
 }
 
 #[test]
