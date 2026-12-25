@@ -11,6 +11,8 @@ fn app() -> Box<PhotocraftApp> {
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
     app.run("layer.new.layer", json!({})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     app

@@ -17,7 +17,7 @@
 //!    (`UiState::gradient_opacity_stops`, kept across tools and layers; no history step). The selected stop goes to
 //!    the other kind's stop at the same location, or none;
 //! 7. Properties (`window.panel.properties`, shown);
-//! 8. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
+//! 8. the ⋯ menu (the bar's: Hide bar, Reset bar position, Pin bar position).
 //!
 //! Shown while the active layer is a gradient fill layer that is on the canvas (shown through its groups), not Lock
 //! All, with its content targeted (not its mask, a channel or the Quick Mask), whatever the tool, while Window ›
