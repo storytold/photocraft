@@ -11,7 +11,7 @@ use photocraft_doc::text::ParagraphStyle;
 use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
-use super::editing::{kern_pair, selected_styles, start_list, step_char_metric, toggle_char_style, toggle_hyphenate};
+use super::editing::{align_paragraphs, kern_pair, selected_styles, start_list, step_char_metric, toggle_char_style, toggle_hyphenate};
 use super::layout::{deform, doc_point, doc_point_on_line, hit_at, is_vertical, layout};
 use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
@@ -453,6 +453,7 @@ impl TextEditorHost for LayerHost<'_> {
         match key {
             StyleKey::Toggle(which) => toggle_char_style(self.app, which),
             StyleKey::Hyphenate => toggle_hyphenate(self.app),
+            StyleKey::Align(align) => align_paragraphs(self.app, align),
             StyleKey::Leading(v) => {
                 let by = self.point_metric_step(selection, v, uniform_leading);
                 step_char_metric(self.app, "leadingBy", by);
@@ -525,3 +526,7 @@ mod page_keys_caret_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_up_down_paragraph_tests.rs"]
 mod ctrl_up_down_paragraph_tests;
+
+#[cfg(test)]
+#[path = "edit_alignment_keys_tests.rs"]
+mod edit_alignment_keys_tests;
