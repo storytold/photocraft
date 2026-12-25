@@ -747,6 +747,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::prefs_ui::take_presets,
     save_formats_customize::take,
     crate::prefs_ui::take_window,
+    crate::prefs_ui::take_scratch_launch,
     crate::prefs_ui::take_customize_toolbar,
     crate::layers_panel_ui::take,
     crate::slice_ui::take,
