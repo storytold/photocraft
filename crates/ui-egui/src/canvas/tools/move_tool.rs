@@ -315,9 +315,8 @@ fn moving_type_guides(app: &PhotocraftApp) -> Option<PointTypeGuides> {
     point_type_guides(&st.doc, st.doc.layer(*id)?)
 }
 
-/// The press: Auto-Select's pick, the refusals, then the kind of drag it starts. `view` is the canvas view the press came
-/// from, which the transform controls' line is judged in.
-fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainStyle, view: Option<craft::behavior::CanvasView>) -> (ToolAction, Option<Run>) {
+/// The press at `p` on the canvas showing `view`: Auto-Select's pick, the refusals, then the kind of drag it starts.
+fn press_at(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, p: [f64; 2], mods: Mods, style: ConstrainStyle) -> (ToolAction, Option<Run>) {
     // The Cmd stand-in for a painting tool, or the Move tool itself.
     let standing_in = app.ui.tool != Tool::Move;
     // A selection tool's ⌘ press that moves the layer is refused on a locked layer before any pick or marquee
@@ -350,10 +349,9 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     // The pick skips the locked Background, but a plain drag on the only Background still offers its conversion
     // through the lock route below, as with Auto-Select off (#24802).
     let converts = !standing_in && mods == Mods::NONE && crate::move_lock::background_target(app).is_some() && inside_document(app, p);
-    // A press on the line of the transform controls' box, in the view it came from, is on what the box frames, whatever
-    // pixel lies under it and whatever modifiers are held (#28324): Shift and Alt go on to the constrained and the duplicating
-    // move, and ⌘ with Auto-Select off to the move, as on the layer's own pixels.
-    let on_controls = !standing_in && view.is_some_and(|view| crate::canvas::on_transform_controls_line(app, &view, p));
+    // A press on the line of the transform controls' box is on what the box frames, whatever pixel lies under it
+    // (#28324) and whatever modifiers are held: ⌘ with Auto-Select off, Shift and ⌥ act on the framed layers too.
+    let on_controls = !standing_in && crate::canvas::on_transform_controls_line(app, view, p);
     if !pixels_now && !converts && !on_controls && app.ui.tool_options.move_auto_select != flip {
         let target = app.ui.tool_options.move_target.clone();
         let auto = !standing_in;
@@ -865,7 +863,7 @@ impl CanvasTool for MoveRun<'_> {
         let (action, run) = self.scope.with_app(|app| {
             // Asked before the press: Auto-Select's marquee clears the layer selection.
             let background = lone_background(app, [at.x, at.y], pointer.mods);
-            let (action, mut run) = press_at(app, [at.x, at.y], pointer.mods, style, Some(space.view));
+            let (action, mut run) = press_at(app, &space.view, [at.x, at.y], pointer.mods, style);
             // Only from the modes the copy takes: a Duotone drag stays one the lock refuses, at the first move.
             let background = background.filter(|_| app.session.active().is_some_and(|st| photocraft_engine::layer_copy_cmds::layered(st.doc.mode)));
             if let Some(run) = run.as_mut().filter(|_| background.is_some()) {
@@ -882,16 +880,15 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let Some(space) = cx.space() else { return };
         if let Some(PendingDrag { at, mods, .. }) = self.state.pending_drag.take() {
             let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
-            let view = cx.space().map(|space| space.view);
-            let (_, run) = self.scope.with_app(|app| press_at(app, at, mods, style, view));
+            let (_, run) = self.scope.with_app(|app| press_at(app, &space.view, at, mods, style));
             self.state.run = run;
             self.refresh_snap = true;
         }
         let pre_pick_snap = self.pass_snap.filter(|_| self.refresh_snap);
         let Some(run) = self.state.run.as_mut() else { return };
-        let Some(space) = cx.space() else { return };
         let at = space.view.to_doc(pointer.pos);
         match run.kind {
             Kind::Marquee => {
