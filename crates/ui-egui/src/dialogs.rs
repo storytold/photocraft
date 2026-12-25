@@ -1054,6 +1054,8 @@ mod calculations_mask_group_tests;
 mod calculations_preview_tests;
 #[cfg(test)]
 mod new_brush_include_color_row_tests;
+#[cfg(test)]
+mod new_brush_remember_tests;
 
 #[cfg(test)]
 mod calculations_source2_group_tests;

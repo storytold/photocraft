@@ -23,6 +23,9 @@ use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_
 pub const KEY: &str = "brushPresets.new";
 const PREVIEW: f32 = 96.0;
 
+/// The checkboxes by field, with their states on a fresh profile (#19843). OK keeps them for the next opening (#28234).
+const BOXES: [(&str, bool); 3] = [("captureSize", false), ("toolSettings", true), ("color", false)];
+
 /// Whether the hosted dialog with `key` is this one.
 pub(crate) fn owns(key: &str) -> bool {
     key == KEY
@@ -129,12 +132,27 @@ fn preset_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
 }
 
+/// How the checkbox `key` opens: as the last OK left it, with any tool and after a restart, else as on a fresh profile.
+fn opens_with(app: &PhotocraftApp, key: &str) -> bool {
+    let kept = app.session.prefs().dialogs.get(KEY).and_then(|boxes| boxes.get(key)).and_then(Value::as_bool);
+    kept.unwrap_or_else(|| BOXES.iter().any(|&(name, on)| name == key && on))
+}
+
+/// Keeps the checkboxes of a confirmed dialog in the preferences. One the dialog did not offer (Include Color with a
+/// tool that has none) stays as it was.
+fn remember_boxes(app: &mut PhotocraftApp, confirmed: &DialogFields) {
+    let boxes: serde_json::Map<String, Value> =
+        BOXES.iter().map(|&(key, _)| (key.to_owned(), json!(confirmed.bool(key).unwrap_or_else(|| opens_with(app, key))))).collect();
+    app.session.prefs.edit(|prefs| prefs.dialogs.insert(KEY.into(), Value::Object(boxes)));
+}
+
 /// Open the dialog for the tool's brush, or for `brush` (the Brush Settings panel's copy, which
 /// may be ahead of the tool's by a frame). Returns the dialog's id.
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
     let tools = &app.session.tools;
     let names = preset_names(app);
     let with_color = offers_color(app.ui.tool);
+    let [capture_size, tool_settings, color] = BOXES.map(|(key, _)| opens_with(app, key));
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
     // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
     // ahead of the tool's brush by a frame.
@@ -148,17 +166,16 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.trim().to_string() };
         let why = problem(&names, &typed);
         let tip = shown.clone();
-        // As the reference leaves the boxes (#19843): Capture Brush Size off, Include Tool Settings on.
         let mut rows = vec![
             Param::custom("tip", tl!("Tip"), move |ui, _fields, _cx| tip_row(ui, &tip)),
             Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_utf16_units(BRUSH_NAME_MAX_UTF16_UNITS),
-            Param::new("captureSize", tl!("Capture Brush Size in Preset"), ParamKind::bool(false)),
-            Param::new("toolSettings", tl!("Include Tool Settings"), ParamKind::bool(true)),
+            Param::new("captureSize", tl!("Capture Brush Size in Preset"), ParamKind::bool(capture_size)),
+            Param::new("toolSettings", tl!("Include Tool Settings"), ParamKind::bool(tool_settings)),
         ];
         if with_color {
             // Include Color belongs to the tool settings: indented under them, and there only while they are included.
             // Hidden, it keeps its state.
-            let color = Param::new("color", tl!("Include Color"), ParamKind::bool(false));
+            let color = Param::new("color", tl!("Include Color"), ParamKind::bool(color));
             rows.push(color.under_row("toolSettings").visible_when("toolSettings", true));
         }
         let mut dialog = ParamDialog::command(KEY, tl!("New Brush"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
@@ -249,6 +266,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         p["brush"] = brush;
     }
     let outcome = app.run("brush.presets.save", p);
+    if outcome.is_ok() {
+        remember_boxes(app, f);
+    }
     super::alerts::report(app, outcome);
 }
 
