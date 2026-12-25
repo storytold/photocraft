@@ -1,12 +1,14 @@
 //! Paint helpers: Paint Bucket, Outline Fill and Gradient tool.
 
+mod deep_mask_ramp;
+
 use photocraft_algo::paint::{
     FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient, sample_stops,
     smooth_black_to_white_in_linear_light,
 };
 use photocraft_algo::selection::Region;
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_geom::Rect;
+use photocraft_geom::{Rect, TILE_SIZE};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, parse_blend};
@@ -745,7 +747,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)))
         && normalize_black_to_white(&mut stops, &mut reverse);
     let dither = GradientDither::from(b(p, "dither", true)); // Photoshop dithers by default.
+    // 16- and 32-bit masks of an RGB document bake the method's ramp in luminance (#19361). Other
+    // blend modes on a 32-bit mask were not measured and keep their path.
+    let tool = deep_mask_ramp::Tool { method, classic: classic_tool, use_transparency, smoothness, normal_float: rgb32_mask };
+    let deep_mask = deep_mask_ramp::stops(s, p, tool, &stops, [fg, bg])?;
     let (stops, dither) = match bake_method {
+        Some(_) if deep_mask.is_some() => (deep_mask.unwrap_or_default(), dither),
         Some(photocraft_io::GradientMethod::Smooth) if gray32_eased => {
             (gray32_mask_eased_stops(s, p, fg, &GRAY32_SMOOTH_Y, Some(&GRAY32_SMOOTH_OPACITY_FADE))?, dither)
         }
@@ -796,8 +803,6 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Some(split) if rgb8_pixels => smooth_split_stops_with(split, photocraft_io::bake_gradient_smooth_opacity, true),
                 Some(split) => smooth_split_stops(split),
-                // 32-bit RGB masks use the mask Smooth grey response (#17547 row as fractions).
-                None if rgb32_mask && m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 => rgb32_mask_smooth_bake(stops),
                 None => {
                     // In a 32-bit document Linear and Classic are one ramp: Classic's curve in linear light.
                     let m = if linear_light && m == photocraft_io::GradientMethod::Linear { photocraft_io::GradientMethod::Classic } else { m };
@@ -849,7 +854,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     }
     check_gradient_mode(s, mode)?;
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
-    s.edit(step_name(p), |doc, _| {
+    s.edit(step_name(s, p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
         // Dissolve's strength already counts in 8-bit levels: it keeps 50 %, so its pixels are the same at
         // every depth and a higher opacity never paints fewer (#18665).
@@ -882,6 +887,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             mode
         };
         let doc_mode = Some(doc.mode);
+        // An ink channel stores ink: the gradient goes over its tone, then back to ink (#27163), as a paste does.
+        let ink = crate::channel_cmds::is_spot_target(doc, p);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
         // Clear with Lock Transparent Pixels was not measured (#17532): refuse it rather than
         // erase nothing. The edit is dropped, so no History step is recorded.
@@ -891,12 +898,49 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 msg: "mode `clear` can't erase a layer with Lock Transparent Pixels on".into(),
             });
         }
-        photocraft_algo::paint::in_document_mode(doc_mode, || {
-            paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
-        });
+        let paint = |surf: &mut photocraft_raster::Surface, area: Rect| {
+            photocraft_algo::paint::in_document_mode(doc_mode, || {
+                paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+            });
+        };
+        if ink {
+            for piece in pieces(area) {
+                paint_over_tone(surf, piece, paint)?;
+            }
+        } else {
+            paint(surf, area);
+        }
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// `area` in pieces of up to 16 tiles side by side, for [`paint_over_tone`]: `paint` runs the tiles of a piece in
+/// parallel, and the copies of a piece stay small however wide the canvas is.
+fn pieces(area: Rect) -> impl Iterator<Item = Rect> {
+    const WIDTH: i32 = 16 * TILE_SIZE;
+    let steps = |from: i32, to: i32, size: i32| from.div_euclid(size)..=(to - 1).div_euclid(size);
+    let columns = steps(area.x0, area.x1, WIDTH);
+    steps(area.y0, area.y1, TILE_SIZE)
+        .flat_map(move |ty| columns.clone().map(move |tx| Rect::new(tx * WIDTH, ty * TILE_SIZE, (tx + 1) * WIDTH, (ty + 1) * TILE_SIZE).intersect(&area)))
+}
+
+/// Runs `paint` on `area`, one of the [`pieces`], of an ink channel over the tone of its ink (#27163). A sample that
+/// `paint` left alone (a selection hole, zero coverage) goes back as it was stored: turning it over twice can move a
+/// 32-bit value by a rounding step. A tile left without ink is not stored.
+fn paint_over_tone(surf: &mut photocraft_raster::Surface, area: Rect, paint: impl Fn(&mut photocraft_raster::Surface, Rect)) -> Result<()> {
+    let read = |surf: &photocraft_raster::Surface| crate::allocation::read_region(surf, area, "painting a gradient in an ink channel");
+    let ink = read(surf)?;
+    crate::channel_cmds::invert_region(surf, area)?;
+    let tone = read(surf)?;
+    paint(surf, area);
+    let mut painted = read(surf)?;
+    for ((now, ink), tone) in painted.iter_mut().zip(&ink).zip(&tone) {
+        *now = if *now == *tone { *ink } else { 1.0 - *now };
+    }
+    surf.try_write_region(area, &painted)?;
+    surf.prune_in(area);
+    Ok(())
 }
 
 /// How the gradient's colours reach an 8- or 16-bit layer mask of an RGB document (#17547, #17548).
@@ -911,8 +955,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
 /// (`ramp`), the method's ramp is baked in RGB as on pixels and each baked colour is stored as its
 /// working gray: black → white Smooth stores 77 at the midpoint, the gray of the RGB ramp's 99
 /// (#17547). Gradient mode's stops first become the RGB colour of their luma's gray tone, so a
-/// red → blue ramp runs 76 … 28. 16- and 32-bit masks, other gray spaces and Stripes were not
-/// measured for the ramp and keep today's bake.
+/// red → blue ramp runs 76 … 28. Other gray spaces and Stripes keep today's bake; an RGB document's
+/// 16- and 32-bit masks have their own ramp ([`deep_mask_ramp`]).
 ///
 /// An 8- or 16-bit Grayscale document's mask stores what an RGB document's Classic draw stores, in
 /// both modes: the colours are converted to the document's gray (RGB 128 → 105, red → 107; the
@@ -1058,54 +1102,6 @@ fn rgb32_mask_dot_gain(s: &Session, rgb: [f32; 3]) -> Option<f32> {
     let mut out = [0.0f32; 16];
     t.eval(&rgb, &mut out).ok()?;
     out[0].is_finite().then_some(out[0].clamp(0.0, 1.0))
-}
-
-/// Smooth black→white (and other grey) ramps on a 32-bit RGB mask: the #17547 mask row as
-/// fractions (midpoint 0.3021), via the mask Smooth lightness response retuned from the opacity
-/// curve's 1.75 exponent.
-fn rgb32_mask_smooth_bake(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
-    use photocraft_algo::paint::sample_stops;
-    let greys: Vec<(f32, f32)> = stops.iter().map(|(t, c)| (*t, c[0])).collect();
-    let mids = vec![0.5; greys.len().saturating_sub(1)];
-    let baked = photocraft_io::gradient_bake::bake_smooth_mask_opacity(greys.clone(), &mids);
-    // Opacity uses L^1.75 (#18670). COLOUR_POWER is not a measured response: it is fitted to the
-    // one measured Smooth midpoint (0.3021; this path gives 0.3010, within the 0.002 #18671
-    // allows). Interim: once #17547 lands, reuse its 16-bit result and remove this exponent.
-    const OPACITY_POWER: f32 = 1.75;
-    const COLOUR_POWER: f32 = 1.715;
-    let scale = COLOUR_POWER / OPACITY_POWER;
-    baked
-        .into_iter()
-        .map(|(t, g)| {
-            let g = retune_between_stops(&greys, t, g, scale);
-            let a = sample_stops(&stops, t)[3];
-            (t, [g, g, g, a])
-        })
-        .collect()
-}
-
-/// Applies `scale` to how far `g` has gone from the grey stop before `t` to the one after it, so
-/// the stops' own levels (and a flat ramp) stay where they are; black→white is `g^scale` itself.
-fn retune_between_stops(greys: &[(f32, f32)], t: f32, g: f32, scale: f32) -> f32 {
-    // The bake holds the first level up to the first stop and the last from the last stop on,
-    // also when coincident stops start or end the ramp (`gradient_bake::eval`).
-    if greys.first().is_some_and(|(at, _)| t <= *at) || greys.last().is_some_and(|(at, _)| t >= *at) {
-        return g.clamp(0.0, 1.0);
-    }
-    let after = greys.iter().position(|(at, _)| *at > t);
-    let (from, to) = match after {
-        Some(0) | None => return g.clamp(0.0, 1.0),
-        Some(i) => match (greys.get(i - 1), greys.get(i)) {
-            (Some(a), Some(b)) => (a.1, b.1),
-            _ => return g.clamp(0.0, 1.0),
-        },
-    };
-    let span = to - from;
-    if !g.is_finite() || !span.is_finite() || span.abs() <= f32::EPSILON {
-        return g.clamp(0.0, 1.0);
-    }
-    let u = ((g - from) / span).clamp(0.0, 1.0);
-    (from + span * u.powf(scale)).clamp(0.0, 1.0)
 }
 
 /// Whether `paint.gradient` blends a Classic gradient (`classic`) in the Gray channel (#17542), with `stops` as grey
@@ -1334,12 +1330,14 @@ fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [Option<(f32, ph
     }
 }
 
-/// The History step `p` makes: a classic drag names its target, pixels or layer mask (#12014); every
-/// other target (a channel, Quick Mask; not measured) keeps the command's own name.
-pub(crate) fn step_name(p: &Value) -> &'static str {
+/// The History step `p` makes: a classic drag names its target, pixels or layer mask (#12014), and an ink
+/// channel is named as pixels are (#27163); every other target (an alpha channel, Quick Mask; not measured)
+/// keeps the command's own name.
+pub(crate) fn step_name(s: &Session, p: &Value) -> &'static str {
     match crate::channel_cmds::target_of(p) {
         crate::channel_cmds::Target::Pixels => GRADIENT_PIXELS_STEP,
         crate::channel_cmds::Target::Mask => GRADIENT_MASK_STEP,
+        _ if s.active().is_some_and(|st| crate::channel_cmds::is_spot_target(&st.doc, p)) => GRADIENT_PIXELS_STEP,
         _ => GRADIENT_STEP,
     }
 }
@@ -1537,6 +1535,10 @@ mod gradient_mask_method_levels_tests;
 #[cfg(test)]
 #[path = "gradient_classic_mask_gray_tests.rs"]
 mod gradient_classic_mask_gray_tests;
+
+#[cfg(test)]
+#[path = "gradient_multichannel_ink_tests.rs"]
+mod gradient_multichannel_ink_tests;
 
 #[cfg(test)]
 #[path = "gradient_mode_gray_doc_mask_tests.rs"]

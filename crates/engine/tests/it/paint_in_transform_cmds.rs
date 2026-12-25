@@ -58,7 +58,7 @@ fn feathered_selection_identity_transform_preserves_pixels() {
     assert_eq!(undo_p4_8, json!([1.0, 0.0, 0.0, 1.0]));
 
     // Locked layer still refuses transform even if identity.
-    s.execute("layer.setProps", json!({"locks": {"position": true}})).unwrap();
+    s.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
     assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 0]})).is_err(), "locked layer refuses identity transform");
 }
 
