@@ -604,6 +604,7 @@ fn rasterize_type_layer(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = unlocked_targets(s, p, |_| None, check_text_unlocked).map_err(EngineError::Other)?;
+    let names = crate::type_cmds::names_before_convert(s, &ids);
     let n = s.edit("Convert to Shape", |doc, _| {
         let snapshot = doc.clone();
         let mut n = 0;
@@ -617,8 +618,12 @@ fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
             l.content = LayerContent::Shape(sh);
             l.psd_blocks.retain(|(k, _)| k != b"TySh");
         }
+        for (id, name) in &names {
+            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.name.clone_from(name);
+        }
         Ok(n)
     })?;
+    crate::type_cmds::end_provisional_names(s, &names);
     Ok(json!({"layer": ids.get(lead_index(s, &ids)).map(|id| id.0), "layers": id_list(&ids), "subpaths": n}))
 }
 

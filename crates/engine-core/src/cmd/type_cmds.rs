@@ -1045,8 +1045,36 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     Ok(r)
 }
 
+/// The names a command that turns type layers `ids` into another kind of layer gives them: a layer still under the
+/// Type tool's provisional "Layer N" takes its text's name, as the commit it no longer gets would have named it
+/// (#12047). Other layers, one the user renamed and one without text are left out.
+pub(crate) fn names_before_convert(s: &Session, ids: &[LayerId]) -> Vec<(LayerId, String)> {
+    let Some(d) = s.active() else { return Vec::new() };
+    ids.iter()
+        .filter(|id| d.provisional_names.contains(id))
+        .filter_map(|&id| {
+            let l = d.doc.layer(id)?;
+            let LayerContent::Text(t) = &l.content else { return None };
+            let given = d.provisional_given.get(&id).map(String::as_str);
+            let named = is_restored_provisional(l, given, d.typed_names.get(&id).map(String::as_str)) && !t.text.trim().is_empty();
+            named.then(|| (id, layer_name(&t.text)))
+        })
+        .collect()
+}
+
+/// After a convert gave layers their [`names_before_convert`]: their first edit is over, so when Undo brings the type
+/// layer back under its provisional name, it follows its text.
+pub(crate) fn end_provisional_names(s: &mut Session, names: &[(LayerId, String)]) {
+    if let Some(d) = s.active_mut() {
+        for (id, _) in names {
+            d.provisional_names.remove(id);
+        }
+    }
+}
+
 /// Turns type layers into pixel layers as one history step.
 pub(crate) fn rasterize_type_layers(s: &mut Session, ids: &[LayerId]) -> Result<()> {
+    let names = names_before_convert(s, ids);
     s.edit("Rasterize Type", |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         for &id in ids {
@@ -1062,8 +1090,13 @@ pub(crate) fn rasterize_type_layers(s: &mut Session, ids: &[LayerId]) -> Result<
             l.content = LayerContent::Raster(surface);
             l.psd_blocks.retain(|(k, _)| k != b"TySh");
         }
+        for (id, name) in &names {
+            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.name.clone_from(name);
+        }
         Ok(())
-    })
+    })?;
+    end_provisional_names(s, &names);
+    Ok(())
 }
 
 /// Direct formatting follows the selected Type layers, while an explicit layer or character
