@@ -141,6 +141,7 @@ fn a_focused_text_editor_keeps_its_escape_instead_of_leaving_home() {
     assert!(crate::canvas::start_screen::home_escape_blocked(h.state(), &ctx), "the before-UI guard sees the editor");
     escape(&mut h);
     assert!(home(&mut h), "the editor's Escape does not also dismiss Home");
+    h.state_mut().ui.tool = crate::state::Tool::Move;
     escape(&mut h);
     assert_empty_workspace(&mut h);
 }
