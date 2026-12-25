@@ -77,7 +77,8 @@ fn an_edit_builds_only_the_sources_that_read_it() {
         },
         &["brushSettings"],
     );
-    builds_only(&mut h, "a tool", |app| crate::tool_memory::select(app, Tool::Hand), &[&["tool"][..], &RULES].concat());
+    // Brush Settings › New Brush Preset reads whether the tool has a brush preset (#28237), so it builds with them.
+    builds_only(&mut h, "a tool", |app| crate::tool_memory::select(app, Tool::Hand), &[&["tool"][..], &RULES, &["brushSettings"]].concat());
     builds_only(&mut h, "the artboard placing mode", |app| app.ui.artboard_tool.adding = true, &["artboard"]);
     builds_only(&mut h, "the selected slice", |app| app.ui.slices.selected = Some(1), &["slice"]);
     // View › Lock Slices reads the lock, so the rule-holding sources build with the slice states.
