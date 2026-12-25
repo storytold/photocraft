@@ -589,7 +589,7 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
 }
 
 fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &'static str) -> Result<Value> {
-    use photocraft_algo::content_aware::fill_owned;
+    use photocraft_algo::content_aware::fill_pieces;
     // The workspace names the layer it opened on: after an Apply to a new layer that one is
     // active, but the fill still samples the original.
     // Content-Aware Fill samples the layer and checks its locks against the chosen output below
@@ -701,7 +701,7 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
             let cover: Vec<f32> = (by0..by1).flat_map(|y| cover[y * w + bx0..y * w + bx1].iter().copied()).collect();
             let n_hole = cover.iter().filter(|c| **c > 0.0).count();
             ctx.check()?;
-            let mut filled = ctx.stage(0.05, 1.0, label, |ctl| fill_owned(w, h, n, img, &hole, &source, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
+            let mut filled = ctx.stage(0.05, 1.0, label, |ctl| fill_pieces(w, h, n, img, &hole, &source, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
             if let Some(alpha) = source_alpha {
                 filled.par_chunks_mut(n.max(1)).zip(hole.par_iter()).for_each(|(pixel, selected)| {
                     if *selected && let Some(value) = pixel.get_mut(fmt.mode.color_channels()) {

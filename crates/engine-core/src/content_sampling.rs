@@ -57,7 +57,7 @@ fn content_aware_native_with_options(
     is_hole: impl Fn(i32, i32) -> bool,
     usable: impl Fn(i32, i32) -> bool,
 ) -> Result<(Rect, Vec<f32>)> {
-    use photocraft_algo::content_aware::fill;
+    use photocraft_algo::content_aware::fill_pieces;
     let window = sampling_window(hole_bounds, canvas);
     let n = surf.format().channels();
     let (w, h) = window_size(window)?;
@@ -76,7 +76,8 @@ fn content_aware_native_with_options(
     if img.len() != len * n {
         return Err(EngineError::Other("could not read the layer pixels".into()));
     }
-    Ok((window, fill(w, h, n, &img, &hole, &source, options)))
+    let filled = fill_pieces(w, h, n, img, &hole, &source, options, &photocraft_raster::Interrupt::NONE);
+    Ok((window, filled.map_err(|_| EngineError::Cancelled)?))
 }
 
 /// Photoshop's Content-Aware sampling window around the selection bounds `hole`

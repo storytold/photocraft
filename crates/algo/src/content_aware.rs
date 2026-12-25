@@ -26,6 +26,9 @@
 //!   Generalized PatchMatch Correspondence Algorithm*, ECCV 2010 (which searches over rotations
 //!   and scales; we enumerate a small set instead).
 //!
+//! The fill commands complete the hole with [`fill_pieces`]; [`fill`] and its variants keep the
+//! patch votes for the retouching tools, whose narrow bands the votes blend well.
+//!
 //! Buffers are interleaved `w × h × ch` normalised floats (any model/depth); deterministic.
 
 use photocraft_geom::Rect;
@@ -34,6 +37,7 @@ use std::borrow::Cow;
 
 use photocraft_raster::{Cancelled, Interrupt};
 
+use crate::inpaint::pieces::complete_pieces;
 use crate::inpaint::{Adapt, CompleteParams, Px, complete_masked, complete_masked_owned};
 use crate::par;
 use crate::poisson::membrane_fill_with;
@@ -244,6 +248,34 @@ pub fn fill_owned(
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<Vec<f32>, photocraft_raster::Cancelled> {
     fill_cow(w, h, ch, Cow::Owned(img), hole, source, opts, ctl)
+}
+
+/// [`fill_owned`] by whole pieces ([`crate::inpaint::pieces`]): what the fill commands use. Votes of
+/// overlapping patches blur fine texture and can settle on a flat, darker blotch (#1366); pieces
+/// are copied as they are. Where no arrangement of pieces covers the hole, and with rotation, scale or
+/// mirror adaptation (whose copies the votes put to better use), it is [`fill_owned`].
+#[allow(clippy::too_many_arguments)]
+pub fn fill_pieces(
+    w: usize,
+    h: usize,
+    ch: usize,
+    img: Vec<f32>,
+    hole: &[bool],
+    source: &[bool],
+    opts: &FillOptions,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Vec<f32>, photocraft_raster::Cancelled> {
+    let len = w.checked_mul(h);
+    let variants = !variant_specs(opts).is_empty();
+    if !variants && len == Some(hole.len()) && len == Some(source.len()) && len.and_then(|n| n.checked_mul(ch)) == Some(img.len()) {
+        let ok: Vec<bool> = hole.iter().zip(source).map(|(h, s)| !h && *s).collect();
+        let roles = fill_attempt(w, h, ch, &img, hole, &ok, &[], &CompleteParams::default(), ctl)?.roles;
+        if let Some(f) = complete_pieces(w, h, ch, &img, &roles, opts.color_adaptation, opts.alpha_channel, opts.seed, ctl)? {
+            ctl.progress(1.0);
+            return Ok(f);
+        }
+    }
+    fill_owned(w, h, ch, img, hole, source, opts, ctl)
 }
 
 /// The patch radius of the fill for the option set #14191 measured (Default colour adaptation,
@@ -962,6 +994,8 @@ pub fn default_brush_size(hole: Rect) -> f64 {
     (0.4 * (w * h).sqrt()).round()
 }
 
+#[cfg(test)]
+mod pieces_tests;
 #[cfg(test)]
 mod structure_continue_tests;
 #[cfg(test)]
