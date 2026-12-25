@@ -2,22 +2,24 @@
 //! and the event mapping the Brush Preset picker shares: rows in the engine's panel order, and one
 //! mapping from preset events to `brush.presets.*` and `tools.setBrush`.
 
-use std::hash::Hash;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, GesturePhase};
+use craft::behavior::{EditEvent, EditEvents, GesturePhase, SelectionChange};
 use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
 use craft::keymap::Mods;
+use craft::theme::Srgba;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked, bind_tracked};
 use craft::ui::dialog::Alert;
-use craft::ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft::ui::patterns::presets::{PresetEvent, PresetFns, PresetFooterEvent, PresetRow, PresetSource, PresetState, PresetView};
 use craft::ui::primitives::textures::TextureCache;
-use craft::ui::primitives::{ContentPainterCx, FacePaint};
+use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
-use egui::{ColorImage, Pos2, Rect, pos2};
+use egui::{ColorImage, Pos2, Rect, Vec2, pos2};
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_key_cmds::panel_layout;
 use photocraft_engine::brush_preset_cmds::{MAX_FOLDER_DEPTH, nth_index};
@@ -28,6 +30,7 @@ use serde_json::{Value, json};
 use super::{UNGROUPED, commit_keyed};
 use crate::PhotocraftApp;
 use crate::brush_preview;
+use crate::state::Tool;
 use crate::theme::Tokens;
 
 /// What a row of the brush lists is: a preset, or a group (`folder` empty) or a folder of a group.
@@ -222,6 +225,31 @@ pub(crate) fn tip_paint(tip: &TipShape, shape: (f32, f32, f32)) -> FacePaint {
     })
 }
 
+/// [`paint_of`] with the tip as the Pencil stamps it.
+fn pencil_paint_of(b: &BrushSettings) -> BrushRowPaint {
+    BrushRowPaint::new(pencil_tip_paint(&b.tip, (b.angle, b.roundness)), paint_of(b).stroke)
+}
+
+/// [`tip_paint`] as the Pencil stamps the tip. The picture has the pixels it covers on the screen, on their grid, so no
+/// scaling softens its edge.
+fn pencil_tip_paint(tip: &TipShape, (angle, roundness): (f32, f32)) -> FacePaint {
+    let tip = tip.clone();
+    let tip_key = brush_preview::tip_sig(&tip, 1.0, angle, roundness, (false, false));
+    // Apart from the smooth picture of the same tip.
+    let mut face_key = DefaultHasher::new();
+    ("pencil", tip_key).hash(&mut face_key);
+    FacePaint::new(face_key.finish(), move |cx, rect| {
+        let color = Tokens::get(cx.painter.ctx()).text;
+        let ppp = cx.pixels_per_point();
+        let side = (rect.width().min(rect.height()) * ppp).round().clamp(2.0, 512.0);
+        let min = ((rect.center() - Vec2::splat(side / ppp / 2.0)).to_vec2() * ppp).round() / ppp;
+        let rect = Rect::from_min_size(min.to_pos2(), Vec2::splat(side / ppp));
+        picture(cx, rect, ("brushes-pencil-tip", tip_key, side as u32, color), || {
+            brush_preview::pencil_tip_image(&tip, (angle, roundness), side as u32, color)
+        });
+    })
+}
+
 /// The presets of the brush lists: every preset of `presets` in the engine's panel order, each row showing the card
 /// `parts`. The rows are built once per presets revision and parts.
 pub(crate) fn brush_source(presets: &Tracked<Arc<Vec<BrushPreset>>>, parts: BrushCardParts) -> PresetSource<'_, BrushKey> {
@@ -233,9 +261,19 @@ fn brush_rows(input: &(&Tracked<Arc<Vec<BrushPreset>>>, BrushCardParts), env: &E
     preset_rows(input.0.as_slice(), env, input.1)
 }
 
+/// [`brush_source`] with every tip drawn as the Pencil stamps it: the Brush Tip Shape grid with that tool (#28356).
+pub(crate) fn pencil_tip_source(presets: &Tracked<Arc<Vec<BrushPreset>>>, parts: BrushCardParts) -> PresetSource<'_, BrushKey> {
+    PresetSource::new((presets, parts), PresetFns::new(|input, env| rows_painted(input.0.as_slice(), env, input.1, pencil_paint_of)))
+}
+
 /// The rows of every preset in the engine's panel order (the order `,` and `.` step through): a
 /// group row before the first preset of each group and each folder, with its count.
 pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardParts) -> Vec<PresetRow<BrushKey>> {
+    rows_painted(presets, env, parts, paint_of)
+}
+
+/// [`preset_rows`] with each preset's pictures from `paint`.
+fn rows_painted(presets: &[BrushPreset], env: &Env, parts: BrushCardParts, paint: fn(&BrushSettings) -> BrushRowPaint) -> Vec<PresetRow<BrushKey>> {
     let mut counts: std::collections::HashMap<(&str, &[String]), usize> = std::collections::HashMap::new();
     for p in presets {
         let path = path_of(p);
@@ -266,17 +304,27 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             let count = counts.get(&(label, &path[..=k])).copied().unwrap_or(0);
             rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: path[..=k].to_vec() }, name.as_str(), k + 1).count(count));
         }
-        rows.push(brush_row(
+        let mut row = brush_row(
             BrushKey::preset(&p.name, nth.get(i).copied().unwrap_or(0)),
             preset_label(p).to_string(),
             path.len() + 1,
             f64::from(p.brush.size),
             parts,
             env,
-            &paint_of(&p.brush),
-        ));
+            &paint(&p.brush),
+        );
+        row.trailing.extend(color_chip(p));
+        rows.push(row);
     }
     rows
+}
+
+/// The chip of the foreground colour a preset stores (Include Color), at the end of its list row, and the chip's
+/// name, which the row's accessible description reads (#28238). `None` for a preset that leaves the colour alone.
+fn color_chip(p: &BrushPreset) -> Option<(IconSpec<'static>, String)> {
+    let [r, g, b, _] = p.brush.color;
+    let color = Srgba::rgb(r, g, b);
+    p.captures.color.then(|| (IconSpec::swatch(color), format!("{} {}", tl!("Color"), color.to_hex())))
 }
 
 /// The current preset's row: only while a preset of that name exists, so a deleted preset does not stay picked.
@@ -310,14 +358,78 @@ enum BrushesEvent {
     NotANumber,
 }
 
+/// The row the panel highlights, for the footer's bin (#27488): the current preset's, until a search clears it or a
+/// Shift, Ctrl or Cmd click, which picks nothing, moves it. The list keeps its highlight to itself and reports each
+/// change, which this follows. It reports none when the highlighted row's preset goes and it highlights the current
+/// one again, so [`Highlight::among`] does the same.
+#[derive(Clone, Default)]
+struct Highlight {
+    current: Option<BrushKey>,
+    row: Option<BrushKey>,
+}
+
+impl Highlight {
+    /// The highlight with `current` as the current preset: a newly picked one takes it.
+    fn at(self, current: Option<BrushKey>) -> Self {
+        if self.current == current { self } else { Self { row: current.clone(), current } }
+    }
+
+    /// The highlight over the library `presets`: the current preset's once no row has the highlighted key, for good,
+    /// so a preset that later takes that key does not take the highlight back.
+    fn among(mut self, presets: &[BrushPreset]) -> Self {
+        let shown = |key: &BrushKey| key.preset_in(presets).is_some_and(|p| key.preset_name().is_some_and(|(name, _)| p.name == name));
+        if self.row.as_ref().is_some_and(|row| !shown(row)) {
+            self.row.clone_from(&self.current);
+        }
+        self
+    }
+
+    /// Follows a change the list reports.
+    fn follow(&mut self, change: &SelectionChange<BrushKey>) {
+        match change {
+            SelectionChange::Set(keys) => self.row = keys.last().cloned(),
+            SelectionChange::Toggle(key) => self.row = (self.row.as_ref() != Some(key)).then(|| key.clone()),
+            SelectionChange::Clear => self.row = None,
+            _ => {}
+        }
+    }
+
+    /// The highlighted preset, when it is one of `rows`.
+    fn preset(&self, rows: &[BrushKey]) -> Option<BrushKey> {
+        self.row.as_ref().filter(|row| rows.contains(row)).cloned()
+    }
+}
+
+/// Runs the panel's picks in order. The footer's bin deletes the highlighted preset the way the row menu's Delete does,
+/// and says so when no row is highlighted.
+fn run_panel_picks(app: &mut PhotocraftApp, highlight: &mut Highlight, picks: Vec<BrushPick<BrushKey>>, rows: &[BrushKey]) {
+    for pick in picks {
+        match pick {
+            BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete)) => match highlight.preset(rows) {
+                Some(key) => apply_events(app, vec![PresetEvent::Delete(key)], rows),
+                None => app.ui.status = tl!("Select the brush to delete first.").to_string(),
+            },
+            pick => {
+                if let BrushPick::List(PresetEvent::Selection(change)) = &pick {
+                    highlight.follow(change);
+                }
+                run_picks(app, vec![pick], rows);
+            }
+        }
+    }
+}
+
 /// The `brushes` registry body: the Size field over the presets, in a list or a grid. A memoized view: it runs when the
 /// presets, the current preset, the size or its list state change, or when input reaches it.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let revision = app.ui.brushes_panel.revision();
+    let current = current_key(&app.session.tools);
+    let highlight_id = ui.scope_id().with("brushes-highlight");
+    let mut highlight = ui.data(|data| data.get_temp::<Highlight>(highlight_id)).unwrap_or_default().at(current.clone()).among(&app.session.tools.presets);
     let mut sent = Vec::new();
     let props = BrushesProps {
         presets: &app.session.tools.presets,
-        current: current_key(&app.session.tools),
+        current,
         diameter: f64::from(app.session.tools.brush.size),
         sized: crate::paint_mouse::has_brush_picker(app.ui.tool),
         state: &mut app.ui.brushes_panel,
@@ -334,13 +446,14 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     set_size(app, event);
                 }
             }
-            BrushesEvent::Picks(picks, keys) => run_picks(app, picks, &keys),
+            BrushesEvent::Picks(picks, keys) => run_panel_picks(app, &mut highlight, picks, &keys),
             BrushesEvent::OutOfRange(alert) => crate::tools::option_cells::range_alert(app, ui, &alert),
             BrushesEvent::NotANumber => {
                 let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("The value entered is not a valid number.")));
             }
         }
     }
+    ui.data_mut(|data| data.insert_temp(highlight_id, highlight));
 }
 
 /// The preference key of the Brushes panel's remembered view. It stays in the preferences: [`crate::dialogs`] does not
@@ -370,7 +483,7 @@ pub(crate) fn restore_view(app: &mut PhotocraftApp) {
 }
 
 /// The Brushes panel's view. As in the reference application, Delete and Backspace leave the presets alone and go on to
-/// the document (#17650): presets are deleted only through the row menu. A double click on a preset's or a group's
+/// the document (#17650): presets are deleted through the row menu and the bin. A double click on a preset's or a group's
 /// name renames it in place (#17655).
 fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
     let source = brush_source(props.presets, parts_of(props.state.view));
@@ -538,25 +651,54 @@ fn announce_move(app: &PhotocraftApp, reply: &Value) {
     );
 }
 
-/// Picking a preset with a tool that has no brush (#17653) makes the Brush tool current first, so
-/// the preset lands in a tool that can paint with it, as the reference application does. A tool that
+/// Picking a preset with a tool that has no brush (#17653) first makes the painting tool used last
+/// current (#28240), so the preset lands in a tool that can paint with it, as the reference
+/// application does; the Brush where there is none to return to ([`tool_for_pick`]). A tool that
 /// already has the options-bar brush chip keeps it and takes the preset as before. The switch adds no
 /// History state: it changes no document, and the pick stays the one journaled command.
 ///
 /// Two picks do not switch: one naming a preset that is not in the list, because `tools.setBrush`
-/// refuses it and promises a failed pick leaves the brush state intact, and one with no Brush slot on
-/// the toolbar - a Brush hidden in Extra Tools is not there to switch to, as in #18237. It reads
-/// `app.ui.tool` and not `tool_memory::selected`: only the panel and the picker call this, both from
-/// a click in the Brushes panel or its picker, where no spring-loaded or pen-eraser tool is held.
+/// refuses it and promises a failed pick leaves the brush state intact, and one with no slot on the
+/// toolbar for either tool. It reads `app.ui.tool` and not `tool_memory::selected`: only the panel and
+/// the picker call this, both from a click in the Brushes panel or its picker, where no spring-loaded
+/// or pen-eraser tool is held.
 fn brush_tool_for_pick(app: &mut PhotocraftApp, name: &str) {
-    if crate::paint_mouse::has_brush_picker(app.ui.tool)
-        || !app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name))
-        || !app.session.prefs().toolbar.layout().toolbar.iter().flatten().any(|n| n == "Brush")
-    {
+    if crate::paint_mouse::has_brush_picker(app.ui.tool) || !app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
         return;
     }
-    crate::tool_memory::select(app, crate::state::Tool::Brush);
+    let Some(tool) = tool_for_pick(app) else { return };
+    crate::tool_memory::select(app, tool);
     crate::paint_mouse::sync_tool_brush(app);
+}
+
+/// The tool a preset picked without a brush tool goes to: the painting tool used last, which still owns
+/// the live brush (`UiState::brush_tool`, the Brush until another is used), else the Brush. None when
+/// neither has a slot: a tool hidden in Extra Tools is not there to switch to, as in #18237.
+///
+/// The healing brushes, Remove, Background Eraser, Color Replacement, Adjustment Brush and the
+/// selection brushes own a brush too, but the reference was not measured after them: the Brush, as before.
+fn tool_for_pick(app: &PhotocraftApp) -> Option<Tool> {
+    let last = Some(app.ui.brush_tool).filter(|tool| {
+        matches!(
+            tool,
+            Tool::Pencil
+                | Tool::MixerBrush
+                | Tool::Eraser
+                | Tool::CloneStamp
+                | Tool::PatternStamp
+                | Tool::HistoryBrush
+                | Tool::ArtHistoryBrush
+                | Tool::Blur
+                | Tool::Sharpen
+                | Tool::Smudge
+                | Tool::Dodge
+                | Tool::Burn
+                | Tool::Sponge
+        )
+    });
+    let toolbar = app.session.prefs().toolbar.layout().toolbar;
+    let shown = |tool: &Tool| toolbar.iter().flatten().any(|name| Tool::from_name(name) == Some(*tool));
+    last.into_iter().chain([Tool::Brush]).find(shown)
 }
 
 /// `tools.setBrush`'s params picking the `nth` preset called `name`; the occurrence only for a later one of a name.
@@ -591,12 +733,13 @@ fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKe
             let current = tools.current_preset.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name)) && tools.current_preset_occurrence == nth;
             (!current).then(|| ("tools.setBrush", set_brush_preset(name, nth)))
         }
-        PresetEvent::Rename { key, text, .. } => {
-            let text = text.trim().to_string();
+        PresetEvent::Rename { key, text: typed, .. } => {
+            let text = typed.trim().to_string();
             match key {
                 BrushKey::Preset(_) | BrushKey::Duplicate { .. } => {
                     let (name, nth) = key.preset_name()?;
-                    if text.is_empty() || text == name {
+                    // `typed` too: a name with a space at an end, committed unchanged, is not a rename.
+                    if text.is_empty() || text == name || typed == name {
                         return None;
                     }
                     let mut p = preset_params(name, nth);
@@ -774,6 +917,9 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
 }
 
 #[cfg(test)]
+#[path = "brushes_bin_button_tests.rs"]
+mod brushes_bin_button_tests;
+#[cfg(test)]
 #[path = "brushes_delete_group_confirm_tests.rs"]
 mod brushes_delete_group_confirm_tests;
 #[cfg(test)]
@@ -788,3 +934,6 @@ mod brushes_size_curve_tests;
 #[cfg(test)]
 #[path = "brushes_size_disabled_tests.rs"]
 mod brushes_size_disabled_tests;
+#[cfg(test)]
+#[path = "color_chip_tests.rs"]
+mod color_chip_tests;

@@ -314,7 +314,13 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
             None => {
                 let mut p = create_params(app, from, to);
                 p["respectTargetLocks"] = json!(true);
-                app.run(cmds::CREATE, p)
+                let created = app.run(cmds::CREATE, p);
+                if let Ok(value) = &created
+                    && let Some(id) = value["layer"].as_u64()
+                {
+                    super::live_overlay::select_end_stop(app, LayerId(id));
+                }
+                created
             }
         };
         if matches!(&result, Err(message) if message == cmds::LOCK_ALL_REFUSAL) {
@@ -521,6 +527,10 @@ mod gradient_mask_target_alerts_tests;
 #[cfg(test)]
 #[path = "drag_threshold_tests.rs"]
 mod drag_threshold_tests;
+
+#[cfg(test)]
+#[path = "canvas_drag_selects_end_stop_tests.rs"]
+mod canvas_drag_selects_end_stop_tests;
 
 #[cfg(test)]
 #[path = "escape_drag_tests.rs"]
