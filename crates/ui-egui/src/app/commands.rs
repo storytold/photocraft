@@ -2,6 +2,7 @@ use super::{
     DocId, PhotocraftApp, Value, actions, canvas, delete_layer_prompt, gpu_canvas, jobs_ui, json, mask_trash_prompt, notices, panel_docking, smart_svg_ui,
     state, transform_tool, type_transform, vector_ui,
 };
+use crate::canvas::rulers::GuideKinds;
 use photocraft_engine::error::AutomationErrorCode;
 use photocraft_engine::{EngineError, Result as EngineResult};
 
@@ -897,11 +898,17 @@ impl PhotocraftApp {
         self.ui.document_show.defaults.artboard_guides = artboard;
     }
 
-    pub(crate) fn set_show_canvas_guides(&mut self, on: bool) {
+    /// Turns on View › Show for `kinds` of guide; the other kind, and one already on, keep their settings.
+    pub(crate) fn reveal_guide_kinds(&mut self, kinds: GuideKinds) {
         self.sync_document_show();
-        self.ui.view.show.canvas_guides = on;
-        self.ui.extras.guides = self.ui.view.show.canvas_guides || self.ui.view.show.artboard_guides;
-        self.ui.document_show.defaults.canvas_guides = on;
+        let (show, defaults) = (&mut self.ui.view.show, &mut self.ui.document_show.defaults);
+        if kinds.canvas && !show.canvas_guides {
+            (show.canvas_guides, defaults.canvas_guides) = (true, true);
+        }
+        if kinds.artboard && !show.artboard_guides {
+            (show.artboard_guides, defaults.artboard_guides) = (true, true);
+        }
+        self.ui.extras.guides = show.canvas_guides || show.artboard_guides;
     }
 
     /// Tell the session which documents keep the neighbouring-tab choice when they close: the ones in floating
