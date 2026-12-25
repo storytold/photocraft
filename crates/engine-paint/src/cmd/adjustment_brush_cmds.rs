@@ -21,6 +21,9 @@ pub const STROKE_LABEL: &str = "Adjustment Brush";
 /// The alert a stroke on an Indexed Color document shows; nothing changes.
 pub const INDEXED_ALERT: &str = "Could not complete your request because the tool does not work with Indexed Color images. Please convert the image to RGB or another supported mode before using.";
 
+/// The error of a stroke with an adjustment layer of the chosen kind active that has no layer mask; nothing changes.
+pub const NO_MASK_ERROR: &str = "The active adjustment layer has no layer mask to paint on. Add a layer mask first.";
+
 /// One entry of the options bar's Adjustment dropdown: the kind id (the `layer.newAdjustmentLayer`
 /// suffix for the kinds that exist), its label, and whether a separator follows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,6 +431,10 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     brush.mode = photocraft_color::BlendMode::Normal;
     brush.behind = false;
     let zoom = q.get("zoom").and_then(Value::as_f64).filter(|z| z.is_finite() && *z > 0.0).unwrap_or(1.0) as f32;
+    // A layer of this kind without a mask takes no stroke: a second one above it would apply the adjustment twice.
+    if active_kind(s) == Some(kind) && !paints_active(s, kind) {
+        return Err(EngineError::Other(NO_MASK_ERROR.into()));
+    }
 
     // An adjustment layer of this kind with a mask is active: paint into its mask.
     let result = if paints_active(s, kind) {
