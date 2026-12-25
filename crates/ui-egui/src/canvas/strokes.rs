@@ -568,7 +568,24 @@ fn previewed<T>(ui: &mut UiState, preview: photocraft_engine::Result<T>) -> Opti
 
 /// [`begin_live_stroke`] with the jitter `seed` a Brush or Mixer stroke reuses, when it replaces a
 /// preview that already showed dabs placed by that seed.
+///
+/// The preview renders outside any command and the release commit takes its pixels, so an injected
+/// stroke's preview puts the automation gate on the session itself, as its commit does: it must not
+/// read a file the commit may not (a working space that is a profile file, #28505).
 fn begin_live_stroke_seeded(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
+    let gate = if d.automated && app.session.authorize.is_none() { app.services.automation_authorize } else { None };
+    if gate.is_some() {
+        app.session.authorize = gate;
+    }
+    let live = render_live_stroke(app, d, seed);
+    if gate.is_some() {
+        app.session.authorize = None;
+    }
+    live
+}
+
+/// [`begin_live_stroke_seeded`] under whatever gate the session has.
+fn render_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
     static STROKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let st = app.session.active()?;
     // The points the press rendered: a drag's first, or both ends of a ⇧-click line. A retouching
