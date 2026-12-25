@@ -380,8 +380,36 @@ fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
     assert!(invoke(&mut h, "file.close", json!({"save": true})).is_err());
     assert!(on(h.state()), "a Close with a `save` it does not take");
 
+    assert!(invoke(&mut h, "file.close", json!({"zzTypo": 1})).is_err());
+    assert!(on(h.state()), "a Close with a parameter it does not document");
+
     let _ = invoke(&mut h, "file.close", json!({"document": 0}));
     assert!(on(h.state()), "another document's Close");
+}
+
+#[test]
+fn a_save_script_cannot_edit_the_document_while_it_is_shown() {
+    let mut h = harness();
+    let (doc, revision) = {
+        let st = h.state().session.active().unwrap();
+        (st.doc.id, st.revision)
+    };
+    let path = std::env::temp_dir().join("photocraft-compare-save-script.pcraft").to_string_lossy().into_owned();
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    // No script is bound: the save leaves the comparison alone.
+    h.state_mut().saved(doc, revision, &path, &[], false);
+    assert!(on(h.state()), "a save without a script");
+
+    let script = json!({"enabled": true, "add": {"event": "saveDocument", "steps": [["layer.new.layer", {}]]}});
+    h.state_mut().session.execute("file.scripts.scriptEventsManager", script).unwrap();
+    h.state_mut().saved(doc, revision, &path, &[], false);
+    assert!(!on(h.state()), "a save with a script that edits ends it first");
+}
+
+#[test]
+fn saving_into_a_smart_object_is_not_held_back() {
+    let h = compared();
+    assert!(!crate::canvas::compare_split::blocks(h.state(), photocraft_engine::actions_cmds::SAVE_CONTENTS));
 }
 
 #[test]
