@@ -184,13 +184,13 @@ fn deleting_or_moving_inks_in_quick_mask_keeps_the_saved_ink() {
 }
 
 #[test]
-fn deleting_the_saved_ink_in_quick_mask_leaves_the_composite() {
+fn deleting_the_saved_ink_in_quick_mask_targets_an_ink_that_is_left() {
     let mut s = multichannel();
     s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     s.execute("channel.delete", json!({"channel": "Magenta"})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(matches!(targeted_name(&s).as_deref(), Some("Cyan" | "Yellow")));
 }
 
 #[test]

@@ -334,7 +334,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 );
                 return true;
             }
-            ("paint.spotHealing", json!({"type": o.spot_type, "sampleAllLayers": o.sample_all.spot_healing}))
+            ("paint.spotHealing", json!({"type": o.spot_type, "mode": o.spot_mode, "sampleAllLayers": o.sample_all.spot_healing}))
         }
         Tool::Remove => {
             // The bar's Subtract from brushed area, or Alt held during the drag (#12543), takes the
@@ -413,12 +413,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             // ("Move Selection"), leaving the bar New; a stroke outside replaces the selection
             // below. A drag that starts inside and ends outside was not measured and keeps
             // today's Add stroke.
-            let inside = !xy.is_empty()
-                && o.quick_selection_mode == crate::state::QuickSelectionMode::New
-                && !mods.shift
-                && !mods.alt
-                && selected
-                && patch_drags_selection(app, xy[0], mods);
+            let inside = !xy.is_empty() && quick_selection_moves_outline(app, xy[0], mods);
             if inside {
                 let (start, end) = (xy[0], xy[xy.len() - 1]);
                 // A click never leaves the press point; a drag that comes back to it moves by zero.
@@ -947,6 +942,15 @@ pub fn patch_drags_selection(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> b
     }
     let Some(sel) = app.session.active().and_then(|st| st.doc.selection.as_ref()) else { return false };
     sel.sample_channel(at[0].floor() as i32, at[1].floor() as i32, 0) > 0.0
+}
+
+/// Whether a Quick Selection press at `at` takes the selection's outline instead of painting: mode
+/// New, inside the selection, without ⇧ or ⌥ (#12925). The release and the pointer both ask it, so
+/// the pointer shows what the press does (#28278). Color modes the tool refuses move nothing.
+pub(crate) fn quick_selection_moves_outline(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    app.ui.tool_options.quick_selection_mode == crate::state::QuickSelectionMode::New
+        && app.session.active().is_some_and(|st| photocraft_engine::smartselect_cmds::quick_mode_refusal(st.doc.mode).is_none())
+        && patch_drags_selection(app, at, mods)
 }
 
 /// The Patch or Content-Aware Move press.

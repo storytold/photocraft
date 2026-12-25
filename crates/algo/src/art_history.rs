@@ -118,18 +118,19 @@ impl Style {
         }
     }
 
-    /// Path length of a generated stroke at a 10 px tip (#18336): Short : Medium : Long is
-    /// 1 : 2 : 4, Tight and Loose run as long, and Dab is a single dab.
+    /// Path length of a generated stroke at a 10 px tip (#18336), from its first dab's centre to
+    /// its last: Short : Medium : Long is about 1 : 2 : 4, Tight and Loose run as long, and Dab is
+    /// a single dab.
     fn stroke_len_10(self) -> f32 {
         match self {
-            Self::TightShort => 31.0,
-            Self::TightMedium => 61.0,
-            Self::TightLong => 123.0,
-            Self::LooseMedium => 66.0,
-            Self::LooseLong => 136.0,
+            Self::TightShort => 22.0,
+            Self::TightMedium => 47.0,
+            Self::TightLong => 97.0,
+            Self::LooseMedium => 51.0,
+            Self::LooseLong => 108.0,
             Self::Dab => 0.0,
-            Self::TightCurl => 110.0,
-            Self::LooseCurl => 111.0,
+            Self::TightCurl => 87.0,
+            Self::LooseCurl => 87.0,
         }
     }
 
@@ -237,7 +238,8 @@ pub fn place_dabs_with_pressure(points: &[[f32; 3]], size: f32, area: f32, style
 /// What an event's pressure scales in the dabs it emits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PressureFor {
-    /// The dab's diameter: a lighter press paints smaller dabs (#18333).
+    /// The dab's diameter: a lighter press paints smaller dabs (#18333). A generated stroke
+    /// shrinks with it as a whole, its length in proportion to the pressure (#21963).
     pub size: bool,
     /// The dab's opacity (#18334).
     pub opacity: bool,
@@ -363,23 +365,42 @@ pub const MAX_BURST: usize = 150;
 /// A generated stroke's length varies by up to this fraction, click to click.
 const LENGTH_JITTER: f32 = 0.08;
 
+/// Largest tip whose strokes were measured, in pixels.
+const MEASURED_TIP: f32 = 40.0;
+
 /// Path length of a stroke the generator paints with a `size` px tip: the Style's length at
-/// 10 px, growing about as `size^0.6` (doubling the tip makes it about 1.5 times as long).
+/// 10 px, growing about as `size^0.75` (doubling the tip makes it less than twice as long) up to
+/// [`MEASURED_TIP`] and more slowly, as `size^0.6`, beyond it. The painted mark is a tip diameter
+/// longer.
 pub fn stroke_length(size: f32, style: Style) -> Option<f32> {
     if !size.is_finite() || size <= 0.0 {
         return None;
     }
-    let len = style.stroke_len_10() * (size / 10.0).powf(0.6);
+    let len = style.stroke_len_10() * (size.min(MEASURED_TIP) / 10.0).powf(0.75) * (size / MEASURED_TIP).max(1.0).powf(0.6);
     len.is_finite().then_some(len)
 }
 
+/// Area / tip from which a burst has the full count of every Style (#31200).
+const FULL_BURST_RATIO: f32 = 5.0;
+
 /// How many strokes a press's burst starts inside the Area circle: one at Area 0, more the larger
-/// Area is against the tip, the same for every Style.
-pub fn burst_count(size: f32, area: f32) -> usize {
+/// Area is against the tip. From [`FULL_BURST_RATIO`] tips on, every Style starts the same
+/// number. Below it the strokes fall away steeply, those of the curls more than the others: a
+/// 21 px tip at Area 50 starts about four strokes, or a single curl (#31200). Between the measured
+/// tips and Areas the law is a fit; Dab's count with a large tip was not measured and stays linear.
+pub fn burst_count(size: f32, area: f32, style: Style) -> usize {
     if !(size.is_finite() && area.is_finite()) || size <= 0.0 || area <= 0.0 {
         return 1;
     }
-    let n = (7.0 * area / size).round();
+    let ratio = area / size;
+    let fall = if style == Style::Dab {
+        0
+    } else if style.turn() != 0.0 {
+        4
+    } else {
+        2
+    };
+    let n = (7.0 * ratio * (ratio / FULL_BURST_RATIO).min(1.0).powi(fall)).round();
     if n.is_finite() { (n as usize).clamp(1, MAX_BURST) } else { 1 }
 }
 
@@ -389,6 +410,7 @@ pub fn colour_sigma(size: f32) -> f32 {
 }
 
 /// Distance between the tip dabs along a generated stroke: further apart than a tip's spacing.
+/// It is that of the full tip, at least 1 px; a lighter press scales it with the pressure.
 fn dab_step(size: f32) -> f32 {
     (0.7 * size).max(1.0)
 }
@@ -462,17 +484,27 @@ struct Tracer<'a, L: Fn(f32, f32) -> Option<f32>> {
 
 impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
     /// Adds stroke number `idx`, starting at `start`. Its way follows the level lines of the
-    /// source, running with `heading`; on a flat source it takes `fallback`.
+    /// source, running with `heading`; on a flat source it takes `fallback`. With size pressure
+    /// the stroke of a lighter press is the full one scaled down: its dabs, their distance, its
+    /// length and the spread of its colour average.
     fn trace(&mut self, idx: u32, start: [f32; 2], heading: [f32; 2], fallback: [f32; 2], pressure: f32) -> Result<(), StampError> {
         if !(start[0].is_finite() && start[1].is_finite() && pressure.is_finite()) {
             return Err(StampError::Empty);
         }
         let pressure = pressure.clamp(0.0, 1.0);
-        let radius = self.size * 0.5 * if self.scales.size { pressure } else { 1.0 };
+        let scale = if self.scales.size { pressure } else { 1.0 };
+        let tip = self.size * scale;
+        let radius = tip * 0.5;
         let opacity = if self.scales.opacity { pressure } else { 1.0 };
         let reach = (0.5 * self.size).max(4.0);
-        let len = stroke_length(self.size, self.style).ok_or(StampError::TooLarge)? * (1.0 + LENGTH_JITTER * signed01(self.seed, idx, 9));
-        let step = dab_step(self.size);
+        // The full tip's length times the pressure, not the shorter tip's length: that one shrinks
+        // more slowly than the tip.
+        let full = stroke_length(self.size, self.style).ok_or(StampError::TooLarge)?;
+        let len = full * scale * (1.0 + LENGTH_JITTER * signed01(self.seed, idx, 9));
+        // The full tip's distance (with its 1 px floor) scaled by the pressure, like the length:
+        // a floor on the pressed tip's own distance would space a light stroke's dabs further
+        // apart than its tip shrank, and break it up.
+        let step = dab_step(self.size) * scale;
         let first = self.out.dabs.len();
         let mut dir = level_dir(self.light, start[0], start[1], reach).map_or(fallback, |d| orient(d, heading));
         let mut angle = dir[1].atan2(dir[0]);
@@ -512,7 +544,7 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
             push(&mut self.out, x, y, theta)?;
         }
         let len = self.out.dabs.len() - first;
-        self.out.strokes.push(Stroke { start, first, len, sigma: colour_sigma(self.size) });
+        self.out.strokes.push(Stroke { start, first, len, sigma: colour_sigma(tip) });
         Ok(())
     }
 }
@@ -541,7 +573,7 @@ pub fn generate_strokes(
     let heading = [heading_angle.cos(), heading_angle.sin()];
     let mut tracer =
         Tracer { light: &light, size, style, seed, scales, turn_sign: if signed01(seed, 0, 8) < 0.0 { -1.0 } else { 1.0 }, out: Generated::default() };
-    let n = burst_count(size, area);
+    let n = burst_count(size, area, style);
     let r = area.max(0.0) / 2.0;
     const GOLDEN: f32 = 2.399_963_2;
     for i in 0..n {
@@ -584,7 +616,8 @@ fn coverage_at(dab: &Dab, x: i32, y: i32, hardness: f32) -> f32 {
     let dx = x as f32 + 0.5 - dab.x;
     let dy = y as f32 + 0.5 - dab.y;
     let d = dx.hypot(dy);
-    if !d.is_finite() || d >= dab.radius + 0.5 {
+    // A dab pressed down to nothing covers nothing, not half the pixel it is centred on.
+    if !d.is_finite() || dab.radius <= 0.0 || d >= dab.radius + 0.5 {
         return 0.0;
     }
     let edge = (dab.radius + 0.5 - d).clamp(0.0, 1.0);
@@ -809,6 +842,10 @@ pub struct StampParams<'a> {
     pub selection: Option<&'a [f32]>,
     pub lock_transparent: bool,
     pub alpha: Option<usize>,
+    /// White in the destination's colour channels: a stroke also starts where the destination is
+    /// closer to it than Tolerance, and see-through pixels are compared as they look over it.
+    /// `None` leaves both out.
+    pub white: Option<&'a [f32]>,
 }
 
 fn dest_pixels(p: &StampParams<'_>) -> Result<u64, StampError> {
@@ -965,12 +1002,61 @@ const START_RADIUS: f32 = 2.5;
 /// scale, so their threshold is equivalent to Euclidean distance greater than Tolerance.
 const TOLERANCE_SCALE: f32 = 0.6;
 
-/// Mean difference between `src` and `dest` around the dab's centre, where its stroke starts
-/// (working-space peak is 1). Per pixel it is the larger of the scaled Euclidean colour distance
-/// and the alpha change. The flag records whether colour contributes to the mean, requiring a
-/// strict threshold while alpha-only changes keep their inclusive threshold. Fully transparent
-/// source samples are left out; an entirely transparent start has a mean of `0.0`.
-fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
+/// Alpha from which a pixel counts as opaque: full coverage, less only the rounding error of
+/// interpolating it.
+const OPAQUE: f32 = 1.0 - 1.0e-6;
+
+/// What Tolerance measures around a stroke's start.
+struct StartDiff {
+    /// Mean difference between the source and the destination, in working-space units.
+    source: f32,
+    /// Whether colour contributes to `source`: colour has to exceed the threshold, while alpha-only
+    /// changes may also meet it.
+    colour: bool,
+    /// Mean Euclidean distance between the destination and white, `None` where the near-white rule
+    /// does not apply: no white given, or see-through pixels that are not composited over it.
+    white: Option<f32>,
+}
+
+impl StartDiff {
+    /// Whether a stroke starts here: far enough from the source, or close enough to white (#28459).
+    fn starts(&self, tolerance: f32) -> bool {
+        let threshold = tolerance * TOLERANCE_SCALE;
+        self.source > threshold || (!self.colour && self.source == threshold) || self.white.is_some_and(|d| d < tolerance)
+    }
+}
+
+/// Euclidean distance between the colour channels of `px` and `white`, `None` when `white` has
+/// fewer channels.
+fn white_distance(px: &[f32], white: &[f32], alpha: Option<usize>) -> Option<f32> {
+    let mut sum = 0.0f32;
+    for (i, &v) in px.iter().enumerate() {
+        if alpha != Some(i) {
+            let d = v - white.get(i)?;
+            sum += d * d;
+        }
+    }
+    Some(sum.sqrt())
+}
+
+/// Composite the colour channels of `px` over `white` and make it opaque (#28460).
+fn flatten_over(px: &mut [f32], white: &[f32], alpha: usize) {
+    let Some(coverage) = px.get(alpha).copied() else { return };
+    for ((_, v), w) in px.iter_mut().enumerate().filter(|(i, _)| *i != alpha).zip(white) {
+        *v = *v * coverage + w * (1.0 - coverage);
+    }
+    if let Some(a) = px.get_mut(alpha) {
+        *a = 1.0;
+    }
+}
+
+/// Mean differences around the dab's centre, where its stroke starts (working-space peak is 1).
+/// Both pixels are composited over [`StampParams::white`] first, so transparency counts as the
+/// colour it shows there. Without a white, or with transparent pixels locked, the difference
+/// between `src` and `dest` is instead the larger of the scaled Euclidean colour distance and the
+/// alpha change. Fully transparent source samples are left out; an entirely transparent start has
+/// a mean of `0.0`.
+fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<StartDiff> {
     if !(dab.x.is_finite() && dab.y.is_finite()) {
         return None;
     }
@@ -979,8 +1065,12 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
     let x1 = floor_i32(dab.x + START_RADIUS).saturating_add(1);
     let y1 = floor_i32(dab.y + START_RADIUS).saturating_add(1);
     let mut sampled = vec![0.0f32; p.ch];
+    let mut current = vec![0.0f32; p.ch];
+    // Locked transparency was not measured and keeps its alpha threshold.
+    let over = p.alpha.zip(p.white).filter(|(_, white)| !p.lock_transparent && white.len() >= p.ch.saturating_sub(1));
     // Avoid summation drift turning equal per-pixel distances into a larger neighbourhood mean.
     let mut sum = 0.0f64;
+    let mut white_sum = p.white.map(|_| 0.0f64);
     let mut count = 0u32;
     let mut transparent = 0u32;
     let mut colour_contributes = false;
@@ -1002,8 +1092,21 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
             }
             if p.alpha.is_some_and(|a| sampled.get(a).is_some_and(|&v| v == 0.0)) {
                 transparent = transparent.saturating_add(1);
+                white_sum = None;
                 continue;
             }
+            let dst = if let Some((alpha, white)) = over {
+                current.copy_from_slice(dst);
+                flatten_over(&mut current, white, alpha);
+                flatten_over(&mut sampled, white, alpha);
+                current.as_slice()
+            } else {
+                dst
+            };
+            // Partly transparent pixels that are not composited keep the source rule alone.
+            let opaque = p.alpha.is_none_or(|a| [dst.get(a), sampled.get(a)].into_iter().flatten().all(|&v| v >= OPAQUE));
+            let to_white = p.white.filter(|_| opaque).and_then(|white| white_distance(dst, white, p.alpha));
+            white_sum = white_sum.zip(to_white).map(|(sum, d)| sum + f64::from(d));
             let (mut colour, mut alpha) = (0.0f32, 0.0f32);
             for i in 0..nch {
                 let Some((&s, &d)) = sampled.get(i).zip(dst.get(i)) else { continue };
@@ -1021,10 +1124,11 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
     }
     if count == 0 {
         // Stamping a fully transparent sample leaves the pixel as it is.
-        return (transparent > 0).then_some((0.0, false));
+        return (transparent > 0).then_some(StartDiff { source: 0.0, colour: false, white: None });
     }
-    let mean = (sum / f64::from(count)) as f32;
-    mean.is_finite().then_some((mean, colour_contributes))
+    let source = (sum / f64::from(count)) as f32;
+    let white = white_sum.map(|sum| (sum / f64::from(count)) as f32);
+    source.is_finite().then_some(StartDiff { source, colour: colour_contributes, white })
 }
 
 /// Stamp posed dabs into `dest`, tile by tile, reading `src` at each dab's rotated positions.
@@ -1054,10 +1158,9 @@ pub fn stamp_blended(p: &mut StampParams<'_>, blend: Option<NativeBlend>) -> Res
     let tiles = tile_grid(p.dest_w, p.dest_h, p.dest_origin, p.tile);
     let mut written = 0u32;
     let dabs: Vec<Dab> = p.dabs.to_vec();
-    let threshold = p.tolerance * TOLERANCE_SCALE;
     for dab in &dabs {
         let Some(bounds) = dab_bounds(dab) else { continue };
-        if p.tolerance > 0.0 && start_diff(p, dab).is_some_and(|(m, colour)| m < threshold || (colour && m == threshold)) {
+        if p.tolerance > 0.0 && start_diff(p, dab).is_some_and(|d| !d.starts(p.tolerance)) {
             continue;
         }
         let overlapping: Vec<(i32, i32, i32, i32)> = tiles.iter().copied().filter(|t| dab_intersects(dab, *t)).collect();
@@ -1135,13 +1238,12 @@ pub fn stamp_strokes(p: &mut StampParams<'_>, strokes: &[Stroke], blend: Option<
     }
     let tiles = tile_grid(p.dest_w, p.dest_h, p.dest_origin, p.tile);
     let all: &[Dab] = p.dabs;
-    let threshold = p.tolerance * TOLERANCE_SCALE;
     let mut written = 0u32;
     for stroke in strokes {
         let Some(dabs) = all.get(stroke.first..stroke.first.saturating_add(stroke.len)) else { return Err(StampError::Mismatched) };
         let Some(head) = dabs.first() else { continue };
         // A start with no source pixel to compare (beyond the source's edge) changed nothing there.
-        if p.tolerance > 0.0 && start_diff(p, head).is_none_or(|(m, colour)| m < threshold || (colour && m == threshold)) {
+        if p.tolerance > 0.0 && start_diff(p, head).is_none_or(|d| !d.starts(p.tolerance)) {
             continue;
         }
         let Some(colour) = stroke_colour(p, stroke.start, stroke.sigma) else { continue };
@@ -1169,4 +1271,8 @@ mod tests;
 #[cfg(test)]
 mod tolerance_distance_tests;
 #[cfg(test)]
+mod tolerance_near_white_tests;
+#[cfg(test)]
 mod tolerance_tests;
+#[cfg(test)]
+mod tolerance_transparency_tests;

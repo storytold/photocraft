@@ -78,3 +78,30 @@ fn repeating_a_preset_on_point_type_returns_it_to_place() {
         }
     }
 }
+
+/// #20136: measured in the reference application, a 48 px "Hello" with its baseline at 600,400 is
+/// framed from y 358.81, 56.78 px high, with the reference point at y 387.20. The measured font can't
+/// ship here: the bundled face stands in with its cap height and bounding-box depth.
+#[test]
+fn a_point_type_frame_is_as_high_as_measured() {
+    let mut face = photocraft_text::fonts::INTER_REGULAR.to_vec();
+    let count = usize::from(u16::from_be_bytes([face[4], face[5]]));
+    for (tag, at, v) in [(b"head", 18, 2048i16), (b"head", 38, -665), (b"OS/2", 88, 1467)] {
+        let record = (0..count).map(|i| 12 + i * 16).find(|&r| &face[r..r + 4] == tag).unwrap();
+        let table = u32::from_be_bytes(face[record + 8..record + 12].try_into().unwrap()) as usize;
+        face[table + at..table + at + 2].copy_from_slice(&v.to_be_bytes());
+    }
+    photocraft_text::shared().lock().unwrap().register_font_data_as(face, "Point Box Probe");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
+    s.execute("type.create", json!({"x": 600, "y": 400, "text": "Hello", "size": 48, "font": "Point Box Probe"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let doc = &s.active().unwrap().doc;
+    let frame = transform_frame_of(doc, &[id]);
+    let within = |got: f64, want: f64| (got - want).abs() < 1.0;
+    assert!(within(frame.x0.into(), 600.0) && within(frame.y0.into(), 358.81), "{frame:?}");
+    assert!(within(frame.height().into(), 56.78), "{frame:?}");
+    assert!(within(f64::from(frame.y0 + frame.y1) / 2.0, 387.20), "{frame:?}");
+    let (_, y) = lone_point_type_centre(doc, &[id]).unwrap();
+    assert!((y - 387.20).abs() < 0.05, "the presets turn about the measured point: {y}");
+}

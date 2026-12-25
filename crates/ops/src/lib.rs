@@ -142,6 +142,11 @@ pub struct History {
     /// Use Legacy Undo Shortcuts: the run of Step Backward / Step Forward moves ⌘Z treats as one
     /// state change ([`History::set_step_run`]). Any change to the list ends it.
     step_run: Option<StepRun>,
+    /// The state a caller asked to follow ([`History::watch`]) and whether History has stepped back since, from it
+    /// or from a later state: a redo, or a later step in non-linear history, can put the rows back as they were, so
+    /// the list alone no longer tells.
+    watched: Option<u64>,
+    watched_left: bool,
 }
 
 /// A run of Step Backward / Step Forward moves (Use Legacy Undo Shortcuts): one state change
@@ -268,6 +273,8 @@ impl History {
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             held_undone: None,
             step_run: None,
+            watched: None,
+            watched_left: false,
         }
     }
 
@@ -670,6 +677,7 @@ impl History {
         if let Some(capture) = &mut self.visibility_capture {
             merge_ids(Arc::make_mut(capture), &visibility);
         }
+        self.watched_left = self.watched.is_some();
         let id = std::mem::replace(&mut self.current_id, prev.id);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
@@ -731,6 +739,27 @@ impl History {
     /// The label of the state [`Self::hold_current`] took off the list, while it is held.
     pub fn held_label(&self) -> Option<&str> {
         self.held_undone.as_ref().map(|state| state.label.as_str())
+    }
+
+    /// Follow the state with id `id` (the current one, say) from now on, in place of any state followed before:
+    /// [`History::left_since_watch`] tells whether History has stepped back since, from that state or a later one.
+    /// Unlike the rows, this stays true after a redo, and when a new step in non-linear history has put the state
+    /// among the past rows.
+    pub fn watch(&mut self, id: u64) {
+        self.watched = Some(id);
+        self.watched_left = false;
+    }
+
+    /// Whether the state with id `id` is the one [`History::watch`] follows and History has stepped back since.
+    pub fn left_since_watch(&self, id: u64) -> bool {
+        self.watched == Some(id) && self.watched_left
+    }
+
+    /// Follow what `later` follows, with whether it has stepped back since: for a history consolidated from an
+    /// earlier snapshot, whose steps back are in `later` only.
+    pub fn keep_watch_from(&mut self, later: &Self) {
+        self.watched = later.watched;
+        self.watched_left = later.watched_left;
     }
 
     /// [`HistoryState::id`] of the current state.
@@ -975,6 +1004,7 @@ impl History {
         }
         self.current_label = prev.label;
         self.current_layers = prev.layers.clone();
+        self.watched_left = self.watched.is_some();
         self.current_id = prev.id;
         let dropped = std::mem::replace(&mut self.current_visibility, prev.visibility);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
@@ -1044,6 +1074,8 @@ impl History {
         self.current_layers = prev.layers.clone();
         self.current_visibility = prev.visibility;
         self.current_color_samplers = prev.color_samplers;
+        // Taking back a later step that failed is no move: only the followed state's own rollback leaves it.
+        self.watched_left |= self.watched == Some(self.current_id);
         self.current_id = prev.id;
         Some((prev.doc, prev.layers))
     }
@@ -1187,6 +1219,29 @@ impl History {
     fn held_states(&self) -> impl Iterator<Item = &HistoryState> {
         let (undo, redo) = self.held();
         undo.iter().chain(redo.iter()).chain(self.held_undone.iter())
+    }
+
+    /// Every document history holds, what a rollback or a taken back Clear History needs included.
+    pub fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
+        let listed = self.undo.iter().chain(&self.redo).chain(&self.held_undone);
+        let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(&c.redo));
+        let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]));
+        listed.chain(cleared).map(|s| &s.doc).chain(last)
+    }
+
+    /// Swaps each document `replacement` gives another for, for a change that is no step and so
+    /// must be in every state a step can lead to. The replacements keep the documents' pixels and
+    /// embedded contents: the memory figures don't change.
+    pub fn replace_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
+        let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
+        let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
+        let last = self.last_record.iter_mut().flat_map(|r| r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([&mut r.before]));
+        for doc in listed.chain(cleared).map(|s| &mut s.doc).chain(last) {
+            if let Some(new) = replacement(doc) {
+                *doc = new;
+            }
+        }
+        self.changed();
     }
 
     /// Approximate unique pixel bytes held by history (tiles not shared with `current`).
