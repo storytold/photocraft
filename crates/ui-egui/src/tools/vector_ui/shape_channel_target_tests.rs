@@ -61,8 +61,37 @@ fn a_drag_with_an_alpha_channel_targeted_paints_the_grey_of_the_foreground() {
     app.run("tools.setColors", json!({"foreground": [1, 0, 0], "background": [0, 0, 0]})).unwrap();
     let layers = state(&app).doc.layers.len();
     drag(&mut app);
-    let level = |[x, y]: [i32; 2]| state(&app).doc.channels[0].surface.sample_channel(x, y, 0);
-    assert_eq!(level(HOLE), 0.0);
-    assert!(level(BAND) > 0.0 && level(BAND) < 0.5, "red is a dark grey, not white: {}", level(BAND));
+    assert_eq!(state(&app).doc.layers.len(), layers);
+    // The Pencil's grey for the same colour, painted into the ring's hole.
+    let points = json!([[HOLE[0], HOLE[1]], [HOLE[0] + 1, HOLE[1]]]);
+    let level = |app: &PhotocraftApp, [x, y]: [i32; 2]| state(app).doc.channels[0].surface.sample_channel(x, y, 0);
+    assert_eq!(level(&app, HOLE), 0.0);
+    app.run("paint.pencil", json!({"points": points, "size": 9})).unwrap();
+    assert!(level(&app, BAND) > 0.0);
+    assert_eq!(level(&app, BAND), level(&app, HOLE));
+}
+
+#[test]
+fn every_shape_tool_and_the_dialog_paint_one_named_step() {
+    use craft::draw::geometry::shape::ShapeGeometry;
+    let mut app = app();
+    app.run("select.editInQuickMaskMode", json!({})).unwrap();
+    let layers = state(&app).doc.layers.len();
+    let tools = [
+        (Tool::Rectangle, "Rectangle Tool"),
+        (Tool::EllipseShape, "Ellipse Tool"),
+        (Tool::Triangle, "Triangle Tool"),
+        (Tool::Polygon, "Polygon Tool"),
+        (Tool::Star, "Star Tool"),
+        (Tool::Line, "Line Tool"),
+    ];
+    for (tool, name) in tools {
+        let steps = state(&app).history.past_len();
+        app.ui.tool = tool;
+        drag(&mut app);
+        assert_eq!((state(&app).history.past_len(), state(&app).history.undo_label()), (steps + 1, Some(name)));
+    }
+    let ellipse = ShapeGeometry::Ellipse { rect: craft::behavior::kurbo::Rect::new(20.0, 20.0, 60.0, 60.0) };
+    crate::vector_ui::create_geometry(&mut app, &ellipse, crate::vector_ui::kind_of(Tool::EllipseShape), None).unwrap();
     assert_eq!(state(&app).doc.layers.len(), layers);
 }
