@@ -1143,7 +1143,8 @@ mod tests {
         persist(&mut app, &ctx);
         let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
         let options = &saved["toolOptions"];
-        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "strength", "transform_reference_point", "pen_rubber_band"] {
+        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "strength", "transform_reference_point", "pen_rubber_band"]
+        {
             assert!(options.get(old).is_none(), "{old} is written back");
         }
         assert!(options.get("crop").is_some() && options.get("eyedropper").is_some());

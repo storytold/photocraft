@@ -90,7 +90,11 @@ fn showing_a_bar_keeps_a_stored_fraction() {
         h.state_mut().ui.tool = tool;
         h.run_steps(5);
         let o = &h.state().ui.tool_options;
-        assert_eq!([o.strength, o.sharpen_strength, o.smudge_strength], [33.7; 3], "showing_a_bar_keeps_a_stored_fraction: showing the {tool:?} bar leaves the fraction");
+        assert_eq!(
+            [o.strength, o.sharpen_strength, o.smudge_strength],
+            [33.7; 3],
+            "showing_a_bar_keeps_a_stored_fraction: showing the {tool:?} bar leaves the fraction"
+        );
     }
 }
 
