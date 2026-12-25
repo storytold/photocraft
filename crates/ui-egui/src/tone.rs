@@ -345,7 +345,7 @@ fn composite_bins(
     let min = reveal_min(doc.depth);
     let dissolve = below.filter(|l| l.blend == BlendMode::Dissolve).map(|l| l.opacity * l.fill_opacity);
     let boundary = below
-        .filter(|_| matches!(doc.pixel_format().mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale))
+        .filter(|_| matches!(doc.pixel_format().mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale | photocraft_doc::ColorMode::Cmyk))
         .and_then(|l| photocraft_compose::adjustment_quantum(doc.depth).map(|q| (l.blend, q)));
     let pixel = match (source, &combined) {
         (HistSource::BelowLayer(id), None) => d
@@ -391,6 +391,9 @@ fn composite_bins(
         // which still includes transparent pixels inside the counted area.
         if masked || dissolve.is_some() {
             let w = band.rect.width().max(1) as usize;
+            // Display RGB cannot recover the four backing inks. Render them at most once
+            // per band, only when a faint mask needs the rounding check.
+            let inks = std::cell::OnceCell::new();
             let keep_mask = |i: usize| {
                 let value = if masked { revealed[i] } else { 1.0 };
                 if let Some(opacity) = dissolve {
@@ -398,7 +401,16 @@ fn composite_bins(
                     let y = (band.rect.y0 + (i / w) as i32).saturating_mul(k as i32);
                     photocraft_compose::adjustment_dissolves(opacity * value, x, y)
                 } else {
-                    reveals(value, min) || (value >= FEATHER_RESIDUE && boundary.is_some_and(|(mode, q)| could_cross_sample_step(&band.px[i], value, mode, q)))
+                    reveals(value, min)
+                        || (value >= FEATHER_RESIDUE
+                            && boundary.is_some_and(|(mode, q)| {
+                                if doc.mode == photocraft_doc::ColorMode::Cmyk
+                                    && let Some(ink) = inks.get_or_init(|| photocraft_compose::cmyk::render_cmyk(&d, band.rect))
+                                {
+                                    return could_cross_ink_step(&ink.px[i], value, mode, q);
+                                }
+                                could_cross_sample_step(&band.px[i], value, mode, q)
+                            }))
                 }
             };
             if let Some(pass) = &mut sel_pass {
@@ -460,6 +472,14 @@ fn composite_bins(
         if let Some(surface) = layer.surface() {
             if effects { surface.scratch_health() } else { surface.region_health(area) }.ok()?;
         }
+        // The compositor reads the combined mask of the rendered document (which
+        // may be a proxy). Its cached tiles are not covered by document health.
+        if let Some(rendered) = d.layer(id)
+            && photocraft_compose::masks::has_feather(rendered)
+            && let Some(mask) = photocraft_compose::masks::combined_mask(rendered, d.bounds())
+        {
+            if effects { mask.scratch_health() } else { mask.region_health(region) }.ok()?;
+        }
         if let Some(mask) = layer.mask.as_ref().filter(|m| m.enabled) {
             if effects && !layer.advanced.layer_mask_hides_effects {
                 mask.surface.scratch_health().ok()?;
@@ -512,20 +532,36 @@ fn reveal_min(depth: photocraft_doc::SampleType) -> f32 {
 fn could_cross_sample_step(px: &[f32; 4], coverage: f32, mode: BlendMode, quantum: f32) -> bool {
     px[..3].iter().any(|&value| {
         let base = value * (1.0 - coverage);
-        let (low, high) = match mode {
-            // Photoshop pins near-black Dodge to zero and near-white Burn to one.
-            BlendMode::ColorDodge if value <= photocraft_compose::psblend::EDGE => (base, value),
-            BlendMode::ColorBurn if value >= 1.0 - photocraft_compose::psblend::EDGE => (value, base + coverage),
-            BlendMode::Darken | BlendMode::Multiply | BlendMode::ColorBurn | BlendMode::PaintNetColorBurn | BlendMode::LinearBurn | BlendMode::Subtract => {
-                (base, value)
-            }
-            BlendMode::Lighten | BlendMode::Screen | BlendMode::ColorDodge | BlendMode::PaintNetColorDodge | BlendMode::LinearDodge | BlendMode::Divide => {
-                (value, base + coverage)
-            }
-            _ => (base, base + coverage),
-        };
+        let (low, high) = blend_bounds(mode, value, base, base + coverage);
         (high * quantum + 0.5).floor() != (low * quantum + 0.5).floor()
     })
+}
+
+/// CMYK mixes ink first and rounds its brightness afterwards. Preserve that
+/// operation order at half steps, including the independent black channel.
+fn could_cross_ink_step(px: &[f32; 5], coverage: f32, mode: BlendMode, quantum: f32) -> bool {
+    px[..4].iter().any(|&ink| {
+        let brightness = 1.0 - ink;
+        let low = 1.0 - (ink + (1.0 - ink) * coverage);
+        let high = 1.0 - (ink + (0.0 - ink) * coverage);
+        let (low, high) = blend_bounds(mode, brightness, low, high);
+        (high * quantum + 0.5).floor() != (low * quantum + 0.5).floor()
+    })
+}
+
+fn blend_bounds(mode: BlendMode, value: f32, base: f32, top: f32) -> (f32, f32) {
+    match mode {
+        // Photoshop pins near-black Dodge to zero and near-white Burn to one.
+        BlendMode::ColorDodge if value <= photocraft_compose::psblend::EDGE => (base, value),
+        BlendMode::ColorBurn if value >= 1.0 - photocraft_compose::psblend::EDGE => (value, top),
+        BlendMode::Darken | BlendMode::Multiply | BlendMode::ColorBurn | BlendMode::PaintNetColorBurn | BlendMode::LinearBurn | BlendMode::Subtract => {
+            (base, value)
+        }
+        BlendMode::Lighten | BlendMode::Screen | BlendMode::ColorDodge | BlendMode::PaintNetColorDodge | BlendMode::LinearDodge | BlendMode::Divide => {
+            (value, top)
+        }
+        _ => (base, top),
+    }
 }
 
 /// Above the f32 drift of a feather blur's running sums, far below any visible blend.
@@ -1804,6 +1840,30 @@ mod tests {
         crate::adjust_dialog::take(&mut app, &ctx);
         assert_eq!(setup.lock().unwrap().histograms[0][0], TILE_SIZE as u32 * 64);
         assert_eq!(crate::adjust_dialog::command_params(&app, dialog), params);
+        // A combined feather mask lives in the compositor cache, outside the document.
+        // Keep the source tile readable and fail only the derived mask before the count.
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.fill_rect(Rect::new(0, 0, 32, 64), &[0.0]);
+        mask.feather = 2.0;
+        let layer = doc.layer_mut(id).unwrap();
+        *layer.surface_mut().unwrap() = photocraft_raster::Surface::with_default(photocraft_doc::PixelFormat::RGBA8, &[1.0; 4]);
+        layer.mask = Some(mask);
+        let layer = doc.layer(id).unwrap();
+        let combined = photocraft_compose::masks::combined_mask(layer, doc.bounds()).unwrap();
+        spill::evict_all_for_tests();
+        for (_, tile) in layer.mask.as_ref().unwrap().surface.tiles() {
+            tile.try_bytes().unwrap();
+        }
+        file.set_len(0).unwrap();
+        assert!(combined.tiles().any(|(_, tile)| tile.try_bytes().is_err()));
+        assert!(doc.scratch_health().is_ok());
+        let counted = histograms(&mut app, HistSource::Layer(id), ToneSpace::Rgb);
+        assert!(counted.ch.is_empty() && app.tone_hist.is_none(), "a failed combined mask is not a valid snapshot");
         spill::configure(None, 0).unwrap();
     }
 
@@ -1880,6 +1940,35 @@ mod tests {
             assert_eq!(output.px[0][0], rendered, "{mode:?}");
             let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
             assert_eq!(hist.pixel_count, count, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_faint_mask_can_cross_a_black_ink_step_in_cmyk() {
+        for mode in [BlendMode::Normal, BlendMode::Screen] {
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 64, "height": 64, "mode": "cmyk"})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            let paint = s.active().unwrap().active_layer.unwrap();
+            s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+            let id = s.active().unwrap().active_layer.unwrap();
+            s.edit("fractional black ink", |doc, _| {
+                let layer = doc.layer_mut(paint).unwrap();
+                layer.opacity = 1.0 - (63.5 - 0.01) / 255.0;
+                layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 32, 64), &[0.0, 0.0, 0.0, 1.0, 1.0]);
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.density = 0.999;
+                let adjustment = doc.layer_mut(id).unwrap();
+                adjustment.blend = mode;
+                adjustment.mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+            let doc = &s.active().unwrap().doc;
+            let output = photocraft_compose::cmyk::render_cmyk(doc, doc.bounds()).unwrap();
+            assert_eq!(output.px[0][3], 191.0 / 255.0, "{mode:?} crosses the black ink boundary");
+            let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Cmyk, HistScope::WholeInput);
+            assert_eq!(hist.pixel_count, 32 * 64, "only the fractional half can cross a sample boundary");
         }
     }
 
