@@ -3,6 +3,7 @@ use craft::menu::{LANGUAGE_COMMAND, LanguageChoice, THEME_COMMAND, ThemeChoice};
 use craft::theme::ModeChoice;
 // PLAN: assumed facade paths `craft::keymap::CommandRef` and `craft::ui::dialog::DialogId`.
 use craft::ui::dialog::DialogId;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::error::AutomationErrorCode;
 use photocraft_engine::{EngineError, Result as EngineResult};
 
@@ -606,7 +607,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         // asking first if another app changed it (#6596), then JPEG Options for a
                         // JPEG (#2223), or TIFF, Targa or DDS Options for those. Cancel in either writes
                         // nothing.
-                        Some((false, path, d)) if crate::saves_flat_in_place(&d.doc, &path) => {
+                        Some((false, path, d)) if crate::saves_flat_in_place(&d.doc, &path, app.session.color()) => {
                             let doc = d.doc.id;
                             if app.save_options_open() {
                                 return Err(crate::SAVE_OPTIONS_OPEN.into());

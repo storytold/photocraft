@@ -7,6 +7,7 @@
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::DocId;
+use photocraft_engine::color_cmds::ColorExt;
 use serde_json::{Value, json};
 
 use super::alerts;
@@ -62,7 +63,7 @@ fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
             let r = app.save_to(path.clone(), choices)?;
             app.journal_as_plain_save(&path, from);
             Ok(r)
-        } else if app.session.active().is_some_and(|st| crate::saves_flat_in_place(&st.doc, &path)) {
+        } else if app.session.active().is_some_and(|st| crate::saves_flat_in_place(&st.doc, &path, app.session.color())) {
             // Its own flat file: a JPEG, TIFF, Targa or DDS texture asks its format's options next (#2223).
             app.save_flat_in_place(path, choices)
         } else if app.session.active().is_some_and(|st| photocraft_engine::file_cmds::holds_at(&st.doc, &path)) {

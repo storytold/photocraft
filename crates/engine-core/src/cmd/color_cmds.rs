@@ -570,6 +570,18 @@ impl ColorState {
         }
     }
 
+    /// Whether a flat file of `doc` that can't hold its profile opens in this session with the
+    /// document's colours: the document has no profile, or its profile gives the colours of the
+    /// space an untagged file is taken in here, [`Self::untagged_profile`] (Color Settings' working
+    /// space, not necessarily sRGB, #27810). A profile that doesn't fit the document's mode never does.
+    pub fn untagged_file_keeps_colors(&self, doc: &Document) -> bool {
+        match (doc.icc_profile.as_ref(), embedded_profile(doc)) {
+            (None, _) => true,
+            (Some(_), Some(profile)) => profile.same_colors(&self.untagged_profile(doc)),
+            (Some(_), None) => false,
+        }
+    }
+
     /// The document's profile as this session sees it: [`document_profile`], except that an
     /// untagged RGB or Grayscale document falls back to Color Settings' working space instead of
     /// the mode's built-in default (#14224). A tagged document, and every other mode, resolve

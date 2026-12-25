@@ -41,13 +41,24 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
     // Compared by the profiles the two are really shown in: untagged contents and a document tagged with the
     // space they are taken in hold the same colours, and CMYK converted through one profile and back doesn't
     // keep its inks, as the smart object's own render doesn't convert them either (#27810).
-    let destination = s.color().document_profile(doc);
-    let same_space = src.pixel_format().mode == mode
-        && (src.icc_profile == doc.icc_profile
-            || crate::color_cmds::embedded_profile(&src).unwrap_or_else(|| crate::color_cmds::working_profile(src.mode)).same_bytes(&destination));
+    // The destination of an untagged RGB or Grayscale document is Color Settings' working space, which may
+    // be a profile file: automation can't read it, and contents stored the same way as the document need
+    // no lookup at all.
+    let identical = src.pixel_format().mode == mode && src.icc_profile == doc.icc_profile;
+    if !identical && s.authorize.is_some() && s.color().untagged_reads_file(doc) {
+        return Err(other(
+            "the document has no profile, so it is taken in the working space in Color Settings, which is a profile file that automation can't read; assign a built-in profile first (`edit.assignProfile`)",
+        ));
+    }
+    let destination = if identical { None } else { Some(s.color().document_profile(doc)) };
+    let same_space = identical
+        || destination.as_ref().is_some_and(|destination| {
+            src.pixel_format().mode == mode
+                && crate::color_cmds::embedded_profile(&src).unwrap_or_else(|| crate::color_cmds::working_profile(src.mode)).same_bytes(destination)
+        });
     if same_space {
         src.icc_profile = doc.icc_profile.clone();
-    } else {
+    } else if let Some(destination) = destination {
         // An untagged document is taken in its working space (#14224): the contents are re-encoded
         // into that space so they keep their look once they are layers on this canvas.
         crate::color_cmds::convert_document(&mut src, &destination, intent, bpc)?;
