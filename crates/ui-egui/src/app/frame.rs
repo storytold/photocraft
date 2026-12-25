@@ -299,6 +299,7 @@ impl PhotocraftApp {
                 canvas::document_area::each_pass(app, ui.ctx());
                 app.framework.windows.note_main(ui);
                 if home {
+                    app.dock_model.clear_over_canvas();
                     canvas::document_area(app, ui);
                 } else {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.

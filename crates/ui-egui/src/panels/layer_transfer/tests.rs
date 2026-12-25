@@ -319,6 +319,75 @@ fn a_layers_panel_drag_onto_a_tab_drops_the_layer_where_it_is_released() {
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2);
 }
 
+/// Full Screen Mode With Menu Bar: the toolbar and the panels lie over the canvas rect (#32065). A point on the
+/// toolbar's Move Tool button, a dock point inside it.
+fn dock_over_canvas(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Pos2 {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.screenMode.fullScreenWithMenuBar", json!({})).unwrap();
+    h.run_steps(8);
+    let tools: Vec<Pos2> = h.query_all_by_label_contains("Move Tool").map(|n| n.rect().center()).collect();
+    let at = *tools.iter().find(|at| h.state().dock_model.covers(**at)).unwrap_or_else(|| panic!("a tool of the toolbar lies over the canvas: {tools:?}"));
+    assert!(h.state().last_canvas_rect.contains(at), "the canvas rect reaches under the dock");
+    at
+}
+
+#[test]
+fn a_layers_panel_drag_released_over_a_dock_that_lies_over_the_canvas_copies_nothing() {
+    let (mut h, _) = harness();
+    let row = crate::layers_panel_nodes::row(&h, "paint").center();
+    let over_tab = tab(&h, "dest-doc");
+    let dock = dock_over_canvas(&mut h);
+    drag_along(&mut h, &[row, over_tab, dock], Modifiers::NONE);
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "the destination under the dock gets no copy");
+    assert_eq!(h.state().session.documents()[0].doc.layers.len(), 2, "the source keeps its layers");
+}
+
+#[test]
+fn a_layer_row_reordered_over_a_filled_frame_beneath_the_dock_keeps_the_frame_content() {
+    // One 3000 × 1500 document at 100 %, so its frame, which fills it, lies under the dock as well.
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 3000, "height": 1500, "name": "framed"})).unwrap();
+    let painted = |s: &mut photocraft_engine::Session, name: &str, x: u32| {
+        let id = s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 200, "height": 200})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        id
+    };
+    let old = painted(&mut s, "Old", 0);
+    painted(&mut s, "Dragged", 300);
+    painted(&mut s, "Other", 600);
+    let frame = s.execute("layer.new.frame", json!({"name": "Frame", "x": 0, "y": 0, "width": 3000, "height": 1500})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.frame.setContent", json!({"layer": frame, "content": old})).unwrap();
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+    });
+    h.run_steps(8);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.actualPixels", json!({})).unwrap();
+    let dock = dock_over_canvas(&mut h);
+    let view = crate::canvas::active_view(h.state()).expect("the canvas shows");
+    let doc_at = view.to_doc(dock);
+    assert!((0.0..3000.0).contains(&doc_at.x) && (0.0..1500.0).contains(&doc_at.y), "the frame lies beneath the dock point: {doc_at:?}");
+    let order = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.layers.iter().map(|l| l.id).collect::<Vec<_>>();
+    let content = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let st = h.state().session.active().unwrap();
+        st.doc.layer(LayerId(frame)).and_then(|l| l.children().map(|c| c.iter().map(|c| c.id).collect::<Vec<_>>())).unwrap_or_default()
+    };
+    let (before, held) = (order(&h), content(&h));
+    assert_eq!(held, [LayerId(old)], "the frame holds Old");
+    // The row goes to the top of the "Other" row, which is above it: a reorder among the root layers, released on a row
+    // of the dock.
+    let row = crate::layers_panel_nodes::row(&h, "Dragged");
+    let top = crate::layers_panel_nodes::row(&h, "Other");
+    let release = egui::pos2(top.center().x, top.top() + 2.0);
+    assert!(h.state().dock_model.covers(release), "the Layers panel lies over the canvas, where the frame is");
+    drag_along(&mut h, &[row.center(), release], Modifiers::NONE);
+    assert_eq!(content(&h), held, "the frame keeps its content");
+    assert_ne!(order(&h), before, "the stacking order changed");
+}
+
 #[test]
 fn shift_centres_the_copy_when_the_documents_differ_in_size() {
     let (mut h, _) = harness();

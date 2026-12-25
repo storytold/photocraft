@@ -189,6 +189,33 @@ fn full_screen_with_menu_bar_lays_the_toolbar_and_the_dock_over_the_canvas() {
     assert_ne!(canvas_and_views(&mut h).1, standard.1, "the same wheel over the bare canvas moves the view");
 }
 
+/// Full Screen Mode With Menu Bar: Fit on Screen fits a wide image into the room the toolbar and the dock leave, so the
+/// whole image shows between them instead of reaching under them (#32065).
+#[test]
+fn fit_on_screen_with_the_docks_over_the_canvas_keeps_the_image_between_them() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 6000, "height": 300, "name": "wide.png"})).unwrap();
+    let theme = AppTheme::pro();
+    let mut h = Harness::builder().with_size(SIZE).with_step_dt(STEP).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+    });
+    h.run_steps(6);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
+    rest(&mut h, on_canvas(), 0.2);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.fitOnScreen"}));
+    rest(&mut h, on_canvas(), 1.5);
+
+    let view = crate::canvas::active_view(h.state()).expect("the canvas shows");
+    let (left, right) = h.state().dock_model.covered_widths(view.rect);
+    assert!(left > 0.0 && right > 0.0, "the toolbar and the dock lie over the canvas: {left} {right}");
+    let image = |x: f64| view.to_screen(craft::behavior::kurbo::Point::new(x, 0.0)).x;
+    let (first, last) = (image(0.0), image(6000.0));
+    assert!(first >= view.rect.left() + left - 1.0, "the image's left edge is clear of the toolbar: {first}");
+    assert!(last <= view.rect.right() - right + 1.0, "the image's right edge is clear of the dock: {last}");
+    assert!(last - first > view.rect.width() - left - right - 2.0 * 64.0, "and it still fills the room between them");
+}
+
 /// The revealed dock lies over the canvas as it is while revealed, below the menu bar.
 #[test]
 fn the_revealed_dock_is_drawn_over_the_canvas_below_the_menu_bar() {
