@@ -741,6 +741,15 @@ fn distortions_are_identity_at_zero() {
     ] {
         let out = run(&s, &p);
         assert_eq!(out.to_interleaved(R), s.to_interleaved(R), "{}", p.label());
+        // The ellipse round trip can shift a pixel by a fraction of a 16-bit level.
+        // Resampling also loses the colour stored under zero alpha.
+        let b = Rect::new(0, 0, 517, 1);
+        let mut strip = flat(SampleType::U16, b, [0.0, 0.0, 0.0, 1.0]);
+        strip.write_pixel(76, 0, &[1.0; 4]);
+        strip.write_pixel(258, 0, &[1.0, 0.0, 0.0, 0.0]);
+        let out = apply(&strip, &p, b, b, None);
+        assert_eq!(out.pixel(76, 0), strip.pixel(76, 0), "{}", p.label());
+        assert_eq!(out.pixel(258, 0), strip.pixel(258, 0), "{}", p.label());
     }
 }
 
