@@ -1,6 +1,6 @@
 //! The Brush's Opacity, Flow and Smoothing typed out of range (#16809): the closest value is kept and,
 //! as on the Eraser, one "Closest value inserted" alert with OK says so. Text that is no number keeps
-//! the old value without an alert.
+//! the old value without an alert, and so does an emptied Opacity; an emptied Flow or Smoothing keeps it and alerts once.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -112,7 +112,16 @@ fn text_that_is_no_number_keeps_the_old_value_without_an_alert() {
             type_into(&mut h, field, typed);
             let what = format!("Brush {field} {typed:?}");
             assert_eq!(read(h.state()), old, "{what}: the old value stays");
-            assert!(alerts(&h).is_empty(), "{what}: no alert, got {:?}", alerts(&h));
+            let shown = alerts(&h);
+            // An emptied Flow or Smoothing reports its range once (#28397); Opacity and text that is no number do not.
+            if typed.is_empty() && field != "Opacity" {
+                assert_eq!(shown.len(), 1, "{what}: one alert, got {shown:?}");
+                assert!(shown[0].contains("Closest value inserted"), "{what}: {shown:?}");
+                let low = if field == "Smoothing" { "0" } else { "1" };
+                assert_eq!(low_end(&shown[0]), Some(low), "{what}: the alert names {low} % as the low end: {shown:?}");
+            } else {
+                assert!(shown.is_empty(), "{what}: no alert, got {shown:?}");
+            }
         }
     }
 }
