@@ -90,13 +90,15 @@ fn turns(app: &PhotocraftApp, id: LayerId) -> bool {
 }
 
 /// Where the box stands now; `None` with no text edit.
-fn place(app: &PhotocraftApp, mods: Mods) -> Option<Place> {
+fn place(app: &mut PhotocraftApp, mods: Mods) -> Option<Place> {
     let id = LayerId(app.ui.text_edit.as_ref()?.layer);
     if whole_box(app, mods) {
         return Some(Place::Top);
     }
-    // Warp Text can bend glyphs out of the box, where a press is still the editor's (#9701).
-    let warped = crate::type_tool::text_layer(&app.session.active()?.doc, id)?.warp.is_some();
+    // Warp Text can bend glyphs out of the box, where a press is still the editor's (#9701). A stored warp that bends
+    // nothing (no bend and no distortion) is not one: the renderer draws it as absent.
+    let (layout, _, _) = crate::type_tool::layout(app, id)?;
+    let warped = photocraft_text::render::layout_warp(&layout, crate::type_tool::text_layer(&app.session.active()?.doc, id)?.warp.as_ref()).is_some();
     Some(if turns(app, id) && !warped { Place::OverEditor } else { Place::UnderEditor })
 }
 
