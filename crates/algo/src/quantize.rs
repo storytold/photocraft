@@ -602,6 +602,9 @@ pub enum BitmapMethod {
     Threshold,
     Pattern,
     Diffusion,
+    /// Error diffusion over tones roughened by seeded noise, so flat areas come out grainy
+    /// instead of in regular worms and checkerboards. Black and white are not roughened.
+    GrainDiffusion,
     /// Halftone screen: lines per pixel-cell size, angle in degrees, dot shape.
     Halftone {
         cell: f32,
@@ -669,6 +672,8 @@ enum StripKind<'a> {
     /// Floyd–Steinberg: the error each pixel of the last converted row passes down.
     Diffusion {
         errs: Vec<f32>,
+        /// Peak-to-peak noise added to the grays before diffusing; 0 is plain Floyd–Steinberg.
+        grain: f32,
     },
     /// The spot function's values over a cell, sorted (its CDF ranks coverage by tone).
     Halftone {
@@ -691,7 +696,8 @@ impl<'a> BitmapStrips<'a> {
         let kind = match method {
             BitmapMethod::Threshold => StripKind::Threshold,
             BitmapMethod::Pattern => StripKind::Pattern,
-            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new() },
+            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new(), grain: 0.0 },
+            BitmapMethod::GrainDiffusion => StripKind::Diffusion { errs: Vec::new(), grain: DIFFUSION_GRAIN },
             BitmapMethod::Halftone { cell, angle, shape } => {
                 let (sin, cos) = angle.to_radians().sin_cos();
                 // Rank the spot function over the cell so coverage is proportional to the tone.
@@ -733,7 +739,19 @@ impl<'a> BitmapStrips<'a> {
                     *v = if *v > bayer8(x, y0 + r) + 0.5 { 1.0 } else { 0.0 };
                 }
             }),
-            StripKind::Diffusion { errs } => {
+            StripKind::Diffusion { errs, grain } => {
+                let grain = *grain;
+                if grain > 0.0 {
+                    // Seeded by image position, so strips join without a seam.
+                    crate::par::chunks_mut(gray, w, par, |r, row| {
+                        for (x, v) in row.iter_mut().enumerate() {
+                            // The margin keeps a white that rounds to just under 1 solid.
+                            if *v > 1e-4 && *v < 1.0 - 1e-4 {
+                                *v += (hash01(x, y0 + r, 11) - 0.5) * grain;
+                            }
+                        }
+                    });
+                }
                 // The previous strip's last row passes its error down to this strip's first.
                 let first = w.min(gray.len());
                 pass_down(errs, gray.get_mut(..first).unwrap_or_default());
@@ -775,6 +793,9 @@ impl<'a> BitmapStrips<'a> {
         }
     }
 }
+
+/// How much noise [`BitmapMethod::GrainDiffusion`] adds, peak to peak (gray 0..=1).
+const DIFFUSION_GRAIN: f32 = 0.5;
 
 /// One Floyd–Steinberg row, in place: each pixel takes its error from the left (7/16), and
 /// `errs` gets the error it passes down to the next row ([`pass_down`]).
@@ -862,5 +883,8 @@ pub fn to_bitmap_custom(gray: &mut [f32], w: usize, map: &[f32], mw: usize, mh: 
     BitmapStrips::custom(w, map, mw, mh).convert(gray);
 }
 
+#[cfg(test)]
+#[path = "quantize_diffusion_noise_tests.rs"]
+mod diffusion_noise_tests;
 #[cfg(test)]
 mod tests;

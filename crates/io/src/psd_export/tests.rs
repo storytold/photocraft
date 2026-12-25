@@ -730,6 +730,31 @@ fn psb_writes_long_length_blocks_as_8b64() {
     assert_eq!(blocks, vec![(*b"8BIM", *b"cinf", 8), (*b"8BIM", *b"pths", 8), (*b"8BIM", *b"Patt", 0)], "a PSD keeps 8BIM");
 }
 
+/// A document with every channel it can have keeps them all in a PSD, with or without
+/// transparency in the merged image, which takes no channel's room (#29077).
+#[test]
+fn a_full_document_keeps_every_alpha_channel() {
+    for transparent in [false, true] {
+        let mut doc = document(4, 4);
+        let mut layer = Layer::raster("Layer 1", doc.pixel_format());
+        let area = if transparent { photocraft_geom::Rect::new(1, 1, 2, 2) } else { doc.bounds() };
+        layer.surface_mut().unwrap().fill_rect(area, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        let names: Vec<String> = (1..=photocraft_doc::MAX_CHANNELS - 3).map(|n| format!("Alpha {n}")).collect();
+        for (i, name) in names.iter().enumerate() {
+            let mut surface = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+            surface.write_pixel(i as i32 % 4, 0, &[1.0]);
+            doc.channels.push(photocraft_doc::AlphaChannel::new(name.clone(), surface));
+        }
+        let (file, warnings) = document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap();
+        assert_eq!((file.merged_has_alpha(), warnings), (transparent, Vec::new()));
+        let back = crate::import("full.psd", &file.to_bytes().unwrap()).unwrap().document;
+        assert_eq!(back.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), names, "transparent: {transparent}");
+        let last = names.len() - 1;
+        assert_eq!(back.channels[last].surface.pixel(last as i32 % 4, 0), vec![1.0], "transparent: {transparent}");
+    }
+}
+
 /// A layered document with transparency in the merged image and an alpha channel: the name
 /// and DisplayInfo resources hold one entry per extra channel, the merged transparency first,
 /// as in every file Photoshop opens (one short, Photoshop 27.11 refused the file with "Could
