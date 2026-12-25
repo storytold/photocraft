@@ -379,6 +379,8 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             crate::filters::floor_new_maximum_radius(&f.command, &mut f.params, Some(&old));
+            // As applying it does, the stored radius is the one the filter runs with (#30894).
+            crate::filters::store_run_radius(&f.command, &mut f.params);
             // As applying it does: the re-render can't read the document's alpha channels.
             if f.command == "filter.blur.lensBlur" && f.params.get("depthMap").and_then(Value::as_str) == Some("channel") {
                 return Err(EngineError::Other(crate::filters::LENS_BLUR_CHANNEL_ON_SMART.into()));
