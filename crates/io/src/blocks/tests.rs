@@ -621,8 +621,8 @@ fn gradient_fill_keeps_stripes_on_save() {
         }
         let back = rewritten(&f);
         let (a, b) = (Ramp::new(&f).unwrap(), Ramp::new(&back).unwrap());
-        // Pixel centres of a 600 px drag, and past its end.
-        for t in (0..600).map(|x| (x as f32 + 0.5) / 600.0).chain([1.0]) {
+        // Pixel centres of a 600 px drag, the exact stop position (a 601 px drag's centre), and past its end.
+        for t in (0..600).map(|x| (x as f32 + 0.5) / 600.0).chain([0.5, 1.0]) {
             assert_eq!(a.sample(t), b.sample(t), "alpha {alpha} at {t}");
         }
     }

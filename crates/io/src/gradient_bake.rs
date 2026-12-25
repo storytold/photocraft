@@ -269,11 +269,42 @@ pub(crate) fn psd_source<'a>(
     src.filter(|src| interpolation_method(src) != Some(Method::Stripes) && interpolation_matches(src, stops, opacity))
 }
 
-/// A stop location in a PSD's 4096ths. A stop before the end stays before it: rounding a Stripes gradient's last step
-/// (at [`STRIPE_STEP`] before the end) up onto the end would lose its last colour.
-pub(crate) fn psd_location(t: f32) -> i32 {
-    let at = (t * 4096.0).round() as i32;
-    if t < 1.0 { at.min(4095) } else { at }
+/// The locations of stops in a PSD's 4096ths, one per stop in the order given. Each is the stop's position rounded to
+/// the nearest 4096th. A stop that lies before the next one stays before it when it can: rounding both onto one
+/// location would make the later colour win and lose the earlier one, as a Stripes gradient's hold stop (at
+/// [`STRIPE_STEP`] before the next stop, or before the end) would. The earlier stop moves down by as many 4096ths as it
+/// takes, and only where the rounded locations collide, so stops that stay apart keep their rounded location. Stops at
+/// the same position share a location. A hard step (stops at one position) before the end stays before it: a Stripes
+/// gradient's last step sits at [`STRIPE_STEP`] before the end, and on the end the step's first colour would win over
+/// its last.
+pub(crate) fn psd_locations(ts: &[f32]) -> Vec<i32> {
+    let mut at: Vec<i32> = ts.iter().map(|t| (t * 4096.0).round() as i32).collect();
+    let mut order: Vec<usize> = (0..ts.len()).collect();
+    order.sort_by(|a, b| ts[*a].total_cmp(&ts[*b]));
+    for w in order.windows(2) {
+        if ts[w[0]] == ts[w[1]] && ts[w[0]] < 1.0 {
+            at[w[0]] = at[w[0]].min(4095);
+            at[w[1]] = at[w[1]].min(4095);
+        }
+    }
+    for w in order.windows(2).rev() {
+        let (a, b) = (w[0], w[1]);
+        if ts[a] == ts[b] {
+            at[a] = at[b];
+        } else if ts[a] < ts[b] && at[a] >= at[b] {
+            at[a] = (at[b] - 1).max(0);
+        }
+    }
+    // Where the stops crowd the start, the later ones move up instead.
+    for w in order.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if ts[a] == ts[b] {
+            at[b] = at[a];
+        } else if ts[a] < ts[b] && at[b] <= at[a] {
+            at[b] = (at[a] + 1).min(4096);
+        }
+    }
+    at
 }
 
 /// Whether the alpha of `src`'s stop colours survives a save under the kept record: without opacity stops of its own,
@@ -865,6 +896,21 @@ mod native_match_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop that lies before the next stays before it in the file's 4096ths, and stops that stay apart keep their
+    /// rounded location.
+    #[test]
+    fn psd_locations_keep_stops_apart_where_they_can() {
+        // A Stripes hold stop (0.4999) before the next colour (0.5), and the last step (hold and colour) before the end.
+        assert_eq!(psd_locations(&[0.0, 0.4999, 0.5, 0.9999, 0.9999]), [0, 2047, 2048, 4095, 4095]);
+        // Distinct at 4096ths stays as it rounds: no cap on ordinary stops near the end.
+        assert_eq!(psd_locations(&[4095.0 / 4096.0, 0.9999]), [4095, 4096]);
+        // Stops at one position share a location, and move together.
+        assert_eq!(psd_locations(&[0.4999, 0.4999, 0.5]), [2047, 2047, 2048]);
+        // Unsorted input keeps its order; crowding the start moves the later stops up.
+        assert_eq!(psd_locations(&[0.5, 0.0, 0.00001]), [2048, 0, 1]);
+        assert_eq!(psd_locations(&[]), Vec::<i32>::new());
+    }
 
     fn opacity_at(stops: &[(f32, f32)], t: f32) -> f32 {
         let i = stops.windows(2).position(|w| t >= w[0].0 && t <= w[1].0).unwrap();

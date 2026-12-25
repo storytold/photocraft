@@ -441,9 +441,10 @@ fn write_grdm(stops: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, method: crat
         put16(&mut v, u);
     }
     put16(&mut v, stops.len().min(usize::from(u16::MAX)) as u16);
-    for (k, (t, c)) in stops.iter().take(usize::from(u16::MAX)).enumerate() {
+    let at = crate::gradient_bake::psd_locations(&stops.iter().take(usize::from(u16::MAX)).map(|(t, _)| t.clamp(0.0, 1.0)).collect::<Vec<_>>());
+    for (k, (_, c)) in stops.iter().take(usize::from(u16::MAX)).enumerate() {
         let mid = k.checked_sub(1).and_then(|s| mids.get(s)).copied().filter(|m| m.is_finite()).map_or(50, |m| (m.clamp(0.05, 0.95) * 100.0).round() as u32);
-        v.extend_from_slice(&crate::gradient_bake::psd_location(t.clamp(0.0, 1.0)).to_be_bytes());
+        v.extend_from_slice(&at[k].to_be_bytes());
         v.extend_from_slice(&mid.to_be_bytes());
         put16(&mut v, 0);
         for x in c {
