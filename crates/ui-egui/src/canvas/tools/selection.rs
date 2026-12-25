@@ -1117,6 +1117,10 @@ mod single_line_marquee_click_deselect_tests;
 #[path = "marquee_fixed_size_edge_tests.rs"]
 mod marquee_fixed_size_edge_tests;
 
+#[cfg(test)]
+#[path = "marquee_fixed_ratio_edge_tests.rs"]
+mod marquee_fixed_ratio_edge_tests;
+
 fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: SelectEvent) {
     match event {
         SelectEvent::Commit { shape, operation, .. } => match (tool, shape) {
