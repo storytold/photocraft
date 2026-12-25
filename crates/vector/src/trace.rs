@@ -277,7 +277,7 @@ fn corners(lp: &[P], window: f64, closed: bool, turn_deg: f64) -> Vec<usize> {
             j = nx;
             steps += 1;
             work_budget -= 1;
-            if j == i {
+            if j == i || acc > window {
                 break;
             }
             if turn[j] < turn[i] {
@@ -301,7 +301,7 @@ fn corners(lp: &[P], window: f64, closed: bool, turn_deg: f64) -> Vec<usize> {
             j = pv;
             steps += 1;
             work_budget -= 1;
-            if j == i {
+            if j == i || acc > window {
                 break;
             }
             if turn[j] <= turn[i] {
@@ -924,6 +924,19 @@ mod tests {
     /// corners and nothing between, and a circle of radius 80 is within 0.03 px of four cubic
     /// quarter arcs, so the fit never needs more than eight anchors; a sine never more than two
     /// segments per half period.
+    #[test]
+    fn distant_turns_on_a_sparse_trace_keep_both_corners() {
+        // The two turns are 100 px apart, well outside the 4 px corner window.
+        // Neither an equal turn behind nor a sharper turn ahead should suppress one.
+        for end in [[200.0, 100.0], [40.0, 40.0]] {
+            let points = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], end];
+            let path = fit_trace(&points, 2.0, false).unwrap();
+            let anchors: Vec<_> = path.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
+            assert_eq!(anchors, points);
+            assert!(path.knots[1..3].iter().all(|k| !k.smooth));
+        }
+    }
+
     #[test]
     fn fit_trace_follows_fixtures_with_few_anchors() {
         use std::f64::consts::TAU;
