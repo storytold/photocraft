@@ -64,10 +64,7 @@ pub(super) fn harness(library: Vec<BrushPreset>, section: usize) -> Harness<'sta
 
 /// The accessible names of the grid's entries, in order.
 fn entries(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
-    let names = h.root().children_recursive().filter_map(|n| n.accesskit_node().label()).filter(|l| l.ends_with(" px"));
-    let mut out: Vec<String> = names.collect();
-    out.dedup();
-    out
+    h.root().children_recursive().filter_map(|n| n.accesskit_node().label()).filter(|l| l.ends_with(" px")).collect()
 }
 
 #[test]
