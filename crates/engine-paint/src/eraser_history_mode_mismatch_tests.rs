@@ -127,3 +127,16 @@ fn a_filter_added_after_the_stack_was_cleared_starts_with_a_never_painted_mask()
     set_source_to_current(&mut s);
     assert_eq!(lacks(&s, id), None);
 }
+
+#[test]
+fn a_source_whose_smart_object_has_no_smart_filters_keeps_the_commands_refusal() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    set_source_to_current(&mut s);
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+    assert_eq!(lacks(&s, id), None);
+}

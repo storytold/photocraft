@@ -77,8 +77,8 @@ pub enum MissingMask {
 /// The Eraser's availability rule on a group's mask, or with `filter` on a smart object's filter mask (#28514): what a
 /// source of this canvas size and colour mode lacks of layer `id`'s mask. A smart object that is not in the source
 /// reads as a missing mask, as measured. `None` when the source has the mask, for the mask of any other layer, and for
-/// a source whose filter mask was never painted ([`photocraft_doc::SmartObject::filter_mask_deleted`]): it keeps the
-/// command's own handling.
+/// a source whose filter mask was never painted ([`photocraft_doc::SmartObject::filter_mask_deleted`]), which includes a
+/// smart object that has no smart filters in the source: it keeps the command's own handling.
 pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Option<MissingMask> {
     if !filter && !matches!(st.doc.layer(id)?.content, LayerContent::Group(_)) {
         return None;
@@ -96,7 +96,9 @@ pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Opt
     }
     let missing = match layer.map(|layer| &layer.content) {
         Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => false,
-        Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => smart.filter_mask_deleted,
+        // No smart filters in the source: its filter mask was never painted either, so it keeps the command's refusal.
+        Some(LayerContent::Smart(smart)) if smart.smart_filters.is_empty() => false,
+        Some(LayerContent::Smart(smart)) => smart.filter_mask_deleted,
         _ => true,
     };
     missing.then_some(MissingMask::Mask)
