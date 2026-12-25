@@ -861,6 +861,9 @@ fn fill_history(st: &crate::DocState, p: &Value, mode: BlendMode) -> Result<std:
     if matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap) {
         return Err(bad("path.fill", "History is not available in Indexed Color and Bitmap documents"));
     }
+    if st.doc.is_multichannel_inks_only() {
+        return Err(EngineError::Other("Fill Path with History needs a layer, and this Multichannel document's image is in its channels".into()));
+    }
     crate::pixel_fill::check_mode_available("path.fill", &st.doc, mode)?;
     let source = history_source::paint_source(st, p, "path.fill")?;
     if !history_source::same_mode_and_depth(st, &source) {

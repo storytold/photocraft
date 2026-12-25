@@ -207,3 +207,23 @@ fn a_mode_edit_fill_refuses_is_refused_and_changes_nothing() {
     assert!(error.contains("not available in Indexed Color documents"), "{error}");
     assert_eq!(pixels(&s), before);
 }
+
+/// After a conversion to Multichannel the image is only in the ink channels, also when the source is that same state.
+#[test]
+fn history_is_refused_when_the_image_is_only_in_ink_channels() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 60, "height": 40, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.is_multichannel_inks_only());
+    let converted = s.active().unwrap().history.entries().len() - 1;
+    s.execute("history.setSource", json!({"state": converted})).unwrap();
+    let square = json!({"subpaths": [{"closed": true, "knots": [[5, 5], [55, 5], [55, 35], [5, 35]]}]});
+    s.execute("path.set", json!({"name": "work", "path": square})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(!photocraft_engine::history_source::fill_path_source_usable(s.active().unwrap()), "the dialog greys it");
+    for fill in [json!({"contents": "history"}), json!({"contents": "history", "state": converted})] {
+        let error = s.execute("path.fill", fill.clone()).unwrap_err().to_string();
+        assert!(error.contains("needs a layer"), "{fill}: {error}");
+    }
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}

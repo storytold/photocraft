@@ -57,8 +57,12 @@ pub fn fill_source_usable(st: &DocState) -> bool {
 }
 
 /// [`fill_source_usable`] for Fill Path, which also needs the active layer to have pixels in the source: a fill layer
-/// rasterized since has none there. A layer the source lacks fills as empty.
+/// rasterized since has none there. A layer the source lacks fills as empty. A Multichannel document whose image is
+/// only in its ink channels has no layer to fill.
 pub fn fill_path_source_usable(st: &DocState) -> bool {
+    if st.doc.is_multichannel_inks_only() {
+        return false;
+    }
     let Ok(Ok(source)) = checked_source(st, &Value::Null, "path.fill") else { return false };
     let layer = st.active_layer.and_then(|id| source.layer(id));
     same_mode_and_depth(st, &source) && layer.is_none_or(|layer| layer.surface().is_some())

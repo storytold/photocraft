@@ -133,7 +133,9 @@ type Case<'a> = (&'a [(&'a str, Value)], &'a [&'a str]);
 fn the_list_greys_what_the_command_refuses() {
     let rasterized_since =
         [("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})), ("layer.rasterize.layer", json!({})), ("history.setSource", json!({"state": 2}))];
-    let cases: [Case; 6] = [
+    let inks_only = [("layer.flattenImage", json!({})), ("image.mode.multichannel", json!({})), ("history.setSource", json!({"state": 3}))];
+    let cases: [Case; 7] = [
+        (&inks_only, &["history"]),
         (&rasterized_since, &["history"]),
         (&[], &[]),
         (&[("image.mode.bits16", json!({}))], &["history"]),
