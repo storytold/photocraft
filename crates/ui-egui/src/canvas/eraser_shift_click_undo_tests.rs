@@ -11,8 +11,9 @@ use crate::canvas::testing;
 use crate::state::Tool;
 
 // Click inside the named pixels, away from the even-sized Block tip's nearest-corner tie.
+// `OTHER` is on the sampled row, left of `FIRST`: a line from it to `SECOND` crosses every pixel the tests read between them.
 const FIRST: [f64; 2] = [100.75, 300.75];
-const OTHER: [f64; 2] = [200.75, 200.75];
+const OTHER: [f64; 2] = [50.75, 300.75];
 const SECOND: [f64; 2] = [300.75, 300.75];
 
 fn document(mode: &str) -> Box<PhotocraftApp> {
