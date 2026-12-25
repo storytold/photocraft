@@ -222,8 +222,16 @@ fn convert_point(s: &mut Session, p: &Value) -> Result<Value> {
     let k = knot(CMD, p)?;
     let curvature = p.get("curvature").and_then(Value::as_bool).unwrap_or(false);
     let label = step_name(CMD, p, if curvature { "Toggle Corner Point" } else { "Convert Point" }, &["Change Anchor Point"])?;
+    let by = match p.get("move") {
+        None | Some(Value::Null) => None,
+        Some(_) if !curvature => return Err(bad(CMD, "`move` needs `curvature`")),
+        Some(_) => Some(offset(CMD, p)?),
+    };
     if curvature {
-        return edit_path(s, CMD, p, label, |path| edit::toggle_curvature_point(path, k));
+        return edit_path(s, CMD, p, label, |path| match by {
+            Some(d) => edit::move_curvature_corner(path, k, d),
+            None => edit::toggle_curvature_point(path, k),
+        });
     }
     let out = point(CMD, p, "out")?;
     edit_path(s, CMD, p, label, |path| edit::convert_point(path, k, out))
@@ -424,7 +432,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.convertPoint",
             "Convert Point",
-            r#""subpath":i,"knot":j,"out":[x,y]? (none: corner with retracted handles; given: smooth with this out handle and its mirror),"curvature":bool=false (the Curvature Pen's double-click: toggles smooth/corner and reflows the smooth knots of the subpath; out ignored),"stepName":"Change Anchor Point"? (History step name; the Convert Point tool sends it; default "Convert Point", with curvature "Toggle Corner Point"; any other value is refused)"#.into(),
+            r#""subpath":i,"knot":j,"out":[x,y]? (none: corner with retracted handles; given: smooth with this out handle and its mirror),"curvature":bool=false (the Curvature Pen's double-click: toggles smooth/corner and reflows the smooth knots of the subpath; out ignored),"move":[dx,dy]? (only with curvature, the Curvature Pen's ⌥-drag: the point becomes a corner instead of toggling and moves; a corner stays one, with its handles),"stepName":"Change Anchor Point"? (History step name; the Convert Point tool sends it; default "Convert Point", with curvature "Toggle Corner Point"; any other value is refused)"#.into(),
             convert_point,
         ),
         spec(
@@ -567,6 +575,12 @@ mod tests {
         s.execute("path.convertPoint", json!({"subpath": 0, "knot": 1, "curvature": true})).unwrap();
         assert_eq!(work(&s), before);
         assert!(s.execute("path.convertPoint", json!({"subpath": 0, "knot": 9, "curvature": true})).is_err());
+
+        // With `move` a corner stays one and moves (#12700).
+        s.execute("path.convertPoint", json!({"subpath": 0, "knot": 1, "curvature": true, "move": [5, 7]})).unwrap();
+        let (old, new) = (before.subpaths[0].knots[1], work(&s).subpaths[0].knots[1]);
+        assert_eq!((new.anchor.x, new.anchor.y, new.smooth), (old.anchor.x + 5.0, old.anchor.y + 7.0, false));
+        assert!(s.execute("path.convertPoint", json!({"subpath": 0, "knot": 1, "move": [5, 7]})).is_err());
     }
 
     #[test]
