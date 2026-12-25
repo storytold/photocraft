@@ -337,7 +337,8 @@ fn loading_a_path_after_hiding_extras_restores_outline() {
     assert!(!h.state().ui.view.extras);
     press(&mut h, Key::Enter, command());
     assert_eq!(selection(&h), Some([10, 10, 50, 40]));
-    assert!(h.state().ui.view.shows(h.state().ui.view.show.selection_edges));
+    assert!(crate::canvas::document_display::ants_shown(h.state(), 0, None).is_some());
+    assert!(!h.state().ui.view.extras);
 }
 
 /// ⌘⇧↩ / ⌘⌥↩ (#8015) take the same path as ⌘↩: a path being drawn with the Pen is finished first

@@ -176,6 +176,14 @@ fn the_held_menu_model_equals_a_fresh_build_after_each_step() {
     held_is_fresh(&mut h, "closing it");
     h.state_mut().session.saved_to("/tmp/Renamed.psd".into());
     held_is_fresh(&mut h, "a save that renames the document");
+    // Extras off, a selection made then, and Extras on and off again within one pass: Selection Edges' check turns
+    // into the dash with Extras as it was (#21684).
+    pick(&mut h, "view.extras");
+    run(&mut h, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}));
+    held_is_fresh(&mut h, "a selection with Extras off");
+    pick(&mut h, "view.extras");
+    pick(&mut h, "view.extras");
+    held_is_fresh(&mut h, "hiding that selection's outline");
     // Three documents, the first active: moving the second after the third keeps the active document where it was,
     // and the Window menu's second entry opens the other document now (#16252).
     for name in ["Second", "Third"] {
