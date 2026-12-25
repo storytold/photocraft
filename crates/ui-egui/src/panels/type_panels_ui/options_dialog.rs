@@ -236,7 +236,8 @@ impl StackDialog for CharacterStyleOptions {
                         |ui| {
                             let entry = entry(styles, pending);
                             let (values, char_style) = option_values(&entry, false, shown_page.rows());
-                            let (families, faces) = (crate::type_tool::families(), crate::type_tool::styles(&char_style.font_family));
+                            let (families, faces) =
+                                (crate::type_tool::families_unless_scanning(), crate::type_tool::styles_unless_scanning(&char_style.font_family));
                             let mut editor =
                                 TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
                             if let Some(fonts) = fonts.as_mut() {

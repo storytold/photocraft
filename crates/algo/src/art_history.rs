@@ -8,6 +8,9 @@
 
 use photocraft_color::{BlendMode, ColorMode, blend::blend_rgb};
 
+mod tip_shape;
+pub use tip_shape::{Ellipse, Picture, TipMask, TipShape};
+
 /// Mixes the history-state index into dab scatter so two documents with different snapshots diverge.
 pub const RNG_SEED: u32 = 0xA7B1_57E0;
 
@@ -380,13 +383,27 @@ pub fn stroke_length(size: f32, style: Style) -> Option<f32> {
     len.is_finite().then_some(len)
 }
 
+/// Area / tip from which a burst has the full count of every Style (#31200).
+const FULL_BURST_RATIO: f32 = 5.0;
+
 /// How many strokes a press's burst starts inside the Area circle: one at Area 0, more the larger
-/// Area is against the tip, the same for every Style.
-pub fn burst_count(size: f32, area: f32) -> usize {
+/// Area is against the tip. From [`FULL_BURST_RATIO`] tips on, every Style starts the same
+/// number. Below it the strokes fall away steeply, those of the curls more than the others: a
+/// 21 px tip at Area 50 starts about four strokes, or a single curl (#31200). Between the measured
+/// tips and Areas the law is a fit; Dab's count with a large tip was not measured and stays linear.
+pub fn burst_count(size: f32, area: f32, style: Style) -> usize {
     if !(size.is_finite() && area.is_finite()) || size <= 0.0 || area <= 0.0 {
         return 1;
     }
-    let n = (7.0 * area / size).round();
+    let ratio = area / size;
+    let fall = if style == Style::Dab {
+        0
+    } else if style.turn() != 0.0 {
+        4
+    } else {
+        2
+    };
+    let n = (7.0 * ratio * (ratio / FULL_BURST_RATIO).min(1.0).powi(fall)).round();
     if n.is_finite() { (n as usize).clamp(1, MAX_BURST) } else { 1 }
 }
 
@@ -395,10 +412,35 @@ pub fn colour_sigma(size: f32) -> f32 {
     0.15 * size + 0.8
 }
 
-/// Distance between the tip dabs along a generated stroke: further apart than a tip's spacing.
-/// It is that of the full tip, at least 1 px; a lighter press scales it with the pressure.
-fn dab_step(size: f32) -> f32 {
+/// How far a generated stroke runs before it turns again: this gives the strokes their shape. It
+/// is that of the full tip, at least 1 px; a lighter press scales it with the pressure.
+fn turn_step(size: f32) -> f32 {
     (0.7 * size).max(1.0)
+}
+
+/// The size and Spacing of the tip generated strokes are painted with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tip {
+    /// Diameter in pixels.
+    pub size: f32,
+    /// Distance between the dabs along a stroke, as a fraction of the diameter it counts from
+    /// (#31192).
+    pub spacing: f32,
+    /// The diameter Spacing counts from, as a fraction of `size`: a flattened tip's short axis, as
+    /// with the other brushes, or 1.
+    pub across: f32,
+}
+
+impl Tip {
+    /// Distance between the dabs of a full press's stroke, in pixels: the tip's Spacing, at least
+    /// 1 px, and wide enough that the longest stroke of `style` takes at most `max_dabs` dabs.
+    fn dab_step(self, style: Style, max_dabs: usize) -> Option<f32> {
+        let longest = stroke_length(self.size, style)? * (1.0 + LENGTH_JITTER);
+        // Two of them are the dabs at the stroke's ends.
+        let fewest = longest / max_dabs.saturating_sub(2).max(1) as f32;
+        let step = (self.spacing * self.across * self.size).max(1.0).max(fewest);
+        (self.spacing.is_finite() && self.across.is_finite() && step.is_finite()).then_some(step)
+    }
 }
 
 /// One stroke the generator made: its dabs are `dabs[first..first + len]` of [`Generated::dabs`],
@@ -460,6 +502,10 @@ fn orient(d: [f32; 2], along: [f32; 2]) -> [f32; 2] {
 struct Tracer<'a, L: Fn(f32, f32) -> Option<f32>> {
     light: &'a L,
     size: f32,
+    /// Distance between a full press's dabs, see [`Tip::dab_step`].
+    dab_step: f32,
+    /// See [`Tip::across`].
+    across: f32,
     style: Style,
     seed: u32,
     scales: PressureFor,
@@ -490,7 +536,8 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
         // The full tip's distance (with its 1 px floor) scaled by the pressure, like the length:
         // a floor on the pressed tip's own distance would space a light stroke's dabs further
         // apart than its tip shrank, and break it up.
-        let step = dab_step(self.size) * scale;
+        let step = turn_step(self.size) * scale;
+        let every = self.dab_step * scale;
         let first = self.out.dabs.len();
         let mut dir = level_dir(self.light, start[0], start[1], reach).map_or(fallback, |d| orient(d, heading));
         let mut angle = dir[1].atan2(dir[0]);
@@ -506,9 +553,12 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
             Ok(())
         };
         push(&mut self.out, x, y, angle)?;
+        let mut angle_at_end = angle;
         let turn = self.style.turn();
         let wiggle = self.style.wiggle();
         let mut walked = 0.0f32;
+        // How far along the stroke its last dab lies.
+        let mut last = 0.0f32;
         let mut k = 0u32;
         while walked + 1.0e-3 < len {
             let d = step.min(len - walked);
@@ -524,10 +574,21 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
                 }
                 angle + wiggle * signed01(self.seed, idx, 10u32.saturating_add(k))
             };
+            // The dabs that lie on this piece of the way.
+            while last + every <= walked + d {
+                last += every;
+                let along = last - walked;
+                push(&mut self.out, x + along * theta.cos(), y + along * theta.sin(), theta)?;
+            }
             x += d * theta.cos();
             y += d * theta.sin();
             walked += d;
-            push(&mut self.out, x, y, theta)?;
+            angle_at_end = theta;
+        }
+        // Dabs that touch make a line, which runs its whole length; separate ones keep their distance.
+        // The dabs' step never goes below the full tip's 1 px, so neither does the width it is held to.
+        if every <= (tip * self.across).max(scale) && len - last > 1.0e-3 * len {
+            push(&mut self.out, x, y, angle_at_end)?;
         }
         let len = self.out.dabs.len() - first;
         self.out.strokes.push(Stroke { start, first, len, sigma: colour_sigma(tip) });
@@ -538,28 +599,42 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
 /// The strokes an Art History Brush press paints (#18336). The press point starts a burst:
 /// [`burst_count`] strokes whose starts are spread over the Area circle around it (at Area 0 one
 /// stroke, starting at the point). Every later stroke point that [`place_dabs`] would pose along
-/// the path starts one more stroke. A stroke is a run of tip dabs [`stroke_length`] long that
-/// follows the level lines of the source's brightness (`light`, `None` outside the source); on a
-/// flat source its way is random. Each event's pressure scales what `scales` names, as with
-/// [`place_dabs_with_pressure_for`]. The same arguments give the same strokes.
+/// the path starts one more stroke. A stroke is a run of tip dabs [`stroke_length`] long, set
+/// apart by the tip's Spacing, that follows the level lines of the source's brightness (`light`,
+/// `None` outside the source); on a flat source its way is random. Each event's pressure scales
+/// what `scales` names, as with [`place_dabs_with_pressure_for`]. The same arguments give the same
+/// strokes.
 pub fn generate_strokes(
     points: &[[f32; 3]],
-    size: f32,
+    tip: Tip,
     area: f32,
     style: Style,
     seed: u32,
     scales: PressureFor,
     light: impl Fn(f32, f32) -> Option<f32>,
 ) -> Result<Generated, StampError> {
+    let size = tip.size;
     // Posed with the raw pressure as opacity: [`Tracer::trace`] applies `scales` itself.
     let anchors = place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true })?;
     let first = *points.first().ok_or(StampError::Empty)?;
     // The burst's heading: the side every stroke of the click runs to along the level lines.
     let heading_angle = std::f32::consts::PI * signed01(seed, 0, 7);
     let heading = [heading_angle.cos(), heading_angle.sin()];
-    let mut tracer =
-        Tracer { light: &light, size, style, seed, scales, turn_sign: if signed01(seed, 0, 8) < 0.0 { -1.0 } else { 1.0 }, out: Generated::default() };
-    let n = burst_count(size, area);
+    let n = burst_count(size, area, style);
+    // A narrow Spacing never makes a long press fail: its strokes share the dabs one command may emit.
+    let strokes = n.saturating_add(anchors.len().saturating_sub(1)).max(1);
+    let dab_step = tip.dab_step(style, MAX_GENERATED_DABS / strokes).ok_or(StampError::TooLarge)?;
+    let mut tracer = Tracer {
+        light: &light,
+        size,
+        dab_step,
+        across: tip.across,
+        style,
+        seed,
+        scales,
+        turn_sign: if signed01(seed, 0, 8) < 0.0 { -1.0 } else { 1.0 },
+        out: Generated::default(),
+    };
     let r = area.max(0.0) / 2.0;
     const GOLDEN: f32 = 2.399_963_2;
     for i in 0..n {
@@ -829,7 +904,8 @@ pub struct StampParams<'a> {
     pub lock_transparent: bool,
     pub alpha: Option<usize>,
     /// White in the destination's colour channels: a stroke also starts where the destination is
-    /// closer to it than Tolerance. `None` leaves that rule out.
+    /// closer to it than Tolerance, and see-through pixels are compared as they look over it.
+    /// `None` leaves both out.
     pub white: Option<&'a [f32]>,
 }
 
@@ -870,15 +946,8 @@ fn tile_grid(w: usize, h: usize, origin: (i32, i32), tile: i32) -> Vec<(i32, i32
     tiles
 }
 
-/// Stamps `dab` into `rect` of the destination: a copy of the source turned by the dab's angle, or
-/// `solid` (one pixel of the destination's channels) where it is given.
-fn stamp_dab_on_rect(
-    p: &mut StampParams<'_>,
-    dab: &Dab,
-    rect: (i32, i32, i32, i32),
-    blend: Option<NativeBlend>,
-    solid: Option<&[f32]>,
-) -> Result<u32, StampError> {
+/// Stamps `dab` into `rect` of the destination: a copy of the source turned by the dab's angle.
+fn stamp_dab_on_rect(p: &mut StampParams<'_>, dab: &Dab, rect: (i32, i32, i32, i32), blend: Option<NativeBlend>) -> Result<u32, StampError> {
     let (x0, y0, x1, y1) = rect;
     if x1 <= x0 || y1 <= y0 {
         return Ok(0);
@@ -934,14 +1003,9 @@ fn stamp_dab_on_rect(
             if k <= 0.0 {
                 continue;
             }
-            if let Some(colour) = solid {
-                let Some(c) = colour.get(..p.ch) else { continue };
-                sampled.copy_from_slice(c);
-            } else {
-                let (sx, sy) = rotated_source(dab, x, y);
-                if !sample_bilinear(SrcView { data: p.src, w: p.src_w, h: p.src_h, origin: p.src_origin, ch: p.ch, alpha: p.alpha }, sx, sy, &mut sampled) {
-                    continue;
-                }
+            let (sx, sy) = rotated_source(dab, x, y);
+            if !sample_bilinear(SrcView { data: p.src, w: p.src_w, h: p.src_h, origin: p.src_origin, ch: p.ch, alpha: p.alpha }, sx, sy, &mut sampled) {
+                continue;
             }
             // Stamping a fully transparent sample leaves the pixel as it is.
             if p.alpha.is_some_and(|a| sampled.get(a).is_some_and(|&v| v == 0.0)) {
@@ -975,8 +1039,68 @@ fn stamp_dab_on_rect(
     Ok(written)
 }
 
-fn dab_intersects(dab: &Dab, tile: (i32, i32, i32, i32)) -> bool {
-    let Some((x0, y0, x1, y1)) = dab_bounds(dab) else { return false };
+/// Paints one generated stroke's `dabs` into `rect` of the destination in `colour` (one pixel of
+/// its channels). The dabs build up the stroke's own coverage first, which is then mixed in once, so
+/// overlapping dabs never paint past the Opacity (#31192).
+fn stamp_stroke_on_rect(p: &mut StampParams<'_>, dabs: &[Dab], tip: &TipShape, rect: (i32, i32, i32, i32), blend: Option<NativeBlend>, colour: &[f32]) -> u32 {
+    let (x0, y0, x1, y1) = rect;
+    let (Ok(w), Ok(h)) = (usize::try_from(i64::from(x1) - i64::from(x0)), usize::try_from(i64::from(y1) - i64::from(y0))) else { return 0 };
+    // A fully transparent colour leaves the pixels as they are.
+    let Some(colour) = colour.get(..p.ch).filter(|c| !p.alpha.is_some_and(|a| c.get(a).is_some_and(|&v| v == 0.0))) else { return 0 };
+    // A stroke has one pressure: its event's.
+    let Some(pressure) = dabs.first().map(|d| d.pressure) else { return 0 };
+    if w == 0 || h == 0 {
+        return 0;
+    }
+    let mut coverage = vec![0.0f32; w.saturating_mul(h)];
+    let flow = p.flow.clamp(0.0, 1.0);
+    for dab in dabs {
+        let Some((bx0, by0, bx1, by1)) = tip.bounds(dab) else { continue };
+        let (cx0, cx1) = (bx0.max(x0), bx1.min(x1));
+        for y in by0.max(y0)..by1.min(y1) {
+            for x in cx0..cx1 {
+                let Some(c) = coverage.get_mut((y - y0) as usize * w + (x - x0) as usize) else { continue };
+                *c += (1.0 - *c) * tip.coverage(dab, x, y, p.hardness) * flow;
+            }
+        }
+    }
+
+    let strength = (p.opacity * pressure).clamp(0.0, 1.0);
+    let mut painted = vec![0.0f32; p.ch];
+    let mut written = 0u32;
+    for (row, y) in coverage.chunks_exact(w).zip(y0..y1) {
+        for (&c, x) in row.iter().zip(x0..x1) {
+            let mut k = c * strength;
+            if let Some(sel) = p.selection {
+                let Some(&sv) = origin_index(p.dest_origin, x, y, p.dest_w, p.dest_h, 1).and_then(|i| sel.get(i)) else { continue };
+                k *= sv.clamp(0.0, 1.0);
+            }
+            if k <= 0.0 {
+                continue;
+            }
+            let Some(i) = origin_index(p.dest_origin, x, y, p.dest_w, p.dest_h, p.ch) else { continue };
+            let Some(dst) = p.dest.get_mut(i..i + p.ch) else { continue };
+            if p.lock_transparent && p.alpha.is_some_and(|a| dst.get(a).is_some_and(|&v| v <= 0.0)) {
+                continue;
+            }
+            painted.copy_from_slice(colour);
+            if let Some(b) = blend {
+                b.apply(dst, &mut painted, p.alpha);
+            }
+            over_native(dst, &painted, k, p.alpha, p.lock_transparent);
+            written = written.saturating_add(1);
+        }
+    }
+    written
+}
+
+/// The smallest rectangle around the bounds of `dabs`.
+fn stroke_bounds(dabs: &[Dab], tip: &TipShape) -> Option<(i32, i32, i32, i32)> {
+    dabs.iter().filter_map(|d| tip.bounds(d)).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+}
+
+fn intersects(bounds: Option<(i32, i32, i32, i32)>, tile: (i32, i32, i32, i32)) -> bool {
+    let Some((x0, y0, x1, y1)) = bounds else { return false };
     x0 < tile.2 && x1 > tile.0 && y0 < tile.3 && y1 > tile.1
 }
 
@@ -999,7 +1123,7 @@ struct StartDiff {
     /// changes may also meet it.
     colour: bool,
     /// Mean Euclidean distance between the destination and white, `None` where the near-white rule
-    /// does not apply: no white given, or pixels that are not opaque on both sides.
+    /// does not apply: no white given, or see-through pixels that are not composited over it.
     white: Option<f32>,
 }
 
@@ -1024,10 +1148,23 @@ fn white_distance(px: &[f32], white: &[f32], alpha: Option<usize>) -> Option<f32
     Some(sum.sqrt())
 }
 
+/// Composite the colour channels of `px` over `white` and make it opaque (#28460).
+fn flatten_over(px: &mut [f32], white: &[f32], alpha: usize) {
+    let Some(coverage) = px.get(alpha).copied() else { return };
+    for ((_, v), w) in px.iter_mut().enumerate().filter(|(i, _)| *i != alpha).zip(white) {
+        *v = *v * coverage + w * (1.0 - coverage);
+    }
+    if let Some(a) = px.get_mut(alpha) {
+        *a = 1.0;
+    }
+}
+
 /// Mean differences around the dab's centre, where its stroke starts (working-space peak is 1).
-/// Per pixel the difference between `src` and `dest` is the larger of the scaled Euclidean colour
-/// distance and the alpha change. Fully transparent source samples are left out; an entirely
-/// transparent start has a mean of `0.0`.
+/// Both pixels are composited over [`StampParams::white`] first, so transparency counts as the
+/// colour it shows there. Without a white, or with transparent pixels locked, the difference
+/// between `src` and `dest` is instead the larger of the scaled Euclidean colour distance and the
+/// alpha change. Fully transparent source samples are left out; an entirely transparent start has
+/// a mean of `0.0`.
 fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<StartDiff> {
     if !(dab.x.is_finite() && dab.y.is_finite()) {
         return None;
@@ -1037,6 +1174,9 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<StartDiff> {
     let x1 = floor_i32(dab.x + START_RADIUS).saturating_add(1);
     let y1 = floor_i32(dab.y + START_RADIUS).saturating_add(1);
     let mut sampled = vec![0.0f32; p.ch];
+    let mut current = vec![0.0f32; p.ch];
+    // Locked transparency was not measured and keeps its alpha threshold.
+    let over = p.alpha.zip(p.white).filter(|(_, white)| !p.lock_transparent && white.len() >= p.ch.saturating_sub(1));
     // Avoid summation drift turning equal per-pixel distances into a larger neighbourhood mean.
     let mut sum = 0.0f64;
     let mut white_sum = p.white.map(|_| 0.0f64);
@@ -1064,7 +1204,15 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<StartDiff> {
                 white_sum = None;
                 continue;
             }
-            // Partly transparent pixels keep the source rule alone.
+            let dst = if let Some((alpha, white)) = over {
+                current.copy_from_slice(dst);
+                flatten_over(&mut current, white, alpha);
+                flatten_over(&mut sampled, white, alpha);
+                current.as_slice()
+            } else {
+                dst
+            };
+            // Partly transparent pixels that are not composited keep the source rule alone.
             let opaque = p.alpha.is_none_or(|a| [dst.get(a), sampled.get(a)].into_iter().flatten().all(|&v| v >= OPAQUE));
             let to_white = p.white.filter(|_| opaque).and_then(|white| white_distance(dst, white, p.alpha));
             white_sum = white_sum.zip(to_white).map(|(sum, d)| sum + f64::from(d));
@@ -1124,7 +1272,7 @@ pub fn stamp_blended(p: &mut StampParams<'_>, blend: Option<NativeBlend>) -> Res
         if p.tolerance > 0.0 && start_diff(p, dab).is_some_and(|d| !d.starts(p.tolerance)) {
             continue;
         }
-        let overlapping: Vec<(i32, i32, i32, i32)> = tiles.iter().copied().filter(|t| dab_intersects(dab, *t)).collect();
+        let overlapping: Vec<(i32, i32, i32, i32)> = tiles.iter().copied().filter(|t| intersects(Some(bounds), *t)).collect();
         if overlapping.is_empty() {
             continue;
         }
@@ -1134,7 +1282,7 @@ pub fn stamp_blended(p: &mut StampParams<'_>, blend: Option<NativeBlend>) -> Res
         for tile in overlapping {
             let (bx0, by0, bx1, by1) = bounds;
             let dest_rect = (tile.0.max(bx0), tile.1.max(by0), tile.2.min(bx1), tile.3.min(by1));
-            written = written.saturating_add(stamp_dab_on_rect(p, dab, dest_rect, blend, None)?);
+            written = written.saturating_add(stamp_dab_on_rect(p, dab, dest_rect, blend)?);
         }
     }
     Ok(written)
@@ -1185,10 +1333,11 @@ fn stroke_colour(p: &StampParams<'_>, at: [f32; 2], sigma: f32) -> Option<Vec<f3
 }
 
 /// Stamp generated `strokes` (their dabs are `p.dabs`, see [`generate_strokes`]) into `dest`,
-/// each in one colour: the source averaged around the stroke's start (#18336). Tolerance is
+/// each in one colour: the source averaged around the stroke's start (#18336), and with dabs of
+/// the `tip`'s shape (`p.hardness` is that of a computed one, #31944). Tolerance is
 /// decided once per stroke, where it starts; `blend` works as in [`stamp_blended`]. Returns how
 /// many destination pixels were written.
-pub fn stamp_strokes(p: &mut StampParams<'_>, strokes: &[Stroke], blend: Option<NativeBlend>) -> Result<u32, StampError> {
+pub fn stamp_strokes(p: &mut StampParams<'_>, strokes: &[Stroke], tip: &TipShape, blend: Option<NativeBlend>) -> Result<u32, StampError> {
     dest_pixels(p)?;
     if p.src_w == 0 || p.src_h == 0 || p.dabs.is_empty() || strokes.is_empty() {
         return Err(StampError::Empty);
@@ -1208,11 +1357,11 @@ pub fn stamp_strokes(p: &mut StampParams<'_>, strokes: &[Stroke], blend: Option<
             continue;
         }
         let Some(colour) = stroke_colour(p, stroke.start, stroke.sigma) else { continue };
-        for dab in dabs {
-            let Some((bx0, by0, bx1, by1)) = dab_bounds(dab) else { continue };
-            for tile in tiles.iter().copied().filter(|t| dab_intersects(dab, *t)) {
-                let dest_rect = (tile.0.max(bx0), tile.1.max(by0), tile.2.min(bx1), tile.3.min(by1));
-                written = written.saturating_add(stamp_dab_on_rect(p, dab, dest_rect, blend, Some(&colour))?);
+        let Some((bx0, by0, bx1, by1)) = stroke_bounds(dabs, tip) else { continue };
+        for tile in &tiles {
+            let rect = (tile.0.max(bx0), tile.1.max(by0), tile.2.min(bx1), tile.3.min(by1));
+            if rect.0 < rect.2 && rect.1 < rect.3 && dabs.iter().any(|d| intersects(tip.bounds(d), rect)) {
+                written = written.saturating_add(stamp_stroke_on_rect(p, dabs, tip, rect, blend, &colour));
             }
         }
     }
@@ -1226,6 +1375,8 @@ mod art_history_pen_pressure_size_tests;
 #[path = "art_history_pressure_for_opacity_tests.rs"]
 mod art_history_pressure_for_opacity_tests;
 #[cfg(test)]
+mod spacing_tests;
+#[cfg(test)]
 mod stroke_generator_tests;
 #[cfg(test)]
 mod tests;
@@ -1235,3 +1386,5 @@ mod tolerance_distance_tests;
 mod tolerance_near_white_tests;
 #[cfg(test)]
 mod tolerance_tests;
+#[cfg(test)]
+mod tolerance_transparency_tests;

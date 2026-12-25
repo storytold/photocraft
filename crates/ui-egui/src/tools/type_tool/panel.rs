@@ -122,7 +122,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let pending = if anti_alias { None } else { crate::type_panels_ui::color_picker::pending_doc(app) };
     let pending = pending.as_deref();
     let shown = values::character_values_in(app, pending);
-    let families = fonts::families();
+    let families = fonts::families_unless_scanning();
     let styles = values::style_names_in(app, pending, &shown);
     let face = values::face_axes(app, pending);
     let mut font_state = fonts::font_state(app);
@@ -194,8 +194,7 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
     let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
-    // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
-    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);
+    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).show(ui);
     values::apply_paragraph_events(app, &out.edits);
     if standalone_panel {
         list_buttons(app, ui);
