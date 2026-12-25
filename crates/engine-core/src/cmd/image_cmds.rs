@@ -8,12 +8,13 @@ use photocraft_algo::resample::{
     Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_surface_in_canvas, scaled_rect, translate_surface,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size};
+use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size, SmartSource};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
+use crate::doc_path::NotFollowed;
 use crate::document_preset_cmds::MAX_RESOLUTION;
 use crate::{EngineError, Result, Session};
 
@@ -1895,9 +1896,42 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
     doc.depth = depth;
 }
 
+/// Points the linked smart objects of `doc`, a copy without a file of its own, straight at their files: a link stored
+/// relative to `original`, the path of the document `doc` was copied from, has no folder to start from in the copy
+/// (#32581). A path that is not followed stays as it is, as do the ids of files a PSD holds in its linked-layer
+/// blocks. Each layer needs an id of its own ([`reidentify_copied_layers`]).
+fn follow_links_from(doc: &mut Document, original: Option<&str>) {
+    let Some(original) = original.map(std::path::Path::new) else { return };
+    let items = photocraft_io::linked::item_uuids(&doc.metadata);
+    let relative: Vec<(LayerId, String, String)> = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| {
+            let LayerContent::Smart(sm) = &l.content else { return None };
+            let SmartSource::Linked { path } = &sm.source else { return None };
+            // Relative: it resolves, but only from a document's folder.
+            if items.contains(path) || crate::doc_path::resolve_in(path, None) != Err(NotFollowed::NoDocumentFolder) {
+                return None;
+            }
+            let file = crate::doc_path::resolve_in(path, Some(original)).ok()?;
+            Some((l.id, path.clone(), file.to_str()?.to_string()))
+        })
+        .collect();
+    for (id, stored, file) in relative {
+        // What the layer last read of the file goes along, so a file changed since still shows as out of date.
+        if let Some(stamp) = doc.metadata.linked_stamps.get(&stored).copied() {
+            doc.metadata.linked_stamps.insert(file.clone(), stamp);
+        }
+        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            sm.source = SmartSource::Linked { path: file };
+        }
+    }
+}
+
 /// Image → Duplicate.
 fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    let original = d.path.clone();
     let mut doc = (*d.doc).clone();
     // As Photoshop: the copy starts without a selection (the source keeps its own); alpha
     // channels, guides and paths are copied.
@@ -1928,6 +1962,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         doc.variables = photocraft_doc::Variables::default();
     }
     reidentify_copied_layers(&mut doc);
+    follow_links_from(&mut doc, original.as_deref());
     let name = doc.name.clone();
     let index = s.add_document(doc, None);
     if let Some(st) = s.active_mut() {
@@ -2037,6 +2072,10 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":text,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
     ]
 }
+
+#[cfg(test)]
+#[path = "image_cmds/duplicate_linked_files_tests.rs"]
+mod duplicate_linked_files_tests;
 
 #[cfg(test)]
 #[path = "image_cmds/duplicate_selection_tests.rs"]

@@ -1,0 +1,92 @@
+//! #32581: a copy made with Image > Duplicate has no file, so a link stored relative to the original's
+//! folder must lead to its file by itself.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use photocraft_doc::{LayerContent, LayerId, SmartSource};
+use photocraft_geom::Rect;
+use serde_json::json;
+
+use crate::Session;
+
+fn png(rgb: [u8; 3]) -> Vec<u8> {
+    let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgb, rgb.repeat(64)).unwrap();
+    photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()
+}
+
+/// The path or id each linked smart object of the active document stores, bottom first.
+fn links(s: &Session) -> Vec<String> {
+    let doc = &s.active().unwrap().doc;
+    let link = |content: &LayerContent| match content {
+        LayerContent::Smart(sm) => match &sm.source {
+            SmartSource::Linked { path } => Some(path.clone()),
+            SmartSource::Embedded { .. } => None,
+        },
+        _ => None,
+    };
+    doc.walk().iter().filter_map(|(_, _, l)| link(&l.content)).collect()
+}
+
+fn set_link(s: &mut Session, layer: LayerId, to: &str) {
+    s.edit("link", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(layer).unwrap().content else { panic!("a smart object") };
+        sm.source = SmartSource::Linked { path: to.into() };
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A document at `folder/poster.pcraft` that links `art.png` beside it by a relative path.
+fn poster(folder: &Path) -> Session {
+    std::fs::write(folder.join("art.png"), png([255, 0, 0])).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("file.placeLinked", json!({"path": folder.join("art.png").to_string_lossy()})).unwrap();
+    s.saved_to(folder.join("poster.pcraft").to_string_lossy().into_owned());
+    s.execute("layer.smartObjects.relinkToFile", json!({"path": "art.png"})).unwrap();
+    assert_eq!(links(&s), ["art.png"]);
+    s
+}
+
+#[test]
+fn a_copy_still_updates_from_a_file_linked_by_a_relative_path() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut s = poster(folder.path());
+    let stamp = s.active().unwrap().doc.metadata.linked_stamps.get("art.png").copied();
+    s.execute("image.duplicate", json!({})).unwrap();
+    let copy = s.active().unwrap();
+    assert!(copy.path.is_none(), "saving the copy cannot overwrite the original");
+    let file = folder.path().join("art.png").to_string_lossy().into_owned();
+    assert_eq!(links(&s), std::slice::from_ref(&file));
+    assert_eq!(copy.doc.metadata.linked_stamps.get(&file).copied(), stamp, "the copy knows which version it shows");
+
+    std::fs::write(folder.path().join("art.png"), png([0, 0, 255])).unwrap();
+    s.execute("layer.smartObjects.updateModifiedContent", json!({})).unwrap();
+    let shown = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(4, 4, 5, 5)).px[0];
+    assert!(shown[2] > 0.9 && shown[0] < 0.1, "the copy shows the changed file: {shown:?}");
+
+    s.set_active(0);
+    assert_eq!(links(&s), ["art.png"], "the original keeps its relative link");
+}
+
+#[test]
+fn a_copy_keeps_links_that_name_no_file_beside_the_original() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut s = poster(folder.path());
+    let layer = s.active().unwrap().active_layer.unwrap();
+    // A file a PSD holds itself is linked by its id, and a refused path is not followed.
+    let held = photocraft_io::linked::LinkedFile { uuid: "held-by-the-psd".into(), file_name: "art.png".into(), bytes: png([0, 255, 0]) };
+    let block = Arc::new(photocraft_io::linked::encode_linked_file(&held));
+    s.edit("linked block", |doc, _| {
+        doc.metadata.psd_global_blocks.push((*b"8BIM", *b"lnk2", block));
+        Ok(())
+    })
+    .unwrap();
+    for stored in ["held-by-the-psd", "https://example.com/art.png"] {
+        s.set_active(0);
+        set_link(&mut s, layer, stored);
+        s.execute("image.duplicate", json!({})).unwrap();
+        assert_eq!(links(&s), [stored]);
+    }
+}
