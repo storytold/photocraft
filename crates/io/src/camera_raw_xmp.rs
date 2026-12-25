@@ -391,8 +391,8 @@ pub fn merge_sidecar(
         let (mut from, mut to) = (opened.clone(), params.clone());
         for (name, field, _, _) in SCALARS {
             if *field(&mut from) != *field(&mut to)
-                && let Some(value) = full.get(*name)
-                && have.get(name) != Some(value)
+                && let Some(value @ Value::Text(text)) = full.get(*name)
+                && have.text(name).and_then(number) != number(text)
             {
                 changed.insert((*name).to_string(), value.clone());
             }
@@ -799,6 +799,25 @@ mod tests {
         let mut back = auto.clone();
         load(&mut back, &out).unwrap();
         assert!(merge_sidecar(rated, Some(rated), Some(&auto), &auto, None, None).unwrap() == rated, "nothing chosen, nothing written");
+    }
+
+    /// `20`, `+20.0` and `+20` are one value: a file that got it from another program meanwhile holds the user's already.
+    #[test]
+    fn a_value_another_program_wrote_in_other_digits_is_no_conflict() {
+        let packet = |contrast: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Contrast2012="{contrast}" crs:HasSettings="True"/></rdf:RDF></x:xmpmeta>"#
+            )
+            .into_bytes()
+        };
+        let seen = packet("+10");
+        let mut opened = CameraRaw::default();
+        load(&mut opened, &seen).unwrap();
+        for held in ["20", "+20.0"] {
+            let now = packet(held);
+            let out = merge_sidecar(&now, Some(&seen), Some(&opened), &cr!(opened.clone() => contrast: 20.0), None, None);
+            assert_eq!(out.unwrap(), now, "{held}: nothing to write");
+        }
     }
 
     #[test]
