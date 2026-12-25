@@ -29,7 +29,7 @@ mod keyboard_return;
 mod layout;
 pub(crate) mod missing_font_alert;
 mod options_bar;
-pub(crate) use defaults::{apply_defaults, remember_opentype_result};
+pub(crate) use defaults::{apply_defaults, follow_anti_alias, remember_opentype_result};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;
@@ -123,6 +123,9 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
     let at = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);
     (at(a.min(b)), at(a.max(b)))
 }
+
+#[cfg(test)]
+mod anti_alias_follows_layer_tests;
 
 #[cfg(test)]
 mod baseline_shift_overlay_tests;
