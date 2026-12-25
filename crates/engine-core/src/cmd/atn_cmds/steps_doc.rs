@@ -254,10 +254,13 @@ pub(super) fn export_to(_: &str, p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("Usng", D::Descriptor(u)).with("In  ", path_value(path)))
 }
 
-/// Import layer-retaining conversions and Grayscale's Flatten; keep other destructive choices verbatim.
+/// The modes whose Image › Mode command flattens first when asked.
+const FLATTENS: &[&str] = &["grayscale", "cmyk", "lab"];
+
+/// Import layer-retaining conversions and the Flatten of Grayscale, CMYK and Lab; keep other destructive choices verbatim.
 pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
     let layer_options = d.get("Fltt").is_some() || d.get("Rstr").is_some();
-    // Flatten on is checked once the mode is known: only Grayscale's command takes `flatten`.
+    // Flatten on is checked once the mode is known: only the commands of [`FLATTENS`] take `flatten`.
     let flatten = matches!(d.get("Fltt"), Some(D::Boolean(true)));
     for key in ["Fltt", "Rstr"] {
         if !(matches!(d.get(key), None | Some(D::Boolean(false))) || (key == "Fltt" && flatten)) {
@@ -297,7 +300,7 @@ pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
         return Mapped::Unsupported { harmless: false };
     }
     match lookup(MODES, &mode) {
-        Some("grayscale") if flatten => step("image.mode.grayscale", json!({"flatten": true})),
+        Some(m) if flatten && FLATTENS.contains(&m) => step(&format!("image.mode.{m}"), json!({"flatten": true})),
         Some(_) if flatten => Mapped::Unsupported { harmless: false },
         Some(m) => none(&format!("image.mode.{m}")),
         None => Mapped::Unsupported { harmless: false },
@@ -331,7 +334,7 @@ fn bitmap_to(p: &Value) -> Option<Descriptor> {
 }
 
 /// Write mode classes and the native CMS conversion's layer policy: Flatten for a flattening
-/// Grayscale step, layers kept otherwise.
+/// step, layers kept otherwise.
 pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "image.mode.bits8" => desc("null").with("Dpth", long(8.0)),
@@ -342,7 +345,7 @@ pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
             let mode = id.strip_prefix("image.mode.")?;
             let mut d = desc("null").with("T   ", D::Class(class(lookup_back(MODES, mode)?)));
             if mode != "multichannel" {
-                let flatten = mode == "grayscale" && p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
+                let flatten = FLATTENS.contains(&mode) && p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
                 d = d.with("Fltt", D::Boolean(flatten)).with("Rstr", D::Boolean(false));
             }
             d
