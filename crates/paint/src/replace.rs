@@ -110,6 +110,29 @@ fn dist(a: &[f32; 4], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).abs().max((a[1] - b[1]).abs()).max((a[2] - b[2]).abs())
 }
 
+/// One Lab colour (L 0..100; a, b -128..127) recoloured by another, as the reference application
+/// does it in a Lab document (#33307). A colour's strength is the larger of |a| and |b|:
+/// - Hue: the foreground's a, b direction at the pixel's strength;
+/// - Saturation: the pixel's a, b direction at the foreground's strength;
+/// - Color: the foreground's a and b;
+/// - Luminosity: the foreground's L.
+///
+/// A neutral colour has no direction to scale, so it stays neutral.
+fn blend_lab(mode: ReplaceMode, px: [f32; 3], fg: [f32; 3]) -> [f32; 3] {
+    let strength = |c: [f32; 3]| c[1].abs().max(c[2].abs());
+    let at_strength = |c: [f32; 3], to: f32| {
+        let from = strength(c);
+        let scale = if from > 0.0 { to / from } else { 0.0 };
+        [px[0], c[1] * scale, c[2] * scale]
+    };
+    match mode {
+        ReplaceMode::Hue => at_strength(fg, strength(px)),
+        ReplaceMode::Saturation => at_strength(px, strength(fg)),
+        ReplaceMode::Color => [px[0], fg[1], fg[2]],
+        ReplaceMode::Luminosity => [fg[0], px[1], px[2]],
+    }
+}
+
 /// Replace colours along a stroke. Returns the damaged rectangle, or an error for a stroke too large to run.
 pub fn apply_color_replacement(
     target: &mut Surface,
@@ -146,20 +169,16 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         ReplaceMode::Luminosity => BlendMode::Luminosity,
     };
     let fg = [rs.color[0], rs.color[1], rs.color[2]];
-    // In a Lab/8 document Color mode keeps the pixel's L and takes the foreground's a and b, as in
-    // the reference application (#11922): the stored a, b channels move straight to its. Lab/16
-    // wasn't measured and keeps the RGB blend.
-    let lab_color = fmt.mode == photocraft_color::ColorMode::Lab && fmt.sample == photocraft_color::SampleType::U8 && rs.mode == ReplaceMode::Color;
+    // In a Lab document every mode works on the stored L, a and b, no RGB round trip (#11922,
+    // #33307). Measured at 8 and 16 bits; Lab/32 wasn't and keeps the RGB blend.
+    let in_lab = fmt.mode == photocraft_color::ColorMode::Lab && fmt.sample != photocraft_color::SampleType::F32;
     // In a CMYK document every mode works on the document's own ink channels, the rule ISO 32000-1
     // 11.3.5.3 gives for a non-separable blend in a CMYK space (#11918, #16876): C, M and Y
     // complemented, blended like RGB and complemented back; K from the backdrop, and from the
     // foreground in Luminosity. No RGB round trip goes through the pixel. Measured at 8 and 16
     // bits; CMYK/32 wasn't and keeps the RGB blend.
     let on_inks = fmt.mode == photocraft_color::ColorMode::Cmyk && fmt.sample != photocraft_color::SampleType::F32;
-    let fg_ab = {
-        let l = photocraft_color::convert::srgb_to_lab(fg);
-        [(l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0]
-    };
+    let fg_lab = photocraft_color::convert::srgb_to_lab(fg);
     // A non-finite Tolerance acts as 0, as in the Background Eraser: `clamp` alone leaves NaN,
     // and every `d > NaN` comparison in `match_w` is false, so the whole dab would match.
     let full_tol = if rs.tolerance.is_finite() { rs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
@@ -265,9 +284,12 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         // A pixel recoloured by `k` (0..1), into `out`.
         let recolor = |px: &[f32], k: f32, out: &mut [f32; 8]| {
             out[..n].copy_from_slice(px);
-            if lab_color {
-                out[1] += (fg_ab[0] - px[1]) * k;
-                out[2] += (fg_ab[1] - px[2]) * k;
+            if in_lab {
+                let b = blend_lab(rs.mode, [px[0] * 100.0, px[1] * 255.0 - 128.0, px[2] * 255.0 - 128.0], fg_lab);
+                let b = [b[0] / 100.0, (b[1] + 128.0) / 255.0, (b[2] + 128.0) / 255.0];
+                for i in 0..3 {
+                    out[i] = px[i] + (b[i] - px[i]) * k;
+                }
                 return;
             }
             if on_inks {

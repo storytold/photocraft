@@ -1,7 +1,7 @@
 //! #11922: in a Lab document, Color mode keeps the pixel's L and takes the foreground's a and b.
 //! The setup is the issue's: red, green and pink stripes and the darker block (200,40,40), a blue
-//! foreground, a 40 px hard tip, one click on each. Hue, Saturation and Luminosity keep today's RGB
-//! blend.
+//! foreground, a 40 px hard tip, one click on each. Hue, Saturation and Luminosity, and 16 bits, work
+//! in Lab too (#33307).
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 
@@ -14,10 +14,7 @@ const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// A Lab/8 surface with the four colours in 100 px columns.
 fn target() -> Surface {
-    target_in(LAB8)
-}
-
-fn target_in(fmt: PixelFormat) -> Surface {
+    let fmt = LAB8;
     let mut s = Surface::new(fmt);
     for (i, c) in COLOURS.iter().enumerate() {
         let rgba = [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
@@ -58,43 +55,50 @@ fn color_keeps_l_and_takes_the_foregrounds_a_and_b() {
     }
 }
 
+/// #33307: one click on each colour, as the reference application shows it in RGB. Some of its
+/// colours lie outside sRGB, where the clipping differs a little, so the Lab values are compared
+/// where they were read (8 bits) and the RGB ones at 16 bits.
 #[test]
-fn hue_saturation_and_luminosity_keep_todays_blend() {
-    for mode in [ReplaceMode::Hue, ReplaceMode::Saturation, ReplaceMode::Luminosity] {
-        let mut s = target();
-        let pre = s.pixel(150, 50).to_vec();
-        click(&mut s, mode, 150.5);
-        // Today's path: through RGB, blended, and back.
-        let blend = match mode {
-            ReplaceMode::Hue => BlendMode::Hue,
-            ReplaceMode::Saturation => BlendMode::Saturation,
-            _ => BlendMode::Luminosity,
-        };
-        let c = to_rgba(&LAB8, &pre);
-        let b = blend_rgb(blend, [c[0], c[1], c[2]], [0.0, 0.0, 1.0]);
-        let want = photocraft_raster::from_rgba(&LAB8, [b[0], b[1], b[2], c[3]]);
-        let got = s.pixel(150, 50);
-        for (g, w) in got.iter().zip(&want) {
-            assert!((g - w).abs() <= 1.0 / 255.0 + 1e-6, "{mode:?}: {got:?} vs {want:?}");
-        }
-    }
-}
-
-#[test]
-fn lab_16_color_keeps_todays_blend() {
-    // Lab/16 wasn't measured: its Color mode still blends through RGB.
+fn every_mode_blends_in_lab_as_measured() {
+    use ReplaceMode::{Color, Hue, Luminosity, Saturation};
+    let patches = [[220, 30, 30], [30, 180, 60], [40, 60, 220]];
+    let lab8 = [
+        (Hue, [[48.2, 41.0, -69.0], [64.3, 34.0, -57.0], [34.1, 51.0, -85.0]]),
+        (Saturation, [[48.2, 112.0, 86.0], [64.3, -111.0, 94.0], [33.7, 53.0, -111.0]]),
+        (Luminosity, [[29.4, 70.0, 52.0], [29.4, -57.0, 48.0], [29.4, 40.0, -84.0]]),
+    ];
+    let rgb16 = [
+        (Color, [[115.0, 63.0, 255.0], [171.0, 107.0, 255.0], [55.0, 17.0, 255.0]]),
+        (Hue, [[130.0, 88.0, 234.0], [176.0, 135.0, 255.0], [83.0, 44.0, 220.0]]),
+        (Saturation, [[255.0, 0.0, 0.0], [0.0, 194.0, 0.0], [0.0, 51.0, 255.0]]),
+        (Luminosity, [[161.0, 0.0, 0.0], [0.0, 87.0, 0.0], [12.0, 49.0, 206.0]]),
+    ];
+    let clicked = |fmt: PixelFormat, mode: ReplaceMode, c: [u8; 3]| {
+        let mut s = Surface::new(fmt);
+        s.fill_rect(
+            Rect::new(0, 0, 100, 100),
+            &photocraft_raster::from_rgba(&fmt, [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0]),
+        );
+        click(&mut s, mode, 50.5);
+        s
+    };
+    let near = |got: [f32; 3], want: [f32; 3], by: f32| got.iter().zip(want).all(|(g, w)| (g - w).abs() <= by);
     let lab16 = PixelFormat { sample: SampleType::U16, ..LAB8 };
-    for i in 0..COLOURS.len() {
-        let mut s = target_in(lab16);
-        let x = i as i32 * 100 + 50;
-        let pre = s.pixel(x, 50).to_vec();
-        click(&mut s, ReplaceMode::Color, f64::from(x) + 0.5);
-        let c = to_rgba(&lab16, &pre);
-        let b = blend_rgb(BlendMode::Color, [c[0], c[1], c[2]], [0.0, 0.0, 1.0]);
-        let want = photocraft_raster::from_rgba(&lab16, [b[0], b[1], b[2], c[3]]);
-        let got = s.pixel(x, 50);
-        for (g, w) in got.iter().zip(&want) {
-            assert!((g - w).abs() <= 1.0 / 65535.0 + 1e-6, "colour {i}: {got:?} vs {want:?}");
+    let mut wrong = Vec::new();
+    for (i, c) in patches.into_iter().enumerate() {
+        for (mode, want) in lab8 {
+            let got = lab(&clicked(LAB8, mode, c), 50, 50);
+            if !near(got, want[i], 3.0) {
+                wrong.push(format!("8 bits, {mode:?} on {c:?}: Lab {got:?}, expected {:?}", want[i]));
+            }
+        }
+        for (mode, want) in rgb16 {
+            let p = clicked(lab16, mode, c).rgba(50, 50);
+            let got = [p[0] * 255.0, p[1] * 255.0, p[2] * 255.0];
+            if !near(got, want[i], 6.0) {
+                wrong.push(format!("16 bits, {mode:?} on {c:?}: RGB {got:?}, expected {:?}", want[i]));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
