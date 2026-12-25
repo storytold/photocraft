@@ -1485,7 +1485,7 @@ impl Document {
             [layer] if self.is_background(layer.id) => layer.surface().is_some_and(|surface| {
                 surface.format() == self.pixel_format()
                     && surface.default_pixel().iter().all(|&value| value == 0.0)
-                    && (surface.tile_count() == 0 || surface.content_bounds().is_empty())
+                    && (surface.tile_count() == 0 || surface.covered_bounds().is_empty())
             }),
             _ => false,
         }
