@@ -806,7 +806,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     // 32 bit was not measured.
     brush.native_multiply = !brush.erase
         && !block
-        && s.active().is_some_and(|st| st.doc.depth != SampleType::F32)
+        && s.active().is_some_and(|st| st.doc.depth != photocraft_color::SampleType::F32)
         && (brush.component_level.is_some() || colors.is_none_or(|set| set.len() > 1));
     Ok(brush)
 }
