@@ -50,8 +50,10 @@ fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
 }
 
 /// After a command that applied a comp, its row is highlighted again, also when it was the applied one already.
-pub(crate) fn highlight_applied(app: &mut PhotocraftApp, command: &str) {
-    if matches!(command, "layerComp.apply" | "layerComp.previous" | "layerComp.next") {
+/// A recorded index past the list applies none, which its `reply` calls unchanged.
+pub(crate) fn highlight_applied(app: &mut PhotocraftApp, command: &str, reply: &Value) {
+    let applies = matches!(command, "layerComp.apply" | "layerComp.previous" | "layerComp.next");
+    if applies && reply["unchanged"] != true {
         app.ui.layer_comps_cleared = None;
     }
 }

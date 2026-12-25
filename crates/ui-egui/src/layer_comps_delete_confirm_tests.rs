@@ -170,6 +170,8 @@ fn applying_the_applied_comp_again_highlights_it() {
     let warm = comp(h.state(), "Warm");
     h.state_mut().run("layerComp.apply", json!({"comp": "Missing"})).unwrap_err();
     assert_eq!(comps_ui::highlighted(h.state()), None, "a refused apply selects nothing");
+    h.state_mut().run("layerComp.apply", json!({"comp": {"index": 0}})).unwrap();
+    assert_eq!(comps_ui::highlighted(h.state()), None, "nor does an index that names no comp");
     h.state_mut().run("layerComp.apply", json!({"comp": "Warm"})).unwrap();
     assert_eq!(comps_ui::highlighted(h.state()), Some(warm));
 
