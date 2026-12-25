@@ -21,7 +21,7 @@ pub(crate) fn warn(doc: &Document, id: LayerId, out: &mut Value) {
     }
 }
 
-fn push_warning(out: &mut Value, warning: String) {
+pub(super) fn push_warning(out: &mut Value, warning: String) {
     match out.get_mut("warnings").and_then(Value::as_array_mut) {
         Some(list) => list.push(json!(warning)),
         None => out["warnings"] = json!([warning]),

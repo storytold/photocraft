@@ -827,6 +827,15 @@ fn checked_ink_rect(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>
     b.rect.map_or(Ok(Rect::EMPTY), rect_from_bounds)
 }
 
+/// How many pixel columns the ink of `layout` reaches over, 0 without ink: as wide as the bounds of the
+/// rendered layer, or a pixel more where its edge is too faint to draw. `None` for ink without a finite size.
+pub(crate) fn ink_width(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Option<f64> {
+    let mut b = Bounds::default();
+    draw(layout, &Xform(transform.m), &mut b, None, warp, &[]);
+    let Some([x0, _, x1, _]) = b.rect else { return Some(0.0) };
+    Some(x1.ceil() - x0.floor()).filter(|w| w.is_finite())
+}
+
 /// Rasterizes `layout` through `transform` (text space → document pixels). The result always
 /// has an alpha channel; colour is written in `format`'s colour model and sample depth.
 pub fn rasterize(layout: &TextLayout, transform: &Affine, format: PixelFormat, antialias: AntiAlias) -> Rendered {
