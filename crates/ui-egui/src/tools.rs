@@ -1,5 +1,7 @@
 pub mod adjustment_brush;
 pub(super) mod align_bar;
+#[cfg(test)]
+mod align_panel_tests;
 pub mod analysis;
 pub mod artboard_tool;
 pub mod bg_eraser_popup;
