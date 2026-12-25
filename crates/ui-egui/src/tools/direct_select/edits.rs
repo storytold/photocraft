@@ -334,8 +334,8 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
     // (craft-libs `NUDGE_FAR`). Locking that would cancel the nudge and still record a step.
     let lock = convert_tool && release.shift && dragged;
     match change {
-        // Right after a Delete Anchor click the arrow keys move nothing: nobody picked the anchor it selected (#33474).
-        PathEdit::MoveAnchors { .. } if !dragged && app.ui.direct_selection.after_delete => {}
+        // Right after a delete the arrow keys move nothing: nobody picked the anchor it selected (#33474).
+        PathEdit::MoveAnchors { .. } | PathEdit::MoveHandle { .. } if !dragged && app.ui.direct_selection.after_delete => {}
         PathEdit::MoveAnchors { anchors, by, .. } if moved(by.x, by.y) => {
             let mut params = json!({"anchors": ids(anchors), "move": [by.x, by.y]});
             if convert_tool {
@@ -527,9 +527,10 @@ fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[KnotRef], m
 /// checks ownership then) and is bound to the revision the command made.
 pub(crate) fn command(app: &mut PhotocraftApp, r: PathRef, id: &str, params: Value) -> Option<Value> {
     let params = with_target(app, r, params);
-    let selection = std::mem::take(&mut app.ui.direct_selection);
+    let mut selection = std::mem::take(&mut app.ui.direct_selection);
     match app.run(id, params) {
         Ok(v) => {
+            selection.after_delete = false;
             keep_after_command(app, selection);
             Some(v)
         }
