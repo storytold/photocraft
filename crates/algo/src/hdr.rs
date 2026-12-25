@@ -34,18 +34,29 @@ fn hat(z: f64) -> f64 {
 }
 
 /// Relative exposures (linear factors, the darkest = 1) estimated from the images themselves:
-/// consecutive images (sorted by brightness) are compared on pixels well exposed in both.
+/// consecutive images (sorted by visible brightness) are compared on pixels visible and well
+/// exposed in both. Fully transparent images keep a factor of 1 and do not set the baseline.
 pub fn estimate_exposures(imgs: &[&[[f32; 4]]]) -> Vec<f64> {
-    let n = imgs.len();
-    let mean: Vec<f64> = imgs.iter().map(|im| im.iter().map(|p| luma(*p) as f64).sum::<f64>() / im.len().max(1) as f64).collect();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| mean[a].total_cmp(&mean[b]));
-    let mut ex = vec![1.0f64; n];
-    for k in 1..n {
-        let (a, b) = (order[k - 1], order[k]);
+    let mut order = Vec::with_capacity(imgs.len());
+    for (i, im) in imgs.iter().enumerate() {
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for p in im.iter().filter(|p| p[3] > 0.0) {
+            sum += f64::from(luma(*p));
+            count += 1;
+        }
+        if count > 0 {
+            order.push((i, sum / count as f64));
+        }
+    }
+    order.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut ex = vec![1.0f64; imgs.len()];
+    for k in 1..order.len() {
+        let (a, b) = (order[k - 1].0, order[k].0);
         let mut ratios: Vec<f64> = imgs[a]
             .iter()
             .zip(imgs[b].iter())
+            .filter(|(pa, pb)| pa[3] > 0.0 && pb[3] > 0.0)
             .step_by(7)
             .filter_map(|(pa, pb)| {
                 let (la, lb) = (luma(*pa), luma(*pb));
@@ -673,6 +684,39 @@ mod tests {
 
     fn shoot(sc: &[[f32; 3]], dt: f32) -> Vec<[f32; 4]> {
         sc.iter().map(|r| [camera(r[0] * dt), camera(r[1] * dt), camera(r[2] * dt), 1.0]).map(|p| p.map(|v| (v * 255.0).round() / 255.0)).collect()
+    }
+
+    #[test]
+    fn exposure_estimation_ignores_transparent_padding_and_hidden_rgb() {
+        let dark = [[0.25, 0.25, 0.25, 1.0]; 21];
+        let mut light = [[0.5, 0.5, 0.5, 1.0]; 21];
+        // Keep the existing stride of seven on opaque inputs.
+        for row in light.as_chunks_mut::<7>().0 {
+            row[1..].fill([0.3, 0.3, 0.3, 1.0]);
+        }
+        let expected = [1.0, f64::from(srgb_to_linear(0.5)) / f64::from(srgb_to_linear(0.25))];
+        assert_eq!(estimate_exposures(&[&dark, &light]), expected);
+
+        // Transparent black would reverse the brightness order. Hidden grey would
+        // supply two of the three sampled ratios and pull the median down to 1.
+        for hidden in [[0.0; 4], [0.25, 0.25, 0.25, 0.0]] {
+            light[7..].fill(hidden);
+            assert_eq!(estimate_exposures(&[&dark, &light]), expected);
+        }
+    }
+
+    #[test]
+    fn exposure_estimation_samples_the_overlap_and_skips_empty_frames() {
+        let dark = [0.25, 0.25, 0.25, 1.0];
+        let light = [0.5, 0.5, 0.5, 0.5];
+        let clear = [0.0; 4];
+        let expected = estimate_exposures(&[&[dark], &[light]]);
+        assert!(expected[1] > 4.0);
+        // The only shared pixel is off the original sampling grid.
+        assert_eq!(estimate_exposures(&[&[clear, dark], &[light, light]]), expected);
+        assert_eq!(estimate_exposures(&[&[dark], &[clear], &[light]]), [1.0, 1.0, expected[1]]);
+        // Nonempty frames without overlap keep the one-stop fallback.
+        assert_eq!(estimate_exposures(&[&[dark, clear], &[clear, light]]), [1.0, 2.0]);
     }
 
     #[test]
