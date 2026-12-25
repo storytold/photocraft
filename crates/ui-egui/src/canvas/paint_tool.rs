@@ -39,6 +39,7 @@ pub(crate) struct PaintStroke {
     pub(crate) tool: Tool,
     /// A History Brush or Erase to History stroke's options as at the press: a tool key during the
     /// drag changes the tool and its brush, not the stroke (`retouch_ui::history_brush_params`).
+    /// For the Art History Brush, params added to the options bar's.
     pub(crate) history_params: Option<serde_json::Value>,
     /// Where the stroke began (the ⇧-click line's first point when it has one).
     pub(crate) start: [f64; 2],
@@ -70,6 +71,8 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// The press ended the edit of a text field, and its value brought up no alert (#27170).
+    pub(crate) ended_edit: bool,
 }
 
 impl PaintStroke {
@@ -91,6 +94,7 @@ impl PaintStroke {
             background_mouse_line: false,
             pointer_at: None,
             pen: false,
+            ended_edit: false,
         }
     }
 
@@ -217,6 +221,76 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     app.trail = None;
     crate::selection_brush_preview::clear(app);
     crate::rasterize_prompt::forget_brush_new_layer_step(app);
+}
+
+fn editing_before_pass_id() -> egui::Id {
+    egui::Id::unique("a_field_was_edited_before_the_pass")
+}
+
+fn press_in_field_id() -> egui::Id {
+    egui::Id::unique("press_while_a_field_was_edited")
+}
+
+/// Notes, before the pass handles its input, whether a text field has the keyboard.
+pub(crate) fn note_editing(ctx: &egui::Context) {
+    let editing = ctx.text_edit_focused();
+    ctx.data_mut(|data| data.insert_temp(editing_before_pass_id(), editing));
+}
+
+/// Notes at the start of a pass, which carries one press at most, whether its primary press ends the edit of a text
+/// field: one had the keyboard, and Enter, Escape or Tab (which moves the focus away) did not end the edit before the
+/// press. It reads the UI runtime's events of the pass: the runtime can take such a key out of egui's, and can hold a
+/// Tab, and the press after it, for a later frame.
+pub(crate) fn note_press(ctx: &egui::Context) {
+    let is_press = |e: &egui::Event| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. });
+    let ends_edit = |e: &egui::Event| match e {
+        egui::Event::Key { key: egui::Key::Enter | egui::Key::Escape, pressed: true, .. } => true,
+        // With Ctrl, Cmd or Alt, Tab does not move the focus.
+        egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } => !(modifiers.command || modifiers.ctrl || modifiers.alt),
+        _ => false,
+    };
+    let events = craft::ui::runtime::keys::pass_events(ctx);
+    let press = events.iter().position(|(_, e)| is_press(e));
+    let ended_before = press.map(|press| events.iter().take(press).any(|(_, e)| ends_edit(e)));
+    ctx.data_mut(|data| match ended_before {
+        Some(ended_before) => {
+            let editing = data.get_temp(editing_before_pass_id()).unwrap_or(false);
+            data.insert_temp(press_in_field_id(), editing && !ended_before);
+        }
+        // The note of a press no paint tool took is not for a later press in a floating window, which has no note.
+        None => data.remove::<bool>(press_in_field_id()),
+    });
+}
+
+/// Whether the press that starts now ended a text field's edit.
+fn take_ended_edit(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.remove_temp(press_in_field_id())).unwrap_or(false)
+}
+
+/// Did the pointer stay beside the image for the whole stroke, also between two samples of a fast drag?
+fn stayed_beside_image(app: &PhotocraftApp, stroke: &PaintStroke) -> bool {
+    app.session.active().is_some_and(|st| {
+        let image = st.doc.bounds();
+        let on_image = |&[x, y, _]: &[f64; 3]| image.contains(x.floor() as i32, y.floor() as i32);
+        let crosses = |pair: &[[f64; 3]]| matches!(pair, [a, b] if segment_crosses([a[0], a[1]], [b[0], b[1]], image));
+        !stroke.points.iter().any(on_image) && !stroke.points.windows(2).any(crosses)
+    })
+}
+
+/// Does the segment from `a` to `b` reach `rect`, whose right and bottom edges are outside it?
+fn segment_crosses(a: [f64; 2], b: [f64; 2], rect: photocraft_geom::Rect) -> bool {
+    let (mut from, mut to) = (0.0f64, 1.0f64);
+    for (a, b, lo, hi) in [(a[0], b[0], rect.x0, rect.x1), (a[1], b[1], rect.y0, rect.y1)] {
+        let (d, lo, hi) = (b - a, f64::from(lo), f64::from(hi));
+        if d != 0.0 {
+            let (enter, leave) = if d > 0.0 { ((lo - a) / d, (hi - a) / d) } else { ((hi - a) / d, (lo - a) / d) };
+            (from, to) = (from.max(enter), to.min(leave));
+        }
+    }
+    // The middle of the part between the edges tells a touched corner and a segment along an edge apart.
+    let mid = (from + to) / 2.0;
+    let at = [a[0] + (b[0] - a[0]) * mid, a[1] + (b[1] - a[1]) * mid];
+    from <= to && rect.contains(at[0].floor() as i32, at[1].floor() as i32)
 }
 
 /// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or
@@ -549,6 +623,8 @@ impl CanvasTool for PaintTool<'_> {
             // The readout request lasts one pass: a pass without pointer input repeats it.
             app.brush_resize.hud(app, cx);
             let Some(stroke) = state.stroke.as_mut() else { return };
+            // Noted while the button is down: Enter can close the alert before the release.
+            stroke.ended_edit &= app.framework.dialogs.open_dialogs().is_empty();
             crate::adjustment_brush::choose_readout(app, stroke.tool, &stroke.points, cx);
             let stale_mixer =
                 stroke.tool == Tool::MixerBrush && app.live_stroke.is_some() && app.session.active_index().is_none_or(|idx| live_stroke(app, idx).is_none());
@@ -571,9 +647,14 @@ impl CanvasTool for PaintTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Self { scope, state, .. } = self;
         scope.with_app(|app| {
+            let ended_edit = take_ended_edit(app.ctx());
             let at = if alt_samples(app.ui.tool, pointer.mods) { doc_point(cx, pointer.pos) } else { brush_doc_point(app, cx, pointer, app.ui.tool, false) };
             let Some(at) = at else { return ToolAction::Ignored };
-            begin(app, state, pointer, at, cx)
+            let action = begin(app, state, pointer, at, cx);
+            if let Some(stroke) = state.stroke.as_mut() {
+                stroke.ended_edit = ended_edit;
+            }
+            action
         })
     }
 
@@ -695,6 +776,11 @@ impl CanvasTool for PaintTool<'_> {
                 stroke.points.insert(0, line.from);
                 stroke.line = true;
                 stroke.background_mouse_line = line.mouse;
+            }
+            // Such a click beside the image only commits the value; the engine knows whether the stroke painted (#27170).
+            if stroke.tool == Tool::ArtHistoryBrush && stroke.ended_edit && app.framework.dialogs.open_dialogs().is_empty() && stayed_beside_image(app, &stroke)
+            {
+                stroke.history_params = Some(json!({"pasteboardState": false}));
             }
             crate::panels::region_versions::finish_stroke(app, stroke);
             app.trail = None;
