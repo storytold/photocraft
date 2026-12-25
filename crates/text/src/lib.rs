@@ -230,10 +230,26 @@ impl TextEngine {
 
 static SHARED: warm::Warm<std::sync::Mutex<TextEngine>> = warm::Warm::new();
 
+/// The environment variable that turns the installed fonts off, whatever its value.
+const NO_SYSTEM_FONTS_ENV: &str = "PHOTOCRAFT_NO_SYSTEM_FONTS";
+/// Set by [`turn_system_fonts_off`].
+static SYSTEM_FONTS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Draws text with the bundled fonts only, as the variable `PHOTOCRAFT_NO_SYSTEM_FONTS` does (the
+/// CLI's `--no-system-fonts`). Call it before anything asks for a font.
+pub fn turn_system_fonts_off() {
+    SYSTEM_FONTS_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the user turned the installed fonts off, by [`turn_system_fonts_off`] or the variable.
+pub fn system_fonts_off() -> bool {
+    SYSTEM_FONTS_OFF.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os(NO_SYSTEM_FONTS_ENV).is_some()
+}
+
 /// Whether [`shared`] scans the installed fonts (native builds, outside tests, unless
-/// `PHOTOCRAFT_NO_SYSTEM_FONTS` is set). Without the scan it is cheap to build.
+/// [`system_fonts_off`]). Without the scan it is cheap to build.
 fn uses_system_fonts() -> bool {
-    scans_system_fonts(cfg!(not(target_arch = "wasm32")) && !cfg!(test), |name| std::env::var_os(name).is_some())
+    !system_fonts_off() && scans_system_fonts(cfg!(not(target_arch = "wasm32")) && !cfg!(test), |name| std::env::var_os(name).is_some())
 }
 
 /// [`uses_system_fonts`] for a native build outside this crate's own tests (`native`) and the
@@ -246,10 +262,11 @@ fn uses_system_fonts() -> bool {
 /// the GPU tests, and tests would depend on the fonts the machine has installed (#15377). Tests
 /// that want installed fonts build their own engine with [`TextEngine::with_system_fonts`].
 fn scans_system_fonts(native: bool, set: impl Fn(&str) -> bool) -> bool {
-    native && !set("PHOTOCRAFT_NO_SYSTEM_FONTS") && !set("NEXTEST")
+    native && !set(NO_SYSTEM_FONTS_ENV) && !set("NEXTEST")
 }
 
 fn new_shared() -> std::sync::Mutex<TextEngine> {
+    fonts::offer_bundled_fonts();
     let mut engine = if uses_system_fonts() { TextEngine::with_system_fonts() } else { TextEngine::new() };
     engine.fonts.mark_shared();
     std::sync::Mutex::new(engine)
