@@ -23,8 +23,10 @@ const HISTORY_CANVAS_MISMATCH: &str = "Erase to History is unavailable because t
 /// Alt with Erase to History on a layer its source state lacks (#17692): the same text as the missing mask layer's
 /// release alert (`canvas::strokes`).
 const HISTORY_MISSING_LAYER: &str = "Cannot erase to history because the source history state has no matching layer.";
-/// The same when the source has the group but not its mask, or lacks the filter mask (#28514).
+/// The same when the source has the layer or group but not its mask (#28521), or lacks the filter mask (#28514).
 const HISTORY_MISSING_MASK: &str = "Cannot erase to history because the source history state has no matching mask.";
+/// The same when the source lacks the targeted alpha channel or the Quick Mask (#28521).
+const HISTORY_MISSING_CHANNEL: &str = "Cannot erase to history because the source history state has no matching channel.";
 
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
@@ -72,6 +74,7 @@ fn alert_text(message: &str) -> &str {
         HISTORY_CANVAS_MISMATCH => tl!("Erase to History is unavailable because the canvas and history source have different sizes."),
         HISTORY_MISSING_LAYER => tl!("Cannot erase to history because the source history state has no matching layer."),
         HISTORY_MISSING_MASK => tl!("Cannot erase to history because the source history state has no matching mask."),
+        HISTORY_MISSING_CHANNEL => tl!("Cannot erase to history because the source history state has no matching channel."),
         other => tl!(other),
     }
 }
@@ -196,27 +199,33 @@ pub(crate) fn history_available(app: &PhotocraftApp) -> bool {
 }
 
 /// Whether the unavailable checkbox keeps its stored check mark: greyed on a layer its source lacks (#17692), hidden
-/// for a source of another canvas size (#17691) and for a mask its source lacks (#28514), as measured.
+/// for a source of another canvas size (#17691) and for a mask or channel its source lacks (#28514, #28521), as measured.
 pub(crate) fn history_keeps_check(app: &PhotocraftApp) -> bool {
     crate::canvas::paint_target(app).as_str() == Some("pixels") && history_unavailable(app) == Some(HISTORY_MISSING_LAYER)
 }
 
 /// Why Erase to History is unavailable, as the alert ⌥ gets: the source has another canvas size, it holds two or
-/// more layers but not the active one (#17692), or it lacks the targeted group mask or filter mask (#28514). A
-/// selection or any other mask or channel target was not measured and keeps the command's own refusals.
+/// more layers but not the active one (#17692), or it lacks the targeted mask (#28514, #28521), alpha channel or Quick
+/// Mask (#28521). A selection was not measured, nor were Pencil and Block mode on a layer's mask, an alpha channel or
+/// the Quick Mask: they keep the command's own refusals.
 fn history_unavailable(app: &PhotocraftApp) -> Option<&'static str> {
-    use photocraft_engine::history_source::{MissingMask, canvas_size_mismatch, eraser_source_lacks_layer, eraser_source_lacks_mask};
+    use photocraft_engine::history_source::{
+        MissingMask, canvas_size_mismatch, eraser_source_lacks_channel, eraser_source_lacks_layer, eraser_source_lacks_mask,
+    };
     let st = app.session.active()?;
     if st.doc.selection.is_some() {
         return None;
     }
+    let brush_mode = !pencil_mode(app, Tool::Eraser) && !block_mode(app, Tool::Eraser);
+    let group = || st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Group(_)));
     let target = crate::canvas::paint_target(app);
-    let filter = match target.as_str()? {
-        "pixels" if canvas_size_mismatch(st) => return Some(HISTORY_CANVAS_MISMATCH),
-        "pixels" => return st.active_layer.is_some_and(|id| eraser_source_lacks_layer(st, id)).then_some(HISTORY_MISSING_LAYER),
-        "mask" => false,
-        "filterMask" => true,
-        _ => return None,
+    let filter = match target.as_str() {
+        Some("pixels") if canvas_size_mismatch(st) => return Some(HISTORY_CANVAS_MISMATCH),
+        Some("pixels") => return st.active_layer.is_some_and(|id| eraser_source_lacks_layer(st, id)).then_some(HISTORY_MISSING_LAYER),
+        Some("mask") if brush_mode || group() => false,
+        Some("filterMask") => true,
+        Some("mask") => return None,
+        _ => return (brush_mode && eraser_source_lacks_channel(st, &target)).then_some(HISTORY_MISSING_CHANNEL),
     };
     Some(match eraser_source_lacks_mask(st, st.active_layer?, filter)? {
         MissingMask::Layer => HISTORY_MISSING_LAYER,

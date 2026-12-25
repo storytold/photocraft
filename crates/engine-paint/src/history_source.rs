@@ -68,20 +68,17 @@ pub fn eraser_source_lacks_layer(st: &DocState, id: LayerId) -> bool {
 /// What a history source lacks of the mask the Eraser targets ([`eraser_source_lacks_mask`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingMask {
-    /// The group itself is not in the source.
+    /// The layer or group itself is not in the source.
     Layer,
     /// The mask is not in the source.
     Mask,
 }
 
-/// The Eraser's availability rule on a group's mask, or with `filter` on a smart object's filter mask (#28514): what a
-/// source of this canvas size and colour mode lacks of layer `id`'s mask. A smart object that is not in the source
-/// reads as a missing mask, as measured. `None` when the source has the mask, for the mask of any other layer, and for
-/// a source whose filter mask was never painted ([`filter_mask_deleted`]): those keep the command's own handling.
+/// The Eraser's availability rule on a layer's or group's mask (#28521), or with `filter` on a smart object's filter
+/// mask (#28514): what a source of this canvas size and colour mode lacks of layer `id`'s mask. A smart object that is
+/// not in the source reads as a missing filter mask, as measured. `None` when the source has the mask, and for a
+/// source whose filter mask was never painted ([`filter_mask_deleted`]): that keeps the command's own handling.
 pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Option<MissingMask> {
-    if !filter && !matches!(st.doc.layer(id)?.content, LayerContent::Group(_)) {
-        return None;
-    }
     let source = checked_source(st, &Value::Null, "paint.historyBrush").ok()?.ok()?;
     if source.mode != st.doc.mode {
         return None;
@@ -99,6 +96,22 @@ pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Opt
         _ => true,
     };
     missing.then_some(MissingMask::Mask)
+}
+
+/// The same rule on an alpha channel or the Quick Mask, whichever `target` (a command's `target` parameter) names
+/// (#28521): whether a source of this canvas size and colour mode has none. An alpha channel is matched by its
+/// position, as the restore reads it. Spot channels were not measured and keep the command's own handling.
+pub fn eraser_source_lacks_channel(st: &DocState, target: &Value) -> bool {
+    use crate::channel_cmds::{Target, target_of};
+    let Ok(Ok(source)) = checked_source(st, &Value::Null, "paint.historyBrush") else { return false };
+    if source.mode != st.doc.mode {
+        return false;
+    }
+    match target_of(&serde_json::json!({ "target": target })) {
+        Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()) && source.channels.get(i).is_none(),
+        Target::QuickMask => source.quick_mask.is_none(),
+        Target::Pixels | Target::Mask | Target::FilterMask => false,
+    }
 }
 
 /// Whether the filter mask that smart object `id` lacks in `source` was deleted. A filter mask is stored only once it
