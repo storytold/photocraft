@@ -18,6 +18,8 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     app.run("tools.setBrush", json!({"brush": {"size": 13, "hardness": 0.0}})).unwrap();
     app.ui.tool = Tool::Brush;
     app.sync_views();
+    // The tests click presets of the built-in groups, which start closed (#27093).
+    app.ui.brush_picker_state.browser.toggled.clear();
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).build_app(
         |ui, app: &mut PhotocraftApp| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
