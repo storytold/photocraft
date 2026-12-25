@@ -151,12 +151,19 @@ pub(crate) fn arranged_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usi
 
 /// [`arranged_cells`] with the canvas each cell shows.
 pub(crate) fn arranged_view_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(CanvasHost, usize, Rect)>> {
-    let mut panes = pane_views(app, rect)?;
     let heights = pane_bar_heights(app);
-    for (_, _, pane) in &mut panes {
-        *pane = PaneLayout::new(*pane, heights).canvas;
-    }
-    Some(panes.into_iter().map(|(key, d, cell)| (CanvasHost { view: key.view, ..CanvasHost::main(d) }, d, cell)).collect())
+    let info = window_info_group(app);
+    let cells = arranged_groups(app, rect)?
+        .into_iter()
+        .map(|(group, key, d, pane)| (CanvasHost { view: key.view, ..CanvasHost::main(d) }, d, PaneLayout::new(pane, heights, group == info).canvas));
+    Some(cells.collect())
+}
+
+/// The docked group whose pane's status bar also shows the status message and the running jobs: the active
+/// document's, or the first while the active document floats.
+fn window_info_group(app: &PhotocraftApp) -> usize {
+    let active = app.session.active_index().and_then(|idx| front_key(app, idx));
+    active.and_then(|key| app.ui.document_windows.docked.iter().position(|group| group.documents.contains(&key))).unwrap_or(0)
 }
 
 /// The heights of a pane's tab bar (a tab's, or a title's with Large Tabs on) and of its status bar, 0 while
@@ -178,10 +185,18 @@ struct PaneLayout {
 }
 
 impl PaneLayout {
-    fn new(pane: Rect, (tabs, status): (f32, f32)) -> Self {
-        // With an exceptionally short pane, preserve a canvas before adding either full-height bar.
-        let top = pane.top() + if pane.height() > tabs { tabs } else { 0.0 };
-        let bottom = pane.bottom() - if pane.bottom() - top > status { status } else { 0.0 };
+    /// `info` is the pane whose bar carries the status message and the running jobs ([`window_info_group`]): its
+    /// status row is taken first, so the bar shows however short the pane is, and the tab bar and the canvas share
+    /// what is left.
+    fn new(pane: Rect, (tabs, status): (f32, f32), info: bool) -> Self {
+        let (top, bottom) = if info {
+            let bottom = pane.bottom() - status.min(pane.height());
+            (pane.top() + if bottom - pane.top() > tabs { tabs } else { 0.0 }, bottom)
+        } else {
+            // With an exceptionally short pane, preserve a canvas before adding either full-height bar.
+            let top = pane.top() + if pane.height() > tabs { tabs } else { 0.0 };
+            (top, pane.bottom() - if pane.bottom() - top > status { status } else { 0.0 })
+        };
         Self {
             tabs: Rect::from_x_y_ranges(pane.x_range(), pane.top()..=top),
             canvas: Rect::from_x_y_ranges(pane.x_range(), top..=bottom),
@@ -378,7 +393,6 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
         }
     }
     let Some(groups) = arranged_groups(app, rect) else { return false };
-    let panes: Vec<(ViewKey, usize, Rect)> = groups.iter().map(|&(_, key, d, pane)| (key, d, pane)).collect();
     let heights = pane_bar_heights(app);
     let count = app.ui.document_windows.docked.len();
     let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key)).unwrap_or(0);
@@ -392,9 +406,9 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let pane_press = if eyedropper { PanePress::Interact } else { PanePress::Select };
     let mut sampled = None;
     let out = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).active(active_pane).pane_press(pane_press).show(ui, |ui, _| {
-        for &(key, d, pane) in &panes {
+        for &(group, key, d, pane) in &groups {
             let Some(view) = view_of(app, key) else { continue };
-            let canvas = PaneLayout::new(pane, heights).canvas;
+            let canvas = PaneLayout::new(pane, heights, group == active_pane).canvas;
             let host = CanvasHost { view: key.view, ..CanvasHost::main(d) };
             // Another document's pane samples at its own view's zoom; the active document's other view is not scoped.
             let scoped = d != active && ((plain_eyedropper && view.zoom >= 1.0) || tools::inactive_eyedropper_owns(app, host));
@@ -421,7 +435,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let mut strips = Vec::with_capacity(groups.len());
     let mut zooms = Vec::new();
     for &(group, key, d, pane) in &groups {
-        let layout = PaneLayout::new(pane, heights);
+        let layout = PaneLayout::new(pane, heights, group == active_pane);
         let salt = ("arranged pane", group);
         if layout.tabs.height() > 0.0 {
             let mut row = pane_row(ui, layout.tabs, (salt, "tabs"));
