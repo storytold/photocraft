@@ -370,8 +370,9 @@ pub(crate) fn routed(id: &str) -> bool {
 }
 
 /// Whether the Remove tool fills the layer's pixels although the layer's mask is the target (#32972). Measured on a
-/// pixel layer with its mask thumbnail selected. A mask shown alone on the canvas and the masks of other layer kinds
-/// were not measured and stay the target, and so does a mask the call names itself (`"target":"mask"`).
+/// pixel layer with its mask thumbnail selected. A mask shown on the canvas (alone in black and white, or as the red
+/// overlay over the composite) and the masks of other layer kinds were not measured and stay the target, and so does a
+/// mask the call names itself (`"target":"mask"`).
 pub fn remove_fills_pixels(s: &Session, params: &Value) -> bool {
     s.active().is_some_and(|st| crate::mask_view_cmds::current(st).is_none())
         && addressed_layer(s, params).is_ok_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)))
