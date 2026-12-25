@@ -12,7 +12,7 @@ use photocraft_engine::{
     actions_cmds::{ActionState, ActionsFile, is_action_key},
     preset_store::{
         self, ACTIONS_FILE, INDEX_FILE, MAX_ACTIONS_BYTES, MAX_GROUP_BYTES, MAX_GROUPS, MAX_INDEX_BYTES, MAX_PATTERNS_BYTES, MAX_PRESETS_PER_GROUP,
-        MAX_STORE_BYTES, MAX_TIP_BYTES, PATTERNS_FILE, PresetBackend,
+        MAX_STORE_BYTES, MAX_TIP_BYTES, MAX_TYPE_STYLES_BYTES, PATTERNS_FILE, PresetBackend, TYPE_STYLES_FILE,
     },
 };
 use serde_json::{Value, json};
@@ -113,8 +113,8 @@ pub enum SaveWarning {
     Presets(String),
 }
 
-/// Three sampled images per preset (tip, dual tip, texture), plus group/index/action/pattern records.
-pub const MAX_RECORDS: usize = MAX_GROUPS + MAX_PRESETS_PER_GROUP * 3 + 3;
+/// Three sampled images per preset (tip, dual tip, texture), plus group/index/action/pattern/type style records.
+pub const MAX_RECORDS: usize = MAX_GROUPS + MAX_PRESETS_PER_GROUP * 3 + 4;
 
 #[derive(Default)]
 struct State {
@@ -160,6 +160,7 @@ pub fn record_limit(name: &str) -> Result<u64, String> {
         INDEX_FILE => Ok(MAX_INDEX_BYTES),
         ACTIONS_FILE => Ok(MAX_ACTIONS_BYTES),
         PATTERNS_FILE => Ok(MAX_PATTERNS_BYTES),
+        TYPE_STYLES_FILE => Ok(MAX_TYPE_STYLES_BYTES),
         _ if name.starts_with("tips/") && leaf.ends_with(".pctip") => Ok(MAX_TIP_BYTES),
         _ if !name.contains('/') && name.ends_with(".pcbrushes") => Ok(MAX_GROUP_BYTES),
         _ => Err("unknown preset record type".into()),
@@ -652,6 +653,7 @@ mod tests {
         assert!(record_limit("unknown.bin").is_err());
         assert_eq!(record_limit("index.json").unwrap(), MAX_INDEX_BYTES);
         assert_eq!(record_limit("tips/a.pctip").unwrap(), MAX_TIP_BYTES);
+        assert_eq!(record_limit(TYPE_STYLES_FILE).unwrap(), MAX_TYPE_STYLES_BYTES);
         let b = Bridge::default();
         b.load("index.json", b"initial".to_vec()).unwrap();
         assert!(!b.unsaved(), "hydration is not a user edit");

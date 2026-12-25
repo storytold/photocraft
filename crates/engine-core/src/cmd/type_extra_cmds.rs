@@ -19,6 +19,7 @@ use photocraft_text::render::PathEl;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
+use crate::preset_store::PresetStoreExt;
 use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
     style_range, typed_name, with_text_targets,
@@ -1776,12 +1777,20 @@ fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Type › Save Default Type Styles (#27923): the document's named character and paragraph styles become the set
 /// Load adds, replacing the earlier one. The active layer and its own formatting play no part, and a document
-/// without named styles leaves an empty set.
+/// without named styles leaves an empty set. The set goes to the preset store at once (#28284); a session without
+/// one keeps it in memory and replies `written: false`. A failed write leaves the earlier set.
 fn save_defaults(s: &mut Session) -> Result<Value> {
     let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
     let saved = TextStyles { character: styles.character.clone(), paragraph: styles.paragraph.clone(), ..Default::default() };
-    let out = json!({"saved": true, "characterStyles": saved.character.len(), "paragraphStyles": saved.paragraph.len()});
-    s.default_type_styles = saved;
+    let store = s.preset_store();
+    let out = json!({"saved": true, "written": store.is_some(), "characterStyles": saved.character.len(), "paragraphStyles": saved.paragraph.len()});
+    s.default_type_styles = match store {
+        Some(store) => {
+            store.write_type_styles(&saved).map_err(|e| EngineError::Other(format!("couldn't save the default type styles: {e}")))?;
+            None
+        }
+        None => Some(saved),
+    };
     Ok(out)
 }
 
@@ -1792,7 +1801,12 @@ fn save_defaults(s: &mut Session) -> Result<Value> {
 /// style of that name: it keeps its own, which its text may use.
 fn load_defaults(s: &mut Session) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let saved = &s.default_type_styles;
+    // The file as it is now, not as this session last saw it (#28284).
+    let saved = match (&s.default_type_styles, s.preset_store()) {
+        (Some(unwritten), _) => unwritten.clone(),
+        (None, Some(store)) => store.read_type_styles().map_err(|e| EngineError::Other(format!("couldn't read the default type styles: {e}")))?,
+        (None, None) => TextStyles::default(),
+    };
     let reply = |added: (usize, usize), skipped: (&[&str], &[&str]), reason: Option<&str>| {
         let mut out = json!({
             "loaded": added != (0, 0),
@@ -2110,7 +2124,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.saveDefaultTypeStyles",
             "Save Default Type Styles",
             &["Type"],
-            "{} (every named character and paragraph style of the document; replaces the set saved before)",
+            "{} (every named character and paragraph style of the document; replaces the set saved before; `written` is false when the session has no settings store and only keeps the set in memory)",
             has_doc,
             |s, _| save_defaults(s)
         ),
@@ -2218,6 +2232,10 @@ mod default_styles_enabled_tests;
 #[cfg(test)]
 #[path = "type_default_styles_named_tests.rs"]
 mod default_styles_named_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_persist_tests.rs"]
+mod default_styles_persist_tests;
 
 #[cfg(test)]
 #[path = "type_missing_fonts_enabled_tests.rs"]

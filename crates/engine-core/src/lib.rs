@@ -307,8 +307,10 @@ pub struct Session {
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
-    /// to a document (#27923). New type does not start from them.
-    pub default_type_styles: photocraft_doc::TextStyles,
+    /// to a document (#27923). New type does not start from them. Only a set no preset store has: with a store
+    /// attached the set is a file (`preset_store::TYPE_STYLES_FILE`, #28284) and this is `None`, unless
+    /// writing it when the store was attached failed.
+    pub default_type_styles: Option<photocraft_doc::TextStyles>,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from
     /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
     /// stand-in here.
