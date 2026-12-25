@@ -311,7 +311,7 @@ fn esc_cancels_only_the_job_of_the_windows_document() {
 
 #[test]
 fn an_idle_esc_straightens_the_windows_rotated_view_before_it_deselects() {
-    in_each_window(Tool::RectMarquee, |d| {
+    in_each_window(Tool::Lasso, |d| {
         d.h.state_mut().run("select.all", json!({})).unwrap();
         let key = d.key;
         super::document_windows::view_mut(d.h.state_mut(), key).unwrap().rotation = 0.5;
@@ -424,8 +424,8 @@ fn enter_and_esc_end_a_transform_a_crop_and_a_selection() {
             assert_eq!(bounds(d) != start, moves, "{key:?}: {start:?} {:?}", bounds(d));
         }
 
-        // The Move tool's idle Esc keeps the selection (#28387).
-        d.h.state_mut().ui.tool = Tool::RectMarquee;
+        // The Move tool's and the marquees' idle Esc keeps the selection (#28387, #33060).
+        d.h.state_mut().ui.tool = Tool::Lasso;
         d.steps(2);
         d.press(Key::A, Modifiers::COMMAND);
         assert!(d.app().session.documents()[0].doc.selection.is_some(), "Select All");
