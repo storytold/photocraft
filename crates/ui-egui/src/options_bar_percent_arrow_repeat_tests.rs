@@ -94,6 +94,12 @@ fn brush_opacity_flow_and_smoothing_step_on_every_press() {
     steps_every_press(Tool::Brush, &["Opacity", "Flow", "Smoothing"]);
 }
 
+/// The Eraser builds Opacity and Flow without the Brush's whole-percent typing and pointer caret, so it keeps its own app.
+#[test]
+fn eraser_opacity_and_flow_step_on_every_press() {
+    steps_every_press(Tool::Eraser, &["Opacity", "Flow"]);
+}
+
 #[test]
 fn mixer_brush_percent_fields_step_on_every_press() {
     steps_every_press(Tool::MixerBrush, &["Wet", "Load", "Mix", "Flow"]);
