@@ -177,6 +177,8 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
         *active = doc.top_layer();
         Ok(())
     })?;
+    // The file's Gradient Fill layers are not those the presets were noted for.
+    crate::presets::gradients::note_document_replaced(s);
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
     st.saved_channels = crate::doc_state::channels_by_name(&st.doc);
