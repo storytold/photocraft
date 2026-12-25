@@ -53,10 +53,11 @@ fn a_mode_change_targets_the_composite_instead_of_one_colour_channel() {
     }
 }
 
-/// The alpha channel alone on the canvas stays so: CMYK's fourth channel does not show up in it.
+/// The alpha channel alone on the canvas stays so: CMYK's fourth channel does not show up in it. Grayscale instead
+/// makes that channel the whole picture (#29064), which `extract_channel_tests` covers.
 #[test]
 fn an_active_alpha_channel_stays_active_and_shown_alone() {
-    for conversion in CONVERSIONS {
+    for conversion in CONVERSIONS.into_iter().filter(|(command, _)| *command != "image.mode.grayscale") {
         let mut s = session();
         target(&mut s, "Alpha 1");
         convert(&mut s, conversion);

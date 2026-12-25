@@ -110,7 +110,12 @@ pub(crate) fn reject_huge_stroke(cmd: &str, stroke: &Stroke) -> Result<()> {
 /// Refuse a dab stroke whose rendered extent plus `halo` exceeds `max` pixels, before the dense
 /// working copy is read. [`reject_huge_stroke`] only sees the input points.
 pub(crate) fn reject_huge_extent(cmd: &str, stroke: &Stroke, halo: i32, max: u64) -> Result<()> {
-    if photocraft_paint::retouch::dab_stroke_area(stroke, halo) > max {
+    reject_huge_area(cmd, photocraft_paint::retouch::dab_stroke_area(stroke, halo), max)
+}
+
+/// Refuse a rendered extent of `area` pixels above `max`.
+pub(crate) fn reject_huge_area(cmd: &str, area: u64, max: u64) -> Result<()> {
+    if area > max {
         return Err(bad(cmd, format!("stroke too large (at most {max} px)")));
     }
     Ok(())
@@ -264,6 +269,8 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
     if !crate::brush_cmds::has_smoothing(cmd) {
         brush.smoothing.enabled = false;
     }
+    // Before the Block's square replaces the tip: it can be smaller than any brush (#28498).
+    crate::brush_defs::validate_brush(&brush, cmd)?;
     // The Eraser's Erase to History in Pencil or Block mode paints back through that hard tip.
     if flag(p, "eraseToHistory", false) && (flag(p, "pencil", false) || flag(p, "block", false)) {
         brush = crate::brush_cmds::pencil_shape(brush, p)?;
@@ -293,7 +300,6 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
         return Err(bad(cmd, "`points` is empty"));
     }
     crate::brush_cmds::check_coords(&pts, cmd)?;
-    crate::brush_defs::validate_brush(&brush, cmd)?;
     if crate::channel_cmds::is_channel_target(p) {
         return Ok((Stroke { brush, points: pts }, None));
     }
@@ -336,15 +342,54 @@ fn run_stroke_then(
 ) -> Result<Rect> {
     let dmg = s.edit(label, |doc, _| {
         let pre = doc.clone();
-        let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-        // No prune: retouching only rewrites pixels inside the stroke, and scanning every tile of a
-        // large layer would dominate the cost of a dab.
-        let dmg = f(&pre, surf, pre.selection.as_ref(), lock)?;
+        let dmg = stroke_on(doc, &pre, id, p, f)?;
         after(&pre, doc, dmg);
         Ok(dmg)
     })?;
     s.hint_damage(dmg);
     Ok(dmg)
+}
+
+/// `f` on the targeted surface of `doc`; `pre` is the document before the stroke.
+fn stroke_on(
+    doc: &mut Document,
+    pre: &Document,
+    id: Option<LayerId>,
+    p: &Value,
+    f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect>,
+) -> Result<Rect> {
+    let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+    // No prune: retouching only rewrites pixels inside the stroke, and scanning every tile of a
+    // large layer would dominate the cost of a dab.
+    f(pre, surf, pre.selection.as_ref(), lock)
+}
+
+/// [`run_stroke`] as a background job ([`crate::jobs`]), for the strokes that take long to compute.
+/// `finish` makes the command's result of the damaged area once the stroke is in the document.
+fn run_stroke_job(
+    s: &mut Session,
+    label: &str,
+    id: Option<LayerId>,
+    p: &Value,
+    f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect> + Send + 'static,
+    finish: impl FnOnce(&mut Session, Rect) -> Value + Send + 'static,
+) -> Result<Value> {
+    // A target that can't be painted is refused at once, not when the job ends.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    crate::channel_cmds::target_surface(&mut (*st.doc).clone(), id, p)?;
+    let p = p.clone();
+    crate::jobs::edit_job_then(
+        s,
+        label,
+        move |doc, _, _| {
+            let pre = doc.clone();
+            stroke_on(doc, &pre, id, &p, f)
+        },
+        move |s, dmg| {
+            s.hint_damage(dmg);
+            Ok(finish(s, dmg))
+        },
+    )
 }
 
 fn damage_json(r: Rect) -> Value {
@@ -380,6 +425,8 @@ use dab::dab_cmd;
 pub use heal::history_mode as history_brush_mode;
 #[cfg(test)]
 use heal::proximity_source_patch;
+pub(crate) use heal::spot_healing_admit;
+pub use heal::spot_healing_mode_supported;
 pub use heal::{
     HISTORY_BRUSH_CANVAS_SIZE, HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LACKS_LAYER, HISTORY_BRUSH_LOCKED, HISTORY_BRUSH_MISSING_CHANNEL,
     HISTORY_BRUSH_MISSING_LAYER, HISTORY_BRUSH_NO_SOURCE, history_brush_greyed_modes, history_brush_refusal,
@@ -462,7 +509,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Spot Healing Brush",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","type":"contentAware|createTexture|proximityMatch"="contentAware","sampleAllLayers":bool=false"#),
+            params: brush_params!(
+                r#","type":"contentAware|createTexture|proximityMatch"="contentAware","mode":"normal|replace|multiply|screen|darken|lighten|color|luminosity"="normal","sampleAllLayers":bool=false"#
+            ),
             enabled: has_pixel_layer,
             run: spot_healing,
             journal: true,
@@ -587,7 +636,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure)"#
+                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure),"pasteboardState":bool=true (false: a stroke that changes no pixel adds no History state; for a pointer that stayed beside the canvas)"#
             ),
             enabled: art_history::enabled,
             run: art_history::run,
@@ -600,7 +649,13 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod spot_healing_mode_tests;
+
+#[cfg(test)]
 mod heal_ignore_adjustments_tests;
+
+#[cfg(test)]
+mod live_dab_tilt_tests;
 
 #[cfg(test)]
 mod clone_source_layer_tests;
