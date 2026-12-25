@@ -1570,7 +1570,9 @@ fn read_initial_metadata(
     crate::guides_map::apply_colors(doc);
     let first_path = doc.paths.len().saturating_sub(path_ordinals.len());
     if let Some(opened) = doc.paths.get_mut(first_path..) {
-        crate::path_symmetry_map::apply(global, &path_ordinals, opened);
+        // An undecoded path could share the clipping path's legacy name.
+        let clipping = doc.clipping_path.as_mut().filter(|_| opened.len() == saved_paths);
+        crate::path_symmetry_map::apply(global, &path_ordinals, opened, clipping);
     }
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
     // A 16/32-bit file whose layer block can't be parsed would otherwise open as a flattened
