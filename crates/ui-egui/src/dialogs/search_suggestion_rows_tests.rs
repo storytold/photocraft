@@ -30,7 +30,11 @@ fn rows(query: &str) -> Vec<(String, Option<String>)> {
 
 #[test]
 fn a_query_lists_up_to_four_commands_and_tools_and_the_first_says_what_enter_does() {
-    let levels = [("Levels… Adjustments".to_owned(), Some("Open".to_owned())), ("Levels… New Adjustment Layer".to_owned(), None), ("levels - see all results".to_owned(), None)];
+    let levels = [
+        ("Levels… Adjustments".to_owned(), Some("Open".to_owned())),
+        ("Levels… New Adjustment Layer".to_owned(), None),
+        ("levels - see all results".to_owned(), None),
+    ];
     assert_eq!(rows("levels"), levels);
 
     let blur = rows("blur");

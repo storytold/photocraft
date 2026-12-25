@@ -14,7 +14,7 @@ use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::shell::ShellRegion;
-use craft::ui::style::TypeRole;
+use craft::ui::style::{TypeRole, Variant};
 use egui::Rect;
 use serde_json::json;
 
