@@ -787,6 +787,35 @@ fn txt2_hyphenation(p: &ParagraphStyle) -> [(&'static str, E); 7] {
     ]
 }
 
+/// The `Txt2` block `previous` without the hyphenation settings (`/9` to `/15`) of its paragraph
+/// runs, for a save whose [`build_txt2_at`] was refused. The block is kept for what else it holds,
+/// but it can no longer say the paragraphs' settings: it holds the last save's, and a reopen
+/// that trusts a block whose text matches would put them over the newer ones in EngineData, on
+/// every layer. Without the keys EngineData's values stand (capitalized words, which only `Txt2`
+/// holds, fall back to off). A block that doesn't parse, or has none of the keys, comes back as it
+/// is, byte for byte.
+pub fn without_txt2_hyphenation(previous: &[u8]) -> Vec<u8> {
+    let Some(mut outer) = parse_txt2(previous) else { return previous.to_vec() };
+    let keys = txt2_hyphenation(&ParagraphStyle::default()).map(|(key, _)| key);
+    let mut changed = false;
+    if let Some(E::Array(objects)) = outer.get_mut("1").and_then(|v| v.get_mut("1")) {
+        for object in objects {
+            let Some(E::Array(runs)) = object.get_mut("0").and_then(|m| m.get_mut("5")).and_then(|r| r.get_mut("0")) else { continue };
+            for run in runs {
+                if let Some(E::Dict(props)) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("5")) {
+                    let before = props.len();
+                    props.retain(|(key, _)| !keys.contains(&key.as_str()));
+                    changed |= props.len() != before;
+                }
+            }
+        }
+    }
+    match outer {
+        E::Dict(items) if changed => ed::write_bare(&items),
+        _ => previous.to_vec(),
+    }
+}
+
 /// Sets the paragraph runs of the `Txt2` text model `model` (`/5 /0`, see
 /// `import::apply_txt2_hyphenation`) to `layer`'s hyphenation settings. The reference reads them
 /// from here when a file has the block. A run that already says them is left as it is; a key its
@@ -949,8 +978,8 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
 /// is kept, and a block whose content comes out unchanged is returned byte for byte (#2374:
 /// Photoshop refused files whose `Txt2` an unedited save had stripped).
 pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<u8> {
-    // A refused restyle keeps the file's block as it was.
-    build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| previous.map(<[u8]>::to_vec).unwrap_or_default())
+    // A refused rebuild keeps the file's block, without the hyphenation settings it can no longer vouch for.
+    build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| previous.map(without_txt2_hyphenation).unwrap_or_default())
 }
 
 /// [`build_txt2`] for a document of `dpi` (the style runs of new and edited objects carry sizes
@@ -1793,5 +1822,30 @@ mod copy_budget_tests {
 
         let mut model = model_with_one_run(|props, _| props.extend((0..9000).map(|i| (format!("k{i}"), E::String("x".repeat(4000))))));
         assert_eq!(set_txt2_hyphenation(&mut model, &layer), Err(super::Txt2Error::HyphenationRunTooLarge));
+    }
+
+    /// The block kept for a refused rebuild says no paragraph hyphenation settings, so a reopen
+    /// takes EngineData's; the rest of the block (other paragraph keys, other objects) stays.
+    #[test]
+    fn a_kept_block_drops_only_its_hyphenation_settings() {
+        let layer = two_paragraphs();
+        let block = super::build_txt2(&[(0, &layer)], None);
+        let paragraph_keys = |block: &[u8]| {
+            let parsed = super::parse_txt2(block).unwrap();
+            let runs = parsed.path(&["1", "1"]).and_then(E::as_array).and_then(|o| o[0].path(&["0", "5", "0"])).and_then(E::as_array).unwrap().to_vec();
+            runs.iter()
+                .map(|r| match r.path(&["0", "0", "5"]) {
+                    Some(E::Dict(props)) => props.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(paragraph_keys(&block).iter().all(|keys| keys.iter().any(|k| k == "13")));
+        let kept = super::without_txt2_hyphenation(&block);
+        assert!(paragraph_keys(&kept).iter().all(|keys| !keys.iter().any(|k| ["9", "10", "11", "12", "13", "14", "15"].contains(&k.as_str()))));
+        assert!(super::parse_txt2(&kept).is_some());
+        // A block with none of them, or one that is no block, is returned as it is.
+        assert_eq!(super::without_txt2_hyphenation(&kept), kept);
+        assert_eq!(super::without_txt2_hyphenation(b"not a block"), b"not a block");
     }
 }

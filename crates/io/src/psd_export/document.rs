@@ -217,12 +217,15 @@ fn export_supported_document(
     // as Photopea reject it (#3514). Keep the block when the file had one (round-trip its pen
     // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
     // Txt2-only features (#10308).
-    // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
-    // was, and the export says so.
+    // A rebuild is refused when a restyle would lose a style's fill colour, or a paragraph run is
+    // too large to give each of its paragraphs its hyphenation settings: the file's own block
+    // stays, and the export says so. It keeps no paragraph hyphenation settings, though: the
+    // block holds the last save's, and a reopen trusts a block whose text matches over
+    // EngineData, which has the current ones.
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
         photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi).unwrap_or_else(|e| {
             ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
-            previous.clone().unwrap_or_default()
+            previous.as_deref().map(photocraft_text::psd::without_txt2_hyphenation).unwrap_or_default()
         })
     });
     // Only add a names-only block to layered PSD/PSB saves with Maximize Compatibility on.
