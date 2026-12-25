@@ -870,13 +870,16 @@ impl BezierMesh {
     /// Normalised `(s, t)` whose surface point is nearest `p` (coarse search, then Newton
     /// steps on the patch). Used to place split lines where the user clicks.
     pub fn param_at(&self, p: [f64; 2]) -> (f64, f64) {
+        let distance2 = |s, t| {
+            let q = self.eval(s, t);
+            (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)
+        };
         let n = 48;
         let mut best = (0.5, 0.5, f64::MAX);
         for j in 0..=n {
             for i in 0..=n {
                 let (s, t) = (i as f64 / n as f64, j as f64 / n as f64);
-                let q = self.eval(s, t);
-                let d = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+                let d = distance2(s, t);
                 if d < best.2 {
                     best = (s, t, d);
                 }
@@ -899,12 +902,25 @@ impl BezierMesh {
             let (ex, ey) = (p[0] - q[0], p[1] - q[1]);
             let u = s + (d * ex - b * ey) / det;
             let v = t + (a * ey - c * ex) / det;
-            // Clamping a step across a sloping edge loses motion along that edge.
-            // Project the overshoot onto the edge tangent in document space.
-            let (du, dv) = (u - u.clamp(0.0, 1.0), v - v.clamp(0.0, 1.0));
-            let dot = a * b + c * d;
-            s = (u + dv * (dot / (a * a + c * c))).clamp(0.0, 1.0);
-            t = (v + du * (dot / (b * b + d * d))).clamp(0.0, 1.0);
+            let previous = (s, t);
+            s = u.clamp(0.0, 1.0);
+            t = v.clamp(0.0, 1.0);
+            if s != u || t != v {
+                // Project the overshoot onto the edge tangent in document space.
+                // On a curved edge this linear approximation can overshoot, so
+                // only use it if it beats both the current point and the clamp.
+                let dot = a * b + c * d;
+                let ps = (u + (v - t) * (dot / (a * a + c * c))).clamp(0.0, 1.0);
+                let pt = (v + (u - s) * (dot / (b * b + d * d))).clamp(0.0, 1.0);
+                let projected = distance2(ps, pt);
+                let clamped = distance2(s, t);
+                if projected < clamped {
+                    (s, t) = (ps, pt);
+                }
+                if projected.min(clamped) >= ex * ex + ey * ey {
+                    return previous;
+                }
+            }
         }
         (s, t)
     }

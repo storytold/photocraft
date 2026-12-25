@@ -748,6 +748,20 @@ fn outside_click_projects_onto_the_sloping_mesh_edge() {
 }
 
 #[test]
+fn outside_click_stays_at_the_nearest_point_on_a_bowed_edge() {
+    let mut mesh = BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 1, 1);
+    // The left edge has x = 240 * (t - 0.5)^2, y = 120 * t.
+    // Its midpoint is both the leftmost point and level with the click.
+    for (row, offset) in mesh.points.as_chunks_mut::<4>().0.iter_mut().zip([60.0, -20.0, -20.0, 60.0]) {
+        for point in row {
+            point[0] += offset;
+        }
+    }
+    let (s, t) = mesh.param_at([-120.0, 60.0]);
+    assert!(s.abs() < 1e-7 && (t - 0.5).abs() < 1e-7, "expected the edge midpoint, got ({s}, {t})");
+}
+
+#[test]
 fn clicked_split_near_edge_does_not_snap_to_boundary() {
     let mut mesh = BezierMesh::identity(B, 2, 2);
     let (u, v) = mesh.param_at(mesh.eval(0.99, 0.99));
