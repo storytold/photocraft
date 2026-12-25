@@ -155,16 +155,19 @@ fn a_linked_ratio_that_cannot_fit_the_range_still_takes_an_edit() {
     }
 }
 
-/// The link shown off for such a ratio can still be turned on: the values come into the range with it.
+/// The link of such a ratio can be turned on, whether the slot was stored with it on (and it shows off) or off: the values
+/// come into the range with it.
 #[test]
 fn the_link_of_a_ratio_that_cannot_fit_can_be_turned_on() {
-    let mut h = panel(true);
-    h.state_mut().session.presets_mut().clone.slots[0].scale = [800.0, 1.0];
-    h.run_steps(4);
-    h.get_by_label("Maintain aspect ratio").click();
-    h.run_steps(4);
-    let slot = h.state().session.presets().clone.active().clone();
-    assert_eq!((slot.scale, slot.linked), ([400.0, 1.0], true));
+    for linked in [true, false] {
+        let mut h = panel(linked);
+        h.state_mut().session.presets_mut().clone.slots[0].scale = [800.0, 1.0];
+        h.run_steps(4);
+        h.get_by_label("Maintain aspect ratio").click();
+        h.run_steps(4);
+        let slot = h.state().session.presets().clone.active().clone();
+        assert_eq!((slot.scale, slot.linked), ([400.0, 1.0], true), "stored with the link {linked}");
+    }
 }
 
 /// A stroke that names its own scale is not held to the panel's range.

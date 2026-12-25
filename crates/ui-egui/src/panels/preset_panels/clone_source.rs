@@ -105,11 +105,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         // The W/H chain: with it on, a new W or H scales the other by the same factor.
         let mut size = Mixed::each([Some(slot.scale[0]), Some(slot.scale[1])]);
-        // A slot from before the range can hold a linked ratio that no pair inside it keeps, such as 800:1. The link is
-        // shown off for it, and an edit of W or H turns it off: following that ratio, typing would change nothing.
+        // A slot from before the range can hold a ratio that no pair inside it keeps, such as 800:1. A link is shown off
+        // for it, and an edit of W or H turns it off: following that ratio, typing would change nothing.
         let [w, h] = slot.scale;
-        let unkeepable = slot.linked && !(w / h > 0.0 && (w / h).max(h / w) <= 400.0);
-        let shown_linked = slot.linked && !unkeepable;
+        let keepable = w / h > 0.0 && (w / h).max(h / w) <= 400.0;
+        let shown_linked = slot.linked && keepable;
         let mut linked = shown_linked;
         let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(1.0..=400.0).decimals(1).show(ui);
         if let Some(new) = out.edit.events.landed() {
@@ -119,14 +119,17 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             } else if let Some(h) = new[1].same().copied().flatten().filter(|h| (h - slot.scale[1]).abs() > 1e-9) {
                 set = Some((json!({"height": h}), gesture));
             }
-            if unkeepable && let Some((params, _)) = &mut set {
+            if slot.linked
+                && !keepable
+                && let Some((params, _)) = &mut set
+            {
                 params["linked"] = json!(false);
             }
         }
         if let Some(&now) = out.link.landed().filter(|&&now| now != shown_linked) {
             let mut params = json!({"linked": now});
-            // Turned on where it was shown off: both values come into the range, so that the link can be kept.
-            if now && unkeepable {
+            // Turned on for such a ratio: both values come into the range, so that the link can be kept.
+            if now && !keepable {
                 params["width"] = json!(w.clamp(1.0, 400.0));
                 params["height"] = json!(h.clamp(1.0, 400.0));
             }
