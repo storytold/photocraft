@@ -254,6 +254,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = smart_blur_depth_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -609,6 +612,21 @@ fn makes_selection(params: &Value) -> bool {
     params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
         edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
     })
+}
+
+/// Limit new Smart Blur edits on layer pixels. Masks and alpha channels keep their own targets.
+fn smart_blur_depth_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    use photocraft_color::SampleType;
+    const SMART: &str = "filter.blur.smartBlur";
+    if !matches!(id, SMART | "filter.lastFilter") || channel_cmds::target_of(params) != channel_cmds::Target::Pixels {
+        return None;
+    }
+    let reason = match s.active()?.doc.depth {
+        SampleType::U8 => return None,
+        SampleType::U16 => "not available in 16-bit documents",
+        SampleType::F32 => "not available in 32-bit documents",
+    };
+    (id == SMART || crate::filters::repeat_last_filter(s, id, params)?.0 == SMART).then_some(reason)
 }
 
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its

@@ -298,6 +298,10 @@ fn strict_extended_filters_keep_defaults_targets_history_and_last_filter() {
     for depth in [8, 16, 32] {
         for id in STRICT_EXTENDED {
             let mut s = session(depth);
+            if id == "filter.blur.smartBlur" && depth != 8 {
+                assert!(!s.is_enabled(id));
+                continue;
+            }
             let layer = s.active().unwrap().active_layer.unwrap();
             for params in [Value::Null, json!({}), json!({"layer":layer.0,"target":"pixels","coalesce":"extended"})] {
                 let before = s.active().unwrap().doc.clone();
