@@ -229,6 +229,38 @@ fn waiting_remove_strokes_in_the_active_document_stay() {
     assert_eq!(app.session.active().map(|d| d.doc.id), Some(second));
 }
 
+/// The Notes bar reloads over an Author typed and not committed once another document is active.
+#[test]
+fn a_notes_author_draft_in_the_active_document_stays() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for _ in 0..2 {
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    }
+    app.session.set_active(0);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session.set_active(1);
+    app.run("notes.add", json!({"x": 20, "y": 20, "author": "Ann", "color": [1.0, 0.5, 0.75]})).unwrap();
+    let second = app.session.documents()[1].doc.id;
+    app.ui.tool = Tool::Note;
+    app.ui.analysis.note_selected = Some(0);
+    crate::analysis::show_note_options(&mut app, 0);
+    app.ui.analysis.note_author = "Draft".into();
+    testing::frame(&mut app);
+    assert_eq!(app.ui.analysis.note_author, "Draft", "the bar keeps the draft");
+
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "file.close", json!({"document": 0})).unwrap();
+    for _ in 0..3 {
+        testing::frame(&mut app);
+    }
+    give(&mut app, "cancel");
+    for _ in 0..3 {
+        testing::frame(&mut app);
+    }
+    assert_eq!(app.session.active().map(|d| d.doc.id), Some(second));
+    assert_eq!(app.ui.analysis.note_author, "Draft");
+}
+
 /// While the active document floats, the main window shows another tab, and Don't Save gives that one back too.
 #[test]
 fn dont_save_gives_the_main_windows_tab_back_while_the_active_document_floats() {

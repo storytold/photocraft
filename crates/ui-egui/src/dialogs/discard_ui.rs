@@ -255,6 +255,8 @@ fn edit_open(app: &PhotocraftApp) -> bool {
         || app.canvas_tools.outline_fill.outline_open()
         // Remove strokes waiting for an answer: they are bound to their document and dropped when another one is shown.
         || crate::retouch_ui::bar::strokes_wait(app)
+        // An Author typed in the Notes bar and not committed: the bar reloads over it once another document is active.
+        || crate::analysis::author_draft_open(app)
         || crate::crop_ui::pending(app)
         || crate::perspective_crop_ui::pending(app)
 }

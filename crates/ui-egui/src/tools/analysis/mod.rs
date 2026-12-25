@@ -390,6 +390,13 @@ pub(crate) fn show_note_options(app: &mut PhotocraftApp, i: usize) {
     app.ui.analysis.note_shown = app.session.active().map(|d| (d.doc.id.0, i));
 }
 
+/// Whether the Note tool's bar holds an Author typed over the selected note's and not committed yet (see
+/// [`refresh_note_options`]). The bar reloads over it once another document is active.
+pub(crate) fn author_draft_open(app: &PhotocraftApp) -> bool {
+    let a = &app.ui.analysis;
+    app.ui.tool == Tool::Note && selected_note(app).is_some() && a.note_loaded.as_ref().is_some_and(|(loaded, _)| *loaded != a.note_author)
+}
+
 /// Brings the bar up to date with note `i` when its author or colour changed since the bar read them (undo, redo, a
 /// recorded action). An Author that differs from the one the bar loaded is a draft being typed and stays; an unchanged
 /// one takes the note's author.
