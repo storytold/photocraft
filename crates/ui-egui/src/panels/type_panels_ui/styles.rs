@@ -46,6 +46,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .current(cur_id, overridden)
         .target(has_target)
         .text_selected(text_selected)
+        .duplicate_none(true)
         .empty(tl!("No document"))
         .show(ui);
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
@@ -94,8 +95,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         }
         Some(TextStyleAction::Options(id)) => app.ui.type_panels.options = Some((paragraph, id as u32)),
         Some(TextStyleAction::DuplicateHighlighted) => {
-            // "No character style" (id 0) is never duplicated; the base paragraph style is.
-            for id in highlighted.iter().filter(|id| **id != 0 || paragraph) {
+            // "None" (character style 0) is duplicated too, as a style that sets nothing.
+            for id in &highlighted {
                 super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
             }
         }
@@ -121,6 +122,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     }
 }
 
+#[cfg(test)]
+#[path = "../../character_styles_duplicate_tests.rs"]
+mod character_styles_duplicate_tests;
 #[cfg(test)]
 #[path = "character_styles_edit_history_tests.rs"]
 mod character_styles_edit_history_tests;

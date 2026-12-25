@@ -61,7 +61,7 @@ fn character_style_lifecycle() {
     // Rename, duplicate, delete (text keeps its look).
     s.execute("type.characterStyle.rename", json!({"id": cs, "name": "Emphasis"})).unwrap();
     let d = s.execute("type.characterStyle.duplicate", json!({"id": cs})).unwrap();
-    assert_eq!(d["name"], "Emphasis copy");
+    assert_eq!(d["name"], "Emphasis  Copy 1");
     s.execute("type.characterStyle.delete", json!({"id": cs})).unwrap();
     let t = layer(&s, id);
     assert_eq!((run_at(&t, 7).size_pt, run_at(&t, 7).style_sheet), (40.0, None));

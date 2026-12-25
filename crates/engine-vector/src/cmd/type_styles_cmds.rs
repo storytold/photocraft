@@ -611,10 +611,23 @@ fn lookup_id(cmd: &str, st: &TextStyles, p: &Value, paragraph: bool, allow_defau
     Ok(id)
 }
 
+/// The name of the next copy of the character style `source`: "Heading  Copy 1", then "Heading  Copy 1  Copy 2" while
+/// that one is in the list, and so on. Each copy continues the name of the one before it.
+fn character_copy_name(st: &TextStyles, source: &str) -> String {
+    let taken: HashSet<&str> = st.character.iter().map(|d| d.name.as_str()).collect();
+    let mut name = format!("{source}  Copy 1");
+    let mut n = 1;
+    while taken.contains(name.as_str()) {
+        n += 1;
+        name.push_str(&format!("  Copy {n}"));
+    }
+    name
+}
+
 fn duplicate(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.duplicate" } else { "type.characterStyle.duplicate" };
     let mut st = styles(s)?;
-    let id = lookup_id(cmd, &st, p, paragraph, paragraph)?;
+    let id = lookup_id(cmd, &st, p, paragraph, true)?;
     let (new_id, name) = if paragraph {
         let src = st.para_style(id).cloned().unwrap_or_default();
         let name = format!("{} copy", src.name);
@@ -623,11 +636,12 @@ fn duplicate(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         st.paragraph.insert(pos, ParagraphStyleDef { id: nid, name: name.clone(), ..src });
         (nid, name)
     } else {
-        let src = st.char_style(id).cloned().unwrap_or_default();
-        let name = format!("{} copy", src.name);
+        // Id 0 is "None", whatever a stored style with that id says: its copy is a style that sets nothing.
+        let src = if id == 0 { None } else { st.char_style(id).cloned() };
+        let src = src.unwrap_or_else(|| CharacterStyleDef { name: ts::NO_CHARACTER_STYLE.into(), ..Default::default() });
+        let name = character_copy_name(&st, &src.name);
         let nid = st.next_char_id().ok_or_else(|| exhausted_id(false))?;
-        let pos = st.character.iter().position(|d| d.id == id).map_or(0, |i| i + 1);
-        st.character.insert(pos, CharacterStyleDef { id: nid, name: name.clone(), ..src });
+        st.character.push(CharacterStyleDef { id: nid, name: name.clone(), ..src });
         (nid, name)
     };
     if paragraph {
@@ -1074,3 +1088,6 @@ mod character_styles_list_history_tests;
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
 mod character_style_set_features_tests;
+#[cfg(test)]
+#[path = "../character_styles_duplicate_tests.rs"]
+mod character_styles_duplicate_tests;
