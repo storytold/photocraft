@@ -436,7 +436,29 @@ pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because th
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
-    matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
+    matches!(
+        id,
+        "filter.blur.radialBlur"
+            | "filter.blur.smartBlur"
+            | "filter.distort.pinch"
+            | "filter.distort.ripple"
+            | "filter.distort.spherize"
+            | "filter.distort.twirl"
+            | "filter.distort.wave"
+            | "filter.distort.zigZag"
+            | "filter.noise.median"
+            | "filter.noise.reduceNoise"
+            | "filter.other.hsbHsl"
+            | "filter.pixelate.crystallize"
+            | "filter.pixelate.mezzotint"
+            | "filter.pixelate.pointillize"
+            | "filter.render.differenceClouds"
+            | "filter.render.lensFlare"
+            | "filter.sharpen.unsharpMask"
+            | "filter.stylize.tiles"
+            | "filter.stylize.wind"
+            | "filter.video.ntscColors"
+    )
 }
 
 /// Check the resolved pixel target before editing (#27719, #31760). Masks, channels and
