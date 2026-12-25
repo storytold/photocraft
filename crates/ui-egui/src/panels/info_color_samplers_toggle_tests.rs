@@ -111,8 +111,12 @@ fn sampler_mark(shape: &Shape, at: Pos2) -> bool {
 }
 
 fn shows_marker(h: &AppHarness) -> bool {
+    shows_marker_at(h, POINT)
+}
+
+fn shows_marker_at(h: &AppHarness, point: [f64; 2]) -> bool {
     // The engine stores the pixel centre, but the shared ColorSamplers collection uses the pixel index to paint.
-    let at = to_screen(h.state(), POINT.map(f64::floor));
+    let at = to_screen(h.state(), point.map(f64::floor));
     h.output().shapes.iter().any(|clipped| clipped.clip_rect.contains(at) && sampler_mark(&clipped.shape, at))
 }
 
@@ -179,6 +183,45 @@ fn a_color_sampler_click_while_hidden_shows_the_samplers_again() {
     assert!(!h.state().ui.analysis.hide_color_samplers, "a successful add shows Color Samplers again");
     assert!(shows_marker(&h));
     assert_eq!(sampler_rows(h.state_mut()).len(), 1);
+}
+
+/// #33281: with View › Extras off a placed sampler shows the marks again, in its document only and without the other
+/// extras, until Extras is next turned off.
+#[test]
+fn a_color_sampler_click_with_extras_off_shows_only_the_markers() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app();
+    add_document(&mut app);
+    add_sampler(&mut app);
+    add_document(&mut app);
+    let earlier = [50.5, 40.5];
+    app.run("view.colorSamplers.add", json!({"x": earlier[0], "y": earlier[1]})).unwrap();
+    app.ui.tool = crate::state::Tool::ColorSampler;
+    let mut h = app_harness(app);
+    let extras = |h: &mut AppHarness| {
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "view.extras", json!({})).unwrap();
+        h.run_steps(4);
+    };
+    extras(&mut h);
+    assert!(!shows_marker_at(&h, earlier));
+
+    let at = to_screen(h.state(), POINT);
+    click(&mut h, at);
+    assert_eq!(h.state().session.active().unwrap().color_samplers, vec![earlier, POINT]);
+    assert!(shows_marker(&h) && shows_marker_at(&h, earlier), "the placed sampler and the earlier one show");
+    assert!(!h.state().ui.view.extras, "Extras and what else it hides stay off");
+
+    assert!(h.state_mut().session.set_active(0));
+    h.run_steps(4);
+    assert!(!shows_marker(&h), "the other document's marks stay hidden");
+    assert!(h.state_mut().session.set_active(1));
+    h.run_steps(4);
+    assert!(shows_marker(&h));
+
+    extras(&mut h);
+    extras(&mut h);
+    assert!(!shows_marker(&h), "the next Extras off hides them again");
 }
 
 #[test]

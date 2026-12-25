@@ -843,6 +843,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             if was && !on {
                 app.ui.document_show.extras_turned_off();
             }
+            if !on {
+                app.ui.analysis.samplers_over_extras.clear();
+            }
             Ok(json!(on))
         }
         "view.flipHorizontal" => {
