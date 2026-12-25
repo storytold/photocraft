@@ -1,6 +1,8 @@
-use super::paths::{join, sanitize, stem, write_file};
+use super::paths::{extension, join, sanitize, stem, write_file};
 use super::save::{SaveOpts, encode};
-use super::{ColorMode, Document, EngineError, Layer, LayerContent, LayerId, Rect, Result, Session, Surface, Value, from_rgba_into, json, str_param};
+use super::{
+    ColorMode, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, from_rgba_into, json, str_param,
+};
 
 #[cfg(test)]
 #[path = "layers_to_files_index_tests.rs"]
@@ -13,6 +15,10 @@ mod layers_to_files_destination_tests;
 #[cfg(test)]
 #[path = "layers_to_files_tif_tests.rs"]
 mod layers_to_files_tif_tests;
+
+#[cfg(test)]
+#[path = "export_channels_tests.rs"]
+mod export_channels_tests;
 
 // ---------- Export ----------
 
@@ -186,6 +192,168 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
         report.files.push(name);
     }
     Ok(report)
+}
+
+/// Whether `format` (a bare lower-case extension) is a raster image format the channel export can
+/// write: a codec PhotoCraft writes, never a layered project or another document format (#23913 review).
+fn is_layer_export_image_format(format: &str) -> bool {
+    photocraft_formats::from_extension(format)
+        .is_some_and(|f| f.raster_codec().is_some() && f.capabilities().write == photocraft_formats::Availability::Available)
+}
+
+/// The image format a layer channel export to `path` writes: `format` when given (it must name the
+/// same format as the path's extension), otherwise the extension of `path`, else `png`. The file's
+/// name and its bytes always agree (#23913 review).
+pub fn layer_channel_format(path: &str, format: Option<&str>) -> Result<String> {
+    let cmd = "layer.exportChannel";
+    let from_format = format
+        .map(|raw| bare_format(raw).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() }))
+        .transpose()?;
+    let from_path = extension(path);
+    // A layered project or document destination is refused before any encoding, with the
+    // wording the writers use, whatever the bytes would be.
+    if from_format.is_none()
+        && let Some(ext) = from_path.as_deref()
+        && super::paths::document_path(&format!("layer.{ext}"))
+    {
+        return Err(EngineError::BadParams {
+            cmd: cmd.into(),
+            msg: format!("`{path}` is a layered project or document file; export the channel to an image file instead"),
+        });
+    }
+    match (from_format, from_path) {
+        (Some(f), Some(ext))
+            if f != ext
+                && !(photocraft_formats::from_extension(&f).is_some()
+                    && photocraft_formats::from_extension(&f) == photocraft_formats::from_extension(&ext)) =>
+        {
+            Err(EngineError::BadParams {
+                cmd: cmd.into(),
+                msg: format!("`format` is `{f}` but `path` ends in `.{ext}`; give a path with the same extension or omit `format`"),
+            })
+        }
+        (Some(f), _) => Ok(f),
+        (None, Some(ext)) => Ok(ext),
+        (None, None) => Ok("png".into()),
+    }
+}
+
+/// Export one layer's own channel as a single file, streamed to `write` as one filename (its
+/// extension is the format) plus bytes: `kind: "pixels"` (the default) writes the layer's raw
+/// pixels with its mask, vector mask, effects, opacity and blend stripped — the layer alone,
+/// at its place on the canvas; `kind: "mask"` writes the mask surface's own grayscale values
+/// (density not applied) over the whole canvas, the surface's default filling the untouched
+/// area. A group has no pixels of its own but its mask exports like any layer's. The file is
+/// always a raster image: a layered or document format is refused (#23913). Automation writes
+/// exactly these bytes beneath its write root.
+pub fn export_layer_channels_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<Vec<String>> {
+    let cmd = "layer.exportChannel";
+    let layer_id =
+        p.get("layer").and_then(Value::as_u64).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`layer` (a layer id) is required".into() })?;
+    let kind = match p.get("kind") {
+        None => "pixels",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`kind` must be \"pixels\" or \"mask\"".into() }),
+    };
+    if kind != "pixels" && kind != "mask" {
+        return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`kind` must be \"pixels\" or \"mask\"".into() });
+    }
+    let raw_format = match p.get("format") {
+        None => "png",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() }),
+    };
+    let format =
+        bare_format(raw_format).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() })?;
+    if !is_layer_export_image_format(&format) {
+        return Err(EngineError::BadParams {
+            cmd: cmd.into(),
+            msg: format!("`format` must be an image format PhotoCraft writes, such as png or jpg (got {format})"),
+        });
+    }
+    let _authorization = crate::jobs::render_authorization_scope(s.authorize);
+    let save = SaveOpts::from_params(s, p, cmd)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let target = d.doc.layer(LayerId(layer_id)).ok_or_else(|| EngineError::Other(format!("no layer {layer_id}")))?.clone();
+    let mut one = (*d.doc).clone();
+    let name = format!("layer.{format}");
+    // The isolated layer exports its own pixels or mask only: the document's extra channels
+    // (alpha/spot, Quick Mask) must not become extra samples of a TIFF/PSD copy or make it matte
+    // the layer's own transparency over white, and the palette, duotone inks and recorded colour
+    // indices belong to the document's mode, not to the exported channel.
+    one.channels.clear();
+    one.quick_mask = None;
+    one.quick_mask_unselected = false;
+    one.color_indices = None;
+    one.color_table = None;
+    one.duotone = None;
+    if kind == "mask" {
+        let mask = target.mask.as_ref().ok_or_else(|| EngineError::Other(format!("layer {} has no mask", target.name)))?;
+        // The mask channel is grayscale in the document's depth, so an Indexed palette or
+        // Duotone inks are never applied to its values, and the mask surface is read a band of
+        // rows at a time into the new tiles: no full-canvas sample buffer is allocated.
+        one.mode = ColorMode::Grayscale;
+        one.icc_profile = None;
+        let fmt = PixelFormat::new(ColorMode::Grayscale, one.depth, true);
+        let canvas = one.bounds();
+        let surf = mask_export_surface(&mask.surface, fmt, canvas)?;
+        let mut only = Layer::new(target.name.clone(), LayerContent::Raster(surf));
+        only.id = target.id;
+        one.layers = vec![only].into();
+    } else {
+        if target.children().is_some() {
+            return Err(EngineError::Other("a group has no pixels of its own; export a layer inside it, or its mask with kind \"mask\"".into()));
+        }
+        if matches!(target.content, LayerContent::Adjustment(_)) {
+            return Err(EngineError::Other("adjustment layer has no pixels of its own".into()));
+        }
+        let mut only = target;
+        only.visible = true;
+        only.clipped = false;
+        only.blend = photocraft_color::BlendMode::Normal;
+        only.opacity = 1.0;
+        only.fill_opacity = 1.0;
+        only.excluded_channels = 0;
+        only.blend_if = photocraft_doc::BlendIf::default();
+        only.mask = None;
+        only.vector_mask = None;
+        only.effects = photocraft_doc::Effects::default();
+        one.layers = vec![only].into();
+        // The layer's pixels are stored expanded (RGB/Grayscale); exporting them as the document's
+        // Indexed, Bitmap or Duotone mode would apply its palette or inks to them instead.
+        one.mode = one.pixel_format().mode;
+    }
+    let (bytes, _warnings) = encode(&one, &name, save)?;
+    write(&name, &bytes)?;
+    Ok(vec![name])
+}
+
+/// The mask channel of `source` as a grayscale surface at the document's depth: only the tiles
+/// the mask actually holds are copied, one tile at a time, so a reveal-all mask or two distant
+/// tiles never materialise the canvas between them. The output surface lives until `encode`
+/// runs, so its tiles are charged to the memory gate before any is allocated (#23913 review).
+fn mask_export_surface(source: &Surface, fmt: PixelFormat, canvas: Rect) -> Result<Surface> {
+    let default_value = source.default_pixel().first().copied().unwrap_or(0.0);
+    let mut held: Vec<Rect> = source.tiles().map(|(coord, _)| coord.rect().intersect(&canvas)).filter(|r| !r.is_empty()).collect();
+    held.sort_by_key(|r| (r.y0, r.x0));
+    let need = photocraft_raster::stored_tiles_bytes(held.len() as u64, &fmt);
+    // A cap every target enforces (native included), then the web headroom probe: a dense mask
+    // whose output would be too big for a working set is refused before any tile is allocated.
+    crate::allocation::check_dense_bytes(need, "exporting the layer mask")?;
+    crate::memory_gate::ensure("export the layer mask", need)?;
+    let mut surf = Surface::with_default(fmt, &[default_value, 1.0]);
+    let bpp = fmt.bytes_per_pixel();
+    for area in held {
+        surf.try_write_rows_with(area, |y, x0, dst| {
+            let mut row = vec![0.0f32; dst.len() / bpp];
+            source.sample_row_strided(y, x0, 1, 0, &mut row);
+            for (v, out) in row.iter().zip(dst.chunks_exact_mut(bpp)) {
+                photocraft_raster::encode_pixel(&fmt, &[*v, 1.0], out);
+            }
+        })
+        .map_err(|e| crate::allocation::error("exporting the layer mask", &e.to_string()))?;
+    }
+    Ok(surf)
 }
 
 /// How deep [`plan_layer_exports`] follows groups before refusing the document.

@@ -753,6 +753,42 @@ impl PhotocraftApp {
             .filter(|st| st.doc.id != saver && st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::same_file(p, path)))
             .map(|st| (st.doc.id, st.doc.name.clone()))
             .collect();
+        self.detach_documents(others, path);
+    }
+
+    /// [`Self::detach_others_from_file`] for an automation write, where the written destination
+    /// is resolved from its request path and a document's stored path may use another spelling
+    /// of the same destination (relative to the write root, say): both are resolved before
+    /// comparing.
+    pub(crate) fn detach_others_from_destination(&mut self, target: &str, saver: DocId) {
+        let others: Vec<(DocId, String)> = self
+            .session
+            .documents()
+            .iter()
+            .filter(|st| st.doc.id != saver && st.path.as_deref().is_some_and(|p| self.same_write_destination(p, target)))
+            .map(|st| (st.doc.id, st.doc.name.clone()))
+            .collect();
+        self.detach_documents(others, target);
+    }
+
+    /// Where an automation write's request path lands on disk when the write authority
+    /// resolves relative paths beneath a root; the path itself without one.
+    fn resolve_write_path(&self, path: &str) -> String {
+        self.services.automation_write_location.as_ref().and_then(|locate| locate(path)).unwrap_or_else(|| path.to_string())
+    }
+
+    /// Whether `a` and `b` name the same destination in the automation writer's namespace: the
+    /// same spelling, the same resolved location (a relative request path and its on-disk
+    /// location), or the same file on disk.
+    fn same_write_destination(&self, a: &str, b: &str) -> bool {
+        if a == b {
+            return true;
+        }
+        let (ra, rb) = (self.resolve_write_path(a), self.resolve_write_path(b));
+        ra == rb || photocraft_engine::file_cmds::same_file(&ra, &rb) || photocraft_engine::file_cmds::same_file(a, b)
+    }
+
+    fn detach_documents(&mut self, others: Vec<(DocId, String)>, path: &str) {
         let mut detached = Vec::new();
         for (id, name) in others {
             let done = self.with_document(id, |app| {
@@ -1077,6 +1113,74 @@ impl PhotocraftApp {
         write(&target, &bytes)?;
         self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
+    }
+
+    /// Export one layer's own channel (`params`: `layer`, `kind`, `format`) to `path` through
+    /// the control session's capability-scoped writer: the bridge half of the automation
+    /// `layer_export` tool (#23913). The bytes come from the engine's export core, the same one
+    /// headless mode writes.
+    pub fn layer_export_automation(&mut self, path: &str, params: Value) -> Result<Value, String> {
+        let doc = self.session.active().ok_or("no document")?.doc.id;
+        // The file's bytes follow its name: the path's extension unless `format` names it, and the
+        // two must agree (#23913 review).
+        let mut params = params;
+        {
+            let format = match params.get("format") {
+                None => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err("`format` must be a string".into()),
+            };
+            let resolved = photocraft_engine::file_cmds::layer_channel_format(path, format).map_err(|e| e.to_string())?;
+            if let Some(object) = params.as_object_mut() {
+                object.insert("format".into(), json!(resolved));
+            }
+        }
+        // A pending Free Transform preview holds the layer's committed pixels at their old
+        // position: exporting now would write stale pixels. Refuse until it is committed or
+        // canceled (same rule as the other document exports).
+        if self.ui.transform.is_some() && self.transform_preview.as_ref().is_none_or(|pv| pv.doc.id == doc) {
+            return Err(if crate::transform_tool::committing(self).is_some() {
+                "Free Transform is still being applied; try again when it has finished.".into()
+            } else {
+                "Commit or cancel the transform first".into()
+            });
+        }
+        // Where the request path lands on disk: the workspace writer resolves relative paths
+        // beneath its write root, while a document's or save job's path may be either spelling.
+        let target = self.resolve_write_path(path);
+        // A background save still writing the same destination would replace this export when it
+        // ends; the save job's stored path is resolved through the same authority.
+        if self.jobs.saves.iter().any(|s| self.same_write_destination(&s.path, &target)) {
+            return Err("a save to this path is still running; try again when it finishes".into());
+        }
+        let mut captured: Option<Vec<u8>> = None;
+        photocraft_engine::file_cmds::export_layer_channels_with(&self.session, &params, |_name, bytes| {
+            captured = Some(bytes.to_vec());
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+        let bytes = captured.ok_or("the layer channel export wrote no file")?;
+        let write = self.services.automation_write_image.as_mut().ok_or("automation write authority is not configured")?;
+        write(path, &bytes).map_err(|e| e.to_string())?;
+        // The write replaced whatever file was at the destination: another tab bound to it no
+        // longer matches its file (detached and marked unsaved, as after any save over it), and
+        // the active document whose own file was replaced reads as unsaved, so closing it asks to
+        // save its layers. Only the file's bytes changed; the document itself was not saved.
+        self.detach_others_from_destination(&target, doc);
+        let stored = self.session.documents().iter().find(|st| st.doc.id == doc).and_then(|st| st.path.clone());
+        let own = stored.as_deref().is_some_and(|p| self.same_write_destination(p, &target));
+        if let Some(stored) = stored.filter(|_| own) {
+            if let Some(st) = self.session.document_mut(doc) {
+                // No revision ever equals this, so the document reads as unsaved.
+                st.saved_revision = u64::MAX;
+            }
+            // The stamp is keyed by the document's from-disk path: `changed_on_disk` compares
+            // that exact spelling, so stamping the resolved destination would never match it.
+            self.remember_stamp(doc, &stored);
+        }
+        // `path` is the file actually written; the engine's `layer.<format>` name is only the encoder's suggested
+        // file name. A client following `files[0]` must land on the written file.
+        Ok(json!({"path": path, "files": [path]}))
     }
 }
 

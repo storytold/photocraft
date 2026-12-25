@@ -1111,6 +1111,32 @@ mod tests {
         let doc = doc.as_ref().expect("the document was exported");
         assert_eq!(height(text_of(doc, id).unwrap()), 260.0, "the saved layer has the dragged box");
         assert!(app.type_box_preview.is_none());
+
+        // app.layerExport exports the layer as it is, which has to hold the dragged box too.
+        let exported: Rc<RefCell<Option<Vec<u8>>>> = Rc::default();
+        let e = exported.clone();
+        let services = crate::Services {
+            automation_write_image: Some(Box::new(move |_path: &str, bytes: &[u8]| {
+                *e.borrow_mut() = Some(bytes.to_vec());
+                Ok(())
+            })),
+            ..Default::default()
+        };
+        let (mut app, id) = app_with_box_and(services);
+        background(&mut app);
+        press(&mut app);
+        to(&mut app, 560.0);
+        assert_eq!(height(&session_layer(&app, id)), 180.0, "not applied yet");
+        let r = call(&mut app, "app.layerExport", json!({"layer": id.0, "path": "a.png"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let bytes = exported.borrow();
+        let doc = photocraft_io::import("a.png", bytes.as_ref().expect("the layer was exported")).expect("a PNG").document;
+        // The layer is exported as pixels: its box was applied before the layer was read.
+        assert_eq!(height(&session_layer(&app, id)), 260.0, "the dragged box was applied");
+        let exported_layer = &doc.layers[0];
+        let LayerContent::Raster(surface) = &exported_layer.content else { panic!("the exported layer is pixels") };
+        assert!(!surface.content_bounds().is_empty(), "the exported layer has the dragged box's pixels");
+        assert!(app.type_box_preview.is_none());
     }
 
     /// `window.nextDocument` switches documents: it must not leave a drag going, or the new

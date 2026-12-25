@@ -15,7 +15,8 @@
 //!   `doc.exportLayers {dir, format?, prefix?, visibleOnly?, quality?, index?}`,
 //!   `doc.exportDataSets {dir, format?, extension?, dataSets?, naming?, index?}`,
 //!   `doc.importDataSets {path, delimiter?, index?}` (#3216: the same treatment for the export
-//!   and CSV half of #2810), `doc.save {path?, format?, quality?, index?}`, `doc.inspect {index?}`,
+//!   and CSV half of #2810), `layer.exportChannel {layer, path, kind?, format?, index?}` (#23913),
+//!   `doc.save {path?, format?, quality?, index?}`, `doc.inspect {index?}`,
 //!   `doc.render {index?, maxSide?, path?}` (writes a PNG to `path`, else
 //!   returns it base64-encoded; adds `warnings` when a renderer fell back), `doc.select {index}`, `doc.close {index?}`
 //! - `batch {steps: [{command, params?, wait?} | {method, params?}], stopOnError?}`
@@ -53,6 +54,7 @@ pub const METHODS: &[&str] = &[
     "doc.exportLayers",
     "doc.exportDataSets",
     "doc.importDataSets",
+    "layer.exportChannel",
     "doc.inspect",
     "doc.render",
     "doc.select",
@@ -222,6 +224,12 @@ impl Headless {
                 opts.remove("index");
                 let opts = Value::Object(opts);
                 if method == "doc.exportLayers" { self.export_layers(index_of(&p)?, dir, &opts) } else { self.export_data_sets(index_of(&p)?, dir, &opts) }
+            }
+            "layer.exportChannel" => {
+                if p.get("path").and_then(Value::as_str).is_none() {
+                    return Err(bad("layer.exportChannel needs `path`"));
+                }
+                self.export_layer_channel(index_of(&p)?, &p)
             }
             "doc.importDataSets" => {
                 let path = str_of(&p, "path").ok_or_else(|| bad("doc.importDataSets needs `path`"))?;

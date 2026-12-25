@@ -403,6 +403,8 @@ pub type AutomationAuthorizeFn = fn(&str, &Value) -> photocraft_engine::Result<(
 pub struct AutomationServices {
     pub read: Option<AutomationReadFn>,
     pub write: Option<AutomationWriteFn>,
+    /// [`Services::automation_write_image`]: an image-only export's writer.
+    pub write_image: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
     /// Where a write of a path lands below the write root ([`Services::automation_write_location`]).
@@ -656,6 +658,9 @@ pub struct Services {
     pub automation_read: Option<AutomationReadFn>,
     pub automation_import: Option<AutomationImportFn>,
     pub automation_write: Option<AutomationWriteFn>,
+    /// Writes an exported image (one layer's channel): like [`Self::automation_write`], but an
+    /// existing layered project or other document file is refused rather than replaced (#23913).
+    pub automation_write_image: Option<AutomationWriteFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
     /// open is not listed there.
@@ -811,6 +816,7 @@ impl Services {
     pub fn set_automation(&mut self, a: AutomationServices) {
         self.automation_read = a.read;
         self.automation_write = a.write;
+        self.automation_write_image = a.write_image;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_locate = a.locate;
         self.automation_write_location = a.write_location;

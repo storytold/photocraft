@@ -39,6 +39,9 @@
 //!   Raises the window first (default) because occluded macOS windows stop rendering
 //! - `ui.focus`: bring the main window to the front
 //! - `app.open {path}` / `app.save {path}`: relative file I/O under the automation roots; reply with `warnings`
+//! - `app.layerExport {layer, path, kind?, format?}`: export one layer's raw pixels or mask channel
+//!   to an image file under the write root; the format follows the path's extension unless
+//!   `format` names it (the two must agree)
 //! - `app.quit`
 //! - `jobs.list` / `jobs.cancel {job?}`: background jobs (#210) with progress; cancel one (or all).
 //!   `engine.execute`, `ui.menu.invoke` and `ui.dialog.confirm` wait for a command that runs as a
@@ -147,6 +150,7 @@ mod tests;
 
 pub(super) const METHODS: &[&str] = &[
     "agents.settings",
+    "app.layerExport",
     "app.open",
     "app.quit",
     "app.save",

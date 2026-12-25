@@ -278,13 +278,29 @@ impl AuthorizedWorkspace {
     /// resolution and file creation relative to the held directory handle, so
     /// a non-existent final target is supported without ambient path access.
     pub fn write(&self, path: &str, bytes: &[u8]) -> Result<(), AutomationError> {
-        self.write_stream(path, &mut |w| w.write_all(bytes))
+        self.write_with_kind(path, bytes, WriteKind::Document)
+    }
+
+    /// [`Self::write`] for an export that changes raster images only, such as one layer's
+    /// channel (`layer.exportChannel`): an existing layered project file (PSD, PSB, `.pcraft`,
+    /// OpenRaster, PDF) is refused rather than replaced by image bytes, while an existing image
+    /// file is replaced as with [`Self::write`].
+    pub fn write_image(&self, path: &str, bytes: &[u8]) -> Result<(), AutomationError> {
+        self.write_with_kind(path, bytes, WriteKind::Image)
+    }
+
+    fn write_with_kind(&self, path: &str, bytes: &[u8], kind: WriteKind) -> Result<(), AutomationError> {
+        self.write_stream_with_kind(path, &mut |w| w.write_all(bytes), kind)
     }
 
     /// [`Self::write`] with the file's bytes produced by `write` straight into the temporary
     /// file (it may seek back to patch lengths), so a large PSD/PSB is never held in memory
     /// whole (#5333). The same refusals, the same atomic replace.
     pub fn write_stream(&self, path: &str, write: &mut photocraft_format::atomic::StreamWriter<'_>) -> Result<(), AutomationError> {
+        self.write_stream_with_kind(path, write, WriteKind::Document)
+    }
+
+    fn write_stream_with_kind(&self, path: &str, write: &mut photocraft_format::atomic::StreamWriter<'_>, kind: WriteKind) -> Result<(), AutomationError> {
         let relative = request_path(path, self.write.as_ref())?;
         let root = self.write.as_ref().ok_or_else(|| AutomationError::PathNotAuthorized(format!("{DENIED}: write authority is absent")))?;
         let leaf = relative.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -298,6 +314,27 @@ impl AuthorizedWorkspace {
         // Links are followed for this check; a dangling one falls through to the name rule.
         if exists && root.dir.metadata(&relative).is_ok_and(|m| !m.is_file()) {
             return Err(AutomationError::BadRequest(format!("automation write refused: `{path}` already exists and is not a regular file")));
+        }
+        // An image-only export never writes a layered project or another document format: the
+        // bytes it writes are a raster image, and the project holds layers and metadata that
+        // image cannot carry (#23913 review). A symlink at the target is refused too: replacing
+        // the entry would write through it to whatever it points at (a project, say).
+        if kind == WriteKind::Image {
+            if photocraft_engine::file_cmds::document_path(&leaf) {
+                return Err(AutomationError::BadRequest(format!(
+                    "automation write refused: `{path}` is a layered project or document file; export the channel to an image file instead"
+                )));
+            }
+            if exists && root.dir.symlink_metadata(&relative).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(AutomationError::BadRequest(format!(
+                    "automation write refused: `{path}` is a symbolic link; export the channel to a plain image file"
+                )));
+            }
+            if exists && holds_project_content(&root.dir, &relative) {
+                return Err(AutomationError::BadRequest(format!(
+                    "automation write refused: `{path}` holds a layered project or document; export the channel to an image file instead"
+                )));
+            }
         }
         if exists && !written_kind(&leaf) && (opened_kind(&leaf) || !holds_image(&root.dir, &relative)) {
             return Err(AutomationError::BadRequest(format!(
@@ -363,6 +400,14 @@ impl Drop for TempRemoval<'_> {
     }
 }
 
+/// What a write replaces: any file PhotoCraft writes (a document save), or only a raster image
+/// (a layer channel export, which must refuse to replace a layered project or other document).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    Document,
+    Image,
+}
+
 /// Whether `name`'s extension is one of the formats PhotoCraft saves or exports. Only the
 /// `photocraft_formats` entries with a raster codec count: that registry also names text and office
 /// files PhotoCraft only reads (`txt`, `md`, `csv`, `rtf`…), and notes must never be replaced
@@ -407,6 +452,35 @@ fn holds_image(dir: &Dir, relative: &Path) -> bool {
         format => format,
     };
     format.is_some_and(|format| format.extensions().iter().any(|ext| exported_codec(ext)))
+}
+
+/// Whether an existing file holds a layered project or another document format whatever its
+/// name: PSD/PSB/PSDT magic, a PDF header, or a ZIP archive that is a `.pcraft`/OpenRaster
+/// bundle (a zip too large to inspect is treated as one). An image-only export must not replace
+/// such a file even when it has no extension (#23913 review).
+fn holds_project_content(dir: &Dir, relative: &Path) -> bool {
+    let Ok(file) = dir.open(relative) else { return false };
+    let mut reader = BufReader::new(file);
+    let mut head = Vec::new();
+    if (&mut reader).take(64).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if photocraft_io::is_psd(&head) || head.starts_with(b"%PDF-") {
+        return true;
+    }
+    if head.starts_with(b"PK\x03\x04") {
+        const MAX_INSPECT: u64 = 64 << 20;
+        let Ok(meta) = dir.metadata(relative) else { return true };
+        if meta.len() > MAX_INSPECT {
+            return true;
+        }
+        let mut bytes = head;
+        if (&mut reader).take(MAX_INSPECT).read_to_end(&mut bytes).is_err() {
+            return true;
+        }
+        return photocraft_format::is_pcraft(&bytes) || bytes.windows(16).any(|w| w == b"image/openraster");
+    }
+    false
 }
 
 /// The format of a file that starts with a JPEG start-of-image marker: JPEG or JPEG-LS, by the

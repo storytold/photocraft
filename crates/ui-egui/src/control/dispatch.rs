@@ -1848,6 +1848,27 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             Ok(settings) => ok(settings),
             Err(e) => control_error(EngineError::Other(format!("agent settings: {e}"))),
         },
+        "app.layerExport" => match (str_param(p, "path"), p.get("layer").and_then(Value::as_u64)) {
+            (Some(path), Some(layer)) => {
+                let path = path.to_string();
+                let mut params = json!({"layer": layer});
+                for key in ["kind", "format"] {
+                    if let Some(v) = p.get(key) {
+                        if !v.is_string() {
+                            return Some(err(format!("`{key}` must be a string")));
+                        }
+                        params[key] = v.clone();
+                    }
+                }
+                run_waiting_command(app, wait_param(p), move |app| {
+                    // As `app.save`: a Type box drag in progress applies its box before the layer is read.
+                    crate::type_box_preview::end_drag(app);
+                    app.layer_export_automation(&path, params).map_err(EngineError::Other)
+                })
+            }
+            (None, _) => err("missing `path`"),
+            _ => err("missing `layer` (a layer id)"),
+        },
         "app.quit" => {
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

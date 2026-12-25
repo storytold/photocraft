@@ -3040,3 +3040,158 @@ fn the_unsaved_changes_prompt_is_listed_as_discard_and_answered_by_that_id() {
     crate::canvas::testing::frame(&mut app);
     assert!(app.session.documents().is_empty(), "Don't Save closed the document");
 }
+
+/// #23913 review: a layer export through the bridge writes one channel image, and a save still
+/// running to the same path is refused instead of racing it.
+#[test]
+fn layer_export_refuses_while_a_save_to_the_same_path_is_running() {
+    let (mut app, ctx) = app_with_document();
+    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    let doc = app.session.active().unwrap().doc.id;
+    let written: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    let record = written.clone();
+    app.services.automation_write_image = Some(Box::new(move |path: &str, _bytes: &[u8]| {
+        record.borrow_mut().push(path.to_string());
+        Ok(())
+    }));
+    crate::jobs_ui::test_running_save(&mut app, doc, "shared.png");
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "shared.png"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("still running"), "{r}");
+    assert!(written.borrow().is_empty(), "nothing was written while the save runs");
+    app.jobs.saves.clear();
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "shared.png"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(*written.borrow(), vec!["shared.png".to_string()]);
+}
+
+/// #23913 review: replacing the active document's own file with a channel export marks it
+/// unsaved (closing it must ask to save its layers), and another tab bound to that file is
+/// detached and marked unsaved; exporting elsewhere leaves saved state alone.
+#[test]
+fn layer_export_over_a_bound_file_marks_the_document_unsaved_and_detaches_others() {
+    let (mut app, _ctx) = app_with_document();
+    let active = app.session.active().unwrap().doc.id;
+    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    app.services.automation_write_image = Some(Box::new(|_path: &str, _bytes: &[u8]| Ok(())));
+    // A document opened from an image file: a channel export to that same file replaces it.
+    app.session.active_mut().unwrap().path = Some("shared.png".into());
+    // A second tab opened from the same file (clean, bound to it).
+    let other_doc = app.session.active().unwrap().doc.clone();
+    app.session.add_document((*other_doc).clone(), Some("shared.png".into()));
+    let other = app.session.active().unwrap().doc.id;
+    app.session.set_active(0);
+    assert_ne!(active, other);
+    assert!(!app.session.active().unwrap().is_dirty());
+
+    // Exporting to another file leaves both saved states and paths alone.
+    app.layer_export_automation("other.png", json!({"layer": layer})).unwrap();
+    assert!(!app.session.document_mut(active).unwrap().is_dirty(), "the document was not saved or changed");
+    assert_eq!(app.session.document_mut(other).unwrap().path.as_deref(), Some("shared.png"), "the other tab still has its file");
+
+    // Exporting over the bound file: the active document reads unsaved, the other tab is detached.
+    app.layer_export_automation("shared.png", json!({"layer": layer})).unwrap();
+    let st = app.session.document_mut(active).unwrap();
+    assert!(st.is_dirty(), "the active document must read unsaved after its file was replaced");
+    assert_eq!(st.path.as_deref(), Some("shared.png"), "it keeps the path for the next save prompt");
+    let other_st = app.session.document_mut(other).unwrap();
+    assert_eq!(other_st.path, None, "the other tab loses the file");
+    assert!(other_st.is_dirty(), "the other tab is marked unsaved");
+}
+
+/// #23913 review: a present non-string `kind`/`format` is refused by the bridge handler, and
+/// destination comparisons use the workspace writer's on-disk path, not the raw request path.
+#[test]
+fn layer_export_refuses_bad_param_types_and_compares_the_workspace_destination() {
+    let (mut app, ctx) = app_with_document();
+    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    let doc = app.session.active().unwrap().doc.id;
+    app.services.automation_write_image = Some(Box::new(|_path: &str, _bytes: &[u8]| Ok(())));
+    // Like the real workspace writer: relative request paths land under `/work`, absolute paths
+    // inside the root stay as spelled.
+    app.services.automation_write_location = Some(Box::new(|path: &str| Some(if path.starts_with('/') { path.to_string() } else { format!("/work/{path}") })));
+
+    for bad in [
+        json!({"layer": layer, "path": "bad.png", "kind": 5}),
+        json!({"layer": layer, "path": "bad.png", "kind": true}),
+        json!({"layer": layer, "path": "bad.png", "format": 5}),
+    ] {
+        let r = call(&mut app, &ctx, "app.layerExport", bad.clone());
+        assert_eq!(r["ok"], false, "{bad}: {r}");
+        assert!(r["error"].as_str().unwrap().contains("must be a string"), "{bad}: {r}");
+    }
+
+    // A stated format that disagrees with the path's extension is refused before encoding.
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "bad.png", "format": "jpg"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("ends in"), "{r}");
+
+    // A background save recorded with the raw relative request path is the same destination as
+    // the absolute export path under the write root.
+    crate::jobs_ui::test_running_save(&mut app, doc, "shared.png");
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "/work/shared.png"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("still running"), "{r}");
+    app.jobs.saves.clear();
+
+    // The active document bound to `/work/shared.png` reads unsaved when `shared.png` is written,
+    // and another tab bound to the relative spelling is detached too.
+    app.session.active_mut().unwrap().path = Some("/work/shared.png".into());
+    let other_doc = app.session.active().unwrap().doc.clone();
+    app.session.add_document((*other_doc).clone(), Some("shared.png".into()));
+    let other = app.session.active().unwrap().doc.id;
+    app.session.set_active(0);
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "shared.png"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(app.session.active().unwrap().is_dirty(), "the document bound to the written file reads unsaved");
+    let other_st = app.session.document_mut(other).unwrap();
+    assert_eq!(other_st.path, None, "the tab bound to the same destination is detached");
+    assert!(other_st.is_dirty(), "the detached tab is marked unsaved");
+}
+
+/// #23913 review: a document opened with a relative request path keeps that spelling; the export
+/// over its own file stamps it under the stored path, so a later external change is detected
+/// before Save.
+#[test]
+fn layer_export_stamps_the_document_under_its_stored_path() {
+    let (mut app, _ctx) = app_with_document();
+    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    let doc = app.session.active().unwrap().doc.id;
+    app.services.automation_write_image = Some(Box::new(|_path: &str, _bytes: &[u8]| Ok(())));
+    app.services.automation_write_location = Some(Box::new(|path: &str| Some(if path.starts_with('/') { path.to_string() } else { format!("/work/{path}") })));
+    let stamps: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, u64>>> = Default::default();
+    let map = stamps.clone();
+    app.services.file_stamp = Some(Box::new(move |path: &str| map.borrow().get(path).map(|&len| crate::FileStamp { len, modified: None })));
+    stamps.borrow_mut().insert("shared.png".into(), 10);
+    app.session.active_mut().unwrap().path = Some("shared.png".into());
+
+    app.layer_export_automation("shared.png", json!({"layer": layer})).unwrap();
+    assert!(app.session.active().unwrap().is_dirty());
+    // The stamp is keyed by the stored spelling: an external change is seen through it.
+    assert!(!app.changed_on_disk(doc, "shared.png"));
+    stamps.borrow_mut().insert("shared.png".into(), 99);
+    assert!(app.changed_on_disk(doc, "shared.png"), "the export recorded the stamp under the stored path");
+}
+
+/// #23913 review: a pending Free Transform preview exports nothing (the committed pixels are
+/// at their old position); once the transform is canceled the export runs.
+#[test]
+fn layer_export_refuses_while_a_transform_preview_is_open() {
+    let (mut app, ctx) = app_with_document();
+    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    let written: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    let record = written.clone();
+    app.services.automation_write_image = Some(Box::new(move |path: &str, _bytes: &[u8]| {
+        record.borrow_mut().push(path.to_string());
+        Ok(())
+    }));
+    crate::transform_tool::begin(&mut app, &ctx).expect("a transform starts");
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "out.png"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("Commit or cancel the transform"), "{r}");
+    assert!(written.borrow().is_empty(), "nothing was written while the transform preview is open");
+    crate::transform_tool::cancel(&mut app);
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "out.png"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(*written.borrow(), vec!["out.png".to_string()]);
+}

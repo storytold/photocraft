@@ -1854,6 +1854,7 @@ async fn convention_tool_hints_match_what_each_tool_does() {
         ("doc_select", (false, false, true)),
         ("doc_save", EDITS),
         ("doc_export", EDITS),
+        ("layer_export", EDITS),
         ("doc_close", EDITS),
         ("command_run", EDITS),
         ("command_batch", EDITS),

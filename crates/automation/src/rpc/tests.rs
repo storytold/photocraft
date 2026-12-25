@@ -714,6 +714,86 @@ fn doc_export_layers_writes_only_beneath_the_write_root() {
 }
 
 #[test]
+fn layer_export_channel_writes_raw_pixels_beneath_the_write_root() {
+    let base = std::env::temp_dir().join(format!("pc-layer-channel-{}", std::process::id()));
+    let root = base.join("workspace");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
+    h.handle("doc.new", json!({"width": 12, "height": 8, "background": "white", "name": "card"})).unwrap();
+    let badge = h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap()["layer"].clone();
+
+    // Raw pixels of the (empty, transparent) Badge layer, at the document's size.
+    let listed = h.handle("methods", Value::Null).unwrap();
+    assert!(listed.as_array().unwrap().iter().any(|m| m == "layer.exportChannel"), "clients discover the method through `methods`");
+    let exported = h.handle("layer.exportChannel", json!({"layer": badge, "path": "badge.png"})).unwrap();
+    assert_eq!(exported["path"], "badge.png", "{exported}");
+    assert_eq!(exported["files"], json!(["badge.png"]), "files names the file actually written, not the encoder's layer.png");
+    let bytes = std::fs::read(root.join("badge.png")).unwrap();
+    assert_eq!(photocraft_codecs::decode(&bytes).unwrap().dimensions(), (12, 8));
+
+    // A layer without a mask refuses the mask channel and writes nothing.
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "kind": "mask", "path": "badge-mask.png"})).unwrap_err().to_string();
+    assert!(refused.contains("has no mask"), "{refused}");
+    assert!(!root.join("badge-mask.png").exists());
+
+    // Outside the write root nothing is created.
+    let escaped = base.join("escaped.png");
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": "../escaped.png"})).unwrap_err().to_string();
+    assert!(refused.contains("parent traversal"), "{refused}");
+    assert!(!escaped.exists());
+
+    // An existing layered project is not replaced by the exported image; an image is replaced.
+    std::fs::write(root.join("project.pcraft"), b"project bytes").unwrap();
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": "project.pcraft"})).unwrap_err().to_string();
+    assert!(refused.contains("layered project or document file"), "{refused}");
+    assert_eq!(std::fs::read(root.join("project.pcraft")).unwrap(), b"project bytes");
+    std::fs::write(root.join("old.png"), b"old bytes").unwrap();
+    h.handle("layer.exportChannel", json!({"layer": badge, "path": "old.png"})).unwrap();
+    assert!(std::fs::read(root.join("old.png")).unwrap().starts_with(b"\x89PNG"), "an existing image is replaced");
+
+    // The path's extension picks the encoder: a .jpg destination holds JPEG bytes, not PNG.
+    h.handle("layer.exportChannel", json!({"layer": badge, "path": "shot.jpg"})).unwrap();
+    assert!(std::fs::read(root.join("shot.jpg")).unwrap().starts_with(b"\xff\xd8\xff"), "a .jpg path writes JPEG");
+    // A stated format that disagrees with the path is refused, and nothing is written.
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": "mismatch.png", "format": "jpg"})).unwrap_err().to_string();
+    assert!(refused.contains("disagree") || refused.contains("ends in"), "{refused}");
+    assert!(!root.join("mismatch.png").exists());
+    drop(h);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// #23913 review: a trusted-local export writes atomically and refuses to replace a layered project.
+#[test]
+fn trusted_local_layer_export_is_atomic_and_refuses_a_project() {
+    let base = std::env::temp_dir().join(format!("pc-layer-local-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let mut h = Headless::trusted_local();
+    h.handle("doc.new", json!({"width": 8, "height": 8, "background": "white", "name": "card"})).unwrap();
+    let badge = h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap()["layer"].clone();
+    let target = base.join("out/badge.png");
+    let r = h.handle("layer.exportChannel", json!({"layer": badge, "path": target.to_string_lossy()})).unwrap();
+    assert_eq!(r["files"], json!([target.to_string_lossy()]), "{r}");
+    assert!(target.is_file());
+    // No temporary file is left beside the written image.
+    assert!(std::fs::read_dir(target.parent().unwrap()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+    let project = base.join("project.pcraft");
+    std::fs::write(&project, b"project bytes").unwrap();
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": project.to_string_lossy()})).unwrap_err().to_string();
+    assert!(refused.contains("layered project or document file"), "{refused}");
+    assert_eq!(std::fs::read(&project).unwrap(), b"project bytes");
+    // A project without a document suffix is still refused, by its content.
+    let hidden = base.join("no-extension");
+    std::fs::write(&hidden, b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00").unwrap();
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": hidden.to_string_lossy()})).unwrap_err().to_string();
+    assert!(refused.contains("holds a layered project or document"), "{refused}");
+    assert_eq!(std::fs::read(&hidden).unwrap(), b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00");
+    drop(h);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn doc_export_data_sets_refuse_collisions_and_import_reads_the_root() {
     let base = std::env::temp_dir().join(format!("pc-doc-data-sets-{}", std::process::id()));
     let root = base.join("workspace");

@@ -390,6 +390,86 @@ impl Headless {
         })
     }
 
+    /// Export one layer's own channel (`kind: "pixels"` raw, mask/blend/effects stripped, or
+    /// `kind: "mask"` as grayscale) to `path`: beneath the write root in a workspace session,
+    /// as given in a trusted-local one (#23913). The bytes come from the engine's export core,
+    /// so headless and the app's bridge method write the same file. The format is the path's
+    /// extension unless `format` names it, and the two must agree.
+    pub fn export_layer_channel(&mut self, index: Option<usize>, params: &Value) -> Result<Value, AutomationError> {
+        let path = params
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| AutomationError::BadRequest("`path` is required".into()))?
+            .to_string();
+        // One format for the name and the bytes: the path's extension, the stated `format`, or png.
+        let mut params = params.clone();
+        {
+            let format = match params.get("format") {
+                None => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err(AutomationError::BadRequest("`format` must be a string".into())),
+            };
+            let resolved = file_cmds::layer_channel_format(&path, format)?;
+            if let Some(object) = params.as_object_mut() {
+                object.insert("format".into(), json!(resolved));
+            }
+        }
+        self.on_doc(index, |this| {
+            // Refuse before encoding when no write authority exists at all.
+            match &this.filesystem {
+                Filesystem::Workspace(_) | Filesystem::TrustedLocal => {}
+                Filesystem::Denied => {
+                    return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into()));
+                }
+            }
+            this.sync_jobs();
+            let mut captured: Option<Vec<u8>> = None;
+            file_cmds::export_layer_channels_with(&this.session, &params, |_name, bytes| {
+                captured = Some(bytes.to_vec());
+                Ok(())
+            })?;
+            let bytes = captured.ok_or_else(|| AutomationError::BadRequest("the layer channel export wrote no file".into()))?;
+            match &this.filesystem {
+                Filesystem::Workspace(workspace) => workspace.write_image(&path, &bytes)?,
+                Filesystem::TrustedLocal => {
+                    let target = std::path::Path::new(&path);
+                    // An image-only export must not write a project or document format, follow a
+                    // symlink to replace one, or replace a project under another name.
+                    if file_cmds::document_path(&path) {
+                        return Err(AutomationError::BadRequest(format!(
+                            "automation write refused: `{path}` is a layered project or document file; export the channel to an image file instead"
+                        )));
+                    }
+                    if target.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+                        return Err(AutomationError::BadRequest(format!(
+                            "automation write refused: `{path}` is a symbolic link; export the channel to a plain image file"
+                        )));
+                    }
+                    if target.is_file() && trusted_local_holds_project(target) {
+                        return Err(AutomationError::BadRequest(format!(
+                            "automation write refused: `{path}` holds a layered project or document; export the channel to an image file instead"
+                        )));
+                    }
+                    if let Some(parent) = target.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        std::fs::create_dir_all(parent).map_err(|e| AutomationError::Io(e.to_string()))?;
+                    }
+                    // Crash-safe and never following a link at the target: a failed write never
+                    // leaves a truncated previous file and a swapped-in link cannot redirect it.
+                    photocraft_format::atomic_write_no_follow(target, &bytes).map_err(|e| AutomationError::Io(e.to_string()))?;
+                }
+                Filesystem::Denied => {
+                    return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into()));
+                }
+            }
+            // `path` is the file actually written; the engine's `layer.<format>` name is only the encoder's
+            // suggested file name, and a client following `files[0]` must land on the written file.
+            Ok(json!({"path": path, "files": [path]}))
+        })
+    }
+
     /// Export each data set of a document as its own file (a layered PSD unless `format` names another) beneath the write root: the
     /// capability-scoped `file.export.dataSetsAsFiles` (#3216). As in the command, the whole
     /// batch is planned first and colliding names are refused before any file is written; the
@@ -771,6 +851,50 @@ impl Headless {
                 Err(error.into())
             }
         }
+    }
+}
+
+/// Whether an existing local file holds a layered project or another document format whatever
+/// its name: PSD/PSB/PSDT magic, a PDF header, or a ZIP archive that is a `.pcraft`/OpenRaster
+/// bundle (a zip too large to inspect is treated as one). An image-only export must not replace
+/// such a file even when it has no extension (#23913 review).
+fn trusted_local_holds_project(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const HEAD: u64 = 8 << 20;
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+    let mut head = Vec::new();
+    if (&mut file).take(HEAD).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if photocraft_io::is_psd(&head) || head.starts_with(b"%PDF-") {
+        return true;
+    }
+    if !head.starts_with(b"PK\x03\x04") {
+        return false;
+    }
+    // A zip whose central directory is past the read head is still a bundle candidate: the
+    // manifest or mimetype is small enough to live in the first bytes, which covers the bundles
+    // written here (manifest first) and re-zipped ones the writer puts first.
+    if photocraft_format::is_pcraft(&head) || head.windows(16).any(|w| w == b"image/openraster") {
+        return true;
+    }
+    // Contents can be stored past the head only in a zip with a directory of its own: read the
+    // whole file up to a bounded size to look for a bundle marker, else it is an ordinary zip.
+    if len <= HEAD {
+        return false;
+    }
+    let _ = file.seek(SeekFrom::Start(0));
+    let mut all = Vec::new();
+    match std::fs::metadata(path).map(|m| m.len()) {
+        Ok(n) if n <= 64 << 20 => {
+            if file.take(64 << 20).read_to_end(&mut all).is_err() {
+                return true;
+            }
+            photocraft_format::is_pcraft(&all) || all.windows(16).any(|w| w == b"image/openraster")
+        }
+        // Too large to inspect: treat as a document, refusing rather than risking a project.
+        _ => true,
     }
 }
 
