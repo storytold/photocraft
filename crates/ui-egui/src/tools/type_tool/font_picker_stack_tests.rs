@@ -114,10 +114,9 @@ fn scroll_properties_to(h: &mut Harness<'static, Box<PhotocraftApp>>, nth: usize
 /// Opens the `nth` family field, walks the list by key and picks the lead, on the Windows main-thread stack.
 fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
     on_main_thread_stack(format!("{lang}-{nth}"), move || {
-        // Only a build with no catalogs at all is English only; with them embedded, a missing language is a failure.
-        if lang != "en" && !crate::i18n::needs_catalogs() {
-            return;
-        }
+        // Only a build with no catalogs at all is English only: there the Arabic layer text still runs, under the English
+        // interface. With catalogs embedded, a missing language is a failure.
+        let lang = if lang != "en" && !crate::i18n::needs_catalogs() { "en" } else { lang };
         assert!(crate::i18n::Lang::from_code(lang).is_some(), "{lang}: the language's catalog is embedded in this build");
         let mut h = harness(lang, text);
         assert_eq!(crate::i18n::current().code(), lang, "the frame draws in {lang}");
@@ -148,7 +147,8 @@ fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
     });
 }
 
-/// Interface language and layer text: the layer's text feeds the list's samples and the canvas preview.
+/// Interface language and layer text: the layer's text feeds the list's samples and the canvas preview. In a build
+/// without catalogs the Arabic case runs under the English interface.
 const CASES: [(&str, &str); 2] = [("en", "Sample"), ("ar", "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}")];
 
 #[test]
