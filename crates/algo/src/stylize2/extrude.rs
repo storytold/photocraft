@@ -1,7 +1,7 @@
 //! Rasterize each swept block only where it can hit, in the original cell order.
 
-use super::{ExtrudeSpec, extrude_grid_origin, extrude_reach, read_px};
-use crate::fxutil::{MAXC, luma, ncol, subtractive, unpremul_px};
+use super::{ExtrudeSpec, extrude_grid_origin, extrude_reach, level_height, read_px};
+use crate::fxutil::{MAXC, ncol, subtractive, unpremul_px};
 use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, ExtrudeType};
@@ -133,7 +133,7 @@ impl BlockPass<'_> {
         }
         let col = self.cell_colour(clipped);
         let n = self.src.ch;
-        let h = if self.spec.level_based { luma(self.ctx, &col[..n]).clamp(0.0, 1.0) } else { hash01(cx, cy, 21, self.spec.seed) };
+        let h = if self.spec.level_based { level_height(self.ctx, &col[..n]) } else { hash01(cx, cy, 21, self.spec.seed) };
         if !h.is_finite() {
             return None;
         }
