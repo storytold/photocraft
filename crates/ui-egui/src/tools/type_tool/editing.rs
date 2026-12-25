@@ -187,6 +187,9 @@ pub(super) fn kern_pair(app: &mut PhotocraftApp, id: LayerId, caret: usize, by: 
 fn char_on(which: CharToggle, st: &photocraft_doc::text::CharStyle) -> bool {
     match which {
         CharToggle::AllCaps => st.caps == photocraft_doc::text::Caps::AllCaps,
+        CharToggle::SmallCaps => st.caps == photocraft_doc::text::Caps::SmallCaps,
+        CharToggle::Superscript => st.baseline == photocraft_doc::text::FontBaseline::Superscript,
+        CharToggle::Subscript => st.baseline == photocraft_doc::text::FontBaseline::Subscript,
         CharToggle::Underline => st.underline,
         CharToggle::FauxBold => st.faux_bold,
         CharToggle::FauxItalic => st.faux_italic,
@@ -199,6 +202,9 @@ fn char_on(which: CharToggle, st: &photocraft_doc::text::CharStyle) -> bool {
 fn char_param(which: CharToggle, on: bool) -> Option<(&'static str, serde_json::Value)> {
     Some(match which {
         CharToggle::AllCaps => ("caps", json!(if on { "all" } else { "normal" })),
+        CharToggle::SmallCaps => ("caps", json!(if on { "small" } else { "normal" })),
+        CharToggle::Superscript => ("baseline", json!(if on { "superscript" } else { "normal" })),
+        CharToggle::Subscript => ("baseline", json!(if on { "subscript" } else { "normal" })),
         CharToggle::Underline => ("underline", json!(on)),
         CharToggle::FauxBold => ("fauxBold", json!(on)),
         CharToggle::FauxItalic => ("fauxItalic", json!(on)),
@@ -253,8 +259,9 @@ fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut 
     }
 }
 
-/// ⇧⌘K/U/B/I/: flips a character style over the selection: off when every selected character
-/// already has it, else on.
+/// ⇧⌘K/H/U/B/I/, ⇧⌘+ and ⌥⇧⌘+: flips a character style over the selection: off when every selected
+/// character already has it, else on. All Caps and Small Caps replace each other, and so do Superscript
+/// and Subscript.
 pub(crate) fn toggle_char_style(app: &mut PhotocraftApp, which: CharToggle) {
     let Some(ed) = app.ui.text_edit.clone() else { return };
     let Some(range) = format_range(app, &ed) else { return };
@@ -1304,6 +1311,10 @@ mod indexed_commit_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "edit_caps_script_keys_tests.rs"]
+mod edit_caps_script_keys_tests;
 
 #[cfg(test)]
 #[path = "edit_session_one_state_tests.rs"]
