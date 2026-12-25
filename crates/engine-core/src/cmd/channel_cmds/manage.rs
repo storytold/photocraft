@@ -310,6 +310,10 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if to == i {
         return Ok(json!({ "channel": i }));
     }
+    // `edit` validates the view against the reordered channels before we can remap it, which would
+    // drop a joint alpha target that sits on a channel that is no longer at its old index.
+    // Keep the original indices, remap them, then validate.
+    let view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
     let before = view_before_step(s);
     s.edit("Rearrange Channels", |doc, _| {
         let c = doc.channels.remove(i);
@@ -317,8 +321,9 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
+        st.channel_view = view;
         st.channel_view.move_alpha(i, to, n);
-        touch(st);
+        fix_view_now(st);
     }
     keep_view_for_undo_and_redo(s, before, RedoView::MoveAlpha { from: i, to, n });
     Ok(json!({ "channel": to }))
