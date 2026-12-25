@@ -55,30 +55,33 @@ impl Fit {
 
 /// Swaps shared contents, keeping each instance's transform and filters, and re-renders.
 /// `fit` places the new contents against the frame they replace ([`Fit`]); the commands that only
-/// re-point at the *same* artwork pass `None`.
+/// re-point at the *same* artwork pass `None`. `alone` changes only the layer `p` names and gives it
+/// contents of its own, so the copies it shared contents with keep theirs, and so does an open
+/// contents editor for them (#26917).
 pub(super) fn set_source(
     s: &mut Session,
     p: &Value,
     label: &str,
     keep_psd: bool,
+    alone: bool,
     make: impl FnOnce(&Metadata, &SmartSource) -> Result<SmartSource>,
 ) -> Result<Value> {
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let new = make(&doc.metadata, &smart(doc, id)?.source)?;
-    set_shared_source(s, id, label, keep_psd, new, None)
+    set_shared_source(s, id, label, keep_psd, new, None, alone)
 }
 
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
-fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>) -> Result<Value> {
+fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
     // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
     // left on the replaced contents' box.
     let keep_placement = fit == Some(Fit::None);
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
-    let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
+    let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
-        let changed = instances(doc, contents_id);
+        let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
         for &instance in &changed {
             if !keep_psd {
@@ -92,6 +95,9 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
+            if alone {
+                sm.contents_id = SmartContentsId::fresh();
+            }
             if !keep_psd {
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
@@ -108,12 +114,23 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 super::rendering::refresh_or_fail_in(doc, instance, &ctx)?;
             }
         }
-        Ok((doc.id, contents_id, changed, warnings))
+        // Copies that still use the old contents id: only when `alone` left some behind.
+        let remaining = if alone { instances(doc, contents_id) } else { Vec::new() };
+        Ok((doc.id, contents_id, changed, remaining, warnings))
     })?;
-    // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
-    // document open, but the next Edit Contents opens the replacement source.
-    s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
-    s.smart_link_lineages.retain(|child, _| s.smart_links.iter().any(|l| l.child == *child));
+    if let Some(&keeper) = remaining.first() {
+        // The copies that kept the contents keep their open editor, so it can still save into
+        // them; it never reaches the layer that now has contents of its own. An editor opened
+        // from that layer is re-pointed at a copy that stayed.
+        for l in s.smart_links.iter_mut().filter(|l| l.parent == parent && l.contents_id == contents_id && l.layer == id) {
+            l.layer = keeper;
+        }
+    } else {
+        // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
+        // document open, but the next Edit Contents opens the replacement source.
+        s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
+        s.smart_link_lineages.retain(|child, _| s.smart_links.iter().any(|l| l.child == *child));
+    }
     clear_layer_source_scale(s, id);
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
@@ -332,7 +349,7 @@ fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4], units_on
     match w.style {
         WarpStyle::None => Some(Warp::none(box_new)),
         WarpStyle::Custom => match w.mesh.as_ref() {
-            Some(m) => Some(Warp::custom(m.map_points(|p| by(rebase, p)), rebased)),
+            Some(m) => Some(Warp::custom(m.map_points(|p| by(rebase, p)), rebased).with_corners(&w.corners)),
             None => Some(Warp { bounds: rebased, ..w.clone() }),
         },
         WarpStyle::Cylinder => crate::warp_cmds::cylinder_in_source(w, &affine_homography(rebase), rebased),
@@ -621,7 +638,7 @@ pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, byt
 pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
     super::lock_all(s, &replace_targets_of(s, id)?)?;
     decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit))
+    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit), false)
 }
 
 /// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its

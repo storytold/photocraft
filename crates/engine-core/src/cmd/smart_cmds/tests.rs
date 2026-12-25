@@ -1956,17 +1956,19 @@ fn embed_all_linked_clears_prior_lineage_scale_for_reopened_child() {
     s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
     s.execute("file.close", json!({})).unwrap();
 
-    // Convert to Linked -> Embed All Linked (re-embedding identical bytes) must start a fresh lineage,
-    // so reopening Edit Contents, undoing parent back to original 20x20, and saving preserves the 20x20 frame.
+    // Export -> Relink to File -> Embed All Linked (re-embedding identical bytes under the same
+    // contents_id) must start a fresh lineage, so reopening Edit Contents, undoing parent back to
+    // original 20x20, and saving preserves the 20x20 frame.
     let dir = tempfile::tempdir().unwrap();
     let link_path = dir.path().join("embed-all.pcraft");
-    s.execute("layer.smartObjects.convertToLinked", json!({"layer": id, "path": link_path.to_str().unwrap()})).unwrap();
+    s.execute("layer.smartObjects.exportContents", json!({"layer": id, "path": link_path.to_str().unwrap()})).unwrap();
+    s.execute("layer.smartObjects.relinkToFile", json!({"layer": id, "path": link_path.to_str().unwrap()})).unwrap();
     s.execute("layer.smartObjects.embedAllLinked", json!({})).unwrap();
     s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
     let child = s.active_index().unwrap();
     s.set_active(0);
     assert!(s.undo()); // Undo Embed All Linked
-    assert!(s.undo()); // Undo Convert to Linked
+    assert!(s.undo()); // Undo Relink to File
     assert!(s.undo()); // Undo Update Smart Objects -> original 20x20 placement
     assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(), before);
     s.set_active(child);
