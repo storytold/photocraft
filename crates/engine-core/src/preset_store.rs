@@ -26,7 +26,8 @@
 //! every command that changes the brush presets ([`PresetStoreExt::brush_presets_changed`](crate::preset_store::PresetStoreExt::brush_presets_changed)); only groups
 //! whose content changed are rewritten. Every write is atomic (temp file + rename) and bounded
 //! ([`MAX_GROUP_BYTES`], [`MAX_TIP_BYTES`], [`MAX_STORE_BYTES`]); corrupt or oversized files are
-//! skipped with a warning and left on disk, never a panic.
+//! skipped with a warning and left on disk, never a panic. While a file is skipped, no tip file is deleted: it may be
+//! the only place that still references a tip another group shares.
 //!
 //! A [`Session`] has no store by default, so headless CLI/MCP sessions and tests never write.
 //! The desktop app opens the store on a background thread ([`open`]) and attaches it with
@@ -1275,9 +1276,14 @@ impl PresetStore {
         if !pending {
             self.fresh_tips.clear();
         }
+        // A file that could not be read (written by a version that knows more tips, say) may hold the last reference to a
+        // tip a readable group shares, so nothing is deleted while one is left on disk: it works again once its file does.
         let used: HashSet<&String> = self.groups.values().flat_map(|g| g.tips.iter()).collect();
-        let unused: Vec<String> =
-            self.tips.keys().filter(|h| !used.contains(h) && !pending_tips.contains(*h) && !self.fresh_tips.contains(*h)).cloned().collect();
+        let unused: Vec<String> = if self.skipped.is_empty() {
+            self.tips.keys().filter(|h| !used.contains(h) && !pending_tips.contains(*h) && !self.fresh_tips.contains(*h)).cloned().collect()
+        } else {
+            Vec::new()
+        };
         for h in unused {
             match self.backend.remove(&tip_file(&h)) {
                 Ok(()) => {

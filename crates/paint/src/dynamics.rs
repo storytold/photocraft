@@ -1116,9 +1116,12 @@ impl DabBuilder {
         // The airbrush keeps painting where the bristles are.
         let at = tip.drag(*contact, pointer, diameter / 2.0).or(contact.filter(|_| s.timed))?;
         let (size, paint) = tip.touch(&s.point);
-        // A timed dab sits inside a segment whose distance dabs were laid first: where it touches
-        // is not the bristles' new place, or the contact would move back along the segment.
-        if !s.timed || contact.is_none() {
+        // A timed dab inside a segment sits behind the distance dabs laid first: where it touches is not the
+        // bristles' new place, or the contact would move back along the segment. One that carries the contact on
+        // along the travel (the segment's end) is.
+        let (sin, cos) = s.direction.sin_cos();
+        let onward = |from: Point| (at.x - from.x) * f64::from(cos) - (at.y - from.y) * f64::from(sin) >= 0.0;
+        if !s.timed || contact.is_none_or(onward) {
             *contact = Some(at);
         }
         Some((at, tip.reach() * size, paint))

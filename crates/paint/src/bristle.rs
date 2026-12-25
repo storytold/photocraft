@@ -214,16 +214,47 @@ impl BristleTip {
                     }
                 }
             }
+            // A dot under a texel across has no texel above the aliased threshold when it sits between texels: its own
+            // texel is full, so every bristle leaves a mark.
+            if cx >= 0.0 && cy >= 0.0 && (cx as usize) < n && (cy as usize) < n {
+                v[cy as usize * n + cx as usize] = 1.0;
+            }
         }
         GrayTile::from_fn(n as u32, n as u32, |x, y| v.get(y as usize * n + x as usize).copied().unwrap_or(0.0))
     }
 
     /// Half the width the bristles cover across the stroke, in brush radii: where the outermost bristle sits (a fan
     /// spreads wider than the Size) and its thickness.
-    pub(crate) fn half_width(self, size: f32) -> f32 {
+    fn half_width(self, size: f32) -> f32 {
         let tip = self.clamped();
         let size = if size.is_finite() { size.clamp(1.0, MAX_BRISTLE_SIZE) } else { 1.0 };
         tip.shape.spread() + tip.dot_radius(size) / (size / 2.0)
+    }
+
+    /// Everything the bristles cover for a brush `size` pixels wide, as the corners of a convex ring of (along, across)
+    /// points in brush radii, for a stroke to the right at Angle 0: the head (as wide as [`Self::half_width`], as deep as
+    /// the shape) and every bristle's dot, which a flat or slanted shape places beyond the head's depth. The dots depend on
+    /// the size, as a bristle has a width of at least a pixel.
+    pub(crate) fn footprint(self, size: f32) -> Vec<[f32; 2]> {
+        const HEAD_CORNERS: usize = 32;
+        const DOT_CORNERS: usize = 12;
+        let tip = self.clamped();
+        let size = if size.is_finite() { size.clamp(1.0, MAX_BRISTLE_SIZE) } else { 1.0 };
+        let corners = |at: [f32; 2], (rx, ry): (f32, f32), n: usize| {
+            (0..n).map(move |k| {
+                let t = std::f32::consts::TAU * k as f32 / n as f32;
+                [at[0] + t.cos() * rx, at[1] + t.sin() * ry]
+            })
+        };
+        let mut points: Vec<[f32; 2]> = corners([0.0, 0.0], (tip.shape.depth(), tip.half_width(size)), HEAD_CORNERS).collect();
+        // A polygon of `DOT_CORNERS` corners that holds the dot's circle.
+        let dot = tip.dot_radius(size) / (size / 2.0) / (std::f32::consts::PI / DOT_CORNERS as f32).cos();
+        let count = (tip.density * 100.0).round().max(1.0) as u32;
+        for i in 0..count {
+            let (along, across) = tip.shape.place(i, count);
+            points.extend(corners([along, across], (dot, dot), DOT_CORNERS));
+        }
+        convex_hull(points)
     }
 
     /// The print's half side in brush radii.
@@ -260,4 +291,29 @@ impl BristleTip {
         let k = (away - lag) / away;
         Some(Point::new(from.x + dx * k, from.y + dy * k))
     }
+}
+
+/// The corners of the convex hull of `points`, counter-clockwise; points that are no numbers are left out.
+fn convex_hull(mut points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    points.retain(|p| p[0].is_finite() && p[1].is_finite());
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    points.dedup();
+    if points.len() < 3 {
+        return points;
+    }
+    let turn = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut hull: Vec<[f32; 2]> = Vec::with_capacity(points.len());
+    // The lower chain, then the upper one back along the points.
+    for pass in 0..2 {
+        let start = hull.len();
+        let walk: Vec<[f32; 2]> = if pass == 0 { points.clone() } else { points.iter().rev().copied().collect() };
+        for p in walk {
+            while hull.len() >= start + 2 && turn(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+    }
+    hull
 }

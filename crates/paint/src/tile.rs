@@ -261,6 +261,28 @@ impl Mips {
         (ratio.log2().floor() as usize).min(self.levels.len() - 1)
     }
 
+    /// The strongest texel of the full-resolution level whose centre lies within `hx`, `hy` texels of `px, py` (texel `i`
+    /// spans `i..i + 1`). A footprint wider than [`PEAK_STEPS`] texels is sampled every few texels.
+    pub(crate) fn peak(&self, px: f32, py: f32, hx: f32, hy: f32) -> f32 {
+        const PEAK_STEPS: f32 = 32.0;
+        let (w, h, d) = &self.levels[0];
+        let span = |c: f32, half: f32, n: usize| ((c - half - 0.5).ceil().max(0.0), (c + half - 0.5).floor().min(n as f32 - 1.0));
+        let ((x0, x1), (y0, y1)) = (span(px, hx, *w), span(py, hy, *h));
+        // Also false for a NaN.
+        if !(x0 <= x1 && y0 <= y1) {
+            return 0.0;
+        }
+        let stride = |lo: f32, hi: f32| ((hi - lo + 1.0) / PEAK_STEPS).ceil().max(1.0) as usize;
+        let (sx, sy) = (stride(x0, x1), stride(y0, y1));
+        let mut best = 0.0f32;
+        for y in (y0 as usize..=y1 as usize).step_by(sy) {
+            for x in (x0 as usize..=x1 as usize).step_by(sx) {
+                best = best.max(d[y * w + x]);
+            }
+        }
+        best
+    }
+
     /// Bilinear sample at normalised `u, v` in 0..1 (outside = 0).
     #[inline(always)]
     pub fn sample_clamped(&self, level: usize, u: f32, v: f32) -> f32 {

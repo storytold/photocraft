@@ -121,3 +121,77 @@ fn hostile_bristle_values_paint_something_finite() {
         }
     }
 }
+
+/// Whether `(x, y)` is inside the closed ring.
+fn inside(ring: &[[f32; 2]], (x, y): (f32, f32)) -> bool {
+    let mut odd = false;
+    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if (a[1] > y) != (b[1] > y) && x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// The Full Size outline takes in every mark of a click, along the stroke as well as across it, at a small size and a
+/// large one (the bristles are at least a pixel wide, so the proportions change with the size).
+#[test]
+fn the_full_outline_takes_in_every_bristle_mark() {
+    for shape in BristleShape::ALL {
+        for size in [6.0, 80.0] {
+            let b = brush(BristleTip { shape, density: 1.0, thickness: 0.3, ..FLAT }, size);
+            let ring = &crate::outline::tip_outline(&b, true).expect("an outline")[0];
+            let m = stroke(&b, &[StrokePoint::without_pressure(200.0, 200.0)]);
+            let r = m.bounds();
+            let radius = size / 2.0;
+            for y in r.y0..r.y1 {
+                for x in r.x0..r.x1 {
+                    // A pixel of room for the dab's rounding.
+                    let at = ((x as f32 + 0.5 - 200.0) / radius, (y as f32 + 0.5 - 200.0) / radius);
+                    let grown = (at.0 * radius / (radius + 1.5), at.1 * radius / (radius + 1.5));
+                    assert!(m.get(x, y) <= 0.1 || inside(ring, grown), "{shape:?} at size {size}: a mark at {at:?} is outside the outline");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_full_outline_follows_the_size_of_small_bristles() {
+    let width = |size: f32| {
+        let b = brush(BristleTip { shape: BristleShape::FlatBlunt, thickness: 0.01, stiffness: 1.0, ..FLAT }, size);
+        crate::outline::tip_outline(&b, true).expect("an outline")[0].iter().map(|p| p[1].abs()).fold(0.0, f32::max)
+    };
+    assert!(width(1.0) > 1.5 * width(300.0), "a hairline is wider than the brush at a tiny size: {} against {}", width(1.0), width(300.0));
+}
+
+/// #28359: a sparse tip painted by the Pencil at low pressure keeps its hairlines, wherever the dab falls in the pixel grid.
+#[test]
+fn a_sparse_pencil_tip_at_low_pressure_still_paints() {
+    for shape in [BristleShape::RoundPoint, BristleShape::FlatBlunt, BristleShape::RoundFan] {
+        for offset in [0.0, 0.3, 0.6, 0.9] {
+            let b = BrushSettings { aliased: true, ..brush(BristleTip { shape, density: 0.01, ..FLAT }, 300.0) };
+            let at = |x: f64| StrokePoint::new(x, 200.0 + offset, 0.1);
+            let m = stroke(&b, &[at(100.0), at(700.0)]);
+            let r = m.bounds();
+            let ink = (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))).filter(|&(x, y)| m.get(x, y) > 0.1).count();
+            assert!(ink > 0, "{shape:?} offset {offset}: nothing painted");
+        }
+    }
+}
+
+/// A timed dab at the end of a segment that laid no distance dab carries the bristles' contact on, so the next
+/// distance dab starts from there; a timed dab inside a segment does not pull it back.
+#[test]
+fn a_timed_dab_at_the_end_of_a_segment_moves_the_bristles_on() {
+    let soft = BristleTip { stiffness: 0.5, length: 1.0, ..FLAT };
+    let b = BrushSettings { spacing: 1.0, build_up: true, build_up_rate: 10.0, ..brush(soft, 80.0) };
+    let at = |x: f64, time: f64| StrokePoint { time, ..StrokePoint::new(x, 200.0, 1.0) };
+    let mut dabs = DabGenerator::new(&b, 1.0);
+    let (mut out, mut dual) = (Vec::new(), Vec::new());
+    dabs.push(&[at(100.0, 0.0), at(150.0, 100.0), at(120.0, 101.0)], &mut out, &mut dual);
+    dabs.finish(&mut out, &mut dual);
+    let last = out.last().expect("a dab").center.x;
+    // The bristles were left near 141 (the lag short of the pointer), not at 100: the next one is dragged from there.
+    assert!(last > 125.0, "the next dab starts from the timed contact: {last}");
+}

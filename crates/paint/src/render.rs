@@ -704,12 +704,22 @@ impl BrushContext {
         let reach2 = (reach + 0.5) * (reach + 0.5);
         // Sampled-tip mapping.
         let reduced = mips.and_then(|m| self.reduced_tip(m, d, dual));
+        let mut peak = None;
         let (level, inv_scale, tw, th, hot_x, hot_y) = match mips {
             Some(m) => {
                 let (tw, th, inv_scale, hot_x, hot_y) = self.sampled_mapping(m, d, dual);
                 // An aliased bristle dot is a few texels: a reduced level averages it below the threshold
                 // (a hairline at low pressure would vanish), so those prints keep their full resolution.
                 let level = if aliased && b.tip.bristles().is_some() { 0 } else { m.level_for(2.0 * r * ro.max(0.25)) };
+                // Below the print's size a pixel spans several texels, and a single point sample can fall between the
+                // dots of a sparse tip every time (an aliased dab sits at the same sub-pixel place in a constant
+                // stroke): the pixel then takes the strongest texel it covers. A turned or projected dab covers a
+                // wider box of texels.
+                if aliased && b.tip.bristles().is_some() && inv_scale > 1.0 {
+                    let turned = if d.angle != 0.0 || d.proj_scale < 0.999 { std::f32::consts::SQRT_2 } else { 1.0 };
+                    let half = 0.5 * inv_scale * turned / d.proj_scale.clamp(0.1, 1.0);
+                    peak = Some((half, half / ro.max(0.01)));
+                }
                 (level, inv_scale, tw, th, hot_x, hot_y)
             }
             None => (0, 1.0, 1.0, 1.0, 0.5, 0.5),
@@ -771,6 +781,7 @@ impl BrushContext {
             small_reach2,
             level,
             reduced,
+            peak,
             inv_scale,
             tw,
             th,
@@ -2209,6 +2220,9 @@ struct GeneralTip<'a> {
     level: usize,
     /// The measured mapping below the tip's defined size, instead of `level`.
     reduced: Option<ReducedTip>,
+    /// For an aliased bristle print drawn smaller than it is: the half extents in texels of the pixel's footprint, of which
+    /// the strongest texel counts.
+    peak: Option<(f32, f32)>,
     inv_scale: f32,
     tw: f32,
     th: f32,
@@ -2311,6 +2325,7 @@ impl GeneralTip<'_> {
             small_reach2,
             level,
             reduced,
+            peak,
             inv_scale,
             tw,
             th,
@@ -2395,7 +2410,10 @@ impl GeneralTip<'_> {
                     if px < -1.0 || py < -1.0 || px > tw + 1.0 || py > th + 1.0 {
                         continue;
                     }
-                    let s = m.sample_clamped(level, px / tw, py / th);
+                    let s = match peak {
+                        Some((hx, hy)) => m.peak(px, py, hx, hy),
+                        None => m.sample_clamped(level, px / tw, py / th),
+                    };
                     let val = if aliased { if s >= 0.5 { 1.0 } else { 0.0 } } else { s };
                     (val, 1.0 - s)
                 }

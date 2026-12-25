@@ -1887,3 +1887,24 @@ fn tip_adapter_matches_shared_codec_and_keeps_preview_limit() {
         assert_eq!(decode_tip_max(&shared, t.width).unwrap(), t);
     }
 }
+
+/// A group file this version cannot read (one written by a newer version with a tip kind it does not know, say) is left on
+/// disk, and so are the tips it may reference: another group shares them, and dropping that group's last use must not
+/// delete the bitmap the unreadable file still needs.
+#[test]
+fn a_tip_shared_with_an_unreadable_group_is_kept() {
+    let dir = TempDir::new("shared-with-skipped");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([sampled("Readable", "Open", tip8(8, 8, 1)), sampled("Shared", "Skip", tip8(8, 8, 1))]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let tips = dir.files().into_iter().filter(|f| f.starts_with(&format!("{TIPS_DIR}/"))).count();
+    assert!(tips > 0);
+    DirBackend::new(&dir.0).write(&group_file_name("Skip"), b"{not json").unwrap();
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|p| p.name != "Readable");
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_eq!(dir.files().into_iter().filter(|f| f.starts_with(&format!("{TIPS_DIR}/"))).count(), tips, "no tip is deleted");
+    assert!(!dir.files().contains(&group_file_name("Open")), "the emptied group is still removed");
+}

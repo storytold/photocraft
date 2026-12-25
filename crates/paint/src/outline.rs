@@ -45,18 +45,22 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
             Some(vec![ring])
         }
         TipShape::Bristle(t) => {
-            // The brush head: as wide as the Size across the stroke at Angle 0, thinner along it for a flat one. The full
-            // outline takes in all the bristles cover: the spread of a fan and the thickness of the outer bristles.
-            let depth = t.shape.depth();
-            let width = if full { t.half_width(b.size) } else { 1.0 };
-            let ring = (0..ELLIPSE_SEGMENTS)
-                .map(|i| {
-                    let t = std::f32::consts::TAU * i as f32 / ELLIPSE_SEGMENTS as f32;
-                    let (lx, ly) = (t.cos() * depth, t.sin() * width);
-                    [lx * cs - ly * sn, -(lx * sn + ly * cs)]
-                })
-                .collect();
-            Some(vec![ring])
+            // The normal cursor is the brush head: as wide as the Size across the stroke at Angle 0, thinner along it for
+            // a flat one. The full outline takes in everything the bristles cover (their dots, the spread of a fan and the
+            // slant of an angle), which depends on the size.
+            let ring = if full {
+                // Tip-local like the traced prints: across the stroke grows downward in the print, upward here.
+                t.footprint(b.size).into_iter().map(|[along, across]| rotate(along, -across, sn, cs)).collect()
+            } else {
+                let depth = t.shape.depth();
+                (0..ELLIPSE_SEGMENTS)
+                    .map(|i| {
+                        let t = std::f32::consts::TAU * i as f32 / ELLIPSE_SEGMENTS as f32;
+                        rotate(t.cos() * depth, t.sin(), sn, cs)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            (ring.len() >= 3).then(|| vec![ring])
         }
         TipShape::Sampled(_) | TipShape::Stored(_) => {
             let t = b.tip.bitmap()?;
@@ -66,6 +70,11 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
             trace(t, if full { FULL_THRESHOLD } else { HALF_THRESHOLD }, (sn, cs, fx, fy, ro))
         }
     }
+}
+
+/// A tip-local point (y up) turned CCW by the angle, as a screen point (y down).
+fn rotate(lx: f32, ly: f32, sn: f32, cs: f32) -> [f32; 2] {
+    [lx * cs - ly * sn, -(lx * sn + ly * cs)]
 }
 
 /// The roundness a tip is drawn with: its short axis stays at least a pixel, so it grows as the
