@@ -133,10 +133,61 @@ pub fn traits_of(family: &str, font: &FontRef) -> FamilyTraits {
 /// past the letter's advance, into the next letter.
 const JOINING: &str = "acemnrsuvwxz";
 
-/// Outline pen keeping the outline as straight sides (a curve as a few short ones) and how far it
-/// reaches to each side, the curves' bulges included.
+/// The point at `t` of a cubic, in one coordinate.
+fn cubic(p: [f32; 4], t: f32) -> f32 {
+    let u = 1.0 - t;
+    u * u * u * p[0] + 3.0 * u * u * t * p[1] + 3.0 * u * t * t * p[2] + t * t * t * p[3]
+}
+
+/// Where between its ends a cubic turns back in one coordinate, in order.
+fn turns(p: [f32; 4]) -> impl Iterator<Item = f32> {
+    // The roots of its derivative a·t² + b·t + c.
+    let (d0, d1, d2) = (p[1] - p[0], p[2] - p[1], p[3] - p[2]);
+    let (a, b, c) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
+    // In the form that stays exact as `a` goes to 0 (a curve raised from a quadratic).
+    let q = -0.5 * (b + (b * b - 4.0 * a * c).sqrt().copysign(b));
+    let (r, s) = (q / a, c / q);
+    [r.min(s), r.max(s)].into_iter().filter(|&t| t > 0.0 && t < 1.0)
+}
+
+/// A piece of an outline that only rises or only falls: the cubic `x`, `y` from `t0` to `t1`.
+struct Side {
+    x: [f32; 4],
+    y: [f32; 4],
+    t0: f32,
+    t1: f32,
+}
+
+impl Side {
+    /// The heights of its two ends.
+    fn ends(&self) -> [f32; 2] {
+        [cubic(self.y, self.t0), cubic(self.y, self.t1)]
+    }
+
+    /// Where it crosses the height `y`, if it does.
+    fn crossing(&self, y: f32) -> Option<f32> {
+        let [from, to] = self.ends();
+        if (from <= y) == (to <= y) {
+            return None;
+        }
+        // Halved down to the precision of `t`: the piece crosses a height only once.
+        let (mut lo, mut hi) = (self.t0, self.t1);
+        for _ in 0..f32::MANTISSA_DIGITS {
+            let mid = (lo + hi) / 2.0;
+            if (cubic(self.y, mid) <= y) == (from <= y) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(cubic(self.x, (lo + hi) / 2.0))
+    }
+}
+
+/// Outline pen keeping the outline's sides, its curves as they are, and how far it reaches to each
+/// side, the curves' bulges included.
 struct Sides {
-    sides: Vec<[(f32, f32); 2]>,
+    sides: Vec<Side>,
     start: (f32, f32),
     at: (f32, f32),
     left: f32,
@@ -152,11 +203,6 @@ impl Sides {
         self.left = self.left.min(x);
         self.right = self.right.max(x);
     }
-
-    fn side(&mut self, x: f32, y: f32) {
-        self.sides.push([self.at, (x, y)]);
-        self.at = (x, y);
-    }
 }
 
 impl skrifa::outline::OutlinePen for Sides {
@@ -166,8 +212,10 @@ impl skrifa::outline::OutlinePen for Sides {
         self.at = (x, y);
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        self.reach(x);
-        self.side(x, y);
+        // The same line as a cubic.
+        let (x0, y0) = self.at;
+        let third = |from: f32, to: f32| from + (to - from) / 3.0;
+        self.curve_to(third(x0, x), third(y0, y), third(x, x0), third(y, y0), x, y);
     }
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
         // The same curve as a cubic.
@@ -176,30 +224,20 @@ impl skrifa::outline::OutlinePen for Sides {
         self.curve_to(third(x0, cx), third(y0, cy), third(x, cx), third(y, cy), x, y);
     }
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        let (x0, y0) = self.at;
-        let on = |t: f32, p: [f32; 4]| {
-            let u = 1.0 - t;
-            u * u * u * p[0] + 3.0 * u * u * t * p[1] + 3.0 * u * t * t * p[2] + t * t * t * p[3]
-        };
-        // The curve turns back in x where its derivative a·t² + b·t + c is 0.
-        let (d0, d1, d2) = (cx0 - x0, cx1 - cx0, x - cx1);
-        let (a, b, c) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
-        // The roots in the form that stays exact as `a` goes to 0 (a curve raised from a quadratic).
-        let q = -0.5 * (b + (b * b - 4.0 * a * c).sqrt().copysign(b));
-        for t in [q / a, c / q] {
-            if t > 0.0 && t < 1.0 {
-                self.reach(on(t, [x0, cx0, cx1, x]));
-            }
-        }
-        for i in 1..8 {
-            let t = i as f32 / 8.0;
-            self.side(on(t, [x0, cx0, cx1, x]), on(t, [y0, cy0, cy1, y]));
+        let (xs, ys) = ([self.at.0, cx0, cx1, x], [self.at.1, cy0, cy1, y]);
+        for t in turns(xs) {
+            self.reach(cubic(xs, t));
         }
         self.reach(x);
-        self.side(x, y);
+        let mut t0 = 0.0;
+        for t1 in turns(ys).chain([1.0]) {
+            self.sides.push(Side { x: xs, y: ys, t0, t1 });
+            t0 = t1;
+        }
+        self.at = (x, y);
     }
     fn close(&mut self) {
-        self.side(self.start.0, self.start.1);
+        self.line_to(self.start.0, self.start.1);
     }
 }
 
@@ -243,16 +281,15 @@ fn script_measures(font: &FontRef) -> Option<(f32, f32)> {
 /// The lean in degrees of the stroke outlined by `sides`: how its middle moves from its bottom
 /// fifth to its top fifth. The middle is measured across the stroke at even heights, so it doesn't
 /// depend on where the outline's points sit.
-fn lean(sides: &[[(f32, f32); 2]]) -> f32 {
-    let (y0, y1) = sides.iter().flatten().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+fn lean(sides: &[Side]) -> f32 {
+    let (y0, y1) = sides.iter().flat_map(Side::ends).fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
     let h = y1 - y0;
     if h <= 0.0 {
         return 0.0;
     }
     // Halfway between the outermost sides at height `y`.
     let across = |y: f32| {
-        let crossings = sides.iter().filter(|[a, b]| (a.1 <= y) != (b.1 <= y)).map(|[a, b]| a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1));
-        let (l, r) = crossings.fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(x), r.max(x)));
+        let (l, r) = sides.iter().filter_map(|s| s.crossing(y)).fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(x), r.max(x)));
         (l <= r).then_some(((l + r) / 2.0, y))
     };
     // The mean of those over the fifth that starts at `from`; `None` where the outline has a gap.
@@ -559,6 +596,45 @@ mod tests {
             pen.close();
             let got = lean(&pen.sides);
             assert!((got - want).abs() < 0.1, "{got}, not {want}, with points at {up:?} and {down:?}");
+        }
+    }
+
+    /// Nor does a curved stroke's lean depend on where its curves are split, and it is the lean of
+    /// the curves themselves, not of straight lines between points on them.
+    #[test]
+    fn a_curved_strokes_lean_does_not_depend_on_its_splits() {
+        use skrifa::outline::OutlinePen;
+        type P = (f32, f32);
+        let mid = |a: P, b: P| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        // Each curve cut in half `halvings` times over.
+        fn draw(pen: &mut Sides, [a, b, c, d]: [P; 4], halvings: u32, mid: &dyn Fn(P, P) -> P) {
+            if halvings == 0 {
+                return pen.curve_to(b.0, b.1, c.0, c.1, d.0, d.1);
+            }
+            let (ab, bc, cd) = (mid(a, b), mid(b, c), mid(c, d));
+            let (abc, bcd) = (mid(ab, bc), mid(bc, cd));
+            let m = mid(abc, bcd);
+            draw(pen, [a, ab, abc, m], halvings - 1, mid);
+            draw(pen, [m, bcd, cd, d], halvings - 1, mid);
+        }
+        // An S-shaped edge, and one that dips below its start and rises above its end; the
+        // stroke's other edge is the same curve 100 units to the right.
+        for edge in [[(0.0, 0.0), (113.0, 161.0), (743.0, 332.0), (400.0, 1000.0)], [(0.0, 0.0), (90.0, -300.0), (500.0, 1300.0), (400.0, 1000.0)]] {
+            let measure = |halvings: u32| {
+                let right = edge.map(|(x, y): P| (x + 100.0, y));
+                let mut pen = Sides::new();
+                pen.move_to(edge[0].0, edge[0].1);
+                draw(&mut pen, edge, halvings, &mid);
+                pen.line_to(right[3].0, right[3].1);
+                draw(&mut pen, [right[3], right[2], right[1], right[0]], halvings, &mid);
+                pen.close();
+                lean(&pen.sides)
+            };
+            let whole = measure(0);
+            for halvings in [1, 2, 6] {
+                let split = measure(halvings);
+                assert!((whole - split).abs() < 0.01, "{whole} whole, {split} with the curves halved {halvings} times");
+            }
         }
     }
 }
