@@ -76,6 +76,7 @@ pub use params::pt;
 pub use params::{parse_path, parse_stroke, path_json};
 pub use paths::PEN_STEP_NAMES;
 pub use paths::STROKE_PATH_TOOLS;
+pub(crate) use paths::check_params;
 pub use paths::is_work;
 pub use paths::names_layer;
 pub use paths::path_mut;
@@ -462,3 +463,6 @@ mod stroke_path_pencil_hard_tests;
 
 #[cfg(test)]
 mod paste_fill_history_name_tests;
+
+#[cfg(test)]
+mod path_transform_step_tests;
