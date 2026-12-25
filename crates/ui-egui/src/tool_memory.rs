@@ -842,7 +842,7 @@ fn upgrade_magnetic(o: &mut Map<String, Value>) {
 fn upgrade_tone(o: &mut Map<String, Value>) {
     for (old, key, reads) in [
         ("tone_range", "range", Value::is_string as fn(&Value) -> bool),
-        ("exposure", "exposure", Value::is_number),
+        ("exposure", "exposure", |v| v.as_f64().is_some_and(|v| (v as f32).is_finite())),
         ("protect_tones", "protect_tones", Value::is_boolean),
     ] {
         if let Some(v) = o.remove(old).filter(reads) {
@@ -902,8 +902,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.patch_diffusion, 1.0, 7.0, d.patch_diffusion);
     fit(&mut o.cam_structure, 1.0, 7.0, d.cam_structure);
     fit(&mut o.cam_color, 0.0, 10.0, d.cam_color);
-    fit(&mut o.dodge.exposure, 1.0, 100.0, d.dodge.exposure);
-    fit(&mut o.burn.exposure, 1.0, 100.0, d.burn.exposure);
+    for (tone, d) in [(&mut o.dodge, d.dodge), (&mut o.burn, d.burn)] {
+        fit(&mut tone.exposure, 1.0, 100.0, d.exposure);
+        // The engine refuses a stroke with any other Range.
+        if !matches!(tone.range.as_str(), "shadows" | "midtones" | "highlights") {
+            tone.range = d.range;
+        }
+    }
     fit(&mut o.strength, 1.0, 100.0, d.strength);
     fit(&mut o.stroke_width, 0.0, 288.0, d.stroke_width);
     fit(&mut o.corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.corner_radius);
@@ -1079,7 +1084,18 @@ mod tests {
         persist(&mut app, &ctx);
         let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
         let options = &saved["toolOptions"];
-        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "transform_reference_point", "pen_rubber_band"] {
+        for old in [
+            "crop_ratio",
+            "crop_width",
+            "crop_overlay",
+            "eyedropper_size",
+            "magnetic_width",
+            "transform_reference_point",
+            "pen_rubber_band",
+            "tone_range",
+            "exposure",
+            "protect_tones",
+        ] {
             assert!(options.get(old).is_none(), "{old} is written back");
         }
         assert!(options.get("crop").is_some() && options.get("eyedropper").is_some());

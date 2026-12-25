@@ -101,10 +101,15 @@ fn burn_and_dodge_keep_their_own_toning_options() {
     assert!(burn.0 != dodge.0 && burn.1 != dodge.1 && !burn.2 && dodge.2, "{burn:?} {dodge:?}");
     pick(&mut h, Tool::Dodge);
     assert_eq!(shown(&h), dodge, "Dodge shows its own");
+    crate::brush_mode_menu::choose(h.state_mut(), crate::brush_mode_menu::Item::Range("shadows"));
+    h.run_steps(3);
+    assert_ne!(shown(&h).0, dodge.0, "the menu sets Dodge's Range");
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "tool.reset", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(shown(&h), dodge, "Reset Tool restores Dodge");
     pick(&mut h, Tool::Burn);
-    assert_eq!(shown(&h), burn, "resetting Dodge left Burn alone");
+    assert_eq!(shown(&h), burn, "and leaves Burn alone");
 }
 
 /// The canvas at 1:1 over a grey 128 document with the Burn tool, its brush a 40 px hard round with
