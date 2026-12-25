@@ -197,6 +197,12 @@ pub(crate) fn shear(src: &Image, out: Rect, ctx: &Ctx, points: &[[f32; 2]], unde
     let mut pts: Vec<[f32; 2]> = points.iter().filter(|_| points.len() > 1).map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1e4, 1e4)]).collect();
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
     pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
+    if undefined == UndefinedAreas::Wrap
+        && let Some(turns) = pts.first().map(|p| (p[1] / 2.0).trunc() * 2.0)
+    {
+        // Whole widths change nothing in a wrapped image, and the columns stay exact without them.
+        pts.iter_mut().for_each(|p| p[1] -= turns);
+    }
     let (bw, bh) = (b.width().max(1) as f32, b.height().max(1) as f32);
     // Per-row offsets are shared by every pixel of the row.
     let rows: Vec<f32> = (out.y0..out.y1).map(|y| curve_at(&pts, (y as f32 + 0.5 - b.y0 as f32) / bh) * bw / 2.0).collect();
