@@ -11,7 +11,7 @@ use crate::PhotocraftApp;
 use crate::tools::transform_tool::{cancel, commit, follow_edits, navigator_shapes, styled_composite};
 
 /// A 200 × 160 px document on a white Background with an orange square at 40,40-120,120.
-fn document() -> Box<PhotocraftApp> {
+pub(super) fn document() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 160})).unwrap();
     app.sync_views();
@@ -19,14 +19,14 @@ fn document() -> Box<PhotocraftApp> {
     app
 }
 
-fn pixels(name: &str, rect: Rect, colour: [f32; 4]) -> Layer {
+pub(super) fn pixels(name: &str, rect: Rect, colour: [f32; 4]) -> Layer {
     let mut l = Layer::raster(name, photocraft_color::PixelFormat::RGBA8);
     l.surface_mut().unwrap().fill_rect(rect, &colour);
     l
 }
 
 /// Adds `layer` on top of the document and selects it.
-fn add(app: &mut PhotocraftApp, layer: Layer) -> LayerId {
+pub(super) fn add(app: &mut PhotocraftApp, layer: Layer) -> LayerId {
     let id = layer.id;
     app.session
         .edit("add", |doc: &mut Document, _| {
@@ -38,7 +38,7 @@ fn add(app: &mut PhotocraftApp, layer: Layer) -> LayerId {
     id
 }
 
-fn edit(app: &mut PhotocraftApp, id: LayerId, change: impl FnOnce(&mut Layer)) {
+pub(super) fn edit(app: &mut PhotocraftApp, id: LayerId, change: impl FnOnce(&mut Layer)) {
     app.session
         .edit("edit", |doc: &mut Document, _| {
             change(doc.layer_mut(id).unwrap());
@@ -60,7 +60,7 @@ fn group(blend: BlendMode, more: Vec<Layer>) -> Layer {
 
 /// Every fourth pixel whose surroundings are one colour in the committed document: edges are
 /// resampled differently by the preview and the commit.
-fn compare(app: &mut PhotocraftApp, zoom: f32) {
+pub(super) fn compare(app: &mut PhotocraftApp, zoom: f32) {
     let points: Vec<(i32, i32)> = (2..200).step_by(4).flat_map(|x| (2..160).step_by(4).map(move |y| (x, y))).collect();
     let shown = preview_points(app, zoom, &points);
     commit(app);
