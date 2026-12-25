@@ -821,6 +821,8 @@ mod document_wide_enabled_tests;
 #[cfg(test)]
 mod export_contents_enabled_tests;
 #[cfg(test)]
+mod filter_edit_lock_all_tests;
+#[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
 mod indexed_bitmap_tests;
