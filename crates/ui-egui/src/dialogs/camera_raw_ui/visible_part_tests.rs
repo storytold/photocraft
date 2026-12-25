@@ -28,7 +28,7 @@ fn large_app() -> Box<PhotocraftApp> {
     let st = app.session.active().unwrap();
     let layer = st.active_layer.unwrap();
     let surface = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-    open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), Coverage::None, Target::NewFilter).unwrap();
+    open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), Coverage::None, Target::NewFilter(json!("pixels"))).unwrap();
     app
 }
 
@@ -116,8 +116,8 @@ fn zoomed_in_only_the_part_on_screen_is_refined() {
     let visible = RasterRect::new(400, 300, 900, 700);
     drop(source.preview(&request(1, &warm, visible, 1.0)));
     let (developing, area) = {
-        let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        (detail.developing().expect("a refinement started"), detail.area())
+        let mut detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (detail.wait_started(), detail.area())
     };
     let on_screen = Rect::new(400, 300, 900, 700);
     assert!(developing.contains_rect(&on_screen), "the refinement covers the part on screen: {developing:?}");
@@ -139,6 +139,19 @@ fn zoomed_in_only_the_part_on_screen_is_refined() {
     assert!(detail.refined().len() >= 2);
 }
 
+/// Zooming in from a view the proxy serves refines at once when the settings have rested: the zoom changes none.
+#[test]
+fn a_zoom_in_with_rested_settings_refines_at_once() {
+    let app = large_app();
+    let source = source(&app);
+    let warm = settings(|s| s.exposure = 0.5);
+    drop(source.preview(&request(1, &warm, RasterRect::new(0, 0, 2400, 1200), 0.2)));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    drop(source.preview(&request(1, &warm, RasterRect::new(400, 300, 900, 700), 1.0)));
+    let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(detail.developing().is_some(), "the zoom waited as if the settings had changed");
+}
+
 /// A stage that reads the whole frame (here the vignette, centred on the frame, and Dehaze, measured over it) refines
 /// only the part on screen too (#21857).
 #[test]
@@ -146,8 +159,8 @@ fn a_stage_that_reads_the_whole_frame_refines_only_the_part_on_screen() {
     let app = large_app();
     let source = source(&app);
     drop(source.preview(&request(1, &settings(|s| (s.vignette_amount, s.dehaze) = (-40.0, 30.0)), RasterRect::new(400, 300, 900, 700), 1.0)));
-    let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let developing = detail.developing().expect("a refinement started");
+    let mut detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let developing = detail.wait_started();
     assert!(developing.contains_rect(&Rect::new(400, 300, 900, 700)) && developing != detail.area(), "{developing:?}");
 }
 

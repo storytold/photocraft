@@ -125,10 +125,18 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
             // The Healing Brush's Pen Pressure size is likewise its own (#23765).
             let untouched_preset = match outgoing_tool {
                 Tool::Brush => current.shape_dynamics == brush_preset_dynamics(),
-                Tool::Healing => current.shape_dynamics == healing_preset_dynamics(),
+                Tool::Healing => current.shape_dynamics == pen_pressure_dynamics(),
                 _ => false,
             };
-            let shape_dynamics = if untouched_preset { BrushSettings::default().shape_dynamics } else { current.shape_dynamics.clone() };
+            let shape_dynamics = if untouched_preset {
+                BrushSettings::default().shape_dynamics
+            } else if outgoing_tool == Tool::Eraser && current.shape_dynamics == brush_preset_dynamics() {
+                // The Eraser preset's Tilt Scale and Minimum Roundness are its own (#28527); its Pen Pressure
+                // size still carries over.
+                pen_pressure_dynamics()
+            } else {
+                current.shape_dynamics.clone()
+            };
             let mut b = BrushSettings {
                 smoothing: first_smoothing(),
                 mode: photocraft_color::BlendMode::Normal,
@@ -182,14 +190,14 @@ pub(crate) fn finish_brush_switch(app: &mut PhotocraftApp, tool: Tool, outgoing:
     // presets, so renaming or deleting a preset updates them too.
     let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
     let tools = &mut app.session.tools;
-    tools.tool_presets.retain(|(t, _)| *t != outgoing);
+    tools.tool_presets.retain(|(t, ..)| *t != outgoing);
     if let Some(name) = tools.current_preset.take() {
-        tools.tool_presets.push((outgoing, name));
+        tools.tool_presets.push((outgoing, name, tools.current_preset_occurrence));
     }
-    tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
-    // The set-aside presets are names: the incoming one is that name's first entry, as for the
-    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
-    tools.current_preset_occurrence = 0;
+    let own = tools.tool_presets.iter().position(|(t, ..)| *t == incoming).map(|i| tools.tool_presets.remove(i));
+    // The incoming tool's own preset of a shared name, not the outgoing tool's duplicate or its entry still loading.
+    tools.current_preset_occurrence = own.as_ref().map_or(0, |(_, _, nth)| *nth);
+    tools.current_preset = own.map(|(_, name, _)| name);
     tools.pending_preset_entry = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
@@ -227,7 +235,7 @@ fn new_brush_pending(app: &PhotocraftApp) -> bool {
     *current == initial
 }
 
-/// The Brush preset's measured Shape Dynamics (#17626), separate from either bar override.
+/// The Brush and Eraser presets' measured Shape Dynamics (#17626, #28527), separate from either bar override.
 fn brush_pressure_defaults(brush: &mut BrushSettings) {
     crate::bg_eraser_popup::set_size_control(brush, crate::bg_eraser_popup::PEN_PRESSURE);
     brush.shape_dynamics.tilt_scale = 2.0;
@@ -241,15 +249,19 @@ fn brush_preset_dynamics() -> photocraft_engine::paint::ShapeDynamics {
     brush.shape_dynamics
 }
 
-/// The Shape Dynamics the Healing Brush starts with (#23765), to tell an untouched one.
-fn healing_preset_dynamics() -> photocraft_engine::paint::ShapeDynamics {
+/// The default Shape Dynamics with the size following pen pressure: what the Healing Brush starts
+/// with (#23765), to tell an untouched one.
+fn pen_pressure_dynamics() -> photocraft_engine::paint::ShapeDynamics {
     let mut brush = BrushSettings::default();
     crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
     brush.shape_dynamics
 }
 
+/// The outgoing brush, its preset's name and which of the presets of that name it is.
+pub(crate) type BrushBeforeDefine = (BrushSettings, Option<String>, usize);
+
 /// Keep the outgoing brush and its preset when Define Brush Preset will switch to Brush.
-pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings, Option<String>)> {
+pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<BrushBeforeDefine> {
     if !matches!(app.ui.tool, Tool::Move | Tool::ColorReplacement | Tool::BackgroundEraser | Tool::SpotHealing | Tool::Healing | Tool::QuickSelection) {
         return None;
     }
@@ -264,16 +276,17 @@ pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings,
     {
         return None;
     }
-    Some(((*app.session.tools.brush).clone(), app.session.tools.current_preset.clone()))
+    let tools = &app.session.tools;
+    Some(((*tools.brush).clone(), tools.current_preset.clone(), tools.current_preset_occurrence))
 }
 
 /// Move a successfully defined preset to Brush, saving the old tool's brush before the switch.
-pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSettings, Option<String>)) {
-    let (previous_brush, previous_preset) = previous;
+pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: BrushBeforeDefine) {
+    let (previous_brush, previous_preset, previous_occurrence) = previous;
     let brush = std::mem::replace(&mut *app.session.tools.brush, previous_brush);
     let preset = std::mem::replace(&mut app.session.tools.current_preset, previous_preset);
     // Which same-named entry was defined: the tool switch resets it.
-    let occurrence = app.session.tools.current_preset_occurrence;
+    let occurrence = std::mem::replace(&mut app.session.tools.current_preset_occurrence, previous_occurrence);
     crate::tool_memory::select(app, Tool::Brush);
     sync_tool_brush(app);
     *app.session.tools.brush = brush;
@@ -396,7 +409,8 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             (brush.size, brush.hardness, brush.spacing) = ERASER_TOOL_TIP;
             brush.smoothing.amount = 0.0;
             // The preset scales size with pressure independently of the options-bar override (#17664).
-            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+            // Its Tilt Scale and Minimum Roundness are the Brush preset's too (#28527).
+            brush_pressure_defaults(&mut brush);
         }
         Tool::BackgroundEraser => (brush.size, brush.hardness, brush.spacing) = BACKGROUND_ERASER_TIP,
         Tool::Healing => {
@@ -649,8 +663,9 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     if crate::layer_pick_ui::is_gesture(tool, mods) {
         let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
         if !layers.is_empty() {
-            // Gradient Ctrl(+Shift)+right-click ends with Isolate Layers like the Frame tool (#17509).
-            let isolate = crate::layer_pick_ui::is_gradient_ctrl_gesture(tool, mods);
+            // Gradient Ctrl(+Shift)+right-click (#17509) and a plain Move right-click (#27740) end
+            // with Isolate Layers like the Frame tool. A macOS Control-click is a plain right-click.
+            let isolate = crate::layer_pick_ui::is_gradient_ctrl_gesture(tool, mods) || (tool == Tool::Move && Mods { ctrl: false, ..mods } == Mods::NONE);
             return Some(ContextPopup::Menu(MenuKind::Layers { layers, depth: Vec::new(), isolate }));
         }
         return (!mods.cmd && menu::pasteboard_at(app, tool, doc)).then_some(ContextPopup::Menu(MenuKind::Pasteboard));
@@ -706,7 +721,7 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         }
         return Some(ContextPopup::Menu(MenuKind::TypeEdit { spelling: None }));
     }
-    if menu::type_layer_at(app, tool, doc).is_some() {
+    if menu::type_layer_at(app, tool, doc).is_some() || menu::type_menu_shape_at(app, tool, doc).is_some() {
         return Some(ContextPopup::Menu(MenuKind::TypeLayer { shape: menu::TypeShape::Other }));
     }
     menu::applies(tool).then_some(ContextPopup::Menu(MenuKind::Tool))
@@ -714,6 +729,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "type_right_click_on_shape_tests.rs"]
+mod type_right_click_on_shape_tests;
 
 #[cfg(test)]
 #[path = "selection_alt_right_click_tests.rs"]

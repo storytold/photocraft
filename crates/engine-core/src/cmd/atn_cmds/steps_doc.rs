@@ -74,12 +74,10 @@ pub(super) fn save_from(d: &Descriptor) -> Mapped {
     let Some(path) = d.get("In  ").and_then(path_text) else { return unsupported };
     let class = trimmed(&format.class_id);
     if get_bool(d, "DIDr") == Some(true) || (d.get("DIDr").is_none() && path.ends_with(['/', '\\'])) {
-        // `In` is the folder alone. Save a Copy has no folder step: it stays kept.
+        // `In` is the folder alone; a Save a Copy keeps its folder form too (#17197).
         let Some(ext) = SAVE_FORMATS.iter().find(|(c, _)| *c == class).and_then(|(_, exts)| exts.first()) else { return unsupported };
-        if get_bool(d, "Cpy ") == Some(true) {
-            return unsupported;
-        }
-        return step("file.saveAs", json!({"folder": path, "extension": ext}));
+        let id = if get_bool(d, "Cpy ") == Some(true) { "file.saveACopy" } else { "file.saveAs" };
+        return step(id, json!({"folder": path, "extension": ext}));
     }
     let Some(ext) = path_extension(&path) else { return unsupported };
     let Some((_, exts)) = SAVE_FORMATS.iter().find(|(c, _)| *c == class) else { return unsupported };
@@ -96,11 +94,23 @@ pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
     let Some(path) = jstr(p, "path").filter(|v| !v.is_empty()) else {
         // A Save As recorded with the document's own name: "save in directory" (#5305).
         let (folder, ext) = (jstr(p, "folder")?, jstr(p, "extension")?.to_ascii_lowercase());
-        if id != "file.saveAs" {
+        if id != "file.saveAs" && id != "file.saveACopy" {
             return None;
         }
-        let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
-        return Some(desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true)));
+        // A Save a Copy's descriptor holds the folder and the format only: a copy with any other save option (a layered
+        // TIFF, a quality) would play back without it, so it is not exported rather than exported wrong. Save As keeps
+        // exporting as it did, with the options dropped like its path form (#17197).
+        if id == "file.saveACopy" && p.as_object().is_some_and(|o| o.keys().any(|k| k != "folder" && k != "extension")) {
+            return None;
+        }
+        let (class, exts) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
+        // The folder form's descriptor holds the format, not the suffix: it plays back with the format's first
+        // extension, so a copy recorded with another (`tiff`, `JPG`) is not exported to come back changed.
+        if id == "file.saveACopy" && jstr(p, "extension") != exts.first().copied() {
+            return None;
+        }
+        let d = desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true));
+        return Some(if id == "file.saveACopy" { d.with("Cpy ", D::Boolean(true)) } else { d });
     };
     let ext = path_extension(path)?;
     let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
@@ -530,6 +540,17 @@ pub(super) fn image_size_from(d: &Descriptor) -> Mapped {
     if p.is_empty() {
         return Mapped::Unsupported { harmless: false };
     }
+    if let Some(noise) = d.get("Nose") {
+        // The command accepts only whole percentages. Keep an unsupported step
+        // intact instead of rounding it or silently playing it without smoothing.
+        let D::UnitFloat { unit: PCT, value } = noise else {
+            return Mapped::Unsupported { harmless: false };
+        };
+        if !(0.0..=100.0).contains(value) || value.fract() != 0.0 {
+            return Mapped::Unsupported { harmless: false };
+        }
+        p.insert("noise".into(), (*value as u8).into());
+    }
     // An omitted recorded flag preserves style sizes; native calls still default to scaling.
     let scale_styles = match d.get("scaleStyles") {
         None => false,
@@ -621,6 +642,11 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     let resample = jstr(p, "resample").or_else(|| (unit == PT || keep_print_size).then_some("bicubic"));
     if let Some(i) = resample.filter(|r| *r != "none") {
         d = d.with("Intr", enm("Intp", lookup_back(INTERPOLATION, i)?));
+    }
+    // The playback document determines whether the resize enlarges pixels.
+    if let Some(noise) = p.get("noise") {
+        let amount = noise.as_u64().filter(|&amount| amount <= 100)?;
+        d = d.with("Nose", pct(amount as f64));
     }
     // A recorded step without the key keeps style sizes, so only scaling needs the key: an
     // Image Size step recorded without it saves back unchanged.

@@ -27,9 +27,10 @@ use crate::magnetic_lasso_ui::{self, PcEdges};
 use crate::state::Tool;
 
 /// The snap targets of the selection tools, as in the reference application: a drawn rectangle or ellipse marquee's
-/// corners snap to guides, the grid, the document's centre and the selection, but not to other layers' edges and
-/// centres or the canvas edge (#16862); a dragged selection outline snaps to guides, the grid and the canvas edges but
-/// not to other layers' edges or centres (#16863). The Magnetic Lasso drags no selection.
+/// corners snap to guides, the grid and the document's centre, but not to other layers' edges and centres or the canvas
+/// edge (#16862), nor to the selection, which `snap_ui::options` leaves out of the targets (#28094); a dragged selection
+/// outline snaps to guides, the grid and the canvas edges but not to other layers' edges or centres (#16863). The
+/// Magnetic Lasso drags no selection.
 const SNAP: SelectSnap = SelectSnap::PHOTOSHOP;
 
 /// The state of every selection tool, kept across passes in `CanvasTools`.
@@ -934,7 +935,7 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
         op
     };
     let mode = crate::tool_feedback::mode_name(op);
-    let (anti_alias, feather) = (app.ui.tool_options.anti_alias, app.ui.tool_options.feather);
+    let (anti_alias, feather) = (app.ui.tool_options.selection_anti_alias(tool), app.ui.tool_options.feather(tool));
     let r = |v: f64| v.round() as i64;
     match shape {
         SelectionShape::Rectangle(rect) | SelectionShape::Ellipse(rect) => {
@@ -985,8 +986,6 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 return;
             }
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
-            // The Patch and Content-Aware Move tools have no Feather in their options bar.
-            let feather = if matches!(tool, Tool::Patch | Tool::ContentAwareMove) { 0.0 } else { feather };
             let mut params = json!({"points": points, "mode": mode, "antiAlias": anti_alias, "feather": feather});
             if tool == Tool::PolygonLasso {
                 params["polygonal"] = json!(true);
@@ -1116,6 +1115,10 @@ mod single_line_marquee_click_deselect_tests;
 #[path = "marquee_fixed_size_edge_tests.rs"]
 mod marquee_fixed_size_edge_tests;
 
+#[cfg(test)]
+#[path = "marquee_fixed_ratio_edge_tests.rs"]
+mod marquee_fixed_ratio_edge_tests;
+
 fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: SelectEvent) {
     match event {
         SelectEvent::Commit { shape, operation, .. } => match (tool, shape) {
@@ -1151,7 +1154,7 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
         op => op,
     };
     let mode = crate::tool_feedback::mode_name(operation);
-    let params = json!({"x": x, "y": y, "tolerance": o.tolerance, "contiguous": o.contiguous, "antiAlias": o.anti_alias, "sampleAllLayers": o.sample_all.magic_wand, "sampleSize": o.magic_wand_sample_size, "mode": mode});
+    let params = json!({"x": x, "y": y, "tolerance": o.magic_wand_tolerance, "contiguous": o.magic_wand_contiguous, "antiAlias": o.magic_wand_anti_alias, "sampleAllLayers": o.sample_all.magic_wand, "sampleSize": o.magic_wand_sample_size, "mode": mode});
     match app.run("select.magicWand", params) {
         // A click that leaves nothing selected says so, as the reference does (#11781); the command itself only reports it.
         Ok(r) if r["selected"] == json!(false) => {
@@ -1472,7 +1475,9 @@ mod tests {
         app.ui.extras.snap = false;
         app.ui.view.show.smart_guides = false;
         app.ui.tool_options.anti_alias = true;
-        app.ui.tool_options.feather = 3.0;
+        for tool in Tool::ALL {
+            app.ui.tool_options.set_feather(tool, 3.0);
+        }
         app
     }
 

@@ -20,6 +20,18 @@ pub(crate) struct SoloStep {
     pub shown: (Option<bool>, Option<bool>),
 }
 
+/// One opening of a document. A file opened again, or in another session, can have the same document and layer ids;
+/// this is never handed out twice in a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
+pub struct Opening(u64);
+
+impl Opening {
+    fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -58,8 +70,9 @@ pub struct DocState {
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683), and the change to the view redo makes again. View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::RedoView>)>,
+    /// states New Channel or Calculations started from and made (#14683), and the changes to the view redo makes again, in order. View state, not history.
+    /// Without a view (Add Layer Mask, #31478), undo leaves the view alone.
+    pub(crate) undo_channel_views: Vec<(u64, u64, Option<channel_cmds::ChannelView>, Vec<channel_cmds::RedoView>)>,
     /// The painting symmetry of the history states a step that changed it started from or made:
     /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
     /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
@@ -69,10 +82,13 @@ pub struct DocState {
     /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
     pub(crate) edit_from: Option<u64>,
     /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
-    /// turned on, which that type lists (empty = off; view state).
+    /// turned on and those made since (#27799), which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
+    /// The layers that left [`Self::isolated_layers`] because the document no longer held them: an undo or redo that
+    /// brings one back lists it again. View state, not history.
+    pub(crate) isolated_removed: Vec<LayerId>,
     /// The symmetry Symmetry Off last turned off, which Last Used Symmetry brings back (#17379).
     /// Tool state, like `symmetry`.
     pub last_symmetry: Option<symmetry_cmds::PaintingSymmetry>,
@@ -146,6 +162,8 @@ pub struct DocState {
     /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
     /// source from before both steps finds the Background again (#17804). Kept for the session only.
     pub(crate) former_background: Option<LayerId>,
+    /// Which opening of the document this is.
+    pub opening: Opening,
     /// The new id Layer > New > Layer from Background gave the layer whose old id is
     /// [`Self::former_background`]: the Art History Brush (not measured) still finds that layer
     /// under its old id in a source from before the step, as before #12621. Kept for the session only.
@@ -205,23 +223,24 @@ impl DocState {
         let multichannel = mode == ColorMode::Multichannel;
         let named_layer = self.active_layer.and_then(|id| self.doc.layer(id)).is_some_and(|layer| !self.doc.is_background(layer.id));
         // A composite Multichannel title names the first ink. Outside Multichannel, a Background
-        // title names the document mode, as does a selection of more than one colour component.
+        // title names the document mode. Several selected colour components are named by the first one
+        // in panel order, followed by dots: "a/8..." (#28561).
+        let colors = self.channel_view.color_selection(channel_cmds::color_count(&self.doc)).filter(|_| named_layer);
         let channel = match self.channel_view.target {
             ChannelTarget::Composite if multichannel => self.doc.channels.iter().find(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str()),
             _ if !named_layer && !multichannel => None,
             ChannelTarget::Alpha(index) => self.doc.channels.get(index).map(|channel| channel.name.as_str()),
-            ChannelTarget::Color(index) if self.channel_view.selected_colors.iter().all(|&color| color == index) => {
-                channel_cmds::color_names(mode).get(index).copied()
-            }
+            ChannelTarget::Color(_) => colors.and_then(|colors| colors.indices().next()).and_then(|first| channel_cmds::color_names(mode).get(first).copied()),
             _ => None,
         };
-        format!("{}/{}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
+        let dots = if colors.is_some_and(|colors| colors.len() > 1) { "..." } else { "" };
+        format!("{}/{}{dots}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
     }
 
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold
     /// against it too (#4530). Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
-        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents()).collect();
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).collect();
         self.history.trim_with(&self.inputs.doc, &snaps)
     }
 
@@ -229,7 +248,7 @@ impl DocState {
     /// History panel snapshots and open type edit's steps hold; embedded smart object contents
     /// count too.
     pub fn memory_bytes(&self) -> usize {
-        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents()).collect();
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).collect();
         self.history.pixel_bytes(&self.inputs.doc).saturating_add(self.history.extra_bytes(&self.inputs.doc, &snaps))
     }
 
@@ -238,9 +257,11 @@ impl DocState {
         let mut history = History::default();
         let target = LayerTarget { active: active_layer, selected: active_layer.into_iter().collect() };
         history.set_current_layers(target.clone());
-        // Spot channels open visible, printing over the composite; alpha channels open hidden.
+        // Spot channels open visible, printing over the composite; alpha channels open hidden. The
+        // only ink of a Multichannel document is its picture, so it opens visible too.
+        let lone_ink = channel_cmds::is_lone_ink(&doc);
         let channel_view = channel_cmds::ChannelView {
-            alpha_visible: (0..doc.channels.len()).map(|i| photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
+            alpha_visible: (0..doc.channels.len()).map(|i| lone_ink || photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
             ..Default::default()
         };
         let mask_overlay = doc.mask_overlay.unwrap_or_default();
@@ -273,6 +294,7 @@ impl DocState {
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),
+            isolated_removed: Vec::new(),
             symmetry,
             last_symmetry: None,
             symmetry_hidden: false,
@@ -296,6 +318,7 @@ impl DocState {
             provisional_names: Default::default(),
             provisional_given: Default::default(),
             former_background: None,
+            opening: Opening::next(),
             layer_from_background: None,
             pixel_revision: 0,
         }
@@ -428,7 +451,7 @@ impl DocState {
             if r.is_empty() {
                 Some(r)
             } else if bounded(&self.doc.layers, 0) {
-                Some(crate::damage::grow_hint(&self.doc, r))
+                Some(crate::damage::grow_by_effects(&self.doc, r))
             } else {
                 None
             }
@@ -494,6 +517,15 @@ fn next_snapshots_generation() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A brush preset the shell refers to by name and occurrence, kept on that preset while the library is edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowedPreset {
+    /// The name and occurrence it was noted under.
+    pub noted: (String, usize),
+    /// Its name and occurrence now; `None` once the preset is gone.
+    pub now: Option<(String, usize)>,
+}
+
 /// App-wide tool state that commands read (foreground colour, brush…).
 #[derive(Clone, Debug)]
 pub struct ToolState {
@@ -518,9 +550,17 @@ pub struct ToolState {
     /// The presets the other tools' brushes were picked from, by tool (the shell's name for it):
     /// a tool switch puts `current_preset` aside here and takes the incoming tool's back (#9014).
     /// Renames and deletes keep them in step with the library like `current_preset`
-    /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]).
-    pub tool_presets: Vec<(String, String)>,
-    /// Which case-insensitive name match was picked. Name-based commands pick the first.
+    /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]). Each is the tool, the
+    /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
+    pub tool_presets: Vec<(String, String, usize)>,
+    /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
+    /// preset, as `tool_presets`, and the shell takes the result over.
+    pub followed_presets: Vec<FollowedPreset>,
+    /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
+    /// command and gives it to the Pattern Stamp if that is the active tool (#28230). A later pick of a preset without
+    /// a pattern keeps it pending, so a script that picks several presets in one command ends with the last pattern.
+    pub picked_pattern: Option<String>,
+    /// Which case-insensitive name match was picked. Commands given only a name pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
     /// waiting for the asynchronously loaded library.
@@ -671,7 +711,7 @@ impl ToolState {
     /// Preset `old` is now called `new`: the current brush and the other tools' brushes picked
     /// from it follow the new name.
     pub fn rename_preset_refs(&mut self, old: &str, new: &str) {
-        for (_, name) in self.tool_presets.iter_mut().filter(|(_, n)| n.eq_ignore_ascii_case(old)) {
+        for (_, name, _) in self.tool_presets.iter_mut().filter(|(_, n, _)| n.eq_ignore_ascii_case(old)) {
             *name = new.to_string();
         }
         if self.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(old)) {
@@ -685,7 +725,7 @@ impl ToolState {
     pub fn forget_missing_presets(&mut self) {
         let presets = &self.presets;
         let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
-        self.tool_presets.retain(|(_, n)| exists(n));
+        self.tool_presets.retain(|(_, n, _)| exists(n));
         if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
             self.current_preset = None;
             // The remembered brush names the preset it was picked from: the name went away.
@@ -767,6 +807,8 @@ impl Default for ToolState {
             brush_gesture: None,
             current_preset: None,
             tool_presets: Vec::new(),
+            followed_presets: Vec::new(),
+            picked_pattern: None,
             current_preset_occurrence: 0,
             pending_preset_entry: None,
             brush_rev: 0,
@@ -802,6 +844,8 @@ pub struct CopiedStyle {
     /// The patterns its effects use (texture, pattern overlay, pattern stroke): Paste Layer Style
     /// adds the ones the target document lacks, so the effects there still find them.
     pub patterns: Vec<photocraft_doc::Pattern>,
+    /// The resolution of the document it was copied in: Paste Layer Style keeps the printed size of the effects.
+    pub resolution_dpi: f32,
 }
 
 /// Copy Shape Attributes (#18487): a shape layer's fill and stroke, each `None` when it had none (pasting that

@@ -6,9 +6,9 @@
 
 use photocraft_geom::Point;
 
-use crate::brush::{BrushSettings, Control, Dynamic, Smoothing};
+use crate::brush::{BrushSettings, Control, Dynamic, MAX_BRUSH_SIZE, Smoothing};
 use crate::rng::{rand_signed, rand01, stream};
-use crate::{Dab, StrokePoint};
+use crate::{Dab, FineDab, StrokePoint};
 
 /// Maximum pulled-string length at 100 % smoothing, in screen pixels: 150 px at 50 %, as measured
 /// in the reference application (#11888).
@@ -68,6 +68,8 @@ const MAX_STEPS_PER_STROKE: u64 = 1 << 21;
 /// Bounds work on a hostile segment even when variable pitch prevents skipping rejected candidates.
 const MAX_BACKGROUND_CANDIDATES_PER_SEGMENT: usize = 2 * MAX_DISTANCE_STEPS_PER_SEGMENT;
 const MIN_BACKGROUND_GRID_STEP: f64 = 0.0001;
+/// The shortest step, in document pixels, of a Block square smaller than a pixel: a screen pixel at 3200 % zoom.
+const MIN_BLOCK_STEP: f64 = 1.0 / 32.0;
 /// Relative slack at a segment's end for the Background Eraser's summed grid positions.
 const GRID_END_SLACK: f64 = 1e-6;
 
@@ -909,6 +911,7 @@ pub fn control_value(c: Control, fade_steps: u32, s: &StepInput) -> f32 {
         Control::Fade => 1.0 - (s.step as f32 / fade_steps.max(1) as f32).min(1.0),
         Control::PenPressure => p.pressure.clamp(0.0, 1.0),
         // Upright pen = 1, flat pen = 0 (a mouse reports no tilt, so paints at full value).
+        // Size does not use this value: see `unfloored_base_diameter`.
         Control::PenTilt => 1.0 - (p.tilt_x.hypot(p.tilt_y) / 90.0).clamp(0.0, 1.0),
         Control::StylusWheel => p.wheel.clamp(0.0, 1.0),
         Control::Rotation => (p.rotation.rem_euclid(360.0)) / 360.0,
@@ -1015,7 +1018,7 @@ pub fn dynamic_color(b: &BrushSettings, s: &StepInput, seed: u64, index: u64) ->
     sat = if pu >= 0.0 { sat + (1.0 - sat) * pu } else { sat * (1.0 + pu) };
     v = (v + rand_signed(seed, index, stream::BRIGHT) * cd.brightness_jitter.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     let o = hsv_to_rgb(h, sat, v);
-    [o[0], o[1], o[2], fg[3] + (bg[3] - fg[3]) * t]
+    b.on_target([o[0], o[1], o[2], fg[3] + (bg[3] - fg[3]) * t])
 }
 
 /// Base (pre-jitter) diameter at a step: size × size control (pressure etc.). Drives spacing.
@@ -1053,16 +1056,32 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     // Diameter, as in the reference (#17766).
     if b.pressure_size {
         f = s.point.pressure.clamp(0.0, 1.0);
-    } else if sd.enabled && sd.size.control != Control::Off {
+    } else if sd.enabled && !matches!(sd.size.control, Control::Off | Control::PenTilt) {
+        // Pen Tilt does not shrink the size; Tilt Scale stretches the tip's height (`tilt_height`).
         let min = sd.size.minimum.clamp(0.0, 1.0);
         f = min + (1.0 - min) * dynamic_value(&sd.size, s);
     }
     b.size * f
 }
 
+/// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
+/// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
+fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
+    let sd = &b.shape_dynamics;
+    if !sd.enabled || sd.size.control != Control::PenTilt {
+        return 1.0;
+    }
+    let k = 1.0 + sd.tilt_scale.clamp(0.0, 2.0) * p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0) / 90.0;
+    if k.is_finite() { k } else { 1.0 }
+}
+
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
 /// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
+    if brush.block_below_a_pixel() {
+        // Half a pixel would step over pixels the small square covers.
+        return f64::from(brush.size * brush.spacing).max(MIN_BLOCK_STEP);
+    }
     nominal_step_len(brush, p, step).max(0.5)
 }
 
@@ -1071,7 +1090,8 @@ fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
     let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, timed: false };
     let d = base_diameter(brush, &s).max(1.0);
-    let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
+    let short_axis =
+        if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * (brush.roundness.clamp(0.01, 1.0) * tilt_height(brush, p)).min(1.0) };
     f64::from(short_axis * brush.spacing.max(0.01))
 }
 
@@ -1161,12 +1181,10 @@ impl DabBuilder {
             }
             // Tilt Scale and Brush Projection (Shape Dynamics).
             let (mut proj_angle, mut proj_scale) = (0.0, 1.0);
+            // The stretched height stops at the largest brush size.
+            let height = tilt_height(b, &s.point).min((MAX_BRUSH_SIZE / (diameter * roundness)).max(1.0));
             if sd.enabled {
                 let tilt = s.point.tilt_x.hypot(s.point.tilt_y).clamp(0.0, 90.0);
-                if sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0 {
-                    let k = 1.0 - sd.tilt_scale.clamp(0.0, 2.0) * 0.5 * tilt / 90.0;
-                    roundness = (roundness * k).clamp(0.01, 1.0);
-                }
                 if sd.brush_projection {
                     angle += s.point.rotation;
                     if tilt > 0.0 {
@@ -1175,7 +1193,15 @@ impl DabBuilder {
                     }
                 }
             }
-            let radius = (diameter / 2.0).max(0.5);
+            // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab. The
+            // settings decide, so a stroke does not switch shape where a jittered dab lands on full size.
+            let tilt_scaled = sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0;
+            let round_varied = sd.roundness.jitter > 0.0 || sd.roundness.control != Control::Off || sd.brush_projection || tilt_scaled;
+            let varied = sd.enabled && (sd.size.jitter > 0.0 || round_varied);
+            let plain_circle = !varied && roundness >= 1.0;
+            let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
+            let least = if b.block_below_a_pixel() { 0.0 } else { 0.5 };
+            let radius = fine.map_or((diameter / 2.0).max(least), |(shape, _)| shape.core + shape.shoulder);
             // Scatter.
             let mut c = Point::new(s.point.x, s.point.y);
             if sc.enabled && sc.scatter.jitter > 0.0 {
@@ -1211,7 +1237,7 @@ impl DabBuilder {
             }
             if self.eraser {
                 // Pressure sets this ceiling; random size jitter does not indicate lighter pressure.
-                opacity *= eraser_small_dab_ceiling(b, s, base_d);
+                opacity *= fine.map_or_else(|| eraser_small_dab_ceiling(b, s, base_d), |(_, strength)| strength);
             }
             if self.history_brush {
                 opacity *= history_brush_small_dab_ceiling(b, s, diameter);
@@ -1242,6 +1268,7 @@ impl DabBuilder {
                 alpha: flow.clamp(0.0, 1.0),
                 angle: angle.to_radians(),
                 roundness,
+                height,
                 flip_x: fx,
                 flip_y: fy,
                 opacity: opacity.clamp(0.0, 1.0),
@@ -1254,6 +1281,7 @@ impl DabBuilder {
                 mix,
                 pressure: s.point.pressure.clamp(0.0, 1.0),
                 timed: s.timed,
+                fine: fine.map(|(shape, _)| shape),
             });
         }
     }
@@ -1299,6 +1327,7 @@ impl DualBuilder {
                 alpha: 1.0,
                 angle: d.angle.to_radians(),
                 roundness: d.roundness.clamp(0.01, 1.0),
+                height: 1.0,
                 flip_x: flip,
                 flip_y: false,
                 opacity: 1.0,
@@ -1311,24 +1340,60 @@ impl DualBuilder {
                 mix: 1.0,
                 pressure: 1.0,
                 timed: s.timed,
+                fine: None,
             });
         }
     }
 }
 
-/// Tiny hard Eraser dabs retain their unfloored area as an accumulation ceiling: the radius
-/// and spacing floors must not make repeated light-pressure dabs erase a whole pixel.
-/// This measured area model reaches the legacy ceiling at diameter sqrt(2), before the
-/// already-matching 41 px / 0.05 and 101 px / 0.02 strokes. Unmeasured paths keep their ceiling,
-/// as do tips whose set size is itself below sqrt(2): pressure did not shrink those below the floor.
+/// Tiny hard Eraser dabs that keep the plain round shape (see [`eraser_fine_dab`] for the measured one)
+/// retain their unfloored area as an accumulation ceiling: the radius and spacing floors must not make
+/// repeated light-pressure dabs erase a whole pixel. Unmeasured paths keep their ceiling, as do tips whose
+/// set size is itself below sqrt(2): pressure did not shrink those below the floor.
 fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, pressure_diameter: f32) -> f32 {
+    if eraser_light_pressure(b, s) && b.size >= std::f32::consts::SQRT_2 && pressure_diameter < std::f32::consts::SQRT_2 {
+        pressure_diameter.max(0.0).powi(2) * 0.5
+    } else {
+        1.0
+    }
+}
+
+/// Shape and strength of the hard Eraser dab that pressure shrank to `diameter`, below 3.3 px. The
+/// reference spreads such a dab over about three rows, clears none of them fully below 3 px, and
+/// lets neither overlapping dabs nor the Spacing build it up (#19086). The rows are (diameter,
+/// strength, core, shoulder), fitted to taps and strokes measured at sub-pixel positions; the last
+/// one meets a stroke of plain dabs, whose edge builds up to that width. A tip set below that size keeps its plain dab.
+fn eraser_fine_dab(b: &BrushSettings, s: &StepInput, diameter: f32) -> Option<(FineDab, f32)> {
+    const FINE: [[f32; 4]; 8] = [
+        [0.0, 0.0, 0.0, 0.95],
+        [0.13, 0.022, 0.0, 0.95],
+        [0.4, 0.072, 0.0, 1.37],
+        [0.67, 0.183, 0.0, 1.52],
+        [0.93, 0.375, 0.0, 1.7],
+        [1.33, 0.67, 0.0, 1.72],
+        [2.1, 0.91, 0.3, 1.7],
+        [3.3, 1.0, 1.136, 1.185],
+    ];
+    let measured = eraser_light_pressure(b, s) && !(b.scattering.enabled || b.texture.enabled || b.dual_brush.enabled || b.noise || b.wet_edges);
+    if !measured || b.size < FINE[FINE.len() - 1][0] {
+        return None;
+    }
+    FINE.windows(2).find_map(|pair| {
+        let &[from, to] = pair else { return None };
+        let t = (diameter - from[0]) / (to[0] - from[0]);
+        let at = |i: usize| from[i] + (to[i] - from[i]) * t;
+        (0.0..1.0).contains(&t).then(|| (FineDab { core: at(2), shoulder: at(3) }, at(1)))
+    })
+}
+
+/// The Eraser strokes whose light-pressure dabs were measured (#17701, #19086): a hard round tip
+/// sized by pressure, at full Flow and Opacity, without smoothing, Transfer or Airbrush.
+fn eraser_light_pressure(b: &BrushSettings, s: &StepInput) -> bool {
     let sd = &b.shape_dynamics;
     // Match base_diameter: the toolbar's Pressure for Size overrides a preset's control.
     let pressure_size = b.pressure_size || (sd.enabled && sd.size.control == Control::PenPressure);
-    if pressure_size
+    pressure_size
         && s.point.pressure < 1.0
-        && b.size >= std::f32::consts::SQRT_2
-        && pressure_diameter < std::f32::consts::SQRT_2
         && b.hardness >= 1.0
         && b.flow >= 1.0
         && b.opacity >= 1.0
@@ -1338,11 +1403,6 @@ fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, pressure_diameter:
         && !b.pressure_opacity
         && !(b.smoothing.enabled && b.smoothing.amount > 0.0)
         && matches!(&*b.tip, crate::brush::TipShape::Round)
-    {
-        pressure_diameter.max(0.0).powi(2) * 0.5
-    } else {
-        1.0
-    }
 }
 
 /// A tiny hard History Brush dab cannot restore a whole pixel even after overlapping dabs.
@@ -1498,8 +1558,7 @@ impl BackgroundEraserSpacing {
         );
         if let Some(tip) = dabs.get(first) {
             let (sin, cos) = f64::from(tip.angle).sin_cos();
-            self.last =
-                Some(BackgroundEraserStamp { at, radius: f64::from(tip.radius), short_radius: f64::from((tip.radius * tip.roundness).max(0.5)), sin, cos });
+            self.last = Some(BackgroundEraserStamp { at, radius: f64::from(tip.radius), short_radius: f64::from(tip.half_height()), sin, cos });
             walker.step += 1;
         }
         true
@@ -1510,19 +1569,24 @@ impl BackgroundEraserSpacing {
     }
 
     fn constant_pitch(brush: &BrushSettings, from: &StrokePoint, to: &StrokePoint, step: u64) -> bool {
+        let shape = &brush.shape_dynamics;
+        // The lean stretches the tip, and with it the pitch, at every size and Pressure for Size. Not
+        // at Tilt Scale 0, nor on a round tip, whose short axis is its width.
+        let stretches = shape.enabled && shape.size.control == Control::PenTilt && shape.tilt_scale > 0.0 && brush.roundness < 1.0;
+        if stretches && (from.tilt_x != to.tilt_x || from.tilt_y != to.tilt_y) {
+            return false;
+        }
         if brush.size <= 1.0 {
             return true;
         }
         if brush.pressure_size {
             return from.pressure == to.pressure;
         }
-        let shape = &brush.shape_dynamics;
         !shape.enabled
             || match shape.size.control {
-                Control::Off | Control::Direction | Control::InitialDirection => true,
+                Control::Off | Control::Direction | Control::InitialDirection | Control::PenTilt => true,
                 Control::Fade => step >= u64::from(shape.size.fade_steps.max(1)),
                 Control::PenPressure => from.pressure == to.pressure,
-                Control::PenTilt => from.tilt_x == to.tilt_x && from.tilt_y == to.tilt_y,
                 Control::StylusWheel => from.wheel == to.wheel,
                 Control::Rotation => from.rotation == to.rotation,
             }
@@ -1659,6 +1723,9 @@ impl DabGenerator {
         // itself and ends on its last point (#17667).
         if brush.aliased && brush.square {
             walker = walker.end_step();
+            if brush.block_below_a_pixel() {
+                walker.min_distance_step = MIN_BLOCK_STEP;
+            }
         } else if brush.aliased && brush.size * brush.spacing.max(0.01) <= 1.0 {
             walker = walker.pixel_grid(f64::from(crate::render::grid_center(0.0, 0.0, brush.size).0));
         }

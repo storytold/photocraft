@@ -65,6 +65,7 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             },
             true,
         ),
+        (Adjustment::Light { exposure: -0.71, contrast: 100.0, highlights: 26.0, shadows: 50.0, whites: 13.0, blacks: -35.0 }, true),
         (Adjustment::Exposure { exposure: 0.75, offset: -0.0125, gamma: 0.9 }, true),
         (Adjustment::Vibrance { vibrance: 60.0, saturation: -25.0, temperature: 40.0, tint: -15.0, use_legacy: true }, true),
         (Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 10.0, colorize: false, ranges: HueRange::defaults(), inactive: None }, true),
@@ -147,6 +148,7 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
     for (a, _) in &all {
         match a {
             Adjustment::BrightnessContrast { .. }
+            | Adjustment::Light { .. }
             | Adjustment::Levels { .. }
             | Adjustment::Curves { .. }
             | Adjustment::Exposure { .. }
@@ -163,6 +165,8 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             | Adjustment::GradientMap { .. }
             | Adjustment::SelectiveColor { .. }
             | Adjustment::Unsupported { .. } => {}
+            // Not written to PSD yet: `clarity_dehaze_export_warns` below.
+            Adjustment::ClarityDehaze { .. } => {}
             // No PSD encoding yet (#1748): `grain_warns_on_psd_save`.
             Adjustment::Grain { .. } => {}
             // No measured PSD layout yet (#1755): a PSD save warns, see
@@ -171,6 +175,16 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
         }
     }
     all
+}
+
+/// Clarity and Dehaze has no known PSD block yet (#22746): the export says that the layer's
+/// settings are not written, rather than losing them without a word.
+#[test]
+fn clarity_dehaze_export_warns() {
+    let mut d = Document::new("clarity", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    d.layers.push(Layer::new("Haze 1", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 30.0, dehaze: 10.0 })));
+    let (_, warnings, _) = export_import(&d);
+    assert!(warnings.iter().any(|w| w.contains("Haze 1") && w.contains("Clarity and dehaze adjustment is not yet written to PSD")), "{warnings:?}");
 }
 
 /// A RAW Develop layer has no PSD encoding yet (#1755): the save says so instead of dropping it silently.
@@ -307,6 +321,24 @@ fn grain_warns_on_psd_save() {
     d.layers.push(Layer::new("Grain 1", LayerContent::Adjustment(Adjustment::default_grain())));
     let (_, warnings, _) = export_import(&d);
     assert!(warnings.iter().any(|w| w.contains("\"Grain 1\"") && w.contains("Grain") && w.contains("not yet written to PSD")), "{warnings:?}");
+}
+
+/// Light is read in every mode but drawn only in 8 and 16-bit RGB: opening a Grayscale file that holds one says which
+/// settings the document does not apply, and the layer is kept with all of them. An RGB file says nothing.
+#[test]
+fn light_in_a_document_that_does_not_hold_it_warns_on_import() {
+    let light = Adjustment::Light { exposure: 1.0, contrast: 20.0, highlights: 10.0, shadows: 0.0, whites: 0.0, blacks: 0.0 };
+    for (mode, warns) in [(ColorMode::Rgb, false), (ColorMode::Grayscale, true)] {
+        let mut d = Document::new("light", photocraft_geom::Size::new(8, 8), mode, SampleType::U8);
+        let fmt = d.pixel_format();
+        d.layers.push(raster("Background", fmt, d.bounds(), 1, false));
+        d.layers.push(Layer::new("Light 1", LayerContent::Adjustment(light.clone())));
+        let r = export(&d, "x.psd", &ExportOptions::default()).expect("export");
+        let imported = import("x.psd", &r.bytes).expect("import");
+        let warned = imported.warnings.iter().any(|w| w.contains("\"Light 1\"") && w.contains("8 or 16-bit RGB") && w.contains("exposure"));
+        assert_eq!(warned, warns, "{mode:?}: {:?}", imported.warnings);
+        assert!(matches!(&imported.document.layers[1].content, LayerContent::Adjustment(a) if *a == light), "{mode:?}: the layer keeps its settings");
+    }
 }
 
 /// Pixel inputs shared by the blend-mode sweep. Cloning these layers shares their immutable

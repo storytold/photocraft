@@ -68,6 +68,7 @@ impl PhotocraftApp {
             thumbnail_cache: std::sync::Arc::new(std::sync::Mutex::new(crate::home_recent_ui::ThumbnailCache::default())),
             canvas_tools: Default::default(),
             live_stroke: None,
+            waiting_edit: None,
             committed_stroke: None,
             retouch_from_live: false,
             transform_controls_ignore_press: false,
@@ -93,15 +94,23 @@ impl PhotocraftApp {
             adjust_previous: None,
             reorder_preview: None,
             reorder_preview_hit: false,
+            haptics_shown: Default::default(),
             patch_preview: None,
             cam_preview: None,
             cam_drag: None,
             data_set_preview: Default::default(),
             held_erase: false,
             standard_maximized: false,
+            last_stroke_history: None,
+            full_screen_bars: false,
             last_pencil_auto_erase: None,
             last_stroke_end: None,
+            block_eraser_history: None,
+            block_eraser_history_changed: false,
+            block_eraser_alt: false,
+            block_eraser_keyboard_alt: false,
             pencil_auto_erase_chain: None,
+            brush_history_end: None,
             brush_resize: Default::default(),
             move_pick: None,
             caps_lock: false,
@@ -109,6 +118,8 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
             agent: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            perf_report: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             full_screen_wait_reply: None,
             live_adjust: None,
@@ -142,6 +153,7 @@ impl PhotocraftApp {
             properties_hidden: 0,
             properties_transform_rect: None,
             properties_transform_holds_enter: false,
+            warp_apply_waits: None,
             dialog_dropper: None,
             dialog_dropper_tool: None,
             layer_style_child: None,
@@ -169,6 +181,7 @@ impl PhotocraftApp {
             filter_preview_worker: Default::default(),
             redraws: Default::default(),
             redraw_landed: 0,
+            drag_picture: None,
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
@@ -183,6 +196,7 @@ impl PhotocraftApp {
             control_invoked: false,
             run_depth: 0,
             paused_playbacks: Default::default(),
+            layer_filter_settled: Default::default(),
             type_layout: None,
             recorded_type_edit: None,
             type_path_preview: None,
@@ -206,6 +220,7 @@ impl PhotocraftApp {
             canvas_hover_layer: None,
             clone_preview: None,
             info_sample: None,
+            alt_hover_sample: None,
             info_cmyk_sample: None,
             os_clip_sig: None,
             os_clip_svg: None,
@@ -220,6 +235,7 @@ impl PhotocraftApp {
             transform_preparing: None,
             held_notice: None,
             placed_box_memo: None,
+            point_box_memo: Default::default(),
             move_mods: Default::default(),
             nudge_bundle: Default::default(),
             style_preview: None,
@@ -238,6 +254,7 @@ impl PhotocraftApp {
             after_transform_commit: None,
             raw_options_check: None,
             tone_hist: None,
+            tone_hist_job: None,
             doc_hist: None,
             doc_hist_preview: None,
             hist_job: None,
@@ -261,10 +278,13 @@ impl PhotocraftApp {
             updates_rt: Default::default(),
             discard: None,
             close_request_active: None,
+            close_from_tab_menu: false,
             save_all: None,
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            doc_watch: Default::default(),
             held_opens: Default::default(),
             held_memory_prompts: Default::default(),
             prompt_order: Default::default(),
@@ -276,6 +296,7 @@ impl PhotocraftApp {
             tiff_remembered: Default::default(),
             brush_tip: None,
             tip_cell: None,
+            aliased_outline: None,
             ring_backdrop: Default::default(),
             snap_cache: Default::default(),
             guide_dragging: false,
@@ -321,6 +342,8 @@ impl PhotocraftApp {
 
 impl eframe::App for PhotocraftApp {
     fn on_exit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::perf_report::cancel(self);
         if let Err(err) = tool_memory::save_on_exit(self) {
             log::warn!("Preferences: could not save the final tool state: {err}");
         }
@@ -329,6 +352,12 @@ impl eframe::App for PhotocraftApp {
         craft::ui::runtime::windows::finish_placement_writes(&self.ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        let reset = photocraft_engine::prefs::finish_preferences_on_quit(&mut self.session)
+            .map_err(|error| error.to_string())
+            .and_then(|reset| if reset { crate::prefs_ui::save_preferences(self) } else { Ok(()) });
+        if let Err(error) = reset {
+            log::warn!("Preferences: could not reset on quit: {error}");
+        }
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
         }
@@ -342,6 +371,7 @@ impl eframe::App for PhotocraftApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::haptics::apply_preference(self);
         self.logic_frame(ctx, frame);
     }
 
@@ -355,6 +385,9 @@ impl eframe::App for PhotocraftApp {
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
             tablet_poll(ctx, raw_input);
         }
+        // After the tablet reader, which adds the pen's moves and presses.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::perf_report::hold_input(self, raw_input);
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#2246).
         if let Some(window_frame) = self.services.window_frame.as_mut() {
@@ -366,14 +399,20 @@ impl eframe::App for PhotocraftApp {
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
         // The open tool preset picker's keys, before its list's key focus takes them (#19790).
         crate::panels::options_bar::tool_preset_picker_keys(self, ctx, raw_input);
+        // The press that may close a list of the Warp bar, before the list takes it (#27757).
+        crate::transform_tool::note_press(ctx, raw_input);
         // Another application can change the OS clipboard only while this window is away: probe it again on return.
         let focus_id = egui::Id::unique("photocraft-window-was-focused");
         if raw_input.focused && !ctx.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(true) {
             crate::menus::clipboard_text_may_be_newer(self);
         }
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
+        crate::canvas::paint_tool::note_editing(ctx);
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
-        shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        // A paste the performance report held back must not come back with its key's release.
+        if !shortcuts::measuring(self) {
+            shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        }
         // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
         crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         #[cfg(not(target_arch = "wasm32"))]
