@@ -1187,6 +1187,9 @@ mod save_as_format_list_tests;
 mod save_dialog_title_tests;
 
 #[cfg(test)]
+#[path = "file_dialog/replace_title_tests.rs"]
+mod replace_title_tests;
+#[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
 mod scripts_browse_title_tests;
 
