@@ -63,7 +63,7 @@ struct Documents<'a> {
     fade: Option<(DocId, u64)>,
     /// The proof setups (View › Proof Colors, Gamut Warning, the simulations).
     proofs: Revision,
-    /// File › Generate › Image Assets and View › Lock Slices.
+    /// File › Automate › Generator Plug-Ins › Image Assets and View › Lock Slices.
     image_assets: &'a Tracked<Vec<DocId>>,
     slices_locked: bool,
 }

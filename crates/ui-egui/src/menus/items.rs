@@ -675,6 +675,23 @@ fn opentype_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// File › Automate › Generator Plug-Ins is available while its one row, Image Assets, is (#29973), for the native menu as
+/// in [`opentype_submenu_availability`].
+fn generator_submenu_availability(bar: &mut MenuBar) {
+    fn submenu<'a>(nodes: &'a mut [Node], name: &str) -> Option<(&'a mut Vec<Node>, &'a mut bool)> {
+        nodes.iter_mut().find_map(|node| match node {
+            Node::Submenu { label, children, enabled, .. } if label == name => Some((children, enabled)),
+            _ => None,
+        })
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "File") else { return };
+    if let Some((automate, _)) = submenu(&mut menu.children, "Automate")
+        && let Some((rows, enabled)) = submenu(automate, "Generator Plug-Ins")
+    {
+        *enabled = rows.iter().any(|row| matches!(row, Node::Item(item) if item.enabled));
+    }
+}
+
 /// What decides which commands each menu holds beyond the preferences (Edit › Menus' hidden rows, the favourite
 /// themes) and the active document: the state on which [`base_rows`] and [`menu_rows`] add, drop or swap a row. The
 /// menu bar registers every title's commands for the command palette's callout (`commands::holds`) in each pass, open
@@ -731,6 +748,7 @@ fn build(app: &PhotocraftApp) -> Built {
     customization.tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
     opentype_submenu_availability(&mut bar);
+    generator_submenu_availability(&mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")
