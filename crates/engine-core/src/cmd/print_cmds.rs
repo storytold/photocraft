@@ -1924,6 +1924,15 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
 /// The remembered settings `q` with the caller's `overrides` for one copy: what to remember, and
 /// what to print with.
 fn one_copy(mut q: Value, overrides: &Value, cmyk: bool) -> (Value, Value) {
+    // Driver settings belong to the printer they were chosen for: another one the caller names
+    // prints with its own, not with settings labelled as if they had been chosen for it.
+    let named = |v: &Value| v.get("printer").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_lowercase();
+    if overrides.get("printer").is_some()
+        && named(overrides) != named(&q)
+        && let Some(o) = q.as_object_mut()
+    {
+        o.remove("printerSettings");
+    }
     // This copy prints with the fallback, but the remembered settings keep what the user chose:
     // Print One Copy shows no UI, so a fallback they never saw must not replace their choice.
     let mut fitted = q.clone();
@@ -2644,7 +2653,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print One Copy",
             &["File"],
             Some("Cmd+Alt+Shift+P"),
-            "{} (the last Print settings, one copy; a remembered printer missing from a nonempty printer list gives way to the default printer, without its driver settings (while another print is in the printer driver, it is checked only by a print that is sent to the local spooler, other than lp); any Print key overrides)",
+            "{} (the last Print settings, one copy; a remembered printer missing from a nonempty printer list gives way to the default printer, without its driver settings (while another print is in the printer driver, it is checked only by a print that is sent to the local spooler, other than lp); any Print key overrides, and another printer than the remembered one prints without the remembered driver settings)",
             native_doc,
             print_one_copy
         ),
