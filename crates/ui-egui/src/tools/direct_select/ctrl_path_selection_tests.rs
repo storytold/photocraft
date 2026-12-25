@@ -42,6 +42,7 @@ fn a_ctrl_drag_on_an_anchor_or_segment_moves_its_whole_subpath_in_one_step() {
         assert_eq!(added(&mut app, |a| drag(a, from, to, Modifiers::COMMAND)), ["Drag Paths"], "{from:?}");
         assert_eq!(anchors(&app, [20.0, 10.0]), start(), "{from:?}: the square moved, the line stayed");
         assert_eq!(app.ui.direct_selection.anchors, [[0, 0], [0, 1], [0, 2], [0, 3]], "{from:?}: its anchors stay selected");
+        assert!(super::still_valid(&app, &app.ui.direct_selection), "{from:?}: for the next edit");
     }
 }
 

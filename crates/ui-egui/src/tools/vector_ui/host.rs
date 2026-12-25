@@ -6,7 +6,7 @@
 //! `ToolHost::cancel`, which ends it with `PenEnd::Interrupted`; the next `drain` commits the draft.
 
 use craft::behavior::geometry::{SnapKind, SnapKinds};
-use craft::behavior::{CancelReason, Cursor, EditEvent, PointerButton};
+use craft::behavior::{CancelReason, CanvasView, Cursor, EditEvent, PointerButton};
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::pen::{AnchorTool, PenDraft, PenEvent, PenTool};
 use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind};
@@ -56,8 +56,8 @@ impl VectorTools {
     /// ([`crate::direct_select::lends_path_selection`]). The modifiers of the press decide it for the whole gesture;
     /// between presses the ones held now do. A drag another tool began and a path being drawn keep their tool (⌘⌥ while
     /// drawing was not measured, #25463). Direct Selection lends it over a component only: ⌘ off every one was not
-    /// measured and stays its marquee (#13213).
-    pub(crate) fn path_selection_lent(&self, app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    /// measured and stays its marquee (#13213). `view` is the canvas's, `None` where it does not show the active document.
+    pub(crate) fn path_selection_lent(&self, app: &PhotocraftApp, ctx: &egui::Context, view: Option<&CanvasView>) -> bool {
         let tool = app.ui.tool;
         if !crate::direct_select::lender(tool) {
             return false;
@@ -79,7 +79,10 @@ impl VectorTools {
         };
         let lands = || {
             let pos = frame.press.as_ref().map(|press| press.origin).or(frame.pos);
-            pos.and_then(|pos| crate::canvas::document_display::doc_point_at(app, pos)).is_some_and(|at| super::path_ops::lent_press_lands(app, [at.x, at.y]))
+            view.zip(pos).filter(|(view, pos)| view.rect.contains(*pos)).is_some_and(|(view, pos)| {
+                let at = view.to_doc(pos);
+                super::path_ops::lent_press_lands(app, [at.x, at.y])
+            })
         };
         crate::direct_select::lends_path_selection(tool, mods)
             && (super::shapes::is_shape_tool(tool) || !drawing())
@@ -173,7 +176,11 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     scope.with_app(|app| state.path_selection.end_for_other_tool(app.ui.tool));
     // A gesture the selected tool began stays its own; only a Path Selection press keeps Path Selection.
     let others_gesture = state.path_selection.drag().is_none() && ToolHost::in_gesture(scope.ctx(), host.canvas_id());
-    let which = scope.with_app(|app| if !others_gesture && state.path_selection_lent(app, scope.ctx()) { Which::PathSelection } else { configure(app, state) });
+    let space = ToolHost::shown_space(scope.ctx(), host.canvas_id());
+    let which = scope.with_app(|app| {
+        let view = space.as_ref().map(|space| &space.view).filter(|_| app.session.active_index() == Some(host.idx));
+        if !others_gesture && state.path_selection_lent(app, scope.ctx(), view) { Which::PathSelection } else { configure(app, state) }
+    });
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),

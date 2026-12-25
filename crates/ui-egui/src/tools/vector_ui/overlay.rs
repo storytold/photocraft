@@ -168,7 +168,8 @@ fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
 /// then told so (`edits::not_shown`).
 pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, doc: DocId, view: &CanvasView) -> Option<BezierShown> {
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
-    let lent = app.canvas_tools.vector.path_selection_lent(app, ui.ctx());
+    let active = app.session.active().is_some_and(|st| st.doc.id == doc);
+    let lent = app.canvas_tools.vector.path_selection_lent(app, ui.ctx(), active.then_some(view));
     let (tool, shown) = plan(app, doc, mods, lent);
     if shown.is_empty() {
         crate::direct_select::edits::not_shown(app, doc);
