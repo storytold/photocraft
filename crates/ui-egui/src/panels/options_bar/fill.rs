@@ -191,10 +191,15 @@ pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
     }
 }
 
+/// The pattern a Pattern fill uses: the library's current one, or its first while none is chosen.
+pub(crate) fn bucket_pattern(app: &PhotocraftApp) -> Option<&photocraft_doc::Pattern> {
+    photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first())
+}
+
 /// The swatch of the pattern a Pattern fill uses, with its picker. Greyed while the Source is Foreground. A pick selects
 /// the pattern in the library, which is the one the fill takes (#12532).
 fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first());
+    let held = bucket_pattern(app);
     let id = held.map(|p| p.id.clone()).unwrap_or_default();
     let tip = held.map(pattern_tip);
     let on = app.ui.tool_options.bucket_fill_pattern;
