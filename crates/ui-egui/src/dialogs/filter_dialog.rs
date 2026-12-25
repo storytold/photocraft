@@ -1854,8 +1854,8 @@ fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
 }
 
 /// The command parameters of the dialog values `fields`: the plain map, colours as `#rrggbb`,
-/// document choices as indices, and Radial Blur's centre as `centerX` / `centerY`. The preview and
-/// OK both build their parameters here, so they cannot differ.
+/// document choices as indices, and Radial Blur's centre as `centerX` / `centerY` and its Amount as
+/// the whole number shown. The preview and OK both build their parameters here, so they cannot differ.
 pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     let mut map = match serde_json::to_value(fields) {
         Ok(Value::Object(map)) => map,
@@ -1919,8 +1919,8 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("depthMap".into(), json!("channel"));
         map.insert("depthChannel".into(), json!(index));
     }
-    // An Amount remembered with a fraction, from before the slider moved in whole numbers, runs as the field shows it:
-    // halves show as the even number (#30142).
+    // An Amount remembered or recorded (smart filter, action step) with a fraction, from before the slider moved in whole
+    // numbers, runs as the field shows it: halves show as the even number (#30142).
     if command == rows::RADIAL_BLUR
         && let Some(amount) = fields.number("amount")
     {
