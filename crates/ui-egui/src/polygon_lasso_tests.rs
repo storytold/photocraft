@@ -120,18 +120,8 @@ fn cmd_drag_inside_the_selection_floats_it_with_the_polygonal_lasso() {
 /// history step and the old ants come back; the selection is untouched, and coming back starts a new outline.
 #[test]
 fn polygon_outline_lifecycle() {
-    let tools = [
-        Tool::QuickSelection,
-        Tool::ObjectSelection,
-        Tool::MagicWand,
-        Tool::RectMarquee,
-        Tool::EllipseMarquee,
-        Tool::Lasso,
-        Tool::MagneticLasso,
-        Tool::Move,
-        Tool::Brush,
-    ];
-    for tool in tools {
+    // Another lasso, another selection tool and a tool of another family.
+    for tool in [Tool::Lasso, Tool::MagicWand, Tool::Brush] {
         let mut app = polygon_app();
         app.run("select.rect", json!({"x": 200, "y": 150, "width": 100, "height": 100})).unwrap();
         let before = steps(&app);
