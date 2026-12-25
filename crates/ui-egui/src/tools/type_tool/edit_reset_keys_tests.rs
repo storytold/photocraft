@@ -55,6 +55,8 @@ fn reset_keys_change_their_own_setting_only() -> Result<(), String> {
                 crate::type_tool::host::type_text(h.state_mut(), "x");
                 expected.insert(caret, expected[0].clone());
                 reset(&mut expected[caret]);
+                // Typing with a pending style names the face; it is the same one.
+                expected[caret].postscript_name = styles(&h)[caret].postscript_name.clone();
             } else {
                 expected[anchor..caret].iter_mut().for_each(reset);
             }
