@@ -8,8 +8,8 @@
 //! Text Orientation runs Type › Orientation on the selected layers. Standard Vertical Roman Alignment is checked while
 //! vertical type's roman text runs turned 90° along the column, the standard roman alignment; new vertical text stands
 //! upright, one character per em (#9470), and the row turns it (#16375). It is greyed, with its check, for horizontal
-//! type, as the reference shows it. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with the
-//! check the reference shows for horizontal type. Character Alignment and Middle Eastern Features are greyed submenu
+//! type, as the reference shows it. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with a check
+//! that follows the selected type layers' setting (#29630). Character Alignment and Middle Eastern Features are greyed submenu
 //! rows: they show their submenu arrow, as the reference does, and open nothing, as PhotoCraft has no command for
 //! their entries yet.
 
@@ -113,7 +113,7 @@ const JAPANESE: [(C, &str); 3] = [
 const TOGGLES: [C; 8] = [C::FauxBold, C::FauxItalic, C::AllCaps, C::SmallCaps, C::Superscript, C::Subscript, C::Underline, C::Strikethrough];
 
 /// The command rows PhotoCraft has no command for yet: greyed, Fractional Widths with its check.
-const GREYED: [(C, bool); 4] = [(C::TateChuYoko, false), (C::FractionalWidths, true), (C::SystemLayout, false), (C::NoBreak, false)];
+const GREYED: [C; 4] = [C::TateChuYoko, C::FractionalWidths, C::SystemLayout, C::NoBreak];
 
 /// The Type › OpenType command the OpenType row `command` mirrors.
 fn opentype_id(command: C) -> Option<&'static str> {
@@ -159,7 +159,7 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 }
 
 /// What the menu's marks read, as bits: a type target, its orientation, the roman alignment, each toggle's and each
-/// OpenType row's check.
+/// OpenType row's check, Fractional Widths' check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Shown(u32);
 
@@ -175,6 +175,7 @@ const OPENTYPE_AT: u32 = TOGGLE_AT + TOGGLES.len() as u32;
 /// The Japanese rows' checks, then their availability.
 const JAPANESE_AT: u32 = OPENTYPE_AT + OPENTYPE.len() as u32;
 const JAPANESE_ENABLED_AT: u32 = JAPANESE_AT + JAPANESE.len() as u32;
+const FRACTIONAL_WIDTHS: u32 = 1 << (JAPANESE_ENABLED_AT + JAPANESE.len() as u32);
 
 impl Shown {
     fn of(app: &PhotocraftApp) -> Shown {
@@ -202,7 +203,7 @@ impl Shown {
             bits |= u32::from(on) << (TOGGLE_AT as usize + i);
         }
         // Without a type layer the rows show the next type's features, which they set then.
-        let defaults = (bits & TARGET == 0).then(|| super::defaults::default_styles(app).0);
+        let defaults = (bits & TARGET == 0).then(|| super::defaults::default_styles_font_as_named(app).0);
         for (i, (tag, id, _)) in OPENTYPE_BUTTONS.iter().enumerate() {
             let on = match &defaults {
                 Some(style) => photocraft_engine::type_extra_cmds::feature_on(style, tag),
@@ -213,6 +214,11 @@ impl Shown {
         for (i, (_, id)) in JAPANESE.iter().enumerate() {
             bits |= u32::from(crate::view_cmds::checked(app, id).unwrap_or(false)) << (JAPANESE_AT as usize + i);
             bits |= u32::from(crate::menus::is_enabled(app, id)) << (JAPANESE_ENABLED_AT as usize + i);
+        }
+        // On in any of several layers, as Faux Bold and Underline show them; new type has it on.
+        let targets = super::defaults::formatting_targets(app);
+        if targets.is_empty() || targets.iter().any(|(t, _)| t.fractional_widths) {
+            bits |= FRACTIONAL_WIDTHS;
         }
         Shown(bits)
     }
@@ -232,7 +238,7 @@ impl Shown {
         if let Some(i) = JAPANESE.iter().position(|(c, _)| *c == command) {
             return bit(JAPANESE_AT + i as u32);
         }
-        GREYED.iter().any(|(c, on)| *c == command && *on)
+        command == C::FractionalWidths && self.0 & FRACTIONAL_WIDTHS != 0
     }
 
     fn states(self) -> Vec<(CommandRef, CommandState)> {
@@ -247,8 +253,8 @@ impl Shown {
             let enabled = self.0 & (1 << (JAPANESE_ENABLED_AT + i as u32)) != 0;
             states.push((CommandRef::from(command), CommandState::new().enabled(enabled).checked(self.checked(command))));
         }
-        for (command, on) in GREYED {
-            states.push((CommandRef::from(command), CommandState::new().enabled(false).checked(on)));
+        for command in GREYED {
+            states.push((CommandRef::from(command), CommandState::new().enabled(false).checked(self.checked(command))));
         }
         states
     }

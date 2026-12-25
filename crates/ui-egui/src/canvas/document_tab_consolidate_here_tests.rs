@@ -22,7 +22,7 @@ fn consolidate_here(floating: &[usize], active: usize) -> (Vec<String>, Option<S
     app.ui.document_windows.docked[0].shown = front;
     assert!(app.session.set_active(active));
 
-    let (_, command, params, _) = super::tabs::tab_context_items(ids[1], 1, 4, super::tabs::view_count(&app), false)[0].clone();
+    let (_, command, params, _) = super::tabs::tab_context_items(ids[1], 1, 4, super::tabs::can_consolidate(&app), false)[0].clone();
     crate::menus::invoke(&mut app, &ctx, command, params).unwrap();
 
     let shown = app.ui.document_windows.docked[0].shown.map(|key| key.doc);
