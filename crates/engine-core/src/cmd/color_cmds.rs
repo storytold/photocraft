@@ -1077,12 +1077,39 @@ pub fn document_profile(doc: &Document) -> Arc<Profile> {
 /// (RGB 200,30,30 / 30,30,200 / 140,140,140 become 104 / 64 / 139; sGray gives 104 / 61 / 140),
 /// not its luma 81 (#17478). Duotones with more inks and 16-bit Duotones were not measured.
 pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
-    let Some((st, target)) = s.active().and_then(|st| swatch_gray(&st.doc).map(|t| (st, t))) else { return c };
-    let default_gray = Builtin::DotGain20Compat;
-    if s.color().settings.working_gray != default_gray.id() || document_profile(&st.doc).content_hash() != default_gray.profile().content_hash() {
-        return c;
+    SwatchGray::of(s).and_then(|gray| gray.convert(c)).unwrap_or(c)
+}
+
+/// The conversion [`swatch_in_doc`] makes in the active document, for many colours or after the session is borrowed.
+#[derive(Clone)]
+pub struct SwatchGray(Arc<craft_cms::Transform>);
+
+impl SwatchGray {
+    /// `None` where [`swatch_in_doc`] keeps every colour.
+    pub fn of(s: &Session) -> Option<Self> {
+        let (st, target) = s.active().and_then(|st| swatch_gray(&st.doc).map(|t| (st, t)))?;
+        let default_gray = Builtin::DotGain20Compat;
+        if s.color().settings.working_gray != default_gray.id() || document_profile(&st.doc).content_hash() != default_gray.profile().content_hash() {
+            return None;
+        }
+        Self::to(target)
     }
-    swatch_to_gray(target, c).unwrap_or(c)
+
+    fn to(target: Builtin) -> Option<Self> {
+        let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+        craft_cms::cached(&working_profile(ColorMode::Rgb), &Arc::new(target.profile().clone()), opts).ok().map(Self)
+    }
+
+    /// `c` as equal R, G and B with its alpha; `None` when the conversion fails.
+    pub fn convert(&self, c: [f32; 4]) -> Option<[f32; 4]> {
+        let mut out = [0.0f32; 16];
+        self.0.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
+        let g = out[0];
+        g.is_finite().then(|| {
+            let g = g.clamp(0.0, 1.0);
+            [g, g, g, c[3]]
+        })
+    }
 }
 
 /// A swatch colour's gray with the sRGB tone curve (sGray), the conversion [`swatch_in_doc`] makes in a Grayscale
@@ -1097,15 +1124,7 @@ pub fn swatch_sgray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
 /// A swatch colour converted to the gray profile `target` (relative colorimetric with black point compensation), as
 /// equal R, G and B; None when the conversion fails.
 fn swatch_to_gray(target: Builtin, c: [f32; 4]) -> Option<[f32; 4]> {
-    let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let t = craft_cms::cached(&working_profile(ColorMode::Rgb), &Arc::new(target.profile().clone()), opts).ok()?;
-    let mut out = [0.0f32; 16];
-    t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
-    let g = out[0];
-    g.is_finite().then(|| {
-        let g = g.clamp(0.0, 1.0);
-        [g, g, g, c[3]]
-    })
+    SwatchGray::to(target)?.convert(c)
 }
 
 /// The gray [`swatch_in_doc`] converts swatches to: sGray in Grayscale, gamma 2.2 in 8-bit Monotone.

@@ -112,3 +112,29 @@ fn other_modes_keep_the_method_in_the_document_mode() {
         assert!(mid.1.to_rgba8()[0] < 50, "{mode}: a quarter along is darker than a straight ramp's 64: {:?}", mid.1.to_rgba8());
     }
 }
+
+/// #32934: in a Grayscale document red to blue runs evenly between the grays Edit > Fill paints the two colours with, as
+/// measured in the reference application, and setting the stops the editors read changes nothing.
+#[test]
+fn a_grayscale_document_blends_the_tones_of_the_colours() {
+    const MEASURED: [f32; 11] = [129.0, 124.0, 118.0, 111.0, 105.0, 99.0, 93.0, 87.0, 81.0, 75.0, 71.0];
+    for depth in [8, 16] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 800, "height": 600, "depth": depth, "mode": "gray", "background": "white"})).unwrap();
+        let stops = json!([[0, "#ff0000"], [1, "#0000ff"]]);
+        let r = s.execute(CREATE, json!({"from": [100, 300], "to": [700, 300], "stops": stops, "dither": false})).unwrap();
+        let id = LayerId(r["layer"].as_u64().unwrap());
+        let doc = &s.active().unwrap().doc;
+        let got: Vec<f32> = (0..11).map(|i| red(doc, 100 + i * 60)).collect();
+        assert!(got.iter().zip(MEASURED).all(|(g, m)| (g - m).abs() <= 2.0), "Gray {depth}: {got:?}, measured {MEASURED:?}");
+        assert!(got.windows(2).all(|w| w[1] <= w[0]), "Gray {depth} never gets lighter: {got:?}");
+        let before = fill(doc, id).clone();
+        let read = s.execute(GET, json!({"layer": id.0})).unwrap();
+        s.execute(SET, json!({"layer": id.0, "stops": read["stops"]})).unwrap();
+        assert_eq!(fill(&s.active().unwrap().doc, id), &before, "Gray {depth}");
+        // A colour set later takes its tone too.
+        s.execute(SET, json!({"layer": id.0, "stops": [[0, "#0000ff"], [1, "#ff0000"]]})).unwrap();
+        let swapped = red(&s.active().unwrap().doc, 100);
+        assert!((swapped - got[10]).abs() <= 1.0, "Gray {depth}: blue is {swapped} as the first stop, {} as the last", got[10]);
+    }
+}

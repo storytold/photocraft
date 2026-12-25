@@ -25,7 +25,9 @@ use crate::layer_place::{Place, insert_new};
 use crate::presets::gradients::{GradientPreset, transparency_param_preserving};
 use crate::{DocState, EngineError, Result, Session};
 
+mod doc_tones;
 mod source;
+pub use doc_tones::DocTones;
 pub use source::{fill_in_mode, rebake, source_view};
 
 pub const CREATE: &str = "gradient.fill.create";
@@ -401,6 +403,7 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     let (from, to) = if style == GradientStyle::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
     let g = preset_param(s, p, CMD)?;
     let (stops, opacity_stops) = g.fill_stops(s.tools.foreground, s.tools.background);
+    let stops = DocTones::of(s).stops(stops);
     let reverse = p.get("reverse").and_then(Value::as_bool).unwrap_or(false);
     let dither = p.get("dither").and_then(Value::as_bool).unwrap_or(true);
     let opacity = num(p, "opacity").unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
@@ -813,10 +816,14 @@ impl Gesture {
 }
 
 fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<()> {
-    {
+    let new = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         check_pixels_unlocked(doc, id)?;
-    }
+        match doc.layer(id).map(|l| &l.content) {
+            Some(LayerContent::Fill(old)) => DocTones::of(s).edited(new, old),
+            _ => new,
+        }
+    };
     s.edit(label, |doc, _| {
         let mode = doc.mode;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;

@@ -724,8 +724,9 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let mask_grey = MaskGrey::new(s, target, method, classic_tool);
     let stops = MaskGrey::pre_stops(mask_grey.as_ref(), stops);
     let mask_ramp = MaskGrey::is_ramp(mask_grey.as_ref());
-    // An 8- or 16-bit Grayscale document blends the Classic gradient in its Gray channel (#17542).
-    let (gray_channel, mut stops) = gray_channel_stops(s, classic_tool, target, mode, stops);
+    // An 8- or 16-bit Grayscale document paints each colour as the gray Edit > Fill gives it (#32934).
+    let tones = GrayTones::new(s, target);
+    let (gray_channel, mut stops) = gray_channel_stops(s, classic_tool, target, mode, method, tones.as_ref(), stops);
     // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
     // and non-Normal blends were not measured and keep today's Rec. 601 path.
     let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
@@ -833,6 +834,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The method's RGB ramp, each colour stored as its working gray (#17547).
     let stops = MaskGrey::post_stops(mask_grey.as_ref(), stops);
+    let stops = GrayTones::stops(tones.as_ref(), stops);
     // Flat / straight stops only — Classic already matches RGB32 display-referred levels.
     let stops = if gray32_mask_linear && bake_method.is_none() { gray32_mask_flat_stops(s, p, fg, bg)? } else { stops };
     let stops = match (linear_light, method) {
@@ -1104,32 +1106,62 @@ fn rgb32_mask_dot_gain(s: &Session, rgb: [f32; 3]) -> Option<f32> {
     out[0].is_finite().then_some(out[0].clamp(0.0, 1.0))
 }
 
+/// The gray an 8- or 16-bit Grayscale document paints a gradient's colours with on a layer's pixels: Edit > Fill's
+/// ([`crate::color_cmds::swatch_in_doc`]), not the luma an RGB pixel is stored with (#32934). `None` for other targets
+/// and documents, 32-bit Grayscale included (not measured).
+struct GrayTones(crate::color_cmds::SwatchGray);
+
+impl GrayTones {
+    fn new(s: &Session, target: crate::channel_cmds::Target) -> Option<Self> {
+        let gray = target == crate::channel_cmds::Target::Pixels
+            && s.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && matches!(st.doc.depth, SampleType::U8 | SampleType::U16));
+        if gray { crate::color_cmds::SwatchGray::of(s).map(Self) } else { None }
+    }
+
+    /// Each colour as its gray; a gray keeps its level.
+    fn stops(tones: Option<&Self>, stops: gradients::Stops) -> gradients::Stops {
+        let Some(Self(gray)) = tones else { return stops };
+        stops.into_iter().map(|(t, c)| (t, if is_gray(c) { c } else { gray.convert(c).unwrap_or(c) })).collect()
+    }
+}
+
+fn is_gray(c: [f32; 4]) -> bool {
+    c[0] == c[1] && c[1] == c[2]
+}
+
 /// Whether `paint.gradient` blends a Classic gradient (`classic`) in the Gray channel (#17542), with `stops` as grey
-/// levels then (`rgb_to_gray`, as the document converts a painted colour) and unchanged otherwise. The stops become
-/// grey levels first, so red to blue runs evenly between the two converted greys instead of dipping through the RGB blend, and
-/// the method interpolates the greys as it does an RGB document's neutral ramps. Measured for opaque stops in
-/// Normal mode on an 8- or 16-bit Grayscale document's pixels; stops with transparency, other modes and CMYK
-/// (whose measured ramp follows the RGB blend: Y and K are 0 from the middle on) keep the RGB blend.
+/// levels then. Measured for opaque stops in Normal mode on an 8- or 16-bit Grayscale document's pixels.
+///
+/// Gray stops always do. Colours do with the Classic method (or none, and Stripes): their tones (`tones`) are blended.
+/// Smooth, Perceptual and Linear blend colours in RGB, and each colour of the ramp gets its tone afterwards
+/// ([`GrayTones::stops`]): red to blue gives the reference application's 129 … 105 … 71 that way, where blending the
+/// two tones gives 99 in the middle (#32934). CMYK keeps the RGB blend (its measured ramp has Y and K at 0 from the
+/// middle on).
 fn gray_channel_stops(
     s: &Session,
     classic: bool,
     target: crate::channel_cmds::Target,
     mode: FillMode,
-    stops: Vec<(f32, [f32; 4])>,
-) -> (bool, Vec<(f32, [f32; 4])>) {
+    method: Option<photocraft_io::GradientMethod>,
+    tones: Option<&GrayTones>,
+    stops: gradients::Stops,
+) -> (bool, gradients::Stops) {
+    use photocraft_io::GradientMethod as M;
     let gray = classic
         && target == crate::channel_cmds::Target::Pixels
         && mode == FillMode::Blend(photocraft_color::BlendMode::Normal)
         && stops.iter().all(|(_, c)| c[3] >= 1.0)
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && matches!(st.doc.depth, SampleType::U8 | SampleType::U16));
-    if !gray {
+    let blends_in_rgb = tones.is_some() && matches!(method, Some(M::Smooth | M::Perceptual | M::Linear)) && !stops.iter().all(|(_, c)| is_gray(*c));
+    if !gray || blends_in_rgb {
         return (false, stops);
     }
+    // Without a measured tone (another gray profile), the luma the document stores an RGB pixel with.
     let grey = |(t, c): (f32, [f32; 4])| {
         let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]);
         (t, [g, g, g, c[3]])
     };
-    (true, stops.into_iter().map(grey).collect())
+    (true, GrayTones::stops(tones, stops).into_iter().map(grey).collect())
 }
 
 /// The reference application's Gray ink % at t = 0, 0.1, …, 1 of a black → white Classic gradient in an 8- or 16-bit

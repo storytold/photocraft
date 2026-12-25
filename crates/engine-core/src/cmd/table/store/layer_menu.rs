@@ -27,6 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 .filter_map(|k| p.get(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_string(), v.clone())))
                 .collect();
             let (fg, bg) = (s.tools.foreground, s.tools.background);
+            let tones = crate::gradient_fill_cmds::DocTones::of(s);
             let id = s.edit("New Gradient Fill Layer", |doc, active| {
                 let mut fill =
                     Fill::gradient(vec![(0.0, Color::rgba(a[0], a[1], a[2], a[3])), (1.0, Color::rgba(b[0], b[1], b[2], b[3]))], angle, 1.0, style, reverse);
@@ -38,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     fill = crate::gradient_fill_cmds::apply_set(&l, &fill, doc.bounds(), &Value::Object(rest.clone()), fg, bg)?;
                 }
                 // A gradient with Smoothness or a method keeps its own stops, converted and baked again.
-                let fill = crate::gradient_fill_cmds::fill_in_mode(fill, doc.mode);
+                let fill = crate::gradient_fill_cmds::fill_in_mode(tones.fill(fill), doc.mode);
                 let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
                 mask_new_layer(doc, &mut l, p, "layer.newFillLayer.gradient", default_mask)?;
                 let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
