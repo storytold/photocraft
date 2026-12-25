@@ -115,6 +115,7 @@ fn a_clicked_or_dragged_amount_is_the_whole_number_the_field_shows() {
         let amount = sent(&h, id);
         assert!(amount > 1.0 && amount < 100.0 && amount != 10.0, "{shares:?} moved the slider: {amount}");
         assert_eq!(amount.fract(), 0.0, "{shares:?}: OK would run with {amount}");
+        assert_eq!(fields(h.state(), id).number("amount"), Some(amount), "{shares:?}: the slider stores that number itself");
         assert_eq!(shown(&h), amount, "{shares:?}: the field shows what OK sends");
     }
 }
