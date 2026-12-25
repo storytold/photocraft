@@ -323,27 +323,41 @@ pub fn render_fill_content_in(layer: &Layer, f: &Fill, canvas: Rect, patterns: &
     render_fill(f, canvas, fill_frame(layer, canvas), &prepared, None)
 }
 
-/// [`render_fill_content_in`] one band of rows at a time, each of about [`crate::BAND_PIXELS`] pixels, so a large canvas
-/// needs no buffer of its own size. `sink` gets the rows of each band and its pixels; the layout is that of the whole
-/// `canvas`.
+/// Writes into `out`, a surface in the pixel format of a document of `mode` and `depth`, the pixels the compositor draws
+/// for the fill layer `layer` over `canvas` in that document, laid out in the frame its masks give it but without applying
+/// them. A solid or gradient fill of a CMYK document keeps its native inks; a dithered gradient is rounded to the depth's
+/// levels. One band of rows at a time, each of about [`crate::BAND_PIXELS`] pixels, so a large canvas needs no buffer of
+/// its own size. Call it in the document's CMYK space ([`crate::cmyk_space`]). Writes nothing for another layer.
 pub fn render_fill_content_bands(
     layer: &Layer,
-    f: &Fill,
     canvas: Rect,
     patterns: &[Pattern],
     space: pattern::PatternSpace,
-    sink: &mut dyn FnMut(Rect, &Buffer),
+    mode: photocraft_color::ColorMode,
+    depth: photocraft_color::SampleType,
+    out: &mut Surface,
 ) {
+    let LayerContent::Fill(f) = &layer.content else { return };
     if canvas.is_empty() {
         return;
     }
     let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
     let frame = fill_frame(layer, canvas);
+    let fmt = out.format();
     let rows = (crate::BAND_PIXELS / u64::from(canvas.width().max(1))).clamp(1, u64::from(canvas.height().max(1))) as i32;
+    let mut values: Vec<f32> = Vec::new();
     let mut y = canvas.y0;
     while y < canvas.y1 {
         let band = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(rows).min(canvas.y1));
-        sink(band, &render_fill(f, band, frame, &prepared, None));
+        let native = (mode == photocraft_color::ColorMode::Cmyk).then(|| gradient_fill::render_cmyk_fill(f, band, frame, depth)).flatten();
+        if let Some(native) = native {
+            native.read_region_into(band, &mut values);
+        } else {
+            let buf = render_fill(f, band, frame, &prepared, adjustment_quantum(depth));
+            values.clear();
+            values.extend(buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)));
+        }
+        out.write_region(band, &values);
         y = band.y1;
     }
 }

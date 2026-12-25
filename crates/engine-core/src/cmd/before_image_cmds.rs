@@ -207,9 +207,9 @@ impl BeforeImage {
 /// object linked to a file outside the document keeps its pixels too, as that file can have changed since, and may not be
 /// one this session can open: without pixels it stays empty.
 fn keep_as_opened(doc: &mut Document) -> Result<()> {
-    let (canvas, fmt) = (doc.bounds(), doc.pixel_format());
+    let paint = FillPaint::of(doc);
+    let (canvas, fmt) = (paint.canvas, paint.fmt);
     let background = doc.background().map(|l| l.id);
-    let space = photocraft_compose::pattern::PatternSpace::of_pixels(doc);
     let (metadata, patterns) = (&doc.metadata, &doc.patterns);
     let mut failure = None;
     walk(&mut doc.layers, false, &mut |l, in_cut_group| {
@@ -231,7 +231,7 @@ fn keep_as_opened(doc: &mut Document) -> Result<()> {
         }
         if failure.is_none()
             && fill_needs_pixels(l)
-            && let Err(error) = rasterize_fill(l, canvas, fmt, patterns, space)
+            && let Err(error) = rasterize_fill(l, &paint, patterns)
         {
             failure = Some(error);
         }
@@ -295,31 +295,51 @@ fn fill_needs_pixels(l: &Layer) -> bool {
     !matches!(fill, Fill::Solid(_)) || (both && photocraft_compose::effects::has_effects(l) && !l.advanced.layer_mask_hides_effects)
 }
 
-/// Replaces the fill by its pixels inside `canvas`, laid out as the compositor lays it out for the layer with its masks,
-/// which the layer keeps. It is drawn in bands, after the memory check for the pixels it makes. Past the render limit it
-/// stays a fill.
-fn rasterize_fill(
-    l: &mut Layer,
+/// How a document takes the pixels of its fills, as the compositor draws them.
+struct FillPaint {
     canvas: Rect,
     fmt: PixelFormat,
-    patterns: &[photocraft_doc::Pattern],
+    mode: ColorMode,
+    depth: SampleType,
+    /// The space of its pattern fills' pixels.
     space: photocraft_compose::pattern::PatternSpace,
-) -> Result<()> {
+    /// Its own CMYK profile.
+    cmyk: Option<Arc<photocraft_color::convert::CmykSpace>>,
+}
+
+impl FillPaint {
+    fn of(doc: &Document) -> Self {
+        Self {
+            canvas: doc.bounds(),
+            fmt: doc.pixel_format(),
+            mode: doc.mode,
+            depth: doc.depth,
+            space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
+            cmyk: photocraft_compose::cmyk_space(doc),
+        }
+    }
+}
+
+/// Replaces the fill by its pixels inside the canvas, drawn and laid out as the compositor does it for the layer with its
+/// masks, which the layer keeps. It is drawn in bands, after the memory check for the pixels it makes. Past the render
+/// limit it stays a fill.
+fn rasterize_fill(l: &mut Layer, paint: &FillPaint, patterns: &[photocraft_doc::Pattern]) -> Result<()> {
+    let &FillPaint { canvas, fmt, mode, depth, space, ref cmyk } = paint;
     let pixels = u64::from(canvas.width()) * u64::from(canvas.height());
     if pixels == 0 || pixels > photocraft_compose::MAX_RENDER_PIXELS {
         return Ok(());
     }
-    let LayerContent::Fill(fill) = &l.content else { return Ok(()) };
+    if !matches!(l.content, LayerContent::Fill(_)) {
+        return Ok(());
+    }
     let channels = fmt.channels().max(1) as u64;
     let band = pixels.min(photocraft_compose::BAND_PIXELS);
-    // The surface it makes, and a band of the compositor's buffer with the samples of it.
-    crate::memory_gate::ensure("show the opened image", pixels.saturating_mul(channels * 4).saturating_add(band.saturating_mul(16 + channels * 4)))?;
+    // The surface it makes, and what a band takes on the way: at most a CMYK gradient's samples, their surface and the
+    // values written.
+    crate::memory_gate::ensure("show the opened image", pixels.saturating_mul(channels * 4).saturating_add(band.saturating_mul(channels * 12)))?;
     let mut px = Surface::new(fmt);
-    let mut values: Vec<f32> = Vec::new();
-    photocraft_compose::render_fill_content_bands(l, fill, canvas, patterns, space, &mut |rows, buf| {
-        values.clear();
-        values.extend(buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)));
-        px.write_region(rows, &values);
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        photocraft_compose::render_fill_content_bands(l, canvas, patterns, space, mode, depth, &mut px);
     });
     px.prune();
     l.content = LayerContent::Raster(px);

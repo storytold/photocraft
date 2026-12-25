@@ -548,13 +548,25 @@ fn what_reaches_past_the_canvas_does_not_show_in_the_added_area() {
 
 /// Makes the canvas of `doc`, 80 x 60, 100 wide: its "before" shows nothing in the added area and what the opened image
 /// showed in the rest, but for the `inset` columns at its right edge: a filter takes what lies beyond an edge from the
-/// canvas, which is a different one.
+/// canvas, which is a different one. A CMYK document keeps its inks too.
 fn added_area_stays_transparent(what: &str, doc: Document, inset: usize) {
     let opened = photocraft_compose::flatten(&doc);
     assert!(opened.px.iter().any(|p| p[3] > 0.2), "{what}: the opened image shows it");
+    let inks = |doc: &Document| {
+        let area = Rect::new(0, 0, 80, 60);
+        let mut samples = Vec::new();
+        photocraft_compose::composite_to_surface(doc, area, doc.pixel_format(), None).read_region_into(area, &mut samples);
+        samples
+    };
+    let opened_inks = (doc.mode == ColorMode::Cmyk).then(|| inks(&doc));
     let mut s = crate::session();
     s.add_document(doc, None);
     run(&mut s, "image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"}));
+    if let Some(opened) = opened_inks {
+        for (i, (a, b)) in inks(&before(&s)).iter().zip(&opened).enumerate() {
+            assert!((a - b).abs() < 0.01, "{what}: sample {i} is {a}, opened as {b}");
+        }
+    }
     let was = photocraft_compose::flatten(&before(&s));
     for (i, pixel) in was.px.iter().enumerate() {
         let (x, y) = (i % 100, i / 100);
@@ -582,6 +594,8 @@ fn a_filter_layer_and_a_frame_stroke_end_at_the_opened_canvas() {
         vector_mask: Some(VectorMask::new(photocraft_vector::shapes::rect(50.0, 10.0, 50.0, 40.0))),
         ..Layer::new("Frame", LayerContent::Group(group))
     };
+    // A session installs the renderer of filter layers, which the images drawn below need.
+    let _session = crate::session();
     for (what, layers, inset) in [("a blur", vec![pixels(), blur], 10), ("a frame with a stroke", vec![frame], 0)] {
         let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
         doc.layers.extend(layers);
@@ -599,13 +613,16 @@ fn a_filter_layer_and_a_frame_stroke_end_at_the_opened_canvas() {
 fn a_gradient_keeps_its_layout_when_the_canvas_grows() {
     let shadow = json!({"distance": 8, "size": 4, "angle": 180, "useGlobalLight": false, "opacity": 100});
     let shadow = Effects { items: vec![crate::layer_style::effect_from_params("dropShadow", &shadow).unwrap()], enabled: true, ..Effects::default() };
-    let gradient = |align: bool| {
-        let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::rgba(0.0, 1.0, 0.0, 1.0))], 0.0, 1.0, GradientStyle::Linear, false);
-        if let Fill::Gradient { align: a, .. } = &mut fill {
-            *a = align;
+    // Black ink only, which a trip through RGB would turn into all four.
+    let ink = |c: [f32; 4]| Color { mode: ColorMode::Cmyk, c, alpha: 1.0 };
+    let gradient_of = |from: Color, to: Color, align: bool, dithered: bool| {
+        let mut fill = Fill::gradient(vec![(0.0, from), (1.0, to)], 0.0, 1.0, GradientStyle::Linear, false);
+        if let Fill::Gradient { align: a, dither, .. } = &mut fill {
+            (*a, *dither) = (align, dithered);
         }
         Layer::new("Gradient", LayerContent::Fill(fill))
     };
+    let gradient = |align: bool| gradient_of(Color::BLACK, Color::rgba(0.0, 1.0, 0.0, 1.0), align, false);
     // A hide-all mask that shows the middle of the canvas only.
     let painted = |density: f32, feather: f32| {
         let mut mask = LayerMask::hide_all();
@@ -614,15 +631,17 @@ fn a_gradient_keeps_its_layout_when_the_canvas_grows() {
     };
     let across = || Some(VectorMask::new(photocraft_vector::shapes::rect(20.0, 5.0, 80.0, 50.0)));
     let cases = [
-        ("a gradient", gradient(true)),
-        ("a gradient not aligned with the layer", gradient(false)),
-        ("a gradient with a feathered mask and a shadow", Layer { mask: painted(1.0, 6.0), effects: shadow.clone(), ..gradient(true) }),
-        ("a gradient with a half dense mask and a shadow", Layer { mask: painted(0.5, 0.0), effects: shadow, ..gradient(true) }),
-        ("a gradient with a feathered mask and a vector mask", Layer { mask: painted(1.0, 6.0), vector_mask: across(), ..gradient(true) }),
-        ("a gradient with a half dense mask and a vector mask", Layer { mask: painted(0.5, 0.0), vector_mask: across(), ..gradient(true) }),
+        ("a gradient", ColorMode::Rgb, gradient(true)),
+        ("a gradient not aligned with the layer", ColorMode::Rgb, gradient(false)),
+        ("a gradient with a feathered mask and a shadow", ColorMode::Rgb, Layer { mask: painted(1.0, 6.0), effects: shadow.clone(), ..gradient(true) }),
+        ("a gradient with a half dense mask and a shadow", ColorMode::Rgb, Layer { mask: painted(0.5, 0.0), effects: shadow, ..gradient(true) }),
+        ("a gradient with a feathered mask and a vector mask", ColorMode::Rgb, Layer { mask: painted(1.0, 6.0), vector_mask: across(), ..gradient(true) }),
+        ("a gradient with a half dense mask and a vector mask", ColorMode::Rgb, Layer { mask: painted(0.5, 0.0), vector_mask: across(), ..gradient(true) }),
+        ("a dithered gradient", ColorMode::Rgb, gradient_of(Color::BLACK, Color::rgb(0.0, 0.1, 0.0), true, true)),
+        ("a CMYK gradient", ColorMode::Cmyk, gradient_of(ink([0.0, 0.0, 0.0, 1.0]), ink([0.0, 0.0, 0.0, 0.2]), true, false)),
     ];
-    for (what, layer) in cases {
-        let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    for (what, mode, layer) in cases {
+        let mut doc = Document::new("page", Size::new(80, 60), mode, SampleType::U8);
         doc.layers.push(layer);
         added_area_stays_transparent(what, doc, 0);
     }
