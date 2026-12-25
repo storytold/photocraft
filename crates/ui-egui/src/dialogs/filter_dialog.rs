@@ -1047,6 +1047,72 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
 }
 
+pub(crate) const DIFFUSE: &str = "filter.stylize.diffuse";
+
+/// Where Diffuse's Preview box is remembered.
+const DIFFUSE_PREVIEW: &str = "photocraft.diffuse_preview";
+
+/// The Preview box of the Diffuse dialog that closed last, by OK or Cancel.
+fn diffuse_closing_preview() -> egui::Id {
+    egui::Id::unique("diffuse closing preview")
+}
+
+/// Diffuse's Preview box: on until an OK stored it off. The close observer cannot tell OK from Cancel, so it only
+/// notes the box; [`remember_diffuse_preview`] stores it once the confirmed filter ran.
+pub(crate) fn diffuse_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    if saved_value::<Option<bool>>(app.ctx(), &SaveKey::new(DIFFUSE_PREVIEW)) == Some(false) {
+        dialog = dialog.preview_off();
+    }
+    dialog.on_close_values(|ctx, _, preview| {
+        ctx.data_mut(|data| data.insert_temp(diffuse_closing_preview(), preview));
+    })
+}
+
+/// Drops the box a closed Diffuse dialog noted, so a form that notes nothing (a smart edit) cannot store it.
+pub(crate) fn forget_diffuse_closing_preview(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_temp::<bool>(diffuse_closing_preview()));
+}
+
+/// Takes the box the closing Diffuse dialog noted, so it is stored once and only for the OK that follows it.
+fn take_diffuse_closing_preview(ctx: &egui::Context) -> Option<bool> {
+    let preview = ctx.data(|data| data.get_temp::<bool>(diffuse_closing_preview()));
+    forget_diffuse_closing_preview(ctx);
+    preview
+}
+
+/// Stores the box of confirmation number `serial`, unless a later confirmation that succeeded already stored its own: jobs
+/// of different documents can end in another order than they were confirmed in, and the last successful OK wins.
+fn store_diffuse_preview(app: &mut PhotocraftApp, serial: u64, preview: bool) {
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    if serial > app.jobs.diffuse_stored {
+        app.jobs.diffuse_stored = serial;
+        set_saved_value(app.ctx(), &SaveKey::new(DIFFUSE_PREVIEW), Some(preview));
+    }
+}
+
+/// The confirmed Diffuse run answered with `reply`: the dialog's Preview box is stored when the run finished. A run that
+/// went to a background job waits for that job, so a job that fails or is cancelled keeps the last successful choice.
+fn remember_diffuse_preview(app: &mut PhotocraftApp, reply: &Value) {
+    let ctx = app.ctx().clone();
+    let Some(preview) = take_diffuse_closing_preview(&ctx) else { return };
+    app.jobs.diffuse_confirmed += 1;
+    let serial = app.jobs.diffuse_confirmed;
+    match crate::jobs_ui::pending_job(reply) {
+        Some(job) => app.jobs.diffuse_previews.push((job, preview, serial)),
+        None => store_diffuse_preview(app, serial, preview),
+    }
+}
+
+/// A job ended: when it was a confirmed Diffuse run, its Preview box is stored only if the run was applied.
+pub(crate) fn on_diffuse_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) {
+    let Some(i) = app.jobs.diffuse_previews.iter().position(|(job, ..)| *job == e.id) else { return };
+    let (_, preview, serial) = app.jobs.diffuse_previews.remove(i);
+    if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
+        store_diffuse_preview(app, serial, preview);
+    }
+}
+
 /// What Fade's Reset remembers between the dialog's builds.
 #[derive(Default)]
 struct FadeResetState {
@@ -2455,6 +2521,11 @@ pub(super) fn finish(
             && crate::jobs_ui::pending_job(reply).is_some()
         {
             restore_field(ctx, &cmd, "cellSize", before);
+        }
+        if cmd == DIFFUSE
+            && let Ok(reply) = &outcome
+        {
+            remember_diffuse_preview(app, reply);
         }
         if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
             let pending = reply.get("pending").and_then(Value::as_bool) == Some(true);

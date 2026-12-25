@@ -315,6 +315,7 @@ pub(crate) mod params {
         } else {
             captured
         };
+        let remembers = save.is_some();
         let canvas = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
         let dialog = HostedParamDialog::new(app.ctx(), key, fields, move |fields| {
             let mut dialog = build(fields).history(true);
@@ -338,6 +339,16 @@ pub(crate) mod params {
                 ctx.data_mut(|data| data.insert_temp(preview, on));
             })
         } else {
+            dialog
+        };
+        // Diffuse opens with the Preview box of its last successful OK (#29475); a smart edit remembers nothing.
+        let dialog = if key != filter_dialog::DIFFUSE {
+            dialog
+        } else if remembers {
+            filter_dialog::diffuse_host(app, dialog)
+        } else {
+            // This form notes no box: one an earlier Diffuse dialog noted must not be stored at its OK.
+            filter_dialog::forget_diffuse_closing_preview(app.ctx());
             dialog
         };
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
@@ -1123,6 +1134,8 @@ pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
 #[cfg(test)]
+mod diffuse_preview_remembered_tests;
+#[cfg(test)]
 mod discard_close_inactive_tests;
 pub mod discard_ui;
 pub mod disk_change_prompt;
@@ -1188,9 +1201,9 @@ pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;
 #[cfg(test)]
-mod new_brush_sampled_name_tests;
-#[cfg(test)]
 mod new_brush_empty_name_tests;
+#[cfg(test)]
+mod new_brush_sampled_name_tests;
 pub mod new_doc_ui;
 #[cfg(test)]
 mod new_document_resolution_units_tests;
