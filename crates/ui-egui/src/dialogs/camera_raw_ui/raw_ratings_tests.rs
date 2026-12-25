@@ -276,6 +276,41 @@ fn a_raw_already_trashed_is_not_retried_when_another_stays_open() {
     }
 }
 
+/// The dialog that comes back shows a raw for the first time, whose settings from its sidecar the status line names
+/// otherwise. What could not be saved, and what is in the trash, stays there instead.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_status_line_still_says_what_done_could_not_keep_once_the_dialog_is_back() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("status-kept", Some(LIGHTROOM_SIDECAR));
+    let ctx = app.ctx().clone();
+    let [second, third] = ["IMG_0101.cr2", "IMG_0102.cr2"].map(|name| dir.join(name).to_string_lossy().into_owned());
+    std::fs::write(&second, &dng).unwrap();
+    std::fs::write(&third, &dng).unwrap();
+    std::fs::write(sidecar_path(&third), LIGHTROOM_SIDECAR).unwrap();
+    let refused = third.clone();
+    app.services.trash = Some(Box::new(move |path: &str| if path == refused { Err("synthetic refusal".to_string()) } else { Ok(()) }));
+    for path in [&first, &second, &third] {
+        app.open_file(path, &dng).unwrap();
+    }
+    filmstrip::open_held(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"show": 2}}})).unwrap().unwrap();
+    for _ in 0..3 {
+        frame(&mut app);
+    }
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20, "markedForDeletion": true}}})).unwrap().unwrap();
+    assert!(done(&mut app, &ctx).is_err());
+    let said = app.ui.status.clone();
+    assert!(said.contains("could not be saved") && said.contains("Moved IMG_0101.cr2 to the trash"), "{said}");
+    for _ in 0..3 {
+        frame(&mut app);
+    }
+    let shown = app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).map(|raw| (raw.name.clone(), raw.original_from_sidecar));
+    assert_eq!(shown, Some(("IMG_0100.cr2".to_string(), true)), "the review is back, with a raw that has a sidecar");
+    assert_eq!((app.ui.status.as_str(), app.ui.status_error), (said.as_str(), true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// With sidecars ignored neither Done nor Open can keep a rating or label, so Done must not drop it.
 #[test]
 fn ignored_sidecars_keep_a_changed_rating_or_label_open_at_done() {
