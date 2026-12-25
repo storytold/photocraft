@@ -322,6 +322,10 @@ mod move_readout_ruler_unit_tests;
 mod transformation_values_position_tests;
 
 #[cfg(test)]
+#[path = "canvas/transform_readout_format_tests.rs"]
+mod transform_readout_format_tests;
+
+#[cfg(test)]
 #[path = "canvas/move_autonest_option_tests.rs"]
 mod move_autonest_option_tests;
 
