@@ -239,18 +239,21 @@ fn format_range(app: &PhotocraftApp, ed: &TextEdit) -> Option<(usize, usize)> {
     (a < b || n == 0).then_some((a, b))
 }
 
-/// One `type.setStyle` step on the edited layer's `range`. The ⇧⌘ character toggles (`own_step`)
-/// are one history step per press: each takes a fresh key of its own ([`session_step_key`]). The ⌥
-/// metric steps share the typing session's state with the typing and the size keys, as in the
-/// reference application (#17904).
-fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut p: serde_json::Value, own_step: bool) {
+/// One `type.setStyle` change on the edited layer's `range`. It shares the typing session's one
+/// history state with the typing and the size keys, as in the reference application (#17904,
+/// #28582). `toggle`: a character or Hyphenate toggle, which names that state "Edit Type Layer" also
+/// when it opens it. In a Type Mask the toggles are not measured and stay a state per press
+/// ([`session_step_key`]).
+fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut p: serde_json::Value, toggle: bool) {
     crate::type_transform::finish(app);
     p["layer"] = json!(ed.layer);
     p["range"] = json!([range.0, range.1]);
-    p["coalesce"] = json!(if own_step { session_step_key(app, &ed.session) } else { ed.session.clone() });
+    p["coalesce"] = json!(if toggle && ed.mask { session_step_key(app, &ed.session) } else { ed.session.clone() });
     if let Err(e) = app.run("type.setStyle", p) {
         app.ui.status = e;
         app.ui.status_error = true;
+    } else if toggle {
+        name_edit_history(app);
     }
 }
 
@@ -770,11 +773,10 @@ fn mask_operation(mode: Option<MaskSelectionMode>) -> &'static str {
     }
 }
 
-/// A coalesce key for one deliberate step inside a typing session: the ⇧⌘ character toggles are one
-/// history step per press (their place in the reference application's one-state rule is not
-/// measured, #17904), so each press takes a fresh key and no two presses share a state. The key
-/// still names the session, which is how [`remember_history_step`] knows the session already opened a
-/// state and must not add an empty one when the edit ends (#12050).
+/// A coalesce key for one step of its own inside a Type Mask session: its ⇧⌘ character toggles are one
+/// history step per press (not measured in the reference application, #28582), so each press takes a
+/// fresh key and no two presses share a state. The key still names the session, which is how
+/// [`typing_mask_rows`] and [`undo_session`] find the session's states.
 fn session_step_key(app: &mut PhotocraftApp, session: &str) -> String {
     format!("{session}-{}", app.ui.alloc_id())
 }
@@ -1086,8 +1088,8 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if coalesced {
         let _ = app.run("edit.undo", json!({}));
     }
-    // #12047: a step of its own (a character toggle) keeps the typed layer, as it always did, and
-    // so does a step typed after it. The session ends here, so that layer takes the name of its
+    // #12047: a step of its own (another command's change of the layer) keeps the typed layer, as it
+    // always did, and so does a step typed after it. The session ends here, so that layer takes the name of its
     // text like at the first commit and does not stay under its provisional "Layer N" for good.
     if ed.created
         && let Some(text) = current_text(app, LayerId(ed.layer))
@@ -1400,6 +1402,10 @@ mod indexed_commit_tests {
 #[cfg(test)]
 #[path = "edit_session_one_state_tests.rs"]
 mod edit_session_one_state_tests;
+
+#[cfg(test)]
+#[path = "edit_toggle_one_state_tests.rs"]
+mod edit_toggle_one_state_tests;
 
 #[cfg(test)]
 #[path = "thumbnail_edit_tool_restore_tests.rs"]
