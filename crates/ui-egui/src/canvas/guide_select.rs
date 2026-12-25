@@ -76,6 +76,14 @@ pub fn clear(app: &mut PhotocraftApp) {
     app.ui.selected_guide = None;
 }
 
+/// Lock Guides went on or off: locking deselects the active document's guide, so unlocking doesn't bring it back
+/// (#29716). A guide selected in another document stays selected there.
+pub fn lock_changed(app: &mut PhotocraftApp, locked: bool) {
+    if locked && app.ui.selected_guide.is_some_and(|guide| app.session.active_index() == Some(guide.doc)) {
+        clear(app);
+    }
+}
+
 /// Delete the selected guide (Delete, Clear Selected Guides). False when no guide is selected.
 pub fn delete_selected(app: &mut PhotocraftApp) -> Result<bool, String> {
     let Some((vertical, index)) = selected(app) else { return Ok(false) };
