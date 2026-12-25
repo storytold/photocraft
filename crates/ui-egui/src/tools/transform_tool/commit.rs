@@ -930,10 +930,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     {
         return Some(false);
     }
-    // Greyed while the box is open, including while its commit is still being applied: the
-    // command does nothing either way, and showing it enabled invites a click that does
-    // nothing (#12876, #27059).
-    if super::reads_the_pixels(id) {
+    // Also while the commit is still being applied, when the document has the old pixels (#27059).
+    if super::holds_clipboard(app, id) {
         return Some(false);
     }
     if committing(app).is_some() {
@@ -954,9 +952,6 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         _ if preset_for_command(id).is_some() => Some(t.session.warp().is_none()),
         // Editable type can't be distorted (#2630, as #2701 rules for the menus outside a box).
         "edit.transform.distort" | "edit.transform.perspective" if moves_type(app, t) => Some(false),
-        // The clipboard commands read the document's pixels; the reference application greys
-        // them while a box is open rather than copying the untransformed layer (#12876).
-        "edit.copy" | "edit.cut" | "edit.copyMerged" => Some(false),
         _ => None,
     }
 }

@@ -394,12 +394,13 @@ impl PhotocraftApp {
         // greys them while a Free Transform box is open rather than committing the box and
         // copying (#12876): Cut, Copy and Copy Merged do nothing, the box stays as it was and
         // the clipboard keeps what it held. Committing first would put the transform in History
-        // for a command the user did not ask to run.
-        //
-        // A shortcut stays silent, but a script, a control request or an MCP caller gets the
-        // same answer Copy CSS gets: nothing was copied, and it may not be told otherwise.
-        if self.ui.transform.is_some() && transform_tool::reads_the_pixels(id) {
-            if self.automation_input || self.session.authorize.is_some() {
+        // for a command the user did not ask to run. Automation and an action's step hear that
+        // nothing was copied: they see no greyed menu item, and their next Paste would read what
+        // the clipboard held before.
+        if transform_tool::holds_clipboard(self, id) {
+            let by_hand =
+                !self.automation_input && !self.programmatic_playback && !self.control_invoked && self.session.authorize.is_none() && self.run_depth == 1;
+            if !by_hand {
                 return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
             }
             return Ok(Value::Null);
@@ -408,7 +409,7 @@ impl PhotocraftApp {
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a
         // command that can run; a transform refused or still being applied keeps the box open and
         // the command doesn't run.
-        if self.ui.transform.is_some() && photocraft_engine::PRECHECKED.contains(&id) {
+        if photocraft_engine::PRECHECKED.contains(&id) && self.ui.transform.is_some() {
             // Bad params or a command that can't run leave the box as it is.
             self.session.precheck(id, &params)?;
             let asked = crate::dialogs::live_shape_prompt::open_question(self);

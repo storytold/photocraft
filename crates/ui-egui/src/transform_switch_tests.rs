@@ -5,8 +5,6 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
-use craft::behavior::kurbo::Point;
-
 use crate::PhotocraftApp;
 
 /// The app with a 400 × 300 document: a red 100 × 60 rectangle at (100, 100) on its own layer
@@ -200,9 +198,7 @@ fn a_refused_transform_keeps_the_placed_layer_and_refuses_the_new_layer() {
     let mut h = placed_app();
     placed_and_moved(&mut h);
     let t = h.state_mut().ui.transform.as_mut().unwrap();
-    t.edit_box(|b| {
-        b.quad = [Point::new(0.0, 0.0), Point::new(4.0e6, 0.0), Point::new(4.0e6, 4.0e6), Point::new(0.0, 4.0e6)];
-    });
+    t.edit_box(|b| b.quad = [[0.0, 0.0], [4.0e6, 0.0], [4.0e6, 4.0e6], [0.0, 4.0e6]].map(|[x, y]: [f64; 2]| (x, y).into()));
     h.run_steps(2);
     let before = history(&h);
     let r = h.state_mut().run("layer.new.layer", json!({}));
@@ -264,19 +260,25 @@ fn the_clipboard_commands_are_disabled_and_do_nothing_while_the_box_is_open() {
     }
 }
 
-/// A script, control request or MCP caller is told nothing was copied, rather than getting a
-/// success reply: the same answer Copy CSS gives with a box open (#27059).
+/// A control request sees no greyed menu item: it is refused, not told that something was copied.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn an_automation_call_gets_the_transform_error_not_a_silent_success() {
+fn a_control_request_to_copy_while_the_box_is_open_is_refused() {
     let mut h = app();
     transform_and_scale(&mut h);
-    h.state_mut().automation_input = true;
-    let r = h.state_mut().run("edit.copy", json!({}));
-    assert!(r.is_err(), "an automation copy with a box open is an error: {r:?}");
-    let message = r.unwrap_err();
-    assert!(message.contains("Commit or cancel the transform first"), "{message}");
-    assert!(h.state().session.clipboard.is_none(), "and nothing was copied");
-    h.state_mut().automation_input = false;
+    let ctx = h.ctx.clone();
+    for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        for method in ["engine.execute", "ui.menu.invoke"] {
+            let (request, _receiver) = crate::control::ControlRequest::new(method, json!({"command": id}));
+            let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+                panic!("{method} {id}: expected an immediate reply")
+            };
+            assert_eq!(reply["ok"], false, "{method} {id}: {reply}");
+            assert!(reply["error"].as_str().is_some_and(|error| !error.is_empty()), "{method} {id}: {reply}");
+        }
+        assert!(h.state().session.clipboard.is_none(), "{id} leaves the clipboard as it was");
+        assert!(h.state().ui.transform.is_some(), "{id} leaves the box open");
+    }
 }
 
 /// Once the box is committed, a copy holds the pixels as the box left them.
@@ -324,4 +326,42 @@ fn applying_the_box_on_a_new_document_keeps_crops_fill() {
     assert!(h.state().ui.transform.is_none(), "the box closed");
     assert_eq!(h.state().session.active_index(), Some(1), "the new document is active");
     assert_eq!(h.state().ui.tool_options.crop.fill, CropFill::ContentAware, "the new document keeps it");
+}
+
+/// A step inside a running command isn't a key press either: it hears that nothing was copied (#27059).
+#[test]
+fn a_copy_step_of_another_command_is_refused_while_the_box_is_open() {
+    let mut h = app();
+    transform_and_scale(&mut h);
+    h.state_mut().run_depth = 1;
+    let step = h.state_mut().run("edit.copy", json!({}));
+    h.state_mut().run_depth = 0;
+    assert!(step.is_err(), "{step:?}");
+    assert!(h.state().session.clipboard.is_none());
+}
+
+/// While the commit runs in the background the document still has the old pixels: the commands stay
+/// greyed there, but a copy in another tab goes through (#27059).
+#[test]
+fn a_transform_being_applied_holds_the_clipboard_commands_of_its_own_document_only() {
+    let mut h = app();
+    h.state_mut().run("file.new", json!({"width": 20, "height": 10, "background": "white"})).unwrap();
+    assert!(h.state_mut().session.set_active(0));
+    h.run_steps(2);
+    transform_and_scale(&mut h);
+    let app = h.state_mut();
+    app.background_jobs = true;
+    crate::transform_tool::commit(app);
+    assert!(crate::transform_tool::committing(app).is_some(), "the commit runs in the background");
+    for id in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        assert!(!crate::menus::is_enabled(app, id), "{id}");
+        app.run(id, json!({})).unwrap();
+        assert!(app.session.clipboard.is_none(), "{id}");
+    }
+    assert!(app.session.set_active(1));
+    assert!(crate::menus::is_enabled(app, "edit.copyMerged"));
+    app.background_jobs = false;
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.copyMerged", json!({})).unwrap();
+    assert_eq!(app.session.clipboard.as_ref().map(|clip| clip.bounds), Some(photocraft_geom::Rect::new(0, 0, 20, 10)), "the other document's copy");
 }
