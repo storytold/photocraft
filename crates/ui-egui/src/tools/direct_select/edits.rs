@@ -37,7 +37,12 @@ impl PassPointer {
 /// Applies the reports of one overlay pass. `refs` are the refs of the `EditPath`s the pass showed
 /// (`edit_paths`); a report names its path by key, and only a key of `refs` is applied.
 pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[PathRef], tool: Tool, mods: Mods, pointer: PassPointer) {
-    if let Some(selection) = &output.select {
+    // A copy dragged back to where it began adds nothing, so the selection of its anchors names anchors that do not
+    // exist: the selection from before the release stays. Only the pass that commits the drag is held back; the press
+    // of a segment drag selects in its own pass.
+    let commits = output.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. }));
+    let empty_copy = commits && matches!(&output.change, Some(PathEdit::DuplicateSubpath { by, .. }) if !moved(by.x, by.y));
+    if let Some(selection) = output.select.as_ref().filter(|_| !empty_copy) {
         select(app, selection);
     }
     if pointer.press.is_some() {

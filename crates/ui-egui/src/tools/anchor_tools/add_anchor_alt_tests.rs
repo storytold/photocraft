@@ -113,6 +113,25 @@ fn alt_drag_on_an_anchor_copies_its_subpath_in_one_duplicate_paths_step() {
     assert_eq!((steps(&app), undo_label(&app)), (n + 1, Some("Duplicate Paths")));
 }
 
+/// A drag that passes the click slop and comes back to its start copies nothing, so it selects nothing either.
+#[test]
+fn alt_drag_on_an_anchor_away_and_back_keeps_the_path_the_steps_and_the_selection() {
+    let mut app = path_one();
+    // Anchors of C selected beforehand.
+    click_with_modifiers(&mut app, [550.0, 450.0], Modifiers::ALT);
+    app.sync_views();
+    let selected = (app.ui.direct_selection.target, app.ui.direct_selection.anchors.clone(), app.ui.direct_selection.segment);
+    let (before, n) = (path(&app), steps(&app));
+    testing::press(&mut app, [100.0, 300.0], Modifiers::ALT);
+    testing::move_to(&mut app, [50.0, 350.0], Modifiers::ALT);
+    testing::move_to(&mut app, [100.0, 300.0], Modifiers::ALT);
+    testing::release(&mut app, [100.0, 300.0], Modifiers::ALT);
+    app.sync_views();
+    assert_eq!((path(&app), steps(&app)), (before, n));
+    let ds = &app.ui.direct_selection;
+    assert_eq!((ds.target, ds.anchors.clone(), ds.segment), selected, "the selection from before the drag stays");
+}
+
 #[test]
 fn alt_drag_on_empty_canvas_or_with_shift_on_an_anchor_edits_nothing() {
     let mut app = path_one();
