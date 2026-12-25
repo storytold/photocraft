@@ -250,7 +250,7 @@ fn the_pen_path_being_drawn_stays_visible_while_space_pans() {
         painted_paths(&h).iter().any(|pts| pts.first().is_some_and(|p| near(p, a)) && pts.last().is_some_and(|p| near(p, b))),
         "the Pen path from {a:?} to {b:?} is drawn while panning"
     );
-    // The host paints the Hand's cursor, closed while the button is down (#2196).
+    // The host paints the Hand's cursor (#2196), open while it pans (#27168).
     let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone());
     assert_eq!(cursor, Some(Cursor::Painted(PaintedCursor::Hand)), "the Hand's cursor while panning (#2196)");
     release(&mut h, 190.0, 230.0, Modifiers::NONE);
