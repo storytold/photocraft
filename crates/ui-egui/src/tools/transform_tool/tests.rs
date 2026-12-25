@@ -3601,3 +3601,6 @@ fn only_an_unlinked_mask_is_a_target_of_its_own_among_several_layers() {
         assert_eq!(open(&app).target.is_some(), !linked, "linked {linked}");
     }
 }
+
+#[path = "options_bar_end_buttons_tests.rs"]
+mod options_bar_end_buttons_tests;
