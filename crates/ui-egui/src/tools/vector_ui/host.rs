@@ -595,6 +595,24 @@ pub(crate) fn drop_draft(app: &mut PhotocraftApp) {
     release_draft(app);
 }
 
+/// Drops a draft whose anchors are gone: what a save put of it into the document goes too, by taking back the save's
+/// step (#33131).
+fn drop_removed(app: &mut PhotocraftApp) {
+    while app.ui.pen.as_ref().is_some_and(|p| p.saved) {
+        drop_draft(app);
+        match pen_resume_on_undo(app) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                app.ui.status = e;
+                app.ui.status_error = true;
+                break;
+            }
+        }
+    }
+    drop_draft(app);
+}
+
 /// Ends the Pen's open run once the app has finished or dropped the draft itself (a commit, a menu command, a stale
 /// owner): the Pen keeps the draft it is drawing until its run ends, so the next press would otherwise carry on the
 /// ended draft. Inside a pass the app holds stand-in tools and this does nothing; there the Pen reported the end
@@ -618,27 +636,14 @@ fn edit_draft(app: &mut PhotocraftApp, edit: EditEvent<EditSubpath>) -> bool {
         EditEvent::Commit { after, .. } => {
             // An empty commit removes the path a resumed draft held: nothing is left to commit.
             if after.knots.is_empty() {
-                // The anchors a save put into the document go too (#33131).
-                while app.ui.pen.as_ref().is_some_and(|p| p.saved) {
-                    drop_draft(app);
-                    match pen_resume_on_undo(app) {
-                        Ok(true) => {}
-                        Ok(false) => break,
-                        Err(e) => {
-                            app.ui.status = e;
-                            app.ui.status_error = true;
-                            break;
-                        }
-                    }
-                }
-                drop_draft(app);
+                drop_removed(app);
                 return false;
             }
             set_draft(app, after);
             true
         }
         EditEvent::Cancel { .. } => {
-            drop_draft(app);
+            drop_removed(app);
             false
         }
         _ => false,
