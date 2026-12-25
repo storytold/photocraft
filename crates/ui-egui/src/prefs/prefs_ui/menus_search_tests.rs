@@ -66,6 +66,16 @@ fn localized_words_follow_the_search_language_without_changing_english_fallback(
     }
 }
 
+#[test]
+fn a_stem_finds_a_word_that_goes_on_with_a_combining_mark() {
+    let h = harness();
+    // A Hindi vowel sign and the Thai mark that silences a letter are combining characters.
+    for (code, catalog, stem) in [("hi", "\tLayer\tपरतें\n", "परत"), ("th", "\tLayer\tเลเยอร์\n", "เลเยอร")] {
+        let _language = crate::i18n::language_scope(crate::i18n::fixture_lang(code, catalog));
+        assert!(has(&found(h.state(), stem, false), "Layer › New › Layer Via Copy"), "{code}");
+    }
+}
+
 /// The Menus tab's Search field.
 ///
 /// The framework names the field twice (its own node and the editor's, which carries the placeholder): the one with the

@@ -413,6 +413,7 @@ impl MenusSearch {
         let english: Vec<&str> = row.path.iter().map(|part| &**part).chain([&*row.label]).collect();
         let mut shown: Vec<&str> = row.path.iter().map(|part| crate::i18n::tr(lang, part)).collect();
         shown.push(crate::i18n::tr_id(lang, row.command.id.as_str(), &row.label));
+        let turkic = craft::i18n::Folder::new(lang.code()).turkic();
         let has_all = |parts: &[&str]| {
             words.iter().all(|word| {
                 parts.iter().zip(&english).any(|(part, source)| {
@@ -420,13 +421,18 @@ impl MenusSearch {
                         return part.contains(word);
                     }
                     // A part without a translation is shown in English, so it keeps the English rules.
-                    let locale = if part == source { "en" } else { lang.code() };
-                    craft::i18n::Folder::new(locale).keep_accents().contains(part, word)
+                    let turkic = turkic && part != source;
+                    lower(part, turkic).contains(&lower(word, turkic))
                 })
             })
         };
         has_all(&english) || has_all(&shown)
     }
+}
+
+/// `text` in lower case; by the Turkic rule, `I` is the capital of `ı` and `İ` of `i`.
+fn lower(text: &str, turkic: bool) -> String {
+    if turkic { text.replace("I\u{307}", "i").replace('İ', "i").replace('I', "ı").to_lowercase() } else { text.to_lowercase() }
 }
 
 /// The Menus tab's question about unsaved edits, asked when the row picks another set while the
