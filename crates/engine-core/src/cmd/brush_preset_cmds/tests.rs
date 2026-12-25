@@ -81,6 +81,28 @@ fn rename_checks_names() {
     assert!(!photocraft_paint::presets::find(&s.tools.presets, "My Round").unwrap().builtin);
 }
 
+/// Several edits can run before the shell reads the followed presets: a deleted one does not become the preset that
+/// takes its name, and the ones after it in the list stay on their own.
+#[test]
+fn a_followed_preset_that_was_deleted_does_not_become_another() {
+    let mut s = with_groups();
+    std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().filter(|p| p.group == "Beta").for_each(|p| p.name = "Twin".into());
+    let follow = |name: &str, nth: usize| crate::FollowedPreset { noted: (name.into(), nth), now: Some((name.into(), nth)) };
+    s.tools.followed_presets = vec![follow("A1", 0), follow("Twin", 1)];
+    for (id, params) in [
+        ("brush.presets.rename", json!({"name": "A1", "newName": "Ink"})),
+        ("edit.presets.presetManager", json!({"kind": "brushes", "action": "delete", "name": "Ink"})),
+        ("brush.presets.rename", json!({"name": "A2", "newName": "Ink"})),
+        ("edit.presets.presetManager", json!({"kind": "brushes", "action": "delete", "name": "Twin"})),
+    ] {
+        s.execute(id, params).unwrap();
+    }
+    let now = |name: &str, nth: usize| s.tools.followed_presets.iter().find(|f| f.noted.0 == name && f.noted.1 == nth).expect("followed").now.clone();
+    assert_eq!(now("A1", 0), None, "deleted");
+    assert_eq!(now("A2", 0), Some(("Ink".into(), 0)), "renamed");
+    assert_eq!(now("Twin", 1), Some(("Twin".into(), 0)), "its namesake went");
+}
+
 #[test]
 fn bad_params_fail_without_changes() {
     let mut s = with_groups();

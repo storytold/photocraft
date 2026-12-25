@@ -743,6 +743,9 @@ impl ToolState {
         let presets = &self.presets;
         let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
         self.tool_presets.retain(|(_, n, _)| exists(n));
+        for followed in self.followed_presets.iter_mut().filter(|f| f.now.as_ref().is_some_and(|(n, _)| !exists(n))) {
+            followed.now = None;
+        }
         if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
             self.current_preset = None;
             // The remembered brush names the preset it was picked from: the name went away.

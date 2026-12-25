@@ -186,6 +186,8 @@ pub(crate) fn follow_noted(s: &mut Session, sources: Vec<Option<u64>>) {
 pub fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
     let mut refs: Vec<(String, usize)> = s.tools.tool_presets.iter().map(|(_, name, nth)| (name.clone(), *nth)).collect();
     let tools: Vec<String> = s.tools.tool_presets.iter().map(|(tool, ..)| tool.clone()).collect();
+    // The edit can forget a followed preset or add one at the end, so each source keeps its place in the list.
+    let places: Vec<usize> = s.tools.followed_presets.iter().enumerate().filter(|(_, f)| f.now.is_some()).map(|(at, _)| at).collect();
     refs.extend(s.tools.followed_presets.iter().filter_map(|f| f.now.clone()));
     let sources = shared_sources(s, &refs);
     let result = preserve_current(s, edit);
@@ -197,9 +199,9 @@ pub fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) ->
         (*name, *nth) = now;
         true
     });
-    for (followed, source) in s.tools.followed_presets.iter_mut().filter(|f| f.now.is_some()).zip(followed_sources) {
-        if let Some(source) = source {
-            followed.now = find_source(presets, *source);
+    for (at, source) in places.into_iter().zip(followed_sources) {
+        if let Some((followed, source)) = s.tools.followed_presets.get_mut(at).zip(*source) {
+            followed.now = find_source(presets, source);
         }
     }
     result
