@@ -259,6 +259,7 @@ fn a_raw_already_trashed_is_not_retried_when_another_stays_open() {
         }
         assert!(app.ui.status_error && app.ui.status.contains(moved), "{ignore}: {}", app.ui.status);
         assert!(app.raw.is_some(), "{ignore}: the review comes back");
+        assert!(app.ui.notices.iter().any(|n| n.title.contains(moved)), "{ignore}: a notice keeps it when the next raw takes the status line");
         let photos = describe(&app)["photos"].clone();
         assert_eq!(photos.as_array().map(Vec::len), Some(2), "{ignore}: {photos}");
         assert_eq!(photos[0]["rating"], json!(2), "{ignore}: {photos}");
@@ -296,6 +297,27 @@ fn ignored_sidecars_keep_a_changed_rating_or_label_open_at_done() {
         // Undoing the mark leaves nothing to lose.
         menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": undo}})).unwrap().unwrap();
         done(&mut app, &ctx).unwrap();
+        assert!(written.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A raw queued with a rating keeps it on its tile when sidecars are ignored afterwards. That is not the user's change,
+/// so Done closes; a real change still keeps the dialog.
+#[test]
+fn a_rating_read_before_sidecars_were_ignored_is_not_a_change() {
+    for change in [false, true] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("ignored-later-{change}"), Some(LIGHTROOM_SIDECAR));
+        let ctx = app.ctx().clone();
+        app.open_file(&raw_path, &dng).unwrap();
+        assert_eq!(app.raw_shelf[0].raw.read_marks.rating, 4);
+        app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.applyAutoTone": false}})).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        if change {
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2}}})).unwrap().unwrap();
+        }
+        let result = done(&mut app, &ctx);
+        assert_eq!((result.is_err(), app.raw.is_some()), (change, change), "{change}: {result:?}: {}", app.ui.status);
         assert!(written.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
