@@ -243,22 +243,25 @@ fn tl_keys(sources: &[(PathBuf, String)]) -> BTreeSet<Key> {
             continue;
         }
         let code = without_test_modules(source);
-        let mut rest = code.as_str();
-        while let Some(at) = rest.find("tl!(") {
-            rest = rest.get(at + 4..).unwrap_or("").trim_start();
-            let Some(literal) = rest.strip_prefix('"') else { continue };
-            rest = literal;
-            let bytes = rest.as_bytes();
-            let mut end = 0;
-            let mut escaped = false;
-            while end < bytes.len() && (bytes[end] != b'"' || escaped) {
-                escaped = bytes[end] == b'\\' && !escaped;
-                end += 1;
-            }
-            if let Some(raw) = rest.get(..end) {
-                let source = unescape_rust_string(raw);
-                if rest.get(end + 1..).is_some_and(|after| after.trim_start().starts_with(')')) {
-                    keys.insert(Key { context: String::new(), source });
+        // `tl_en!("...")` marks an English string that a menu translates later, so it counts as a key too.
+        for marker in ["tl!(", "tl_en!("] {
+            let mut rest = code.as_str();
+            while let Some(at) = rest.find(marker) {
+                rest = rest.get(at + marker.len()..).unwrap_or("").trim_start();
+                let Some(literal) = rest.strip_prefix('"') else { continue };
+                rest = literal;
+                let bytes = rest.as_bytes();
+                let mut end = 0;
+                let mut escaped = false;
+                while end < bytes.len() && (bytes[end] != b'"' || escaped) {
+                    escaped = bytes[end] == b'\\' && !escaped;
+                    end += 1;
+                }
+                if let Some(raw) = rest.get(..end) {
+                    let source = unescape_rust_string(raw);
+                    if rest.get(end + 1..).is_some_and(|after| after.trim_start().starts_with(')')) {
+                        keys.insert(Key { context: String::new(), source });
+                    }
                 }
             }
         }
@@ -671,6 +674,13 @@ mod tests {
         }
         let sources = vec![(PathBuf::from("ui.rs"), r#"tl!(dynamic); tl!("prefix".to_string()); tl!("first", "second"); tl!("key" + suffix);"#.into())];
         assert!(tl_keys(&sources).is_empty());
+    }
+
+    #[test]
+    fn english_marked_strings_are_keys() {
+        let sources = vec![(PathBuf::from("ui.rs"), r#"tl_en!("Marked key"); tl!("Plain key"); tl_en!(dynamic);"#.into())];
+        let keys = tl_keys(&sources);
+        assert_eq!(keys, ["Marked key", "Plain key"].into_iter().map(|source| Key { context: String::new(), source: source.into() }).collect());
     }
 
     #[test]
