@@ -1,6 +1,7 @@
 //! Glyphs panel support: the characters a face maps (its `cmap`), Photoshop's "Show" categories,
 //! and small glyph previews.
 
+use icu_properties::{CodePointMapData, props::GeneralCategory};
 use parley::fontique::{FontStyle, FontWeight, FontWidth};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::TextLayer;
@@ -49,7 +50,7 @@ pub fn in_category(c: char, category: &str) -> bool {
                 || (0x3000..=0x303F).contains(&u)
         }
         "Numbers" => c.is_numeric() || (0x2150..=0x218F).contains(&u),
-        "Currency" => matches!(c, '$' | '¢' | '£' | '¤' | '¥') || (0x20A0..=0x20CF).contains(&u),
+        "Currency" => CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::CurrencySymbol,
         "Symbols" => {
             matches!(c, '©' | '®' | '°' | '¦' | '¨' | '¯' | '´' | '¸' | '™' | '℠' | '№' | '℮' | '^' | '`' | '|' | '~')
                 || (0x2100..=0x214F).contains(&u)
@@ -277,6 +278,16 @@ pub fn preview(engine: &mut crate::TextEngine, style: &CharStyle, c: char, px: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn currency_filter_includes_symbols_outside_the_currency_block() {
+        for c in ['$', '€', '￥', '＄', '￦', '฿', '֏', '৳'] {
+            assert!(in_category(c, "Currency"), "{c}");
+        }
+        for c in ['円', '₀', '＋', '©'] {
+            assert!(!in_category(c, "Currency"), "{c}");
+        }
+    }
 
     #[test]
     fn bundled_charmap_and_categories() {
