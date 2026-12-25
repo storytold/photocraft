@@ -186,6 +186,9 @@ pub struct SaveJob {
     pub path: String,
     /// A copy leaves the document's path and unsaved state alone.
     pub copy: bool,
+    /// The journal's length when the save started: the place of the step the caller journals for it right after,
+    /// which the History Log writes for a copy (#25932).
+    step: usize,
     /// An automation save records without firing user-configured hooks.
     pub automation: bool,
     /// Where an automation save's file is on disk, recorded instead of `path` (its request path,
@@ -660,12 +663,14 @@ fn start_save_typed(
             // Preferences › File Handling › Save in Background, read when the save starts.
             let foreground = !app.session.prefs().file_handling.save_in_background;
             let written = file_written(&path, location.as_deref(), automation);
+            let step = app.session.journal.len();
             app.jobs.saves.push(SaveJob {
                 job,
                 doc,
                 revision,
                 path,
                 copy,
+                step,
                 automation,
                 location,
                 written,
@@ -708,7 +713,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
                 // as an inline save does (#4962).
                 let previous = app.session.documents().iter().find(|st| st.doc.id == save.doc).map_or(save.revision, |st| st.saved_revision);
                 let revision = crate::services::saved_revision_after_write(!app.services.write_unconfirmed, save.revision, previous);
-                app.saved(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
+                app.saved_by_step(save.doc, revision, &save.path, &warnings_of(&v), save.copy, save.step);
             }
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
@@ -1132,6 +1137,7 @@ fn finish_open_bytes(
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
         name: name.to_string(),
         path: path.map(str::to_string),
+        source: error_source.map(str::to_string),
         warnings: warnings.clone(),
         bytes: bytes.clone(),
         slot,
@@ -1162,17 +1168,19 @@ fn finish_open_bytes(
     if let Some(slot) = tab_slot(app, document, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_ref())
+    after_open(app, document, name, path, error_source, &warnings, bytes.as_ref())
 }
 
 /// What every open does for its admitted document: remember where it came from, say
 /// so, show the import warnings (a raw opens in Camera Raw first, developed from `path` or
-/// `bytes`) and fire the "Open Document" script events.
+/// `bytes`) and fire the "Open Document" script events. `source` is the file it was read from
+/// when that is neither `path` nor `name` (a template that came as bytes opens as "Untitled-N").
 pub(crate) fn after_open(
     app: &mut PhotocraftApp,
     document: DocId,
     name: &str,
     path: Option<&str>,
+    source: Option<&str>,
     warnings: &[String],
     bytes: Option<&Arc<Vec<u8>>>,
 ) -> Result<(), String> {
@@ -1195,6 +1203,8 @@ pub(crate) fn after_open(
     if let Some(p) = path {
         app.opened_from(p);
     }
+    // The History Log's "File <name> opened" line (#25932).
+    crate::prefs_ui::history_log_opened(app, document, path.or(source).unwrap_or(name));
     app.sync_views();
     // Fonts the document's type uses that aren't installed join the import warnings (#4559).
     let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());

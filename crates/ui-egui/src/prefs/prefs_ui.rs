@@ -24,6 +24,12 @@ pub struct Runtime {
     recovery_queue: VecDeque<crate::Recoverable>,
     recovery_pending: Option<(JobId, String)>,
     log_len: usize,
+    /// The open documents as the History Log last saw them, for its open and close lines (#25932).
+    log_docs: Vec<save::LogDoc>,
+    /// The opens, saves and closes reported since the History Log's last pass, for its session lines.
+    log_reports: Vec<save::LogReport>,
+    /// Whether the History Log has had its launch pass (written or not).
+    log_launched: bool,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
     #[cfg(target_arch = "wasm32")]
@@ -96,6 +102,7 @@ pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 pub(crate) use save::SAVE_FAILED_TITLE;
 pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
+pub(crate) use save::{history_log_closes, history_log_copied, history_log_opened, history_log_quit, history_log_saved};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};
 pub use startup::load;
 pub(crate) use startup::{on_recovery_event, remember_rulers};

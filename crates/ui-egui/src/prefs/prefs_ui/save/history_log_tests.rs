@@ -59,7 +59,7 @@ fn failed_append_reports_the_path_and_error_without_undoing_the_edit_or_replayin
         // Exercise upkeep on the same context as the running application.
         let ctx = app.ctx().clone();
         tick(&mut app, &ctx, Instant::now());
-        assert_eq!(&*calls.borrow(), &[("history.txt".into(), "Fill\n".into())]);
+        assert_eq!(&*calls.borrow(), &[("history.txt".into(), format!("\tFill{LOG_NL}"))]);
         assert!(app.ui.status_error);
         for part in ["History Log", "history.txt", "disk full"] {
             assert!(app.ui.status.contains(part), "{}", app.ui.status);
@@ -89,8 +89,8 @@ fn failed_append_reports_the_path_and_error_without_undoing_the_edit_or_replayin
         app.run("layer.renameLayer", json!({"name": "Renamed"})).unwrap();
         tick(&mut app, &ctx, Instant::now());
         tick(&mut app, &ctx, Instant::now());
-        assert_eq!(&*calls.borrow(), &[("history.txt".into(), "Fill\n".into()), ("history.txt".into(), "Rename Layer\n".into())]);
-        assert_eq!(*file.borrow(), "FiRename Layer\n");
+        assert_eq!(&*calls.borrow(), &[("history.txt".into(), format!("\tFill{LOG_NL}")), ("history.txt".into(), format!("\tRename Layer{LOG_NL}"))]);
+        assert_eq!(*file.borrow(), format!("\tF\tRename Layer{LOG_NL}"));
         assert_eq!(app.prefs_rt.log_len, app.session.journal.len());
         assert_eq!(app.session.active().unwrap().doc.layers[0].name, "Renamed");
     }
@@ -180,10 +180,11 @@ fn skipped_batches_preserve_status_and_are_not_appended_later() {
     }
 }
 
-/// Keep exact labels, unknown-command fallback and session filtering for both file destinations.
-/// Detailed output retains command identifiers and parameters rather than only display labels.
+/// Steps keep their labels and the unknown-command fallback for both file destinations, a tab in (#25932). The session
+/// commands write no step line: their session lines come from the documents, which these journal entries leave as they
+/// are, so Sessions Only writes nothing. Detailed writes readable parameters, never the command id or raw JSON.
 #[test]
-fn detail_levels_keep_the_existing_labels_and_session_filter() {
+fn detail_levels_indent_the_steps_and_leave_session_commands_to_the_session_lines() {
     let entries = [
         ("file.new", json!({"width": 4})),
         ("edit.fill", json!({"color": "#ff0000"})),
@@ -193,28 +194,22 @@ fn detail_levels_keep_the_existing_labels_and_session_filter() {
         ("file.closeAll", json!({})),
         ("test.unknown", json!({"amount": 2})),
     ];
+    let nl = LOG_NL;
     for destination in [prefs::LogDestination::TextFile, prefs::LogDestination::Both] {
         for (detail, expected) in [
-            (prefs::LogDetail::SessionsOnly, "New\nfile.open\nClose\nOpen As\n"),
-            (prefs::LogDetail::Concise, "New\nFill\nfile.open\nClose\nOpen As\nClose All\ntest.unknown\n"),
+            (prefs::LogDetail::SessionsOnly, None),
+            (prefs::LogDetail::Concise, Some(format!("\tFill{nl}\ttest.unknown{nl}"))),
             (
                 prefs::LogDetail::Detailed,
-                concat!(
-                    "New  file.new {\"width\":4}\n",
-                    "Fill  edit.fill {\"color\":\"#ff0000\"}\n",
-                    "file.open  file.open {\"path\":\"input.png\"}\n",
-                    "Close  file.close {}\n",
-                    "Open As  file.openAs {\"path\":\"input.psd\"}\n",
-                    "Close All  file.closeAll {}\n",
-                    "test.unknown  test.unknown {\"amount\":2}\n",
-                ),
+                Some(format!("\tFill{nl}\t\tFill{nl}\t\t\tColor: #ff0000{nl}\ttest.unknown{nl}\t\ttest.unknown{nl}\t\t\tAmount: 2{nl}")),
             ),
         ] {
             let (mut app, calls) = app(destination);
             app.session.edit_prefs(|p| p.history_log.detail = detail);
             app.session.journal.extend(entries.iter().map(|(id, params)| ((*id).into(), params.clone())));
             history_log(&mut app);
-            assert_eq!(&*calls.borrow(), &[("history.txt".into(), expected.into())], "{destination:?} {detail:?}");
+            let want: Vec<(String, String)> = expected.into_iter().map(|text| ("history.txt".into(), text)).collect();
+            assert_eq!(*calls.borrow(), want, "{destination:?} {detail:?}");
         }
     }
 }

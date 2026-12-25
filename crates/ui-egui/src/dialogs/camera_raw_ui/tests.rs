@@ -1757,6 +1757,7 @@ fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preferenc
             damage_pending: true,
             name: "Earlier damaged file".into(),
             path: None,
+            source: None,
             warnings: Vec::new(),
             bytes: None,
             slot: None,
