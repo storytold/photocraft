@@ -8,6 +8,7 @@ use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft::ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState as SearchState};
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Env;
 use craft::ui::shell::ShellRegion;
@@ -43,15 +44,24 @@ pub struct PaletteState {
     was_open: bool,
 }
 
-/// Every command the palette lists: the menu commands with their paths and English names, and one entry per tool's
-/// select command.
+/// The most commands and tools a query lists (#26536).
+const SUGGESTIONS: usize = 4;
+
+/// Every command the palette lists: the menu commands with a menu icon, their paths and English names, and one entry
+/// per tool's select command with the tool's icon and no menu name.
 pub(crate) fn entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
-    let mut entries: Vec<HelpEntry> = crate::menus::help_entries(app, ctx).into_iter().map(shell_command).collect();
-    entries.extend(
-        Tool::ALL.iter().map(|&tool| {
-            HelpEntry::new(CommandRef::new(crate::tool_shortcuts::id(tool)), tl!(tool.label())).with_english(tool.label()).with_path([tl!("Tool")])
-        }),
-    );
+    let mut entries: Vec<HelpEntry> = crate::menus::help_entries(app, ctx)
+        .into_iter()
+        .map(|entry| shell_command(entry).with_icon(IconSpec::svg(IconId::new("menu"))).with_action(tl!("Open")))
+        .collect();
+    entries.extend(Tool::ALL.iter().map(|&tool| {
+        HelpEntry::new(CommandRef::new(crate::tool_shortcuts::id(tool)), tl!(tool.label()))
+            .with_english(tool.label())
+            .with_path([tl!("Tool")])
+            .with_home("")
+            .with_icon(IconSpec::svg(crate::icons::tool_icon(tool)))
+            .with_action(tl!("Select"))
+    }));
     entries
 }
 
@@ -173,6 +183,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let before = search.query.clone();
             CommandPalette::new(tl!("Search"), &listed, &index, Bind::bound(open))
                 .face(PaletteFace::Docked)
+                .compact_rows(SUGGESTIONS)
                 .placeholder(tl!("Search PhotoCraft"))
                 .state(Bind::bound(search))
                 .recents(Bind::bound(recents))
@@ -256,3 +267,7 @@ mod search_query_kept_tests;
 #[cfg(test)]
 #[path = "search_panel_dock_tests.rs"]
 mod search_panel_dock_tests;
+
+#[cfg(test)]
+#[path = "search_suggestion_rows_tests.rs"]
+mod search_suggestion_rows_tests;
