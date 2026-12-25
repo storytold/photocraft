@@ -91,10 +91,17 @@ fn duplication() -> Vec<CommandSpec> {
         "Duplicate Layer…",
         ["Layer"],
         None,
-        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
+        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name; ignored for the Background copied with "document":"new", which keeps its own name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name),"artboard":str? (one layer that is not a group, in the same document: another artboard, by name, the topmost of that name: the copy goes on top of it, at its place relative to its own artboard, or to the canvas outside every artboard, centred when that puts it wholly off; the layer's own artboard changes nothing),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)} (no layer: every selected layer)"##,
         can_duplicate,
         |s, p| {
             let with_links = p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
+            let to_board = ["artboard", "artboardId"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
+            if to_board && (with_links || p.get("document").and_then(Value::as_str) == Some("new") || crate::layer_multi_cmds::multi(s, p)) {
+                return Err(EngineError::BadParams {
+                    cmd: "layer.duplicate".into(),
+                    msg: "an artboard takes one layer of the same document, without `withLinks`".into(),
+                });
+            }
             if let Some(d) = p.get("document") {
                 if d.as_str() == Some("new") {
                     if with_links {
@@ -131,12 +138,16 @@ fn duplication() -> Vec<CommandSpec> {
             let mut typed = None;
             let mut shift = (0, 0);
             let nid = s.edit("Duplicate Layer", |doc, active| {
+                let board = crate::layer_copy_cmds::duplicate_board(doc, id, p)?;
                 let mut dup = layer_copy(doc, id, add_copy)?;
                 if let Some(name) = name.as_ref().filter(|n| **n != dup.name) {
                     dup.name.clone_from(name);
                     typed = Some(name.clone());
                 }
-                let nid = doc.insert_above(Some(id), dup);
+                let nid = match board {
+                    Some(board) => crate::layer_copy_cmds::insert_on_board(doc, id, dup, board)?,
+                    None => doc.insert_above(Some(id), dup),
+                };
                 // A lone copy joins its original's link group, as in the reference application (#11217).
                 crate::layer_multi_cmds::relink_copies(doc, &[nid])?;
                 if !in_place {
@@ -456,6 +467,7 @@ fn adjustments() -> Vec<CommandSpec> {
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
+            let opening = s.active().ok_or(EngineError::NoDocument)?.opening;
             let (warnings, photo_filter_preserve) = s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -474,7 +486,7 @@ fn adjustments() -> Vec<CommandSpec> {
                 } else if crate::adjust_params::user_keys(p).is_empty() {
                     crate::adjust_params::defaults_for_layer(kind, adj, mode)?
                 } else if matches!(adj, Adjustment::Grain { .. }) {
-                    crate::adjust_params::layer_from_params(kind, p, adj, mode, id)?
+                    crate::adjust_params::layer_from_params(kind, p, adj, mode, (opening, id))?
                 } else {
                     crate::adjust_params::from_command_params(kind, p, Some(adj), mode)?
                 };

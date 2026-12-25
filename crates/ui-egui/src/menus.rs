@@ -40,6 +40,7 @@ pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
+pub(crate) use state::is_enabled_after_transform;
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
@@ -207,6 +208,9 @@ mod open_recent_position_tests;
 mod open_recent_numbering_tests;
 
 #[cfg(test)]
+mod dynamic_text_menu_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]
@@ -238,6 +242,9 @@ mod view_show_mesh_edit_pins_tests;
 mod type_point_overflow_prompt_tests;
 
 #[cfg(test)]
+mod type_work_path_ends_edit_tests;
+
+#[cfg(test)]
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
@@ -258,6 +265,8 @@ mod zoom_out_at_minimum_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod proof_keys_in_dialog_tests;
 
+#[cfg(test)]
+mod transform_presets_background_alert_tests;
 #[cfg(test)]
 mod wia_no_device_tests;
 

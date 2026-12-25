@@ -257,7 +257,11 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // profile (an 8- or 16-bit Grayscale document in the default grey space), so does
             // Edit › Fill (#14975).
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
-            let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
+            // A CMYK pattern from a file holds the file's inks, which are read with the document's profile as `apply`
+            // writes them. Define Pattern (it records the source mode) stores inks of the built-in conversion.
+            let cmyk = if pat.source_mode.is_none() { crate::brush_cmds::doc_cmyk_space(s) } else { None };
+            let tile = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || photocraft_compose::pattern::Tile::new_in(&pat, space))
+                .ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
             out["pattern"] = json!(pat.id);
             // The pattern is rendered over the whole area at once (straight RGBA f32, one allocation
             // that aborts the app when it fails): with no selection that includes the layer's pixels
@@ -324,6 +328,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             let rotations = if rotate { photocraft_algo::content_aware::rotation_level("full") } else { Vec::new() };
             let options = FillOptions { rotations, scale, mirror, ..content_aware_options(adapt, seed) };
             let (sel, p) = (sel.clone(), p.clone());
+            // `apply` writes the result with the document's CMYK profile, so its inks are read with it too; the job may
+            // run on its own thread, so the profile is entered there.
+            let cmyk = crate::brush_cmds::doc_cmyk_space(s);
             // A background job when started with `Session::start`, as Content-Aware Fill's own
             // workspace is: filling a large selection takes seconds (18 s on an 84 MP photo), and
             // the dialog stayed on screen with the window frozen meanwhile.
@@ -333,7 +340,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 true,
                 move |ctx| {
                     ctx.progress(0.0, "Fill");
-                    content_aware(&surf, &sel, doc_bounds, &options)
+                    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || content_aware(&surf, &sel, doc_bounds, &options))
                 },
                 move |s, source| {
                     if !area.is_empty() {
@@ -415,10 +422,11 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             if let Some(paint) = how.alpha_paint {
                 return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
             }
+            let lab8 = lab8_source(surf, source, how);
             blend_into(
                 surf,
                 area,
-                source,
+                lab8.as_ref().unwrap_or(source),
                 sel.as_ref(),
                 Blend { mode: how.mode, opacity: how.opacity, keep_alpha: how.preserve || lock, restore: how.restore, threshold: how.threshold, mask_target },
             )?;
@@ -433,6 +441,19 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
         })
     })?;
     Ok(())
+}
+
+/// One colour at 100 % in Normal mode over an 8-bit Lab target, whose covered pixels store it by a rule of their own
+/// (#28550). Partial opacity and the other modes were not measured.
+fn lab8_source(surf: &photocraft_raster::Surface, source: &Source, how: &How) -> Option<Source<'static>> {
+    let fmt = surf.format();
+    if (fmt.mode, fmt.sample) != (ColorMode::Lab, SampleType::U8) || how.mode != BlendMode::Normal || how.opacity < 1.0 {
+        return None;
+    }
+    match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if c[3] >= 1.0 => Some(Source::Lab8(*c)),
+        _ => None,
+    }
 }
 
 /// The colour table a fill on `p`'s target must stay inside: an Indexed Color document's, when the
@@ -687,6 +708,9 @@ mod mode_by_document_tests;
 mod threshold_mode_tests;
 
 #[cfg(test)]
+mod lab_partial_opacity_tests;
+
+#[cfg(test)]
 mod pattern_phase_tests;
 
 #[cfg(test)]
@@ -738,3 +762,7 @@ mod fill_quick_mask_gray_weights_tests;
 #[cfg(test)]
 #[path = "../fill_history_missing_layer_tests.rs"]
 mod fill_history_missing_layer_tests;
+
+#[cfg(test)]
+#[path = "fill_cmyk_profile_large_area_tests.rs"]
+mod fill_cmyk_profile_large_area_tests;
