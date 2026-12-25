@@ -179,6 +179,9 @@ fn is_pixel_param_of(command: &str, key: &str) -> bool {
 ///
 /// Content-Aware Fill searches for matching patches, and the matches found on a reduced copy
 /// differ from those found at full size, so its preview would not show what OK writes (#6530).
+///
+/// Color Decontaminate takes its colours from the pixels the layer mask fully reveals. A strip of them that is one or
+/// two pixels wide is missing from a reduced mask, and the preview would show another colour or none (#27187).
 const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
     "edit.colorSettings",
@@ -204,6 +207,7 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     "filter.stylize.emboss",
     "filter.noise.despeckle",
     "edit.contentAwareFill",
+    "layer.matting.colorDecontaminate",
     // Effect distances and sizes are in document pixels, and the reduced proxy does not scale them: at k = 4 a 6 px
     // shadow would preview 24 px away (#14674).
     GLOBAL_LIGHT,
