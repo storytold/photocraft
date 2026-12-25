@@ -100,6 +100,26 @@ fn pressure_for_size_shows_its_own_warning_only() {
     assert_eq!((warnings(&h), h.query_all_by_label(PRESSURE_OVERRIDE_LABEL).count()), (1, 0));
 }
 
+/// Brush Pose with Override Pressure gives a mouse stroke its pressure, so the control works without a pen.
+#[test]
+fn a_brush_pose_that_sets_the_pressure_needs_no_pen() {
+    let mut h = panel(SHAPE_DYNAMICS, |b| {
+        b.shape_dynamics.size.control = Control::PenPressure;
+        b.pose.enabled = true;
+        b.pose.override_pressure = true;
+    });
+    assert_eq!(warnings(&h), 0);
+    let tools = &mut h.state_mut().session.tools;
+    tools.brush.pose.override_pressure = false;
+    tools.brush_changed();
+    h.run_steps(3);
+    assert_eq!(warnings(&h), 1, "a mouse's own full pressure stands");
+
+    h.state_mut().session.prefs.edit(|p| p.tools.use_tablet_pressure = false);
+    h.run_steps(3);
+    assert_eq!(warnings(&h), 0, "without tablet pressure the pose supplies it");
+}
+
 /// What was not measured shows no warning: the other pen controls, and Pen Pressure on the other rows.
 #[test]
 fn other_controls_and_rows_show_no_warning() {
