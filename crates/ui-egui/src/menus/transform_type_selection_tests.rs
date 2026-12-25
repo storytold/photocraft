@@ -1,7 +1,7 @@
-//! #29669: with one type layer active and a pixel selection, Edit > Free Transform and every Edit > Transform entry,
-//! Again included, are greyed, as in the reference, and Ctrl+T opens no box, adds no History step and leaves the
-//! selection as it was. Without a selection, after Deselect too, they work as before, and other layer kinds with a
-//! selection keep today's states.
+//! #29669: with one point type layer active and a pixel selection in an RGB 8-bit document, Edit > Free Transform and
+//! every Edit > Transform entry, Again included, are greyed, as in the reference, and Ctrl+T opens no box, adds no
+//! History step and leaves the selection as it was. Without a selection, after Deselect too, they work as before, and
+//! other layer kinds and the cases the reference was not measured on keep today's states.
 
 use egui::{Key, Modifiers};
 use serde_json::json;
@@ -123,6 +123,50 @@ fn a_targeted_vector_mask_of_type_still_flips_with_a_selection() {
     assert!(after.content == before.content, "the text stays");
     app.ui.vector_mask_target = false;
     assert!(!enabled(&app, "edit.transform.flipHorizontal"), "the type itself is greyed");
+}
+
+/// Paragraph type, another bit depth or colour mode, a group selected with its type, and a link to the Background were
+/// not measured, so they keep Free Transform and Again.
+#[test]
+fn unmeasured_type_documents_and_selections_keep_the_transforms() {
+    type Setup = fn(&mut PhotocraftApp);
+    let cases: [(&str, Setup); 5] = [
+        ("paragraph type layer", |app| {
+            app.run("type.create", json!({"box": [20, 20, 120, 60], "text": "Hello", "size": 36})).unwrap();
+        }),
+        ("16-bit document", |app| {
+            app.run("image.mode.bits16", json!({})).unwrap();
+        }),
+        ("Grayscale document", |app| {
+            app.run("image.mode.grayscale", json!({})).unwrap();
+        }),
+        ("group selected with its type layer", |app| {
+            let text = app.session.active().unwrap().active_layer.unwrap();
+            app.run("layer.new.groupFromLayers", json!({})).unwrap();
+            let group = app.session.active().unwrap().active_layer.unwrap();
+            assert_ne!(group, text);
+            app.run("layer.select", json!({"layer": group.0})).unwrap();
+            app.run("layer.select", json!({"layer": text.0, "mode": "add"})).unwrap();
+        }),
+        ("link to the Background", |app| {
+            let st = app.session.active().unwrap();
+            let (text, background) = (st.active_layer.unwrap(), st.doc.layers[0].id);
+            app.run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+            app.run("layer.linkLayers", json!({"linked": true})).unwrap();
+            app.run("layer.select", json!({"layer": text.0})).unwrap();
+        }),
+    ];
+    for (case, setup) in cases {
+        let mut app = type_app();
+        setup(&mut app);
+        app.run("select.rect", json!({"x": 10, "y": 10, "width": 80, "height": 60})).unwrap();
+        let st = app.session.active().unwrap();
+        let active = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+        assert!(matches!(active.content, photocraft_doc::LayerContent::Text(_)), "{case}: type is active");
+        for id in ["edit.freeTransform", "edit.transform.again"] {
+            assert!(enabled(&app, id), "{id} with a {case}");
+        }
+    }
 }
 
 /// A targeted layer mask, a path under the Path Selection tool and a linked layer keep Again along with Free Transform.

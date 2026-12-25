@@ -1,6 +1,7 @@
 //! Free Transform on type layers (#2630): the Edit menu offers it without a selection (type can't
-//! be partly transformed, so the whole layer moves), greys it and the Transform submenu with one
-//! (#29669), and greys Distort / Perspective as in the reference until the type is rasterized.
+//! be partly transformed, so the whole layer moves), greys it and the Transform submenu with one on
+//! point type in an RGB 8-bit document (#29669), and greys Distort / Perspective as in the reference
+//! until the type is rasterized.
 
 use serde_json::json;
 

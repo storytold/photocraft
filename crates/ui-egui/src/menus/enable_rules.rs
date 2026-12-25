@@ -5,7 +5,8 @@
 //! Applied on top of `menus::is_enabled`, so menus, shortcuts and the Layers context menu grey the
 //! same items Photoshop greys.
 
-use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId};
+use photocraft_doc::text::TextShape;
+use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId, SampleType};
 
 /// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
 /// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
@@ -529,18 +530,22 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     {
         return true;
     }
-    // One type layer with a pixel selection: the reference greys Free Transform and the whole Transform submenu, Again
-    // included (#29669), as the right-click selection menus already do. Measured for the type itself only, so a targeted
-    // mask, channel or path and a type layer linked to others keep their own rules. A box already open can still be
-    // committed or cancelled.
+    // One point type layer with a pixel selection in an RGB 8-bit document: the reference greys Free Transform and the
+    // whole Transform submenu, Again included (#29669), as the right-click selection menus already do. Only that was
+    // measured, for the type itself, so paragraph type, other modes and depths, a targeted mask, channel or path, several
+    // selected layers (a group and the type in it too) and a type layer linked to others keep their own rules. A box
+    // already open can still be committed or cancelled.
     if (id == "edit.freeTransform" || id.starts_with("edit.transform."))
         && app.ui.transform.is_none()
+        && st.doc.mode == ColorMode::Rgb
+        && st.doc.depth == SampleType::U8
         && st.doc.selection.is_some()
-        && active.is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+        && active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if matches!(t.shape, TextShape::Point)))
         && target == "pixels"
         && !app.vector_mask_targeted()
         && crate::vector_ui::free_transform_path(app).is_none()
-        && photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st)).len() <= 1
+        && st.selected_layers().len() == 1
+        && photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()) == st.selected_layers()
     {
         return true;
     }
