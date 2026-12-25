@@ -8,7 +8,7 @@ use craft::ui::primitives::Revision;
 use photocraft_engine::BrushSettings;
 
 use super::brush_panel::brushes::{BrushKey, preset_params};
-use super::brush_panel::{CHECKBOX_ONLY_START, SECTIONS, bitmap_document, section_cleared, section_flag, section_lock, section_usable};
+use super::brush_panel::{CHECKBOX_ONLY_START, SECTIONS, bitmap_document, no_brush_settings, section_cleared, section_flag, section_lock, section_usable};
 use super::brush_sections::SectionOut;
 use super::brush_settings_events::{apply_action, apply_section_events};
 use super::{brush_preview, brush_sections};
@@ -59,8 +59,8 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let eraser_mode = app.ui.tool_options.eraser_mode.clone();
     let bitmap = bitmap_document(app);
     let rows = sections(&mut brush, pressure_size, pressure_opacity, tool, &eraser_mode, bitmap);
-    // The Move tool paints nothing, so there is no stroke to preview (#27445).
-    let no_stroke = tool == Tool::Move;
+    // A tool that uses none of the settings has no stroke to preview.
+    let no_stroke = no_brush_settings(tool);
     let can_update =
         app.session.tools.current_preset.as_deref().is_some_and(|name| app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)));
     // The section is bound through a copy so the pane closure can borrow the whole app.
@@ -68,14 +68,22 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A frame can run the pane twice and egui gives a frame's input events to the first pass only: the reports of
     // every pass add up. The framework panel greys out the pane of a section that is off.
     let mut reported = SectionOut::default();
+    let pencil = tool == Tool::Pencil;
     // The stack's body can run twice in a pass, so each run builds its own panel. It fills its group's room, so the
     // pane scrolls and the strip with its buttons stays in view in a short group.
+    let shown = brush_preview::strip_brush(&before, app.stylus.pen_seen());
     let out = Stack::new().fill().show(ui, |ui, _| {
         let strip = BrushStrokeStrip::new(
             tl!("Stroke preview"),
-            Revision::of(&(brush_preview::preview_sig(&before), text, no_stroke)),
+            Revision::of(&(brush_preview::preview_sig(&shown), text, no_stroke, pencil)),
             StripImage::new(|size| {
-                if no_stroke { egui::ColorImage::filled(size, egui::Color32::TRANSPARENT) } else { brush_preview::stroke_image(&before, size, text) }
+                if no_stroke {
+                    egui::ColorImage::filled(size, egui::Color32::TRANSPARENT)
+                } else if pencil {
+                    brush_preview::stroke_image(&brush_preview::pencil_brush(&shown), size, text)
+                } else {
+                    brush_preview::stroke_image(&shown, size, text)
+                }
             }),
         );
         let panel = BrushSettingsPanel::new(tl!("Brush Settings"), &rows, Bind::bound(&mut section)).link_row().strip(strip);
@@ -91,6 +99,9 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         })
     });
     app.ui.brush_section = section;
+    if let Some(alert) = &reported.out_of_range {
+        crate::tools::option_cells::range_alert(app, ui, alert);
+    }
     if let Some((name, nth)) = reported.picked.as_ref().and_then(BrushKey::preset_name) {
         super::brush_panel::run_or_status(app, "brush.presets.setCurrent", preset_params(name, nth));
     }
@@ -116,3 +127,11 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "brush_settings_rows_per_tool_tests.rs"]
 mod brush_settings_rows_per_tool_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_invalid_entry_alert_tests.rs"]
+mod brush_settings_invalid_entry_alert_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_pencil_preview_tests.rs"]
+mod brush_settings_pencil_preview_tests;
