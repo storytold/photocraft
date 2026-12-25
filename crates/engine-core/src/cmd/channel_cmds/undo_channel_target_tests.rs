@@ -157,3 +157,22 @@ fn redo_of_delete_or_move_follows_an_alpha_target_picked_after_undo() {
         assert!(st.channel_view.alpha_shown(i), "{cmd}: its eye moves with it");
     }
 }
+
+/// A mask folded into a mode change by its `coalesce` key: the one step keeps the view the mode change kept for undo, and
+/// redo makes both changes (#31478).
+#[test]
+fn a_mask_folded_into_a_mode_change_keeps_its_view_for_undo() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    s.execute("image.mode.cmyk", json!({"coalesce": "convert"})).unwrap();
+    let states = s.active().unwrap().history.past_len();
+    s.execute("layer.layerMask.revealAll", json!({"coalesce": "convert"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), states, "one step");
+    crate::channel_cmds::target_layer_mask_on_redo(&mut s);
+    for _ in 0..2 {
+        assert!(s.undo());
+        assert_eq!((doc(&s).mode, view(&s).target), (ColorMode::Rgb, ChannelTarget::Color(0)));
+        assert!(s.redo());
+        assert_eq!((doc(&s).mode, view(&s).target), (ColorMode::Cmyk, ChannelTarget::LayerMask));
+    }
+}
