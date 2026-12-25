@@ -1670,6 +1670,10 @@ mod tests;
 mod flatten_history_match_tests;
 
 #[cfg(test)]
+#[path = "shape_layer_via_copy_tests.rs"]
+mod shape_layer_via_copy_tests;
+
+#[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
 mod layer_via_cut_locked_group_tests;
 
@@ -1684,7 +1688,3 @@ mod layer_new_special_modes_tests;
 #[cfg(test)]
 #[path = "edit_paste_special_history_tests.rs"]
 mod edit_paste_special_history_tests;
-
-#[cfg(test)]
-#[path = "shape_layer_via_copy_tests.rs"]
-mod shape_layer_via_copy_tests;
