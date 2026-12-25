@@ -5,7 +5,7 @@
 use std::hash::Hash;
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, GesturePhase};
+use craft::behavior::{EditEvent, EditEvents, GesturePhase, Selection, SelectionModel as _};
 use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked, bind_tracked};
@@ -313,6 +313,10 @@ enum BrushesEvent {
 /// The `brushes` registry body: the Size field over the presets, in a list or a grid. A memoized view: it runs when the
 /// presets, the current preset, the size or its list state change, or when input reaches it.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    // Another current preset takes the panel's selection over.
+    if app.ui.brushes_selection.as_ref().is_some_and(|(of, _)| *of != current_key(&app.session.tools)) {
+        app.ui.brushes_selection = None;
+    }
     let revision = app.ui.brushes_panel.revision();
     let mut sent = Vec::new();
     let props = BrushesProps {
@@ -334,11 +338,51 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     set_size(app, event);
                 }
             }
-            BrushesEvent::Picks(picks, keys) => run_picks(app, picks, &keys),
+            BrushesEvent::Picks(picks, keys) => {
+                note_selection(app, &picks);
+                let (new, picks): (Vec<_>, Vec<_>) = picks.into_iter().partition(|pick| matches!(pick, BrushPick::NewPreset));
+                run_picks(app, picks, &keys);
+                if !new.is_empty() {
+                    let place = panel_selection(app).items.pop();
+                    let _ = crate::brush_preset_dialog::open_at(app, None, place);
+                }
+            }
             BrushesEvent::OutOfRange(alert) => crate::tools::option_cells::range_alert(app, ui, &alert),
             BrushesEvent::NotANumber => {
                 let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("The value entered is not a valid number.")));
             }
+        }
+    }
+}
+
+/// What the Brushes panel shows as selected: the current preset, until the user selects another row without picking a
+/// preset (a group, or a preset by its right-click) or a search clears it.
+fn panel_selection(app: &PhotocraftApp) -> Selection<BrushKey> {
+    let presets = app.session.tools.presets.as_slice();
+    let current = current_key(&app.session.tools);
+    if let Some((of, held)) = &app.ui.brushes_selection
+        && *of == current
+    {
+        let mut shown = held.clone();
+        shown.items.retain(|key| match key {
+            BrushKey::Folder { group, folder } => presets.iter().any(|p| group_raw(presets, p) == group && path_of(p).starts_with(folder)),
+            _ => key.preset_in(presets).is_some(),
+        });
+        // Rows that are gone give the outline back to the current preset; a cleared selection stays clear.
+        if held.items.is_empty() || !shown.items.is_empty() {
+            return shown;
+        }
+    }
+    current.map(Selection::single).unwrap_or_default()
+}
+
+/// Follows the panel's own selection, which it reports as changes (#28236).
+fn note_selection(app: &mut PhotocraftApp, picks: &[BrushPick<BrushKey>]) {
+    for pick in picks {
+        if let BrushPick::List(PresetEvent::Selection(change)) = pick {
+            let mut selection = panel_selection(app);
+            selection.apply(change.clone());
+            app.ui.brushes_selection = Some((current_key(&app.session.tools), selection));
         }
     }
 }
@@ -378,6 +422,7 @@ fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
         .import(true)
         .delete_keys(false)
         .label_double_click_rename(true)
+        .select_groups(true)
         .size_available(props.sized)
         .size_scale(SliderScale::custom(size_track_position, size_at_track))
         .settings(true);
@@ -776,6 +821,9 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
 #[cfg(test)]
 #[path = "brushes_delete_group_confirm_tests.rs"]
 mod brushes_delete_group_confirm_tests;
+#[cfg(test)]
+#[path = "brushes_new_preset_place_tests.rs"]
+mod brushes_new_preset_place_tests;
 #[cfg(test)]
 #[path = "brushes_settings_tab_tests.rs"]
 mod brushes_settings_tab_tests;

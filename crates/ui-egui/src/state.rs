@@ -529,6 +529,10 @@ pub struct UiState {
     /// gradient line edit the opacity stops. It stays on across tools and layers; not restored at launch.
     #[serde(skip)]
     pub gradient_opacity_stops: bool,
+    /// The Brushes panel's own selection, and the current preset it was made beside; without one the current preset is
+    /// the selected row.
+    #[serde(skip)]
+    pub(crate) brushes_selection: Option<(Option<BrushKey>, craft::behavior::Selection<BrushKey>)>,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip)]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
@@ -843,6 +847,7 @@ impl Default for UiState {
             properties_layer: None,
             brush_picker: None,
             brush_picker_state: Tracked::default(),
+            brushes_selection: None,
             tool_preset_picker: false,
             gradient_picker: None,
             gradient_opacity_stops: false,

@@ -13,6 +13,7 @@ use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::brush_panel::brushes::{BrushKey, current_key};
 use crate::dialogs::params;
 use crate::state::Tool;
 use crate::theme::Tokens;
@@ -126,18 +127,24 @@ fn offers_color(tool: Tool) -> bool {
 }
 
 /// Open the dialog for the tool's brush, or for `brush` (the Brush Settings panel's copy, which
-/// may be ahead of the tool's by a frame). Returns the dialog's id.
+/// may be ahead of the tool's by a frame). The preset goes after the current one. Returns the dialog's id.
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
+    let current = current_key(&app.session.tools);
+    open_at(app, brush, current)
+}
+
+/// [`open`] with the row the new preset goes after, or the group it goes into; `None` for the end of the list (#28236).
+pub(crate) fn open_at(app: &mut PhotocraftApp, brush: Option<&BrushSettings>, place: Option<BrushKey>) -> DialogId {
     let tools = &app.session.tools;
     let with_color = offers_color(app.ui.tool);
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
     // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
     // ahead of the tool's brush by a frame.
     let suggested = suggested_name(&tools.presets, &shown);
-    let captured = match brush.and_then(|b| serde_json::to_value(b).ok()) {
-        Some(b) => json!({ "brush": b }),
-        None => Value::Null,
-    };
+    let mut captured = json!({ "place": place });
+    if let Some(b) = brush.and_then(|b| serde_json::to_value(b).ok()) {
+        captured["brush"] = b;
+    }
     params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         // Before the first pass opens the values the name is the suggestion.
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.trim().to_string() };
@@ -243,9 +250,23 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         "color": tool_settings && on(f, "color"),
         "newPreset": true,
     });
-    let brush = params::captured(app, KEY)["brush"].clone();
-    if brush != Value::Null {
-        p["brush"] = brush;
+    let captured = params::captured(app, KEY);
+    if let Some(brush) = captured.get("brush").filter(|v| v.is_object()) {
+        p["brush"] = brush.clone();
+    }
+    match serde_json::from_value(captured["place"].clone()) {
+        Ok(Some(BrushKey::Folder { group, folder })) => {
+            p["group"] = json!(group);
+            p["folder"] = json!(folder);
+        }
+        // A preset deleted while the dialog was open is no place: the new one goes to the end.
+        Ok(Some(key)) if key.preset_in(&app.session.tools.presets).is_some() => {
+            if let Some((name, nth)) = key.preset_name() {
+                p["after"] = json!(name);
+                p["afterOccurrence"] = json!(nth);
+            }
+        }
+        _ => {}
     }
     let outcome = app.run("brush.presets.save", p);
     super::alerts::report(app, outcome);

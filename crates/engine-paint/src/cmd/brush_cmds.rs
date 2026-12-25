@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
 use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
-use crate::brush_preset_cmds::{addressed, occurrence_param, preserve_selection};
+use crate::brush_preset_cmds::{addressed, folder_end, folder_param, group_param, occurrence_of, occurrence_param, preserve_selection};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
@@ -1777,13 +1777,44 @@ fn name_param(p: &Value, cmd: &str) -> Result<String> {
     p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, "missing `name`"))
 }
 
-/// Replace the first preset of that name, or append it at the end of the list.
-fn upsert(s: &mut Session, preset: BrushPreset) {
-    match std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name.eq_ignore_ascii_case(&preset.name)) {
-        Some(x) => *x = preset,
-        None => std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset),
+/// Replace the first preset of that name, or with `new` or a free name add it at library index `at` (without one at
+/// the end). Returns which of the presets of its name it now is.
+fn upsert(s: &mut Session, preset: BrushPreset, new: bool, at: Option<usize>) -> usize {
+    if !new && let Some(x) = std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name.eq_ignore_ascii_case(&preset.name)) {
+        *x = preset;
+        s.brush_presets_changed();
+        return 0;
     }
-    s.brush_presets_changed();
+    // Added before a preset of the same name, it changes which one of the name that is.
+    preserve_selection(s, |s| {
+        let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+        let at = at.map_or(lib.len(), |at| at.min(lib.len()));
+        lib.insert(at, preset);
+        let occurrence = occurrence_of(lib, at);
+        s.brush_presets_changed();
+        occurrence
+    })
+}
+
+/// Where `brush.presets.save` puts a preset it adds: the library index, group and folder that `after` or `group` and
+/// `folder` say (#28236). `None` without any of them: the end of the list, outside every group.
+fn new_preset_place(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, String, Vec<String>)>> {
+    let (group, folder) = (group_param(p, "group", cmd)?, folder_param(p, cmd)?);
+    if p.get("after").is_some_and(|v| !v.is_null()) {
+        if group.is_some() || folder.is_some() {
+            return Err(bad(cmd, "`after` already says the group and folder"));
+        }
+        let i = addressed(s, p, "after", "afterOccurrence", cmd)?;
+        return Ok(s.tools.presets.get(i).map(|x| (i + 1, x.group.clone(), x.folder.clone())));
+    }
+    match (group, folder) {
+        (Some(group), folder) => {
+            let folder = folder.unwrap_or_default();
+            Ok(Some((folder_end(&s.tools.presets, &group, &folder), group, folder)))
+        }
+        (None, Some(_)) => Err(bad(cmd, "`folder` needs `group`")),
+        (None, None) => Ok(None),
+    }
 }
 
 fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1793,6 +1824,10 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     let new_preset = match p.get("newPreset").filter(|v| !v.is_null()) {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`newPreset` must be true or false"))?,
+    };
+    let (at, group, folder) = match new_preset_place(s, p, cmd)? {
+        Some((at, group, folder)) => (Some(at), group, folder),
+        None => (None, String::new(), Vec::new()),
     };
     let mut brush = match p.get("brush").filter(|v| v.is_object()) {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
@@ -1805,17 +1840,9 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     if captures.color {
         brush.color = s.tools.foreground;
     }
-    let preset = BrushPreset { name: name.clone(), brush, builtin: false, group: String::new(), folder: Vec::new(), captures };
-    let occurrence = if new_preset {
-        // Added after the presets that have its name already, which stay as they are (#28233).
-        let same_name = s.tools.presets.iter().filter(|x| x.name.eq_ignore_ascii_case(&name)).count();
-        std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
-        s.brush_presets_changed();
-        same_name
-    } else {
-        upsert(s, preset);
-        0
-    };
+    let preset = BrushPreset { name: name.clone(), brush, builtin: false, group, folder, captures };
+    // An added one leaves the presets that have its name as they are (#28233).
+    let occurrence = upsert(s, preset, new_preset, at);
     // The saved brush is the current brush now (Photoshop selects the brush it just saved).
     s.tools.current_preset = Some(name.clone());
     s.tools.current_preset_occurrence = occurrence;
@@ -2724,7 +2751,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.save",
             "Save Brush Preset",
-            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one)}"##,
+            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one),"after":string? (an added preset goes right after this one, in its group and folder),"afterOccurrence":number=0 (which of the presets named `after`),"group":string? (instead of `after`: an added preset goes to the end of this group),"folder":[string]? (a folder path in `group`)} (without a place an added preset goes to the end of the list)"##,
             always,
             presets_save,
             true
@@ -3035,6 +3062,9 @@ mod define_brush_working_gray_tests;
 #[cfg(test)]
 mod filter_mask_stroke_tests;
 
+#[cfg(test)]
+#[path = "brush_preset_position_tests.rs"]
+mod brush_preset_position_tests;
 #[cfg(test)]
 #[path = "brush_preset_same_name_tests.rs"]
 mod brush_preset_same_name_tests;
