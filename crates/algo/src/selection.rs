@@ -1588,12 +1588,11 @@ pub fn contract(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Contract)
 }
 
-/// Select › Modify › Border: a soft band `2r` wide centred on the selection edge, as in
-/// Photoshop. A pixel `D` away (centre to centre) from the nearest pixel on the other side of the
-/// edge is selected `1 − (D − 1) / r`: fully at the edge, fading to nothing `r` pixels out on
-/// either side (measured on Photoshop 27.11, Border 4: 63, 127, 191, 255 | 255, 191, 127, 63
-/// across a straight edge, the same along the inside of a corner). It used to be a hard band
-/// `r` wide.
+/// Select › Modify › Border: a soft band centred on the selection edge. A pixel `D` away (centre to
+/// centre) from the nearest pixel on the other side of the edge is selected `1 − (D − 1) / r`: fully
+/// at the edge, fading to nothing `r` pixels out on either side. Around a single rectangle, whole
+/// widths up to 20 px fall by a whole number of levels per pixel instead, and odd ones have a single
+/// full pixel, the first one inside the edge, in a band `2r + 1` wide (#26935).
 /// Invalid dimensions or nonfinite/negative radii return an empty buffer.
 pub fn border(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Border)
@@ -1903,6 +1902,9 @@ impl ColorMatcher {
         self.tree.matches(&q, self.tol)
     }
 }
+
+#[cfg(test)]
+mod border_width_falloff_tests;
 
 #[cfg(test)]
 mod tests;
