@@ -237,8 +237,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
-            // A pending crop's rows, and the background colour its Background row shows (#17661).
-            let crop = crate::layer_row_ui::CropRows::of(app).map(|rows| (rows, app.session.tools.background.map(f32::to_bits)));
+            // A pending crop's rows, the background colour its Background row shows (#17661), and what its preview, made
+            // once for the crop, follows beside the document: a tile that failed to read, or reads again.
+            let crop =
+                crate::layer_row_ui::CropRows::of(app).map(|rows| (rows, app.session.tools.background.map(f32::to_bits), crate::scratch_reads::generation()));
             // The platform can report a new monitor profile without running an editor command.
             let monitor =
                 app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());

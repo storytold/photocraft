@@ -6,7 +6,7 @@
 use craft::layers::ui::thumbs::{LayerThumb, ThumbContents};
 use craft::layers::ui::tree::LayerTree;
 use craft::ui::menu::PanelRow;
-use craft::ui::primitives::textures::{ThumbRender, ThumbRequest, ThumbSource};
+use craft::ui::primitives::textures::{LoadedPicture, Priority, Revision, TextureState, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -176,7 +176,12 @@ fn thumbnail(h: &H, pick: fn(&CropRows) -> LayerId) -> egui::ColorImage {
     let key = LayerThumb::pixels(layer, ThumbContents::EntireDocument);
     match source.render(&key, &ThumbRequest::for_cell(32.0, 2.0)) {
         ThumbRender::Ready(image) => image,
-        _ => panic!("no thumbnail"),
+        ThumbRender::Later(job) => match job(&craft::host::queue::Cancel::new()) {
+            Ok(LoadedPicture::Image(image)) => image,
+            _ => panic!("the job made no picture"),
+        },
+        ThumbRender::Blank => panic!("no thumbnail"),
+        _ => panic!("an unknown answer"),
     }
 }
 
@@ -196,6 +201,79 @@ fn crop_preview_shows_the_visible_layers_and_the_background_row_the_background_c
     assert!(!shows(&preview, CYAN), "a hidden layer is not in the composite");
     let background = thumbnail(&h, CropRows::background_row);
     assert!(shows(&background, "#00c800") && !shows(&background, ORANGE), "the background colour, not the Background's pixels");
+}
+
+/// [`CropThumbs`]' revisions with no picture behind them: asking the store shows what it already holds.
+struct Held<'a>(CropThumbs<'a>);
+
+impl ThumbSource<LayerThumb<LayerId>> for Held<'_> {
+    fn revision(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> Revision {
+        self.0.revision(key, request)
+    }
+
+    fn render(&self, _key: &LayerThumb<LayerId>, _request: &ThumbRequest) -> ThumbRender {
+        ThumbRender::Blank
+    }
+}
+
+/// Steps until the panel's own request for `key` lands, with no input to run the panel for it.
+fn wait_for_picture(h: &mut H, key: &LayerThumb<LayerId>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let waiting = |h: &H| {
+        let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&h.ctx, super::CROP_THUMBS, ThumbnailOptions::new());
+        thumbs.waited(&h.ctx, key).is_some()
+    };
+    while waiting(h) {
+        assert!(std::time::Instant::now() < deadline, "the job never landed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        h.step();
+    }
+}
+
+/// #5418: the composite of a large layered document takes hundreds of milliseconds, so the pass that starts the crop
+/// only queues it, and the panel's changes between the crop's rows and the layers, which share keys, keep it.
+#[test]
+fn the_crop_preview_picture_is_a_job_and_survives_the_layers_coming_back() {
+    let mut h = harness(document(true));
+    pend(&mut h);
+    let rows = CropRows::of(h.state()).expect("the session's rows");
+    let key = LayerThumb::pixels(rows.preview(), ThumbContents::EntireDocument);
+    let request = ThumbRequest::for_cell(16.0, 1.0);
+    {
+        let app = h.state();
+        let st = app.session.active_tracked().unwrap();
+        let source = CropThumbs::new(&st.doc, rows.keys, st.revision(), app.session.tools.background);
+        assert!(matches!(source.render(&key, &request), ThumbRender::Later(_)), "the pass does not composite the document");
+    }
+    wait_for_picture(&mut h, &key);
+    crate::crop_ui::discard(h.state_mut());
+    h.run_steps(6);
+    assert!(row_drawn(&h, "Square"), "the layers are listed again");
+    let app = h.state();
+    let st = app.session.active_tracked().unwrap();
+    let source = Held(CropThumbs::new(&st.doc, rows.keys, st.revision(), app.session.tools.background));
+    let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&h.ctx, super::CROP_THUMBS, ThumbnailOptions::new());
+    let held = thumbs.state(&h.ctx, &source, &key, &request, Priority::VISIBLE);
+    assert!(matches!(held, TextureState::Ready(_)), "the next crop shows the picture without making it again");
+}
+
+/// A tile that failed to read when the picture was made, and reads again while the crop is still open, runs the panel,
+/// which asks for the picture anew: neither changes the document.
+#[test]
+fn a_tile_that_reads_again_runs_the_panel_during_the_crop() {
+    let mut h = harness(document(true));
+    pend(&mut h);
+    let rows = CropRows::of(h.state()).expect("the session's rows");
+    wait_for_picture(&mut h, &LayerThumb::pixels(rows.preview(), ThumbContents::EntireDocument));
+    h.run_steps(8);
+    let ran = |h: &mut H| {
+        let _ = crate::panels::region_versions::take_panel_runs();
+        h.step();
+        crate::panels::region_versions::take_panel_runs().iter().any(|id| id == "layers")
+    };
+    assert!(!ran(&mut h), "the panel is at rest");
+    crate::scratch_reads::tests::simulate_read_error_transition();
+    assert!(ran(&mut h), "the panel looks at its picture again");
 }
 
 /// An Indexed document crops with Delete Cropped Pixels forced on (#17676), so its Background row is listed with the
