@@ -165,6 +165,20 @@ fn scrub_marker_size(h: &mut Harness<'static, Box<PhotocraftApp>>, dx: f32) {
     h.run_steps(2);
 }
 
+/// With no group the size field still edits: a scrub makes the first group, in one step (#33358).
+#[test]
+fn a_size_scrub_without_a_group_makes_the_first_one() {
+    let mut h = harness(app(0));
+    let before = h.state().session.active().unwrap().history.past_len();
+    scrub_marker_size(&mut h, 24.0);
+    let state = h.state().session.active().unwrap();
+    let groups = &state.doc.measurement.count_groups;
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].marker_size > 2, "the scrub moved Marker Size several steps: {}", groups[0].marker_size);
+    assert_eq!(state.history.past_len(), before + 1, "one scrub, one Undo step");
+    assert_eq!(state.history.undo_label(), Some("Set Count Marker Size"));
+}
+
 #[test]
 fn one_size_scrub_is_one_history_step() {
     let mut h = harness(app(1));

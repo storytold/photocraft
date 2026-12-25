@@ -107,10 +107,8 @@ fn note_and_count_colours_open_the_color_picker() {
     pick(&mut h, "Color", &title_for("Color"));
     assert!(close(h.state().ui.analysis.note_color, PICKED_RGB), "note colour {:?}", h.state().ui.analysis.note_color);
 
-    let mut h = harness(|app| {
-        app.ui.tool = Tool::Count;
-        app.run("count.newGroup", json!({})).unwrap();
-    });
+    // With no group yet, OK makes the first one in that colour (#33358).
+    let mut h = harness(|app| app.ui.tool = Tool::Count);
     // The Count swatch is "Count group color", its picker "Color Picker (Count Color)" (#11765).
     pick(&mut h, "Count group color", &title_for("Count Color"));
     let st = h.state().session.active().unwrap();
