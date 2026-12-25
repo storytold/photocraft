@@ -69,13 +69,19 @@ pub fn register(install: &mut Install) {
     // Refuse eraser and Patch targets at admission so an invalid stroke leaves a floating selection in place.
     // The Gradient's Indexed Color (#17536) and RGB 32-bit mode (#17531) refusals are checked there too, for the same reason.
     hooks.admit.push(|s, id, params| {
+        // The Magic Eraser in Quick Mask (#31477), likewise.
+        if id == "paint.magicEraser"
+            && let Some(why) = crate::eraser_cmds::magic_eraser_press_refusal(s, params)
+        {
+            return Err(crate::EngineError::Other(why.into()));
+        }
         // The Red Eye tool's refusals (a mask or channel target, an adjustment layer, several selected
         // layers), likewise (#12574).
         if id == "paint.redEye" {
             return crate::redeye_cmds::target_refusal(s, params);
         }
         let refusal = match id {
-            "paint.magicEraser" => crate::eraser_cmds::magic_eraser_press_refusal(s, params),
+            "paint.magicEraser" => s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)),
             "paint.backgroundEraser" => crate::eraser_cmds::background_eraser_target_refusal(s, params),
             "paint.gradient" => return crate::paint_cmds::gradient_mode_refusal(s, params),
             "paint.spotHealing" => return crate::retouch_cmds::spot_healing_admit(s, params),

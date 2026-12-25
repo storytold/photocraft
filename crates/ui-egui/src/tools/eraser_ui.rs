@@ -12,7 +12,7 @@ use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use photocraft_engine::eraser_cmds::{MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_INDEXED_ERROR, MAGIC_ERASER_QUICK_MASK_ERROR};
+use photocraft_engine::eraser_cmds::{MAGIC_ERASER_BITMAP_ERROR, MAGIC_ERASER_INDEXED_ERROR};
 use serde_json::{Value, json};
 
 use super::option_cells;
@@ -23,6 +23,7 @@ const HISTORY_CANVAS_MISMATCH: &str = "Erase to History is unavailable because t
 /// Alt with Erase to History on a layer its source state lacks (#17692): the same text as the missing mask layer's
 /// release alert (`canvas::strokes`).
 const HISTORY_MISSING_LAYER: &str = "Cannot erase to history because the source history state has no matching layer.";
+const MAGIC_ERASER_QUICK_MASK_ERROR: &str = photocraft_engine::eraser_cmds::MAGIC_ERASER_QUICK_MASK_ERROR;
 
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
