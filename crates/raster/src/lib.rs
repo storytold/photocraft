@@ -206,6 +206,21 @@ impl Tile {
         }
         Ok(TileBytes(guard, Cow::Borrowed(&[][..])))
     }
+    /// A fallible write must hold the real tile, never a temporary placeholder.
+    fn try_bytes_mut(&mut self) -> Result<TileBytesMut<'_>, AllocationError> {
+        let guard = self.cell.write();
+        if guard.is_none() {
+            let error = self.cell.read_error().unwrap_or_else(|| "a spilled tile could not be read back".to_owned());
+            return Err(AllocationError::ScratchRead(error));
+        }
+        Ok(TileBytesMut(guard, Vec::new()))
+    }
+
+    /// Only readable pixels can prove a tile redundant. A failed reload can be retried.
+    fn matches_default(&self, dp: &[u8]) -> bool {
+        self.try_bytes().is_ok_and(|bytes| bytes.chunks_exact(dp.len()).all(|px| px == dp))
+    }
+
     /// Tile-local half-open bounds `(x0, y0, x1, y1)` of the pixels that differ from the encoded
     /// pixel `dp` (one pixel of the tile's format), or `None` when every pixel equals it (or `dp`
     /// is empty).
@@ -548,7 +563,7 @@ fn copy_tile(tc: TileCoord, t: &mut Arc<Tile>, r: Rect, bytes: &[u8], w: usize, 
         *t = Arc::new(t.try_clone()?);
     }
     let t = Arc::get_mut(t).ok_or(AllocationError::SizeOverflow)?;
-    let mut target = t.bytes_mut();
+    let mut target = t.try_bytes_mut()?;
     let tr = tc.rect().intersect(&r);
     let span = tr.width() as usize * bpp;
     for y in tr.y0..tr.y1 {
@@ -1081,12 +1096,11 @@ impl Surface {
         saved
     }
 
-    /// Drop tiles that are entirely the default pixel.
+    /// Drop tiles that are entirely the default pixel. Keep unreadable tiles for a later retry.
     pub fn prune(&mut self) {
         self.note_mutation();
         let dp = self.default_pixel.as_ref();
-        let bpp = dp.len();
-        self.tiles.retain(|_, t| t.bytes().chunks_exact(bpp).any(|px| px != dp));
+        self.tiles.retain(|_, t| !t.matches_default(dp));
     }
 
     /// Drop the tiles that intersect `r` and are entirely the default pixel, like [`Surface::prune`]
@@ -1094,9 +1108,8 @@ impl Surface {
     pub fn prune_in(&mut self, r: Rect) {
         self.note_mutation();
         let dp = self.default_pixel.as_ref();
-        let bpp = dp.len();
         for c in r.tiles() {
-            if self.tiles.get(&c).is_some_and(|t| !t.bytes().chunks_exact(bpp).any(|px| px != dp)) {
+            if self.tiles.get(&c).is_some_and(|t| t.matches_default(dp)) {
                 self.tiles.remove(&c);
             }
         }
@@ -1110,7 +1123,7 @@ impl Surface {
 
     /// Drops the tiles that are entirely the default pixel, visiting at most `max` tiles in
     /// coordinate order and resuming after them on the next call; returns true when every tile
-    /// has been visited (and so [`Surface::prune`] has nothing left to drop). A `max` of zero
+    /// has been visited. A tile that could not be read stays in place. A `max` of zero
     /// visits one tile. The scan reads the live tile map from the cursor on: a tile inserted at or
     /// before the last visited coordinate is not visited, one inserted after it is (and dropped
     /// when it holds only the default pixel, which reads the same as an absent tile).
@@ -1120,14 +1133,13 @@ impl Surface {
             return true;
         }
         let dp = self.default_pixel.as_ref();
-        let bpp = dp.len();
         let max = max.max(1);
         let keys: Vec<TileCoord> = match cursor.after {
             None => self.tiles.keys().take(max).copied().collect(),
             Some(after) => self.tiles.range((Bound::Excluded(after), Bound::Unbounded)).take(max).map(|(c, _)| *c).collect(),
         };
         for c in &keys {
-            if self.tiles.get(c).is_some_and(|t| !t.bytes().chunks_exact(bpp).any(|px| px != dp)) {
+            if self.tiles.get(c).is_some_and(|t| t.matches_default(dp)) {
                 self.tiles.remove(c);
             }
         }

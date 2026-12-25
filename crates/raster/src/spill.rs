@@ -1565,6 +1565,35 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_failed_reload_cannot_prune_or_overwrite_the_stored_tile() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-prune-reload-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        for method in ["prune", "region", "batch", "write"] {
+            let mut surface = crate::Surface::new(crate::PixelFormat::GRAY8);
+            surface.write_pixel(4, 5, &[1.0]);
+            assert!(surface.tiles.values().next().unwrap().cell.evict(&file).unwrap() > 0);
+            RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+            match method {
+                "prune" => surface.prune(),
+                "region" => surface.prune_in(crate::Rect::new(4, 5, 5, 6)),
+                "batch" => {
+                    let mut cursor = surface.prune_cursor();
+                    surface.prune_batch(&mut cursor, 1);
+                }
+                _ => {
+                    let result = surface.try_write_interleaved(crate::Rect::new(4, 5, 5, 6), &[42]);
+                    assert!(matches!(result, Err(crate::AllocationError::ScratchRead(_))), "{result:?}");
+                }
+            }
+            assert_eq!(surface.tile_count(), 1);
+            assert_eq!(surface.pixel(4, 5), [1.0]);
+        }
+        drop(file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
     // #22716: the reload got its buffer from the infallible `scratch::take_exact`, so an
     // allocation that failed there aborted the process.
     #[test]
