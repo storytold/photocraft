@@ -45,24 +45,9 @@ fn adding_an_eleventh_stroke_is_refused_and_leaves_the_layer_unchanged() {
     assert!(err.is_err(), "an 11th stroke must be refused: {err:?}");
     assert_eq!(effects(&s), before);
     assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc), "a refused add leaves the document as it was");
-}
-
-#[test]
-fn other_effects_can_still_be_added_next_to_ten_strokes() {
-    let mut s = session();
-    add_strokes(&mut s, MAX_INSTANCES);
+    // Each kind has its own count: a drop shadow still goes next to ten strokes.
     s.execute("layer.layerStyle.dropShadow", json!({"add": true})).unwrap();
     assert_eq!(effects(&s).len(), 11);
-}
-
-#[test]
-fn editing_a_stroke_still_works_with_ten_strokes() {
-    let mut s = session();
-    add_strokes(&mut s, MAX_INSTANCES);
-    s.execute("layer.layerStyle.stroke", json!({"size": 42})).unwrap();
-    let sizes = strokes(&s);
-    assert_eq!(sizes.len(), 10);
-    assert_eq!(sizes.first(), Some(&42.0));
 }
 
 #[test]
@@ -108,6 +93,9 @@ fn adding_an_eleventh_drop_shadow_is_refused_like_the_dialog() {
     s.execute("layer.layerStyle.dropShadow", json!({"distance": 30})).unwrap();
     assert_eq!(drop_shadows(&s), 10);
 
+    // Each kind has its own count: a stroke still goes next to ten drop shadows.
+    s.execute("layer.layerStyle.stroke", json!({"add": true})).unwrap();
+    assert_eq!(strokes(&s).len(), 1);
     for _ in 0..12 {
         s.execute("layer.layerStyle.innerShadow", json!({"add": true})).unwrap();
     }

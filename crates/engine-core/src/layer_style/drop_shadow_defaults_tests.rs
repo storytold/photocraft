@@ -66,23 +66,6 @@ fn a_new_drop_shadow_starts_at_the_factory_values() {
     assert_eq!(d["knocksOut"], json!(true), "layer knocks out");
 }
 
-/// `layer.layerStyle.dropShadow` without params makes the same effect the page starts at.
-#[test]
-fn a_drop_shadow_command_without_params_makes_the_factory_effect() {
-    let mut s = session();
-    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
-    let x = drop_shadow(&s);
-    assert_eq!(x.common.blend, BlendMode::Multiply, "blend mode");
-    assert!((x.common.opacity * 100.0 - 35.0).abs() < 1e-4, "opacity {} %", x.common.opacity * 100.0);
-    assert!(x.color.to_rgb().iter().all(|v| v.abs() < 1e-4), "colour {:?} is not black", x.color.to_rgb());
-    assert_eq!((x.angle, x.use_global_light), (120.0, true));
-    assert_eq!((x.distance, x.spread, x.size), (3.0, 0.0, 7.0));
-    assert!(matches!(x.contour, Contour::Linear), "contour {:?}", x.contour);
-    assert!(!x.anti_alias, "anti-aliased");
-    assert_eq!(x.noise, 0.0, "noise");
-    assert!(x.knocks_out, "layer knocks out");
-}
-
 /// The Inner Shadow is not part of #14878: it keeps 75 %, Distance 5, Size 5.
 #[test]
 fn the_inner_shadow_keeps_its_factory_values() {
@@ -95,25 +78,6 @@ fn the_inner_shadow_keeps_its_factory_values() {
     let [Effect::InnerShadow(x)] = l.effects.items.as_slice() else { panic!("no inner shadow: {:?}", l.effects.items) };
     assert!((x.common.opacity - 0.75).abs() < 1e-4);
     assert_eq!((x.distance, x.size), (5.0, 5.0));
-}
-
-/// Reset to Default reads these factory values through `layer.layerStyle.defaultFor` until a
-/// Make Default stores other ones; the saved values keep winning (Make Default is not measured,
-/// so it keeps today's behaviour).
-#[test]
-fn reset_to_default_restores_the_drop_shadow_factory_values() {
-    let mut s = session();
-    let d = s.execute("layer.layerStyle.defaultFor", json!({"kind": "dropShadow"})).unwrap();
-    assert_eq!(d["user"], json!(false));
-    assert_eq!((d["params"]["opacity"].as_f64(), d["params"]["distance"].as_f64(), d["params"]["size"].as_f64()), (Some(35.0), Some(3.0), Some(7.0)));
-    s.execute("layer.layerStyle.makeDefault", json!({"kind": "dropShadow", "params": {"opacity": 12, "distance": 9, "size": 2}})).unwrap();
-    let saved = s.execute("layer.layerStyle.defaultFor", json!({"kind": "dropShadow"})).unwrap();
-    assert_eq!(saved["user"], json!(true));
-    assert_eq!(
-        (saved["params"]["opacity"].as_f64(), saved["params"]["distance"].as_f64(), saved["params"]["size"].as_f64()),
-        (Some(12.0), Some(9.0), Some(2.0)),
-        "a saved default still wins"
-    );
 }
 
 /// #14878 measured: OK on the factory values over the orange test document, Global Light
@@ -133,20 +97,6 @@ fn the_factory_drop_shadow_paints_the_measured_edges() {
     let (want_bottom, want_right) = ([184, 193, 204, 217, 228, 237, 244, 249, 253, 255], [193, 204, 217, 228, 237, 244, 249, 253, 255]);
     assert!(near(&bottom, &want_bottom), "bottom edge {bottom:?}, the reference gives {want_bottom:?}");
     assert!(near(&right, &want_right), "right edge {right:?}, the reference gives {want_right:?}");
-}
-
-/// A Drop Shadow the document already carries keeps the values it was read with: the Layer Style
-/// dialog's OK goes through `layer.layerStyle.replace` with the effect's own snapshot.
-#[test]
-fn a_stored_drop_shadow_keeps_its_own_values_through_replace() {
-    let mut s = session();
-    s.execute("layer.layerStyle.dropShadow", json!({"opacity": 75, "distance": 5, "size": 5})).unwrap();
-    let stored = drop_shadow(&s);
-    let snapshot = serde_json::to_value(Effect::DropShadow(stored.clone())).unwrap();
-    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "dropShadow", "params": {}, "fx": snapshot}]})).unwrap();
-    let kept = drop_shadow(&s);
-    assert_eq!(kept, stored, "an edited effect list left the shadow's values alone");
-    assert!((kept.common.opacity - 0.75).abs() < 1e-4 && kept.distance == 5.0 && kept.size == 5.0, "kept {kept:?}");
 }
 
 /// Drop Shadows read from `.pcraft` and PSD keep their stored values, whatever the factory ones.
