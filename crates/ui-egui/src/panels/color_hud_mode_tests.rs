@@ -208,7 +208,7 @@ fn the_dropdown_lists_the_seven_shapes_and_only_ok_stores_the_choice() {
         h.run_steps(5);
         let mut tops = Vec::new();
         for entry in ENTRIES {
-            let row = h.query_all_by_label(entry).filter(|node| node.accesskit_node().role() != Role::ComboBox).last();
+            let row = h.query_all_by_label(entry).filter(|node| node.accesskit_node().role() != Role::ComboBox).next_back();
             tops.push(row.unwrap_or_else(|| panic!("the list has {entry}")).rect().top());
         }
         assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "in the reference order: {tops:?}");
