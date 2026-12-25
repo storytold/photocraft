@@ -27,6 +27,9 @@ pub struct Prompt {
     docs: Vec<DocId>,
     /// Every document the command closes, unchanged ones too, in the order it goes through them.
     order: Vec<DocId>,
+    /// Unchanged documents held for a running save. Once the save ended without closing the document (it failed or was
+    /// cancelled), a later pass leaves it open, so Cancel at a later question keeps it.
+    held: Vec<DocId>,
     /// The document the open question was opened for. A prompt that replaced this one (quitting
     /// over a pending close) starts with `None`, so the question still open is recognised as the
     /// old prompt's and closed.
@@ -219,6 +222,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         original_active: app.session.active().map(|state| state.doc.id),
         docs,
         order: closing_order(app, id, params),
+        held: Vec::new(),
         asked: None,
         auto: None,
         auto_answered: None,
@@ -251,15 +255,28 @@ fn ask(app: &mut PhotocraftApp, prompt: Prompt) {
 
 /// Closes the unchanged documents Close All, Close Others or quitting goes through before the one it asks about next.
 /// They close without a question when their turn comes, so Cancel keeps only those not reached yet (#30329). One still
-/// being saved closes once its save succeeded.
+/// being saved closes once its save succeeded, and stays open when that save fails or is cancelled.
+///
+/// Each document is checked at its own turn, as an earlier close's script may have edited it since: one with unsaved
+/// work then stays open and is asked about before the final close (see [`advance`]). A document that is the parent of
+/// a Smart Object contents tab still to be asked about stays open too, as closing it would end that tab's link to it;
+/// it closes in a later pass, or with the final close.
 fn close_passed(app: &mut PhotocraftApp) {
     let Some(p) = app.discard.as_ref().filter(|p| !matches!(reach(&p.id), Some(Reach::Target))) else { return };
     let Some(&next) = p.docs.first() else { return };
     let original_active = p.original_active;
-    let passed: Vec<DocId> = p.order.iter().copied().take_while(|&doc| doc != next).filter(|&doc| !is_unsaved(app, doc)).collect();
+    let passed: Vec<DocId> = p.order.iter().copied().take_while(|&doc| doc != next).collect();
     let ctx = app.ctx().clone();
     for doc in passed {
+        let Some(p) = app.discard.as_ref() else { return };
+        let holds_a_child = app.session.smart_links.iter().any(|link| link.parent == doc && p.docs.contains(&link.child));
+        if is_unsaved(app, doc) || p.held.contains(&doc) || holds_a_child {
+            continue;
+        }
         if crate::jobs_ui::close_when_saved(app, doc) {
+            if let Some(p) = app.discard.as_mut() {
+                p.held.push(doc);
+            }
             continue;
         }
         // Each close shifts the tabs after it: look the tab up again.
@@ -334,7 +351,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
             .session
             .documents()
             .iter()
-            .filter(|d| d.is_dirty() && (matches!(reach(&id), Some(Reach::All)) || Some(d.doc.id) != target))
+            .filter(|d| is_unsaved(app, d.doc.id) && (matches!(reach(&id), Some(Reach::All)) || Some(d.doc.id) != target))
             .map(|d| d.doc.id)
             .collect();
         // In the command's order; a document opened since comes last.

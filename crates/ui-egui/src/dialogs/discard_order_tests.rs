@@ -130,3 +130,56 @@ fn the_tab_menu_goes_left_from_the_active_tab_then_right() {
     invoke(&mut app, "file.closeAll", json!({}));
     assert_eq!(asked(&app).as_deref(), Some("E"));
 }
+
+/// Adds a layer to the document `name`, so it has unsaved changes.
+fn dirty(app: &mut PhotocraftApp, name: &str) {
+    activate(app, name);
+    app.run("layer.new.layer", json!({})).unwrap();
+}
+
+#[test]
+fn a_document_changed_before_its_turn_is_asked_about_not_closed() {
+    let mut app = seven_documents();
+    invoke(&mut app, "file.closeAll", json!({}));
+    assert_eq!(asked(&app).as_deref(), Some("E"));
+    // What a Close Document script can do to a document that is still to be passed.
+    dirty(&mut app, "K2");
+    activate(&mut app, "E");
+    assert_eq!(answer_all(&mut app), ["E", "D", "C", "B", "A", "K2"]);
+}
+
+#[test]
+fn a_document_held_for_a_save_stays_open_when_the_save_did_not_close_it() {
+    let mut app = seven_documents();
+    invoke(&mut app, "file.closeAll", json!({}));
+    let ctx = app.ctx().clone();
+    let k2 = app.session.documents()[tab(&app, "K2")].doc.id;
+    // Its save ended without closing it (failed or cancelled): no job holds it any more.
+    app.discard.as_mut().unwrap().held.push(k2);
+    advance(&mut app, &ctx);
+    advance(&mut app, &ctx);
+    assert_eq!(asked(&app).as_deref(), Some("C"));
+    assert!(open(&app).contains(&"K2".to_string()));
+}
+
+#[test]
+fn a_smart_object_parent_stays_open_until_its_contents_tab_is_answered() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "Parent"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("paint.stroke", json!({"points": [[2, 2], [5, 2]], "size": 3, "hardness": 1.0, "color": "#ff0000"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.editContents", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let child = app.session.active().unwrap().doc.name.clone();
+    activate(&mut app, "Parent");
+    let st = app.session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    app.sync_views();
+    // The tab menu starts with the active tab: the unchanged parent comes before its changed contents tab.
+    tab_menu(&mut app, "Parent", "file.closeAll");
+    assert_eq!(asked(&app).as_deref(), Some(child.as_str()));
+    assert!(open(&app).contains(&"Parent".to_string()), "the parent stays while its contents tab is unanswered");
+    assert_eq!(app.session.smart_links.len(), 1);
+    assert_eq!(answer_all(&mut app), [child]);
+}
