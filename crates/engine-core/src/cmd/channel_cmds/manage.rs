@@ -7,6 +7,7 @@ use super::view::{ChannelTarget, QuickMaskOptions, RedoView, color_names, compos
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
 };
+use crate::mask_view_cmds::{LayerMaskView, MaskViewMode};
 
 // ---------------------------------------------------------------------------------------------
 // Channel management
@@ -350,6 +351,43 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(cmd, "that channel has no visibility")),
     }
     fix_view_now(st);
+    Ok(list(s))
+}
+
+/// The key left of 1 (#29289): shows every colour channel, or hides them all when they are all shown and an alpha
+/// channel, the Quick Mask or a layer mask is shown with them. With nothing else shown they stay; a spot channel that
+/// is shown but not the target is part of the normal picture and is no such channel. The target doesn't change. A layer mask shown by itself switches between its overlay and its gray view, which draws no colour channel.
+pub(super) fn toggle_colors(s: &mut Session, _: &Value) -> Result<Value> {
+    // Decide through `active()`: `active_mut()` moves the document's revision, and a press that changes nothing must not.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let colors = color_count(&st.doc);
+    let mask = crate::mask_view_cmds::current(st);
+    let gray = mask.is_some_and(|m| m.mode == MaskViewMode::Gray);
+    let v = &st.channel_view;
+    let all = !gray && v.visible_colors(colors) == colors;
+    // A spot ink is drawn as part of the normal picture (New Spot Channel turns its eye on), so a shown one counts only
+    // when it is the target; otherwise it would hide the colours it is printed over.
+    let other_shown = (0..st.doc.channels.len()).any(|i| v.alpha_shown(i) && (st.doc.channels[i].spot.is_none() || v.target == ChannelTarget::Alpha(i)))
+        || (st.doc.quick_mask.is_some() && !v.quick_mask_hidden);
+    let nothing_else = all && !other_shown;
+    if nothing_else && mask.is_none() {
+        return Ok(list(s));
+    }
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    // A view change moves the revision a floating piece is valid for; the piece stays floating through it.
+    let floating = crate::float_cmds::floating(st).is_some();
+    let v = &mut st.channel_view;
+    if !nothing_else {
+        v.color_hidden = vec![all; colors];
+    }
+    if nothing_else || gray {
+        let mode = if gray { MaskViewMode::Overlay } else { MaskViewMode::Gray };
+        v.layer_mask = mask.map(|m| LayerMaskView { mode, ..m });
+    }
+    fix_view_now(st);
+    if floating && let Some(f) = st.floating.as_mut() {
+        f.revision = st.revision;
+    }
     Ok(list(s))
 }
 
