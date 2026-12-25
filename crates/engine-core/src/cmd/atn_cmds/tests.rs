@@ -6445,8 +6445,6 @@ fn distort_filter_steps_outside_photoshops_range_are_refused() {
         ("filter.distort.twirl", json!({"angle": 1000})),
         ("filter.distort.zigZag", json!({"ridges": 21})),
         ("filter.distort.zigZag", json!({"ridges": -1})),
-        ("filter.distort.wave", json!({"generators": 0})),
-        ("filter.distort.wave", json!({"amplitudeMax": 1000})),
     ] {
         assert!(export_item(id, &params, "S").is_none(), "{id} {params} exported");
     }
@@ -6517,17 +6515,13 @@ fn distort_filter_steps_with_an_enumeration_of_another_type_are_kept() {
 
 /// Photoshop clamps Wave's wavelengths and amplitudes to 1..999, but `filter.distort.wave`
 /// takes a minimum wavelength of 1..998, a maximum of 2..999 and a minimum amplitude of 1..998.
-/// A value the command rejects keeps the Photoshop step on import and refuses it on export,
-/// rather than mapping a step that fails when it plays; a minimum above its maximum, which the
-/// command takes, maps and plays (#10605).
+/// A value past those keeps the Photoshop step on import, rather than mapping a step that plays
+/// with another value; a minimum above its maximum, which the command takes, maps and plays (#10605).
 #[test]
-fn wave_values_the_command_rejects_are_kept_or_refused() {
+fn wave_values_past_the_commands_range_are_kept() {
     let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
     for (key, n) in [("WLMn", 999), ("WLMn", 5000), ("WLMx", 1), ("WLMx", 0), ("AmMn", 999), ("AmMn", 1200)] {
         assert!(kept(distort("Wave", desc("null").with(key, D::Integer(n)))), "{key} {n} was mapped");
-    }
-    for (param, n) in [("wavelengthMin", 999), ("wavelengthMax", 1), ("amplitudeMin", 999)] {
-        assert!(export_item("filter.distort.wave", &json!({ param: n }), "S").is_none(), "{param} {n} exported");
     }
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
