@@ -276,7 +276,7 @@ impl Default for SpinPin {
 #[serde(rename_all = "camelCase", default)]
 pub struct BlurPath {
     pub points: Vec<[f32; 2]>,
-    /// Blur length in px.
+    /// Blur length in px. A streak is at most 1000 px long; the command takes up to 500.
     pub speed: f32,
     /// 0–100: how fast the streak of a pixel fades toward both its ends.
     pub taper: f32,
