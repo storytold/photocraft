@@ -308,7 +308,7 @@ pub(crate) fn fit_margin_px(app: &PhotocraftApp, idx: usize) -> f32 {
 /// How thick the scroll bars along the canvas's bottom and right edges are, in points; 0 when the screen mode hides
 /// them. Document chrome draws them `size.icon.md` thick, with no margin.
 pub(crate) fn scroll_bar_thickness(app: &PhotocraftApp, ui: &egui::Ui) -> f32 {
-    if app.ui.view.hides_chrome() { 0.0 } else { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md }
+    if app.ui.view.shows_scrollbars() { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md } else { 0.0 }
 }
 
 /// Stops a tool's auto-pan at the visible image edge while keeping the stored view in whole-canvas coordinates.
@@ -1099,7 +1099,7 @@ fn canvas_controls(
     // The task bars float above everything, so they stay inside the canvas short of the scroll bars: a bar that slides
     // over a crop frame larger than the view would otherwise sit on the horizontal bar and take its presses (#16231).
     let mut bar_area = rect;
-    if !app.ui.view.hides_chrome() {
+    if app.ui.view.shows_scrollbars() {
         let thickness = scroll_bar_thickness(app, ui);
         bar_area.max -= egui::vec2(thickness, thickness);
         let size = app.session.documents()[host.idx].doc.size;
