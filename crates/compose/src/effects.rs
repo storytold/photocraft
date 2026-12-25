@@ -132,6 +132,24 @@ pub fn distant_drop_shadow(shadow: &Shadow) -> bool {
     distance > MAX_REACH && distance < i32::MAX as f32
 }
 
+/// Whether `layer`'s `shadow` is cast from a shape of its own, translated to it, instead of the
+/// shape the layer's other effects share: a distant one, and any of a solid colour fill, which goes
+/// on past the canvas for its shadows alone ([`crate::extents::casts_from_past_canvas`]).
+pub fn displaced_drop_shadow(layer: &Layer, shadow: &Shadow) -> bool {
+    distant_drop_shadow(shadow) || (shadow.distance.abs() <= MAX_REACH && crate::extents::casts_from_past_canvas(layer))
+}
+
+/// Bounds of what a displaced `shadow` of `layer` is cast from.
+pub fn drop_shadow_source_bounds(layer: &Layer, shadow: &Shadow, canvas: Rect) -> Rect {
+    let bounds = crate::effect_source_bounds(layer, canvas);
+    if crate::extents::casts_from_past_canvas(layer) {
+        // As far past the canvas as a shadow on it can come from.
+        bounds.inflate((shadow.distance.abs().ceil() as i32).saturating_add(drop_shadow_halo(shadow)))
+    } else {
+        bounds
+    }
+}
+
 fn distant_shadow_size(shadow: &Shadow) -> f32 {
     shadow.size.clamp(0.0, MAX_REACH).max(0.0)
 }
@@ -549,13 +567,12 @@ impl FxMaps {
         // Bytes of the maps in `distant_shadows`, reserved until they are counted as live (below),
         // and given back if a later build fails.
         let mut kept = crate::fx_cache::Reservation::empty(alloc);
-        let mut source_bounds = None;
         for (i, effect) in layer.effects.items.iter().filter(|e| e.enabled()).enumerate() {
             let Effect::DropShadow(shadow) = effect else { continue };
-            if !distant_drop_shadow(shadow) {
+            if !displaced_drop_shadow(layer, shadow) {
                 continue;
             }
-            let source_bounds = *source_bounds.get_or_insert_with(|| crate::effect_source_bounds(layer, cx.canvas));
+            let source_bounds = drop_shadow_source_bounds(layer, shadow, cx.canvas);
             let Some(offset) = DropShadowOffset::new(shadow, &cx.light) else { continue };
             let whole = offset.footprint(shadow, source_bounds);
             let visible = rect.intersect(&whole);
@@ -565,7 +582,7 @@ impl FxMaps {
             let window = visible.inflate(drop_shadow_halo(shadow)).intersect(&whole);
             let mut reserved = crate::fx_cache::reserve_build(1, window, cx, alloc)?;
             let shape =
-                Map { w: window.width() as usize, h: window.height() as usize, v: crate::extents::effect_shape_with(layer, offset.source(window), cx, alloc)? };
+                Map { w: window.width() as usize, h: window.height() as usize, v: crate::extents::shadow_shape_with(layer, offset.source(window), cx, alloc)? };
             let map = paint::shadow_map_shifted(&shape, &bounded_distant_shadow(shadow), (0.0, 0.0), false, (window.x0, window.y0));
             // The source is gone, the map stays.
             reserved.shrink_to(4 * map.v.len() as u64);

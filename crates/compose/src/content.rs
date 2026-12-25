@@ -1,6 +1,6 @@
 use super::composite::{adjustment_quantum, blend_into};
 use super::ctx::Ctx;
-use super::extents::{effect_shape, effects_reach, mask_vals, recycle_mask};
+use super::extents::{effect_shape, effects_reach, mask_vals, recycle_mask, shadow_shape_with};
 use super::fx_cache::effect_maps;
 use super::{
     BlendMode, Buffer, BufferAlloc, Document, Fill, InfallibleBufferAlloc, Layer, LayerContent, Pattern, Rect, Surface, bounds, effects, gradient_fill,
@@ -117,6 +117,17 @@ pub fn layer_shape(doc: &Document, layer: &Layer, rect: Rect) -> Vec<f32> {
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
     effect_shape(layer, rect, &cx)
+}
+
+/// The shape a displaced drop shadow of `layer` is cast from over `rect` (for the GPU compositor):
+/// [`layer_shape`], except that a solid colour fill goes on past the canvas.
+pub fn layer_shadow_shape(doc: &Document, layer: &Layer, rect: Rect) -> Vec<f32> {
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    match shadow_shape_with(layer, rect, &cx, &InfallibleBufferAlloc) {
+        Ok(shape) => shape,
+        Err(never) => match never {},
+    }
 }
 
 /// The frame a gradient stroke `st` of `layer` is laid out in (`effects::FxMaps::stroke_frame`),
