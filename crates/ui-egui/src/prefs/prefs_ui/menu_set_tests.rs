@@ -173,15 +173,15 @@ fn choosing_another_set_asks_only_when_modified_and_no_loads_its_menus_and_ok_us
     assert!(greyed(&h, SAVE), "and Web is unmodified as the rows stand");
     show_all(&mut h);
     assert_eq!(row_value(&h), "Web (modified)");
-    pick(&mut h, DEFAULTS_NAME);
+    pick(&mut h, "Painting");
     assert!(asked(&h), "the unsaved edit makes the switch ask");
     answer(&mut h, NO);
-    assert_eq!(row_value(&h), DEFAULTS_NAME, "the unsaved edit went with the switch, as after the reference's No");
+    assert_eq!(row_value(&h), "Painting", "the unsaved edit went with the switch, as after the reference's No");
     assert!(greyed(&h, SAVE));
     ok(&mut h);
     let p = h.state().session.prefs();
-    assert!(p.menu_set.is_empty(), "the built-in set is in use");
-    assert!(p.menus.hidden.is_empty(), "its menus are empty: the switch loaded them");
+    assert_eq!(p.menu_set, "Painting", "the picked set is in use");
+    assert_eq!(p.menus.hidden, ["edit.fade"], "the switch loaded its menus");
     assert_eq!(p.menu_sets.keys().collect::<Vec<_>>(), ["Painting", "Web"], "the saved sets are still there");
     assert_eq!(p.menu_sets["Web"].hidden, ["edit.fade", "layer.mergeVisible"], "No did not save the edit into its set");
 }
@@ -231,8 +231,8 @@ fn a_new_set_from_a_dotted_set_name_keeps_the_whole_name_and_leaves_the_shorter_
     assert_eq!(p.menu_set, "Web.v2 Copy", "the new set is the one in use");
 }
 
-/// Delete asks first; its Yes drops the set, and OK moves the row back to the built-in set, which
-/// is greyed again; the menus on screen stay, as the engine's `deleteSet` leaves them.
+/// Delete asks first; its Yes drops the set, and OK moves the row back to the built-in set, where
+/// Delete is greyed; the menus on screen stay, as the engine's `deleteSet` leaves them.
 #[test]
 fn delete_removes_the_set_with_ok_and_leaves_the_menus_on_screen() {
     let files = Arc::new(ScriptedFiles::new());
@@ -243,6 +243,8 @@ fn delete_removes_the_set_with_ok_and_leaves_the_menus_on_screen() {
     h.run_steps(2);
     assert!(files.requests().is_empty(), "Delete goes to a message box, not to the file service");
     assert!(question::<SetDelete>(h.state()).is_some(), "the confirmation asks first");
+    assert!(h.query_by_label("Are you sure you want to send Painting to the recycle bin?").is_some(), "the question names the set");
+    assert!(h.query_by_label(AGAIN).is_none(), "this question is always asked");
     assert_eq!(row_value(&h), "Painting", "nothing is deleted while the box waits");
     answer(&mut h, YES);
     assert_eq!(row_value(&h), "PhotoCraft Defaults (modified)", "the row is back at the built-in set; the shown menus still hide Edit › Fade");

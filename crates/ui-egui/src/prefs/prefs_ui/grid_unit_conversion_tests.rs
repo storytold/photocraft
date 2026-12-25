@@ -101,11 +101,15 @@ fn typing_out_of_range_grid_values_clamps_and_names_the_limits() {
     assert_eq!(alerts(&h), [subdivision_range]);
     dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Subdivisions"), "5");
+    type_number(&mut h, "Subdivisions", "0");
+    assert_eq!(alerts(&h), [subdivision_range]);
+    dismiss_alert(&mut h);
+    assert_eq!(shown(&h, "Subdivisions"), "1");
 
     apply_window(h.state_mut()).unwrap();
     let grid = &h.state().session.prefs().guides_grid_and_slices;
     assert_eq!(grid.gridline_every, 0.0625);
-    assert_eq!(grid.subdivisions, 5);
+    assert_eq!(grid.subdivisions, 1);
 }
 
 #[test]
