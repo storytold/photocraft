@@ -1405,6 +1405,8 @@ fn answer_held(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) else { return };
     let edited = dialog.edited();
     let Some(value) = dialog.take_ok() else { return };
+    // While the dialog is still the open one: its preview stands in for a background job's result.
+    crate::adjust_preview::refresh(app);
     let Some(open) = app.adjust_open.take() else { return };
     let answer = confirm(app, ctx, &open, &value, edited);
     if answer.is_err() {

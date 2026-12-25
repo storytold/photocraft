@@ -60,13 +60,26 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
 }
 
 /// Apply `adj` in place to the targeted layer mask, the targeted alpha channel or Quick Mask, or else the active layer's pixels, as one history step named `label`.
-/// A background job from the desktop app; `warnings` go into the result either way.
+/// A background job from the desktop app; `warnings` go into the result either way. A target that can't be written
+/// (a lock, a missing mask or channel, a generative layer) is refused at once, before any job starts.
 pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, p: &Value, warnings: Vec<String>) -> Result<Value> {
     let colors = crate::color_channels::target(s, p)?;
     let mask = is_mask_target(p);
     // An alpha channel and the Quick Mask belong to no layer.
     let channel = colors.is_none() && !mask && crate::channel_cmds::is_channel_target(p);
     let id = if channel { None } else { Some(layer_param(s, p)?) };
+    // A refusal from the job would come after OK has closed its dialog and a paused action has gone on: ask for the
+    // surface first, on a copy that shares the pixel tiles.
+    let mut trial = (*s.active().ok_or(EngineError::NoDocument)?.doc).clone();
+    match id {
+        Some(id) => {
+            paint_surface(&mut trial, id, p)?;
+        }
+        None => {
+            crate::channel_cmds::channel_surface_for_filter(&mut trial, None, p)?;
+        }
+    }
+    drop(trial);
     let p = p.clone();
     let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let sel = doc.selection.clone();

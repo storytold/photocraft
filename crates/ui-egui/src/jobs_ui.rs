@@ -1058,6 +1058,10 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             crate::view_cmds::dialogs::photomerge_landed(app, &e.command, result);
             app.ui.status = e.label;
             app.ui.status_error = false;
+            // The inline run's warning, which a job's immediate reply doesn't carry (`run_command`).
+            if e.command == "image.adjustments.gradientMap" {
+                crate::notices::io_result_warnings(app, result, tl!("Gradient Map"));
+            }
         }
         JobOutcome::Failed(err) => {
             if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") {

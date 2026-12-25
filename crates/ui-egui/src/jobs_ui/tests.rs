@@ -1551,3 +1551,21 @@ fn asynchronous_place_completion_displays_result_warnings() {
     super::finish_place(&mut app, &egui::Context::default(), place, photocraft_engine::jobs::JobOutcome::Done(json!({"frame":1,"warnings":[warning]})));
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line == warning)));
 }
+
+/// A Gradient Map run as a job warns in the window about a method it doesn't know, as the inline run does.
+#[test]
+fn a_gradient_map_job_shows_its_warning_when_it_lands() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.background_jobs = true;
+    let source = json!({"stops": [[0, "#000000"], [1, "#ff0000"]], "method": "no such method"});
+    let reply = app.run("image.adjustments.gradientMap", json!({"source": source})).unwrap();
+    assert_eq!(reply["pending"], true);
+    let ctx = app.ctx().clone();
+    let started = Instant::now();
+    while app.session.active_job().is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the job ends");
+        crate::jobs_ui::tick(&mut app, &ctx);
+    }
+    assert!(app.ui.notices.iter().any(|notice| format!("{:?}", notice.lines).contains("source.method")), "{:?}", app.ui.status);
+}

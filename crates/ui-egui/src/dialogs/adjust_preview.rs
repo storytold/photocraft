@@ -287,12 +287,13 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     }
     let Some((kind, params, preview)) = dialog(app) else {
         // Keep a closed dialog's session for the canvas's switch back (see `switch_region`) but
-        // never show it, except while OK's job runs.
+        // never show it, except while OK's job runs: then it stays as it is, whichever document is
+        // drawn, until `job_ended` or `retain_documents`.
         let doc = app.session.documents().get(idx)?.doc.id;
         if app.adjust_preview.as_ref().is_some_and(|p| p.committing.is_some() && p.doc == doc) {
             return app.adjust_preview.as_ref();
         }
-        if let Some(p) = app.adjust_preview.as_mut() {
+        if let Some(p) = app.adjust_preview.as_mut().filter(|p| p.committing.is_none()) {
             (p.hash, p.layer_path, p.shown) = (0, false, None);
         }
         crate::render_path::adjust_preview_ok(app);
@@ -361,16 +362,36 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     app.adjust_preview.as_ref()
 }
 
-/// OK in `dialog` ran the command, with this `reply`: while it runs as a background job its preview stays on screen
-/// instead of the picture without the adjustment, until [`job_ended`].
+/// Brings the layer preview up to the open dialog's values. OK can follow an edit before the canvas draws again (a
+/// control request, a typed value confirmed in one pass), and the preview [`hold_for_job`] keeps must be what OK runs.
+pub(crate) fn refresh(app: &mut PhotocraftApp) {
+    if let Some(idx) = app.session.active_index() {
+        update(app, idx);
+    }
+}
+
+/// OK in `dialog` ran the command, with this `reply`: while it runs as a background job the preview the dialog was
+/// showing stays on screen instead of the picture without the adjustment, until [`job_ended`].
 pub(crate) fn hold_for_job(app: &mut PhotocraftApp, dialog: DialogId, reply: &Value) {
     let Some(job) = crate::jobs_ui::pending_job(reply) else { return };
-    if let Some(p) = app.adjust_preview.as_mut() {
+    // The slot can still hold another document's preview for its own job.
+    let active = app.session.active().map(|st| st.doc.id);
+    let layer = app.adjust_preview.as_mut().filter(|p| Some(p.doc) == active);
+    let on_layer = layer.as_ref().is_some_and(|p| p.layer_path);
+    if let Some(p) = layer {
         p.committing = Some(job);
     }
-    // The CPU proxy preview of a target the layer path can't show.
-    if let Some(p) = app.filter_preview.as_mut().filter(|p| p.key.dialog == dialog) {
-        p.committing = true;
+    // The CPU proxy preview of a target the layer path can't show. One left from before Preview was unticked, or
+    // before the layer path took over, is not on screen and must not come back.
+    let previewing = crate::adjust_dialog::hosted(app, dialog).is_some_and(|d| d.is_previewing() && !d.is_comparing());
+    if app.filter_preview.as_ref().is_some_and(|p| p.key.dialog == dialog) {
+        if previewing && !on_layer {
+            if let Some(p) = app.filter_preview.as_mut() {
+                p.committing = true;
+            }
+        } else {
+            app.filter_preview = None;
+        }
     }
 }
 

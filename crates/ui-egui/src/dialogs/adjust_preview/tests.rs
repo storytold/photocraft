@@ -567,11 +567,19 @@ fn the_preview_stays_while_the_confirmed_command_runs() {
         let ctx = harness.ctx.clone();
         let app = harness.state_mut();
         edit(app, id, &json!({"gamma": 1.6}));
-        let (_, previewed) = display_doc(app, 0).unwrap();
+        let (_, drawn) = display_doc(app, 0).unwrap();
+        // An edit the canvas has not drawn yet when OK runs.
+        edit(app, id, &json!({"gamma": 2.0}));
         crate::dialogs::confirm(app, &ctx, id).unwrap();
         // Jobs land in `jobs_ui::tick`, which this harness does not run.
         let job = app.session.active_job().expect("OK runs a background job").id;
-        assert_eq!(display_doc(app, 0).map(|(_, key)| key), Some(previewed), "the preview stands in for the result");
+        let (_, previewed) = display_doc(app, 0).expect("the preview stands in for the result");
+        assert_ne!(previewed, drawn, "it shows what OK runs");
+        // Another document drawn while the job runs leaves it alone.
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        assert!(display_doc(app, 1).is_none());
+        app.session.set_active(0);
+        assert_eq!(display_doc(app, 0).map(|(_, key)| key), Some(previewed), "it is back with its document");
         if cancel {
             assert!(app.session.cancel_job(job));
         }
@@ -584,6 +592,24 @@ fn the_preview_stays_while_the_confirmed_command_runs() {
         assert_eq!(shown_key(app), None, "the document shows again");
         assert!(display_doc(app, 0).is_none());
     }
+}
+
+/// A CPU preview the canvas stopped showing when Preview was unticked does not come back while OK's job runs.
+#[test]
+fn ok_with_preview_unticked_holds_no_old_cpu_preview() {
+    let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+    let mut app = app_with(doc, target);
+    app.ui.mask_target = true;
+    let ctx = app.ctx().clone();
+    let id = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
+    edit(&mut app, id, &json!({"outWhite": 120}));
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).expect("a mask target previews on the CPU");
+    set_preview(&mut app, id, false);
+    assert!(crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).is_none());
+    app.background_jobs = true;
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(app.session.active_job().is_some(), "OK runs a background job");
+    assert!(crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the document shows, not the old preview");
 }
 
 /// A clipped target still previews through the layer: the session keys, damage region and
