@@ -1,5 +1,5 @@
 //! Each painting tool's starting tip (#11810, #11911, #12099, #12548, #12601, #12671, #12684,
-//! #13029, #11936, #12200, #12964, #12560): Reset Tool and Reset All Tools (with the tool active, or picked later) give it
+//! #13029, #11936, #12200, #12964, #12560, #11932, #11945): Reset Tool and Reset All Tools (with the tool active, or picked later) give it
 //! `paint_mouse::fresh_brush`, and its first use follows the tool's own rule. Other tools keep
 //! their brushes.
 
@@ -28,7 +28,7 @@ enum FirstUse {
 
 /// The painting tools with their first-use rule; `None` for the Brush, which owns the brush the
 /// app starts with, so it has no first use.
-const ROWS: [(Tool, Option<FirstUse>); 16] = [
+const ROWS: [(Tool, Option<FirstUse>); 18] = [
     (Tool::Burn, Some(FirstUse::Fresh)),
     (Tool::Dodge, Some(FirstUse::Fresh)),
     (Tool::Sponge, Some(FirstUse::Fresh)),
@@ -45,6 +45,8 @@ const ROWS: [(Tool, Option<FirstUse>); 16] = [
     (Tool::Eraser, Some(FirstUse::Fresh)),
     (Tool::Smudge, Some(FirstUse::Fresh)),
     (Tool::SpotHealing, Some(FirstUse::TipOnly)),
+    (Tool::ColorReplacement, Some(FirstUse::Current)),
+    (Tool::MixerBrush, Some(FirstUse::Current)),
 ];
 
 /// The fields of a brush that make up its tip and that the starting tips set.
@@ -115,7 +117,7 @@ fn starting(app: &PhotocraftApp, tool: Tool) -> Tip {
 
 #[test]
 fn each_tool_resets_and_first_uses_its_own_tip() {
-    // One app for the two reset commands of all sixteen tools. Each case picks the tool and scrambles the brush
+    // One app for the two reset commands of all the tools. Each case picks the tool and scrambles the brush
     // before it invokes, and `tool.reset` / `tool.resetAll` work through `fresh_brush` for the tool in front of them,
     // so a case never needs an app of its own: starting the app (document, panels, views) was the cost of a case
     // here, 80 of them (#15941).
@@ -181,5 +183,26 @@ fn each_tool_resets_and_first_uses_its_own_tip() {
         pick(&mut a, other(tool));
         pick(&mut a, tool);
         assert_eq!(live(&a).size, 42.0, "{tool:?}: its own size is kept across tool switches");
+    }
+}
+
+/// Size, hardness, spacing and smoothing as measured in the reference application, for the tools somebody reported.
+/// The test above compares with `fresh_brush` itself, so only this one notices a wrong tip in it.
+#[test]
+fn the_starting_tips_are_the_measured_ones() {
+    let measured = [
+        (Tool::Brush, [13.0, 0.0, 0.25, 0.1]),            // #11810
+        (Tool::Pencil, [1.0, 1.0, 0.25, 0.1]),            // #12200
+        (Tool::Eraser, [13.0, 1.0, 0.25, 0.0]),           // #11936
+        (Tool::ColorReplacement, [13.0, 1.0, 0.25, 0.1]), // #11932
+        (Tool::MixerBrush, [35.0, 0.0, 0.25, 0.1]),       // #11945
+        (Tool::Healing, [19.0, 1.0, 0.25, 0.1]),          // #12099
+        (Tool::SpotHealing, [19.0, 1.0, 0.25, 0.1]),      // #12560
+        (Tool::CloneStamp, [21.0, 0.0, 0.25, 0.0]),       // #12601
+    ];
+    for (tool, want) in measured {
+        let b = fresh_brush(tool, &BrushSettings::default());
+        assert_eq!([b.size, b.hardness, b.spacing, b.smoothing.amount], want, "{tool:?}");
+        assert_eq!((b.angle, b.roundness, b.pressure_size), (0.0, 1.0, false), "{tool:?}");
     }
 }

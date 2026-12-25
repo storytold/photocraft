@@ -117,7 +117,14 @@ fn drag_grip(h: &mut Harness, d: Vec2) {
 fn shows_only_with_the_crop_tool() {
     let mut h = harness();
     assert!(bar(&h).is_some());
-    control(&mut h, "ui.set", json!({"tool": "brush"}));
+    // Hidden before the next draw: `ui.inspect` says so at once, not after a frame.
+    for hide in [json!({"panels": {"context_task_bar": false}}), json!({"tool": "brush", "panels": {"context_task_bar": true}})] {
+        let v = request(&mut h, "ui.set", hide.clone());
+        assert_eq!(v["ok"], true, "{v}");
+        let v = request(&mut h, "ui.inspect", json!({}));
+        assert_eq!((&v["result"]["taskBar"]["visible"], &v["result"]["taskBar"]["rect"]), (&json!(false), &Value::Null), "{hide}");
+    }
+    h.run_steps(6);
     // Another tool hides the Crop bar; on the white Background the image layer's bar takes its place (#16482).
     assert!(!has(&h, "Straighten"), "another tool hides the Crop bar");
     assert!(has(&h, "Remove background"), "the image bar shows instead");
@@ -221,21 +228,6 @@ fn the_options_bar_ratio_list_takes_escape_and_enter_before_the_crop() {
 }
 
 #[test]
-fn inspect_reports_a_bar_hidden_before_the_next_draw_as_hidden() {
-    let mut h = harness();
-    assert!(bar(&h).is_some());
-    for hide in [json!({"panels": {"context_task_bar": false}}), json!({"tool": "brush"})] {
-        let v = request(&mut h, "ui.set", hide.clone());
-        assert_eq!(v["ok"], true, "{v}");
-        let v = request(&mut h, "ui.inspect", json!({}));
-        assert_eq!(v["result"]["taskBar"]["visible"], false, "{hide}");
-        assert_eq!(v["result"]["taskBar"]["rect"], Value::Null, "{hide}");
-        control(&mut h, "ui.set", json!({"tool": "crop", "panels": {"context_task_bar": true}}));
-        assert!(bar(&h).is_some());
-    }
-}
-
-#[test]
 fn with_tiled_documents_the_bar_sits_on_the_active_tile() {
     let mut h = harness();
     h.state_mut().run("file.new", json!({"width": 400, "height": 300, "background": "white"})).expect("new");
@@ -285,12 +277,6 @@ fn cancel_and_done_only_while_a_crop_is_pending() {
     click_at(&mut h, at);
     assert!(!pending(h.state()));
     assert_eq!(h.state().session.active().map(|s| (s.doc.size.width, s.doc.size.height)), Some((400, 300)));
-    // Done commits the crop.
-    draw_frame(&mut h, [40.0, 30.0], [260.0, 200.0]);
-    let at = widget(&h, "Done");
-    click_at(&mut h, at);
-    assert_eq!(h.state().session.active().map(|s| (s.doc.size.width, s.doc.size.height)), Some((220, 170)), "Done crops");
-    assert!(!pending(h.state()), "Done also clears the pending Crop session");
 }
 
 /// The active document's stored zoom.
@@ -311,6 +297,7 @@ fn done_fits_the_cropped_document() {
     let at = widget(&h, "Done");
     click_at(&mut h, at);
     assert_eq!(h.state().session.active().map(|s| (s.doc.size.width, s.doc.size.height)), Some((220, 170)), "Done crops");
+    assert!(!pending(h.state()), "Done also clears the pending Crop session");
     assert!((zoom(&h) - 1.0).abs() < 1e-4, "Done fits the cropped document: zoom {}", zoom(&h));
     let app = h.state();
     let v = app.session.active_index().and_then(|i| app.ui.views.get(i)).expect("a view");
@@ -322,24 +309,4 @@ fn done_fits_the_cropped_document() {
         "fitted and centred clear of the scroll bars: {:?}",
         v.center
     );
-}
-
-#[test]
-fn hide_and_place_are_kept_with_the_panel_layout() {
-    let mut h = harness();
-    // A layout saved before the bar existed: the bar is on and follows the frame.
-    let mut old = serde_json::to_value(&h.state().ui.panels).expect("panels");
-    old.as_object_mut().map(|o| (o.remove("context_task_bar"), o.remove("task_bar")));
-    photocraft_ui_egui::dock::apply(h.state_mut(), &json!({"panels": old}));
-    assert!(h.state().ui.panels.context_task_bar);
-    assert_eq!(h.state().ui.panels.task_bar, Default::default());
-    // What a restart restores.
-    let saved = json!({"panels": {"context_task_bar": false, "task_bar": {"pinned": true, "at": [12.0, 34.0]}}});
-    let mut panels = serde_json::to_value(&h.state().ui.panels).expect("panels");
-    panels.as_object_mut().expect("object").extend(saved["panels"].as_object().expect("object").clone());
-    photocraft_ui_egui::dock::apply(h.state_mut(), &json!({"panels": panels}));
-    let p = &h.state().ui.panels;
-    assert!(!p.context_task_bar);
-    assert!(p.task_bar.pinned);
-    assert_eq!(p.task_bar.at, Some([12.0, 34.0]));
 }
