@@ -355,13 +355,28 @@ impl PhotoLayers {
         self.doc.layer(*id)
     }
 
+    /// The layer whose blend mode, Opacity, Fill and locks the panel shows: the topmost selected one, whichever was
+    /// clicked last (#31406).
+    fn shown_layer(&self) -> Option<&Layer> {
+        // The selection runs bottom to top, except that a group comes before the layers in it and stands above them.
+        let mut shown = *self.selected.last()?;
+        let mut at = self.parent(&shown);
+        while let Some(group) = at {
+            if self.selected.contains(&group) {
+                shown = group;
+            }
+            at = self.parent(&group);
+        }
+        self.layer(&shown)
+    }
+
     /// The layers a property edit changes: every selected layer with the active one among them,
     /// the Background left out of a several-layer change (#5856), else the active one.
     pub(crate) fn targets(&self) -> Vec<LayerId> {
         let Some(active) = self.active_layer else { return Vec::new() };
         let selection = self.selected.clone();
         if selection.len() > 1 && selection.contains(&active) {
-            selection.iter().copied().filter(|id| *id == active || !self.doc().is_background(*id)).collect()
+            selection.iter().copied().filter(|id| !self.doc().is_background(*id)).collect()
         } else {
             vec![active]
         }
@@ -653,7 +668,7 @@ impl LayerTree for PhotoLayers {
     }
 
     fn properties(&self) -> Option<LayerProperties> {
-        let l = self.active_layer.and_then(|id| self.layer(&id))?;
+        let l = self.shown_layer()?;
         let mut p = LayerProperties::new(l.blend.key().to_string());
         // Pass Through is a group's mode: offered only when every target is a group.
         p.group = self.targets().iter().all(|id| self.layer(id).is_some_and(Layer::is_group));
@@ -1775,6 +1790,10 @@ mod layers_row_menu_copy_css_svg_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_type_entries_tests.rs"]
 mod layers_row_menu_type_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_several_selected_values_tests.rs"]
+mod layers_several_selected_values_tests;
 
 #[cfg(test)]
 #[path = "layers_row_menu_fits_tests.rs"]
