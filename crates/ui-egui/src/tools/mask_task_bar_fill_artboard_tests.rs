@@ -1,4 +1,5 @@
-//! The mask bar for a pattern fill layer's and an artboard's layer mask (#28375), through the real canvas and commands.
+//! The mask bar for the layer mask of a pattern fill layer, an artboard (#28375) and a plain group (#28518),
+//! through the real canvas and commands.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -23,7 +24,7 @@ enum Kind {
     SmartObject,
 }
 
-const MEASURED: [Kind; 2] = [Kind::PatternFill, Kind::Artboard];
+const MEASURED: [Kind; 3] = [Kind::PatternFill, Kind::Artboard, Kind::Group];
 
 /// An 800 x 600 document whose active layer is of `kind` and has no mask, with no selection and the Move tool.
 fn harness(kind: Kind) -> (AppHarness, LayerId) {
@@ -171,7 +172,7 @@ fn with_the_content_targeted_there_is_no_bar() {
 /// Not measured in the reference, so these keep having no mask bar.
 #[test]
 fn other_kinds_have_no_mask_bar() {
-    for kind in [Kind::SolidFill, Kind::GradientFill, Kind::Group, Kind::SmartObject] {
+    for kind in [Kind::SolidFill, Kind::GradientFill, Kind::SmartObject] {
         let (mut h, _) = harness(kind);
         run(&mut h, "layer.layerMask.revealAll", json!({}));
         assert!(h.state().ui.mask_target && h.state().layer_mask_targeted(), "{kind:?}: the mask is targeted");
