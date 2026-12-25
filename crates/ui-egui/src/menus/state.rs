@@ -14,6 +14,9 @@ mod paste_enabled_by_clipboard_tests;
 #[path = "close_others_enabled_tests.rs"]
 mod close_others_enabled_tests;
 #[cfg(test)]
+#[path = "transform_type_selection_tests.rs"]
+mod transform_type_selection_tests;
+#[cfg(test)]
 #[path = "type_load_default_styles_tests.rs"]
 mod type_load_default_styles_tests;
 #[cfg(test)]
