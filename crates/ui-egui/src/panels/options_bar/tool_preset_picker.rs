@@ -130,16 +130,17 @@ pub(crate) fn forget_resized(ctx: &egui::Context) {
 }
 
 /// What the picker keeps between passes for its keys: its popover's id, to tell whether it is the top layer, the
-/// controls whose own keys it leaves alone, a preset to scroll into view, and the list it shows.
+/// controls whose own keys it leaves alone, a preset to scroll into view, and what a click on the list's empty part
+/// asks of the list.
 #[derive(Clone, Debug, Default)]
 struct KeyState {
     popover: Option<egui::Id>,
     controls: Vec<egui::Id>,
     reveal: Option<String>,
-    /// Which list of this opening shows. A click on the list's empty part starts the next one: a list marks the row it
-    /// was last on while it has the key focus, selected or not, and a fresh one was on none (#32015).
-    list: u32,
-    /// The list just started takes the key focus from the one it replaces, so the keys stay in the picker.
+    /// How often the list's empty part was clicked in this opening. A list marks the row it was last on while it has the
+    /// key focus, selected or not; each such click makes it forget that row and stay scrolled where it is (#32015).
+    cleared: u64,
+    /// The list takes the key focus after such a click, so the keys stay in the picker.
     focus_list: bool,
 }
 
@@ -261,7 +262,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         // the list moves its own mark to it, and only the selected row is lit (#32015).
         let measuring = craft::ui::runtime::measure::active(ui.ctx());
         let reveal = if measuring { kept.reveal.clone() } else { kept.reveal.take() };
-        let browser_id = key.with(("list", kept.list));
+        let browser_id = key.with("list");
         let focus_list = std::cell::Cell::new(kept.focus_list);
         // The popover's layer, for its size: the size `ui.inspect` reports.
         let layer = std::cell::Cell::new(None);
@@ -320,6 +321,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                 let presets = props.presets.as_slice();
                                 let mut browser = PresetBrowser::new(tl!("Tool Presets").to_owned(), Bind::bound(&mut state), &source)
                                     .browser_id(browser_id)
+                                    .lead_version(kept.cleared)
                                     .view_lock(PresetView::List)
                                     .row_menu(PresetRowMenu::Host)
                                     .row_items(move |key: &PresetKey| tool_preset_row_items(presets, key))
@@ -549,7 +551,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: PickerE
             app.ui.presets_ui.selected.remove("toolPresets");
             ctx.data_mut(|d| {
                 let kept = d.get_temp_mut_or_default::<KeyState>(keys_id());
-                kept.list = kept.list.wrapping_add(1);
+                kept.cleared = kept.cleared.wrapping_add(1);
                 kept.focus_list = true;
             });
             ctx.request_repaint();

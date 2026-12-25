@@ -150,14 +150,7 @@ fn a_click_below_the_rows_deselects_without_applying_anything() {
 /// put it and the selected preset stays selected (it is no click on the empty part).
 #[test]
 fn a_click_on_the_scroll_bar_neither_deselects_nor_sends_the_list_back_to_the_top() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    app.ui.tool = Tool::Crop;
-    app.session.presets_mut().tool_presets =
-        (1..=14).map(|n| ToolPreset { name: format!("Paged {n:02}"), tool: "crop".into(), options: json!({"toolOptions": {"crop_ratio": "1:1"}}) }).collect();
-    let mut h = app_harness(app);
-    let icon = tool_icon(&h, Tool::Crop);
-    click(&mut h, icon.center());
+    let mut h = crop_presets(14);
     let at = row(&h, "Paged 01").expect("the first row").center();
     click(&mut h, at);
     let selected = |h: &H| h.state().ui.presets_ui.selected.get("toolPresets").cloned();
@@ -193,6 +186,27 @@ fn crop_presets(count: usize) -> H {
     h
 }
 
+/// Makes the open picker taller with its grip, then forgets that this session resized it: the state after a restart,
+/// where the size the user left it at is remembered.
+fn remember_larger(h: &mut H) {
+    let before = picker(h).expect("the picker is open");
+    let grip = before.right_bottom() - egui::vec2(2.0, 2.0);
+    let to = grip + egui::vec2(0.0, 150.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.hover_at(grip);
+    h.run_steps(2);
+    h.event(button(grip, true));
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    h.event(button(to, false));
+    h.run_steps(4);
+    let taller = picker(h).expect("the picker stays open");
+    assert!(taller.height() > before.height() + 60.0, "the grip made the picker taller: {before:?} -> {taller:?}");
+    crate::panels::options_bar::forget_tool_preset_picker_resized(&h.ctx);
+    h.run_steps(4);
+}
+
 /// The picker's list and the middle of the empty room between its row `last`, the last the list shows, and the Current
 /// Tool Only check box.
 fn room_below_the_rows(h: &H, last: &str) -> (Rect, Pos2) {
@@ -224,30 +238,23 @@ fn a_click_below_six_rows_in_a_remembered_larger_picker_deselects() {
     let selected = |h: &H| h.state().ui.presets_ui.selected.get("toolPresets").cloned();
     assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "the first row is selected");
 
-    // The user's resize is saved with the picker's size; after a restart the session has not resized it.
-    let before = picker(&h).expect("the picker is open");
-    let grip = before.right_bottom() - egui::vec2(2.0, 2.0);
-    h.hover_at(grip);
-    h.run_steps(2);
-    for pressed in [true, false] {
-        let to = if pressed { grip } else { grip + egui::vec2(0.0, 150.0) };
-        if !pressed {
-            h.event(egui::Event::PointerMoved(to));
-            h.run_steps(2);
-        }
-        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-        h.run_steps(1);
-    }
-    h.run_steps(3);
-    let taller = picker(&h).expect("the picker stays open");
-    assert!(taller.height() > before.height() + 60.0, "the grip made the picker taller: {before:?} -> {taller:?}");
-    crate::panels::options_bar::forget_tool_preset_picker_resized(&h.ctx);
-    h.run_steps(4);
+    remember_larger(&mut h);
     assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "the resize cleared nothing");
 
-    let (_, below) = room_below_the_rows(&h, "Paged 06");
+    // The list keeps its place after the click, also once the pointer is back over the rows.
+    let over = row(&h, "Paged 03").expect("a listed row").center();
+    let (list, _) = room_below_the_rows(&h, "Paged 06");
+    let track = Pos2::new(list.right() - 2.0, row(&h, "Paged 06").expect("the sixth row").bottom() - 3.0);
+    for _ in 0..3 {
+        click(&mut h, track);
+    }
+    let (_, below) = room_below_the_rows(&h, "Paged 14");
+    let last = row(&h, "Paged 14");
     click(&mut h, below);
     assert_eq!(selected(&h), None, "the click below the rows cleared the selection");
+    h.hover_at(over);
+    h.run_steps(4);
+    assert_eq!(row(&h, "Paged 14"), last, "the list stays scrolled where it was");
     assert!(h.state().ui.tool_preset_picker && picker(&h).is_some(), "the picker stays open");
 }
 
@@ -262,22 +269,7 @@ fn a_click_on_the_scroll_bar_beside_the_sixth_row_of_a_remembered_larger_picker_
     let selected = |h: &H| h.state().ui.presets_ui.selected.get("toolPresets").cloned();
     assert_eq!(selected(&h).as_deref(), Some("Paged 01"), "the first row is selected");
 
-    let before = picker(&h).expect("the picker is open");
-    let grip = before.right_bottom() - egui::vec2(2.0, 2.0);
-    h.hover_at(grip);
-    h.run_steps(2);
-    for pressed in [true, false] {
-        let to = if pressed { grip } else { grip + egui::vec2(0.0, 150.0) };
-        if !pressed {
-            h.event(egui::Event::PointerMoved(to));
-            h.run_steps(2);
-        }
-        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-        h.run_steps(1);
-    }
-    h.run_steps(3);
-    crate::panels::options_bar::forget_tool_preset_picker_resized(&h.ctx);
-    h.run_steps(4);
+    remember_larger(&mut h);
 
     let (list, _) = room_below_the_rows(&h, "Paged 06");
     // The track runs along the list's end edge, down to the bottom of the sixth row; its thumb is at the start.
