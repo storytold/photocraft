@@ -699,10 +699,14 @@ fn page_param(p: &Value, cmd: &str) -> Result<Option<u32>> {
     }
 }
 
-/// Why nothing can be placed into `doc`, if it can't: an Indexed Color document refuses File ›
-/// Place Embedded, Place Linked and a file dropped on its canvas (#19764).
+/// Why nothing can be placed into `doc`, if it can't: Indexed Color (#19764) and Bitmap (#30967)
+/// documents refuse File › Place Embedded, Place Linked and a file dropped on the canvas.
 pub fn place_refusal(doc: &Document) -> Option<&'static str> {
-    (doc.mode == ColorMode::Indexed).then_some("Placing is not available for Indexed Color documents.")
+    match doc.mode {
+        ColorMode::Indexed => Some("Placing is not available for Indexed Color documents."),
+        ColorMode::Bitmap => Some("Placing is not available for Bitmap documents."),
+        _ => None,
+    }
 }
 
 /// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
