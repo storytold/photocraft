@@ -269,6 +269,19 @@ fn classic_gradient_measure(app: &PhotocraftApp, from: [f64; 2], to: [f64; 2]) -
     InfoMeasure::move_drag([number(dx, 0), number(dy, 0)], format!("{}°", number(angle, 1)), number(dx.hypot(dy), 2))
 }
 
+/// The turn of a Perspective Crop quad's top edge, with one decimal and never a negative zero or half turn (#27203).
+fn perspective_angle(app: &PhotocraftApp, degrees: f64) -> InfoMeasure {
+    let tenths = (degrees * 10.0).round();
+    let shown = if tenths == 0.0 {
+        0.0
+    } else if tenths == -1800.0 {
+        180.0
+    } else {
+        tenths / 10.0
+    };
+    InfoMeasure::angle(format!("{}°", Env::of_root(app.ctx()).format().number_ungrouped(shown, 1)))
+}
+
 /// What the Info panel shows now: the colour under the pointer (RGB and CMYK, or one K row in Quick Mask), its
 /// position, the selection's or pending crop frame's size (with the Ruler tool, a drawn ruler's point and size), the
 /// document size and the Color Sampler `samplers`. A guide being dragged (#5728) shows its position on its own axis
@@ -287,7 +300,12 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     // With the Crop tool, W and H are the pending frame's, as in Photoshop (#3145).
     // With a drawn ruler and the Ruler tool, X/Y are its point and W/H its size (#11991).
     let ruler = ruler_rows(app);
-    let wh = ruler.as_ref().and_then(|r| r.size).or(crate::crop_ui::info_size(app)).or(selection);
+    // With a Perspective Crop quad, W and H are the size its commit gives and A its top edge's angle (#27203).
+    let perspective = crate::perspective_crop_ui::info_values(app);
+    let wh = match &perspective {
+        Some(values) => values.size,
+        None => ruler.as_ref().and_then(|r| r.size).or(crate::crop_ui::info_size(app)).or(selection),
+    };
     let guide = idx.and_then(|idx| craft::ui::canvas_controls::reading::running(app.ctx(), CanvasHost::primary(app, idx).canvas_id()));
     let gradient = gradient_readout(app, units.rulers);
     let pointer = match &gradient {
@@ -332,7 +350,7 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     };
     let measure = match gradient {
         Some(GradientReadout::Classic { from, to }) => Some(classic_gradient_measure(app, from, to)),
-        _ => ruler.map(|r| r.measure),
+        _ => perspective.map(|values| perspective_angle(app, values.angle)).or(ruler.map(|r| r.measure)),
     };
     let extent_labels = wh.map(|s| wh_readout(&units, dpi, extent, s).map(Label::from));
     InfoReadings::new()
@@ -580,6 +598,9 @@ fn show_quick_mask_info(
                     vec![(name(&words.length1), Some(first.clone())), (name(&words.length2), Some(second.clone()))],
                 ]);
             }
+            Some(InfoMeasure::Angle { angle, .. }) => {
+                blocks.push([vec![(name(&words.angle), Some(angle.clone()))], Vec::new()]);
+            }
             // InfoMeasure is non-exhaustive; keep today's behaviour for unknown variants.
             _ => {}
         }
@@ -751,6 +772,31 @@ pub(crate) fn open_transform_hint(app: &PhotocraftApp) -> Option<Option<crate::s
     app.ui.transform.as_ref().filter(|_| crate::transform_tool::committing(app).is_none()).map(crate::state::FreeTransform::hint_state)
 }
 
+/// The Info panel's hint with the Perspective Crop tool (#27203): how a quad is drawn, or what a drag from the
+/// pointer's place does to it, how the crop ends and what the spacebar does.
+fn perspective_crop_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
+    use crate::perspective_crop_ui::InfoHint;
+    use craft::draw::ui::crop::PerspectiveCropZone;
+
+    let mac = cfg!(target_os = "macos");
+    let line = match crate::perspective_crop_ui::info_hint(app) {
+        None => return [None, None],
+        Some(InfoHint::Define) => {
+            let options = if mac { tl!("Shift, Option and Command add options.") } else { tl!("Shift, Alt and Ctrl add options.") };
+            return [Some(tl!("Drag a box, or click its four corners, to set the area to crop.")), Some(options)];
+        }
+        Some(InfoHint::Quad(PerspectiveCropZone::Inside)) if mac => tl!("Drag to move the crop area. Return applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Inside)) => tl!("Drag to move the crop area. Enter applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Handle)) if mac => tl!("Drag to skew the crop area. Return applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Handle)) => tl!("Drag to skew the crop area. Enter applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Outside)) if mac => tl!("Drag to rotate the crop area. Return applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Outside)) => tl!("Drag to rotate the crop area. Enter applies the crop; Escape cancels it."),
+        // The zone is non-exhaustive: one this panel does not know shows no line.
+        Some(InfoHint::Quad(_)) => return [None, None],
+    };
+    [Some(line), Some(tl!("The spacebar switches to the navigation tools."))]
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
@@ -814,6 +860,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
         }
         crate::state::Tool::Zoom => [zoom_hint(app, ui, zoom_hint_key), None],
         crate::state::Tool::Type => type_hint(app),
+        crate::state::Tool::PerspectiveCrop => perspective_crop_hint(app),
         _ => [None, None],
     };
 
@@ -871,6 +918,10 @@ mod info_tool_hint_tests;
 #[cfg(test)]
 #[path = "info_move_tool_hint_tests.rs"]
 mod info_move_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "info_perspective_crop_tests.rs"]
+mod info_perspective_crop_tests;
 
 #[cfg(test)]
 #[path = "info_free_transform_hint_tests.rs"]
