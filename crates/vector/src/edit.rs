@@ -416,12 +416,13 @@ pub fn anchors_in(path: &Path, [x0, y0, x1, y1]: [f64; 4]) -> Vec<[usize; 2]> {
     out
 }
 
-/// The Curvature Pen's knots, `[anchor, in, out]`, through `anchors`: the curve the pen draws
-/// ([`curvature_handles`]), so a drawn path keeps its shape when it is edited. `corners[i]` retracts
+/// The Curvature Pen's knots, `[anchor, in, out]`, through `anchors`: the curve the pen draws in one run
+/// ([`curvature_handles`]), so an edit keeps the shape of what it does not reach. `corners[i]` retracts
 /// anchor `i`'s handles (a corner point); a missing entry is smooth.
 pub fn curvature_knots(anchors: &[[f64; 2]], corners: &[bool], closed: bool) -> Vec<[[f64; 2]; 3]> {
-    let points: Vec<kurbo::Point> = anchors.iter().map(|&a| a.into()).collect();
-    curvature_handles(&points, corners, closed).into_iter().zip(anchors).map(|((into, out), &a)| [a, into.into(), out.into()]).collect()
+    let points: Vec<kurbo::Point> = anchors.iter().map(|&[x, y]| kurbo::Point::new(x, y)).collect();
+    let handles = curvature_handles(&points, corners, closed);
+    handles.into_iter().zip(anchors).map(|((into, out), &a)| [a, [into.x, into.y], [out.x, out.y]]).collect()
 }
 
 /// The point at parameter `t` of the cubic segment `[anchor, out, in, anchor]`.
