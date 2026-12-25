@@ -146,7 +146,7 @@ pub(super) fn builtin_group(name: &str) -> Option<&str> {
 }
 
 /// What the panel shows for a preset: a built-in's translated name, any other name as it is.
-fn preset_label(p: &BrushPreset) -> &str {
+pub(crate) fn preset_label(p: &BrushPreset) -> &str {
     if p.builtin { builtin_name(&p.name).unwrap_or(&p.name) } else { &p.name }
 }
 

@@ -34,7 +34,7 @@ pub(crate) fn owns(key: &str) -> bool {
 fn tip_name<'a>(presets: &'a [BrushPreset], brush: &'a BrushSettings) -> &'a str {
     if !matches!(*brush.tip, TipShape::Round)
         && brush.tip_name.as_deref().is_none_or(|n| n.trim().is_empty())
-        && let Some(preset) = presets.iter().find(|p| same_tip(&p.brush, brush))
+        && let Some(preset) = presets.iter().find(|p| same_tip(&p.brush.tip, &brush.tip))
     {
         return match preset.brush.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             Some(name) => name,
@@ -44,10 +44,10 @@ fn tip_name<'a>(presets: &'a [BrushPreset], brush: &'a BrushSettings) -> &'a str
     brush.tip_display_name()
 }
 
-/// Whether two brushes have the same sampled tip. A stored tip may hold only its preview, which other
+/// Whether two tips are the same sampled tip. A stored tip may hold only its preview, which other
 /// tips can share, so it compares by its key: the hash of its full bitmap.
-fn same_tip(a: &BrushSettings, b: &BrushSettings) -> bool {
-    match (&*a.tip, &*b.tip) {
+pub(crate) fn same_tip(a: &TipShape, b: &TipShape) -> bool {
+    match (a, b) {
         (TipShape::Stored(a), TipShape::Stored(b)) => a == b,
         (TipShape::Sampled(a), TipShape::Sampled(b)) => a == b,
         (TipShape::Sampled(tile), TipShape::Stored(stored)) | (TipShape::Stored(stored), TipShape::Sampled(tile)) => {
