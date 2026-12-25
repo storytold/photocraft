@@ -1342,6 +1342,50 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
     }
 }
 
+/// Object Selection in Lasso mode: a dragged freehand outline (`points`). A click or tiny outline
+/// falls back to the Object Finder point click (when on), identically to [`finish_object_selection`].
+pub fn finish_object_selection_lasso(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], points: &[[f64; 2]], mods: Mods) {
+    if let Some(why) = app.session.active().and_then(|st| photocraft_engine::smartselect_cmds::object_mode_refusal(st.doc.mode)) {
+        crate::object_finder::clear(app);
+        let _ = crate::dialogs::alerts::alert(app, tl!(why));
+        return;
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (start[0], start[1], start[0], start[1]);
+    for &[px, py] in points {
+        min_x = min_x.min(px);
+        min_y = min_y.min(py);
+        max_x = max_x.max(px);
+        max_y = max_y.max(py);
+    }
+    let (w, h) = (max_x - min_x, max_y - min_y);
+    let sample_all = app.ui.tool_options.sample_all.object_selection;
+    let hard_edge = app.ui.tool_options.object_hard_edge;
+    let mode = crate::tool_feedback::mode_name(crate::tool_feedback::selection_op(
+        Tool::ObjectSelection,
+        app.ui.tool_options.selection_mode(Tool::ObjectSelection),
+        mods,
+        crate::tool_feedback::has_selection(app),
+    ));
+    let small = points.len() < 3 || w < OBJECT_SELECTION_MIN_RECT_SIDE || h < OBJECT_SELECTION_MIN_RECT_SIDE;
+    if small && app.ui.tool_options.object_finder {
+        let here = photocraft_geom::Rect::from_xywh((end[0] as f32).floor() as i32, (end[1] as f32).floor() as i32, 1, 1);
+        let no_pixels = photocraft_engine::smartselect_cmds::click_reports_sampled_pixels_error(&app.session, sample_all, here);
+        if !no_pixels {
+            let _ = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge}));
+        }
+        crate::object_finder::clear(app);
+        return;
+    }
+    if small {
+        return;
+    }
+    let r = app.run("select.object", json!({"points": points, "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge, "recordEmptyArea": true}));
+    if matches!(r, Ok(ref v) if v.get("changed").and_then(Value::as_bool) == Some(false)) {
+        let why = tl!("Couldn't find an object to select. There might not be enough edge contrast, or the object might be too small.");
+        let _ = crate::dialogs::alerts::alert_once(app, why, OBJECT_NOT_FOUND_PREF);
+    }
+}
+
 /// The "Don't show again" of the alert for an Object Selection rectangle that finds nothing.
 const OBJECT_NOT_FOUND_PREF: &str = "objectSelection.notFound";
 

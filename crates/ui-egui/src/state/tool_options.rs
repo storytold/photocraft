@@ -21,6 +21,16 @@ pub enum ObjectFinderMode {
     Manual,
 }
 
+/// Object Selection › Mode: Rectangle or Lasso drag region.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum ObjectSelectionMode {
+    /// Drag a rectangle around the object.
+    #[default]
+    Rectangle,
+    /// Draw a freehand lasso around the object.
+    Lasso,
+}
+
 /// Warp › the guide-line gear: the three visibility rows (#12501, as measured by the maintainers on
 /// 2026-11-26). Auto draws the thin lines only while a drag of the grid runs - hidden at rest and
 /// under the pointer, hidden again on mouse-up; Always draws them everywhere, the rule the grid has
@@ -360,6 +370,8 @@ pub struct ToolOptions {
     pub object_subtract: bool,
     /// Object Selection › gear › Object Finder Mode: when the finder re-analyses (#12857).
     pub object_finder_mode: ObjectFinderMode,
+    /// Object Selection › Mode: Rectangle or Lasso region drag.
+    pub object_selection_mode: ObjectSelectionMode,
     /// Object Selection › Hard Edge (#12855): off, the result gets a softer, slightly wider rim.
     pub object_hard_edge: bool,
     /// Object Selection › gear › Overlay Options › Color (#12860): the id of the hover tint's colour
@@ -1041,6 +1053,7 @@ impl Default for ToolOptions {
             object_finder: true,
             object_subtract: true,
             object_finder_mode: ObjectFinderMode::Auto,
+            object_selection_mode: ObjectSelectionMode::Rectangle,
             object_hard_edge: true,
             object_overlay_color: default_object_overlay_color(),
             object_overlay_outline: 0.0,

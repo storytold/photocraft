@@ -138,6 +138,169 @@ pub fn object_select(sampler: &dyn Sampler, canvas: Rect, rect: Rect, work_px: u
     super::finish_region(sampler, window, step, &low, lw, lh, Some((&fg, &bg)))
 }
 
+/// Maximum vertex count admitted by [`object_select_lasso`].
+pub const MAX_OBJECT_LASSO_POINTS: usize = 16_384;
+
+/// Maximum working-row edge samples admitted by [`object_select_lasso`] so a tall, narrow canvas
+/// with many full-height edges cannot stall synchronous segmentation.
+pub const MAX_OBJECT_LASSO_EDGE_SAMPLES: u64 = 1_000_000;
+
+/// One non-horizontal polygon edge kept in `f64` for active-edge scanline rasterisation.
+struct ScanEdge {
+    top: f64,
+    bottom: f64,
+    xi: f64,
+    yi: f64,
+    xj: f64,
+    yj: f64,
+}
+
+/// Working window and downsampling step for a lasso polygon over `canvas`.
+fn lasso_window(canvas: Rect, points: &[(f32, f32)], work_px: usize) -> Option<(Rect, usize)> {
+    if points.len() < 3 || points.len() > MAX_OBJECT_LASSO_POINTS || points.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
+        return None;
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &(x, y) in points {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    let clamp = |v: f32| v.clamp(-1e7, 1e7) as i32;
+    let bbox = Rect::new(clamp(min_x.floor()), clamp(min_y.floor()), clamp(max_x.ceil()), clamp(max_y.ceil())).intersect(&canvas);
+    if bbox.width() < 2 || bbox.height() < 2 {
+        return None;
+    }
+    let margin = ((bbox.width().max(bbox.height()) as f32 * 0.15).ceil() as i32).max(8);
+    let window = bbox.inflate(margin).intersect(&canvas);
+    let step = super::scale_for(window, work_px);
+    Some((window, step))
+}
+
+/// Whether rasterising `points` at `work_px` over `canvas` would exceed [`MAX_OBJECT_LASSO_EDGE_SAMPLES`].
+pub fn object_lasso_exceeds_work_limit(canvas: Rect, points: &[(f32, f32)], work_px: usize) -> bool {
+    let Some((window, step)) = lasso_window(canvas, points, work_px) else {
+        return false;
+    };
+    let step_f = step as f64;
+    let y0_f = window.y0 as f64;
+    let y_hi = window.y1 as f64 + step_f * 0.5;
+    let mut edge_samples: u64 = 0;
+    let mut j = points.len() - 1;
+    for i in 0..points.len() {
+        let yi = points[i].1 as f64;
+        let yj = points[j].1 as f64;
+        j = i;
+        if yi == yj {
+            continue;
+        }
+        let (top, bottom) = if yi < yj { (yi, yj) } else { (yj, yi) };
+        if bottom <= y0_f || top > y_hi {
+            continue;
+        }
+        let span = (bottom.min(y_hi) - top.max(y0_f)).max(0.0);
+        edge_samples = edge_samples.saturating_add((span / step_f).ceil() as u64 + 1);
+        if edge_samples > MAX_OBJECT_LASSO_EDGE_SAMPLES {
+            return true;
+        }
+    }
+    false
+}
+
+/// Object Selection (lasso mode): GrabCut initialised from the closed polygon `points` (outside =
+/// definite background, inside = probable foreground). Runs on a working copy of about `work_px`
+/// pixels, then re-cuts the boundary at full resolution. `canvas` bounds the analysis.
+pub fn object_select_lasso(sampler: &dyn Sampler, canvas: Rect, points: &[(f32, f32)], work_px: usize) -> Option<Region> {
+    let (window, step) = lasso_window(canvas, points, work_px)?;
+    let img = sampler.rgb_scaled(window, step);
+    let (lw, lh) = (img.w, img.h);
+    if lw == 0 || lh == 0 {
+        return None;
+    }
+    let half_step = step as f64 * 0.5;
+    let step_f = step as f64;
+    let x0_f = window.x0 as f64;
+    let y0_f = window.y0 as f64;
+    let y_hi = window.y1 as f64 + half_step;
+    let mut edges: Vec<ScanEdge> = Vec::with_capacity(points.len());
+    let mut edge_samples: u64 = 0;
+    let mut j = points.len() - 1;
+    for i in 0..points.len() {
+        let (xi, yi) = (points[i].0 as f64, points[i].1 as f64);
+        let (xj, yj) = (points[j].0 as f64, points[j].1 as f64);
+        j = i;
+        if yi == yj {
+            continue;
+        }
+        let (top, bottom) = if yi < yj { (yi, yj) } else { (yj, yi) };
+        if bottom <= y0_f || top > y_hi {
+            continue;
+        }
+        let span = (bottom.min(y_hi) - top.max(y0_f)).max(0.0);
+        edge_samples = edge_samples.saturating_add((span / step_f).ceil() as u64 + 1);
+        if edge_samples > MAX_OBJECT_LASSO_EDGE_SAMPLES {
+            return None;
+        }
+        edges.push(ScanEdge { top, bottom, xi, yi, xj, yj });
+    }
+    edges.sort_by(|a, b| a.top.total_cmp(&b.top));
+    let mut trimap = vec![BG; lw * lh];
+    let mut pending = edges.iter().peekable();
+    let mut active: Vec<&ScanEdge> = Vec::new();
+    let mut xs: Vec<f64> = Vec::new();
+    let mut any_fg = false;
+    for y in 0..lh {
+        let cy = y0_f + (y * step) as f64 + half_step;
+        while let Some(e) = pending.next_if(|e| e.top <= cy) {
+            if e.bottom > cy {
+                active.push(e);
+            }
+        }
+        active.retain(|e| e.bottom > cy);
+        if active.is_empty() {
+            continue;
+        }
+        xs.clear();
+        for e in &active {
+            // `xi`, `yi`, `xj`, `yj` come from `f32` (24-bit significand), so `xi * yj` and
+            // `xj * yi` are exact in `f64` (53-bit significand), avoiding cancellation on
+            // large-coordinate diagonal edges.
+            let dx = e.xj - e.xi;
+            let dy = e.yj - e.yi;
+            xs.push((e.xi * e.yj - e.xj * e.yi) / dy + cy * (dx / dy));
+        }
+        xs.sort_by(f64::total_cmp);
+        for pair in xs.chunks_exact(2) {
+            let x_start = ((pair[0] - x0_f - half_step) / step_f).ceil().clamp(0.0, lw as f64) as usize;
+            let x_end = ((pair[1] - x0_f - half_step) / step_f).ceil().clamp(0.0, lw as f64) as usize;
+            for x in x_start..x_end {
+                trimap[y * lw + x] = PR_FG;
+                any_fg = true;
+            }
+        }
+    }
+    if !any_fg {
+        return None;
+    }
+    if !trimap.contains(&BG) {
+        // The polygon covers the whole canvas: use a thin outer ring as background.
+        let ring = (lw.min(lh) / 50).max(1);
+        for y in 0..lh {
+            for x in 0..lw {
+                if x < ring || y < ring || x + ring >= lw || y + ring >= lh {
+                    trimap[y * lw + x] = BG;
+                }
+            }
+        }
+    }
+    let (fg, bg) = grabcut(&img, &mut trimap, OBJECT_SELECT_ITERS)?;
+    let low: Vec<bool> = trimap.iter().map(|t| is_fg(*t)).collect();
+    let low = super::clean_mask(&low, lw, lh, 0.1, 0.0);
+    let low = super::fill_holes_by_model(&low, &img, &fg, &bg, 0.0, 0.05);
+    super::finish_region(sampler, window, step, &low, lw, lh, Some((&fg, &bg)))
+}
+
 /// Working-resolution budget (pixels) for [`object_at`]: small enough to run while the pointer
 /// hovers.
 pub const OBJECT_AT_WORK_PX: usize = 60_000;
