@@ -769,7 +769,15 @@ pub(crate) fn loads_channel_by_key(id: &str) -> bool {
 /// After a channel load by key ([`loads_channel_by_key`]) whose `result` reports no pixel more than half selected:
 /// the reference application's warning, after the step was recorded (#18436).
 pub(crate) fn warn_weak_channel_load(app: &mut PhotocraftApp, id: &str, result: &serde_json::Value) {
-    if loads_channel_by_key(id) && result.get("noPixelsAbove50Percent").and_then(serde_json::Value::as_bool) == Some(true) {
+    if loads_channel_by_key(id) {
+        warn_weak_load(app, result);
+    }
+}
+
+/// The warning itself, when the `result` of a channel load reports no pixel more than half selected, or none at all.
+pub(crate) fn warn_weak_load(app: &mut PhotocraftApp, result: &serde_json::Value) {
+    let is = |field: &str, value: bool| result.get(field).and_then(serde_json::Value::as_bool) == Some(value);
+    if is("noPixelsAbove50Percent", true) || is("selected", false) {
         crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
     }
 }

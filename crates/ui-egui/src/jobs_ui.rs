@@ -241,6 +241,9 @@ pub struct JobsUi {
     /// The Data Sets as Files runs waiting for their background exports (#13768), one per job: each asks about a
     /// missing image when its own job ends.
     pub(crate) data_sets: Vec<(JobId, crate::view_cmds::dialogs::DataSetsRun)>,
+    /// Channel loads started in the Channels panel: they warn when nothing ends up more than half selected (#29168),
+    /// if their document is still the one shown.
+    pub(crate) panel_channel_loads: Vec<JobId>,
     /// Interactive Batch output folders awaiting the jobs that were given those destinations.
     pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
     /// Opened Files can pause for an error decision without creating a worker job.
@@ -887,6 +890,14 @@ fn stopped_with_report(e: &JobEvent) -> bool {
         && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true))
 }
 
+/// The weak-selection warning of a channel load that ran as a job, started by key or in the Channels panel.
+fn warn_weak_landed_load(app: &mut PhotocraftApp, command: &str, result: &Value, from_panel: bool) {
+    crate::shortcut_dispatch::warn_weak_channel_load(app, command, result);
+    if from_panel {
+        crate::shortcut_dispatch::warn_weak_load(app, result);
+    }
+}
+
 /// Handles the job events of one poll. The session has applied all their results already, so a raw replaced by its
 /// re-developed document is renamed in its set first: a member of the set that ended in the same poll finds it.
 pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Vec<JobEvent>) {
@@ -915,6 +926,9 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             crate::filter_dialog::restore_batch_output(ctx, Some(output));
         }
     }
+    let loads = app.jobs.panel_channel_loads.len();
+    app.jobs.panel_channel_loads.retain(|id| *id != e.id);
+    let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
     // the reference application's cue. Cancelling is the user's own action and stays silent.
     if matches!(e.outcome, JobOutcome::Done(_))
@@ -1040,7 +1054,10 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             }
             app.ui.status = e.label;
             app.ui.status_error = false;
-            crate::shortcut_dispatch::warn_weak_channel_load(app, &e.command, result);
+            // The warning names no document, so it is only for the one still shown.
+            if shown {
+                warn_weak_landed_load(app, &e.command, result, panel_channel_load);
+            }
         }
         JobOutcome::Done(_) if cancelled_batch => {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);

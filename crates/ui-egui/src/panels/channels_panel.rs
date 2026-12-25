@@ -399,7 +399,7 @@ fn load_selection(app: &mut PhotocraftApp, key: Row, operation: SelectionOperati
         Row::LayerMask => json!({ "channel": "mask", "layer": masked_layer(app), "operation": operation.name() }),
         _ => json!({ "channel": key.reference(), "operation": operation.name() }),
     };
-    let _ = app.run("select.loadSelection", params);
+    run_load(app, params);
 }
 
 /// A footer click. `rows` is the targeted row's key (empty without rows). Alt on New and on Save Selection asks for
@@ -505,9 +505,22 @@ fn drop_action(row: Row, mask_layer: Option<u64>, on: ChannelsFooterButton) -> O
     }
 }
 
+/// Loads a channel as a selection and warns when no pixel ends up more than half selected, as the channel keys do
+/// (#29168). A background load warns when it lands, if its document is still the one shown (`jobs_ui`).
+fn run_load(app: &mut PhotocraftApp, params: Value) {
+    let Ok(reply) = app.run("select.loadSelection", params) else { return };
+    match crate::jobs_ui::pending_job(&reply) {
+        Some(job) => app.jobs.panel_channel_loads.push(job),
+        None => crate::shortcut_dispatch::warn_weak_load(app, &reply),
+    }
+}
+
 /// Runs what `button` does to `key`: a footer click on the targeted row, or the row dropped on it.
 fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
     if let Some((cmd, params)) = drop_action(key, masked_layer(app), button) {
+        if button == ChannelsFooterButton::LoadSelection {
+            return run_load(app, params);
+        }
         // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
         let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
     }
@@ -715,6 +728,10 @@ mod channels_quick_mask_menu_delete_tests;
 #[cfg(test)]
 #[path = "channels_quick_mask_shortcut_tests.rs"]
 mod channels_quick_mask_shortcut_tests;
+
+#[cfg(test)]
+#[path = "channels_weak_selection_tests.rs"]
+mod channels_weak_selection_tests;
 
 #[cfg(test)]
 #[path = "channels_multichannel_shortcuts_tests.rs"]
