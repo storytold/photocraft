@@ -1099,14 +1099,19 @@ pub(crate) fn desaturate(s: &mut Session, p: &Value) -> Result<Value> {
     use photocraft_color::{ColorMode, SampleType};
     let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8 && d.doc.selection.is_none());
     if !rgb8 || !targets_whole_pixels(s, p) {
-        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p);
+        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p, Vec::new(), None);
     }
     let id = crate::commands::layer_param(s, p)?;
-    s.edit("Desaturate", |doc, _| {
-        let surface = crate::commands::paint_surface(doc, id, p)?;
-        desaturate_surface(surface, ColorMode::Rgb).map_err(DesaturateError::into_engine)
-    })?;
-    Ok(Value::Null)
+    let p = p.clone();
+    crate::jobs::edit_job(
+        s,
+        "Desaturate",
+        move |doc, _, _| {
+            let surface = crate::commands::paint_surface(doc, id, &p)?;
+            desaturate_surface(surface, ColorMode::Rgb).map_err(DesaturateError::into_engine)
+        },
+        |()| Value::Null,
+    )
 }
 
 /// Why [`desaturate_surface`] stopped.

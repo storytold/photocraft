@@ -57,3 +57,24 @@ pub(crate) fn file(app: &mut PhotocraftApp, before: Mark) {
 pub(crate) fn take(app: &mut PhotocraftApp) -> Option<(LayerId, Groups)> {
     app.pending_reveal.take()
 }
+
+/// The active layer of every open document, by id: what [`moved_unseen`] compares across a job
+/// that can end in a document that is not in view.
+pub(crate) fn marks_all(app: &PhotocraftApp) -> Vec<(photocraft_doc::DocId, Option<LayerId>)> {
+    app.session.documents().iter().map(|st| (st.doc.id, st.active_layer)).collect()
+}
+
+/// The documents other than the active one whose active layer moved since `before` (taken with
+/// [`marks_all`]), with the layer now. A document that was not open then is left out.
+pub(crate) fn moved_unseen(app: &PhotocraftApp, before: &[(photocraft_doc::DocId, Option<LayerId>)]) -> Vec<(photocraft_doc::DocId, LayerId)> {
+    let shown = app.session.active().map(|st| st.doc.id);
+    app.session
+        .documents()
+        .iter()
+        .filter(|st| Some(st.doc.id) != shown)
+        .filter_map(|st| {
+            let (_, was) = before.iter().find(|(id, _)| *id == st.doc.id)?;
+            if *was == st.active_layer { None } else { st.active_layer.map(|layer| (st.doc.id, layer)) }
+        })
+        .collect()
+}
