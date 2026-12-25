@@ -13,6 +13,7 @@ use crate::panels::layers_tree::COLLAPSE_ALL;
 
 fn doc_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
     app
 }

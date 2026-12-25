@@ -62,7 +62,9 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Lock Layers", |doc, _| {
         // No explicit locks: toggle "lock all" (on unless every selected layer is already locked).
         let all_locked = sel.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
-        let given: Vec<(&str, bool)> = if given.is_empty() { vec![("all", !all_locked)] } else { given.clone() };
+        let mut given: Vec<(&str, bool)> = if given.is_empty() { vec![("all", !all_locked)] } else { given.clone() };
+        // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
+        given.sort_by_key(|(_, on)| *on);
         for id in &sel {
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
             for (k, v) in &given {
@@ -708,3 +710,7 @@ mod group_from_layers_lock_carry_tests;
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
 mod group_from_layers_artboard_tests;
+
+#[cfg(test)]
+#[path = "../lock_layers_replace_order_tests.rs"]
+mod lock_layers_replace_order_tests;
