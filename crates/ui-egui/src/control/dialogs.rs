@@ -374,6 +374,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     if crate::transform_tool::owns_custom_grid(&key) {
         return crate::transform_tool::custom_grid_command(fields_of(app, id));
     }
+    // Character Style Options is judged as the style change its OK runs.
+    if let Some(command) = crate::type_panels_ui::options_dialog::command(app, id) {
+        return Some(command);
+    }
     // An adjustment layer's New Layer step is judged as the command its OK runs, with the values it gives it.
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {
         // The values it runs with: opacity as a fraction, the mode normalized, the name trimmed.

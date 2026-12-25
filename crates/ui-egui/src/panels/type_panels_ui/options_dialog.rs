@@ -8,7 +8,7 @@ use craft::text::ui::DocUnit;
 use craft::text::ui::character::{StyleAttribute, TextStyleOptions};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
@@ -88,12 +88,6 @@ impl DisplayOrder<Page> for Pages {
 
 impl ItemSource<Page> for Pages {}
 
-/// What OK answers with: the document the dialog opened on and the parameters of its one `type.characterStyle.set`.
-pub(crate) struct Answer {
-    document: DocId,
-    params: Value,
-}
-
 /// The open dialog.
 pub(crate) struct CharacterStyleOptions {
     document: DocId,
@@ -111,6 +105,8 @@ pub(crate) struct CharacterStyleOptions {
     pick_color: bool,
     /// Why the last edit was refused, until [`take`] shows it in the status line.
     refusal: Option<String>,
+    /// OK waits here for [`take`] to run the command, so a command that fails leaves the dialog open with its edits.
+    held: HeldAnswer<CharacterStyleDef>,
 }
 
 /// `pending` as an entry of `type.characterStyle.list`, resolved against `styles`.
@@ -183,7 +179,7 @@ impl CharacterStyleOptions {
 
     /// The parameters that show the pending look on the canvas; `None` while it is the document's own.
     pub(super) fn shown_params(&self) -> Option<Value> {
-        (self.pending.attrs != self.opening.attrs).then(|| {
+        (self.pending.attrs != self.opening.attrs && !self.held.is_accepted()).then(|| {
             let mut params = self.params();
             if let Some(object) = params.as_object_mut() {
                 object.remove("name");
@@ -191,14 +187,10 @@ impl CharacterStyleOptions {
             params
         })
     }
-
-    fn answer(&self) -> Answer {
-        Answer { document: self.document, params: self.params() }
-    }
 }
 
 impl StackDialog for CharacterStyleOptions {
-    type Result = Answer;
+    type Result = ();
 
     fn id(&self) -> DialogId {
         dialog_id(KEY)
@@ -208,11 +200,12 @@ impl StackDialog for CharacterStyleOptions {
         Some(KEY)
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Answer>> {
-        let CharacterStyleOptions { styles, opening, pending, page, unit, fonts, pick_color, refusal, .. } = self;
+    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
+        let CharacterStyleOptions { styles, opening, pending, page, unit, fonts, pick_color, refusal, held, .. } = self;
         let title = Label::from(tl!("Character Style Options"));
         let shown = FormDialog::new(title.clone(), Bind::bound(pending))
             .opening(opening.clone())
+            .held(held)
             .button_place(ButtonPlace::Side)
             .shaped(|dialog| {
                 dialog.id(dialog_id(KEY)).resizable(true).overlay(|overlay| {
@@ -263,14 +256,24 @@ impl StackDialog for CharacterStyleOptions {
                 true
             });
         match (shown.accepted, shown.closed) {
-            (Some(_), _) => Some(DialogResult::Ok(self.answer())),
+            (Some(_), _) => Some(DialogResult::Ok(())),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
     }
 
-    fn confirm(&mut self, _ctx: &egui::Context) -> Option<Answer> {
-        Some(self.answer())
+    fn confirm(&mut self, _ctx: &egui::Context) -> Option<()> {
+        if self.held.finish().is_some() {
+            return Some(());
+        }
+        if !self.held.is_waiting() {
+            self.held.file(self.pending.clone());
+        }
+        None
+    }
+
+    fn held_state(&self) -> Option<HeldOk> {
+        self.held.state()
     }
 
     /// `name`, `page` (`basic`, `advanced`, `openType`) and `attrs`, the attributes the style sets, keyed and valued as
@@ -281,6 +284,9 @@ impl StackDialog for CharacterStyleOptions {
 
     /// `attrs` replaces every attribute: one that is left out is no longer set by the style.
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        if self.held.is_waiting() {
+            return Err(FieldRefusal::Inactive.message(field));
+        }
         match field {
             "name" => match value.as_str().map(str::trim) {
                 Some(name) if !name.is_empty() => {
@@ -314,6 +320,11 @@ pub(crate) fn current(app: &PhotocraftApp) -> Option<&CharacterStyleOptions> {
     app.framework.dialogs.get::<CharacterStyleOptions>()
 }
 
+/// The command OK of dialog `id` runs, if it is this dialog: what automation's OK is judged as.
+pub(crate) fn command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    app.framework.dialogs.get_by_id::<CharacterStyleOptions>(id).map(|open| (SET.to_owned(), open.params()))
+}
+
 /// Opens the options of character style `id` of the active document on the first page. With that style's dialog open
 /// already, answers with it.
 pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String> {
@@ -336,6 +347,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
         fonts: None,
         pick_color: false,
         refusal: None,
+        held: HeldAnswer::new(),
     };
     Ok(app.framework.dialogs.open(dialog))
 }
@@ -356,8 +368,8 @@ pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Stores what the pass changed in the font picker, opens the colour picker the Color row asked for and runs the
-/// answer of a finished dialog.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+/// command of a held OK: the dialog closes once it succeeded and shows why it failed otherwise.
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
         let (style, fonts, refusal) = (open.style(), open.fonts.take(), open.refusal.take());
         let pick_color = std::mem::take(&mut open.pick_color);
@@ -369,12 +381,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             show_error(app, error);
         }
     }
-    let Some(result) = app.framework.dialogs.take::<CharacterStyleOptions>() else { return };
-    app.text_style_preview = None;
-    if let DialogResult::Ok(answer) = result
-        && let Err(error) = app.with_document(answer.document, |app| app.run(SET, answer.params))
-    {
-        show_error(app, error);
+    let filed = app.framework.dialogs.get_mut::<CharacterStyleOptions>().and_then(|open| open.held.take().map(|_| (open.document, open.params())));
+    if let Some((document, params)) = filed {
+        let ran = app.with_document(document, |app| app.run(SET, params));
+        if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
+            open.held.answer(ran.map(|_| ()).map_err(Label::from));
+        }
+        ctx.request_repaint();
+    }
+    if app.framework.dialogs.take::<CharacterStyleOptions>().is_some() {
+        app.text_style_preview = None;
     }
 }
 
