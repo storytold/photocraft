@@ -89,6 +89,7 @@ pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool)
 /// Properties panel sections for a type layer: Character, Paragraph and Type Options (#155).
 pub fn type_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     type_sections(app, ui, true, true, false);
+    super::dynamic_text::section(app, ui);
     type_options(app, ui);
 }
 
