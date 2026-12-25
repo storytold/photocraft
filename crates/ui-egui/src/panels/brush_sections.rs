@@ -9,6 +9,7 @@ use craft::behavior::{EditEvents, IconId, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
 use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::theme::variant::Tone;
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Icon, Shade, Text};
@@ -18,6 +19,7 @@ use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, Pres
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::text::NumberField;
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
@@ -171,15 +173,19 @@ struct Pane<'a> {
     out: SectionOut,
     pressure_size: bool,
     pressure_opacity: bool,
-    /// The Eraser's Block mode erases a fixed square: the tip's Size and Spacing do not apply and show no value.
+    /// The Eraser's Block mode erases a fixed square and the Move tool paints nothing: the tip's Size and Spacing do
+    /// not apply and show no value.
     no_tip: bool,
+    /// The page is greyed for the Move tool, which uses none: its number fields show no value (#27445).
+    blank: bool,
 }
 
 impl Pane<'_> {
     /// A number row (caption, field, slider) showing `shown`; whether it was edited. Typed and dragged values
     /// land on whole units.
     fn number(&mut self, ui: &mut Ui, label: &str, shown: &mut f64, reset: f64, s: Shown, enabled: bool) -> bool {
-        let edit = number_field(label, shown, reset, s, enabled).show(ui);
+        let field = number_field(label, shown, reset, s, enabled);
+        let edit = if self.blank { field.blank_when_disabled() } else { field }.show(ui);
         self.out.note(&edit)
     }
 
@@ -329,6 +335,21 @@ impl Pane<'_> {
                         let entries = [Entry::new(Control::PenPressure, tl!("Pen Pressure").to_owned())];
                         Select::new(tl!("Control").to_owned(), Bind::given(Control::PenPressure), &entries).enabled(false).show(ui);
                     });
+                });
+            });
+        } else if self.blank && !angle && d.control == Control::Fade {
+            // The row's Fade steps field always shows a number, so the greyed page draws its own, empty, with the row's
+            // response curve toggle after it. Angle Jitter's Fade has neither, so it takes the row below.
+            Field::new(tl!("Control").to_owned()).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    let entries = [Entry::new(Control::Fade, tl!("Fade").to_owned())];
+                    Select::new(tl!("Control").to_owned(), Bind::given(Control::Fade), &entries).enabled(false).show(ui);
+                    NumberField::new(tl!("Fade steps").to_owned(), Bind::given(None)).enabled(false).show(ui);
+                    ToggleButton::new(tl!("Response curve").to_owned(), Bind::given(open || shaped))
+                        .icon(IconSpec::svg(IconId::new("spline")))
+                        .icon_only()
+                        .enabled(false)
+                        .show(ui);
                 });
             });
         } else {
@@ -629,13 +650,15 @@ pub(super) fn pressure_toggles_shown(tool: Tool) -> bool {
 /// last edit.
 pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSettings, i: usize, tool: Tool) -> SectionOut {
     let defaults = BrushSettings::default();
-    let no_tip = eraser_ui::block_mode(app, tool);
+    let blank = tool == Tool::Move && !ui.is_enabled();
+    let no_tip = blank || eraser_ui::block_mode(app, tool);
     let mut pane = Pane {
         app,
         out: SectionOut::default(),
         pressure_size: pressure_toggles_shown(tool) && b.pressure_size,
         pressure_opacity: pressure_toggles_shown(tool) && b.pressure_opacity,
         no_tip,
+        blank,
     };
     match i {
         0 => pane.tip_shape(ui, b, &defaults),

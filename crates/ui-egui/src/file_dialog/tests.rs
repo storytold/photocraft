@@ -1153,7 +1153,7 @@ fn export_contents_naming_its_layer_asks_for_that_smart_object_or_writes_to_the_
 
 #[test]
 fn convert_to_linked_asks_where_to_write_the_contents() {
-    let (mut app, files, _, ids) = smart_app();
+    let (mut app, files, _, [id, copy]) = smart_app();
     let ctx = egui::Context::default();
     let dir = std::env::temp_dir().join(format!("pcraft-convert-linked-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1165,9 +1165,8 @@ fn convert_to_linked_asks_where_to_write_the_contents() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0));
     std::fs::remove_dir_all(&dir).ok();
-    for id in ids {
-        assert_eq!(smart_source(&app, id), photocraft_doc::SmartSource::Linked { path: path.clone() });
-    }
+    assert_eq!(smart_source(&app, id), photocraft_doc::SmartSource::Linked { path });
+    assert!(matches!(smart_source(&app, copy), photocraft_doc::SmartSource::Embedded { .. }), "the copy stays embedded (#26917)");
 }
 
 #[test]
