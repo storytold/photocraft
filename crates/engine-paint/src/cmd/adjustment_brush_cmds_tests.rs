@@ -5,7 +5,7 @@
 use photocraft_doc::{Adjustment, ColorMode, LayerContent, SampleType};
 use serde_json::{Value, json};
 
-use super::adjustment_brush_cmds::{ENTRIES, INDEXED_ALERT, NEW_LAYER_LABEL, STROKE_LABEL, enabled_in, starting_adjustment};
+use super::adjustment_brush_cmds::{ENTRIES, INDEXED_ALERT, NEW_LAYER_LABEL, NO_MASK_ERROR, STROKE_LABEL, enabled_in, starting_adjustment};
 use crate::Session;
 
 const CMD: &str = "paint.adjustmentBrush";
@@ -79,6 +79,26 @@ fn a_soft_dab_falls_off_like_the_reference() {
         assert!(w[0] >= w[1], "falls off past it: {row:?}");
     }
     assert!(row[7] <= 3.0 && row[0] < 128.0 && row[3] > 240.0, "{row:?}");
+}
+
+/// A layer of the chosen kind without a mask takes no stroke, rather than a second adjustment above it (#31669);
+/// another kind still makes its layer.
+#[test]
+fn a_maskless_layer_of_the_kind_gets_no_second_adjustment() {
+    let mut s = doc();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    s.execute("layer.layerMask.delete", json!({})).unwrap();
+    let before = (layer_count(&s), past(&s), active(&s).id, s.tools.foreground, s.tools.background);
+    for subtract in [false, true] {
+        let mut p = dab("invert");
+        p["subtract"] = json!(subtract);
+        let e = s.execute(CMD, p).unwrap_err().to_string();
+        assert!(e.contains(NO_MASK_ERROR), "{e}");
+        assert_eq!((layer_count(&s), past(&s), active(&s).id, s.tools.foreground, s.tools.background), before);
+        assert!(active(&s).mask.is_none());
+    }
+    let r = s.execute(CMD, dab("levels")).unwrap();
+    assert_eq!((r["created"].clone(), layer_count(&s)), (json!(true), before.0 + 1));
 }
 
 #[test]
