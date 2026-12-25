@@ -102,6 +102,33 @@ fn a_groups_targeted_mask_still_erases() {
     erases(&mut app, "group mask");
 }
 
+/// #28515: the press check knows the plain Eraser, also with the target only the Layers panel holds, and Erase to
+/// History (the option, or Alt for one stroke) keeps the hidden refusal.
+#[test]
+fn a_filter_mask_in_a_hidden_group_erases_but_not_to_history() {
+    let mut app = eraser(&[]);
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
+    let smart = active(&app);
+    app.run("layer.groupLayers", json!({})).unwrap();
+    set(&mut app, HIDE, false);
+    app.run("layer.select", json!({"layer": smart})).unwrap();
+    app.sync_views();
+    app.select_filter_mask_target(Some(smart));
+    assert_eq!(crate::canvas::paint_target(&app), json!("filterMask"));
+    erases(&mut app, "filter mask");
+
+    app.ui.tool_options.erase_to_history = true;
+    status_bar_only(&mut app, "Erase to History");
+    app.ui.tool_options.erase_to_history = false;
+    let before = steps(&app);
+    app.ui.status_error = false;
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::ALT);
+    assert!(app.ui.status_error, "refused at the press");
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 20.0, y: 32.0 }, egui::Modifiers::ALT);
+    assert_eq!(steps(&app), before);
+}
+
 #[test]
 fn unmeasured_locks_and_hidden_targets_keep_the_status_bar() {
     let mut pixels = eraser(&[]);
