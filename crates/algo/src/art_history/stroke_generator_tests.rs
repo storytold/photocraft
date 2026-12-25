@@ -104,6 +104,32 @@ fn a_burst_starts_inside_the_area_circle_and_its_count_follows_area_against_tip(
     assert!(count(20.0, 100.0, Style::Dab) < a100, "a 20 px tip paints fewer than a 10 px tip");
 }
 
+/// #31200: with the default 21 px tip and Area 50 a click paints a few strokes, or one curl; a tip
+/// that is small against the Area keeps its dozens.
+#[test]
+fn a_click_with_a_large_tip_paints_a_few_strokes_and_a_single_curl() {
+    let count = |size: f32, area: f32, style: Style| click([200.0, 200.0], size, area, style, 11, flat).strokes.len();
+    for style in [Style::TightShort, Style::TightMedium, Style::TightLong, Style::LooseMedium, Style::LooseLong] {
+        let n = count(21.0, 50.0, style);
+        assert!((2..=5).contains(&n), "{style:?}: {n} strokes");
+        assert_eq!(count(21.0, 10.0, style), 1, "{style:?}: one stroke at a small Area");
+    }
+    for style in [Style::TightCurl, Style::LooseCurl] {
+        assert_eq!(count(21.0, 50.0, style), 1, "{style:?}");
+    }
+    for style in STYLES {
+        let (small, medium) = (count(10.0, 100.0, style), count(20.0, 100.0, style));
+        assert!((60..=90).contains(&small), "{style:?}: a 10 px tip at Area 100 paints {small} strokes");
+        assert!((28..=38).contains(&medium), "{style:?}: a 20 px tip at Area 100 paints {medium} strokes");
+        let mut last = 0;
+        for area in 0..=500u16 {
+            let n = burst_count(21.0, f32::from(area), style);
+            assert!(n >= last.max(1), "{style:?}: Area {area} paints {n} strokes, a smaller Area {last}");
+            last = n;
+        }
+    }
+}
+
 #[test]
 fn strokes_follow_the_level_lines_of_the_source() {
     // The level lines of the gradient run perpendicular to (0.299, 0.587).
