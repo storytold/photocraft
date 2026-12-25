@@ -132,13 +132,10 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
         // colour planes, the inverted densities and each clamped channel), however few tiles
         // the document stores: refuse a canvas past the working budget before allocating.
         // Per pixel: the flattened image (16 B), its colour planes (4 B each), and per ink an f32
-        // density and the stored plane (up to 4 B at F32). A Duotone has one colour channel but
-        // as many inks as it lists.
+        // density and the stored plane (up to 4 B at F32).
         let cc = doc.pixel_format().mode.color_channels() as u64;
-        let inks = match (&doc.duotone, doc.mode) {
-            (Some(d), ColorMode::Duotone) if !d.inks.is_empty() => d.inks.len() as u64,
-            _ => cc,
-        };
+        let inks = crate::channel_cmds::ink_count(doc) as u64;
+        crate::channel_cmds::admit_mode(doc, ColorMode::Multichannel)?;
         let per_px = cc.saturating_mul(4).saturating_add(inks.saturating_mul(8)).saturating_add(16);
         crate::allocation::check_dense(doc.bounds(), per_px, "converting to Multichannel")?;
         let inks = inks_of(doc);
@@ -236,6 +233,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
     };
     let map: Vec<Option<usize>> = spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect();
     let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
+        crate::channel_cmds::admit_mode(doc, mode)?;
         let (inks, others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
         let canvas = doc.bounds();
         // The interleaved output, the rendered look (straight RGBA f32) and one ink plane at a
