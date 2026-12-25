@@ -1314,6 +1314,10 @@ mod eraser_shift_click_mode_change_tests;
 mod eraser_block_anchor_tests;
 
 #[cfg(test)]
+#[path = "shift_line_document_switch_tests.rs"]
+mod shift_line_document_switch_tests;
+
+#[cfg(test)]
 #[path = "eraser_shift_click_undo_tests.rs"]
 mod eraser_shift_click_undo_tests;
 
