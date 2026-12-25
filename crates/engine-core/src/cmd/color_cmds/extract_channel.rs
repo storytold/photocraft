@@ -11,7 +11,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use super::{cms_err, convert_document_from, flatten_for_conversion, linear_variant, profile_from_bytes};
-use crate::channel_cmds::{ChannelTarget, ChannelView, color_count, color_names};
+use crate::channel_cmds::{ChannelTarget, ChannelView, RedoView, color_count, color_names, fix_view, keep_view_for_undo_and_redo, view_before_step};
 use crate::{DocState, EngineError, Result, Session};
 
 const COMMAND: &str = "image.mode.grayscale";
@@ -48,6 +48,7 @@ pub fn grayscale_keeps_one_channel(st: &DocState) -> bool {
 
 /// Makes `source` the only channel of the active document, as one history step.
 pub(super) fn run(s: &mut Session, source: Source, untagged: &Profile, dst: &Arc<Profile>, intent: Intent, bpc: bool) -> Result<Value> {
+    let before = view_before_step(s);
     let (dst, name) = s.edit("Extract Channel", |doc, active| {
         // 32-bit samples are linear, so the kept ones need the linear variant of the grey profile.
         let dst = if doc.depth == SampleType::F32 { profile_from_bytes(&linear_variant(dst)?).map_err(cms_err)? } else { dst.clone() };
@@ -67,8 +68,11 @@ pub(super) fn run(s: &mut Session, source: Source, untagged: &Profile, dst: &Arc
     })?;
     if let Some(st) = s.active_mut() {
         st.channel_view = ChannelView::default();
-        crate::channel_cmds::fix_view(st);
+        fix_view(st);
     }
+    // Undo makes the composite active, as in the reference application, unlike the undo of a conversion.
+    let before = before.map(|(from, _)| (from, ChannelView::default()));
+    keep_view_for_undo_and_redo(s, before, RedoView::Whole(Box::default()));
     Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc, "extracted": name }))
 }
 
