@@ -178,7 +178,9 @@ fn a_size_with_several_boards_selected_resizes_all_of_them_in_one_step() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(rects(&app), before);
     // With a locked board in the selection only the shown one is resized, as before.
-    app.session.edit("Lock", |doc, _| Ok(doc.layer_mut(LayerId(a)).unwrap().locks.all = true)).unwrap();
+    app.run("layer.select", json!({"layer": a})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
     bar::route(&mut app, Some(LayerId(b)), size_event(150.0, 200.0), None, None);
     assert_eq!(rects(&app), [before[0], Rect::new(300, 0, 450, 200)]);
 }
