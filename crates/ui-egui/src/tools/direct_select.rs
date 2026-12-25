@@ -108,7 +108,7 @@ pub struct DirectSelection {
     /// A clicked segment (`[subpath, knot]` it leaves): its two handles show.
     pub segment: Option<[usize; 2]>,
     /// The subpaths of the target whose anchors show; `None` shows every subpath's (a Delete Anchor click on a
-    /// saved path narrows it, #12769). Mirrors `PathSelection::shown`.
+    /// saved path narrows it, #12769, and so does ⌫ / Delete on an anchor, #33084). Mirrors `PathSelection::shown`.
     pub shown: Option<Vec<usize>>,
     /// The document, revision and target the running overlay gesture began on: its commit runs
     /// only while they still hold.
