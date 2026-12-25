@@ -17,6 +17,7 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let src = s.active().ok_or(EngineError::NoDocument)?;
     let area = src.doc.bounds();
     let selection = sel::mask_from_surface(src.doc.selection.as_ref(), area);
+    let deep = src.doc.selection.as_ref().is_some_and(|mask| mask.format().sample != photocraft_color::SampleType::U8);
     if s.documents()[di].doc.size != src.doc.size {
         return Err(bad(cmd, "the destination document must have the same size"));
     }
@@ -44,14 +45,19 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
                 // Combine selection strengths; a Selected Areas channel stores them inverted (#17641).
                 let ch = &doc.channels[i];
                 let old: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| ch.selection_strength(v)).collect();
-                // The channel arithmetic of Load Selection (#31815).
-                let vals: Vec<f32> = match op {
-                    "add" => old.iter().zip(&selection).map(|(a, b)| a + b - a * b).collect(),
-                    "subtract" => old.iter().zip(&selection).map(|(a, b)| a * (1.0 - b)).collect(),
-                    "intersect" => old.iter().zip(&selection).map(|(a, b)| a * b).collect(),
-                    _ => selection.clone(),
+                // The channel arithmetic of Load Selection (#31815). Not measured, so as before: a spot channel, and a
+                // selection of more than 8 bits in an 8-bit channel.
+                let measured = ch.spot.is_none() && !(deep && fmt.sample == photocraft_color::SampleType::U8);
+                let combine: fn(f32, f32) -> f32 = match (op, measured) {
+                    ("add", true) => |a, b| a + b - a * b,
+                    ("subtract", true) => |a, b| a * (1.0 - b),
+                    ("intersect", true) => |a, b| a * b,
+                    ("add", false) => f32::max,
+                    ("subtract", false) => |a, b| (a - b).max(0.0),
+                    ("intersect", false) => f32::min,
+                    _ => |_, b| b,
                 };
-                let vals: Vec<f32> = vals.into_iter().map(|v| ch.selection_strength(v)).collect();
+                let vals: Vec<f32> = old.iter().zip(&selection).map(|(a, b)| ch.selection_strength(combine(*a, *b))).collect();
                 doc.channels[i].surface = plane_surface(&vals, area, fmt);
                 if let Some(n) = &name {
                     doc.channels[i].name = n.clone();
