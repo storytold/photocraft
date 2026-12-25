@@ -5,7 +5,8 @@
 //! adds no history state. It ends by the menu entry, the options bar's button, Enter, Esc, another tool, another
 //! document or a press in the Layers panel, and gives the tool in use before it back unless another one was picked. A
 //! save, a closed document or an opened one ends it first when Script Events has a script for that event, as the script
-//! runs past [`blocks`] ([`end_before_scripts`]).
+//! runs past [`blocks`] ([`end_before_scripts`]). A print that ends runs its script from the job, so the mode does not
+//! start while one runs ([`available`]).
 //!
 //! "Before" is [`DocState::before_image`](photocraft_engine::DocState::before_image), drawn by a second
 //! [`RasterDisplay`] over the canvas picture and clipped at the line. The display reads the canvas's own view, so
@@ -88,8 +89,9 @@ pub(crate) fn tool_before(app: &PhotocraftApp) -> Option<Tool> {
 }
 
 /// Whether View › Compare with Original can start: a document without artboards, and no edit or dialog open whose
-/// own tool the mode would take away, nor a background job that could still change the document. Clicked corners of an
-/// unfinished Perspective Crop leave every menu alone.
+/// own tool the mode would take away, nor a background job that could still change the document. A print of any
+/// document counts, as its Print Document script runs when it ends. Clicked corners of an unfinished Perspective Crop
+/// leave every menu alone.
 pub(crate) fn available(app: &PhotocraftApp) -> bool {
     let ui = &app.ui;
     app.session.active().is_some_and(|st| !st.doc.has_artboards())
@@ -100,6 +102,7 @@ pub(crate) fn available(app: &PhotocraftApp) -> bool {
         && !crate::cam_transform::active(app)
         && !crate::actions::playback::pending(app)
         && app.session.active_job().is_none()
+        && !app.printing()
         && !app.dialog_open()
         && !crate::crop_ui::pending(app)
         && crate::perspective_crop_ui::quad(app).is_none()
@@ -197,6 +200,8 @@ pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
 /// Ends the mode before command `id` closes its document, which may ask to save first; it stays ended when the answer is
 /// Cancel. A Close of another document ends it only when a Close Document script is bound, as that script runs on the
 /// shown document. A Close the engine refuses for its `save` or for a parameter it does not document changes nothing.
+/// The menus ask before the unsaved-changes prompt, and the command path asks again for a Close that skips them, such
+/// as one held until a save ended.
 pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) {
     let own = params.get("document").and_then(Value::as_u64).is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
     let runs = params.get("save").is_none_or(|save| save.is_null() || save == false || save == "discard" || save == "ask");
@@ -211,9 +216,10 @@ pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value
 
 /// Ends the mode before the shell fires Script Events `event` (a save, an opened document, a closed one): the scripts
 /// bound to it run through the engine, past [`blocks`], and could edit the document the mode shows. Without a script
-/// bound to it the mode stays, so a save leaves the comparison alone.
+/// bound to it the mode stays, so a save leaves the comparison alone. A mode that another document hides for a moment
+/// ends too: a save of a background document makes that one active while it is recorded.
 pub(crate) fn end_before_scripts(app: &mut PhotocraftApp, event: &str) {
-    if on(app) && photocraft_engine::automate_cmds::event_has_scripts(&app.session, event) {
+    if app.ui.compare_split.is_some() && photocraft_engine::automate_cmds::event_has_scripts(&app.session, event) {
         end(app);
     }
 }

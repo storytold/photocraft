@@ -360,7 +360,7 @@ fn picking_hand_again_does_not_bring_it_back() {
         }));
     }
     h.run_steps(4);
-    assert!(!on(h.state()), "E ended it");
+    assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Hand), "E ended it and H, pressed last, stands");
 }
 
 #[test]
@@ -404,6 +404,49 @@ fn a_save_script_cannot_edit_the_document_while_it_is_shown() {
     h.state_mut().session.execute("file.scripts.scriptEventsManager", script).unwrap();
     h.state_mut().saved(doc, revision, &path, &[], false);
     assert!(!on(h.state()), "a save with a script that edits ends it first");
+}
+
+/// Saves and closes that end later run their scripts while another document than the compared one may be active.
+#[test]
+fn a_script_of_another_document_ends_it_first() {
+    let mut h = harness();
+    let (other, revision) = {
+        let st = h.state().session.active().unwrap();
+        (st.doc.id, st.revision)
+    };
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
+    h.run_steps(4);
+    for event in ["saveDocument", "closeDocument"] {
+        let script = json!({"enabled": true, "removeAll": true, "add": {"event": event, "steps": [["layer.new.layer", {}]]}});
+        h.state_mut().session.execute("file.scripts.scriptEventsManager", script).unwrap();
+        invoke(&mut h, COMMAND, json!({"on": true})).unwrap();
+        if event == "saveDocument" {
+            let path = std::env::temp_dir().join("photocraft-compare-background-save.pcraft").to_string_lossy().into_owned();
+            h.state_mut().saved(other, revision, &path, &[], false);
+        } else {
+            // As a Close held until a save ended runs: past the menus.
+            h.state_mut().run("file.close", json!({"document": 0})).unwrap();
+        }
+        assert!(!on(h.state()), "{event}");
+    }
+}
+
+/// A print does not lock its document, and its script runs when it ends.
+#[test]
+fn it_waits_for_a_print() {
+    let mut h = harness();
+    let (finish, wait) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &photocraft_engine::jobs::JobCtx| {
+        let _ = wait.recv();
+        Ok(())
+    };
+    let started = h.state_mut().session.start_job("file.print", json!({}), "Print", false, work, |_, ()| Ok(json!(null))).unwrap();
+    let photocraft_engine::jobs::Started::Job(job) = started else { panic!("ran inline") };
+    assert!(!enabled(&h, COMMAND));
+    assert!(invoke(&mut h, COMMAND, json!({"on": true})).is_err() && !on(h.state()));
+    drop(finish);
+    h.state_mut().session.wait_job(job).unwrap();
+    assert!(enabled(&h, COMMAND));
 }
 
 #[test]

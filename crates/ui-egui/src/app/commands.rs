@@ -520,6 +520,8 @@ impl PhotocraftApp {
         if suppress_events {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
+        // A Close held until a save ended skips the menus: its script must not edit a compared document either.
+        crate::canvas::compare_split::end_before_close(self, id, &params);
         // Long commands become background jobs when enabled (`jobs_ui`); the rest run inline.
         let params = self.with_mask_target(id, params);
         let params = vector_ui::with_active_path(self, id, params);
