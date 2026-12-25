@@ -23,6 +23,8 @@ fn close_others_needs_more_than_one_document() {
     new_doc(&mut app, "One");
     assert!(!enabled(&app), "one document: greyed");
     assert!(!crate::menus::is_enabled(&app, "file.closeOthers"));
+    // A bare menu click over the control channel is refused with this reason, so it names the cause.
+    assert!(crate::shortcut_dispatch::disabled_reason(&app, "file.closeOthers").contains("one document"));
     new_doc(&mut app, "Two");
     new_doc(&mut app, "Three");
     assert!(enabled(&app), "three documents: enabled");
@@ -33,6 +35,10 @@ fn close_others_needs_more_than_one_document() {
 
 #[test]
 fn the_shortcut_is_quiet_with_one_document() {
+    let mut harness = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), Services::default()));
+    tap(&mut harness, Key::P, Modifiers::COMMAND | Modifiers::ALT);
+    assert!(harness.state().ui.status_error, "with no document the shortcut still says why it does nothing");
+
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     new_doc(&mut app, "One");
     let mut harness = app_harness(app);
