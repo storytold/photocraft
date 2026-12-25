@@ -770,7 +770,10 @@ pub fn render_video_with(
     // PSD / PSB frames would embed the files linked smart objects name: not for a restricted session.
     let opts = photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() };
     // Only a PNG sequence can hold the alpha the option chooses; other formats ignore it.
-    let alpha = (codec == Some(photocraft_codecs::Format::Png)).then_some(alpha);
+    // A PSD frame is flattened too, as the format would keep every layer, but keeps the document's
+    // transparency. PSB frames and multichannel documents (inks, not layers) are left as they are.
+    let flat_psd = ext.eq_ignore_ascii_case("psd") && base.mode != photocraft_doc::ColorMode::Multichannel;
+    let alpha = if codec == Some(photocraft_codecs::Format::Png) { Some(alpha) } else { flat_psd.then_some(RenderAlpha::Kept([1.0; 3])) };
     let mut files = Vec::new();
     for (i, f) in range.enumerate() {
         let mut doc = base.clone();
@@ -983,3 +986,7 @@ mod render_video_alpha_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_enabled_tests.rs"]
 mod render_video_enabled_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/render_video_flat_psd_tests.rs"]
+mod render_video_flat_psd_tests;
