@@ -52,12 +52,21 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
+    import_opened_with(&opened_options(s), raw_open_resolution(s), name, bytes)
+}
+
+/// [`import_opened`]'s import settings, for a job that decodes without the session.
+pub(super) fn opened_options(s: &Session) -> photocraft_io::ImportOptions {
     // Only the orientation setting is carried over (#25913): File › Open reads it, so a Revert or a stack
     // opens the file as the first open did. The other import settings keep today's defaults here.
-    let opts = photocraft_io::ImportOptions { ignore_rotation: s.prefs().file_handling.ignore_rotation_metadata, ..Default::default() };
-    let r = import_result_with(name, bytes, &opts)?;
+    photocraft_io::ImportOptions { ignore_rotation: s.prefs().file_handling.ignore_rotation_metadata, ..Default::default() }
+}
+
+/// [`import_opened`] with [`opened_options`] and [`raw_open_resolution`] already read from the session.
+pub(super) fn import_opened_with(opts: &photocraft_io::ImportOptions, raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
+    let r = import_result_with(name, bytes, opts)?;
     let mut doc = r.document;
-    raw_resolution(raw_open_resolution(s), &r.warnings, &mut doc);
+    raw_resolution(raw_ppi, &r.warnings, &mut doc);
     Ok(doc)
 }
 

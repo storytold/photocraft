@@ -881,6 +881,29 @@ pub fn run<T: Send + 'static>(
 ) -> Result<Value> {
     // The job reads the active document it captured; only that document's pixels gate it.
     let source = s.active().map(|d| d.doc.clone());
+    run_reading(s, source, label, lock_document, work, apply)
+}
+
+/// [`run`] for work that reads no open document (files that become a new one): it doesn't lock the
+/// active document, and goes ahead when that document's pixels can't be read.
+pub(crate) fn run_without_document<T: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
+    run_reading(s, None, label, false, work, apply)
+}
+
+/// [`run`] with the document whose pixels `work` reads, if any, as `source`.
+fn run_reading<T: Send + 'static>(
+    s: &mut Session,
+    source: Option<Arc<photocraft_doc::Document>>,
+    label: &str,
+    lock_document: bool,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     let work = move |ctx: &JobCtx| -> Result<T> {
         photocraft_compose::discard_unreadable_pixel_caches();
         let health = || source.as_deref().map_or(Ok(()), photocraft_doc::Document::scratch_health).map_err(EngineError::Other);
