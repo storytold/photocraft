@@ -122,7 +122,7 @@ fn an_end_is_looked_up_in_the_view_that_was_clicked() {
     let mut view = crate::canvas::document_display::active_view(h.state()).unwrap();
     view.center.x += 60.0;
     let at = view.to_screen(craft::behavior::kurbo::Point::new(100.0, 100.0));
-    let asked = (craft::ui::canvas::ContextSource::Pointer, Some(view));
+    let asked = super::Clicked { source: craft::ui::canvas::ContextSource::Pointer, zoom: view.zoom, view: Some(view) };
     assert!(super::open_at_from(h.state_mut(), Tool::Pen, craft::keymap::Mods::NONE, at, [100.0, 100.0], None, asked));
     let point = h.state().ui.canvas_tool_menu.as_ref().and_then(|menu| menu.point.as_ref());
     assert!(point.is_some_and(|(command, params, _)| command == "path.deleteAnchor" && params["knot"] == 0), "{point:?}");
