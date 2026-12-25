@@ -58,6 +58,12 @@ class Selector(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(legs.select_legs([path], linux_skip=['photocraft-io'])['windows'])
 
+    def test_windows_scratch_storage_changes_run_the_windows_tests(self):
+        for path in ['Cargo.toml', 'src/spill.rs', 'src/scratch_file.rs', 'src/memory/system.rs']:
+            with self.subTest(path=path):
+                self.assertTrue(legs.select_legs(['crates/raster/' + path], linux_skip=[])['windows'])
+        self.assertFalse(legs.select_legs(['crates/raster/src/surface.rs'], linux_skip=[])['windows'])
+
     def test_web_selectors(self):
         for path in ['apps/photocraft-web/src/app.js', 'apps/photocraft-web-boot/src/boot.js',
                      'packaging/web/package.sh', 'packaging/env.sh',
