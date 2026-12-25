@@ -546,4 +546,6 @@ mod maximum_radius_clamp_tests;
 mod guides_from_hidden_layer_tests;
 
 #[cfg(test)]
+mod place_menu_mode_tests;
+#[cfg(test)]
 mod vector_mask_load_empty_tests;
