@@ -24,22 +24,26 @@ use crate::commands::CommandSpec;
 /// Command-specific keys such as `layer` and `channel` belong in the command's own doc.
 pub const UNIVERSAL: &[&str] = &["coalesce", "target"];
 
-/// The parsed doc of a registered command, read once per process. `None` for a doc that does
-/// not follow the grammar (a test lists those).
+/// A registered command's doc as written, and as parsed once it was asked for.
+type Doc = (&'static str, OnceLock<Option<Params>>);
+
+/// The parsed doc of a registered command, read once per process, the first time it is asked for. `None` for a doc that
+/// does not follow the grammar (a test lists those).
 pub fn of(spec: &CommandSpec) -> Option<&'static Params> {
-    static SCHEMAS: OnceLock<HashMap<&'static str, Option<Params>>> = OnceLock::new();
+    static SCHEMAS: OnceLock<HashMap<&'static str, Doc>> = OnceLock::new();
     let schemas = SCHEMAS.get_or_init(|| {
         let mut m = HashMap::new();
         for c in crate::commands::command_specs() {
-            m.entry(c.id).or_insert_with(|| Params::parse(c.params));
+            m.entry(c.id).or_insert_with(|| (c.params, OnceLock::new()));
         }
         m
     });
-    match schemas.get(spec.id) {
-        // The registered spec (the common case), or another spec with the same id and doc.
-        Some(p) if crate::commands::find(spec.id).is_some_and(|c| c.params == spec.params) => p.as_ref(),
-        _ => None,
+    let (doc, parsed) = schemas.get(spec.id)?;
+    // The registered spec (the common case), or another spec with the same id and doc.
+    if *doc != spec.params {
+        return None;
     }
+    parsed.get_or_init(|| Params::parse(doc)).as_ref()
 }
 
 /// A type word's meaning (the word itself is kept as written: `str`, `string`, `text`…).

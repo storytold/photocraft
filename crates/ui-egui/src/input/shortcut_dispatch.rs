@@ -402,6 +402,10 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
     // Panel flyouts share commands with the menu bar. Keep a single definition per
     // canonical command key and give it the panel's path.
     let mut panel_keys = std::collections::HashSet::new();
+    let mut index: HashMap<String, usize> = HashMap::with_capacity(rows.len());
+    for (at, def) in rows.iter().enumerate() {
+        index.entry(def.command.key()).or_insert(at);
+    }
     for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
         let key = command.key();
         // Plain bridged commands are placed in the panel category in bridged_rows.
@@ -409,7 +413,8 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
             continue;
         }
         let path = vec![panel, "Panel Menus".into(), label.clone()];
-        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == key) {
+        // A row this loop adds is never looked up again: `panel_keys` lets each key through once.
+        if let Some(def) = index.get(&key).and_then(|&at| rows.get_mut(at)) {
             if matches!(def.kind, CommandKind::Tool { .. }) || def.paths.iter().any(|path| path.first().is_some_and(|part| part == "Tools")) {
                 continue;
             }

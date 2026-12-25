@@ -72,7 +72,7 @@ fn covering<S>(runs: impl Iterator<Item = (usize, S)>, a: usize, b: usize) -> Ve
 /// The character and paragraph styles the controls describe: the selected characters, the caret's style, every run
 /// of the selected type layers, else the tool defaults. Neither list is empty.
 fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
-    let (chars, paras, _) = target_styles_and_roman(app);
+    let (chars, paras, _) = runs_at_target(app).unwrap_or_else(|| new_type_styles(app, default_styles(app)));
     (chars, paras)
 }
 
@@ -80,15 +80,13 @@ fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
 /// the column; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
 type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);
 
-fn target_styles_and_roman(app: &PhotocraftApp) -> TargetStyles {
-    runs_at_target(app).unwrap_or_else(|| {
-        let (mut c, p) = default_styles(app);
-        if let Some(size) = super::options_bar::new_type_size(app) {
-            c.size_pt = size;
-        }
-        let roman = roman_at_target(app, std::slice::from_ref(&c));
-        (vec![c], vec![p], roman)
-    })
+/// What the controls describe without a target: the next type layer, from the tool defaults `(c, p)`.
+fn new_type_styles(app: &PhotocraftApp, (mut c, p): (CharStyle, ParagraphStyle)) -> TargetStyles {
+    if let Some(size) = super::options_bar::new_type_size(app) {
+        c.size_pt = size;
+    }
+    let roman = roman_at_target(app, std::slice::from_ref(&c));
+    (vec![c], vec![p], roman)
 }
 
 /// Whether all of `chars` turn their roman text, for a target of one orientation; `None` for horizontal type.
@@ -241,8 +239,10 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
 
 /// [`character_values`], with the state of the Character panel menu's Standard Vertical Roman Alignment (#16375) from
 /// the same styles: whether the targeted vertical type's roman text is turned, `None` where no vertical type is targeted.
+/// The menu shows no font, and its states are read every frame from the first one on, so without a target the font is
+/// not looked up: that alone would build the text engine.
 pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
-    let (chars, _, roman) = target_styles_and_roman(app);
+    let (chars, _, roman) = runs_at_target(app).unwrap_or_else(|| new_type_styles(app, super::defaults::default_styles_font_as_named(app)));
     let missing = fonts_missing(app, &chars);
     let mut values = shown_character_values(app, &chars, missing);
     show_layer_toggles(app, &chars, &mut values);

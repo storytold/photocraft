@@ -478,6 +478,15 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
 /// The built-in workspace `name` (Essentials for any other name): the full layout with the panels it does not show
 /// closed, so each of them reopens at its place.
 pub(crate) fn preset(name: &str) -> Workspace<String> {
+    // Every app starts on this one and lists it among the built-in workspaces; it is the same each time.
+    static DEFAULT: std::sync::OnceLock<Workspace<String>> = std::sync::OnceLock::new();
+    if name == DEFAULT_PRESET { DEFAULT.get_or_init(|| build_preset(name)).clone() } else { build_preset(name) }
+}
+
+/// The preset a first launch shows.
+const DEFAULT_PRESET: &str = "Essentials";
+
+fn build_preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
     let closes = PANELS.iter().map(|panel| panel.id).filter(|id| *id != NOTES && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
     let mut workspace = Workspace::new(full_layout());
@@ -493,5 +502,5 @@ pub(crate) fn preset(name: &str) -> Workspace<String> {
 
 /// The workspace a first launch and Reset show: Essentials.
 pub(crate) fn default_workspace() -> Workspace<String> {
-    preset("Essentials")
+    preset(DEFAULT_PRESET)
 }
