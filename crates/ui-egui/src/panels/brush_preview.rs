@@ -209,6 +209,12 @@ fn shrink(g: &paint::GrayTile, max: u32) -> (u32, u32, Vec<f32>) {
 /// Coverage (0..1) of a brush tip drawn into an `n × n` cell, with the tip's angle, roundness,
 /// flips and (for computed tips) hardness: the Brush Tip Shape grid and Brushes panel thumbnails.
 pub fn tip_alpha(tip: &TipShape, hardness: f32, angle: f32, roundness: f32, flip: (bool, bool), n: u32) -> Vec<f32> {
+    cell_alpha(tip, (hardness, angle, roundness), flip, n, false)
+}
+
+/// [`tip_alpha`]. With `keep_thin` a sampled tip stays thick enough to show, however thin and flat it is: in a cell of a
+/// few pixels it would fall between the samples (#28242).
+fn cell_alpha(tip: &TipShape, (hardness, angle, roundness): (f32, f32, f32), flip: (bool, bool), n: u32, keep_thin: bool) -> Vec<f32> {
     let n = n.clamp(2, 512);
     let c = n as f32 / 2.0;
     let r = c - 1.0;
@@ -237,8 +243,11 @@ pub fn tip_alpha(tip: &TipShape, hardness: f32, angle: f32, roundness: f32, flip
                     Some((tw, th, data)) => {
                         // The tip's larger side spans the cell diameter.
                         let k = (*tw).max(*th) as f32 / (2.0 * r);
-                        let tx = u * k + *tw as f32 / 2.0 - 0.5;
-                        let ty = -v * k + *th as f32 / 2.0 - 0.5;
+                        // The samples nearest the centre are a quarter pixel off each axis: up to this scale they
+                        // still reach a side. `v` is already divided by the roundness.
+                        let reach = |side: u32| if keep_thin { (2 * side + 1) as f32 } else { f32::INFINITY };
+                        let tx = u * k.min(reach(*tw)) + *tw as f32 / 2.0 - 0.5;
+                        let ty = -v * k.min(reach(*th) * round) + *th as f32 / 2.0 - 0.5;
                         bilinear(data, *tw, *th, tx, ty)
                     }
                 };
@@ -268,9 +277,17 @@ fn bilinear(data: &[f32], w: u32, h: u32, x: f32, y: f32) -> f32 {
 /// roundness) in `color`, as the picture a framework texture takes. Key the texture by
 /// [`tip_sig`] and `n`.
 pub fn tip_image(tip: &TipShape, (hardness, angle, roundness): (f32, f32, f32), n: u32, color: Color32) -> egui::ColorImage {
-    let a = tip_alpha(tip, hardness, angle, roundness, (false, false), n);
+    alpha_image(&tip_alpha(tip, hardness, angle, roundness, (false, false), n), n, color)
+}
+
+/// [`tip_image`] for a tip at its real size, which may be a few pixels: a thin sampled tip does not vanish.
+pub(crate) fn small_tip_image(tip: &TipShape, shape: (f32, f32, f32), n: u32, color: Color32) -> egui::ColorImage {
+    alpha_image(&cell_alpha(tip, shape, (false, false), n, true), n, color)
+}
+
+fn alpha_image(alpha: &[f32], n: u32, color: Color32) -> egui::ColorImage {
     let side = n.clamp(2, 512) as usize;
-    let px: Vec<u8> = a.iter().flat_map(|v| [color.r(), color.g(), color.b(), (v * 255.0).round() as u8]).collect();
+    let px: Vec<u8> = alpha.iter().flat_map(|v| [color.r(), color.g(), color.b(), (v * 255.0).round() as u8]).collect();
     egui::ColorImage::from_rgba_unmultiplied([side, side], &px)
 }
 
