@@ -101,6 +101,9 @@ pub struct DocState {
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
     pub show_only: Option<ShowOnly>,
+    /// The Layer Comps panel's trash button left no comp selected; applying or selecting one ends it (#30484).
+    /// View state, not history.
+    pub no_comp_selected: bool,
     /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
     /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
     /// state before it and the one it left, and the layer id it renamed. View state, not history.
@@ -296,6 +299,7 @@ impl DocState {
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            no_comp_selected: false,
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),

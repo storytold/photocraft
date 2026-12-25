@@ -572,7 +572,6 @@ impl PhotocraftApp {
                     self.ui.status.clear();
                     self.ui.status_error = false;
                 }
-                crate::panels::comps_ui::highlight_applied(self, id, reply);
                 self.sync_views();
                 if let Some(before) = &before_activation {
                     crate::view_cmds::limit_activated_tab(self, before);

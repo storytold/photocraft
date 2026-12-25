@@ -181,6 +181,29 @@ fn applying_the_applied_comp_again_highlights_it() {
     let played = h.state_mut().run("actions.play", json!({"action": "Apply"})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
     assert_eq!(comps_ui::highlighted(h.state()), Some(warm), "as a step of an action too");
+
+    comps_ui::clear_selection(h.state_mut());
+    let steps = json!([["layerComp.apply", {"comp": "Warm"}], ["layerComp.apply", {"comp": "Missing"}]]);
+    let ran = h.state_mut().run("file.scripts.browse", json!({"steps": steps})).unwrap();
+    assert_eq!(ran["ok"], false, "{ran}");
+    assert_eq!(comps_ui::highlighted(h.state()), Some(warm), "and in a script that fails later");
+}
+
+#[test]
+fn another_document_leaves_the_highlight_alone() {
+    let mut h = harness();
+    trash(&mut h, Modifiers::NONE);
+    answer(&mut h, "proceed", false);
+    let app = h.state_mut();
+    let first = app.session.active_index().unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("layerComp.new", json!({"name": "Other"})).unwrap();
+    app.run("layerComp.apply", json!({"comp": "Other"})).unwrap();
+    let other = comp(app, "Other");
+    comps_ui::select(app, Some(other));
+    comps_ui::clear_selection(app);
+    app.session.set_active(first);
+    assert_eq!(comps_ui::highlighted(app), None);
 }
 
 #[test]

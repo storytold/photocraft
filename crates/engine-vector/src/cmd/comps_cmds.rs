@@ -216,7 +216,8 @@ fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
         doc.last_applied_comp = Some(id);
         Ok(())
     })?;
-    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let d = s.active_mut().ok_or(EngineError::NoDocument)?;
+    d.no_comp_selected = false;
     let missing = d.doc.comp(id).map(|c| c.missing_layers(&d.doc).len()).unwrap_or(0);
     Ok(json!({"comp": id, "missingLayers": missing}))
 }

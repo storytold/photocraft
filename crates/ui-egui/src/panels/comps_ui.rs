@@ -24,8 +24,7 @@ pub fn target(app: &PhotocraftApp) -> Option<u32> {
 
 /// The comp the panel highlights: the [`target`], but none after a Delete until one is selected or applied (#30484).
 pub(crate) fn highlighted(app: &PhotocraftApp) -> Option<u32> {
-    let doc = &app.session.active()?.doc;
-    let cleared = app.ui.layer_comps_cleared == Some((doc.id, doc.last_applied_comp));
+    let cleared = app.session.active()?.no_comp_selected;
     target(app).filter(|_| !cleared)
 }
 
@@ -33,28 +32,26 @@ pub(crate) fn highlighted(app: &PhotocraftApp) -> Option<u32> {
 pub fn select(app: &mut PhotocraftApp, comp: Option<u32>) {
     app.ui.layer_comp_selected_doc = app.session.active().map(|st| st.doc.id);
     app.ui.layer_comp_selected = comp;
-    app.ui.layer_comps_cleared = None;
+    set_cleared(app, false);
 }
 
 /// Leaves no comp highlighted in the active document.
 pub(crate) fn clear_selection(app: &mut PhotocraftApp) {
     select(app, None);
-    app.ui.layer_comps_cleared = app.session.active().map(|st| (st.doc.id, st.doc.last_applied_comp));
+    set_cleared(app, true);
+}
+
+fn set_cleared(app: &mut PhotocraftApp, cleared: bool) {
+    let changes = app.session.active().is_some_and(|st| st.no_comp_selected != cleared);
+    if let Some(st) = app.session.active_mut().filter(|_| changes) {
+        st.no_comp_selected = cleared;
+    }
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
     if let Err(e) = app.run(id, p) {
         app.ui.status = e;
         app.ui.status_error = true;
-    }
-}
-
-/// After a command that applied a comp, its row is highlighted again, also when it was the applied one already.
-/// A recorded index past the list applies none, which its `reply` calls unchanged.
-pub(crate) fn highlight_applied(app: &mut PhotocraftApp, command: &str, reply: &Value) {
-    let applies = matches!(command, "layerComp.apply" | "layerComp.previous" | "layerComp.next");
-    if applies && reply["unchanged"] != true {
-        app.ui.layer_comps_cleared = None;
     }
 }
 
