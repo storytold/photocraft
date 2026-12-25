@@ -132,6 +132,13 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // Warp Text on a layer with a locked position likewise (#32434).
+        if id == "type.warpText"
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::type_extra_cmds::warp_text_refusal(self, &run_params)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         // A document with no room for another channel likewise (#29077).
         if crate::float_cmds::drops_for(self, id) {
             channel_cmds::admit_command(self, id, &run_params)?;

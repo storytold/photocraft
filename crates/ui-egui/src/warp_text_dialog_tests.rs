@@ -220,3 +220,35 @@ fn confirming_warp_text_is_one_undoable_step() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(warp(app), before);
 }
+
+/// #32434: with Lock Position on a selected type layer the entry stays enabled and answers with an alert, not the
+/// dialog. The run is refused with the same words.
+#[test]
+fn a_position_locked_layer_answers_with_an_alert_instead_of_the_dialog() {
+    let mut app = app_with_type();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let history = steps(&app);
+    assert!(crate::menus::is_enabled(&app, "type.warpText"));
+    let ctx = app.ctx().clone();
+    let error = crate::menus::invoke(&mut app, &ctx, "type.warpText", json!({})).unwrap_err();
+    let open: Vec<_> = app.framework.dialogs.open_dialogs();
+    assert_eq!(open.len(), 1, "one dialog, the alert");
+    let message = open[0].fields.as_ref().and_then(|f| f.get("message")?.as_str().map(str::to_owned)).expect("the alert's text");
+    assert!(message.contains("locked"), "{message}");
+    assert_eq!(error, message);
+    assert!(app.run("type.warpText", flag()).unwrap_err().to_string().contains(&message));
+    assert_eq!((warp(&app), steps(&app)), (None, history));
+}
+
+/// Not measured: a warp while the text is being edited opens and applies as before.
+#[test]
+fn a_position_locked_layer_is_still_warped_while_its_text_is_edited() {
+    let mut app = app_with_type();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    let (id, _) = open(&mut app);
+    set(&mut app, id, "style", json!("arc"));
+    confirm(&mut app, id);
+    assert!(warp(&app).is_some());
+}
