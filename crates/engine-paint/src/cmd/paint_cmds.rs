@@ -255,7 +255,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "filled": filled }))
 }
 
-/// Outline Fill (#13506): fills the polygon `points` (document pixels, even-odd, as the Lasso
+/// Outline Fill (#13506): fills the polygon `points` (document pixels, by winding, as the Lasso
 /// selects it) with the foreground colour on the target, as one history step, without making
 /// or changing a selection. The active selection still clips the fill, as it clips the Paint
 /// Bucket's. `erase` clears the enclosed area instead. `source: "average"` fills with the average
@@ -473,7 +473,7 @@ fn outline_masks(
         return (None, None);
     }
     let (w, h) = (window.width() as usize, window.height() as usize);
-    let cov = sel::polygon(pts, window, anti_alias);
+    let cov = sel::lasso_window(pts, window, window, anti_alias);
     let soften = |m: Vec<f32>| if feather > 0.0 { sel::feather(&m, w, h, feather) } else { m };
     let crop = |m: Vec<f32>| {
         let mask: Vec<u8> = (area.y0..area.y1)
@@ -585,7 +585,7 @@ fn outline_region(pts: &[(f32, f32)], canvas: Rect, anti_alias: bool) -> Option<
     if window.is_empty() {
         return None;
     }
-    let coverage = photocraft_algo::selection::polygon_window(pts, canvas, window, anti_alias);
+    let coverage = photocraft_algo::selection::lasso_window(pts, canvas, window, anti_alias);
     let mask: Vec<u8> = coverage.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
     mask.iter().any(|&v| v > 0).then_some(Region { bbox: window, mask })
 }

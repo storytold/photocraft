@@ -1251,7 +1251,7 @@ fn lasso_selects_pixels(points: &[[f64; 2]], canvas: photocraft_geom::Rect, anti
     let (mut y, mut rows) = (window.y0, FIRST_STRIP);
     while y < window.y1 {
         let strip = photocraft_geom::Rect::new(window.x0, y, window.x1, y.saturating_add_unsigned(rows).min(window.y1));
-        if any_at_least(&photocraft_algo::selection::polygon_window(&pts, canvas, strip, anti_alias), least) {
+        if any_at_least(&photocraft_algo::selection::lasso_window(&pts, canvas, strip, anti_alias), least) {
             return true;
         }
         y = strip.y1;
