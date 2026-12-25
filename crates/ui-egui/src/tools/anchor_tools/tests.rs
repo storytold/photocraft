@@ -123,6 +123,14 @@ fn the_pen_adds_and_deletes_anchors_on_the_active_path() {
     // Off the path the Pen draws.
     click(&mut app, [170.0, 170.0], Modifiers::NONE);
     assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(1));
+    // #6140: the path being drawn takes both too: a click on its segment adds an anchor there, one on that anchor
+    // deletes it again.
+    let drawn = |app: &PhotocraftApp| app.ui.pen.as_ref().map(|p| p.draft.knots.iter().map(|k| k.anchor.y.round()).collect::<Vec<_>>());
+    click(&mut app, [170.0, 100.0], Modifiers::NONE);
+    click(&mut app, [170.0, 135.0], Modifiers::NONE);
+    assert_eq!(drawn(&app), Some(vec![170.0, 135.0, 100.0]), "added between the two anchors");
+    click(&mut app, [170.0, 135.0], Modifiers::NONE);
+    assert_eq!(drawn(&app), Some(vec![170.0, 100.0]), "deleted again");
 }
 
 /// The anchor tools and Direct Selection leave every press to the path overlay: a click off the paths, or with no path
