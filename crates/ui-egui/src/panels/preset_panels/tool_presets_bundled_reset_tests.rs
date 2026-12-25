@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use super::{NOT_IN_PRESETS, select};
 use crate::PhotocraftApp;
-use crate::state::{Tool, ToolOptions};
+use crate::state::{Tool, ToolOptions, TypeColor};
+use crate::tool_reset::PER_TOOL_FIELDS;
 
 /// An app with every built-in and bundled preset in its list.
 fn app() -> Box<PhotocraftApp> {
@@ -41,7 +42,14 @@ fn disturbed() -> ToolOptions {
     let mut options: ToolOptions = serde_json::from_value(value).unwrap();
     for tool in Tool::ALL {
         options.set_selection_mode(tool, 2);
+        if ToolOptions::has_feather(tool) {
+            options.set_feather(tool, 7.0);
+        }
+        if ToolOptions::has_selection_anti_alias(tool) {
+            options.set_selection_anti_alias(tool, false);
+        }
     }
+    options.type_color = Some(TypeColor { color: [1.0, 0.0, 0.0, 1.0], foreground: [0.0, 0.0, 0.0, 1.0] });
     options
 }
 
@@ -66,10 +74,12 @@ fn every_bundled_preset_gives_the_same_options_whatever_was_set_before() {
             let name = &preset.name;
             if own.contains(&key.as_str()) {
                 assert_eq!(value, &from_defaults[key], "{name}: {key}");
-            } else if key == "sample_all" || key == "selection_modes" {
-                for (of, value) in value.as_object().unwrap() {
-                    let own = sample_all.as_deref() == Some(of) || tool.id() == of;
-                    assert_eq!(value, if own { &from_defaults[key][of] } else { &before[key][of] }, "{name}: {key} of {of}");
+            } else if key == "selection_modes" || PER_TOOL_FIELDS.contains(&key.as_str()) {
+                // An entry at its default may be left out, so every tool that has one before or after is compared.
+                for of in value.as_object().unwrap().keys().chain(before[key].as_object().unwrap().keys()) {
+                    let own = if key == "sample_all" { sample_all.as_deref() == Some(of) } else { tool.id() == of };
+                    let expected = if own { &from_defaults } else { &before };
+                    assert_eq!(value.get(of), expected[key].get(of), "{name}: {key} of {of}");
                 }
             } else {
                 assert_eq!(value, &before[key], "{name}: {key} is not this tool's");
@@ -83,9 +93,9 @@ fn every_bundled_preset_gives_the_same_options_whatever_was_set_before() {
 fn square_selection_takes_the_feather_back() {
     let mut app = app();
     app.ui.tool = Tool::RectMarquee;
-    app.ui.tool_options.feather = 20.0;
+    app.ui.tool_options.set_feather(Tool::RectMarquee, 20.0);
     assert!(select(&mut app, "Square Selection"));
-    assert_eq!(app.ui.tool_options.feather, 0.0);
+    assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 0.0);
     assert_eq!(app.ui.tool_options.marquee_style, "fixedRatio");
 }
 
@@ -140,9 +150,9 @@ fn a_renamed_bundled_preset_still_resets_after_a_restart() {
     app.run("tool.presets.edit", json!({"action": "rename", "preset": "Selection A4 210 x 297 mm", "name": "Mine"})).unwrap();
     let saved = serde_json::to_string(&app.session.presets().tool_presets).unwrap();
     app.session.presets_mut().tool_presets = serde_json::from_str(&saved).unwrap();
-    app.ui.tool_options.feather = 20.0;
+    app.ui.tool_options.set_feather(Tool::RectMarquee, 20.0);
     assert!(select(&mut app, "Mine"));
-    assert_eq!(app.ui.tool_options.feather, 0.0);
+    assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 0.0);
 }
 
 /// A preset a user or an older build saved without an option leaves that option alone.
@@ -150,8 +160,8 @@ fn a_renamed_bundled_preset_still_resets_after_a_restart() {
 fn a_users_partial_preset_leaves_the_options_it_does_not_name() {
     let mut app = app();
     app.run("tool.presets.new", json!({"name": "Mine", "tool": "rectMarquee", "options": {"toolOptions": {"marquee_style": "fixedRatio"}}})).unwrap();
-    app.ui.tool_options.feather = 20.0;
+    app.ui.tool_options.set_feather(Tool::RectMarquee, 20.0);
     assert!(select(&mut app, "Mine"));
-    assert_eq!(app.ui.tool_options.feather, 20.0);
+    assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 20.0);
     assert_eq!(app.ui.tool_options.marquee_style, "fixedRatio");
 }
