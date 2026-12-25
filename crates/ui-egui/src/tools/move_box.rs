@@ -55,11 +55,12 @@ impl LayerBox {
 /// Start the marquee at `p` after an empty or locked-only hit. With `move_auto_select`, the
 /// real Move tool skips effective Position as well as All locks. Set `clear_on_empty` for its
 /// locked-only press so an empty replacement marquee clears the selection.
-/// Temporary Move keeps ordinary lock filtering.
-pub(crate) fn begin(app: &mut PhotocraftApp, p: [f64; 2], add: bool, move_auto_select: bool, clear_on_empty: bool) {
+/// Temporary Move keeps ordinary lock filtering. `zoom` is the zoom of the view that was pressed (the front view is
+/// still the one before it during the press), kept for the whole drag.
+pub(crate) fn begin(app: &mut PhotocraftApp, p: [f64; 2], zoom: f32, add: bool, move_auto_select: bool, clear_on_empty: bool) {
     let before =
         app.session.active().map(|st| LayersBefore { doc: st.doc.id, selected: st.selection().to_vec(), active: st.active_layer, anchor: st.layer_anchor });
-    app.layer_box = Some(LayerBox { start: p, end: p, zoom: app.current_zoom(), add, move_auto_select, clear_on_empty, before });
+    app.layer_box = Some(LayerBox { start: p, end: p, zoom, add, move_auto_select, clear_on_empty, before });
 }
 
 /// No visible layer has pixels at document point `p` (locked ones included).
