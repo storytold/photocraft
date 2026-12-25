@@ -22,8 +22,8 @@ use super::document_display::CanvasHost;
 use super::PhotocraftApp;
 use super::paint_mouse::{SecondaryUse, clears, secondary_takes, sync_tool_brush};
 use super::strokes::{
-    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip, stroke_params,
-    stroke_wants_time, strokes_live, tap_at_peak_pressure,
+    HOLD_REPEAT_MS, aliased_point, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip,
+    stroke_params, stroke_wants_time, strokes_live, tap_at_peak_pressure,
 };
 use super::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
@@ -198,6 +198,11 @@ fn brush_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPoin
         }
     }
     doc_point(cx, pos)
+}
+
+/// [`brush_doc_point`] for a point of the running `stroke`, on the Pencil's grid like its press ([`aliased_point`]).
+fn stroke_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPointer, stroke: &PaintStroke) -> Option<[f64; 2]> {
+    brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen).map(|[x, y]| aliased_point(app, stroke.tool, x, y).into())
 }
 
 /// Ends the running stroke without a commit.
@@ -447,14 +452,17 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
-    let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
+    let (x, y) = aliased_point(app, tool, at[0], at[1]);
+    let (x, y) = snap_aliased_tip(app, tool, x, y);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
     // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
     // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
     let from = if mods.shift && connects {
         super::strokes::previous_stroke_end(app, tool).map(|p| {
-            let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
+            // The size may have changed since: an odd size's pixel centre is that pixel's corner for an even one.
+            let (sx, sy) = aliased_point(app, tool, p[0], p[1]);
+            let (sx, sy) = snap_aliased_tip(app, tool, sx, sy);
             [sx, sy, p[2]]
         })
     } else {
@@ -583,7 +591,7 @@ impl CanvasTool for PaintTool<'_> {
             }
             state.discard_background_connection_on_drag(pointer.pos, cx.slop);
             let Some(stroke) = state.stroke.as_mut() else { return };
-            let Some(at) = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen) else { return };
+            let Some(at) = stroke_doc_point(app, cx, pointer, stroke) else { return };
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
@@ -647,7 +655,7 @@ impl CanvasTool for PaintTool<'_> {
                 crate::color_hud::release(&mut app.ui);
                 return;
             };
-            let at = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen);
+            let at = stroke_doc_point(app, cx, pointer, &stroke);
             app.stylus.record_pointer(pointer.time * 1000.0, Some(pointer.sample));
             stroke.track(pointer.mods);
             // A pen tap paints at its peak pressure; a mouse is unchanged.

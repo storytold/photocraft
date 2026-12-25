@@ -462,8 +462,12 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
         let Some(pointer) = cx.pointer.as_ref() else { return arrow };
         let at = space.view.to_doc(pointer.pos);
         // The Block's square is the one it erases around the pointer (#17667).
-        let square = if block { photocraft_engine::paint::block_square } else { photocraft_engine::paint::grid_square };
-        let [x0, y0, x1, y1] = square(at.x, at.y, size);
+        let [x0, y0, x1, y1] = if block {
+            photocraft_engine::paint::block_square(at.x, at.y, size)
+        } else {
+            let (x, y) = photocraft_engine::paint::pointer_on_grid(at.x, at.y, size);
+            photocraft_engine::paint::grid_square(x, y, size)
+        };
 
         let round = !block && crate::canvas::cursor_policy::pencil_tip_is_round(size);
         let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));

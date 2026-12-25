@@ -1103,6 +1103,17 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
     (if from_live { auto_erase_background } else { r.get("autoEraseBackground").and_then(serde_json::Value::as_bool) }, from_live)
 }
 
+/// The pointer's document point as a stroke of `tool` takes it: a Pencil's, or a Pencil-mode Eraser's (Erase to
+/// History too), of an even size counts from the pixel under the pointer ([`photocraft_engine::paint::pointer_on_grid`]).
+pub(super) fn aliased_point(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) -> (f64, f64) {
+    // An Eraser stroke that erases to history is a History Brush stroke from the press on.
+    let tool = if tool == Tool::HistoryBrush { app.ui.tool } else { tool };
+    if tool != Tool::Pencil && !crate::eraser_ui::pencil_mode(app, tool) {
+        return (x, y);
+    }
+    photocraft_engine::paint::pointer_on_grid(x, y, app.session.tools.brush.size)
+}
+
 /// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
 /// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
 pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) -> (f64, f64) {
