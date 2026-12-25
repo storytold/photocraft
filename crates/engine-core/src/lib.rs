@@ -502,6 +502,10 @@ mod new_group_open_group_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]
+mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_lock_transparency_tests;
+#[cfg(test)]
 mod path_blur_no_paths_tests;
 #[cfg(test)]
 mod quick_mask_exit_all_white_tests;
