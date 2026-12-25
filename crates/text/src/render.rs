@@ -5,6 +5,7 @@ use photocraft_doc::text::AntiAlias;
 use photocraft_geom::{Affine, Rect, TILE_SIZE};
 use photocraft_raster::Surface;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
+use skrifa::string::StringId;
 use skrifa::outline::DrawSettings;
 use skrifa::{GlyphId, MetadataProvider};
 
@@ -178,8 +179,24 @@ fn calibrated_edge_range(layout: &TextLayout, transform: &Affine, format: PixelF
         || layout.px_per_pt != 1.0
         || transform.m[..4] != Affine::IDENTITY.m[..4]
         || format != PixelFormat::RGBA8
-        || layout.styles.is_empty()
-        || !layout.styles.iter().all(|style| style.font_family.eq_ignore_ascii_case("Arial") && style.size_pt == 48.0)
+        || layout.glyphs.is_empty()
+        || !layout.styles.iter().all(|style| {
+            effective_horizontal_scale(style) == 1.0
+                && (style.vertical_scale == 1.0 || style.vertical_scale <= 0.0)
+                && style.baseline_shift_pt == 0.0
+                && !style.faux_italic
+                && !style.faux_bold
+        })
+        || !layout.faces.iter().all(|face| {
+            // Synthetic small caps have their own smaller face size. Font aliases and
+            // fallbacks are resolved in the face data, independently of the run's family.
+            face.size_px == 48.0
+                && face.skew_deg == 0.0
+                && !face.embolden
+                && skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index).is_ok_and(|font| {
+                    font.localized_strings(StringId::POSTSCRIPT_NAME).english_or_first().is_some_and(|name| name.chars().eq("ArialMT".chars()))
+                })
+        })
     {
         return None;
     }
