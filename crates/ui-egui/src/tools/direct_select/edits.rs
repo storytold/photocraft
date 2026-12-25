@@ -88,7 +88,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
             && app.ui.direct_selection.anchors.is_empty()
             && expected == Some(anchor_count(app, r))
         {
-            output.edit.response.surrender_focus();
+            // The focus is on the anchor's part, not on the overlay's own id.
+            output.edit.response.ctx.memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
+            });
         }
     }
     if let Some((key, knot, t)) = output.insert
