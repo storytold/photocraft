@@ -194,7 +194,8 @@ pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
-    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, filters_target_a_channel, mask_target_enabled, routed, targeted_channel,
+    channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_target_a_channel, mask_target_enabled,
+    routed, targeted_channel,
 };
 pub use targeting::{invert_region, is_spot_target};
 pub use tone_target::{ToneTarget, resolve_tone_target};
