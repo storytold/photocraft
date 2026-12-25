@@ -1201,28 +1201,45 @@ fn paste_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<
     })
 }
 
+/// Control-client pastes into a type edit that asked the window for the clipboard text (#25938).
+pub(crate) struct ControlPaste {
+    /// The type edit session they paste into.
+    session: String,
+    /// The requests not answered yet.
+    requests: u8,
+    /// The frames left in which a Paste event is a reply: the window answers on the frame after the request, and
+    /// answers nothing when the clipboard holds no text, so a later paste is the user's.
+    frames: u8,
+}
+
 /// A type-edit paste asked the window for the clipboard text: the text it sends back is a control client's paste when
 /// the request was one, which the History Log leaves out (#25938). A paste the user asked for makes the next reply theirs.
 pub(crate) fn note_control_paste_request(app: &mut PhotocraftApp) {
     let client = app.session.control_request || app.automation_input;
-    app.control_paste = app.ui.text_edit.as_ref().filter(|_| client).map(|edit| edit.session.clone());
+    let session = app.ui.text_edit.as_ref().filter(|_| client).map(|edit| edit.session.clone());
+    app.control_paste = session.map(|session| {
+        let earlier = app.control_paste.take().filter(|pending| pending.session == session).map_or(0, |pending| pending.requests);
+        ControlPaste { session, requests: earlier.saturating_add(1), frames: 2 }
+    });
 }
 
-/// Before a pass's input reaches the type edit: whether it carries the window's reply to a control client's paste
-/// ([`PhotocraftApp::control_paste`]), the next Paste event while that edit is open. The user's own paste key, a click
-/// or the window losing focus first, or the edit ending, makes the next paste the user's again.
+/// Before a frame's input reaches the type edit: how many of its Paste events answer a control client's paste
+/// ([`PhotocraftApp::control_paste`]). Only the next two frames' can, while the same edit is open and the window keeps
+/// focus; a frame whose Paste events answer every request, or one with an image paste, ends the wait.
 pub(crate) fn note_control_paste_reply(app: &mut PhotocraftApp, raw: &egui::RawInput) {
-    app.control_paste_reply = false;
-    let Some(session) = app.control_paste.as_ref() else { return };
-    if !raw.focused || app.ui.text_edit.as_ref().is_none_or(|edit| edit.session != *session) {
-        app.control_paste = None;
+    app.control_paste_replies = 0;
+    let Some(mut pending) = app.control_paste.take() else { return };
+    if !raw.focused || app.ui.text_edit.as_ref().is_none_or(|edit| edit.session != pending.session) {
         return;
     }
-    if raw.events.iter().any(|e| matches!(e, egui::Event::Paste(_))) {
-        app.control_paste = None;
-        app.control_paste_reply = true;
-    } else if raw.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. })) {
-        app.control_paste = None;
+    let pastes = raw.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count();
+    let answered = u8::try_from(pastes).unwrap_or(u8::MAX).min(pending.requests);
+    app.control_paste_replies = answered;
+    pending.requests -= answered;
+    pending.frames = pending.frames.saturating_sub(1);
+    let image = raw.events.iter().any(|e| matches!(e, egui::Event::PasteImage(_)));
+    if pending.requests > 0 && pending.frames > 0 && !image {
+        app.control_paste = Some(pending);
     }
 }
 

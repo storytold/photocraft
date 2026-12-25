@@ -173,7 +173,7 @@ impl PhotocraftApp {
             input_queued_for: None,
             automation_input: false,
             control_paste: None,
-            control_paste_reply: false,
+            control_paste_replies: 0,
             programmatic_playback: false,
             control_invoked: false,
             run_depth: 0,

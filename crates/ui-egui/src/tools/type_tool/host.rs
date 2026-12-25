@@ -262,7 +262,10 @@ impl TextEditorHost for LayerHost<'_> {
         // The engine inserts the whole text, its line breaks as `\n`; the caret goes after it.
         let end = range.start + insertion_style::stored_chars(text);
         // The window's reply to a control client's paste is the client's step (#25938).
-        let client = kind == EditKind::Pasted && std::mem::take(&mut self.app.control_paste_reply);
+        let client = kind == EditKind::Pasted && self.app.control_paste_replies > 0;
+        if client {
+            self.app.control_paste_replies -= 1;
+        }
         let was_control = self.app.session.control_request;
         self.app.session.control_request |= client;
         let replaced = insertion_style::replace(self.app, range.start, range.end, text, kind);

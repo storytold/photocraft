@@ -245,43 +245,62 @@ fn a_canvas_click_a_control_client_sends_is_not_logged() {
     assert_eq!(*log.borrow(), "", "the client's click is not logged");
 }
 
-#[test]
-fn a_type_paste_a_control_client_asks_the_window_for_is_not_logged_and_the_users_next_is() {
+type Window = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+
+/// The whole app editing an existing type layer, as [`window`]: its edits are journaled as their own steps, not
+/// folded into the text's creation. The log so far is written and cleared.
+fn type_edit() -> (Window, std::sync::mpsc::Sender<ControlRequest>, Rc<RefCell<String>>, photocraft_doc::LayerId) {
     let (mut h, transport, log) = window();
     let ctx = h.ctx.clone();
-    let layer =
-        photocraft_doc::LayerId(h.state_mut().run("type.create", json!({"text": "Hello", "size": 12, "x": 4, "y": 4})).unwrap()["layer"].as_u64().unwrap());
-    // An existing type layer: its edits are journaled as their own steps, not folded into the text's creation.
+    let created = h.state_mut().run("type.create", json!({"text": "Hello", "size": 12, "x": 4, "y": 4})).unwrap();
+    let layer = photocraft_doc::LayerId(created["layer"].as_u64().unwrap());
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
     h.state_mut().run("layer.select", json!({"layer": layer.0})).unwrap();
     crate::menus::invoke(h.state_mut(), &ctx, "type.editText", json!({})).unwrap();
     h.run_steps(2);
-    let text = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| match &h.state().session.active().unwrap().doc.layer(layer).unwrap().content {
-        photocraft_doc::LayerContent::Text(t) => t.text.clone(),
-        _ => panic!("a type layer"),
-    };
     history_log(h.state_mut());
     log.borrow_mut().clear();
+    (h, transport, log, layer)
+}
 
-    // No clipboard here to read at once: each paste asks the window, whose text arrives on a later pass.
+fn type_text(h: &Window, layer: photocraft_doc::LayerId) -> String {
+    match &h.state().session.active().unwrap().doc.layer(layer).unwrap().content {
+        photocraft_doc::LayerContent::Text(t) => t.text.clone(),
+        _ => panic!("a type layer"),
+    }
+}
+
+/// The window's paste event, `text`: it changes the type, and the History Log after it.
+fn window_pastes(h: &mut Window, layer: photocraft_doc::LayerId, log: &Rc<RefCell<String>>, text: &str) -> String {
+    let before = type_text(h, layer);
+    log.borrow_mut().clear();
+    h.event(egui::Event::Paste(text.into()));
+    h.run_steps(3);
+    assert_ne!(type_text(h, layer), before, "{text} was pasted");
+    assert!(h.state().session.journal.last().is_some_and(|(id, _)| id == "type.edit"), "{text} is journaled: {:?}", h.state().session.journal);
+    history_log(h.state_mut());
+    log.borrow().clone()
+}
+
+#[test]
+fn a_type_paste_a_control_client_asks_the_window_for_is_not_logged_and_the_users_next_is() {
+    let (mut h, transport, log, layer) = type_edit();
+    // No clipboard here to read at once: each paste asks the window, whose text arrives on the next frame.
     let requests = [("ui.menu.invoke", json!({"command": "edit.paste"})), ("ui.key", json!({"key": "V", "command": true}))];
     for (method, params) in requests {
         let reply = crate::lifecycle_tests::answered(&mut h, &transport, method, params);
         assert_eq!(reply["result"]["pending"], true, "{method}: {reply}");
-        let before = text(&h);
-        h.event(egui::Event::Paste("World".into()));
-        h.run_steps(3);
-        assert_ne!(text(&h), before, "{method}: the window's text was pasted");
-        assert!(h.state().session.journal.last().is_some_and(|(id, _)| id == "type.edit"), "{method}: {:?}", h.state().session.journal);
-        history_log(h.state_mut());
-        assert_eq!(*log.borrow(), "", "{method}: the client's paste is not logged");
-
-        let before = text(&h);
-        h.event(egui::Event::Paste("Again".into()));
-        h.run_steps(3);
-        assert_ne!(text(&h), before, "{method}: the user's paste was pasted");
-        history_log(h.state_mut());
-        assert_ne!(*log.borrow(), "", "{method}: the user's own paste after it is logged");
-        log.borrow_mut().clear();
+        assert_eq!(window_pastes(&mut h, layer, &log, "World"), "", "{method}: the client's paste is not logged");
+        assert_ne!(window_pastes(&mut h, layer, &log, "Again"), "", "{method}: the user's own paste after it is logged");
     }
+}
+
+#[test]
+fn a_users_paste_after_a_control_paste_the_window_never_answered_is_logged() {
+    let (mut h, transport, log, layer) = type_edit();
+    let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.menu.invoke", json!({"command": "edit.paste"}));
+    assert_eq!(reply["result"]["pending"], true, "{reply}");
+    // The clipboard held no text: the window sends nothing back.
+    h.run_steps(4);
+    assert_ne!(window_pastes(&mut h, layer, &log, "Later"), "", "the user's later paste is logged");
 }
