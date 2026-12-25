@@ -40,9 +40,9 @@ pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
-pub(crate) use state::is_enabled_after_transform;
 #[cfg(test)]
 use state::translated_menu_label;
+pub(crate) use state::{can_run, is_enabled_after_transform};
 pub use state::{fade_label, is_enabled};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 

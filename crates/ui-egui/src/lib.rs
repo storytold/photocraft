@@ -1835,6 +1835,9 @@ mod view_menu_no_document_tests;
 mod view_pixel_aspect_order_tests;
 
 #[cfg(test)]
+mod view_pixel_aspect_correction_state_tests;
+
+#[cfg(test)]
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
