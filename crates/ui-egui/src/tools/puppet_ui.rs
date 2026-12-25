@@ -412,6 +412,11 @@ fn pin_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, output: &PinWarpOutput) 
         let was = pin.and_then(|i| s.warp.pins().get(i).copied());
         if pin.is_some() || s.solver.mesh().rest_of(at).is_some() {
             select_for_menu(app, pin);
+            // Layers rows a click focused lend their Escape to the canvas, but not once a closed menu gave them the
+            // keyboard back: they let it go here (#31185).
+            if let Some(rows) = app.layers_rows_focus {
+                ui.memory_mut(|memory| memory.surrender_focus(rows));
+            }
             update(app, |s| s.menu = Some(PinMenu { canvas: response.id, pos, at, pin, was }));
         }
     }
@@ -578,6 +583,11 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
         app.distort.puppet = None;
     } else {
         pin_menu(app, ui, &output);
+        // The pins hear Escape only while one of them has the keyboard. Anywhere else the session still has it, before
+        // the document's selection.
+        if crate::distort_ui::take_escape(app, ui.ctx()) {
+            app.distort.puppet = None;
+        }
     }
 }
 
@@ -615,3 +625,6 @@ mod tests;
 
 #[cfg(test)]
 mod context_menu_tests;
+
+#[cfg(test)]
+mod escape_cancels_tests;
