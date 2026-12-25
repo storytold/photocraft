@@ -283,6 +283,12 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
     finish_drag_pressed(app, kind, geometry, mods, Mods::default());
 }
 
+/// A Custom Shape Shift press joins no shape layer that is hidden or has Lock All: the drag makes a
+/// new layer (#33426). Alt, Shift+Alt and a layer locked or hidden only by its group are not measured.
+fn active_shape_locked_or_hidden(app: &PhotocraftApp) -> bool {
+    super::options::selected_shape(&app.session).and_then(|id| app.session.active()?.doc.layer(id)).is_some_and(|layer| layer.locks.all || !layer.visible)
+}
+
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
 /// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
@@ -521,12 +527,6 @@ fn custom_press_path_op(press: Mods) -> Option<&'static str> {
         (false, true) => Some("subtract"),
         _ => None,
     }
-}
-
-/// A Custom Shape Shift press joins no shape layer that is hidden or has Lock All: the drag makes a
-/// new layer (#33426). Alt, Shift+Alt and a layer locked or hidden only by its group are not measured.
-fn active_shape_locked_or_hidden(app: &PhotocraftApp) -> bool {
-    super::options::selected_shape(&app.session).and_then(|id| app.session.active()?.doc.layer(id)).is_some_and(|layer| layer.locks.all || !layer.visible)
 }
 
 fn custom_shape_press_target(app: &PhotocraftApp) -> bool {
