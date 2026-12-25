@@ -844,7 +844,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         .group_order_items(true)
         .tab_context_menu(true)
         .tab_group_item(true)
-        // A line marks the edge a panel docks at, and nothing one that will only float (#28297).
+        // A line marks the edge a panel docks at, a frame and a tinted tab strip the group it joins, and nothing a panel
+        // that will only float (#28297).
         .drop_marks(DropMarks::Lines)
         .native_windows(cfg!(not(target_arch = "wasm32")))
         .overlay_edge_reveals(true);
