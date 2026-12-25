@@ -45,7 +45,7 @@ pub struct RawOpen {
     /// The rating and label its sidecar held when the open read it: Open with unchanged settings
     /// writes the sidecar only when the dialog's marks differ from these.
     pub read_marks: photocraft_io::camera_raw_xmp::Marks,
-    /// The raw file as it was when it joined the dialog: a different one at its path is not moved to the trash.
+    /// The raw file as it was when its open read it: a different one at its path is not moved to the trash.
     pub(super) file: Option<super::sidecar::FileMark>,
     /// Marked for deletion in the dialog: Done moves the file to the system's trash.
     pub trash: bool,
@@ -63,6 +63,26 @@ pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
 /// how the raw is developed.
 pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
     warnings.iter().filter(|w| !w.contains(photocraft_io::raw::DEVELOPED_NOTE)).cloned().collect()
+}
+
+/// Notes which file is at `path`, as an open is about to read it: the dialog's photo is that file's, and one put at the
+/// path while it is read or developed is another. The first note of a path still opening stands.
+pub(crate) fn note_file(app: &mut PhotocraftApp, path: &str) {
+    // Notes of opens that failed.
+    if app.jobs.opens.is_empty() && app.held_opens.is_empty() && app.held_memory_prompts.is_empty() {
+        app.jobs.read_files.clear();
+    }
+    if !app.jobs.read_files.iter().any(|(noted, _)| noted == path) {
+        app.jobs.read_files.push((path.to_string(), super::sidecar::file_mark(path)));
+    }
+}
+
+/// The file at `path` as [`note_file`] saw it, once; as it is now for bytes that came without a note.
+fn noted_file(app: &mut PhotocraftApp, path: &str) -> Option<super::sidecar::FileMark> {
+    match app.jobs.read_files.iter().position(|(noted, _)| noted == path) {
+        Some(at) => app.jobs.read_files.swap_remove(at).1,
+        None => super::sidecar::file_mark(path),
+    }
 }
 
 /// Queues the open-time dialog for the document whose import completed, independent of the
@@ -100,7 +120,7 @@ pub fn queue_open_dialog(
         crop: report.crop,
         marks: report.marks.clone(),
         read_marks: report.marks,
-        file: path.and_then(super::sidecar::file_mark),
+        file: path.and_then(|path| noted_file(app, path)),
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,

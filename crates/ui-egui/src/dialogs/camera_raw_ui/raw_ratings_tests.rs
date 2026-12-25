@@ -444,3 +444,60 @@ fn a_file_not_seen_when_it_was_opened_is_not_moved() {
     assert!(moved.lock().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The settings and marks of the photo that was opened are not written beside the one that took its place, and stay in
+/// the dialog.
+#[test]
+fn no_sidecar_is_written_beside_a_file_that_replaced_the_marked_one() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("replaced-rated", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    app.open_file(&raw_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
+    let put = dir.join("other.tmp");
+    std::fs::write(&put, b"another photograph").unwrap();
+    std::fs::rename(&put, &raw_path).unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(result.is_err() && app.raw.is_some(), "{result:?}");
+    assert_eq!(describe(&app)["photos"][0]["rating"], json!(3));
+    assert!(moved.lock().unwrap().is_empty() && written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A photo that could not be moved is saved instead: the status says both, as an error.
+#[test]
+fn done_says_what_was_saved_and_why_a_file_stayed() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("stayed", None);
+    let ctx = app.ctx().clone();
+    app.services.trash = Some(Box::new(|_: &str| Err("synthetic refusal".to_string())));
+    app.open_file(&raw_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    assert_eq!(written.lock().unwrap().len(), 1);
+    assert!(app.ui.status_error && app.ui.status.contains("IMG_0100.xmp") && app.ui.status.contains("synthetic refusal"), "{}", app.ui.status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The photo is the file that was read: one put at its path before the develop joined the dialog is not moved for it.
+#[test]
+fn a_file_put_there_while_the_raw_was_opening_is_not_moved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("while-opening", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    std::fs::write(&raw_path, &dng).unwrap();
+    note_file(&mut app, &raw_path);
+    let put = dir.join("other.tmp");
+    std::fs::write(&put, b"another photograph").unwrap();
+    std::fs::rename(&put, &raw_path).unwrap();
+    app.open_file(&raw_path, &dng).unwrap();
+    assert!(app.jobs.read_files.is_empty(), "the note is used once");
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!(r["notTrashed"], json!(["IMG_0100.cr2"]), "{r}");
+    assert!(moved.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&raw_path).unwrap(), b"another photograph");
+    let _ = std::fs::remove_dir_all(&dir);
+}
