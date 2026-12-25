@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Exercise Linux staging and both Flatpak manifests without building Rust or an AppImage.
-# Needs the normal Linux packaging tools, Python 3 and PyYAML (packaging-lint installs them).
+# Exercise web packaging, Linux staging and both Flatpak manifests without building Rust or an AppImage.
+# Needs the normal Linux packaging tools, zip, Python 3 and PyYAML (packaging-lint installs them).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 python3 - "$ROOT" <<'PY'
@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 import yaml
 
@@ -74,6 +75,25 @@ verify_appimagetool_override() { return 1; }
     for key in ("CROSS_TARGET", "CROSS_COMPILE", "EMULATOR", "APPIMAGETOOL", "CRAFT_FONTS_DIR"):
         env.pop(key, None)
     env.update(CARGO_TARGET_DIR=str(target), DIST=str(temp / "dist"), CROSS_ARCH="x86_64", PHOTOCRAFT_BUILD_DATE="2026-01-01")
+    # #15664: the last field is a font in short rows and a licence in long rows.
+    for path in ("web/index.html", "web/app_bg.wasm", "web/app.js", "web-boot/index.html"):
+        output = fixture / "dist" / path
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.touch()
+    fonts = fixture / "fonts"
+    fonts.mkdir()
+    for name in ("short.ttf", "long.ttf", "license.txt"):
+        (fonts / name).write_text(name)
+    rows = ("Short | Regular | fonts/short.ttf", "Long | Regular | fonts/long.ttf | OFL | Example | fonts/license.txt")
+    for ending in ("\n", "\r\n"):
+        (fonts / "manifest.txt").write_bytes((ending.join(rows) + ending).encode())
+        run(["bash", "packaging/web/package.sh", "--skip-build"], fixture, dict(env, PHOTOCRAFT_WEB_FONTS_DIR=str(fixture)))
+        archive, = (temp / "dist").glob("photocraft-web-*.zip")
+        with zipfile.ZipFile(archive) as site:
+            for path in fonts.iterdir():
+                assert site.read(f"{archive.stem}/fonts/{path.name}") == path.read_bytes(), path
+    print("PASS: web package includes served fonts and licences with LF and CRLF (#15664)")
+
     package = ["bash", "packaging/linux/package.sh", "--skip-build", "--formats"]
     run([*package, "tar appimage"], fixture, env)
     assert_docs(target / "linux-package/root/usr/share/doc/photocraft")
