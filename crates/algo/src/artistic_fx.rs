@@ -574,8 +574,9 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
     }
     let mut win = Win { r, w, h, c: src.data.chunks_exact(n).map(|px| rgb(rgba(ctx, px))).collect() };
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
+    let cover = glow_cover(effects, src, r, ctx);
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, ctx);
+        apply(&e, &mut win, ctx, cover.as_deref());
     }
     finish(&win, src, out, ctx)
 }
@@ -602,8 +603,10 @@ impl Prepared {
         let r = src.rect;
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut win = Win { r, w, h, c: src.data.chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect() };
-        for e in effects.get(..last).unwrap_or_default() {
-            apply(e, &mut win, ctx);
+        let before = effects.get(..last).unwrap_or_default();
+        let cover = glow_cover(before, src, r, ctx);
+        for e in before {
+            apply(e, &mut win, ctx, cover.as_deref());
         }
         let traced = cutout::trace(&win.c, r, &cutout_settings(effects.get(last)?));
         Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
@@ -617,8 +620,9 @@ impl Prepared {
             return src.crop(out);
         }
         let mut win = Win { r, w, h, c: self.traced.render(r) };
+        let cover = glow_cover(&self.rest, src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, ctx);
+            apply(e, &mut win, ctx, cover.as_deref());
         }
         finish(&win, src, out, ctx)
     }
@@ -641,11 +645,24 @@ fn finish(win: &Win, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     res
 }
 
-/// Applies one gallery effect to the working window in place. Each category handles its own
-/// filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) {
-    let handled =
-        apply_artistic(e, win) || apply_brush_strokes(e, win) || apply_distort(e, win) || apply_sketch(e, win, ctx) || apply_stylize_texture(e, win, ctx);
+/// The alpha of the pixels in `r`, which Diffuse Glow needs: the colour stored in a transparent pixel must not glow into the
+/// others. `None` if there is no such effect or everything is opaque.
+fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Option<Vec<f32>> {
+    if !ctx.alpha || effects.iter().all(|e| e.filter != F::DiffuseGlow) {
+        return None;
+    }
+    let cover: Vec<f32> = (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| src.get(x, y, src.ch - 1).clamp(0.0, 1.0))).collect();
+    cover.iter().any(|a| *a < 1.0).then_some(cover)
+}
+
+/// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
+/// handles its own filters and reports whether the effect was one of them.
+fn apply(e: &GalleryEffect, win: &mut Win, ctx: &Ctx, cover: Option<&[f32]>) {
+    let handled = apply_artistic(e, win)
+        || apply_brush_strokes(e, win)
+        || apply_distort(e, win, cover)
+        || apply_sketch(e, win, ctx)
+        || apply_stylize_texture(e, win, ctx);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
 
@@ -974,6 +991,16 @@ fn glow_share(tone: f32, amount: f32, clear: f32) -> f32 {
     clamp01((tone * amount.max(1.0).powf(1.46) - full) / width + 1.0) * amount.min(1.0)
 }
 
+/// Blurs `plane` with each pixel counted as much as its `cover`, if there is one.
+fn blur_covered(plane: &mut [f32], cover: Option<&[f32]>, (w, h): (usize, usize), sigma: f32) {
+    let Some(cover) = cover else { return blur1(plane, w, h, sigma) };
+    plane.iter_mut().zip(cover).for_each(|(v, a)| *v *= a);
+    blur1(plane, w, h, sigma);
+    let mut weight = cover.to_vec();
+    blur1(&mut weight, w, h, sigma);
+    plane.iter_mut().zip(weight).for_each(|(v, a)| *v = if a > 1e-6 { *v / a } else { 0.0 });
+}
+
 /// Ocean Ripple's noise amplitude and its drift, in pixels per axis. Both grow much faster than
 /// Ripple Magnitude: low values only bend the picture, high values tear it apart.
 fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
@@ -981,7 +1008,7 @@ fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
 }
 
 /// Distort filters.
-fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let bg = rgb(e.background);
@@ -991,11 +1018,11 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
             let tone: Vec<f32> = win.c.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
             // The glow around light areas (#28660).
             let mut spread = tone.clone();
-            blur1(&mut spread, w, h, GLOW_SOFTNESS);
+            blur_covered(&mut spread, cover, (w, h), GLOW_SOFTNESS);
             for v in &mut spread {
                 *v = glow_share(*v, amount, clear);
             }
-            blur1(&mut spread, w, h, glow_spread(amount));
+            blur_covered(&mut spread, cover, (w, h), glow_spread(amount));
             // The grain is even noise on the share, one pixel fine (#28679).
             let grain = g("graininess") / 40.0;
             for i in 0..win.c.len() {

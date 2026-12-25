@@ -124,6 +124,27 @@ fn the_result_does_not_depend_on_the_tiles() {
     assert!(whole.iter().zip(&tiled).all(|(a, b)| (a[0] - b[0]).abs() <= 1.0));
 }
 
+/// Black on the left of a layer whose right half has `hidden` as its colour with an alpha of `cover`.
+fn beside(hidden: f32, cover: f32) -> Vec<[f32; 4]> {
+    let mut s = Surface::new(photocraft_color::PixelFormat::RGBA8);
+    s.fill_rect(BOUNDS, &[0.0, 0.0, 0.0, 1.0]);
+    let right: Vec<f32> = [hidden, hidden, hidden, cover].repeat(128 * SIDE as usize);
+    s.write_region(Rect::new(128, 0, SIDE, SIDE), &right);
+    let mut e = GalleryEffect::new(GalleryFilter::DiffuseGlow);
+    e.set("graininess", 0.0);
+    e.background = WHITE;
+    let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, BOUNDS, BOUNDS, None, 256, Some(BOUNDS)).read_region(BOUNDS);
+    out.as_chunks::<4>().0.iter().map(|p| p.map(|v| (v * 255.0).round())).collect()
+}
+
+#[test]
+fn hidden_colours_do_not_glow() {
+    let black = |pixels: &[[f32; 4]]| average(pixels, |x, _| x < 128)[0];
+    assert_eq!(black(&beside(1.0, 0.0)), 0.0, "white that is fully transparent");
+    let (faint, full) = (black(&beside(1.0, 0.2)), black(&beside(1.0, 1.0)));
+    assert!(0.0 < faint && faint < full, "white glows by how much of it shows: {faint} and {full}");
+}
+
 #[test]
 fn the_grain_is_even_noise_around_the_glow() {
     for (graininess, mean, brightest) in [(6.0, 9.0, 38.0), (10.0, 15.0, 63.0)] {
