@@ -36,6 +36,11 @@ pub struct Prompt {
     /// `auto` came from a control client (`saveAll`): its Saves are judged as automation.
     auto_control: bool,
     transform_save: Option<JobId>,
+    /// The Free Transform box (its id) that was open in the active document when the prompt came up,
+    /// which may show another document: Cancel goes back to the box while it is open.
+    left_box: Option<u64>,
+    /// `left_box` couldn't be applied when its document was left: it stays open.
+    box_refused: bool,
 }
 
 fn index_of(app: &PhotocraftApp, id: DocId) -> Option<usize> {
@@ -181,6 +186,9 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         log::warn!("quitting a window that lost its GPU device before its unsaved work could be saved for recovery");
         return false;
     }
+    // A prompt that replaces this one (quitting over a pending close) may have left the box already.
+    let open_box = app.ui.transform.as_ref().filter(|_| crate::transform_tool::transform_document(app) == app.active_doc_id().ok());
+    let left_box = open_box.map(|t| t.id).or_else(|| app.discard.as_ref().and_then(|p| p.left_box));
     let prompt = Prompt {
         id: id.to_string(),
         params: params.clone(),
@@ -192,6 +200,8 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         auto_answered: None,
         auto_control: false,
         transform_save: None,
+        left_box,
+        box_refused: false,
     };
     match &app.discard {
         None => ask(app, prompt),
@@ -209,11 +219,35 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
 
 /// Puts up `prompt`. One over several documents shows the document it asks about first; each
 /// later one is shown as it comes up (see [`advance`]).
-fn ask(app: &mut PhotocraftApp, prompt: Prompt) {
+fn ask(app: &mut PhotocraftApp, mut prompt: Prompt) {
+    contents_first(app, &mut prompt);
     if !matches!(reach(&prompt.id), Some(Reach::Target)) {
         show_tab(app, prompt.docs.first().copied());
     }
     app.discard = Some(prompt);
+}
+
+/// Asks about the unsaved Edit Contents documents of the document at the front before that one,
+/// the innermost first: Save puts them into its smart object, which is no longer there to take
+/// them once the document was saved and closed. One the prompt did not cover yet (saving its own
+/// contents changed it) is asked about afresh.
+fn contents_first(app: &PhotocraftApp, prompt: &mut Prompt) {
+    let kept = match reach(&prompt.id) {
+        Some(Reach::All) => None,
+        Some(Reach::AllButTarget) => prompt.target,
+        Some(Reach::Target) | None => return,
+    };
+    let holder = |doc: DocId| app.session.smart_links.iter().find(|l| l.child == doc).map(|l| l.parent);
+    while let Some(&front) = prompt.docs.first() {
+        let mut unsaved = app.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.doc.id);
+        let contents = unsaved.find(|&doc| Some(doc) != kept && std::iter::successors(holder(doc), |&d| holder(d)).any(|d| d == front));
+        let Some(contents) = contents else { return };
+        if !prompt.docs.contains(&contents) {
+            (prompt.auto, prompt.auto_answered, prompt.auto_control) = (None, None, false);
+        }
+        prompt.docs.retain(|&doc| doc != contents);
+        prompt.docs.insert(0, contents);
+    }
 }
 
 /// Makes `doc` the active tab, if it is still open.
@@ -253,7 +287,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(p) = app.discard.as_mut() else { return };
     let original_active = p.original_active;
     let answered = (!p.docs.is_empty()).then(|| p.docs.remove(0));
-    let (next, one_by_one) = (p.docs.first().copied(), !matches!(reach(&p.id), Some(Reach::Target)));
+    let (mut next, one_by_one) = (p.docs.first().copied(), !matches!(reach(&p.id), Some(Reach::Target)));
     // Close All, Close Others and quitting close each document once it is answered, as Photoshop
     // does, and show the next one asked about: otherwise the tab just answered stays up and it
     // looks like it is being asked about again (#2547). Cancel then keeps only the unanswered ones.
@@ -263,6 +297,11 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
         {
             app.ui.status = e;
             app.ui.status_error = true;
+        }
+        if let Some(mut p) = app.discard.take() {
+            contents_first(app, &mut p);
+            next = p.docs.first().copied();
+            app.discard = Some(p);
         }
         show_tab(app, next);
     }
@@ -281,11 +320,11 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
             .map(|d| d.doc.id)
             .collect();
         if !rest.is_empty() {
-            show_tab(app, rest.first().copied());
-            if let Some(p) = app.discard.as_mut() {
+            if let Some(mut p) = app.discard.take() {
                 p.docs = rest;
                 // Apply to All covered the documents asked about; these are asked about afresh.
                 (p.auto, p.auto_answered, p.auto_control) = (None, None, false);
+                ask(app, p);
             }
             return;
         }
@@ -355,6 +394,27 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: 
         Err(e) if e == crate::file_dialog::CANCELLED => Ok(false),
         Err(e) => Err(couldnt_save(e)),
     }
+}
+
+/// Whether the open transform box is the one whose document the prompt left.
+fn left_box_open(app: &PhotocraftApp) -> bool {
+    let left = app.discard.as_ref().and_then(|prompt| prompt.left_box);
+    left.is_some() && left == app.ui.transform.as_ref().map(|t| t.id)
+}
+
+/// Keeps the open transform box, whose commit was refused with its document left, while a prompt is
+/// up: the prompt switched documents, not the user, who may still cancel. False when it didn't.
+pub(crate) fn keep_refused_box(app: &mut PhotocraftApp) -> bool {
+    let left = left_box_open(app);
+    if let Some(prompt) = app.discard.as_mut().filter(|_| left) {
+        prompt.box_refused = true;
+    }
+    left
+}
+
+/// Whether the open transform box is one the prompt keeps (see [`keep_refused_box`]).
+pub(crate) fn keeps_open_box(app: &PhotocraftApp) -> bool {
+    left_box_open(app) && app.discard.as_ref().is_some_and(|prompt| prompt.box_refused)
 }
 
 pub(crate) fn waiting_for_transform(app: &PhotocraftApp) -> bool {
@@ -529,7 +589,13 @@ fn apply_to_rest(app: &mut PhotocraftApp, doc: DocId, answer: Answer, from_contr
 /// File › Save (see [`authorize_save`]); the prompt stays up.
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> photocraft_engine::Result<()> {
     match answer {
-        Answer::Cancel => app.discard = None,
+        Answer::Cancel => {
+            // Also while its commit still runs: one refused later keeps the box only in the active document.
+            if left_box_open(app) {
+                show_tab(app, crate::transform_tool::transform_document(app));
+            }
+            app.discard = None;
+        }
         Answer::Discard => advance(app, ctx),
         Answer::Save => {
             authorize_save(app, from_control)?;
