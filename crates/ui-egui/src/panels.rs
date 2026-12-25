@@ -34,9 +34,9 @@ pub mod brush_sections;
 mod brush_settings;
 mod brush_settings_events;
 #[cfg(test)]
-mod brush_settings_tooltips_tests;
-#[cfg(test)]
 mod brush_settings_preview_without_pen_tests;
+#[cfg(test)]
+mod brush_settings_tooltips_tests;
 #[cfg(test)]
 mod canvas_preview_keys_tests;
 pub mod channels_panel;
@@ -322,9 +322,9 @@ mod properties_transform_session_edit_tests;
 mod history_panel_select_tests;
 
 #[cfg(test)]
-mod layers_drop_above_background_tests;
-#[cfg(test)]
 mod layers_alt_drag_only_layer_tests;
+#[cfg(test)]
+mod layers_drop_above_background_tests;
 #[cfg(test)]
 mod layers_empty_group_drop_tests;
 #[cfg(test)]
