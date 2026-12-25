@@ -830,10 +830,24 @@ fn checked_ink_rect(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>
 /// How many pixel columns the ink of `layout` reaches over, 0 without ink: as wide as the bounds of the
 /// rendered layer, or a pixel more where its edge is too faint to draw. `None` for ink without a finite size.
 pub(crate) fn ink_width(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Option<f64> {
-    let mut b = Bounds::default();
-    draw(layout, &Xform(transform.m), &mut b, None, warp, &[]);
-    let Some([x0, _, x1, _]) = b.rect else { return Some(0.0) };
+    let Some([x0, _, x1, _]) = drawn_bounds(layout, transform, warp) else { return Some(0.0) };
     Some(x1.ceil() - x0.floor()).filter(|w| w.is_finite())
+}
+
+/// The box around what `layout` draws through `transform`, `None` when it draws nothing. Fully
+/// transparent text is not drawn ([`visible_color_passes`]), so it does not count.
+pub(crate) fn drawn_bounds(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Option<[f64; 4]> {
+    let shown = |style: u32| layout.styles.get(style as usize).is_some_and(|s| s.color.alpha.is_finite() && s.color.alpha > 0.0);
+    let mut b = Bounds::default();
+    if layout.glyphs.iter().all(|g| shown(g.style)) && layout.decorations.iter().all(|d| shown(d.style)) {
+        draw(layout, &Xform(transform.m), &mut b, None, warp, &[]);
+    } else {
+        let mut visible = layout.clone();
+        visible.glyphs.retain(|g| shown(g.style));
+        visible.decorations.retain(|d| shown(d.style));
+        draw(&visible, &Xform(transform.m), &mut b, None, warp, &[]);
+    }
+    b.rect
 }
 
 /// Rasterizes `layout` through `transform` (text space → document pixels). The result always
@@ -963,6 +977,10 @@ pub(crate) fn rasterize_passes(
     Ok(Rendered { surface, rect })
 }
 
+/// Less coverage than this is rounding left by the running sums of [`Coverage::finish`], not ink. A float
+/// pixel would keep it and count towards the layer's bounds.
+const COVERAGE_NOISE: f32 = 1e-5;
+
 /// Composites one colour's coverage, covering `sub` of a `width`-pixel-wide premultiplied
 /// accumulator, after [`shape_antialias_coverage`]. A pixel's maths reads and writes only its own
 /// slots, so the rows are done in any order — one per thread — for exactly the same bytes.
@@ -980,6 +998,9 @@ fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usiz
         }
         let Some(acc) = acc.get_mut(x0..x1) else { return };
         for (cv, px) in cov.iter().zip(acc.chunks_exact_mut(stride)) {
+            if *cv < COVERAGE_NOISE {
+                continue;
+            }
             let cv = shape_antialias_coverage(*cv, antialias);
             let s = cv * a;
             if s <= 0.0 {
@@ -1004,12 +1025,12 @@ fn unpremultiply(acc: &mut [f32], width: usize, n: usize, stride: usize, sample:
     let faintest = match sample {
         SampleType::U8 => 0.5 / 255.0,
         SampleType::U16 => 0.5 / 65535.0,
-        // Rounding left by the coverage sums, which float pixels would keep.
-        SampleType::F32 => 1e-5,
+        // Float pixels hold any alpha, and a colour bright enough to show through it.
+        SampleType::F32 => 0.0,
     };
     let one = |px: &mut [f32]| {
         let a = px[n];
-        if a < faintest {
+        if a <= 0.0 || a < faintest {
             px.fill(0.0);
         } else {
             for v in &mut px[..n] {

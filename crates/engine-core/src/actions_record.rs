@@ -296,11 +296,11 @@ pub(crate) fn fold_keystroke(s: &mut Session, id: &str, params: &Value, previous
     if last != "type.create" || obj.contains_key("layer") {
         return Keystroke::None;
     }
-    let Some(lo) = lp.as_object_mut() else { return Keystroke::None };
     // Typing keeps the size a fit chose; replaying the creation with the new text would choose another.
-    if crate::type_cmds::fit::KEYS.iter().any(|key| lo.contains_key(*key)) {
+    if crate::type_cmds::fit::is_asked(lp) {
         return Keystroke::None;
     }
+    let Some(lo) = lp.as_object_mut() else { return Keystroke::None };
     lo.insert("text".into(), Value::String(text));
     let at = s.journal.len().saturating_sub(1);
     if let Some(st) = s.active_mut() {

@@ -172,4 +172,61 @@ fn typing_after_a_fit_is_a_step_of_its_own() {
     let (last, before) = (&s.journal[s.journal.len() - 1], &s.journal[s.journal.len() - 2]);
     assert_eq!((last.0.as_str(), before.0.as_str()), ("type.edit", "type.create"));
     assert_eq!(before.1["text"], "Ada");
+
+    // Without a fit the text still folds into the step that made the layer.
+    s.execute("type.create", json!({"text": "Ada", "x": 40, "y": 300, "fitBox": false, "fitWidth": null})).unwrap();
+    s.execute("type.edit", json!({"replace": {"start": 3, "end": 3, "text": " Lovelace"}, "coalesce": "typing again"})).unwrap();
+    let last = &s.journal[s.journal.len() - 1];
+    assert_eq!((last.0.as_str(), &last.1["text"]), ("type.create", &json!("Ada Lovelace")));
+}
+
+/// Letters or lines moved out of the box do not fit it, however small; accents and side bearings are no reason to refuse.
+#[test]
+fn a_box_holds_the_letters_where_they_are_drawn() {
+    let mut s = session();
+    let mut fits = |style: Value| {
+        let mut params = json!({"text": "Ågj", "box": [20, 20, 500, 100], "fitBox": true, "maxSize": 12, "minSize": 12});
+        params.as_object_mut().unwrap().extend(style.as_object().unwrap().clone());
+        s.execute("type.create", params).unwrap()["fit"]["fits"].clone()
+    };
+    for style in [
+        json!({"baselineShift": -200}),
+        json!({"baselineShift": 200}),
+        json!({"verticalScale": 1000}),
+        json!({"startIndent": -1000}),
+        json!({"startIndent": 1000}),
+    ] {
+        assert_eq!(fits(style.clone()), false, "{style}");
+    }
+    for style in [json!({}), json!({"italic": true, "align": "right"}), json!({"orientation": "vertical"}), json!({"align": "justifyAll"})] {
+        assert_eq!(fits(style.clone()), true, "{style}");
+    }
+}
+
+#[test]
+fn transparent_text_has_no_width_to_fit() {
+    let mut s = session();
+    let made = s.execute("type.create", json!({"text": LONG, "x": 20, "y": 200, "color": [1, 0, 0, 0], "fitWidth": 5, "maxSize": 40})).unwrap();
+    assert_eq!(made["fit"], json!({"size": 40.0, "width": 0, "fits": true}));
+}
+
+/// A float colour can be bright enough to show through almost no alpha.
+#[test]
+fn bright_float_text_with_very_little_alpha_is_drawn() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 200, "depth": 32})).unwrap();
+    let made = s.execute("type.create", json!({"text": "A", "x": 40, "y": 150, "size": 60, "color": [1e6, 0, 0, 5e-6]})).unwrap();
+    assert!(width(&made) > 20, "{made}");
+}
+
+/// The layer shows its points at half size, so 800 pt as shown would need 1600 pt.
+#[test]
+fn limits_a_scaled_layer_cannot_show_are_refused() {
+    let mut s = session();
+    s.execute("type.create", json!({"text": "A", "x": 40, "y": 200, "size": 20})).unwrap();
+    s.execute("edit.transform", json!({"scaleX": 50, "scaleY": 50})).unwrap();
+    let steps = undo_steps(&s);
+    let error = s.execute("type.setStyle", json!({"metricsAsShown": true, "minSize": 800, "maxSize": 1000, "fitWidth": 5000})).unwrap_err().to_string();
+    assert!(error.contains("50 %"), "{error}");
+    assert_eq!(undo_steps(&s), steps);
 }

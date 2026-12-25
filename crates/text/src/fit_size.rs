@@ -4,6 +4,7 @@
 //! a size of its own so that each one spans the box.
 
 use photocraft_doc::{TextLayer, text::TextShape};
+use photocraft_geom::Affine;
 
 use crate::{TextEngine, render};
 
@@ -12,7 +13,8 @@ use crate::{TextEngine, render};
 pub enum FitTo {
     /// The drawn letters are at most this wide, in whole document pixels as the layer's bounds count them.
     Width(f32),
-    /// Every line is inside the layer's text box, descenders included, and no word is broken.
+    /// Every line is inside the layer's text box, descenders included, and no word is broken. Letters
+    /// drawn away from their line (baseline shift, vertical scale) have to be inside as well.
     Box,
 }
 
@@ -28,6 +30,9 @@ pub struct FitSize {
 const STEPS_PER_PT: f32 = 100.0;
 /// How far a line may reach past its box and still fit (px): rounding, not a visible overhang.
 const BOX_EPS: f32 = 0.05;
+/// How far letters may reach past the sides of the box their lines start from, as a share of the type size:
+/// accents, italics and side bearings do so at every size.
+const OVERHANG: f32 = 0.35;
 
 impl TextEngine {
     /// The largest size from `min` to `max` (pt) at which all of `layer`'s text, set in that one
@@ -74,9 +79,17 @@ impl TextEngine {
                 if laid.breaks_word || laid.overflows(&layer.text) {
                     return false;
                 }
-                let Some([x0, y0, x1, y1]) = laid.bounds() else { return true };
-                // Lines stack down from the box's top, columns left from its right edge.
-                if laid.vertical { x0 >= x - BOX_EPS && y1 - y0 <= height + BOX_EPS } else { y1 <= y + height + BOX_EPS && x1 - x0 <= width + BOX_EPS }
+                let Some([x0, _, x1, y1]) = laid.bounds() else { return true };
+                let (right, bottom) = (x + width, y + height);
+                if x0 < x - BOX_EPS || x1 > right + BOX_EPS || y1 > bottom + BOX_EPS {
+                    return false;
+                }
+                let Some(ink) = render::drawn_bounds(&laid, &Affine::IDENTITY, None) else { return true };
+                let [x0, y0, x1, y1] = ink.map(|v| v as f32);
+                let over = OVERHANG * layer.size_pt * laid.px_per_pt;
+                // Lines stack down from the box's top, columns left from its right edge: nothing passes the far side.
+                let (left, below) = if laid.vertical { (BOX_EPS, over) } else { (over, BOX_EPS) };
+                x0 >= x - left && x1 <= right + over && y0 >= y - over && y1 <= bottom + below
             }
         }
     }

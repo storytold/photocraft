@@ -6,8 +6,6 @@ use serde_json::{Value, json};
 
 use super::{TYPE_SIZE_MAX_PT, TYPE_SIZE_MIN_PT, style_range, type_size_in_range};
 
-/// The parameters that ask for a fit.
-pub(crate) const KEYS: [&str; 2] = ["fitWidth", "fitBox"];
 /// `minSize` when it is left out, unless `maxSize` is smaller.
 const DEFAULT_MIN_PT: f64 = 1.0;
 
@@ -63,6 +61,11 @@ pub(super) fn parse(p: &Value) -> Result<Option<Fit>, String> {
     Ok(Some(Fit { to, min, max, as_shown: p.get("metricsAsShown").and_then(Value::as_bool) == Some(true) }))
 }
 
+/// Whether a command with the parameters `p` chose its size by a fit.
+pub(crate) fn is_asked(p: &Value) -> bool {
+    parse(p).is_ok_and(|fit| fit.is_some())
+}
+
 impl Fit {
     /// Sets all of `t`'s text in the size chosen. Refused for text of the wrong kind.
     pub(super) fn apply(&self, t: &mut TextLayer, dpi: f32) -> Result<Fitted, String> {
@@ -79,9 +82,18 @@ impl Fit {
             (_, TextShape::Path { .. } | TextShape::Area { .. }) => return Err("text on or in a path cannot be fitted".into()),
         }
         let scale = if self.as_shown { f64::from(t.shown_scale()) } else { 1.0 };
-        let stored = |size: f64| (size / scale).clamp(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT) as f32;
+        let (min, max) = (self.min / scale, self.max / scale);
+        if min > TYPE_SIZE_MAX_PT || max < TYPE_SIZE_MIN_PT {
+            return Err(format!(
+                "no size from {} to {} pt as shown is possible on this layer: its transform shows {TYPE_SIZE_MIN_PT} to {TYPE_SIZE_MAX_PT} pt at {} %",
+                self.min,
+                self.max,
+                (scale * 1e4).round() / 1e2
+            ));
+        }
+        let stored = |size: f64| size.clamp(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT) as f32;
         let FitSize { size_pt, fits } =
-            photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).largest_size(t, dpi, self.to, stored(self.min), stored(self.max));
+            photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).largest_size(t, dpi, self.to, stored(min), stored(max));
         style_range(t, 0, t.text.len(), &|style| style.size_pt = size_pt);
         // Without the binary noise of the stored `f32`.
         let size = (f64::from(size_pt) * scale * 1e3).round() / 1e3;
