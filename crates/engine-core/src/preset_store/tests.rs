@@ -142,6 +142,9 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
     let mut saved = crate::session();
     saved.attach_preset_store(open(Box::new(mem.clone())));
     Arc::make_mut(&mut *saved.tools.presets).extend([first, second, third].map(|group| sampled("D", group, tip8(2, 2, 1))));
+    let default = &mut Arc::make_mut(&mut *saved.tools.presets)[0];
+    default.brush.spacing = 0.9;
+    default.builtin = false;
     saved.brush_presets_changed();
     saved.sync_preset_store();
 
@@ -149,7 +152,16 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
     Arc::make_mut(&mut *live.tools.presets).push(sampled("D", "", tip8(2, 2, 2)));
     Arc::make_mut(&mut *live.tools.presets).push(sampled("D", first, tip8(2, 2, 3)));
     live.tools.current_preset = Some("D".into());
+    let builtin = live.tools.presets[0].name.clone();
+    let mut on_default = crate::session();
+    on_default.tools.current_preset = Some(builtin.clone());
+    on_default.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(on_default.tools.current_preset.as_ref(), Some(&builtin), "its saved version took the default brush's place");
+    live.tools.tool_presets = vec![("Eraser".into(), "D".into(), 1), ("Pencil".into(), builtin.clone(), 0)];
+    live.tools.followed_presets = vec![crate::FollowedPreset { noted: ("D".into(), 0), now: Some(("D".into(), 0)) }];
     live.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(live.tools.tool_presets, [("Eraser".into(), "D".into(), 4), ("Pencil".into(), builtin, 0)], "the other tools' presets");
+    assert_eq!(live.tools.followed_presets[0].now, Some(("D".into(), 3)), "a recent brush");
     assert_eq!(live.tools.remembered_preset_entry(), Some((Some(String::new()), 0)));
     let groups: Vec<_> = live.tools.presets.iter().filter(|p| p.name == "D").map(|p| p.group.as_str()).collect();
     assert_eq!(groups, [first, second, third, "", first]);

@@ -211,6 +211,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
         "newChannel" => {
             let before = view_before_step(s);
             let i = s.edit("Calculations", |doc, _| {
+                super::limit::admit_channel(doc)?;
                 let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
                 let area = doc.bounds();
                 let fmt = channel_format(doc);

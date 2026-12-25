@@ -438,6 +438,16 @@ pub(crate) fn commit_before_locking(app: &mut PhotocraftApp, targets: &[u64]) {
     commit_ending(app, true);
 }
 
+/// Whether committing the open edit turns its text into a selection or ink and deletes its layer: a Type Mask, and new
+/// text in the modes that keep no type layer (#12041, #17919).
+pub(crate) fn commit_removes_layer(app: &PhotocraftApp) -> bool {
+    let (Some(ed), Some(st)) = (app.ui.text_edit.as_ref(), app.session.active()) else { return false };
+    let layer = LayerId(ed.layer);
+    let Some(text) = text_layer(&st.doc, layer).filter(|text| !text.text.trim().is_empty()) else { return ed.mask };
+    ed.mask
+        || ed.created && (photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text) || photocraft_engine::type_cmds::commits_as_ink_fill(st, layer))
+}
+
 /// End the match selection Find and Replace Text showed on the canvas. Showing a match is a view of it, not an
 /// edit the user ends, so an unchanged selection records no state; the window's replacements are its own
 /// "Find Replace" state (#14667).
@@ -830,13 +840,16 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// session's own commands (its coalesce key) and the History steps (Undo / Redo, Step Backward /
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
 /// themselves, keep it open; ending it first would spend one of their steps. So do the commands
-/// that leave the document alone (queries, the tool colours). A mask with text keeps
-/// today's behaviour.
+/// that leave the document alone (queries, the tool colours) and Save and Load Default Type Styles,
+/// which record no step (#27923). A mask with text keeps today's behaviour. The command also learns
+/// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
-    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
+    let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
+    app.session.type_mask_layer = mask.filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home))).map(|ed| LayerId(ed.layer));
+    let Some(ed) = mask else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || DEFAULT_TYPE_STYLES.contains(&id) {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -845,6 +858,9 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
         commit_ending(app, false);
     }
 }
+
+/// Type › Save and Load Default Type Styles: a text edit stays open through them.
+const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.saveDefaultTypeStyles", "type.loadDefaultTypeStyles"];
 
 /// Commands that don't change the document: the engine's queries (`type.info`, `command.list`,
 /// every `.list`, `.get` and `.info` reader and the few others named here) and the colour commands

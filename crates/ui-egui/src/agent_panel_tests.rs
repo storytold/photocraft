@@ -26,7 +26,7 @@ fn launched(switch: AgentSwitch, dir: &std::path::Path, saved: Option<Value>) ->
             crate::panel_docking::load_at_launch(&mut app, saved);
         }
         app.services.agent_switch = Some(switch);
-        app.services.agent_link = Some(AgentLink::new(Some(dir), "PhotoCraft test"));
+        app.services.agent_link = Some(AgentLink::new(Some(dir), "PhotoCraft test").jobs(std::sync::Arc::new(craft::host::InlineJobs)));
         app.services.agent_automation = Some(Box::new(|_: &AgentSettings| (crate::AutomationServices::default(), None)));
         // The tools are never reached here: no request is sent.
         app.services.agent_tools = Some(crate::AgentToolsService { serve: Box::new(|_, _| {}), instructions: "" });

@@ -625,7 +625,7 @@ fn near_outline(path: &Path, at: [f64; 2], tol: f64) -> bool {
 
 /// How far a Path Selection drag from `start` to `end` moves its path: whole pixels. `None` for
 /// a click (under half a pixel of travel), which picks a shape layer instead.
-fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
+pub(super) fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
     snapped_offset(start, end, [0.0; 2])
 }
 
@@ -871,6 +871,8 @@ pub(crate) struct PathSelectionDrag {
     pub owner: Option<super::VectorOwner>,
     /// How far View › Snap To pulls the path at `last`, added to the pointer's travel (#19817).
     pub snap: [f64; 2],
+    /// Whether a shape tool lent Path Selection for this press (⌘/Ctrl held, #25464).
+    lent: bool,
 }
 
 impl PathSelectionDrag {
@@ -910,6 +912,23 @@ impl PathSelectionTool {
         if let Some(d) = &mut self.drag {
             d.on_selected = yes;
         }
+    }
+
+    /// Marks the drag as one a shape tool lent Path Selection for. The Vector family's `drain` calls it on the press.
+    pub(super) fn lend_drag(&mut self) {
+        if let Some(d) = &mut self.drag {
+            d.lent = true;
+        }
+    }
+
+    /// Whether the drag in progress is a shape tool's ([`Self::lend_drag`]).
+    pub(super) fn drag_lent(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.lent)
+    }
+
+    /// Ends the drag with no edit.
+    pub(super) fn drop_drag(&mut self) {
+        self.drag = None;
     }
 
     /// The pass's events, in order.
@@ -993,8 +1012,16 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
-        self.tool.drag =
-            Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, shift: pointer.mods.shift, on_selected: false, owner: None, snap: [0.0; 2] });
+        self.tool.drag = Some(PathSelectionDrag {
+            start: at,
+            last: at,
+            mods: pointer.mods,
+            shift: pointer.mods.shift,
+            on_selected: false,
+            owner: None,
+            snap: [0.0; 2],
+            lent: false,
+        });
         self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
         craft::ui::canvas::ToolAction::Claimed
     }
@@ -1142,7 +1169,7 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     {
         // With no path targeted the release selects the shape under the press and copies its component there, so the
         // preview shows that copy already (CodeRabbit on #22587).
-        let path = crate::path_components::duplicated_at(&shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
+        let path = crate::path_components::duplicated_at(PathRef::Layer(id.0), &shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
         return Some((preview_kind(app, doc, PathRef::Layer(id.0), &path, true)?, path));
     }
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
@@ -1189,6 +1216,22 @@ fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
     let keep = !app.ui.tool_options.path_select_all_layers
         && app.session.active().is_some_and(|st| st.selected_layers().len() > 1 && st.selected_layers().contains(&id));
     let _ = app.run("layer.select", if keep { json!({"layer": id.0, "mode": "add"}) } else { json!({"layer": id.0}) });
+}
+
+/// The shape under a press of the Path Selection a shape tool lends becomes the one the press acts on, unless the press
+/// is on a component of the path already targeted: its layer is selected now, so the drag previews and moves the pressed
+/// component alone whichever layer was active (#25464).
+pub(super) fn target_pressed_shape(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) {
+    if crate::path_components::on_target(app, at, tol) {
+        return;
+    }
+    if let Some(id) = path_selection_pick(app, at, tol)
+        && let Some(LayerContent::Shape(shape)) = app.session.active().and_then(|st| st.doc.layer(id)).map(|layer| &layer.content)
+        && crate::path_components::lands_on(PathRef::Layer(id.0), &shape.path, at, tol)
+    {
+        app.ui.selected_path = None;
+        select_picked_layer(app, id);
+    }
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
