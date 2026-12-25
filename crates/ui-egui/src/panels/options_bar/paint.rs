@@ -101,8 +101,8 @@ fn mode_entries(disabled: &[PaintMode], threshold: bool) -> Vec<Entry<PaintMode>
             .into_iter()
             .map(|((mode, behind), _)| match (mode, behind) {
                 (Some(m), _) => crate::panels::blend_entry(PaintMode::Blend(m), m),
-                (None, true) => BlendKeyEntry::behind(PaintMode::Behind),
-                (None, false) => BlendKeyEntry::clear(PaintMode::Clear),
+                (None, true) => crate::panels::painting_mode_entry(PaintMode::Behind, true),
+                (None, false) => crate::panels::painting_mode_entry(PaintMode::Clear, false),
             })
             .collect();
         blend_entries(&keys, |entry| match entry.key {
@@ -515,6 +515,10 @@ fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {
 #[cfg(test)]
 #[path = "../../brush_mode_mask_target_tests.rs"]
 mod brush_mode_mask_target_tests;
+
+#[cfg(test)]
+#[path = "../../pencil_mode_list_channel_target_tests.rs"]
+mod pencil_mode_list_channel_target_tests;
 
 #[cfg(test)]
 #[path = "../../mixer_blend_combination_tests.rs"]

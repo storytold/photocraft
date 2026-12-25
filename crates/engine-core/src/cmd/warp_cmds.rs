@@ -100,7 +100,7 @@ pub fn smart_warp_doc_space(layer: &Layer) -> Option<Warp> {
         return Some(p);
     }
     let mesh = w.to_mesh(1, 1).map_points(|p| hom_apply(&t, p));
-    Some(Warp::custom(mesh, b))
+    Some(Warp::custom(mesh, b).with_corners(&w.corners))
 }
 
 /// The grid of `layer`'s stored warp with no edits, in document space: the patches [`smart_warp_doc_space`] shows (one
@@ -193,6 +193,7 @@ pub fn warp_from_params(cmd: &str, p: &Value, rect: [f64; 4]) -> Result<Warp> {
 
 const CYLINDER_VALUES: &str =
     "a cylinder needs `values`: seven numbers [left, bottom, right, top, top depth, bottom depth, wrap 0..1], the right silhouette right of the left one";
+const CYLINDER_TOO_FAR: &str = "the cylinder reaches too far past the type to draw: its values are well-formed, but one lies beyond the renderer's limit";
 const CYLINDER_SHAPE: &str = "a cylinder is horizontal, with no hDistort or vDistort";
 
 /// The cylinder `w` carried through `h` over the box `b` (its warp box's image), when `h` only
@@ -323,7 +324,7 @@ fn warp_layer_inner(
                     // A `mesh` parameter's knots span the contents, not the warp box's image (#4113).
                     match frames.and_then(|f| f.get(&l.id)).and_then(|&c| content_frame_warp(&mesh, c, sb)) {
                         Some(cw) => Some(cw),
-                        None => Some(Warp::custom(mesh, sb)),
+                        None => Some(Warp::custom(mesh, sb).with_corners(&w.corners)),
                     }
                 }
                 WarpStyle::Cylinder => cylinder_in_source(w, &inv, sb),
@@ -398,14 +399,14 @@ fn warp_layer_inner(
     Ok(())
 }
 
-/// Source boxes of the smart objects under a warped layer, by layer id.
+/// Contents boxes of the smart objects under a warped layer, in their placements' units, by layer id.
 type Frames = std::collections::HashMap<LayerId, [f64; 4]>;
 
 fn source_frames(doc: &Document, l: &Layer, out: &mut Frames) {
     match &l.content {
         LayerContent::Group(g) => g.children.iter().for_each(|c| source_frames(doc, c, out)),
         LayerContent::Smart(sm) => {
-            if let Some(b) = crate::smart_cmds::source_box(doc, sm) {
+            if let Some(b) = crate::smart_cmds::placement_box(doc, sm) {
                 out.insert(l.id, b);
             }
         }
@@ -474,6 +475,12 @@ fn target(s: &Session, cmd: &str, p: &Value) -> Result<(LayerId, Rect)> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = crate::commands::layer_param(s, p)?;
     let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    // Warp on type bends its text box: `rect` and the layer's pixel bounds are not used, so neither can refuse it.
+    if let LayerContent::Text(t) = &layer.content
+        && let Some(b) = type_warp_box(&st.doc, t)
+    {
+        return Ok((id, b.doc));
+    }
     let rect = match p.get("rect").and_then(Value::as_array) {
         Some(r) if r.len() == 4 => {
             let v: Vec<i32> = r.iter().map(|x| x.as_f64().unwrap_or(0.0).round() as i32).collect();
@@ -501,37 +508,193 @@ fn type_warp(cmd: &str, w: &Warp) -> Result<Option<photocraft_doc::text::TextWar
         WarpStyle::None => Ok(None),
         _ if w.is_identity() => Ok(None),
         WarpStyle::Custom => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a custom mesh needs rasterized type")),
-        WarpStyle::Cylinder => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a cylinder needs rasterized type")),
+        // Its values are in the document's pixels: [`type_cylinder`] stores them over the text box.
+        WarpStyle::Cylinder => Err(bad(cmd, "a cylinder on type needs the layer's text box")),
         s => Ok(Some(photocraft_doc::text::TextWarp {
             style: s.psd_name().into(),
             value: clamp(w.bend),
             horizontal_distortion: clamp(w.h_distort),
             vertical_distortion: clamp(w.v_distort),
             horizontal: !w.vertical,
+            ..Default::default()
         })),
     }
 }
 
-/// Warp on a type layer sets its Warp Text style: one history step, and the type stays editable.
-fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, label: &str) -> Result<Value> {
-    let tw = type_warp(cmd, w)?;
-    let unchanged = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if t.warp == tw));
-    if unchanged {
+/// The box a type layer's warp bends (its laid-out lines, which the renderer warps over), in text
+/// space and in the document. Warp mode frames the document side, so the values of a Cylinder,
+/// which are coordinates and not percentages, mean the same on both sides (#28577).
+#[derive(Clone, Copy, Debug)]
+pub struct TypeWarpBox {
+    text: [f64; 4],
+    /// The box in the document, on whole pixels.
+    pub doc: Rect,
+    /// The layer mirrors its text left to right / top to bottom.
+    mirrored: [bool; 2],
+}
+
+/// The [`TypeWarpBox`] of `t`: through a matrix that turns or skews, the box around it. `None` for
+/// type on a path, which no warp bends, and for type with no lines.
+pub fn type_warp_box(doc: &Document, t: &photocraft_doc::TextLayer) -> Option<TypeWarpBox> {
+    if photocraft_text::warp::Warp::on_path(&t.shape).is_some() {
+        return None;
+    }
+    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
+    let text = layout.bounds()?.map(f64::from);
+    let [a, b, c, d, e, f] = t.transform.m;
+    let corners = [(text[0], text[1]), (text[2], text[1]), (text[2], text[3]), (text[0], text[3])].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    let r = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |r, p| [r[0].min(p.0), r[1].min(p.1), r[2].max(p.0), r[3].max(p.1)]);
+    if !r.iter().chain(&text).all(|v| v.is_finite()) || text[2] <= text[0] || text[3] <= text[1] {
+        return None;
+    }
+    let rect = Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
+    let upright = b == 0.0 && c == 0.0;
+    (!rect.is_empty()).then_some(TypeWarpBox { text, doc: rect, mirrored: [upright && a < 0.0, upright && d < 0.0] })
+}
+
+impl TypeWarpBox {
+    /// A Cylinder's seven values carried from the box `from` onto the box `to`. The ellipses' depths
+    /// are in units of the half axis, so they follow the change of aspect. A mirrored layer swaps the
+    /// silhouettes or the edges, which leaves the cylinder's shape the same.
+    fn carry(&self, v: [f64; 7], from: [f64; 4], to: [f64; 4]) -> [f64; 7] {
+        let [mx, my] = self.mirrored;
+        let (sx, sy) = ((to[2] - to[0]) / (from[2] - from[0]), (to[3] - to[1]) / (from[3] - from[1]));
+        let x = |x: f64| if mx { to[2] - (x - from[0]) * sx } else { to[0] + (x - from[0]) * sx };
+        let y = |y: f64| if my { to[3] - (y - from[1]) * sy } else { to[1] + (y - from[1]) * sy };
+        let k = sy / sx;
+        let [left, right] = if mx { [v[2], v[0]] } else { [v[0], v[2]] }.map(x);
+        let [bottom, top] = if my { [v[3], v[1]] } else { [v[1], v[3]] }.map(y);
+        let [top_depth, bottom_depth] = if my { [-v[5] * k, -v[4] * k] } else { [v[4] * k, v[5] * k] };
+        [left, bottom, right, top, top_depth, bottom_depth, v[6]]
+    }
+
+    fn doc_f(&self) -> [f64; 4] {
+        rect_f(self.doc)
+    }
+}
+
+/// The Cylinder a type layer stores for the document-space cylinder `w`.
+fn type_cylinder(s: &Session, cmd: &str, id: LayerId, w: &Warp) -> Result<photocraft_doc::text::TextWarp> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let Some(LayerContent::Text(t)) = doc.layer(id).map(|l| &l.content) else { return Err(EngineError::NoLayer(id)) };
+    let b = type_warp_box(doc, t).ok_or_else(|| bad(cmd, "a cylinder needs type with visible lines that is not on a path"))?;
+    let v: [f64; 7] = w.values.as_slice().try_into().map_err(|_| bad(cmd, CYLINDER_VALUES))?;
+    let tw = photocraft_doc::text::TextWarp {
+        style: WarpStyle::Cylinder.psd_name().into(),
+        horizontal: true,
+        values: b.carry(v, b.doc_f(), b.text).to_vec(),
+        ..Default::default()
+    };
+    // What the renderer can't draw is refused, not stored flat.
+    match photocraft_text::warp::Warp::new(&tw, b.text.map(|v| v as f32)) {
+        Some(_) => Ok(tw),
+        None => Err(bad(cmd, CYLINDER_TOO_FAR)),
+    }
+}
+
+/// A type layer's stored Cylinder in document space, for editing. `None` for any other warp.
+pub fn type_cylinder_doc_space(doc: &Document, t: &photocraft_doc::TextLayer) -> Option<Warp> {
+    let w = t.warp.as_ref().filter(|w| photocraft_text::warp::is_cylinder(w))?;
+    let b = type_warp_box(doc, t)?;
+    photocraft_text::warp::Warp::new(w, b.text.map(|v| v as f32))?;
+    Warp::cylinder(&b.carry(w.values.as_slice().try_into().ok()?, b.text, b.doc_f()), b.doc_f())
+}
+
+/// Whether two Warp Text settings are the same. A Cylinder's values pass through the document's
+/// pixels and back, which leaves rounding noise in them, and its bend (a PSD can carry one) is not used.
+fn same_type_warp(a: Option<&photocraft_doc::text::TextWarp>, b: Option<&photocraft_doc::text::TextWarp>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a == b };
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + x.abs().max(y.abs()));
+    a.values.len() == b.values.len()
+        && a.values.iter().zip(&b.values).all(|(x, y)| near(*x, *y))
+        && photocraft_doc::text::TextWarp {
+            values: b.values.clone(),
+            value: if photocraft_text::warp::is_cylinder(a) { b.value } else { a.value },
+            ..a.clone()
+        } == *b
+}
+
+/// Refuses a layer whose position is locked, by its own locks or those it inherits from its groups.
+fn refuse_locked(s: &Session, id: LayerId) -> Result<()> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let locks = l.locks.union(crate::transform_cmds::group_locks(doc, id));
+    if locks.position || locks.all {
+        return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+    }
+    Ok(())
+}
+
+/// The `move` of a warp on type: whole document pixels, `(0, 0)` when absent. A whole number sent as a JSON float
+/// (`3.0`) counts, as for the engine's other integer parameters; a fraction is refused, and so is a value outside the
+/// 32-bit coordinate range.
+fn type_move(cmd: &str, p: &Value) -> Result<(i32, i32)> {
+    let whole = |v: &Value| -> Result<i32> {
+        let n = v
+            .as_i64()
+            .or_else(|| v.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).map(|f| f as i64))
+            .ok_or_else(|| bad(cmd, "`move` must be [dx, dy] in whole pixels"))?;
+        i32::try_from(n).map_err(|_| bad(cmd, format!("`move` = {n} is outside the 32-bit coordinate range")))
+    };
+    match p.get("move") {
+        None | Some(Value::Null) => Ok((0, 0)),
+        Some(v) => match v.as_array().map(Vec::as_slice) {
+            Some([dx, dy]) => Ok((whole(dx)?, whole(dy)?)),
+            _ => Err(bad(cmd, "`move` must be [dx, dy] in whole pixels")),
+        },
+    }
+}
+
+/// Warp on a type layer sets its Warp Text style and moves the layer by `by`: one history step, and the type stays
+/// editable. A Cylinder's values are in the document before the move. A move is refused on a hidden layer, as
+/// `layer.translate` refuses it, except when the app applies its open Warp box ([`Session::committing_warp_box`]).
+fn warp_type_layer(s: &mut Session, cmd: &str, id: LayerId, w: &Warp, by: (i32, i32), label: &str) -> Result<Value> {
+    let tw = if w.style == WarpStyle::Cylinder { type_cylinder(s, cmd, id, w).map(Some) } else { type_warp(cmd, w) };
+    let stored = s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content);
+    let unchanged = matches!((&tw, stored), (Ok(tw), Some(LayerContent::Text(t))) if same_type_warp(t.warp.as_ref(), tw.as_ref()));
+    if unchanged && by == (0, 0) {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
-    s.edit(label, |doc, _| {
-        let group = crate::transform_cmds::group_locks(doc, id);
-        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let locks = l.locks.union(group);
-        if locks.position || locks.all {
-            return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
-        }
-        let LayerContent::Text(t) = &mut l.content else { return Err(EngineError::Other("not a type layer".into())) };
+    // A lock is reported before anything wrong with the warp itself.
+    refuse_locked(s, id)?;
+    let tw = tw?;
+    // A Cylinder's values can reach far past the type: one too large to draw is refused, not stored blank.
+    let mut drawn = None;
+    if !unchanged
+        && tw.as_ref().is_some_and(photocraft_text::warp::is_cylinder)
+        && let Some(doc) = s.active().map(|d| &d.doc)
+        && let Some(LayerContent::Text(t)) = doc.layer(id).map(|l| &l.content)
+    {
+        let mut t = t.clone();
         t.warp = tw.clone();
-        crate::type_cmds::refresh_at(dpi, format, t);
+        crate::type_cmds::refresh_checked(doc, &mut t).map_err(|_| bad(cmd, "the cylinder is too large to draw"))?;
+        drawn = Some(t);
+    }
+    let mut shift = (0, 0);
+    let open_box = s.committing_warp_box;
+    s.edit(label, |doc, _| {
+        let before = doc.clone();
+        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+        // The move is `layer.translate`'s, so a layer it refuses for being hidden (its own or a group's) is not moved here.
+        // The app's open box still commits it.
+        if by != (0, 0) && !open_box && !crate::hidden_target::shown(&before, id) {
+            return Err(EngineError::Other(crate::hidden_target::HIDDEN.into()));
+        }
+        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        let LayerContent::Text(t) = &mut l.content else { return Err(EngineError::Other("not a type layer".into())) };
+        // A move alone keeps the rendering of the type, as `layer.translate` does.
+        if let Some(drawn) = drawn {
+            *t = drawn;
+        } else if !unchanged {
+            t.warp = tw.clone();
+            crate::type_cmds::refresh_at(dpi, format, t);
+        }
+        if by != (0, 0) {
+            shift = crate::layer_multi_cmds::move_layer_fitting(doc, &before, id, by.0, by.1)?;
+        }
         Ok(())
     })?;
+    crate::artboard_cmds::follow_shift(s, shift);
     Ok(json!({"layer": id.0, "changed": true, "warp": tw}))
 }
 
@@ -551,7 +714,10 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let (id, rect) = target(s, cmd, p)?;
     let w = warp_from_params(cmd, p, rect_f(rect))?;
     if matches!(s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Text(_))) {
-        return warp_type_layer(s, cmd, id, &w, label);
+        return warp_type_layer(s, cmd, id, &w, type_move(cmd, p)?, label);
+    }
+    if p.get("move").is_some_and(|v| !v.is_null()) {
+        return Err(bad(cmd, "`move` is for type layers; move the warp's own points on any other layer"));
     }
     let is_smart = matches!(s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Smart(_)));
     if w.is_identity() && !is_smart {
@@ -588,7 +754,9 @@ fn warp_doc(
     content_knots: bool,
     ctl: &Interrupt,
 ) -> Result<()> {
-    let sel = doc.selection.clone();
+    // As Free Transform: an Indexed Color document keeps to the colours of its table (#27070).
+    let look = if doc.mode == photocraft_color::ColorMode::Indexed { (Interp::Nearest, Outline::Hard) } else { look };
+    let sel = crate::transform_cmds::lifting_selection(doc, doc.selection.clone())?;
     let frames = content_knots.then(|| {
         let mut f = Frames::new();
         if let Some(l) = doc.layer(id) {
@@ -656,7 +824,7 @@ fn split_warp_inner(w: &Warp, at: Option<[f64; 2]>, how: Split, picked_anchor: O
         Split::Vertical => mesh.split_u(s),
         Split::Remove => remove_split(&mut mesh, s, t, if at.is_none() { picked_anchor } else { None }),
     };
-    ok.then(|| Warp::custom(mesh, w.bounds))
+    ok.then(|| Warp::custom(mesh, w.bounds).with_corners(&w.corners))
 }
 
 fn remove_split(mesh: &mut BezierMesh, s: f64, t: f64, picked: Option<usize>) -> bool {
@@ -708,6 +876,14 @@ fn inline_warp(cmd: &str, p: &Value) -> Result<Option<Warp>> {
     Ok(Some(warp_from_params(cmd, p, param_rect(p))?))
 }
 
+/// Refuses the options that only describe an inline warp, for a call on the active smart object's.
+fn refuse_inline_options(cmd: &str, p: &Value) -> Result<()> {
+    match ["rect", "grid", "bend", "hDistort", "vDistort", "vertical", "values", "_pickedAnchor"].into_iter().find(|key| p.get(*key).is_some()) {
+        Some(key) => Err(bad(cmd, format!("parameter `{key}` requires an inline warp (`warp`, `mesh` or `style`)"))),
+        None => Ok(()),
+    }
+}
+
 fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
     let at = p.get("at").and_then(Value::as_array).and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?]));
     if let Some(w) = inline_warp(cmd, p)? {
@@ -717,10 +893,17 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
         let out = split_warp_inner(&w, at, how, picked).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
         return Ok(json!({"warp": out}));
     }
-    if let Some(key) = ["rect", "grid", "bend", "hDistort", "vDistort", "vertical", "values", "_pickedAnchor"].into_iter().find(|key| p.get(*key).is_some()) {
-        return Err(bad(cmd, format!("parameter `{key}` requires an inline warp (`warp`, `mesh` or `style`)")));
-    }
-    // The active smart object's stored warp.
+    refuse_inline_options(cmd, p)?;
+    let (id, w, t) = stored_warp(s, cmd)?;
+    let at_src = at.and_then(|a| t.inverse().map(|inv| hom_apply(&inv, a)));
+    let out = split_warp(&w, at_src, how).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
+    let label = if matches!(how, Split::Remove) { "Remove Warp Split" } else { "Split Warp" };
+    store_warp(s, label, id, &out, Pixels::Refresh)?;
+    Ok(json!({"layer": id.0, "warp": out}))
+}
+
+/// The active smart object, its stored warp (none yet: the flat one over its contents) and its placement.
+fn stored_warp(s: &Session, cmd: &str) -> Result<(LayerId, Warp, Homography)> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = st.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
     let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -733,17 +916,103 @@ fn split(s: &mut Session, p: &Value, cmd: &str, how: Split) -> Result<Value> {
         let c = [hom_apply(&inv, [f64::from(b.x0), f64::from(b.y0)]), hom_apply(&inv, [f64::from(b.x1), f64::from(b.y1)])];
         Warp::none([c[0][0].min(c[1][0]), c[0][1].min(c[1][1]), c[0][0].max(c[1][0]), c[0][1].max(c[1][1])])
     });
-    let t = crate::smart_cmds::placement(sm);
-    let at_src = at.and_then(|a| t.inverse().map(|inv| hom_apply(&inv, a)));
-    let out = split_warp(&w, at_src, how).ok_or_else(|| bad(cmd, "nothing to split or remove there"))?;
-    let label = if matches!(how, Split::Remove) { "Remove Warp Split" } else { "Split Warp" };
+    Ok((id, w, crate::smart_cmds::placement(sm)))
+}
+
+/// What [`store_warp`] does about the smart object's rendered pixels.
+#[derive(Clone, Copy, PartialEq)]
+enum Pixels {
+    /// The warp changes nothing that is drawn: the cache, and the file's freshness stamp, stay as they are.
+    Keep,
+    /// Render again when the source allows; keep the cached pixels when it doesn't.
+    Refresh,
+    /// The warp puts pixels elsewhere, so the step is refused when the source can't be rendered again.
+    Require,
+}
+
+/// Gives smart object `id` the warp `out`: one history step `label`.
+fn store_warp(s: &mut Session, label: &str, id: LayerId, out: &Warp, pixels: Pixels) -> Result<()> {
     s.edit(label, |doc, _| {
         if let Some(Layer { content: LayerContent::Smart(sm), .. }) = doc.layer_mut(id) {
             sm.warp = Some(out.clone());
         }
-        crate::smart_cmds::refresh(doc, id).map(|_| ())
-    })?;
-    Ok(json!({"layer": id.0, "warp": out}))
+        if pixels != Pixels::Keep {
+            let refreshed = crate::smart_cmds::refresh(doc, id)?;
+            if pixels == Pixels::Require {
+                crate::smart_cmds::require_refresh(doc, id, refreshed)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `w` with split point `index` converted as it is seen through the placement `t`, so a stored warp's handles line up
+/// where Warp mode puts them: an uneven scale, a skew or a perspective does not keep the lengths the alignment measures.
+/// Points it leaves in place keep their stored values.
+fn converted_as_placed(w: &Warp, index: usize, t: &Homography) -> Option<Warp> {
+    let stored = w.mesh.as_ref()?;
+    let placed = stored.map_points(|p| hom_apply(t, p));
+    let mut out = Warp { mesh: Some(placed.clone()), ..w.clone() }.with_converted_anchor(index)?;
+    let mesh = out.mesh.as_mut()?;
+    if *mesh == placed {
+        mesh.points.clone_from(&stored.points);
+    } else {
+        let inv = t.inverse()?;
+        for (point, (was, kept)) in mesh.points.iter_mut().zip(placed.points.iter().zip(&stored.points)) {
+            *point = if *point == *was { *kept } else { hom_apply(&inv, *point) };
+        }
+    }
+    mesh.is_valid().then_some(out)
+}
+
+/// Edit › Transform › Convert Warp Anchor Point: switches a split point of the mesh between smooth and corner
+/// ([`Warp::with_converted_anchor`]).
+fn convert_anchor(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "edit.transform.convertWarpAnchorPoint";
+    let at = match p.get("at") {
+        None => None,
+        Some(v) => {
+            Some(v.as_array().and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?])).ok_or_else(|| bad(CMD, "`at` must be a document point [x, y]"))?)
+        }
+    };
+    let inline = inline_warp(CMD, p)?;
+    if inline.is_none() {
+        refuse_inline_options(CMD, p)?;
+    }
+    let picked = p.get("_pickedAnchor").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).filter(|_| at.is_none());
+    if at.is_none() && picked.is_none() {
+        return Err(bad(CMD, "pass `at`, the document point [x, y] of the split point to convert"));
+    }
+    let (stored, w, t) = match inline {
+        Some(w) => (None, w, Homography::IDENTITY),
+        None => stored_warp(s, CMD).map(|(id, w, t)| (Some(id), w, t))?,
+    };
+    // The split point nearest to `at`, measured in the document.
+    let nearest = |at: [f64; 2]| {
+        let mesh = w.mesh.as_ref().filter(|_| w.style == WarpStyle::Custom)?;
+        let far = |i: usize| {
+            let q = hom_apply(&t, mesh.points[i]);
+            (q[0] - at[0]).hypot(q[1] - at[1])
+        };
+        (0..mesh.points.len()).filter(|&i| mesh.is_split_point(i)).min_by(|&a, &b| far(a).total_cmp(&far(b)))
+    };
+    let index = at.map_or(picked, nearest);
+    let (index, out) =
+        index.and_then(|i| Some((i, converted_as_placed(&w, i, &t)?))).ok_or_else(|| bad(CMD, "the warp has no split point to convert there"))?;
+    if let Some(id) = stored {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let locks = doc.effective_locks(id);
+        if locks.position || locks.all {
+            let name = doc.layer(id).map_or("", |l| l.name.as_str());
+            return Err(EngineError::Other(format!("layer \"{name}\" is locked")));
+        }
+        // Smooth to corner moves nothing, and corner to smooth moves nothing that already lies on a line: only a
+        // mesh that changes has to be drawn again (and needs the contents to do it).
+        let pixels = if out.mesh != w.mesh { Pixels::Require } else { Pixels::Keep };
+        store_warp(s, "Convert Warp Anchor Point", id, &out, pixels)?;
+        return Ok(json!({"layer": id.0, "warp": out, "corner": out.is_corner(index)}));
+    }
+    Ok(json!({"warp": out, "corner": out.is_corner(index)}))
 }
 
 /// Square preset size. `"default"` is 1. Numbers outside 1..=64 are rejected, not clamped.
@@ -796,11 +1065,11 @@ fn grid_counts(cmd: &str, p: &Value) -> Result<(usize, usize)> {
 }
 
 /// Even `columns`×`rows` patches fitted to `w`. The surface stays; knots sit at `i/columns` across
-/// and `j/rows` down.
+/// and `j/rows` down. A corner point stays one where a new knot falls on it.
 fn resize_warp(w: &Warp, columns: usize, rows: usize) -> Warp {
     let mesh = w.to_mesh(1, 1);
     let knots = |n: usize| -> Vec<f64> { (0..=n).map(|i| i as f64 / n as f64).collect() };
-    Warp::custom(BezierMesh::fit(&|s, t| mesh.eval(s, t), knots(columns), knots(rows)), w.bounds)
+    Warp::custom(BezierMesh::fit(&|s, t| mesh.eval(s, t), knots(columns), knots(rows)), w.bounds).with_corners(&w.corners)
 }
 
 fn grid(s: &mut Session, p: &Value) -> Result<Value> {
@@ -838,9 +1107,10 @@ fn grid(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused)} — on a type layer a style (or none) sets its Warp Text and the type stays editable"##;
+    const P: &str = r##"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px; on a smart object `us`/`vs` span the source contents, so points equal to the placement are an identity warp even when it is skewed),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest","stepName":"Warp|Free Transform"="Warp" (History step name; Free Transform's warp toggle sends "Free Transform"; any other value is refused),"move":[dx,dy]? (type layers only: moves the layer by whole document px in the same step, as `layer.translate` does, so a hidden or position-locked layer is refused; whole numbers sent as floats count; a cylinder's values are read before the move)} — on a type layer a style (cylinder included, or none) sets its Warp Text over the text box (`rect` is not used) and the type stays editable"##;
     const S: &str = r##"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"style":str?,"mesh":{…}?,"grid":[cols,rows]? (with custom style),"bend":%?,"hDistort":%?,"vDistort":%?,"vertical":bool?,"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder),"at":[x,y]? (document point; default = middle of the patch)} — pass only `at` or no options to edit the active smart object's warp; the other options require `warp`, `style` or `mesh`. A split adds only its own line: a 1×1 custom mesh (the Default grid, whose thirds are only guide lines) and a preset fitted as one patch are cut as they are, so splitWarpCrosswise on an identity custom warp returns a 2×2 mesh; without `at` its knots are at 0, 1/2 and 1, with `at` the new knots are where it points. A line is refused within 1 % of a patch's width or height from the box edge or another line, and at the 64-line limit: a crosswise split then adds only the other one, and with none to add a split fails ("nothing to split or remove there")."##;
     const G: &str = r##"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid),"columns":n?,"rows":n? (Grid › Custom…: columns × rows patches, both together, whole numbers 1..=50, instead of `size`)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."##;
+    const C: &str = r##"{"at":[x,y] (document point; the split point nearest to it is converted),"warp":{…}? (the warp being edited; returned converted),"rect":[x0,y0,x1,y1]?,"mesh":{…}?,"grid":[cols,rows]?} — switches a split point, inside the grid or on its edge, between smooth (dragging a handle turns the opposite one, and inside the grid the crossing line's two handles too, by the same angle; a handle dragged onto its point turns none, and one dragged off its point only sends the opposite one straight across) and corner (the others stay); either way the two mesh points beside the dragged handle move with it, so the lines that cross there stay smooth (at a corner the dragged handle's own line may bend at the point); returns `corner`. Smooth to corner moves nothing, corner to smooth lines the handles up again. The corner points are the warp's `corners`, as [u,v] knots. Without `warp`, `mesh` or `style`, edits the active smart object's warp; a warp with no split point is refused."##;
     vec![
         CommandSpec {
             id: "edit.transform.warp",
@@ -903,6 +1173,16 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| split(s, p, "edit.transform.removeWarpSplit", Split::Remove),
         },
         CommandSpec {
+            id: "edit.transform.convertWarpAnchorPoint",
+            label: "Convert Warp Anchor Point",
+            menu: &["Edit", "Transform"],
+            shortcut: None,
+            params: C,
+            enabled: has_layer,
+            journal: true,
+            run: convert_anchor,
+        },
+        CommandSpec {
             id: "edit.transform.warpGrid",
             label: "Warp Grid",
             menu: &[],
@@ -936,6 +1216,10 @@ mod warp_remove_split_default_grid_tests;
 #[cfg(test)]
 #[path = "warp_pref_hard_edge_tests.rs"]
 mod warp_pref_hard_edge_tests;
+
+#[cfg(test)]
+#[path = "warp_convert_anchor_tests.rs"]
+mod warp_convert_anchor_tests;
 
 #[cfg(test)]
 #[path = "warp_custom_grid_tests.rs"]

@@ -45,6 +45,16 @@ fn has_raster(s: &Session) -> Enabled {
     }
 }
 
+fn can_mask_from_transparency(s: &Session) -> Enabled {
+    has_raster(s)?;
+    let layer = active_layer(s)?;
+    // The Background's built-in transparency lock goes away when this command converts it.
+    if layer.locks.pixels || (layer.locks.transparency && !s.active().is_some_and(|d| d.doc.is_background(layer.id))) {
+        return Err("the layer's pixels or transparency are locked".into());
+    }
+    Ok(())
+}
+
 fn has_raster_with_mask(s: &Session) -> Enabled {
     has_raster(s)?;
     if active_layer(s)?.mask.is_some() { Ok(()) } else { Err("the layer has no layer mask".into()) }
@@ -91,13 +101,13 @@ fn scale_effects_enabled(s: &Session) -> Enabled {
 
 fn has_content_options(s: &Session) -> Enabled {
     let l = active_layer(s)?;
+    // The layer's own Lock All only: a group's was not measured (#27154).
+    if l.locks.all && matches!(l.content, LayerContent::Fill(_) | LayerContent::Shape(_)) {
+        return Err("the layer is locked".into());
+    }
     match l.content {
-        LayerContent::Adjustment(_)
-        | LayerContent::Fill(_)
-        | LayerContent::Text(_)
-        | LayerContent::Smart(_)
-        | LayerContent::Shape(_)
-        | LayerContent::Filter(_) => Ok(()),
+        // Adjustment, type and smart object layers are greyed in the reference (#27151).
+        LayerContent::Fill(_) | LayerContent::Shape(_) | LayerContent::Filter(_) => Ok(()),
         _ => Err(format!("{} layers have no content options", l.content.kind_name())),
     }
 }
@@ -173,7 +183,14 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 None
             }
         };
-        let mask = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask.take().ok_or_else(|| other("the layer has no layer mask"))?;
+        let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        let mask = layer.mask.take().ok_or_else(|| other("the layer has no layer mask"))?;
+        // Apply accepts the layer's own image-pixel lock alone. Let paint_surface enforce
+        // inherited locks and the usual editing restrictions on the edit's working copy.
+        let pixel_lock_only = layer.locks == (photocraft_doc::Locks { pixels: true, ..Default::default() });
+        if pixel_lock_only {
+            layer.locks.pixels = false;
+        }
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let r = surf.content_bounds();
         if !r.is_empty() {
@@ -190,6 +207,9 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
             write_rgba(surf, r, &px);
             surf.prune();
         }
+        if pixel_lock_only {
+            doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.locks.pixels = true;
+        }
         Ok(Value::Null)
     })
 }
@@ -197,7 +217,7 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
 /// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque.
 fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    s.edit("From Transparency", |doc, _| {
+    s.edit("Add Layer Mask", |doc, _| {
         let depth = doc.depth;
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         // Masks are attached to layer coordinates, including pixels temporarily off-canvas.
@@ -860,7 +880,13 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     if payload.items.is_empty() {
         return Err(bad(CMD, "the layer has no layer effects"));
     }
-    let label = if copy { "Copy Layer Effects" } else { "Move Layer Effects" };
+    // The reference names of a whole fx drag; one effect's drag was not measured and keeps its name.
+    let label = match (index.is_none(), copy) {
+        (true, true) => "Duplicate all layer effects",
+        (true, false) => "Move all layer effects",
+        (false, true) => "Copy Layer Effects",
+        (false, false) => "Move Layer Effects",
+    };
     s.edit(label, |doc, _| {
         let dst = doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?;
         dst.effects.psd_raw = None;
@@ -1348,7 +1374,14 @@ fn export_as_params() -> &'static str {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         spec!("layer.layerMask.apply", "Apply", ["Layer", "Layer Mask"], r##"{"layer":id?}"##, has_raster_with_mask, apply_mask),
-        spec!("layer.layerMask.fromTransparency", "From Transparency", ["Layer", "Layer Mask"], r##"{"layer":id?}"##, has_raster, mask_from_transparency),
+        spec!(
+            "layer.layerMask.fromTransparency",
+            "From Transparency",
+            ["Layer", "Layer Mask"],
+            r##"{"layer":id?}"##,
+            can_mask_from_transparency,
+            mask_from_transparency
+        ),
         spec!(
             "layer.layerMask.hideSelection",
             "Hide Selection",
@@ -1464,12 +1497,19 @@ pub fn specs() -> Vec<CommandSpec> {
 pub mod blend_into_scene;
 
 #[cfg(test)]
+#[path = "layer_mask_from_transparency_history_tests.rs"]
+mod layer_mask_from_transparency_history_tests;
+
+#[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
 mod export_clipping_tests;
 #[cfg(test)]
 mod global_light_background_only_tests;
 #[cfg(test)]
 mod global_light_new_document_default_tests;
+#[cfg(test)]
+#[path = "layer_mask_apply_pixel_lock_tests.rs"]
+mod layer_mask_apply_pixel_lock_tests;
 #[cfg(test)]
 #[path = "scale_effects_multi_select_tests.rs"]
 mod scale_effects_multi_select_tests;
@@ -1486,3 +1526,7 @@ mod tests;
 #[cfg(test)]
 #[path = "scale_effects_rounding_tests.rs"]
 mod scale_effects_rounding_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_from_transparency_locks_tests.rs"]
+mod layer_mask_from_transparency_locks_tests;

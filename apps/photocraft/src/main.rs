@@ -764,6 +764,7 @@ fn main() -> eframe::Result {
     let window_shown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shown_in_hook = window_shown.clone();
     let started_sentinel = sentinel.clone();
+    let crashed_before = previous.crashed().cloned();
     // After primary IPC claim, before entering the window loop. Stable and secondaries do not
     // own a Nightly record. No document names, paths or diagnostic payload is collected.
     let (nightly_session, session_health_warning) = match nightly_session::Session::begin_with_health(
@@ -796,6 +797,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+            gpu_startup::watch_passes(&cc.egui_ctx, &started_sentinel, crashed_before);
             let automation = control.as_ref().map(|(_, _, workspace)| workspace.clone());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
@@ -978,8 +980,8 @@ fn main() -> eframe::Result {
             app.services.window_frame = window_frame::service(cc, integrated_frame);
             // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
             app.services.save_window = Some(Box::new(ui_state::save_window));
-            // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
-            // precise crosshair for painting tools while it is toggled on (#1758).
+            // Caps Lock state: the canvas shows the precise crosshair for painting tools while it is
+            // toggled on (#1758).
             app.services.caps_lock = caps_lock::service(cc);
             // Tablet pressure/tilt/eraser (winit drops them) into the stylus feed, and on native Wayland the pen's
             // moves and presses into the window's input. It starts here, not before the event loop: AppKit's shared

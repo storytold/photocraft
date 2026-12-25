@@ -15,6 +15,10 @@ const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 /// A Zoom preset still stores and restores it under this key (#18192).
 const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
 
+/// The pattern the Paint Bucket fills with is the library's current one, not in [`crate::state::ToolOptions`].
+/// A Paint Bucket preset whose Source is Pattern stores its id under this key (#31827).
+const BUCKET_PATTERN: &str = "bucket_pattern";
+
 /// A chosen tool change clears the highlight; temporary tools keep the selected tool.
 /// A clicked preset already names the tool it switches to, so it stays selected.
 pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
@@ -39,6 +43,11 @@ pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
     if other_tool {
         app.ui.presets_ui.selected.remove("toolPresets");
     }
+}
+
+/// Whether a tool preset is selected and still in the library, which a reset, a replace or a delete takes it out of.
+pub(crate) fn selected_exists(app: &PhotocraftApp) -> bool {
+    app.ui.presets_ui.selected.get("toolPresets").is_some_and(|name| app.session.presets().tool_presets.iter().any(|preset| &preset.name == name))
 }
 
 /// The tool presets the Tool Presets panel and the options bar's tool preset picker list, as (name, tool name): with
@@ -182,6 +191,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     let keys = tool.map(crate::tool_reset::option_keys);
     // Resize Windows to Fit is the preference, not a ToolOptions field (#18192): only a Zoom preset sets it.
     let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool).filter(|_| tool.is_none_or(|tool| tool == Tool::Zoom));
+    // A preset file may hold the id beside any Source: only the preset's own Pattern Source takes it.
+    let pattern_source = tool == Some(Tool::PaintBucket) && stored.get("bucket_fill_pattern").and_then(Value::as_bool) == Some(true);
+    let bucket_pattern = stored.as_object_mut().and_then(|stored| stored.remove(BUCKET_PATTERN)).filter(|_| pattern_source);
     let show_reference_point = stored
         .get_mut("transform")
         .and_then(Value::as_object_mut)
@@ -214,6 +226,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             } else if NOT_IN_PRESETS.contains(&field) || keys.is_some_and(|keys| !keys.contains(&field)) {
                 continue;
             }
+            if field == "spot_mode" && !value.as_str().is_some_and(photocraft_engine::retouch_cmds::spot_healing_mode_supported) {
+                value = json!("normal");
+            }
             match (c.get_mut(&key), value) {
                 (Some(Value::Object(have)), Value::Object(set)) => have.extend(set),
                 (_, value) => {
@@ -234,6 +249,13 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         }
         if let Some(show) = show_reference_point {
             crate::transform_tool::set_reference_point(app, show);
+        }
+        // Set here and not through `pattern.presets.select`, which is journaled as a step of its own. A
+        // pattern no longer in the library leaves the current one.
+        if let Some(id) = bucket_pattern.as_ref().and_then(Value::as_str)
+            && app.session.patterns.items.iter().any(|pattern| pattern.id == id)
+        {
+            app.session.presets_mut().pattern = Some(id.to_owned());
         }
     }
     if let Some(on) = zoom_resizes {
@@ -272,12 +294,22 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     if tool == Tool::Zoom {
         own.insert(ZOOM_RESIZES_WINDOWS.into(), json!(app.session.prefs().general.zoom_resizes_windows));
     }
+    if tool == Tool::PaintBucket
+        && app.ui.tool_options.bucket_fill_pattern
+        && let Some(pattern) = crate::panels::options_bar::fill::bucket_pattern(app)
+    {
+        own.insert(BUCKET_PATTERN.into(), json!(pattern.id));
+    }
     json!({"name": tool.label(), "tool": tool.id(), "options": {"toolOptions": own}})
 }
 
 #[cfg(test)]
 #[path = "gradient_preset_classic_mode_tests.rs"]
 mod gradient_preset_classic_mode_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_bucket_pattern_tests.rs"]
+mod tool_presets_bucket_pattern_tests;
 
 #[cfg(test)]
 #[path = "tool_presets_select_command_tests.rs"]
@@ -325,6 +357,22 @@ mod tests {
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));
+    }
+
+    #[test]
+    fn applying_spot_healing_preset_restores_only_supported_modes() {
+        let mut app = app();
+        app.ui.tool_options.spot_mode = "screen".into();
+        for (name, saved, expected) in [("Unsupported", Some("overlay"), "normal"), ("Replace mode", Some("replace"), "replace"), ("Older", None, "replace")] {
+            let mut options = json!({"spot_type": "proximityMatch"});
+            if let Some(saved) = saved {
+                options["spot_mode"] = json!(saved);
+            }
+            app.run("tool.presets.new", json!({"name": name, "tool": Tool::SpotHealing.id(), "options":{"toolOptions":options}})).unwrap();
+            assert!(select(&mut app, name));
+            assert_eq!(app.ui.tool_options.spot_mode, expected);
+            assert_eq!(app.ui.tool_options.spot_type, "proximityMatch");
+        }
     }
 
     /// #23962: a Pen preset saved before Path mode had its own operation stores `pen_path_op` only;

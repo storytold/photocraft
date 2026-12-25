@@ -98,3 +98,10 @@ Check of 2026-12-24 (standards/naming.md rule 4):
   searched.
 
 This is a naming record, not a legal determination.
+
+## Performance Report (help.performanceReport)
+
+Help › Performance Report… times PhotoCraft on the user's computer and writes the result to a file. The name is a plain
+description of what it makes.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.

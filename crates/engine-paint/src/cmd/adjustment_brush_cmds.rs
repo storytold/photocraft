@@ -21,6 +21,9 @@ pub const STROKE_LABEL: &str = "Adjustment Brush";
 /// The alert a stroke on an Indexed Color document shows; nothing changes.
 pub const INDEXED_ALERT: &str = "Could not complete your request because the tool does not work with Indexed Color images. Please convert the image to RGB or another supported mode before using.";
 
+/// The error of a stroke with an adjustment layer of the chosen kind active that has no layer mask; nothing changes.
+pub const NO_MASK_ERROR: &str = "The active adjustment layer has no layer mask to paint on. Add a layer mask first.";
+
 /// One entry of the options bar's Adjustment dropdown: the kind id (the `layer.newAdjustmentLayer`
 /// suffix for the kinds that exist), its label, and whether a separator follows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +162,11 @@ pub fn starting_params(kind: &str) -> Option<Value> {
         "invert" => json!({}),
         "posterize" => json!({"levels": 4}),
         "threshold" => json!({"level": 128}),
-        "gradientMap" => json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "reverse": false, "dither": false}),
+        "gradientMap" => json!({
+            "source": {"stops": [[0, "#000000"], [1, "#ffffff"]], "midpoints": [0.5], "smoothness": 1.0, "method": "smooth"},
+            "reverse": false,
+            "dither": false,
+        }),
         _ => return None,
     })
 }
@@ -200,8 +207,17 @@ pub fn active_kind(s: &Session) -> Option<&'static str> {
 }
 
 /// Does a stroke of `kind` paint into the active layer's mask: is that an adjustment layer of this kind with a mask?
-fn paints_active(s: &Session, kind: &str) -> bool {
+pub fn paints_active(s: &Session, kind: &str) -> bool {
     active_kind(s) == Some(kind) && s.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| l.mask.is_some())
+}
+
+/// Why a press with `kind` must not paint: it would change the mask of the active layer, and that layer is hidden
+/// (#31672). The Brush's own rule for a layer mask. A press that makes a new layer has no such reason.
+pub fn hidden_refusal(s: &Session, kind: &str) -> Option<&'static str> {
+    if !paints_active(s, kind) {
+        return None;
+    }
+    photocraft_engine_core::hidden_target::refusal(s, "paint.stroke", &json!({"target": "mask"}))
 }
 
 fn kind_param(p: &Value) -> Result<&str> {
@@ -217,6 +233,24 @@ fn subtract_param(p: &Value) -> Result<bool> {
         None | Some(Value::Null) => Ok(false),
         Some(v) => v.as_bool().ok_or_else(|| bad("`subtract` must be true or false")),
     }
+}
+
+/// `"color"`: what a stroke paints into the active adjustment layer's mask, in place of Add's white and Subtract's
+/// black (#31172). `None` without the key.
+fn mask_color_param(p: &Value) -> Result<Option<[f32; 4]>> {
+    let Some(v) = p.get("color").filter(|v| !v.is_null()) else { return Ok(None) };
+    if p.get("subtract").is_some_and(|v| !v.is_null()) {
+        return Err(bad("`color` and `subtract` can't be used together"));
+    }
+    let rgb = match v {
+        Value::String(hex) => crate::commands::parse_hex(hex).map(|[r, g, b, _]| [r, g, b]),
+        Value::Array(a) => {
+            a.iter().map(|n| n.as_f64().map(|n| n.clamp(0.0, 1.0) as f32)).collect::<Option<Vec<_>>>().and_then(|a| <[f32; 3]>::try_from(a).ok())
+        }
+        _ => None,
+    };
+    let [r, g, b] = rgb.ok_or_else(|| bad("`color` must be \"#rrggbb\" or [r, g, b]"))?;
+    Ok(Some([r, g, b, 1.0]))
 }
 
 /// The document point of `"point"`, the "Choose an object" click (#17619): `[x, y]` in document
@@ -376,6 +410,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other(INDEXED_ALERT.into()));
     }
     let kind = kind_param(p)?;
+    if let Some(why) = hidden_refusal(s, kind) {
+        return Err(EngineError::Other(why.into()));
+    }
     let offered = offered_now(s, kind);
     if !offered && not_available_yet(kind, mode, depth) {
         return Err(bad(format!("`{kind}` is not available yet")));
@@ -384,15 +421,22 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
     }
     let subtract = subtract_param(p)?;
+    let mask_color = mask_color_param(p)?;
     // `"point"` / `"rect"`: the "Choose an object" click (#17619) and drag (#17620), the same
     // behaviour without the UI.
     match (point_param(p)?, rect_param(p)?) {
         (Some(_), Some(_)) => return Err(bad("`point` and `rect` can't be used together")),
+        // An object is painted full white or black, so a named colour would be dropped.
+        (Some(_), None) | (None, Some(_)) if mask_color.is_some() => return Err(bad("`color` can't be used with `point` or `rect`")),
         (Some((x, y)), None) => return run_on_object(s, kind, subtract, Pick::Point(x, y)),
         (None, Some(r)) => return run_on_object(s, kind, subtract, Pick::Rect(r)),
         (None, None) => {}
     }
+    // A new layer's mask is always painted by Add or Subtract; only an existing one takes `color`.
+    let into_active = paints_active(s, kind);
+    let mask_color = mask_color.filter(|_| into_active);
     let (fg, bg) = paint_colors(subtract);
+    let paint = mask_color.unwrap_or(fg);
     // The stroke params without the tool's own keys, painting the mask in its colour.
     let mut q = p.clone();
     if let Some(o) = q.as_object_mut() {
@@ -401,20 +445,28 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         o.remove("erase");
         o.remove("mode");
         o.remove("fill");
-        o.insert("color".into(), json!([fg[0], fg[1], fg[2]]));
+        o.insert("color".into(), json!([paint[0], paint[1], paint[2]]));
         o.insert("target".into(), json!("mask"));
     }
     let pts = super::brush_cmds::parse_points(&q, CMD)?;
     let mut brush = super::brush_cmds::resolve_brush(s, &q, CMD)?;
-    brush.color = fg;
+    brush.color = paint;
     brush.color_cmyk = None;
     brush.erase = false;
     brush.mode = photocraft_color::BlendMode::Normal;
     brush.behind = false;
+    if mask_color.is_some() {
+        // The grey the Brush writes for this colour on the same mask.
+        brush = super::brush_cmds::mask_gray_in_doc(s, &q, brush);
+    }
     let zoom = q.get("zoom").and_then(Value::as_f64).filter(|z| z.is_finite() && *z > 0.0).unwrap_or(1.0) as f32;
+    // A layer of this kind without a mask takes no stroke: a second one above it would apply the adjustment twice.
+    if active_kind(s) == Some(kind) && !paints_active(s, kind) {
+        return Err(EngineError::Other(NO_MASK_ERROR.into()));
+    }
 
     // An adjustment layer of this kind with a mask is active: paint into its mask.
-    let result = if paints_active(s, kind) {
+    let result = if into_active {
         let mut r = super::brush_cmds::stroke_into(s, CMD, &q, STROKE_LABEL, brush, pts)?;
         r["created"] = json!(false);
         r
@@ -442,10 +494,12 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         s.hint_damage(damage);
         json!({"layer": id.0, "created": true, "damage": [damage.x0, damage.y0, damage.width(), damage.height()]})
     };
-    // The new layer's mask is the target, and the colours are the stroke's.
+    // The painted mask is the target. The colours are Add's or Subtract's, unless the stroke named its own.
     crate::commands::channel_cmds::target_layer_mask(s);
-    s.tools.foreground = fg;
-    s.tools.background = bg;
+    if mask_color.is_none() {
+        s.tools.foreground = fg;
+        s.tools.background = bg;
+    }
     Ok(result)
 }
 
@@ -463,7 +517,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Adjustment Brush",
         menu: &[],
         shortcut: None,
-        params: r#"{"kind":"light|levels|colorVibrance|clarityDehaze|grain|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white; "light" is the Brightness/Contrast layer: made in Grayscale, CMYK, Lab and 32 bit RGB, only painted into in other documents; "clarityDehaze" and "grain" work in 8 and 16 bit RGB only)"#,
+        params: r##"{"kind":"light|levels|colorVibrance|clarityDehaze|grain|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"color":"#rrggbb"|[r,g,b]? (instead of "subtract", and not with "point" or "rect": the colour a stroke paints into the active adjustment layer's mask, as its grey; such a stroke changes no foreground or background colour, though it targets the mask, which shows the mask's own pair; a new layer's stroke is white whatever it says, and sets the mask's pair as Add does),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white; "light" is the Brightness/Contrast layer: made in Grayscale, CMYK, Lab and 32 bit RGB, only painted into in other documents; "clarityDehaze" and "grain" work in 8 and 16 bit RGB only)"##,
         enabled,
         run,
         journal: true,

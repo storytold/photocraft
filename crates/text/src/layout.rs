@@ -28,6 +28,7 @@ use crate::fonts::FontDb;
 
 mod area;
 pub(crate) mod block;
+mod hyphen;
 pub(crate) mod lines;
 mod navigate;
 mod paragraphs;
@@ -415,6 +416,7 @@ impl Layouter {
             wraps: is_box || area.is_some(),
             box_rect,
             path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
+            on_path: matches!(t.shape, TextShape::Path { .. }),
             area,
             whole_pixel: (!t.fractional_widths).then(|| document_pixel(&t.transform, vertical)),
         };
@@ -437,9 +439,52 @@ impl Layouter {
     }
 
     /// Breaks one paragraph and stacks its lines below the previous paragraph's.
-    fn layout_paragraph(&mut self, fonts: &mut FontDb, out: &mut TextLayout, flow: &mut Flow, para: Para<'_>) {
+    fn layout_paragraph(&mut self, fonts: &mut FontDb, out: &mut TextLayout, flow: &mut Flow, mut para: Para<'_>) {
         let env = para.env;
-        let (mut layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+        let (mut layout, mut area_slots, mut area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+        // A soft hyphen inside a ligature (the letters of "of-fice" in a font with an "ff"
+        // ligature) is skipped by the shaper, so the letters still join: the line could not end
+        // there, and the ligature's advance would be shared with the soft hyphen. While the lines
+        // settle, each soft hyphen then starts a shaping run of its own.
+        let in_ligature = para.hyphens_in_ligatures(&layout);
+        if in_ligature {
+            para.split_hyphens = true;
+            // The lines of the first break are discarded: the points and the re-breaks it spent
+            // on lines without room for their hyphen belong to them, not to this layout.
+            para.forget_tight_lines();
+            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+        }
+        // Hyphenation: the lines are broken with room for a hyphen at each hyphenation point that
+        // ends one (`break_lines`). Shape again with those hyphens' advances in the text, until
+        // the lines end where the advances went.
+        let mut passes = 0;
+        while !para.hyphens.points.is_empty() {
+            let ends = para.hyphen_ends(&layout, &area_slots);
+            let Some(mut next) = para.hyphens.next(&ends) else { break };
+            passes += 1;
+            if passes > hyphen::MAX_HYPHEN_PASSES {
+                // Out of passes: the lines that settled keep their hyphens. Should even that
+                // not settle, the paragraph is laid out without hyphenation.
+                next = if passes == hyphen::MAX_HYPHEN_PASSES + 1 { para.hyphens.settled(&ends) } else { hyphen::Hyphens::default() };
+            }
+            para = para.with_hyphens(next);
+            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+        }
+        // Letter-spaced text (tracking, faux bold) and text with a soft hyphen in a ligature: the
+        // soft hyphens inside its lines split the shaping of its words, which loses the font's
+        // kerning and ligatures there. Shape it with the line-ending ones only, and keep that
+        // when the lines still end at them.
+        if (para.is_letter_spaced() || in_ligature)
+            && let Some(ends_only) = para.hyphens.line_ends_only()
+        {
+            let all = std::mem::take(&mut para.hyphens);
+            para = para.with_hyphens(ends_only);
+            (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+            if para.hyphens.next(&para.hyphen_ends(&layout, &area_slots)).is_some() {
+                para = para.with_hyphens(all);
+                (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+            }
+        }
         layout.align(para.alignment(), para.align_options());
         if flow.prev_baseline.is_some() {
             flow.pending_space += para.ps.space_before_pt * env.k;
@@ -484,6 +529,8 @@ struct Env<'a> {
     /// Available explicit path span in text-space pixels, capped by the curve's capacity.
     /// `None` keeps legacy alignment around the start anchor (an alignment span of zero).
     path_range: Option<f32>,
+    /// Path text, with or without an explicit span.
+    on_path: bool,
     area: Option<crate::area::AreaShape>,
     /// Set when [`TextLayer::fractional_widths`] is off: one document pixel along the lines, in
     /// text-space pixels, the step characters' spacing is rounded to (with the exceptions listed

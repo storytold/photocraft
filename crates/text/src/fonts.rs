@@ -543,15 +543,9 @@ impl FontDb {
     /// [`shared_generation`], since its fonts replace whatever caches saw before.
     pub(crate) fn mark_shared(&mut self) {
         self.shared = true;
-        // The bundled and craft fonts were registered before the database was shared, so they
-        // reach the Catalog here, once.
-        let limits = Limits::default();
-        for (_, bytes) in BUNDLED {
-            let _ = catalog().add_bytes(bytes.to_vec(), Source::Bundled, &limits);
-        }
-        for f in crate::craft_fonts::CRAFT_FONTS {
-            let _ = catalog().add_bytes(f.bytes.to_vec(), Source::Bundled, &limits);
-        }
+        // The bundled and craft fonts were registered before the database was shared; the Catalog has its own from its
+        // first use.
+        let _ = catalog();
         SHARED_GENERATION.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -1298,15 +1292,20 @@ pub fn guess_from_postscript(ps: &str) -> ResolvedFont {
 /// The process's font Catalog: the fonts added at run time, the bundled ones and, where
 /// [`shared`](crate::shared) scans them (`uses_system_fonts`), the installed ones. The engine,
 /// the font picker and the Glyphs panel all read this one, so in tests they offer the same fixed
-/// set whatever the machine has installed.
+/// set whatever the machine has installed. It has the bundled and craft fonts from the first call on, so the font lists
+/// are complete before the engine is built.
 pub fn catalog() -> &'static Arc<Catalog> {
     static OFFERED: std::sync::OnceLock<Arc<Catalog>> = std::sync::OnceLock::new();
     OFFERED.get_or_init(|| {
-        if crate::uses_system_fonts() {
+        let catalog = if crate::uses_system_fonts() {
             Arc::clone(Catalog::global())
         } else {
             Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false))
+        };
+        for bytes in BUNDLED.iter().map(|(_, bytes)| bytes.as_slice()).chain(crate::craft_fonts::CRAFT_FONTS.iter().map(|f| f.bytes)) {
+            let _ = catalog.add_static(bytes, Source::Bundled);
         }
+        catalog
     })
 }
 
