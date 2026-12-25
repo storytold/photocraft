@@ -564,3 +564,7 @@ mod caf_availability_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/fade_smart_filter_tests.rs"]
 mod fade_smart_filter_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/content_aware_scale_selection_follows_tests.rs"]
+mod content_aware_scale_selection_follows_tests;

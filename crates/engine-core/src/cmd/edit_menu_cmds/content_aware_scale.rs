@@ -143,6 +143,17 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
                 let surf = writable_surface(doc, id)?;
                 surf.write_region(dst, &out);
                 surf.prune();
+                // A rectangular selection outlines the scaled box afterwards (#30949); a selection of
+                // another shape stays as it was.
+                if doc.selection.as_ref().and_then(Surface::known_solid_selection).is_some() {
+                    let moved = dst.intersect(&doc.bounds());
+                    let mut sel = Surface::new(PixelFormat::GRAY8);
+                    if !moved.is_empty() {
+                        let ones = crate::allocation::filled(moved.width() as usize * moved.height() as usize, 1.0, "moving the selection")?;
+                        sel.try_write_solid_selection(moved, &ones).map_err(|e| EngineError::Other(e.to_string()))?;
+                    }
+                    doc.selection = Some(sel);
+                }
                 Ok(())
             })?;
             Ok(json!({"from": [w, h], "to": [nw, nh], "bounds": [dst.x0, dst.y0, nw, nh]}))
