@@ -18,6 +18,7 @@
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::ColorIndicates;
 use serde_json::{Map, Value, json};
 
@@ -151,7 +152,9 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     } else {
         ("opacity", tl!("Opacity:"))
     };
-    rows.push(Param::new(key, label, ParamKind::number(Some(0.0), Some(100.0), if solid { 0.0 } else { 50.0 }, 1.0, 0)));
+    let percent = ParamKind::number(Some(0.0), Some(100.0), if solid { 0.0 } else { 50.0 }, 1.0, 0);
+    // The % stays beside the field; the range alert names its bounds without it (#32064).
+    rows.push(Param::new(key, label, percent).unit(UnitKind::Percent).alert_without_unit());
     rows
 }
 
