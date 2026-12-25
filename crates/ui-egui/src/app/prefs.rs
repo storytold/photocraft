@@ -54,6 +54,7 @@ impl PhotocraftApp {
 
     pub(crate) fn apply_theme(&mut self, ctx: &egui::Context, theme: theme::AppTheme) {
         self.ui.theme = theme;
+        self.framework.preview_shown = false;
         theme::apply(ctx, &self.ui.theme);
     }
 
@@ -124,6 +125,10 @@ impl PhotocraftApp {
             let zoom = crate::prefs_ui::interface_zoom(interface.ui_scale, ctx);
             // Before the first pass, the viewport needs the saved zoom immediately.
             ctx.options_mut(|options| options.zoom_factor = zoom);
+        } else {
+            // The fonts installed below follow the current language: the first frame installs them again only when the
+            // preferences name another one.
+            crate::i18n::record_context_language(ctx);
         }
         crate::icons::register();
         theme::install_runtime(ctx, frame, settings, windows);
