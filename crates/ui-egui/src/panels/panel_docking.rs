@@ -848,7 +848,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 /// the toolbar. In Standard mode it hides the toolbar with the panel column immediately to its right.
 ///
 /// The area shows the live workspace, or for one pass the one that showed the Layers panel ([`keep_layers_name`]), and
-/// writes none of it. Every change of the pass reaches [`apply`] once, after
+/// writes none of it; the actions the area itself reads in that one pass are dropped, as they were read against a
+/// workspace that is no longer live. Every change of the pass reaches [`apply`] once, after
 /// the pass: the area's own (tab picks, drops, menu rows, divider drags, window moves), then what the bodies asked
 /// for while it ran (`show_panel` and the other [`apply`] callers). Each pass applies only its own input: the area
 /// reads the pass's pointer and the files dropped on it, and a second pass in the same frame gets neither again, so
@@ -925,6 +926,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         app.ui.docking = live;
         app.dock_model.layers_name.commit = false;
         app.dock_model.layers_name.editing = None;
+        // The area read its input against the workspace that showed the panel, not the live one: an action of its own
+        // (a group-relative move, a tab pick) could meet other panels in its group here. Its input of this one pass is
+        // dropped; the panels' own requests name their panels and are checked against the live workspace below.
+        actions.clear();
         ctx.request_repaint();
     }
     if toolbar_extra > 0 {
