@@ -779,8 +779,12 @@ fn rename_layer_keeps_surrounding_spaces() {
     let a = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
     s.execute("layer.renameLayer", json!({"layer": a.0, "name": " black skin bw "})).unwrap();
     assert_eq!(doc(&s).layer(a).unwrap().name, " black skin bw ");
-    assert!(s.execute("layer.renameLayer", json!({"layer": a.0, "name": "   "})).is_err());
-    assert_eq!(doc(&s).layer(a).unwrap().name, " black skin bw ");
+    let history = s.active().unwrap().history.entries().len();
+    s.execute("layer.renameLayer", json!({"layer": a.0, "name": "   "})).unwrap();
+    assert_eq!(doc(&s).layer(a).unwrap().name, "   ");
+    assert_eq!(s.active().unwrap().history.entries().len(), history + 1, "one history state");
+    assert!(s.execute("layer.renameLayer", json!({"layer": a.0, "name": ""})).is_err());
+    assert_eq!(doc(&s).layer(a).unwrap().name, "   ");
 }
 
 /// #11828: Rename Layer with several layers renames each, numbered in the listed order on request,
