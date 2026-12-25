@@ -6,11 +6,13 @@
 //!   active layer, instead of making a new layer. The other channels and the layer's transparency
 //!   stay as they are. Pasting into an alpha channel, a layer mask or the Quick Mask goes through
 //!   [`crate::edit_cmds::paste_to_target`].
+//! - An active selection centres either paste ([`crate::edit_cmds::channel_paste_offset`]).
 //! - Either paste leaves the pasted pixels selected ([`pasted_selection`]). A layer's empty area is
 //!   not part of the copied channel, so it is neither pasted nor selected (#29072). A partly
 //!   transparent pixel is copied as strong as it is opaque (#29304).
 //! - Cut with a colour channel targeted copies that channel and fills the cut area of that channel
-//!   only with the background colour (#2698).
+//!   only with the background colour (#2698). A fully transparent pixel isn't part of the copy, so
+//!   Cut leaves its stored colour alone.
 
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Layer, LayerId};
@@ -21,6 +23,10 @@ use serde_json::{Value, json};
 use crate::channel_cmds::ChannelTarget;
 use crate::edit_cmds::Clip;
 use crate::{EngineError, Result, Session};
+
+/// Copy's refusal of an area with nothing to copy, and what a Cut that runs that copy says instead.
+const EMPTY_COPY: &str = "Could not copy: the selected area is empty";
+const EMPTY_CUT: &str = "Could not cut: the selected area is empty";
 
 /// The colour channel a paste writes into: the Channels panel targets one and the params name no
 /// other target.
@@ -70,7 +76,7 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     let sel = doc.selection.as_ref();
     let area = sel.map_or(canvas, |m| m.content_bounds().intersect(&canvas));
     if area.is_empty() {
-        return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
+        return Err(EngineError::Other(EMPTY_COPY.into()));
     }
     let fmt = PixelFormat::new(ColorMode::Grayscale, doc.pixel_format().sample, true);
     let values = crate::allocation::read_region(src, area, "copying a channel")?;
@@ -92,8 +98,9 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     let mut surface = Surface::new(fmt);
     surface.try_write_region(area, &px)?;
     surface.prune();
+    // By coverage: an unselected pixel keeps its tone in the clip, with coverage 0.
     if surface.covered_bounds().is_empty() {
-        return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
+        return Err(EngineError::Other(EMPTY_COPY.into()));
     }
     // The copied area, with the empty pixels in it, places the paste in another document.
     let bounds = area;
@@ -103,7 +110,7 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
 }
 
 /// How opaque a copied pixel is: its alpha, the last component, or 1 where the source has none.
-fn pixel_opacity(pixel: &[f32], has_alpha: bool) -> f32 {
+pub(crate) fn pixel_opacity(pixel: &[f32], has_alpha: bool) -> f32 {
     if has_alpha { pixel.last().copied().unwrap_or(0.0) } else { 1.0 }
 }
 
@@ -132,7 +139,7 @@ pub(crate) fn paste(s: &mut Session, p: &Value, k: usize, in_place: bool, limit:
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let id = d.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-    let (dx, dy) = crate::edit_cmds::paste_offset(&clip, d.doc.id, canvas, p, in_place);
+    let (dx, dy) = crate::edit_cmds::channel_paste_offset(&clip, &d.doc, p, in_place);
     let src = crate::edit_cmds::shifted(&clip.surface, dx, dy);
     let area = src.content_bounds().intersect(&canvas);
     let pasted = pasted_selection(&src, area)?;
@@ -171,12 +178,20 @@ pub(crate) fn paste(s: &mut Session, p: &Value, k: usize, in_place: bool, limit:
 /// Cut with colour channel `k` of layer `id` targeted (#2698): copy the channel as [`copy`] does,
 /// then fill the selected area (or the canvas) of that channel only with the background colour's
 /// value for it, as Photoshop does. The other channels and the layer's transparency stay as they
-/// are. One history step.
+/// are, and so does a fully transparent pixel, which the copy doesn't hold. One history step.
 pub(crate) fn cut(s: &mut Session, id: LayerId, k: usize) -> Result<Value> {
-    let r = copy(s, &Value::Null)?.ok_or_else(|| EngineError::Other("no colour channel is targeted".into()))?;
+    let r = copy(s, &Value::Null).map_err(cut_refusal)?.ok_or_else(|| EngineError::Other("no colour channel is targeted".into()))?;
     let bg = s.tools.background;
-    s.edit("Cut Pixels", |doc, _| crate::channel_cmds::clear_color_channel(doc, id, k, bg))?;
+    s.edit("Cut Pixels", |doc, _| crate::channel_cmds::cut_color_channel(doc, id, k, bg))?;
     Ok(r)
+}
+
+/// An error of the copy a Cut starts with, worded for Cut.
+pub(crate) fn cut_refusal(error: EngineError) -> EngineError {
+    match error {
+        EngineError::Other(message) if message == EMPTY_COPY => EngineError::Other(EMPTY_CUT.into()),
+        error => error,
+    }
 }
 
 /// Copy reads only: with an alpha channel targeted it needs no pixel layer.
@@ -193,6 +208,10 @@ mod tests;
 mod paste_selection_tests;
 
 #[cfg(test)]
+#[path = "channel_clip/paste_centre_tests.rs"]
+mod paste_centre_tests;
+
+#[cfg(test)]
 #[path = "channel_clip/copy_opacity_tests.rs"]
 mod copy_opacity_tests;
 
@@ -204,7 +223,7 @@ pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_chann
         .ok_or_else(|| EngineError::Other("channel copying requires a pixel layer".into()))?;
     let area = st.doc.selection.as_ref().map_or(st.doc.bounds(), |m| m.content_bounds().intersect(&st.doc.bounds()));
     if area.is_empty() {
-        return Err(EngineError::Other("the selected area is empty".into()));
+        return Err(EngineError::Other(EMPTY_COPY.into()));
     }
     if u64::from(area.width()) * u64::from(area.height()) > 268_435_456 {
         return Err(EngineError::Other("channel copy exceeds the materialization limit".into()));
@@ -240,7 +259,7 @@ pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_chann
     }
     surface.prune();
     if surface.covered_bounds().is_empty() {
-        return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
+        return Err(EngineError::Other(EMPTY_COPY.into()));
     }
     *s.clipboard = Some(Clip {
         svg: None,
@@ -269,7 +288,7 @@ pub(crate) fn paste_colors(
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = crate::commands::layer_param(s, p)?;
-    let (dx, dy) = crate::edit_cmds::paste_offset(&clip, st.doc.id, st.doc.bounds(), p, in_place);
+    let (dx, dy) = crate::edit_cmds::channel_paste_offset(&clip, &st.doc, p, in_place);
     let source = crate::edit_cmds::shifted(&clip.surface, dx, dy);
     let area = source.content_bounds().intersect(&st.doc.bounds());
     let pasted = pasted_selection(&source, area)?;
