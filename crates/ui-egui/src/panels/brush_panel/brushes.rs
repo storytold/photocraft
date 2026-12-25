@@ -6,7 +6,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, GesturePhase};
+use craft::behavior::{EditEvent, EditEvents, GesturePhase, Selection, SelectionChange, SelectionModel as _};
 use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
@@ -58,6 +58,14 @@ pub(crate) enum BrushKey {
 }
 
 impl BrushKey {
+    /// Whether the list still has this row: the group or folder holds a preset, or a preset has exactly this name.
+    fn shown_in(&self, presets: &[BrushPreset]) -> bool {
+        match self {
+            Self::Folder { group, folder } => last_in_group(presets, group, folder).is_some(),
+            _ => self.preset_in(presets).is_some_and(|p| self.preset_name().is_some_and(|(name, _)| p.name == name)),
+        }
+    }
+
     /// The key of the `nth` preset called `name` (0: the first).
     pub(crate) fn preset(name: &str, nth: usize) -> Self {
         if nth == 0 { Self::Preset(name.to_string()) } else { Self::Duplicate { name: name.to_string(), nth } }
@@ -179,6 +187,14 @@ fn group_raw<'a>(presets: &'a [BrushPreset], p: &BrushPreset) -> &'a str {
 /// The group or folder that holds the preset `p`.
 fn parent_of(presets: &[BrushPreset], p: &BrushPreset) -> BrushKey {
     BrushKey::Folder { group: group_raw(presets, p).to_string(), folder: path_of(p).to_vec() }
+}
+
+/// The last preset, in library order, that the group row `group` and `folder` shows (the folder's subfolders included);
+/// `None` once no preset is left in it. The row is found by the group's label, so it stays when the preset whose stored
+/// group named it is gone and another that shares the label (presets without a group, and [`UNGROUPED`]) is left.
+pub(crate) fn last_in_group<'a>(presets: &'a [BrushPreset], group: &str, folder: &[String]) -> Option<&'a BrushPreset> {
+    let label = if group.is_empty() { UNGROUPED } else { group };
+    presets.iter().rfind(|p| group_label(p) == label && path_of(p).starts_with(folder))
 }
 
 /// The parts the Brushes panel's rows show: a list shows tip, size, stroke and name; a grid the tips
@@ -348,6 +364,12 @@ pub(crate) fn current_key(tools: &photocraft_engine::ToolState) -> Option<BrushK
     tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(nth).map(|p| BrushKey::preset(&p.name, nth))
 }
 
+/// [`current_key`] once the current preset has loaded, for the place of a new preset: until then a preset in the list may
+/// only share its name.
+pub(crate) fn loaded_current_key(tools: &photocraft_engine::ToolState) -> Option<BrushKey> {
+    tools.current_preset_index().and_then(|_| current_key(tools))
+}
+
 /// Every input of the Brushes panel's view: the presets and the brush size it shows, and its own list state.
 #[derive(MemoProps)]
 struct BrushesProps<'a> {
@@ -374,6 +396,30 @@ enum BrushesEvent {
     NotANumber,
 }
 
+/// Runs the panel's picks in order, New last: the new preset goes where the panel's selection is. The footer's bin
+/// names the selected presets the list shows, so the bare event means that none of those is selected (#27488). The
+/// browser does not say whether it left out one in a closed group or outside the search.
+fn run_panel_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>, rows: &[BrushKey]) {
+    let none_selected = picks.iter().any(|pick| matches!(pick, BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete))));
+    let new = picks.iter().any(|pick| matches!(pick, BrushPick::NewPreset));
+    for pick in &picks {
+        note_selection(app, pick);
+    }
+    run_picks(app, picks.into_iter().filter(|pick| !matches!(pick, BrushPick::NewPreset)).collect(), rows);
+    if none_selected {
+        let state = &app.ui.brushes_panel;
+        app.ui.status = if state.filtering() || !closed_groups(state).is_empty() {
+            tl!("No brush shown in the list is selected. Show the brush to delete and select it first.").to_string()
+        } else {
+            tl!("Select the brush to delete first.").to_string()
+        };
+    }
+    if new {
+        let place = panel_selection(app).items.pop();
+        let _ = crate::brush_preset_dialog::open_at(app, None, place);
+    }
+}
+
 /// The `brushes` registry body: the Size field over the presets, in a list or a grid. A memoized view: it runs when the
 /// presets, the current preset, the size or its list state change, or when input reaches it.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -381,11 +427,28 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if app.session.tools.followed_presets.iter().any(|f| f.now.as_ref() != Some(&f.noted)) {
         crate::brush_picker::note_recent(app);
     }
+    // Another current preset takes the panel's selection over, and so does the current one once the rows selected are
+    // gone: for good, so a preset that later takes such a row's key does not take the selection back.
+    let presets = &app.session.tools.presets;
+    if app
+        .ui
+        .brushes_selection
+        .as_ref()
+        .is_some_and(|(of, held)| *of != current_key(&app.session.tools) || (!held.items.is_empty() && !held.items.iter().any(|key| key.shown_in(presets))))
+    {
+        app.ui.brushes_selection = None;
+    }
     let revision = app.ui.brushes_panel.revision();
     let mut sent = Vec::new();
+    // One pass without the current preset: the browser forgets the outline it kept, and the next pass takes the
+    // current preset's. A sizing pass keeps nothing the browser holds, so it leaves the request for the pass that does.
+    let reselect = !ui.is_sizing_pass() && std::mem::take(&mut app.ui.brushes_reselect);
+    if reselect {
+        ui.ctx().request_repaint();
+    }
     let props = BrushesProps {
         presets: &app.session.tools.presets,
-        current: current_key(&app.session.tools),
+        current: current_key(&app.session.tools).filter(|_| !reselect),
         diameter: f64::from(app.session.tools.brush.size),
         sized: crate::paint_mouse::has_brush_picker(app.ui.tool),
         can_create: crate::paint_mouse::has_brush_preset(app),
@@ -403,27 +466,89 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     set_size(app, event);
                 }
             }
-            BrushesEvent::Picks(picks, keys) => {
-                // The bin names the selected presets the list shows, so the bare event means that none of those is
-                // selected (#27488). The browser does not say whether it left out one in a closed group or outside the
-                // search.
-                let none_selected = picks.iter().any(|pick| matches!(pick, BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete))));
-                run_picks(app, picks, &keys);
-                if none_selected {
-                    let state = &app.ui.brushes_panel;
-                    app.ui.status = if state.filtering() || !closed_groups(state).is_empty() {
-                        tl!("No brush shown in the list is selected. Show the brush to delete and select it first.").to_string()
-                    } else {
-                        tl!("Select the brush to delete first.").to_string()
-                    };
-                }
-            }
+            BrushesEvent::Picks(picks, keys) => run_panel_picks(app, picks, &keys),
             BrushesEvent::OutOfRange(alert) => crate::tools::option_cells::range_alert(app, ui, &alert),
             BrushesEvent::NotANumber => {
                 let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("The value entered is not a valid number.")));
             }
         }
     }
+}
+
+/// What the Brushes panel shows as selected: the current preset, until the user selects another row without picking a
+/// preset (a group, or a preset by its right-click) or a search clears it.
+fn panel_selection(app: &PhotocraftApp) -> Selection<BrushKey> {
+    let presets = app.session.tools.presets.as_slice();
+    let current = current_key(&app.session.tools);
+    if let Some((of, held)) = &app.ui.brushes_selection
+        && *of == current
+    {
+        let mut shown = held.clone();
+        shown.items.retain(|key| key.shown_in(presets));
+        // Rows that are gone give the outline back to the current preset; a cleared selection stays clear.
+        if held.items.is_empty() || !shown.items.is_empty() {
+            return shown;
+        }
+    }
+    loaded_current_key(&app.session.tools).map(Selection::single).unwrap_or_default()
+}
+
+/// Gives the outline back to the current preset: the panel's own selection is dropped and the browser's kept outline
+/// with it. For a preset that is made or deleted while the panel's key for the current preset stays as it is.
+pub(crate) fn reset_selection(app: &mut PhotocraftApp) {
+    app.ui.brushes_selection = None;
+    app.ui.brushes_reselect = true;
+}
+
+/// Follows the panel's own selection, which it reports as changes (#28236). A Shift range between two presets also
+/// holds the group and folder rows it crosses, which the user did not select: they are taken out of the selection, here
+/// and in the browser, so that Delete and a drag see the presets alone. A range that ends on a header keeps that header
+/// and the ones it crosses for now, and the next range from a preset to a preset takes them out. Only a click or a Ctrl/Cmd click on a header selects a
+/// group.
+fn note_selection(app: &mut PhotocraftApp, pick: &BrushPick<BrushKey>) {
+    if let BrushPick::List(PresetEvent::Selection(change)) = pick {
+        let mut selection = panel_selection(app);
+        let headers = range_headers(&selection, &app.ui.brushes_ranged, change);
+        let ended = range_end_headers(change);
+        selection.apply(change.clone());
+        if !headers.is_empty() {
+            selection.items.retain(|key| !headers.contains(key));
+            PresetBrowser::rekey_selection(app.ctx(), list_id(), headers.into_iter().map(|key| (key, None)).collect());
+        }
+        // A toggle leaves the other rows as they were; any other change names the whole selection anew.
+        match change {
+            SelectionChange::Toggle(key) => app.ui.brushes_ranged.retain(|ranged| ranged != key),
+            _ => app.ui.brushes_ranged = ended,
+        }
+        app.ui.brushes_selection = Some((current_key(&app.session.tools), selection));
+    }
+}
+
+/// The group and folder rows that a `Set` from a preset to a header holds: a Shift range that ends on a group or folder
+/// row holds that row and every header it crosses. The user reached them by a range, so none of them is a pick of that
+/// header.
+fn range_end_headers(change: &SelectionChange<BrushKey>) -> Vec<BrushKey> {
+    let SelectionChange::Set(keys) = change else { return Vec::new() };
+    let (Some(first), Some(last)) = (keys.first(), keys.last()) else { return Vec::new() };
+    if keys.len() > 1 && first.preset_name().is_some() && last.preset_name().is_none() {
+        keys.iter().filter(|key| key.preset_name().is_none()).cloned().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The group and folder rows that `change` adds in the middle of a range from a preset to a preset: the rows between
+/// the ends of a `Set`, except those the selection `held` holds because the user picked them. A `Set` takes its first
+/// key as the anchor and its last as the lead. A header in `ranged` was held only because an earlier range ended on it.
+/// A click on a header, a Ctrl/Cmd click and a range that starts or ends at a header hold the rows the user picked, so
+/// none of them is named.
+fn range_headers(held: &Selection<BrushKey>, ranged: &[BrushKey], change: &SelectionChange<BrushKey>) -> Vec<BrushKey> {
+    let SelectionChange::Set(keys) = change else { return Vec::new() };
+    let is_preset = |key: Option<&BrushKey>| key.is_some_and(|key| key.preset_name().is_some());
+    if !is_preset(keys.first()) || !is_preset(keys.last()) {
+        return Vec::new();
+    }
+    keys.iter().filter(|key| key.preset_name().is_none() && (!held.contains(key) || ranged.contains(key))).cloned().collect()
 }
 
 /// The preference key of the Brushes panel's remembered view. It stays in the preferences: [`crate::dialogs`] does not
@@ -462,6 +587,7 @@ fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
         .browser_id(list_id())
         .delete_keys(false)
         .label_double_click_rename(true)
+        .select_groups(true)
         .size_available(props.sized)
         .new_available(props.can_create)
         .size_scale(SliderScale::custom(size_track_position, size_at_track))
@@ -541,16 +667,21 @@ fn set_size(app: &mut PhotocraftApp, event: &EditEvent<f64>) {
 /// The one mapping from the framework's picks to commands, for the Brushes panel and the Brush
 /// Preset picker. `OpenSettings` is the picker's own. A Delete on several selected presets comes as one pick for each; the
 /// user is asked once for all of them (#27161). The bin in the Brushes panel's footer names the selected presets the same
-/// way. The picker's bin is the bare event, whatever is picked there, and does nothing.
+/// way. A Shift range across a group's header is kept free of the header ([`note_selection`]), but a selection that was
+/// made before it, or by another route, may still hold groups and folders beside the presets. The user selected only
+/// the presets then, and the question names only them: the groups and folders of such a batch stay. A batch of groups
+/// alone is run as each one asks. The picker's bin is the bare event, whatever is picked there, and does nothing.
 pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>, rows: &[BrushKey]) {
     let deleted: Vec<BrushKey> = picks.iter().filter_map(deleted_preset).cloned().collect();
     let several = deleted.len() > 1;
+    let presets_named = !deleted.is_empty();
     if several {
         crate::dialogs::delete_brush_group_alert::ask_presets(app, deleted);
     }
     for pick in picks {
         match pick {
             pick if several && deleted_preset(&pick).is_some() => {}
+            pick if presets_named && deleted_group(&pick).is_some() => {}
             BrushPick::Select(key) => apply_events(app, vec![PresetEvent::select(key, Mods::default())], rows),
             BrushPick::Activate(key) => apply_events(app, vec![PresetEvent::activate(key, Mods::default())], rows),
             BrushPick::List(event) => apply_events(app, vec![event], rows),
@@ -580,6 +711,31 @@ fn deleted_preset(pick: &BrushPick<BrushKey>) -> Option<&BrushKey> {
     }
 }
 
+/// The group or folder a Delete pick names; `None` for any other pick and for a preset's Delete.
+fn deleted_group(pick: &BrushPick<BrushKey>) -> Option<&BrushKey> {
+    match pick {
+        BrushPick::List(PresetEvent::Delete(key @ BrushKey::Folder { .. })) => Some(key),
+        _ => None,
+    }
+}
+
+/// The drag `mv` of a preset without the groups and folders a selection holds beside the presets: they stay
+/// where they are, and so do the presets in them that were not dragged. The drop's position counts the rows left once
+/// all of `mv.keys` are out, so it is counted again over the rows left without the presets alone: the dragged presets
+/// land before the row that followed the drop. `None` when the grabbed row is not a preset or the drag holds no group.
+fn presets_only(presets: &[BrushPreset], rows: &[BrushKey], mv: &ReorderMove<BrushKey>) -> Option<ReorderMove<BrushKey>> {
+    if mv.key.preset_name().is_none() || mv.keys.iter().all(|key| key.preset_name().is_some()) {
+        return None;
+    }
+    let left = |keys: &[BrushKey]| rows.iter().filter(|k| !keys.iter().any(|m| *k == m || inside(presets, k, m))).collect::<Vec<_>>();
+    let next = left(&mv.keys).get(mv.to).copied();
+    let mut only = mv.clone();
+    only.keys.retain(|key| key.preset_name().is_some());
+    let rest = left(&only.keys);
+    only.to = next.and_then(|next| rest.iter().position(|k| *k == next)).unwrap_or(rest.len());
+    Some(only)
+}
+
 /// The one mapping from preset events to commands. `rows` are the keys shown, in order, which a
 /// reorder's position counts in. Errors go to the status line.
 pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<BrushKey>>, rows: &[BrushKey]) {
@@ -599,15 +755,23 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
         crate::dialogs::delete_brush_group_alert::ask(app, group, &label);
         return Ok(());
     }
+    // A drag of a preset moves the presets in it: the headers of a range stay where they are.
+    let mut reorder = None;
     if let PresetEvent::Reorder(edit) = &event
         && matches!(edit.phase(), Some(GesturePhase::Commit) | None)
-        && let Some(mv) = edit.value()
-        && mv.keys.len() > 1
-        && mv.keys.iter().all(|key| key.preset_name().is_some())
+        && let Some(grabbed) = edit.value()
     {
-        return move_together(app, mv, rows).inspect_err(|e| app.ui.status = e.clone());
+        let only = presets_only(app.session.tools.presets.as_slice(), rows, grabbed);
+        let mv = only.as_ref().unwrap_or(grabbed);
+        if mv.keys.len() > 1 && mv.keys.iter().all(|key| key.preset_name().is_some()) {
+            return move_together(app, mv, rows).inspect_err(|e| app.ui.status = e.clone());
+        }
+        if only.is_some() {
+            let state = &app.ui.brushes_panel;
+            reorder = Some(reorder_command(app.session.tools.presets.as_slice(), mv, rows, state.view == PresetView::Grid, &closed_groups(state)));
+        }
     }
-    let Some((id, params)) = command_of(app, event, rows) else { return Ok(()) };
+    let Some((id, params)) = reorder.unwrap_or_else(|| command_of(app, event, rows)) else { return Ok(()) };
     if id == "tools.setBrush"
         && let Some(name) = params.get("preset").and_then(Value::as_str)
     {
@@ -615,6 +779,11 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
     }
     match app.run(id, params) {
         Ok(reply) => {
+            // The panel's own selection holds a deleted row by name and occurrence, which a same-named preset takes over.
+            // A top-level group is deleted by its prompt, which resets it too.
+            if matches!(id, "brush.presets.delete" | "brush.presets.deleteGroup") {
+                reset_selection(app);
+            }
             if id == "brush.presets.move" {
                 announce_move(app, &reply);
             }
@@ -1000,6 +1169,9 @@ mod brushes_delete_group_confirm_tests;
 #[cfg(test)]
 #[path = "brushes_multi_select_tests.rs"]
 mod brushes_multi_select_tests;
+#[cfg(test)]
+#[path = "brushes_new_preset_place_tests.rs"]
+mod brushes_new_preset_place_tests;
 #[cfg(test)]
 #[path = "brushes_settings_tab_tests.rs"]
 mod brushes_settings_tab_tests;

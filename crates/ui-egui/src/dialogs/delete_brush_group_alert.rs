@@ -62,7 +62,11 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
         Doomed::Presets(keys) => (delete_presets(app, keys), tl!("Brush presets deleted.")),
     };
     match deleted {
-        Ok(()) => announce(ctx, said, Politeness::Polite),
+        Ok(()) => {
+            // A preset that shares a deleted one's name does not take over the panel's selection.
+            crate::brush_panel::brushes::reset_selection(app);
+            announce(ctx, said, Politeness::Polite);
+        }
         Err(error) => alerts::report_error(app, error),
     }
     true
