@@ -217,6 +217,7 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
     let v = &mut st.channel_view;
     v.alpha_visible = moved(&before.alpha_visible);
     v.alpha_eye_set = moved(&before.alpha_eye_set);
+    v.alpha_hidden_by_user = moved(&before.alpha_hidden_by_user);
     if let ChannelTarget::Alpha(t) = before.target {
         v.target = map.get(t).copied().flatten().map_or(ChannelTarget::Composite, ChannelTarget::Alpha);
     }
