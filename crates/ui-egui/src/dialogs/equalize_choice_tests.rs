@@ -83,3 +83,85 @@ fn an_action_step_opens_on_its_own_choice() {
     let id = open_step(&mut app, &json!({}));
     assert_eq!(shown(&app, id), json!(SELECTED), "a step without the key uses the command's default");
 }
+
+#[test]
+fn ok_over_the_control_channel_is_remembered() {
+    use crate::control::{ControlRequest, Reply, handle};
+    let mut app = setup();
+    // The control channel's context need not be the app's own.
+    let ctx = egui::Context::default();
+    let call = |app: &mut PhotocraftApp, method: &str, params: Value| {
+        let (req, _rx) = ControlRequest::new(method, params);
+        match handle(app, &ctx, &req) {
+            Reply::Done(v) => v,
+            _ => panic!("{method}: expected an immediate reply"),
+        }
+    };
+    call(&mut app, "ui.menu.invoke", json!({"id": COMMAND}));
+    assert_eq!(call(&mut app, "ui.dialog.set", json!({"dialog": "top", "field": KEY, "value": SELECTED}))["ok"], true);
+    assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": "top"}))["ok"], true);
+    assert!(gray(&app, 1, 1) < 0.05, "OK equalized");
+    app.run("edit.undo", json!({})).unwrap();
+    let id = open(&mut app);
+    assert_eq!(shown(&app, id), json!(SELECTED));
+}
+
+type H = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+
+/// The whole app drawing frames, with [`setup`]'s document.
+fn harness() -> H {
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 15})).unwrap();
+        app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
+        app
+    });
+    h.run_steps(3);
+    h
+}
+
+fn checked(h: &H, label: &str) -> bool {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+fn label(choice: &str) -> &'static str {
+    if choice == SELECTED { "Equalize Selected Area Only" } else { "Equalize Entire Image Based On Selected Area" }
+}
+
+/// The drawn dialog, not only its values: the first opening shows the entire image checked, a click on a choice and
+/// OK reopen it with that choice checked.
+#[test]
+fn the_drawn_dialog_shows_the_remembered_choice() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    h.run_steps(4);
+    assert!(checked(&h, label(ENTIRE)) && !checked(&h, label(SELECTED)), "the first opening");
+    let id = crate::new_layer_ui::testing::top(h.state());
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    for choice in [SELECTED, ENTIRE] {
+        crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+        h.run_steps(4);
+        let id = crate::new_layer_ui::testing::top(h.state());
+        h.get_by_role_and_label(egui::accesskit::Role::RadioButton, label(choice)).click();
+        h.run_steps(3);
+        assert_eq!(shown(h.state(), id), json!(choice), "the click sets the value");
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(4);
+        crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+        h.run_steps(4);
+        let id = crate::new_layer_ui::testing::top(h.state());
+        assert_eq!(shown(h.state(), id), json!(choice), "fields after OK with {choice}");
+        assert!(checked(&h, label(choice)), "drawn after OK with {choice}");
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(3);
+    }
+}

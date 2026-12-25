@@ -16,6 +16,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
@@ -53,14 +54,15 @@ pub fn asks(app: &PhotocraftApp) -> bool {
 }
 
 fn build() -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
-    |_fields: &mut DialogFields| {
+    |fields: &mut DialogFields| {
         let options = vec![
             (SELECTED.to_string(), tl!("Equalize Selected Area Only").into()),
             (ENTIRE.to_string(), tl!("Equalize Entire Image Based On Selected Area").into()),
         ];
         // The opening choice comes from `open`; the framework's saved memory would outlive the app run.
         let rows = vec![Param::new(KEY, tl!("Equalize"), ParamKind::radio(options, Some(ENTIRE.to_string()))).not_remembered()];
-        ParamDialog::new(COMMAND, tl!("Equalize"), rows)
+        // Bound to the dialog's values, so the drawn choice is the one it opened on and automation sets.
+        ParamDialog::new(COMMAND, tl!("Equalize"), rows).values(Bind::bound(fields))
     }
 }
 
@@ -132,9 +134,10 @@ pub fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label>
 }
 
 /// OK: equalizes with the chosen scope and keeps the choice for the next opening in this app run.
-pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let only = result.fields.text(KEY) != Some(ENTIRE);
-    ctx.data_mut(|d| d.insert_temp(last_choice_id(), only));
+    // The app's own context, which `open` reads: a confirm over the control channel can pass another one.
+    app.ctx().data_mut(|d| d.insert_temp(last_choice_id(), only));
     if let Err(e) = app.run(COMMAND, json!({ KEY: only })) {
         crate::dialogs::alerts::report_error(app, e);
     }
