@@ -8,7 +8,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::filter_dialog::command_params;
@@ -53,9 +53,9 @@ fn control(h: &H, role: Role) -> (Rect, String) {
     (node.rect(), node.accesskit_node().value().unwrap_or_default())
 }
 
-/// The number in the Amount field.
+/// The number in the Amount field, which reads "10 %".
 fn shown(h: &H) -> f64 {
-    control(h, Role::SpinButton).1.parse().expect("a number")
+    control(h, Role::SpinButton).1.trim_end_matches(" %").parse().expect("a number")
 }
 
 /// The Amount the preview and OK run the filter with.
@@ -110,7 +110,7 @@ fn pixels(app: &PhotocraftApp) -> Vec<f32> {
 #[test]
 fn a_clicked_or_dragged_amount_is_the_whole_number_the_field_shows() {
     let (mut h, id) = dialog(None);
-    for shares in [&[0.13_f32][..], &[0.283], &[0.02, 0.377], &[0.9, 0.7, 0.615]] {
+    for shares in [&[0.2_f32][..], &[0.283], &[0.02, 0.377], &[0.9, 0.7, 0.615]] {
         slide(&mut h, shares);
         let amount = sent(&h, id);
         assert!(amount > 1.0 && amount < 100.0 && amount != 10.0, "{shares:?} moved the slider: {amount}");
