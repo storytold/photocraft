@@ -39,6 +39,14 @@ class StreamChecks(unittest.TestCase):
         self.assertEqual(out.getvalue(), message)
         self.assertEqual(err.getvalue(), '')
 
+    def test_reports_one_error_per_missing_adapter_line(self):
+        skip = 'SKIP gpu timing: no adapter\n'
+        messages = ['GPU parity backend: Vulkan\n', skip, skip]
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(check.check_stream(iter(messages), out, err), 1)
+        self.assertEqual(out.getvalue(), ''.join(messages))
+        self.assertEqual(err.getvalue(), ('::error::' + skip) * 2)
+
     def test_forwards_skips_and_reports_failure(self):
         messages = ['GPU parity backend: Vulkan\n', 'skipping GPU parity tests: no device\n']
         out, err = io.StringIO(), io.StringIO()
