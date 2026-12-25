@@ -24,7 +24,7 @@ use craft::ui::patterns::presets::PresetItemCommands;
 use craft::ui::rails::{LastUsed, RailTool};
 use craft::ui::runtime::commands::{AppCatalog, ChromeCommand, CommandRef, CommandSet, EditCommands, FirePhase, FireSource, Fired};
 use craft::ui::runtime::frame::ChromeToggle;
-use craft::ui::shell::ScreenModeCommands;
+use craft::ui::shell::{ScreenModeCommands, ScreenModeSet};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -253,6 +253,32 @@ fn push_row(rows: &mut Vec<CommandDef>, index: &mut HashMap<String, usize>, def:
     }
 }
 
+/// Files the default colours and switch colours keys, which are in no menu, under Tools with their toolbar buttons'
+/// icons (#27761).
+fn file_color_key(def: &mut CommandDef) {
+    let icon = match def.command.id.as_str() {
+        "tools.defaultColors" => "fg-bg-colors",
+        "tools.swapColors" => "colors-swap",
+        _ => return,
+    };
+    def.icon = Some(icon.into());
+    if def.paths.is_empty() {
+        def.paths.push(vec!["Tools".into(), def.label.clone()]);
+    }
+}
+
+/// Puts the default colours row before the switch colours row, each keeping the other's place among the rows between
+/// them: the Tools list shows them in `rows` order, default colours first (#27761), while the engine declares the
+/// switch first. A row that is missing, or that already comes first, changes nothing.
+fn default_colors_first(rows: &mut [CommandDef], index: &mut HashMap<String, usize>) {
+    let (Some(&swap), Some(&default)) = (index.get("tools.swapColors"), index.get("tools.defaultColors")) else { return };
+    if swap < default {
+        rows.swap(swap, default);
+        index.insert("tools.swapColors".into(), default);
+        index.insert("tools.defaultColors".into(), swap);
+    }
+}
+
 /// Every row of the app's command catalog, one per command id, first source first: the tools and
 /// the held keys, the engine's and shell's commands with their menu paths, the live menu items
 /// with no command of their own, the recorded actions, and the alternate keys. Ids the runtime defines
@@ -318,8 +344,10 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if def.paths.is_empty() && def.command.id == "type.togglePointParagraph" {
             def.paths.push(vec!["Type".into(), def.label.clone()]);
         }
+        file_color_key(&mut def);
         push_row(&mut rows, &mut index, def);
     }
+    default_colors_first(&mut rows, &mut index);
 
     // Live menu items whose command has no row yet carry the catalogue's key.
     for &(_, label, shortcut, id) in crate::menu_catalog::CATALOG {
@@ -402,6 +430,10 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
     // Panel flyouts share commands with the menu bar. Keep a single definition per
     // canonical command key and give it the panel's path.
     let mut panel_keys = std::collections::HashSet::new();
+    let mut index: HashMap<String, usize> = HashMap::with_capacity(rows.len());
+    for (at, def) in rows.iter().enumerate() {
+        index.entry(def.command.key()).or_insert(at);
+    }
     for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
         let key = command.key();
         // Plain bridged commands are placed in the panel category in bridged_rows.
@@ -409,7 +441,8 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
             continue;
         }
         let path = vec![panel, "Panel Menus".into(), label.clone()];
-        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == key) {
+        // A row this loop adds is never looked up again: `panel_keys` lets each key through once.
+        if let Some(def) = index.get(&key).and_then(|&at| rows.get_mut(at)) {
             if matches!(def.kind, CommandKind::Tool { .. }) || def.paths.iter().any(|path| path.first().is_some_and(|part| part == "Tools")) {
                 continue;
             }
@@ -621,6 +654,7 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             }
         }
     }
+    load_keys_give_way(app, rows, &mut overrides);
     legacy_channel_keys(app, rows, &taken, &mut overrides);
     // Disable Shortcuts for Hidden Toolbar Extras: an extra tool has no key, so its flyout row shows none (#12594).
     for tool in crate::tool_shortcuts::keys_off(app) {
@@ -629,6 +663,38 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         overrides.insert(CommandRef::from(crate::panels::tool_commands::command_of(tool)).key(), Vec::new());
     }
     overrides
+}
+
+/// The default ⌥⌘-digit keys of the channel load commands (#27554) give way to a chord the user assigned to another
+/// command of the app, as the generated keys of [`legacy_channel_keys`] and the zoom variants do: without this both
+/// commands hold the chord and the keymap runs the first in catalog order, so the user's own binding would stop firing.
+/// A chord inside a workspace, such as Hide Sampling Area's, takes nothing away. A load command the user gave a main
+/// key of its own keeps it, and its further keys stay as `overrides` has them.
+fn load_keys_give_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut Overrides) {
+    let prefs = app.session.prefs();
+    let further_keys = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id, key)));
+    // A command with parameters is saved under its whole key, and a Window › <panel> item under its own id, which runs
+    // the shell command that has the row (`menus::panel_alias`).
+    let in_app = |id: &str| {
+        let owner = crate::menus::panel_alias(id).unwrap_or(id);
+        is_bridged(id) || rows.iter().any(|row| (id.starts_with(row.command.id.as_str()) && row.command.key() == id) || row.command.id == owner)
+    };
+    let given: Vec<(&String, Chord)> =
+        prefs.shortcuts.iter().chain(further_keys).filter(|(id, _)| in_app(id)).filter_map(|(id, key)| Some((id, Chord::parse(key).ok()?))).collect();
+    for row in rows {
+        let id = row.command.id.as_str();
+        if !id.starts_with("channel.load.slot") || prefs.shortcuts.contains_key(id) {
+            continue;
+        }
+        let Some(main) = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref()) else { continue };
+        let Ok(chord) = Chord::parse(&main) else { continue };
+        if !given.iter().any(|(other, key)| other.as_str() != id && *key == chord) {
+            continue;
+        }
+        let mut keys = overrides.get(id).map_or_else(|| prefs.alternates(id, Some(&main)), <[String]>::to_vec);
+        keys.retain(|key| *key != main);
+        overrides.insert(id, keys);
+    }
 }
 
 /// The layout Use Legacy Channel Shortcuts gives the active document's channel keys now: `None` while it is off, with
@@ -816,6 +882,9 @@ pub(crate) fn clip_key_command(app: &PhotocraftApp, id: String) -> String {
 
 /// Why `id` can't run now (the engine's reason when it has one).
 pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
+    if crate::transform_tool::greys_layer_menu(app, id) {
+        return crate::transform_tool::COMMIT_FIRST.into();
+    }
     if id == crate::cas_transform::COMMAND
         && let Some(reason) = crate::cas_transform::disabled_reason(app)
     {
@@ -877,6 +946,64 @@ pub(crate) fn fire_bridged(ctx: &egui::Context, id: &str) -> Option<bool> {
     Some(craft::ui::runtime::commands::fire(ctx, bridged.command(), FireSource::Menu))
 }
 
+/// The instances of the "window" command scope PhotoCraft's parts were last shown in. The main shell is one, and so is
+/// every floating window that can be moved or resized; only the main shell carries out screen mode commands.
+#[derive(Default)]
+pub(crate) struct WindowInstances {
+    main: Option<egui::Id>,
+    /// The window each panel and bar was last shown in: the main one while it is docked.
+    parts: std::collections::BTreeMap<String, egui::Id>,
+    /// The document windows shown this pass. They are noted anew in each pass, so a closed one leaves nothing behind.
+    documents: Vec<egui::Id>,
+}
+
+impl WindowInstances {
+    fn around(ui: &egui::Ui) -> Option<egui::Id> {
+        craft::ui::runtime::env::Env::of(ui).view().command_chain().innermost(ScreenModeCommands::SCOPE.name())
+    }
+
+    /// Notes the main shell's instance, from inside its body.
+    pub(crate) fn note_main(&mut self, ui: &egui::Ui) {
+        self.main = Self::around(ui);
+    }
+
+    /// Notes a floating document window, from inside it.
+    pub(crate) fn note_document(&mut self, ui: &egui::Ui) {
+        self.documents.extend(Self::around(ui));
+    }
+
+    /// Notes the window `part` shows in, from inside the part.
+    pub(crate) fn note(&mut self, part: &str, ui: &egui::Ui) {
+        let Some(id) = Self::around(ui) else { return };
+        match self.parts.get_mut(part) {
+            Some(held) => *held = id,
+            None => {
+                self.parts.insert(part.to_owned(), id);
+            }
+        }
+    }
+}
+
+/// Runs the screen mode commands the runtime routed to a floating window, on the application's screen mode. The runtime
+/// sends a window command to the window around the focus, so after a click in a floating panel F, the menu rows and
+/// automation reach that panel's window, which has no screen mode of its own (#27051).
+pub(crate) fn run_floating_screen_modes(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    use craft::ui::runtime::commands::{CommandChain, take_around};
+
+    let WindowInstances { main, parts, documents } = &mut app.framework.windows;
+    let floating: Vec<egui::Id> = parts.values().copied().chain(documents.drain(..)).filter(|id| Some(*id) != *main).collect();
+    for window in floating {
+        // A window that closed is no instance any more, and holds no command.
+        while let Some((command, fired)) = take_around::<ScreenModeCommands>(ctx, window, &CommandChain::default()) {
+            if fired.source == FireSource::Menu && crate::dialogs::full_screen_notice::native_selection(app, &fired.command) {
+                continue;
+            }
+            app.ui.view.screen_mode = command.apply(app.ui.view.screen_mode, ScreenModeSet::Panels);
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// Records each view row of [`RUNTIME_COMMANDS`] a canvas ran from the runtime since the last frame, by its chord or its
 /// menu-bar row, as PhotoCraft's view command: an action being recorded gets `view.fitOnScreen` for ⌘0 and for the menu
 /// item alike. The ones app code asked for (`run_view`) never reach the runtime and are journaled when asked.
@@ -919,12 +1046,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     // doesn't run every region at the repeat rate.
     // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
     let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
-    if fired.iter().filter(|f| f.target.is_none() && f.phase != FirePhase::Repeat).any(|f| counts(&f)) {
+    if fired.iter().filter(|f| f.target.is_none() && f.phase != FirePhase::Repeat && !held_by_stroke(app, f)).any(|f| counts(&f)) {
         app.commands_run += 1;
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) {
+        if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_stroke(app, f) {
             continue;
         }
         if preset_browser_menu_command_is_handled(f) {
@@ -956,9 +1083,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             crate::tool_shortcuts::preview_mode_key(app, f.phase);
             continue;
         }
-        if id == "tools.temporary.erase" {
+        if id == crate::hold_keys::ERASE {
             // PLAN: `hold_keys::erase_key(app, phase)` is top-w26's tp.PT21, assumed.
             crate::hold_keys::erase_key(app, f.phase);
+            // Like the tool keys below, a plain press acts on nothing behind an open menu (#20022).
+            if f.phase == FirePhase::Press && !menu_open(ctx) && crate::hold_keys::erase_key_toggles_colors(app) {
+                dispatch(app, ctx, crate::hold_keys::TOGGLE_COLORS);
+            }
             continue;
         }
         // PLAN: `opacity_keys::fired` and `blend_keys::fired` are top-w25's tp.PT14 rows, assumed.
@@ -1143,6 +1274,14 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
 }
 
+/// A painting stroke being drawn takes the command keys and runs nothing for them, as in the reference application
+/// (#31184): run now, Delete, Undo or Merge Down would change the layer under the stroke, which then lands on another
+/// one. A key-up still runs, so a tool letter or the erase key held since before the stroke is let go. Escape is the
+/// canvas's own key, and the brush size and hardness steps have their own rule ([`run_pressed`]).
+fn held_by_stroke(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key && f.phase != FirePhase::Release && !brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)
+}
+
 /// Selects the tool the key `letter` picks. The group is the tools that have that letter ([`crate::tool_shortcuts::picks`]), in the
 /// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
 /// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
@@ -1177,7 +1316,6 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;
-    crate::tool_memory::ended_by_tool(app);
     crate::spring_tools::pressed(app, letter, before, plain, at);
     if app.ui.spring.is_none() {
         // Permanent key choices own the tool; held-key switches keep the pen marker.
@@ -1185,7 +1323,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         if before != picked {
             crate::tool_memory::switch_stands(app, picked);
         }
+        crate::dialogs::canvas_input::tool_chosen(app);
     }
+    crate::tool_memory::ended_by_tool(app);
 }
 
 /// Runs the press of a command that is not a tool key: the framework's command sources first, else PhotoCraft's own
@@ -1271,6 +1411,9 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
 /// ([`dispatch_as`]). A command the menus still enable is left alone: it runs only through its fired press.
 pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
     for f in declined {
+        if held_by_stroke(app, f) {
+            continue;
+        }
         let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));
         let id = command.id.as_str();
         let command_id = if id.starts_with(crate::actions::SHORTCUT_PREFIX) { "actions.play" } else { id };
@@ -1428,3 +1571,7 @@ mod quick_mask_free_transform_tests;
 #[cfg(test)]
 #[path = "size_keys_during_stroke_tests.rs"]
 mod size_keys_during_stroke_tests;
+
+#[cfg(test)]
+#[path = "command_keys_during_stroke_tests.rs"]
+mod command_keys_during_stroke_tests;

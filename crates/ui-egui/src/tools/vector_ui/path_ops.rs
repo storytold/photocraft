@@ -418,9 +418,10 @@ pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
 
 /// The path the image task bar's Free Transform icon transforms instead of the layer, whatever the
 /// tool (#19686), and `path.transform`'s params that name it, as [`free_transform_path`] builds them.
-/// On the Background, the work or saved path active in the Paths panel; on another pixel layer, the
-/// work or saved path a selected component belongs to (the one Path Selection edits). Other layers
-/// and states were not measured and give `None`, so the icon keeps transforming the layer.
+/// On any pixel layer, the Background included, the work or saved path active in the Paths panel,
+/// clicked on the canvas or not (#28377); on a pixel layer other than the Background also the work
+/// or saved path a selected component belongs to (the one Path Selection edits). Other layers and
+/// states give `None`, so the icon keeps transforming the layer.
 pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     let st = app.session.active()?;
     let id = st.active_layer?;
@@ -431,9 +432,8 @@ pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value
     if !matches!(target, PathRef::Work | PathRef::Saved(_)) {
         return None;
     }
-    if st.doc.is_background(id) {
-        selected_document_geometry(app)?;
-    } else if crate::path_components::selected(app)?.0 != target {
+    let active_in_panel = selected_document_geometry(app).is_some();
+    if !active_in_panel && (st.doc.is_background(id) || crate::path_components::selected(app)?.0 != target) {
         return None;
     }
     path.control_bounds()?;
@@ -568,47 +568,57 @@ fn pick_shape_among(doc: &Document, at: [f64; 2], tol: f64, keep: impl Fn(photoc
         if board.is_some_and(|a| !a.rect.contains(x, y)) {
             continue;
         }
-        if let LayerContent::Shape(sh) = &l.content {
-            if near_outline(&sh.path, at, tol) && photocraft_vector::edit::hit(&sh.path, photocraft_geom::Point::new(at[0], at[1]), tol, &[]).is_some() {
-                return Some(l.id);
-            }
-            if sh.fill.is_some() {
-                if let Some(surf) = l.surface() {
-                    let mut px = [[0.0f32; 4]; 1];
-                    surf.read_rgba_into(photocraft_doc::Rect::from_xywh(x, y, 1, 1), &mut px);
-                    if px[0][3] > 0.0 {
-                        return Some(l.id);
-                    }
-                }
-                if let Some(photocraft_doc::LiveShape::Rect { rect, .. }) = &sh.live {
-                    let x0 = rect[0].min(rect[0] + rect[2]);
-                    let x1 = rect[0].max(rect[0] + rect[2]);
-                    let y0 = rect[1].min(rect[1] + rect[3]);
-                    let y1 = rect[1].max(rect[1] + rect[3]);
-                    if at[0] >= x0 && at[0] <= x1 && at[1] >= y0 && at[1] <= y1 {
-                        return Some(l.id);
-                    }
-                }
-                if let Some(photocraft_doc::LiveShape::Ellipse { rect }) = &sh.live {
-                    let rx = rect[2].abs() / 2.0;
-                    let ry = rect[3].abs() / 2.0;
-                    if rx > 1e-6 && ry > 1e-6 {
-                        let cx = rect[0] + rect[2] / 2.0;
-                        let cy = rect[1] + rect[3] / 2.0;
-                        let dx = (at[0] - cx) / rx;
-                        let dy = (at[1] - cy) / ry;
-                        if dx * dx + dy * dy <= 1.0 {
-                            return Some(l.id);
-                        }
-                    }
-                }
-                if sh.path.subpaths.iter().any(|sp| point_in_subpath(sp, at)) {
-                    return Some(l.id);
-                }
-            }
+        if let LayerContent::Shape(sh) = &l.content
+            && (shape_inked_at(l, sh, at, tol) || (sh.fill.is_some() && sh.path.subpaths.iter().any(|sp| point_in_subpath(sp, at))))
+        {
+            return Some(l.id);
         }
     }
     None
+}
+
+/// Whether the shape layer `id` has ink at `at`: its path or an anchor within `tol`, a non-transparent pixel of its
+/// surface, or the live rectangle or ellipse it was drawn as. A hole of its fill rule has none, though the pick finds the
+/// shape there ([`pick_shape_at`] counts the inside of each closed subpath).
+pub(super) fn shape_inked_at_point(doc: &Document, id: photocraft_doc::LayerId, at: [f64; 2], tol: f64) -> bool {
+    match doc.layer(id) {
+        Some(l) => matches!(&l.content, LayerContent::Shape(sh) if shape_inked_at(l, sh, at, tol)),
+        None => false,
+    }
+}
+
+fn shape_inked_at(l: &photocraft_doc::Layer, sh: &photocraft_doc::ShapeLayer, at: [f64; 2], tol: f64) -> bool {
+    if near_outline(&sh.path, at, tol) && photocraft_vector::edit::hit(&sh.path, photocraft_geom::Point::new(at[0], at[1]), tol, &[]).is_some() {
+        return true;
+    }
+    if sh.fill.is_none() {
+        return false;
+    }
+    let (x, y) = (at[0].floor() as i32, at[1].floor() as i32);
+    if let Some(surf) = l.surface() {
+        let mut px = [[0.0f32; 4]; 1];
+        surf.read_rgba_into(photocraft_doc::Rect::from_xywh(x, y, 1, 1), &mut px);
+        if px[0][3] > 0.0 {
+            return true;
+        }
+    }
+    match &sh.live {
+        Some(photocraft_doc::LiveShape::Rect { rect, .. }) => {
+            let x0 = rect[0].min(rect[0] + rect[2]);
+            let x1 = rect[0].max(rect[0] + rect[2]);
+            let y0 = rect[1].min(rect[1] + rect[3]);
+            let y1 = rect[1].max(rect[1] + rect[3]);
+            at[0] >= x0 && at[0] <= x1 && at[1] >= y0 && at[1] <= y1
+        }
+        Some(photocraft_doc::LiveShape::Ellipse { rect }) => {
+            let rx = rect[2].abs() / 2.0;
+            let ry = rect[3].abs() / 2.0;
+            let cx = rect[0] + rect[2] / 2.0;
+            let cy = rect[1] + rect[3] / 2.0;
+            rx > 1e-6 && ry > 1e-6 && ((at[0] - cx) / rx).powi(2) + ((at[1] - cy) / ry).powi(2) <= 1.0
+        }
+        _ => false,
+    }
 }
 
 /// Whether `at` lies within `tol` of the box round `path`'s anchors and control points, which
@@ -625,7 +635,7 @@ fn near_outline(path: &Path, at: [f64; 2], tol: f64) -> bool {
 
 /// How far a Path Selection drag from `start` to `end` moves its path: whole pixels. `None` for
 /// a click (under half a pixel of travel), which picks a shape layer instead.
-fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
+pub(super) fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
     snapped_offset(start, end, [0.0; 2])
 }
 
@@ -857,6 +867,8 @@ pub(crate) enum PathSelectionEvent {
 /// A Path Selection drag in progress.
 #[derive(Clone, Debug)]
 pub(crate) struct PathSelectionDrag {
+    /// The selected tool at the press: Path Selection, or the shape, pen or anchor tool that lent it (#25464, #25463).
+    pub tool: Tool,
     /// The press, in document points.
     pub start: [f64; 2],
     /// The pointer's last document point.
@@ -910,6 +922,12 @@ impl PathSelectionTool {
         if let Some(d) = &mut self.drag {
             d.on_selected = yes;
         }
+    }
+
+    /// Drops a drag that began while another tool than `tool` was selected. A tool picked during the drag gets the rest
+    /// of the gesture, so this one never sees its release; left behind, it would take over the next drag.
+    pub(super) fn end_for_other_tool(&mut self, tool: Tool) {
+        self.drag.take_if(|drag| drag.tool != tool);
     }
 
     /// The pass's events, in order.
@@ -993,8 +1011,16 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
-        self.tool.drag =
-            Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, shift: pointer.mods.shift, on_selected: false, owner: None, snap: [0.0; 2] });
+        self.tool.drag = Some(PathSelectionDrag {
+            tool: self.scope.with_app(|app| app.ui.tool),
+            start: at,
+            last: at,
+            mods: pointer.mods,
+            shift: pointer.mods.shift,
+            on_selected: false,
+            owner: None,
+            snap: [0.0; 2],
+        });
         self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
         craft::ui::canvas::ToolAction::Claimed
     }
@@ -1142,7 +1168,7 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     {
         // With no path targeted the release selects the shape under the press and copies its component there, so the
         // preview shows that copy already (CodeRabbit on #22587).
-        let path = crate::path_components::duplicated_at(&shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
+        let path = crate::path_components::duplicated_at(PathRef::Layer(id.0), &shape.path, d.start, crate::path_components::press_tolerance(app), [dx, dy])?;
         return Some((preview_kind(app, doc, PathRef::Layer(id.0), &path, true)?, path));
     }
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
@@ -1191,6 +1217,23 @@ fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
     let _ = app.run("layer.select", if keep { json!({"layer": id.0, "mode": "add"}) } else { json!({"layer": id.0}) });
 }
 
+/// The shape under a press of the Path Selection another tool lends becomes the one the press acts on, unless the press
+/// is on a component of the path already targeted: its layer is selected now, so the drag previews and moves the pressed
+/// component alone whichever layer was active (#25464). A locked shape has nothing to move, so it changes no target.
+pub(super) fn target_pressed_shape(app: &mut PhotocraftApp, at: [f64; 2], tol: f64) {
+    if crate::path_components::on_target(app, at, tol) {
+        return;
+    }
+    if let Some(id) = path_selection_pick(app, at, tol)
+        && let Some(LayerContent::Shape(shape)) = app.session.active().and_then(|st| st.doc.layer(id)).map(|layer| &layer.content)
+        && crate::path_components::lands_on(PathRef::Layer(id.0), &shape.path, at, tol)
+        && crate::direct_select::writable(app, &PathRef::Layer(id.0))
+    {
+        app.ui.selected_path = None;
+        select_picked_layer(app, id);
+    }
+}
+
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
     path_selection_finish_snapped(app, start, end, [0.0; 2], false, false);
 }
@@ -1207,6 +1250,11 @@ pub(super) fn duplicates(mods: craft::keymap::Mods) -> bool {
 pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, duplicate: bool) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
     let Some([dx, dy]) = snapped_offset(start, end, snap) else {
+        // A lent press on a component already selected its layer, and a component of the targeted path comes before a
+        // shape there (`target_pressed_shape`).
+        if app.ui.direct_selection.lent {
+            return;
+        }
         match path_selection_pick(app, start, tol) {
             Some(id) => select_picked_layer(app, id),
             // With Select: All Layers a click on empty canvas, off every shape and path component, also deselects

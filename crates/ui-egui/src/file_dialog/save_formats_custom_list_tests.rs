@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use craft::host::{PickRequest, ScriptedFiles};
+use photocraft_engine::prefs::save_formats::SaveFormats;
 use serde_json::{Value, json};
 
-use super::filters::SAVE_FILTERS;
+use super::filters::{SAVE_FILTERS, save_request};
 use crate::{PhotocraftApp, Services, menus};
 
 /// An app whose file dialogs stay open until the test answers them, with an untitled flat RGB
@@ -116,6 +117,26 @@ fn an_alias_only_the_codec_knows_counts_as_its_type() {
     app.poll_file_dialog();
 }
 
+/// #29163: a disabled suggestion becomes the first listed type when the list holds no PSD.
+#[test]
+fn a_disabled_suggestion_becomes_the_first_listed_type_when_psd_is_not_listed() {
+    let formats = SaveFormats { enabled: vec!["tif".into(), "png".into()], disabled: vec!["pcraft".into()] };
+    let request = save_request("document", "Sample.pcraft", None, Some(&formats));
+    assert_eq!(request.file_name.as_deref(), Some("Sample.tif"));
+    let offered: Vec<&str> = request.filters.iter().map(|f| f.extensions[0].as_str()).collect();
+    assert_eq!(offered, ["tif", "png"]);
+}
+
+/// #29163: a Clarity and Dehaze layer takes PSD off the Save As list. With .pcraft disabled and nothing else listed, the
+/// .pcraft suggestion stays, since it keeps the whole document.
+#[test]
+fn save_as_does_not_bring_back_a_psd_the_list_left_out() {
+    let (mut app, files) = layered_app();
+    app.run("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    customize(&mut app, &["psd", "psb", "png"]);
+    assert_eq!(ask(&mut app, &files, "file.saveAs"), (vec!["pcraft".into()], "Sample.pcraft".into()));
+}
+
 #[test]
 fn save_a_copy_still_hides_the_types_the_document_cannot_hold() {
     let (mut app, files) = app();
@@ -130,7 +151,10 @@ fn the_default_list_leaves_the_type_lists_unchanged() {
     let (mut app, files) = app();
     let before: Vec<_> = ["file.saveAs", "file.saveACopy"].map(|command| ask(&mut app, &files, command)).into();
     let default: Vec<&str> = SAVE_FILTERS.iter().map(|(_, exts)| exts[0]).collect();
-    assert_eq!(before[0].0, default, "Save As offers every type in the catalogue order");
+    // Save As offers the types that keep the flat document (#26060), in the catalogue order.
+    let mut rest = default.iter();
+    assert!(before[0].0.iter().all(|id| rest.any(|listed| listed == id)), "Save As keeps the catalogue order: {:?}", before[0].0);
+    assert!(["jpg", "png"].iter().all(|id| before[0].0.iter().any(|t| t == id)), "a flat document is offered JPEG and PNG");
     customize(&mut app, &["tif", "psd", "psb"]);
     customize(&mut app, &default);
     let after: Vec<_> = ["file.saveAs", "file.saveACopy"].map(|command| ask(&mut app, &files, command)).into();
@@ -194,9 +218,11 @@ fn layered_documents_follow_the_custom_list_and_save_as_hides_the_types_that_dro
     assert_eq!(ask(&mut app, &files, "file.saveACopy"), (vec!["psd".into(), "jpg".into(), "tif".into(), "psb".into()], "Sample.psd".into()));
 }
 
+/// #26060 replaces #18241's rule that the default list keeps every type: a layered document is
+/// offered only the types that keep its layers, the default list as well.
 #[test]
-fn a_layered_document_keeps_every_save_as_type_with_the_default_list() {
+fn a_layered_document_is_offered_only_the_layered_types_with_the_default_list() {
     let (mut app, files) = layered_app();
-    let default: Vec<&str> = SAVE_FILTERS.iter().map(|(_, exts)| exts[0]).collect();
-    assert_eq!(ask(&mut app, &files, "file.saveAs").0, default);
+    let offered = ask(&mut app, &files, "file.saveAs").0;
+    assert_eq!(offered, ["psd", "psb", "pcraft", "pdf", "tif"], "measured on #26060: PSD, PSB, PDF, TIFF, and the native type");
 }

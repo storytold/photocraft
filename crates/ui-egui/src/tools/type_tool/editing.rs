@@ -238,29 +238,89 @@ fn format_range(app: &PhotocraftApp, ed: &TextEdit) -> Option<(usize, usize)> {
     (a < b || n == 0).then_some((a, b))
 }
 
-/// One `type.setStyle` step on the edited layer's `range`. The ⇧⌘ character toggles (`own_step`)
-/// are one history step per press: each takes a fresh key of its own ([`session_step_key`]). The ⌥
-/// metric steps share the typing session's state with the typing and the size keys, as in the
-/// reference application (#17904).
-fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut p: serde_json::Value, own_step: bool) {
+/// One `type.setStyle` change on the edited layer's `range`. It shares the typing session's one
+/// history state with the typing and the size keys, as in the reference application (#17904,
+/// #28582). `toggle`: a character or Hyphenate toggle, which names that state "Edit Type Layer" also
+/// when it opens it. In a Type Mask the toggles are not measured and stay a state per press
+/// ([`session_step_key`]).
+fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut p: serde_json::Value, toggle: bool) {
     crate::type_transform::finish(app);
     p["layer"] = json!(ed.layer);
     p["range"] = json!([range.0, range.1]);
-    p["coalesce"] = json!(if own_step { session_step_key(app, &ed.session) } else { ed.session.clone() });
+    p["coalesce"] = json!(if toggle && ed.mask { session_step_key(app, &ed.session) } else { ed.session.clone() });
     if let Err(e) = app.run("type.setStyle", p) {
         app.ui.status = e;
         app.ui.status_error = true;
+    } else if toggle {
+        name_edit_history(app);
     }
 }
 
+/// The style name ⇧⌘B or ⇧⌘I switches a face named `style` to, as measured in the reference application (#28584): Italic
+/// comes and goes at the same weight; Regular and the light weights become Bold, Bold becomes Regular. `None` for the
+/// weights whose font stays, such as Medium, Semibold and Black under ⇧⌘B.
+fn toggled_style_name(which: CharToggle, style: &str) -> Option<String> {
+    let lower = style.trim().to_lowercase();
+    let (weight, italic) = match lower.strip_suffix("italic") {
+        Some("") => ("regular", true),
+        Some(rest) => (rest.strip_suffix(' ')?, true),
+        None => (lower.as_str(), false),
+    };
+    let (weight, italic) = match which {
+        CharToggle::FauxItalic => (weight, !italic),
+        CharToggle::FauxBold => (
+            match weight {
+                "bold" => "regular",
+                "regular" | "light" | "semilight" => "bold",
+                _ => return None,
+            },
+            italic,
+        ),
+        _ => return None,
+    };
+    Some(match (weight, italic) {
+        ("regular", true) => "italic".to_owned(),
+        (weight, true) => format!("{weight} italic"),
+        (weight, false) => weight.to_owned(),
+    })
+}
+
+/// The family's own style that ⇧⌘B or ⇧⌘I gives `styles` (#28584). `None` leaves the key to the faux style: the
+/// selection mixes fonts, the family has no such style, or a variable face is involved.
+fn real_style(which: CharToggle, styles: &[photocraft_doc::text::CharStyle]) -> Option<String> {
+    if !matches!(which, CharToggle::FauxBold | CharToggle::FauxItalic) {
+        return None;
+    }
+    let mut text = photocraft_text::shared().lock().unwrap_or_else(super::PoisonError::into_inner);
+    let mut current: Option<photocraft_text::FaceInfo> = None;
+    for st in styles {
+        let face = match &st.postscript_name {
+            Some(ps) => text.fonts.faces(&st.font_family).into_iter().find(|f| f.postscript_name.as_ref() == Some(ps)),
+            None => text.fonts.face_at_weight(&st.font_family, st.weight, st.italic, Some(&st.font_style)),
+        }?;
+        if current.as_ref().is_some_and(|c| c.family != face.family || c.style != face.style) {
+            return None;
+        }
+        current = Some(face);
+    }
+    let current = current.filter(|f| f.axes.is_empty())?;
+    let wanted = toggled_style_name(which, &current.style)?;
+    text.fonts.named_face(&current.family, &wanted).filter(|f| f.axes.is_empty()).map(|f| f.style)
+}
+
 /// ⇧⌘K/U/B/I/: flips a character style over the selection: off when every selected character
-/// already has it, else on.
+/// already has it, else on. ⇧⌘B and ⇧⌘I switch to the family's real style where it has one and
+/// then leave the faux flags alone ([`real_style`]).
 pub(crate) fn toggle_char_style(app: &mut PhotocraftApp, which: CharToggle) {
     let Some(ed) = app.ui.text_edit.clone() else { return };
     let Some(range) = format_range(app, &ed) else { return };
     let Some(styles) = app.session.active().and_then(|s| text_layer(&s.doc, LayerId(ed.layer))).map(|t| selected_styles(t, range.0, range.1)) else {
         return;
     };
+    if let Some(style) = real_style(which, &styles) {
+        set_style(app, &ed, range, json!({ "fontStyle": style }), true);
+        return;
+    }
     let on = !styles.iter().all(|st| char_on(which, st));
     let Some((key, value)) = char_param(which, on) else { return };
     set_style(app, &ed, range, json!({ key: value }), true);
@@ -436,6 +496,16 @@ pub(crate) fn commit_before_locking(app: &mut PhotocraftApp, targets: &[u64]) {
         return;
     }
     commit_ending(app, true);
+}
+
+/// Whether committing the open edit turns its text into a selection or ink and deletes its layer: a Type Mask, and new
+/// text in the modes that keep no type layer (#12041, #17919).
+pub(crate) fn commit_removes_layer(app: &PhotocraftApp) -> bool {
+    let (Some(ed), Some(st)) = (app.ui.text_edit.as_ref(), app.session.active()) else { return false };
+    let layer = LayerId(ed.layer);
+    let Some(text) = text_layer(&st.doc, layer).filter(|text| !text.text.trim().is_empty()) else { return ed.mask };
+    ed.mask
+        || ed.created && (photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text) || photocraft_engine::type_cmds::commits_as_ink_fill(st, layer))
 }
 
 /// End the match selection Find and Replace Text showed on the canvas. Showing a match is a view of it, not an
@@ -696,11 +766,10 @@ fn mask_operation(mode: Option<MaskSelectionMode>) -> &'static str {
     }
 }
 
-/// A coalesce key for one deliberate step inside a typing session: the ⇧⌘ character toggles are one
-/// history step per press (their place in the reference application's one-state rule is not
-/// measured, #17904), so each press takes a fresh key and no two presses share a state. The key
-/// still names the session, which is how [`remember_history_step`] knows the session already opened a
-/// state and must not add an empty one when the edit ends (#12050).
+/// A coalesce key for one step of its own inside a Type Mask session: its ⇧⌘ character toggles are one
+/// history step per press (not measured in the reference application, #28582), so each press takes a
+/// fresh key and no two presses share a state. The key still names the session, which is how
+/// [`typing_mask_rows`] and [`undo_session`] find the session's states.
 fn session_step_key(app: &mut PhotocraftApp, session: &str) -> String {
     format!("{session}-{}", app.ui.alloc_id())
 }
@@ -830,13 +899,16 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// session's own commands (its coalesce key) and the History steps (Undo / Redo, Step Backward /
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
 /// themselves, keep it open; ending it first would spend one of their steps. So do the commands
-/// that leave the document alone (queries, the tool colours). A mask with text keeps
-/// today's behaviour.
+/// that leave the document alone (queries, the tool colours) and Save and Load Default Type Styles,
+/// which record no step (#27923). A mask with text keeps today's behaviour. The command also learns
+/// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
-    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
+    let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
+    app.session.type_mask_layer = mask.filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home))).map(|ed| LayerId(ed.layer));
+    let Some(ed) = mask else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || DEFAULT_TYPE_STYLES.contains(&id) {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -845,6 +917,9 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
         commit_ending(app, false);
     }
 }
+
+/// Type › Save and Load Default Type Styles: a text edit stays open through them.
+const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.saveDefaultTypeStyles", "type.loadDefaultTypeStyles"];
 
 /// Commands that don't change the document: the engine's queries (`type.info`, `command.list`,
 /// every `.list`, `.get` and `.info` reader and the few others named here) and the colour commands
@@ -982,8 +1057,8 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if coalesced {
         let _ = app.run("edit.undo", json!({}));
     }
-    // #12047: a step of its own (a character toggle) keeps the typed layer, as it always did, and
-    // so does a step typed after it. The session ends here, so that layer takes the name of its
+    // #12047: a step of its own (another command's change of the layer) keeps the typed layer, as it
+    // always did, and so does a step typed after it. The session ends here, so that layer takes the name of its
     // text like at the first commit and does not stay under its provisional "Layer N" for good.
     if ed.created
         && let Some(text) = current_text(app, LayerId(ed.layer))
@@ -1292,6 +1367,10 @@ mod indexed_commit_tests {
 #[cfg(test)]
 #[path = "edit_session_one_state_tests.rs"]
 mod edit_session_one_state_tests;
+
+#[cfg(test)]
+#[path = "edit_toggle_one_state_tests.rs"]
+mod edit_toggle_one_state_tests;
 
 #[cfg(test)]
 #[path = "thumbnail_edit_tool_restore_tests.rs"]

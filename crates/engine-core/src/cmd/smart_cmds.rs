@@ -227,6 +227,29 @@ fn one_embedded_smart(s: &Session) -> std::result::Result<(), String> {
         _ => Err("several layers are selected; New Smart Object via Copy works on one smart object".into()),
     }
 }
+/// Export Contents runs on smart object `id`: its file is kept in the document (#27007). A graphic linked to a library
+/// was not measured and stays enabled.
+fn exportable(s: &Session, id: LayerId) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    let l = doc.layer(id).ok_or("no active layer")?;
+    match &l.content {
+        LayerContent::Smart(sm) if is_linked_outside(&doc.metadata, l) && !photocraft_io::linked::is_library_linked(&doc.metadata, &sm.source) => {
+            Err("the smart object is linked; Export Contents works on an embedded smart object".into())
+        }
+        LayerContent::Smart(_) => Ok(()),
+        other => Err(format!("the layer is {} {} layer, not a smart object", other.article(), other.kind_name())),
+    }
+}
+/// Export Contents without `layer`: exactly one smart object selected, an embedded one (#27007).
+fn one_exportable_smart(s: &Session) -> std::result::Result<(), String> {
+    unmixed(s)?;
+    has_smart(s)?;
+    let Some(layers) = selected_layers(s)? else { return Ok(()) };
+    if layers.len() > 1 {
+        return Err("several smart objects are selected; Export Contents works on one smart object".into());
+    }
+    exportable(s, s.active().and_then(|d| d.active_layer).ok_or("no active layer")?)
+}
 /// Several layers selected that mix smart objects with other layers (#18459, observed in the
 /// reference with a smart object and a pixel layer, in either order): Convert to Smart Object,
 /// Update All Modified Content, Embed All Linked, Convert to Linked… and Convert to Layers stay
@@ -438,6 +461,22 @@ pub(crate) fn explicit_replace_enabled(s: &Session, id: &str, p: &Value) -> Opti
     crate::commands::explicit_layer(s, p).ok().flatten()?;
     Some(contents::replace_targets(s, p).map_err(|e| e.to_string()).and_then(|ids| none_locked(s, &ids)))
 }
+/// Export Contents naming its layer exports that smart object whatever else is selected (#27007). A `layer` that
+/// names no layer is refused with its reason, as the run does, instead of judging the selection.
+pub(crate) fn explicit_export_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "layer.smartObjects.exportContents" {
+        return None;
+    }
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) => layer,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    if s.active()?.doc.layer(layer).is_none() {
+        return Some(Err(format!("no layer with id {}", layer.0)));
+    }
+    Some(exportable(s, layer))
+}
 fn not_smart(s: &Session) -> std::result::Result<(), String> {
     super::enabled::has_layer(s)?;
     if active_smart(s).is_ok() { Err("the layer is already a smart object".into()) } else { Ok(()) }
@@ -470,7 +509,9 @@ mod source;
 pub(crate) use contents::on_close;
 pub(crate) use contents::replace_placed_contents;
 pub(crate) use contents::unreadable_warp_note;
-pub use contents::{Fit, commit_child, contents_of, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes};
+pub use contents::{
+    Fit, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
+};
 use contents::{
     convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
 };
@@ -480,11 +521,10 @@ use filters::smart_mut;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit_in};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
-pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
+pub(crate) use placing::{affine_homography, empty_layer_to_smart, pixel_transform_and_box, placement_box, set_placement, shift_smart, transform_placement};
 use placing::{convert, reset_transform, shift_layer, via_copy};
-pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
+pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, pixel_placement, placed_box, placed_box_with_placement, placement};
 pub use rendering::WarningRenderSources;
-pub(crate) use rendering::refresh_modified;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
@@ -495,6 +535,7 @@ pub use rendering::{
     with_source_context,
 };
 use rendering::{refresh_link_or_fail, refresh_or_fail};
+pub(crate) use rendering::{refresh_modified, require_refresh};
 pub(crate) use rendering::{render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
 use source::authorized_source_bytes;
@@ -589,13 +630,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export Contents…",
             SO,
             r##"{"layer":id?,"path":str (another extension than the contents' own exports them in that format)}"##,
-            |s| unmixed(s).and_then(|_| has_smart(s)),
+            one_exportable_smart,
             export_contents
         ),
         spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, replaceable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
-            set_source(s, p, "Relink to File", false, |_, _| Ok(SmartSource::Linked { path }))
+            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
         }),
         spec!(
             "layer.smartObjects.updateModifiedContent",
@@ -664,12 +705,12 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str} (writes the contents there; default: the active layer when it is a smart object, else the top-most selected one)"##,
+            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is a smart object, else the top-most selected one)"##,
             |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
             |s, p| {
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
                 let p = &selected_target(s, p, is_smart);
-                set_source(s, p, "Convert to Linked", false, |meta, src| {
+                set_source(s, p, "Convert to Linked", false, true, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })
@@ -772,13 +813,21 @@ mod stack_cache;
 mod unpack;
 
 #[cfg(test)]
+mod convert_generative_shift_tests;
+#[cfg(test)]
 mod convert_opacity_tests;
 #[cfg(test)]
+mod convert_to_linked_copies_tests;
+#[cfg(test)]
 mod document_wide_enabled_tests;
+#[cfg(test)]
+mod export_contents_enabled_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
 mod indexed_bitmap_tests;
+#[cfg(test)]
+mod levels_auto_flag_render_tests;
 #[cfg(test)]
 mod menu_enabled_selection_tests;
 #[cfg(test)]

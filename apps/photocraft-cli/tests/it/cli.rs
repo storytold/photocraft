@@ -65,7 +65,7 @@ fn usage_and_unknown_command() {
 #[test]
 fn every_subcommand_answers_help() {
     let d = tmp("help");
-    for sub in ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve"] {
+    for sub in ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve", "perf-report"] {
         for help in ["--help", "-h"] {
             let o = bin().current_dir(&d).arg(sub).arg(help).arg("--out").arg("x.png").stdin(Stdio::null()).output().unwrap();
             let out = String::from_utf8_lossy(&o.stdout);
@@ -88,6 +88,16 @@ fn every_subcommand_answers_help() {
         assert!(String::from_utf8_lossy(&o.stdout).contains(&format!("photocraft-cli {}", args[0])), "{args:?}");
     }
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "help wrote nothing");
+}
+
+/// #27733: a script learns from `run --help` that `serve` keeps one session open.
+#[test]
+fn help_points_a_series_of_pictures_at_serve() {
+    for args in [&["run", "--help"][..], &["--help"]] {
+        let out = ok(bin().args(args)).stdout;
+        let last = out.trim_end().lines().last().unwrap();
+        assert!(last.contains("serve") && last.contains("keeps one session open"), "{args:?}: {out}");
+    }
 }
 
 #[test]
@@ -1476,6 +1486,53 @@ fn commands_listing() {
     );
 }
 
+/// #27730: without arguments, an overview short enough to read whole; `--all` lists every command.
+#[test]
+fn commands_start_short_and_explain_ids_and_groups() {
+    let overview = ok(bin().arg("commands")).stdout;
+    assert!(overview.chars().count() < 8000, "{} characters:\n{overview}", overview.chars().count());
+    let list: Vec<Value> = serde_json::from_str(&ok(bin().args(["commands", "--json"])).stdout).unwrap();
+    for c in &list {
+        let group = c["id"].as_str().unwrap().split('.').next().unwrap();
+        assert!(overview.lines().any(|l| l.starts_with(&format!("{group} ("))), "no line for {group}:\n{overview}");
+    }
+    // Every id the overview names exists.
+    for line in overview.lines().filter(|l| l.contains("): ")) {
+        for id in line.split_once("): ").unwrap().1.split(", ").filter(|id| *id != "…") {
+            assert!(list.iter().any(|c| c["id"] == id), "{id} is not a command");
+        }
+    }
+    for id in ["file.new", "layer.new.layer", "type.create", "select.rect"] {
+        assert!(overview.contains(id), "{id} missing:\n{overview}");
+    }
+
+    let all = ok(bin().args(["commands", "--all"])).stdout;
+    assert_eq!(all.lines().count(), list.len());
+
+    let group = ok(bin().args(["commands", "select"])).stdout;
+    assert_eq!(group.lines().count(), list.iter().filter(|c| c["id"].as_str().unwrap().starts_with("select.")).count(), "{group}");
+    assert!(group.lines().all(|l| l.starts_with("select.")), "{group}");
+
+    let both = ok(bin().args(["commands", "type.create", "type.info"])).stdout;
+    assert!(both.starts_with("type.create  ") && both.contains("\ntype.info  "), "{both}");
+    let entries: Vec<Value> = serde_json::from_str(&ok(bin().args(["commands", "type.create", "type.info", "--json"])).stdout).unwrap();
+    assert_eq!(entries.iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["type.create", "type.info"]);
+
+    for (args, needle) in [
+        (&["commands", "select.ellipse"][..], "`select.rect`"),
+        (&["commands", "type.create", "type.nope"][..], "unknown command `type.nope`"),
+        (&["commands", "nope"][..], "unknown command or group `nope`; `photocraft-cli commands`"),
+        (&["commands", "editundo"][..], "did you mean `edit.undo`?"),
+        (&["commands", "selct"][..], "did you mean `select`?"),
+    ] {
+        let Invoke { code, stdout, stderr } = invoke(args);
+        assert_eq!(code, 1, "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(stderr.contains(needle), "{args:?}: {stderr}");
+    }
+    assert_eq!(invoke(&["commands", "select", "--all"]).code, 2);
+}
+
 #[test]
 fn commands_describes_one_exact_command_id() {
     let id = "file.automate.mergeToHdrPro";
@@ -1948,7 +2005,7 @@ fn invoke(args: &[&str]) -> Invoke {
     Invoke { code, stdout: String::from_utf8(stdout).unwrap(), stderr: String::from_utf8(stderr).unwrap() }
 }
 
-const SUBCOMMANDS: [&str; 8] = ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve"];
+const SUBCOMMANDS: [&str; 9] = ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve", "perf-report"];
 
 /// Pins top-level dispatch: help and the version go to stdout (exit 0), no arguments is a usage
 /// error on stderr. There is no `version` subcommand.
@@ -2780,4 +2837,18 @@ fn run_photomerge_warns_which_input_could_not_be_aligned() {
     assert_eq!(stderr.matches("Photomerge could not align").count(), 1, "{stderr}");
     assert!(output.is_file());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn perf_report_writes_a_file_that_names_nobody() {
+    let dir = tmp("perf-report");
+    let path = dir.join("report.json");
+    ok(bin().args(["perf-report", "--quick", "--out"]).arg(&path).env("USER", "SecretPerson").env("USERNAME", "SecretPerson"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    let rows = report["engine"]["rows"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| row.get("error").is_none()), "{text}");
+    assert!(report["environment"]["machine"]["threads"].as_u64() >= Some(1));
+    assert!(!text.contains("SecretPerson"));
 }

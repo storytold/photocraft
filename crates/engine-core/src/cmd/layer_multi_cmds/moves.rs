@@ -108,6 +108,15 @@ pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(Layer
     refresh_moved_mockups(doc, &ids, false)
 }
 
+/// [`move_layers`] of one layer, for an edit that moves it as part of its step: a loose layer moved past the canvas grows
+/// it, as `layer.translate` does. Returns the canvas's shift for [`crate::artboard_cmds::follow_shift`].
+pub(crate) fn move_layer_fitting(doc: &mut Document, before: &Document, id: LayerId, dx: i32, dy: i32) -> Result<(i32, i32)> {
+    move_layers_wrapped(doc, before, &[(id, dx, dy)], None)?;
+    let shift = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &[id]);
+    refresh_moved_mockups(doc, &[id], doc.bounds() != before.bounds() || shift != (0, 0))?;
+    Ok(shift)
+}
+
 /// [`move_layers`]. `wrap` is the canvas when View › Pattern Preview is on: raster pixels and
 /// linked masks on those layers that leave it come back on the opposite edge. `dx`/`dy` stay raw.
 pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)], wrap: Option<photocraft_geom::Rect>) -> Result<()> {
@@ -1307,7 +1316,7 @@ pub fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
 
     let original_active = st.active_layer;
     let add_copy = crate::commands::layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
-    let (count, copies) = s.edit(if copy { "Duplicate Layer" } else { "Reorder Layers" }, |doc, active| {
+    let (count, copies) = s.edit(if copy { "Duplicate Layer" } else { "Layer Order" }, |doc, active| {
         let copies = apply_move(doc, &moved_ids, target, pos, copy, add_copy)?;
         *active = if copy {
             copies.last().copied()

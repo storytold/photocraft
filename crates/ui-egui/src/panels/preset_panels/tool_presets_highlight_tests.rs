@@ -71,6 +71,21 @@ fn picking_a_different_tip_clears_the_shared_highlight_but_option_edits_keep_it(
     assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
 }
 
+/// #32217
+#[test]
+fn a_reset_clears_the_highlight_only_when_it_removes_the_preset() {
+    let mut app = app(false);
+    pick(&mut app);
+    app.run("tool.presets.reset", json!({"mode": "append"})).unwrap();
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(BRUSH), "an append keeps the preset");
+    app.run("tool.presets.reset", json!({"mode": "replace"})).unwrap();
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+
+    tool_presets::pick(&mut app, "Radial Gradient");
+    app.run("tool.presets.reset", json!({"mode": "replace"})).unwrap();
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Radial Gradient"), "a default preset is still there");
+}
+
 #[test]
 fn stepping_importing_or_defining_a_brush_clears_the_highlight() {
     let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgba, [0, 0, 0, 255].repeat(64)).unwrap();
@@ -186,6 +201,28 @@ fn new_rename_and_delete_keep_their_selection_behavior() {
         let ctx = app.ctx().clone();
         crate::dialogs::confirm(&mut app, &ctx, question).unwrap();
         assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+    }
+}
+
+/// The Color Picker's Eyedropper is temporary (#27037), while a tool chosen with the picker open owns the tool.
+#[test]
+fn the_color_picker_keeps_the_highlight_until_another_tool_is_chosen() {
+    for target in ["foreground", "background"] {
+        for choose in [false, true] {
+            let mut app = app(true);
+            pick(&mut app);
+            let dialog = crate::color_picker_ui::open(&mut app, target);
+            crate::dialogs::canvas_input::arm_dropper(&mut app, dialog, "sample".into());
+            assert_eq!(app.ui.tool, Tool::Eyedropper);
+            assert!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), "{target}: opening keeps it");
+            if choose {
+                crate::tool_memory::select(&mut app, Tool::Eraser);
+                assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), "{target}: a chosen tool clears it");
+            }
+            crate::dialogs::canvas_input::disarm_dropper(&mut app);
+            assert_eq!(app.ui.tool, if choose { Tool::Eraser } else { Tool::Brush });
+            assert_eq!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), !choose, "{target}: closing changes nothing");
+        }
     }
 }
 

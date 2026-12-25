@@ -27,10 +27,13 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+pub use extract_channel::grayscale_keeps_one_channel;
+
 #[cfg(test)]
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
 mod convert_profile_same_tests;
+mod extract_channel;
 pub mod gradient_projection;
 mod profile_dither;
 #[cfg(test)]
@@ -1539,6 +1542,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         }
         return Ok(Value::Null);
     }
+    crate::channel_cmds::admit_mode(doc, mode)?;
     let spec = p.get("profile").and_then(Value::as_str);
     let preserve_indexed_rgb = spec.is_none()
         && doc.mode == ColorMode::Indexed
@@ -1591,6 +1595,13 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     // in, not in the mode's built-in default (#14224). A tagged one converts from its embedded
     // profile, so no working space is read for it.
     let untagged = s.color().document_profile(doc);
+    // One active channel is kept as the grey picture (#29064).
+    if mode == ColorMode::Grayscale
+        && let Some(source) = s.active().and_then(extract_channel::source)
+    {
+        crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
+        return extract_channel::run(s, source, &untagged, &dst, intent, bpc);
+    }
     let label = mode_step_label(mode);
     if preserve_indexed_rgb {
         s.edit(label, |doc, _| {
@@ -1903,6 +1914,23 @@ fn profile_discarded_adjustments(doc: &Document) -> Result<Vec<photocraft_doc::L
     Ok(ids)
 }
 
+/// Refuses a conversion of `doc` to `dst` whose mode has no room for the document's channels (#29077).
+fn admit_profile(doc: &Document, dst: &Profile) -> Result<()> {
+    space_mode(dst.color_space).map_or(Ok(()), |mode| crate::channel_cmds::admit_profile_mode(doc, mode))
+}
+
+/// [`admit_profile`] for a profile conversion command, before a floating selection drops. A
+/// profile that can't be resolved is left to the command.
+pub(crate) fn admit_profile_command(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let Some(doc) = s.active().map(|st| &st.doc) else { return Ok(()) };
+    if id == "color.profileMismatch" {
+        let converts = matches!(p.get("action").and_then(Value::as_str), Some("convert" | "convertToWorking"));
+        return if converts { admit_profile(doc, &s.color().working(doc.mode)) } else { Ok(()) };
+    }
+    let Some(spec) = p.get("profile").and_then(Value::as_str) else { return Ok(()) };
+    s.color().resolve(spec, Some(doc), None).map_or(Ok(()), |dst| admit_profile(doc, &dst))
+}
+
 /// Optionally discard measured adjustment layers, freeze placed pixels or flatten, in one edit.
 fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = p
@@ -1915,6 +1943,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("Convert to Profile is not available for Bitmap documents".into()));
     }
     let dst = s.color().resolve(spec, Some(doc), None)?;
+    admit_profile(doc, &dst)?;
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
     let flatten = profile_option(p, "flatten")?;
@@ -2016,6 +2045,14 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+    // An automation gate means the caller only holds directory capabilities, which do not cover a
+    // working space stored as a profile file (as in `convert_mode`).
+    if s.authorize.is_some() && s.color().working_reads_file(Some(&name), ColorMode::Cmyk) {
+        return Err(EngineError::Other(format!(
+            "the working space in Color Settings is a profile file, which automation can't read; pass a built-in `profile` (for example `{}`)",
+            Builtin::CoatedCmyk.id()
+        )));
+    }
     let profile = s.color().resolve(&name, Some(&doc), Some(ColorMode::Cmyk))?;
     let intent = intent_param(p)?;
     let setup = ProofSetup {
@@ -2028,6 +2065,8 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let pv = s.color_mut().proof_mut(id);
     pv.setup = setup.clone();
+    // Choosing a proof condition shows it, as the fixed presets do.
+    pv.enabled = true;
     Ok(
         json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
     )
@@ -2217,6 +2256,7 @@ fn profile_mismatch(s: &mut Session, p: &Value) -> Result<Value> {
         "preserve" | "useEmbedded" => Ok(json!({"action": "kept"})),
         "convert" | "convertToWorking" => {
             let dst = s.color().working(mode);
+            admit_profile(&s.active().ok_or(EngineError::NoDocument)?.doc, &dst)?;
             let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
             // An untagged document answers this dialog in its working space, not in the built-in
             // default (#14224); a tagged one keeps its embedded profile.
@@ -2539,7 +2579,7 @@ mod tests {
         s.execute("view.proofSetup", json!({"profile": "coated-cmyk", "intent": "perceptual", "simulatePaper": true})).unwrap();
         let pv = s.color().proof(id);
         assert_eq!((pv.setup.intent, pv.setup.simulate_paper), (Intent::Perceptual, true));
-        s.execute("view.proofColors", json!({})).unwrap();
+        s.execute("view.proofColors", json!({"on": true})).unwrap();
         assert!(s.color().proof(id).enabled);
         let d = doc(&s).clone();
         let t = s.color().display_transform(&d).unwrap();
@@ -2912,3 +2952,6 @@ mod convert_profile_bitmap_tests;
 
 #[cfg(test)]
 mod convert_profile_adjustment_tests;
+
+#[cfg(test)]
+mod extract_channel_tests;
