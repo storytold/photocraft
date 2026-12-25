@@ -163,11 +163,11 @@ fn paste_centers_clipboard_bounds_near_coordinate_limits() {
             source: None,
             board: None,
         };
-        let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(0, 0, 20, 20), &json!({}), false);
+        let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(0, 0, 20, 20), &json!({}), false, None, false);
         assert_eq!(i64::from(origin) + i64::from(dx), 9);
         assert_eq!(i64::from(origin) + i64::from(dy), 9);
         let clip = Clip { bounds: Rect::new(0, 0, 2, 2), ..clip };
-        let (dx, dy) = paste_offset(&clip, DocId(1), Rect::from_xywh(origin, origin, 20, 20), &json!({}), false);
+        let (dx, dy) = paste_offset(&clip, DocId(1), Rect::from_xywh(origin, origin, 20, 20), &json!({}), false, None, false);
         assert_eq!(dx, origin + 9);
         assert_eq!(dy, origin + 9);
     }
@@ -428,7 +428,7 @@ fn paste_offset_clamp_survives_extreme_coordinates() {
         source: None,
         board: None,
     };
-    let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(i32::MIN, i32::MIN, i32::MIN + 4, i32::MIN + 4), &json!({}), false);
+    let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(i32::MIN, i32::MIN, i32::MIN + 4, i32::MIN + 4), &json!({}), false, None, false);
     assert_eq!((dx, dy), (i32::MIN, i32::MIN), "an unrepresentable shift saturates instead of wrapping");
 }
 
