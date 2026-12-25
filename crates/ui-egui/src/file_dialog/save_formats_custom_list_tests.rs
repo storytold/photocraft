@@ -130,7 +130,10 @@ fn the_default_list_leaves_the_type_lists_unchanged() {
     let (mut app, files) = app();
     let before: Vec<_> = ["file.saveAs", "file.saveACopy"].map(|command| ask(&mut app, &files, command)).into();
     let default: Vec<&str> = SAVE_FILTERS.iter().map(|(_, exts)| exts[0]).collect();
-    assert_eq!(before[0].0, default, "Save As offers every type in the catalogue order");
+    // Save As offers the types that keep the flat document (#26060), in the catalogue order.
+    let mut rest = default.iter();
+    assert!(before[0].0.iter().all(|id| rest.any(|listed| listed == id)), "Save As keeps the catalogue order: {:?}", before[0].0);
+    assert!(["jpg", "png"].iter().all(|id| before[0].0.iter().any(|t| t == id)), "a flat document is offered JPEG and PNG");
     customize(&mut app, &["tif", "psd", "psb"]);
     customize(&mut app, &default);
     let after: Vec<_> = ["file.saveAs", "file.saveACopy"].map(|command| ask(&mut app, &files, command)).into();
@@ -194,9 +197,11 @@ fn layered_documents_follow_the_custom_list_and_save_as_hides_the_types_that_dro
     assert_eq!(ask(&mut app, &files, "file.saveACopy"), (vec!["psd".into(), "jpg".into(), "tif".into(), "psb".into()], "Sample.psd".into()));
 }
 
+/// #26060 replaces #18241's rule that the default list keeps every type: a layered document is
+/// offered only the types that keep its layers, the default list as well.
 #[test]
-fn a_layered_document_keeps_every_save_as_type_with_the_default_list() {
+fn a_layered_document_is_offered_only_the_layered_types_with_the_default_list() {
     let (mut app, files) = layered_app();
-    let default: Vec<&str> = SAVE_FILTERS.iter().map(|(_, exts)| exts[0]).collect();
-    assert_eq!(ask(&mut app, &files, "file.saveAs").0, default);
+    let offered = ask(&mut app, &files, "file.saveAs").0;
+    assert_eq!(offered, ["psd", "psb", "pcraft", "pdf", "tif"], "measured on #26060: PSD, PSB, PDF, TIFF, and the native type");
 }
