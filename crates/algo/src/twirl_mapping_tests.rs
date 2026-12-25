@@ -67,6 +67,7 @@ fn the_middle_row_reads_from_the_measured_places() {
 fn other_places_and_shapes_read_as_measured() {
     let wide = Rect::new(0, 0, 512, 256);
     let selected = Rect::new(0, 64, 256, 192);
+    let (odd, mixed) = (Rect::new(0, 0, 255, 255), Rect::new(20, 30, 151, 230));
     for (canvas, bounds, points) in [
         (
             SQUARE,
@@ -82,6 +83,9 @@ fn other_places_and_shapes_read_as_measured() {
         ),
         (wide, wide, vec![((160, 128), (181.4, 158.4)), ((352, 128), (330.0, 97.6)), ((256, 64), (201.3, 70.05))]),
         (SQUARE, selected, vec![((128, 96), (100.82, 99.03)), ((64, 128), (70.05, 141.58))]),
+        // Not measured.
+        (odd, odd, vec![]),
+        (SQUARE, mixed, vec![]),
     ] {
         let at = source(canvas, bounds, 100.0);
         for ((x, y), want) in points {
