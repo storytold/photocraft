@@ -958,6 +958,7 @@ fn a_linked_fifo_is_not_read() {
         warp: None,
         stack_mode: None,
         interpolation: Default::default(),
+        drawn_interpolation: None,
         perspective: None,
         vector_preview: None,
         svgz_as_vector: false,

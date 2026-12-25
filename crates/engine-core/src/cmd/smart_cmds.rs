@@ -521,7 +521,9 @@ use filters::smart_mut;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit_in};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
-pub(crate) use placing::{affine_homography, empty_layer_to_smart, pixel_transform_and_box, placement_box, set_placement, shift_smart, transform_placement};
+pub(crate) use placing::{
+    affine_homography, empty_layer_to_smart, pixel_transform_and_box, placement_box, redraw_moved, set_placement, shift_smart, transform_placement,
+};
 use placing::{convert, reset_transform, shift_layer, via_copy};
 pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, pixel_placement, placed_box, placed_box_with_placement, placement};
 pub use rendering::WarningRenderSources;

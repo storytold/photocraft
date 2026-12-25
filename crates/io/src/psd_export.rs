@@ -251,6 +251,21 @@ fn within_psd_limit(r: photocraft_geom::Rect) -> bool {
     r.width() <= craft_psd::header::MAX_DIMENSION && r.height() <= craft_psd::header::MAX_DIMENSION
 }
 
+/// The contents `img` of `sm` placed in the document, before any smart filter.
+fn place_unfiltered(
+    sm: &photocraft_doc::SmartObject,
+    img: &Surface,
+    bounds: photocraft_geom::Rect,
+) -> std::result::Result<Surface, photocraft_raster::AllocationError> {
+    match &sm.perspective {
+        Some(p) => {
+            let h = photocraft_algo::transform::Homography(*p);
+            photocraft_algo::warp::place_source_projective_sampled(img, bounds, &h, sm.warp.as_ref(), sm.sampling())
+        }
+        None => photocraft_algo::warp::place_source_sampled(img, bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
+    }
+}
+
 impl Ex<'_> {
     fn compression(&self) -> Compression {
         if self.fmt.sample == SampleType::F32 { Compression::ZipPrediction } else { Compression::Rle }
@@ -963,14 +978,22 @@ impl Ex<'_> {
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
-        // PSD does not record the sampler. An explicit choice (including Bicubic) supersedes
-        // the imported cache when we can resample the source. Missing links still need that cache and mask.
-        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.is_some() && sm.stack_mode.is_none() {
+        // PSD does not record the sampler. An explicit choice (including Bicubic), or a placement drawn anew here
+        // with the Image Interpolation preference, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
+        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none() {
             self.source_composite(&src.uuid)
         } else {
             None
         };
-        let reuse_cache = unchanged && resample_source.is_none();
+        // Placed before the imported cache and mask are given up: a placement that fails keeps them.
+        let resampled = resample_source.and_then(|(img, bounds)| match place_unfiltered(sm, &img, bounds) {
+            Ok(unfiltered) => Some(unfiltered),
+            Err(e) => {
+                self.warnings.push(format!("layer \"{}\": the smart object was not drawn anew for PSD export, its imported pixels were kept ({e})", l.name));
+                None
+            }
+        });
+        let reuse_cache = unchanged && resampled.is_none();
         let placed = match same_source {
             Some(t) if t.placed.is_empty() && unchanged && self.smart.unplaced_owners.get(&sm.contents_id) == Some(&l.id) => String::new(),
             Some(t) if self.smart.placed_owners.get(&t.placed) == Some(&l.id) && self.smart.placed_used.insert(t.placed.clone()) => t.placed.clone(),
@@ -1049,34 +1072,25 @@ impl Ex<'_> {
                 }
                 Some(item)
             } else {
-                match (sm.stack_mode, resample_source.or_else(|| self.source_composite(&src.uuid))) {
-                    (None, Some((img, img_bounds))) => {
-                        let unfiltered = match &sm.perspective {
-                            Some(p) => photocraft_algo::warp::place_source_projective_sampled(
-                                &img,
-                                img_bounds,
-                                &photocraft_algo::transform::Homography(*p),
-                                sm.warp.as_ref(),
-                                sm.sampling(),
-                            ),
-                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
-                        };
-                        match unfiltered {
-                            Ok(unfiltered) => {
-                                let item = crate::smart_map::feid_item(&placed, &unfiltered, sm.filter_mask.as_ref(), bounds, self.fmt);
-                                if item.is_some() && masked(sm) {
-                                    let u = if unfiltered.format() == self.fmt { unfiltered } else { unfiltered.convert(self.fmt) };
-                                    self.smart.unfiltered.insert(l.id, u);
-                                }
-                                item
-                            }
-                            Err(e) => {
-                                warnings.push(format!("smart filter mask was not re-rendered for PSD export ({e})"));
-                                None
-                            }
-                        }
-                    }
+                let unfiltered = match (sm.stack_mode, resampled) {
+                    (None, Some(unfiltered)) => Some(Ok(unfiltered)),
+                    (None, None) => self.source_composite(&src.uuid).map(|(img, bounds)| place_unfiltered(sm, &img, bounds)),
                     _ => None,
+                };
+                match unfiltered {
+                    Some(Ok(unfiltered)) => {
+                        let item = crate::smart_map::feid_item(&placed, &unfiltered, sm.filter_mask.as_ref(), bounds, self.fmt);
+                        if item.is_some() && masked(sm) {
+                            let u = if unfiltered.format() == self.fmt { unfiltered } else { unfiltered.convert(self.fmt) };
+                            self.smart.unfiltered.insert(l.id, u);
+                        }
+                        item
+                    }
+                    Some(Err(e)) => {
+                        warnings.push(format!("smart filter mask was not re-rendered for PSD export ({e})"));
+                        None
+                    }
+                    None => None,
                 }
             };
             match item {

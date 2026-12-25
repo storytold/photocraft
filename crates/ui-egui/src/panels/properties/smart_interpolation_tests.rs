@@ -13,7 +13,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 const LABEL: &str = "Interpolation";
 
 /// A 32 x 24 document whose active layer is a smart object made from a red and a blue half, scaled to 400 % without naming
-/// a sampler (so it renders Bicubic, the default). Returns the app and the smart object's id.
+/// a sampler (so it renders with the preference, Bicubic Automatic by default). Returns the app and the smart object's id.
 fn fixture() -> (Box<PhotocraftApp>, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
@@ -62,7 +62,11 @@ fn picking_nearest_neighbor_in_properties_rerenders_the_smart_object() {
     assert_eq!(before.interpolation, None, "no sampler chosen yet");
 
     let menu = h.get_by_role_and_label(Role::ComboBox, LABEL);
-    assert_eq!(menu.accesskit_node().value().map(|v| v.to_string()).as_deref(), Some("Bicubic"), "an unchosen sampler shows as Bicubic");
+    assert_eq!(
+        menu.accesskit_node().value().map(|v| v.to_string()).as_deref(),
+        Some("Bicubic Automatic"),
+        "an unchosen sampler shows the preference it was drawn with"
+    );
     assert!(!menu.accesskit_node().is_disabled());
     // The Properties pane is short by default: give the menu visible room through the workspace resize a user makes,
     // rather than clicking a node whose unscrolled bounds fall outside the pane.

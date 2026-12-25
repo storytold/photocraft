@@ -764,6 +764,8 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     let bytes = Arc::new(encode_source(&child)?);
+    // Drawn anew from the new contents, so with the preference of now (#28338).
+    let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
     let prev = s.active;
     s.active = Some(parent);
     s.note_active_change();
@@ -795,6 +797,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             };
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
             sm.source = SmartSource::Embedded { file_name: format!("{stem}.pcraft"), bytes: bytes.clone() };
+            sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;

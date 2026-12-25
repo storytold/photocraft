@@ -806,10 +806,13 @@ fn fold_recorded_nudges(steps: impl IntoIterator<Item = (String, Value)>) -> Vec
     let mut last_run: Option<String> = None;
     for (id, mut params) in steps {
         let wrap_of = |p: &Value| p.get("wrap").and_then(Value::as_bool).unwrap_or(false);
+        // `nest: false` moves as no `nest` does but keeps a smart object's pixels, so a step stays one or the other.
+        let keeps_pixels = |p: &Value| p.get("nest").is_some();
         let run = (id == "layer.translate")
             .then(|| params.as_object())
             .flatten()
-            .filter(|p| p.keys().all(|key| matches!(key.as_str(), "dx" | "dy" | "coalesce" | "wrap")) && p.get("wrap").is_none_or(|v| v.is_boolean()))
+            .filter(|p| p.keys().all(|key| matches!(key.as_str(), "dx" | "dy" | "coalesce" | "wrap" | "nest")) && p.get("wrap").is_none_or(|v| v.is_boolean()))
+            .filter(|p| p.get("nest").is_none_or(|v| v.as_bool() == Some(false)))
             .and_then(|p| p.get("coalesce").and_then(Value::as_str).filter(|run| run.starts_with("nudge:")))
             .map(str::to_string);
         if let Some(run) = &run {
@@ -824,6 +827,7 @@ fn fold_recorded_nudges(steps: impl IntoIterator<Item = (String, Value)>) -> Vec
                     && let Some((last_id, previous)) = out.last_mut()
                     && last_id == &id
                     && wrap_of(previous) == wrap_of(&params)
+                    && keeps_pixels(previous) == keeps_pixels(&params)
                 {
                     let sum_x = previous.get("dx").and_then(Value::as_f64).unwrap_or(0.0) + dx;
                     let sum_y = previous.get("dy").and_then(Value::as_f64).unwrap_or(0.0) + dy;

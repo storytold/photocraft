@@ -1291,6 +1291,8 @@ mod free_transform_rotate_cursor_zone_tests;
 #[cfg(test)]
 mod free_transform_smart_filter_warning_tests;
 #[cfg(test)]
+mod free_transform_smart_object_interpolation_tests;
+#[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
 mod free_transform_video_layer_tests;
