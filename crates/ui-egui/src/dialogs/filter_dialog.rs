@@ -33,7 +33,7 @@ pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
-mod warp_text_styles;
+pub(crate) mod warp_text_styles;
 pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
@@ -45,6 +45,7 @@ const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
 const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
 const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
@@ -92,6 +93,9 @@ const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
+/// The decimals and arrow step of Shadows/Highlights' Black Clip and White Clip, in percent.
+const SHADOWS_HIGHLIGHTS_CLIP_DECIMALS: u32 = 3;
+const SHADOWS_HIGHLIGHTS_CLIP_STEP: f64 = 0.001;
 
 /// Parameter keys measured in pixels (scaled for proxy previews).
 fn is_pixel_param(key: &str) -> bool {
@@ -116,13 +120,16 @@ fn is_pixel_param(key: &str) -> bool {
     )
 }
 
-/// A range field's unit. Unsharp Mask uses tenths of a pixel, including the 0.1 px minimum. A plain "px" label instead
-/// of the pixel unit kind keeps the field at the default precision, so it shows what the preview and Apply use: the
-/// pixel kind would show whole pixels.
+/// A range field's unit, with the precision and step of the rows that set them with it. Unsharp Mask uses tenths of a
+/// pixel, including the 0.1 px minimum. A plain "px" label instead of the pixel unit kind keeps the field at the default
+/// precision, so it shows what the preview and Apply use: the pixel kind would show whole pixels.
 fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
         p.decimals(1).unit_label(Label::from(tl!("px")))
+    } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
+        // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
+        p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
     } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
@@ -194,6 +201,10 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     "filter.stylize.emboss",
     "filter.noise.despeckle",
     "edit.contentAwareFill",
+    // Effect distances and sizes are in document pixels, and the reduced proxy does not scale them: at k = 4 a 6 px
+    // shadow would preview 24 px away (#14674).
+    GLOBAL_LIGHT,
+    SCALE_EFFECTS,
 ];
 
 /// Whether `command` with `params` previews at full resolution: [`FULL_RESOLUTION_PREVIEW`], every
@@ -304,6 +315,8 @@ pub const PREVIEWED: &[&str] = &[
     "layer.matting.defringe",
     "layer.matting.colorDecontaminate",
     "layer.layerStyle.scaleEffects",
+    // The preview runs the command on the preview copy: effects that use Global Light follow it (#14674).
+    GLOBAL_LIGHT,
     "type.warpText",
     // The preview shows the image through the chosen profile, as Photoshop's Preview does.
     "edit.assignProfile",
@@ -439,9 +452,9 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 }
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
-/// or the control channel, as the reference does for Auto-Blend Layers (#14209). A dialog run remembers its values
-/// itself on OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND];
+/// or the control channel (Auto-Blend Layers, #14209; Displace, #29517). A dialog run remembers its values itself on
+/// OK.
+const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", "filter.distort.displace", super::stroke_ui::COMMAND];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -476,7 +489,7 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             ParamKind::Bool { .. } => v.as_bool().map(FieldValue::Bool),
             ParamKind::Int { .. } => v.as_i64().map(FieldValue::Int),
             ParamKind::Range { .. } => v.as_f64().map(FieldValue::Number),
-            ParamKind::Choice { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
+            ParamKind::Choice { .. } | ParamKind::Radio { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
             _ => None,
         };
         if let Some(value) = value {
@@ -1048,6 +1061,7 @@ fn builder(
     smart_edit: bool,
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
+    let preview = preview && !global_light_without_document(app, command);
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
@@ -1721,6 +1735,10 @@ fn apply_match_color_selection_params(command: &str, fields: &DialogFields, para
             let (enabled, checked) = match_color_selection_checkbox(fields, key);
             params.insert(key.into(), json!(enabled && checked));
         }
+        // Ignore Selection is greyed and unchecked without a target selection; the value behind the display is not sent.
+        if fields.bool(MATCH_COLOR_TARGET_SELECTED) != Some(true) && params.contains_key("ignoreSelection") {
+            params.insert("ignoreSelection".into(), json!(false));
+        }
     }
 }
 
@@ -1908,15 +1926,19 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     fields.insert("orientation".into(), json!(if w.horizontal { "horizontal" } else { "vertical" }));
 }
 
+/// Whether `command` is Global Light with no document open: that form sets the light for new documents and has no
+/// Preview box, as there is no canvas to preview on (#14674).
+pub(crate) fn global_light_without_document(app: &PhotocraftApp, command: &str) -> bool {
+    command == GLOBAL_LIGHT && app.session.active().is_none()
+}
+
 /// Global Light reflects the active document's current shared lighting, or the new-document default when none is open.
 fn global_light_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let light = match app.session.active() {
         Some(st) => st.doc.global_light,
-        None => {
-            // Without an open document, Photoshop shows the smaller default-setting variant without Preview.
-            fields.remove("__preview");
-            app.session.prefs().global_light
-        }
+        // Without an open document, Photoshop shows the smaller default-setting variant without Preview
+        // (`global_light_without_document`).
+        None => app.session.prefs().global_light,
     };
     fields.insert("angle".into(), json!(light.angle));
     fields.insert("altitude".into(), json!(light.altitude));
@@ -2204,9 +2226,17 @@ pub(super) fn finish(
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     // A finished Artboards to PDF says so, the destination on a second line (#13657); scripts get the reply and no alert.
-    if outcome.is_ok() && cmd == "file.export.artboardsToPdf" {
+    if cmd == "file.export.artboardsToPdf"
+        && let Ok(reply) = &outcome
+    {
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
-        crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
+        let mut message = format!("{}\n{dir}", tl!("Artboards To PDF was successful."));
+        // A document without a profile has nothing to leave out, so it gets no note (#13653).
+        if reply["iccOmitted"] == true {
+            message.push('\n');
+            message.push_str(tl!("The document's ICC profile could not be embedded in the PDF."));
+        }
+        crate::dialogs::alerts::alert(app, message);
     }
     // Conditional Mode Change keeps the settings of a run that converted the document, before the playing action resumes
     // and can fail after the conversion.
@@ -2708,6 +2738,8 @@ mod fade_layout_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
+mod global_light_preview_tests;
+#[cfg(test)]
 mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
@@ -2722,6 +2754,9 @@ mod hdr_toning_reopen_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
+
+#[cfg(test)]
+mod shadows_highlights_clip_fields_tests;
 
 #[cfg(test)]
 mod multi_channel_dialog_tests {

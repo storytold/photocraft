@@ -67,5 +67,6 @@ mod gpu_tests {
     mod drag_preview_canvas;
     mod live_stroke_canvas;
     mod pattern_preview_canvas;
+    mod transform_lone_mask_live;
     mod ui_scale_canvas;
 }

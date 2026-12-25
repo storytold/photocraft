@@ -73,11 +73,16 @@ fn click_at(h: &mut Harness, at: egui::Pos2) {
     h.run_steps(3);
 }
 
-/// Types `text` into the options bar's field whose label starts with `field`, then Tabs out of it.
-fn type_into(h: &mut Harness, field: &str, text: &str) {
+/// The centre of the options bar's field whose label starts with `field`.
+fn field_at(h: &Harness, field: &str) -> egui::Pos2 {
     let fields = h.query_all_by_role(Role::SpinButton).filter(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(field)));
     let top = fields.map(|node| node.rect()).min_by(|a, b| a.top().total_cmp(&b.top()));
-    let at = top.unwrap_or_else(|| panic!("the {field} field")).center();
+    top.unwrap_or_else(|| panic!("the {field} field")).center()
+}
+
+/// Types `text` into the options bar's field whose label starts with `field`, then Tabs out of it.
+fn type_into(h: &mut Harness, field: &str, text: &str) {
+    let at = field_at(h, field);
     click_at(h, at);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text(text.into()));
@@ -208,6 +213,32 @@ fn both_sides_typed_over_the_selections_frame_fit_it() {
         let fitted = shown(&h).rect;
         assert!(pending(h.state()) && (fitted.width() / fitted.height() - 1.5).abs() < 1e-3, "{mode:?}: {fitted:?}");
     }
+}
+
+#[test]
+fn escape_on_a_ratio_scrub_brings_the_stored_ratio_back_and_leaves_the_selections_frame() {
+    let mut h = harness();
+    let crop = &mut h.state_mut().ui.tool_options.crop;
+    (crop.ratio, crop.ratio_fields) = (CROP_RATIOS[1], [1.0, 1.0]);
+    let stored = crop.clone();
+    h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 100})).expect("a selection");
+    pick_tool(&mut h, "crop");
+    let selection = shown(&h).rect;
+    let at = field_at(&h, "Width");
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=4 {
+        h.event(egui::Event::PointerMoved(at + egui::vec2(8.0 * step as f32, 0.0)));
+        h.run_steps(1);
+    }
+    assert_ne!(h.state().ui.tool_options.crop.ratio_fields, stored.ratio_fields, "the scrub changed the ratio");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool_options.crop, stored);
+    assert!(!pending(h.state()), "the frame is still the selection's untouched one");
+    assert_eq!(shown(&h).rect, selection);
 }
 
 #[test]
