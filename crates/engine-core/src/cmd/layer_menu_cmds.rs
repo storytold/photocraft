@@ -96,12 +96,8 @@ fn has_content_options(s: &Session) -> Enabled {
         return Err("the layer is locked".into());
     }
     match l.content {
-        LayerContent::Adjustment(_)
-        | LayerContent::Fill(_)
-        | LayerContent::Text(_)
-        | LayerContent::Smart(_)
-        | LayerContent::Shape(_)
-        | LayerContent::Filter(_) => Ok(()),
+        // Adjustment, type and smart object layers are greyed in the reference (#27151).
+        LayerContent::Fill(_) | LayerContent::Shape(_) | LayerContent::Filter(_) => Ok(()),
         _ => Err(format!("{} layers have no content options", l.content.kind_name())),
     }
 }
