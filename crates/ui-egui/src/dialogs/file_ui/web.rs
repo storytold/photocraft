@@ -162,6 +162,12 @@ pub(super) fn options_of(p: &Value) -> SaveForWebOptions {
     if let Some(v) = num("ditherAmount") {
         o.dither_amount = v.round().clamp(0.0, 100.0) as u8;
     }
+    if let Some(v) = text("transparencyDither").and_then(|n| by_name(&DITHERS, n)) {
+        o.transparency_dither = v;
+    }
+    if let Some(v) = num("transparencyDitherAmount") {
+        o.transparency_dither_amount = v.round().clamp(0.0, 100.0) as u8;
+    }
     if let Some(v) = num("webSnap") {
         o.web_snap = v.round().clamp(0.0, 100.0) as u8;
     }
@@ -210,6 +216,8 @@ pub(super) fn params_of(o: &SaveForWebOptions, has_slices: bool) -> Value {
         "dither": name_of(&DITHERS, o.dither),
         "ditherAmount": o.dither_amount,
         "transparency": o.transparency,
+        "transparencyDither": name_of(&DITHERS, o.transparency_dither),
+        "transparencyDitherAmount": o.transparency_dither_amount,
         "matte": hex(o.matte),
         "interlaced": o.interlaced,
         "progressive": o.progressive,

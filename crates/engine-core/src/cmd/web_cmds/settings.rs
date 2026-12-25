@@ -67,6 +67,11 @@ pub struct WebSettings {
     /// 0..=1.
     pub dither_amount: f32,
     pub transparency: bool,
+    /// GIF and PNG-8 with `transparency`: how partly transparent pixels become transparent or opaque. `None` cuts
+    /// at half opacity.
+    pub transparency_dither: Dither,
+    /// 0..=1: the strength of the `Diffusion` transparency dither.
+    pub transparency_dither_amount: f32,
     /// Edge / background colour (0..=1 RGB); None = no matte (hard alpha threshold).
     pub matte: Option<[f32; 3]>,
     pub interlaced: bool,
@@ -95,6 +100,8 @@ impl Default for WebSettings {
             dither: Dither::Diffusion,
             dither_amount: 0.88,
             transparency: true,
+            transparency_dither: Dither::None,
+            transparency_dither_amount: 1.0,
             matte: Some([1.0, 1.0, 1.0]),
             interlaced: false,
             web_snap: 0.0,
@@ -155,6 +162,27 @@ impl WebSettings {
         }
         if let Some(a) = p.get("ditherAmount").and_then(Value::as_f64) {
             st.dither_amount = (a as f32 / 100.0).clamp(0.0, 1.0);
+        }
+        // A transparency dither or amount of the wrong type is an error, not its default.
+        match p.get("transparencyDither") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(d)) => {
+                st.transparency_dither = match d.as_str() {
+                    "none" | "noDither" => Dither::None,
+                    "diffusion" => Dither::Diffusion,
+                    "pattern" => Dither::Pattern,
+                    "noise" => Dither::Noise,
+                    d => return Err(bad(cmd, format!("unknown transparencyDither `{d}` (none|diffusion|pattern|noise)"))),
+                };
+            }
+            Some(_) => return Err(bad(cmd, "`transparencyDither` must be none, diffusion, pattern or noise")),
+        }
+        match p.get("transparencyDitherAmount") {
+            None | Some(Value::Null) => {}
+            Some(a) => match a.as_f64().filter(|a| a.is_finite()) {
+                Some(a) => st.transparency_dither_amount = (a as f32 / 100.0).clamp(0.0, 1.0),
+                None => return Err(bad(cmd, "`transparencyDitherAmount` must be a number from 0 to 100")),
+            },
         }
         // An on/off option given as anything but true or false is an error, not its default.
         let flag = |k: &str| match p.get(k) {
@@ -244,12 +272,13 @@ impl WebSettings {
             PaletteKind::Selective => "selective",
             PaletteKind::Adaptive => "adaptive",
         };
-        let dither = match self.dither {
+        let dither_name = |dither: Dither| match dither {
             Dither::None => "none",
             Dither::Diffusion => "diffusion",
             Dither::Pattern => "pattern",
             Dither::Noise => "noise",
         };
+        let dither = dither_name(self.dither);
         let metadata = match self.metadata {
             WebMetadata::None => "none",
             WebMetadata::Copyright => "copyright",
@@ -266,6 +295,8 @@ impl WebSettings {
             p["colorTableEdits"] =
                 json!(self.color_table_edits.iter().map(|(i, c)| (i.to_string(), rgb_hex(*c))).collect::<std::collections::BTreeMap<_, _>>());
         }
+        p["transparencyDither"] = json!(dither_name(self.transparency_dither));
+        p["transparencyDitherAmount"] = json!((self.transparency_dither_amount * 100.0).round());
         p
     }
 }

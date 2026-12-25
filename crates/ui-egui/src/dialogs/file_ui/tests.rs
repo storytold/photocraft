@@ -602,6 +602,27 @@ fn save_for_web_authorizes_generated_palette_before_opening_a_picker() {
     }
 }
 
+/// The palette an export fixes is built with the transparency dither the preview used: a layer under half opacity
+/// that the dither keeps partly opaque gives its colour to the table, as in the preview (#26484).
+#[test]
+fn save_for_web_export_palette_follows_the_transparency_dither() {
+    let mut app = app();
+    app.run("file.new", json!({"width": 32, "height": 16, "name": "faint", "background": "transparent"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000", "opacity": 40})).unwrap();
+    let reds = |dither: &str| {
+        let mut p =
+            json!({"format": "gif", "colors": 16, "transparency": true, "matte": "none", "transparencyDither": dither, "transparencyDitherAmount": 100});
+        super::web_preview::prepare_table(&app, &mut p).unwrap();
+        let table: Vec<[u8; 3]> =
+            p["colorTable"].as_array().expect("a fixed table").iter().filter_map(|c| c.as_str().and_then(super::web::parse_hex)).collect();
+        table.iter().filter(|c| c[0] > c[1] && c[0] > c[2]).count()
+    };
+    assert_eq!(reds("none"), 0, "cut at half opacity, the 40 % layer leaves no opaque pixel to sample");
+    for dither in ["pattern", "diffusion", "noise"] {
+        assert!(reds(dither) > 0, "{dither}: the pixels the dither keeps opaque put the layer's red in the table");
+    }
+}
+
 /// The printer list handed to the dialog: the system's printers by name with `_` shown as a space, and a saved
 /// printer the spooler no longer lists kept.
 #[test]

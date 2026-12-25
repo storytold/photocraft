@@ -352,11 +352,14 @@ pub(super) fn optimize_for_output(
             (photocraft_codecs::web::encode_wbmp(ww, hh, &white).map_err(e)?, Some(2))
         }
         WebFormat::Gif | WebFormat::Png8 => {
-            let transparent = st.transparency && region().any(|p| p[3] < 0.5);
+            // The pixels that become transparent: under half opacity, or as the transparency dither decides.
+            let clear = if st.transparency { transparency_mask(region(), w, st.transparency_dither, st.transparency_dither_amount) } else { Vec::new() };
+            let transparent = clear.contains(&true);
             // Partially transparent edges blend with the matte; with transparency off everything does.
             let mut work: Vec<[f32; 4]> = region()
-                .map(|p| {
-                    if st.transparency && p[3] < 0.5 {
+                .zip(clear.iter().copied().chain(std::iter::repeat(false)))
+                .map(|(p, clear)| {
+                    if clear {
                         [0.0, 0.0, 0.0, 0.0]
                     } else if st.transparency && st.matte.is_none() {
                         [p[0], p[1], p[2], 1.0]
@@ -463,6 +466,61 @@ impl<'a> InverseMap<'a> {
         }
         self.lut[key] = best.1 as u16;
         best.1
+    }
+}
+
+/// Which pixels of a GIF or PNG-8 with transparency become transparent, for `pixels`, a region `w` wide row by row.
+/// Without a dither, those under half opacity. A dither decides each partly transparent pixel so that an area keeps
+/// about its opacity as its share of opaque pixels: Diffusion carries each pixel's error to the pixels right of and
+/// below it, scaled by `amount` (0 cuts at half opacity, as no dither); Pattern compares the opacity with an 8×8
+/// ordered threshold; Noise with a fixed pseudo-random one. Fully transparent and fully opaque pixels keep their state.
+fn transparency_mask<'a>(pixels: impl Iterator<Item = &'a [f32; 4]>, w: usize, dither: Dither, amount: f32) -> Vec<bool> {
+    let alpha: Vec<f32> = pixels.map(|p| p[3]).collect();
+    let w = w.max(1);
+    let partial = |a: f32| a > 0.0 && a < 1.0;
+    let at = |i: usize| (i % w, i / w);
+    match dither {
+        Dither::None => alpha.iter().map(|a| *a < 0.5).collect(),
+        Dither::Pattern => alpha
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let (x, y) = at(i);
+                if partial(*a) { *a < 0.5 + quantize::bayer8(x, y) } else { *a < 0.5 }
+            })
+            .collect(),
+        Dither::Noise => alpha
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let (x, y) = at(i);
+                if partial(*a) { *a < hash01(x, y) } else { *a < 0.5 }
+            })
+            .collect(),
+        Dither::Diffusion => {
+            let amount = amount.clamp(0.0, 1.0);
+            let mut carried = vec![0.0f32; alpha.len()];
+            let mut clear = Vec::with_capacity(alpha.len());
+            for (i, a) in alpha.iter().copied().enumerate() {
+                if !partial(a) {
+                    clear.push(a < 0.5);
+                    continue;
+                }
+                let wanted = a + carried[i];
+                let opaque = wanted >= 0.5;
+                clear.push(!opaque);
+                let error = (wanted - if opaque { 1.0 } else { 0.0 }) * amount;
+                let (x, y) = at(i);
+                // Floyd–Steinberg: right, below left, below, below right.
+                for (dx, dy, share) in [(1isize, 0usize, 7.0f32), (-1, 1, 3.0), (0, 1, 5.0), (1, 1, 1.0)] {
+                    let Some(nx) = x.checked_add_signed(dx).filter(|nx| *nx < w) else { continue };
+                    if let Some(slot) = carried.get_mut((y + dy) * w + nx) {
+                        *slot += error * share / 16.0;
+                    }
+                }
+            }
+            clear
+        }
     }
 }
 
