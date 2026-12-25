@@ -223,7 +223,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 /// The settings button, which gets the keyboard back from the page it opened.
 fn settings_id() -> egui::Id {
-    egui::Id::new("photocraft.search.settings")
+    egui::Id::unique("photocraft.search.settings")
 }
 
 /// The page the settings button opens: the two switches, each with what it does, and Done, which goes back to the view
@@ -244,14 +244,17 @@ fn preferences_page(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             tl!("Press Enter to select the top tool or feature when typing in the search field. When turned off, pressing Enter shows all results."),
         ),
     ];
-    for (path, mut on, label, help) in switches {
-        let changed = Switch::new(Bind::bound(&mut on)).label(label).description(help).id_salt(path).show(ui).changed();
+    for (path, before, label, help) in switches {
+        let mut on = before;
+        Switch::new(Bind::bound(&mut on)).label(label).description(help).id_salt(path).show(ui);
         Text::new(help).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         if path == "search.locationCoachMarks" {
             // The callouts are an item of their own (#26896).
             Text::new(tl!("PhotoCraft does not show locations yet.")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         }
-        if changed && let Err(e) = app.session.execute("prefs.set", json!({"path": path, "value": on})) {
+        if on != before
+            && let Err(e) = app.session.execute("prefs.set", json!({"path": path, "value": on}))
+        {
             app.ui.status = e.to_string();
             app.ui.status_error = true;
         }
