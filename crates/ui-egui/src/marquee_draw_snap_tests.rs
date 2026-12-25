@@ -73,6 +73,9 @@ fn a_corner_beside_the_canvas_centre_stays_where_drawn() {
         let [x0, y0, _, _] = marquee(&mut app, [504.0, 404.0], [700.0, 600.0]).unwrap();
         stays(x0, 504.0, 500, "beside the vertical centre line");
         stays(y0, 404.0, 400, "beside the horizontal centre line");
+        let [_, _, x1, y1] = marquee(&mut app, [300.0, 250.0], [496.0, 396.0]).unwrap();
+        stays(x1, 496.0, 500, "ending beside the vertical centre line");
+        stays(y1, 396.0, 400, "ending beside the horizontal centre line");
     }
 }
 

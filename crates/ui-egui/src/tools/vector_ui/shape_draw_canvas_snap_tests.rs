@@ -3,7 +3,7 @@
 //! 500,200 and B 600,400 to 750,520, Snap To Guides, Layers and Document Bounds on: a drag from 104,300 to 298,387 keeps
 //! 104 and 298, one ending at 996,796 is not pulled to the canvas corner, and a vertical guide pulls the start
 //! and the end with every shape tool unless View › Snap is off. The canvas centre does not pull either (measured with the
-//! Rectangle and the Ellipse). The grid was not measured and keeps snapping.
+//! Rectangle, and with the Ellipse with only Document Bounds on). The grid was not measured and keeps snapping.
 
 use photocraft_doc::{LayerContent, LayerId};
 use photocraft_geom::Rect;
@@ -119,11 +119,12 @@ fn snap_off_leaves_each_shape_drag_off_the_guide() {
     }
 }
 
-/// A drag starting 4 px from the canvas centre is not pulled onto the centre lines (#32904).
+/// A drag starting or ending 4 px from the canvas centre is not pulled onto the centre lines (#32904).
 #[test]
-fn a_drag_near_the_canvas_centre_keeps_its_start() {
+fn a_drag_near_the_canvas_centre_keeps_its_points() {
     for tool in TOOLS {
-        let (from, to) = ([504.0, 404.0], [700.0, 600.0]);
-        assert_eq!(drawn(tool, from, to, true, None), drawn(tool, from, to, false, None), "{tool:?}: Snap on draws as Snap off");
+        for (from, to) in [([504.0, 404.0], [700.0, 600.0]), ([300.0, 250.0], [496.0, 396.0])] {
+            assert_eq!(drawn(tool, from, to, true, None), drawn(tool, from, to, false, None), "{tool:?}: Snap on draws as Snap off");
+        }
     }
 }
