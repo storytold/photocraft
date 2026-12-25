@@ -1,5 +1,5 @@
-//! #20184: the New Brush dialog suggests the brush tip's own name plus size and first free number
-//! for every brush (non-preset brushes, user presets, defined brushes, and ahead-of-session panel
+//! #20184: the New Brush dialog suggests the brush tip's own name (plus the size for a round
+//! tip) and first free number for every brush (non-preset brushes, user presets, defined brushes, and ahead-of-session panel
 //! copies), rather than falling back to "Brush N" or using a user preset's name.
 
 use egui::accesskit::Role;
@@ -75,7 +75,7 @@ fn user_preset_suggests_tip_name_not_preset_name() {
     h.run_steps(2);
     assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("My chalk brush"));
     open_for(&mut h, None);
-    assert_eq!(name_field(&h), "Chalk 40 1", "user preset made from Chalk suggests Chalk, not the preset name");
+    assert_eq!(name_field(&h), "Chalk 1", "user preset made from Chalk suggests Chalk, not the preset name");
 }
 
 #[test]
@@ -99,13 +99,12 @@ fn defined_brush_user_preset_keeps_defined_tip_name() {
     h.state_mut().run("file.new", json!({"width": 100, "height": 100, "background": "#ffffff"})).unwrap();
     h.state_mut().run("paint.stroke", json!({"points": [[30, 50], [70, 50]], "preset": "Hard Round", "size": 20})).unwrap();
     h.state_mut().run("edit.defineBrushPreset", json!({"name": "Leaf Stamp"})).unwrap();
-    let size = h.state().session.tools.brush.size.round() as i64;
     h.state_mut().run("brush.presets.save", json!({"name": "My Leaf Variant"})).unwrap();
     h.state_mut().run("tools.setBrush", json!({"preset": "Hard Round"})).unwrap();
     h.state_mut().run("tools.setBrush", json!({"preset": "My Leaf Variant"})).unwrap();
     h.run_steps(2);
     open_for(&mut h, None);
-    assert_eq!(name_field(&h), format!("Leaf Stamp {size} 1"), "user preset from a defined brush keeps the defined tip name");
+    assert_eq!(name_field(&h), "Leaf Stamp 1", "user preset from a defined brush keeps the defined tip name");
 }
 
 #[test]
@@ -134,13 +133,13 @@ fn unnamed_sampled_tip_and_legacy_builtin_bitmap_fallback() {
     let custom_tip = photocraft_paint::GrayTile::from_fn(8, 8, |x, y| if (x + y) % 2 == 0 { 1.0 } else { 0.0 });
     let custom = photocraft_paint::BrushSettings { tip: photocraft_paint::TipShape::Sampled(custom_tip).into(), size: 32.0, ..Default::default() };
     open_for(&mut h, Some(&custom));
-    assert_eq!(name_field(&h), "Sampled Brush 32 1", "unnamed sampled tip suggests Sampled Brush");
+    assert_eq!(name_field(&h), "Sampled Brush 1", "unnamed sampled tip suggests Sampled Brush");
     cancel(&mut h);
 
     let chalk_tip = h.state().session.tools.presets.iter().find(|p| p.name == "Chalk").unwrap().brush.tip.clone();
     let legacy = photocraft_paint::BrushSettings { tip: chalk_tip, size: 40.0, ..Default::default() };
     open_for(&mut h, Some(&legacy));
-    assert_eq!(name_field(&h), "Chalk 40 1", "sampled tip matching a built-in resolves to that tip's name");
+    assert_eq!(name_field(&h), "Chalk 1", "sampled tip matching a built-in resolves to that tip's name");
 }
 
 #[test]
@@ -168,13 +167,13 @@ fn a_tip_saved_without_a_name_goes_by_the_preset_it_came_with() {
     presets.extend([preset("Leaf Stamp 32 1", &stamp), preset("My variant", &stamp), preset("Sampled Brush 3", &import), preset("Grass 2 30", &grass)]);
 
     open_for(&mut h, Some(&brush(&stamp)));
-    assert_eq!(name_field(&h), "Leaf Stamp 32 2", "the first preset with the tip, without its size and number");
+    assert_eq!(name_field(&h), "Leaf Stamp 1", "the first preset with the tip, without its size and number");
     cancel(&mut h);
     open_for(&mut h, Some(&brush(&import)));
-    assert_eq!(name_field(&h), "Sampled Brush 32 1", "an import's made-up number is not part of the tip's name");
+    assert_eq!(name_field(&h), "Sampled Brush 1", "an import's made-up number is not part of the tip's name");
     cancel(&mut h);
     open_for(&mut h, Some(&brush(&grass)));
-    assert_eq!(name_field(&h), "Grass 2 30 32 1", "numbers that aren't the preset's size and number stay");
+    assert_eq!(name_field(&h), "Grass 2 30 1", "numbers that aren't the preset's size and number stay");
 }
 
 #[test]
@@ -208,6 +207,6 @@ fn a_stored_tip_that_is_not_loaded_is_told_apart_by_its_content() {
     };
     let library = [preset("Twin", stored(&twin)), preset("Leaf", stored(&leaf))];
     for tip in [TipShape::Sampled(leaf.clone()), stored(&leaf)] {
-        assert_eq!(brush_preset_dialog::suggested_name(&library, &brush(tip)), "Leaf 192 1");
+        assert_eq!(brush_preset_dialog::suggested_name(&library, &brush(tip)), "Leaf 1");
     }
 }
