@@ -763,17 +763,19 @@ fn outside_click_stays_at_the_nearest_point_on_a_bowed_edge() {
 
 #[test]
 fn interior_split_survives_a_newton_step_past_a_curved_edge() {
-    let mut mesh = BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 1, 1);
-    // The coarse sample is on the right edge. A full step along the edge
-    // overshoots, even though the clicked point is inside the mesh.
-    for (row, offset) in mesh.points.as_chunks_mut::<4>().0.iter_mut().zip([7200.0, -2400.0, -2400.0, 7200.0]) {
-        for point in row {
-            point[0] += offset;
+    // The first mesh needs a shorter step. On the second mesh the nearest
+    // edge sample is in a different bend from the point we clicked.
+    for (offsets, u, v) in [([7200.0, -2400.0, -2400.0, 7200.0], 0.982, 0.49), ([0.0, -3600.0, -5040.0, 8640.0], 0.17, 0.68)] {
+        let mut mesh = BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 1, 1);
+        for (row, offset) in mesh.points.as_chunks_mut::<4>().0.iter_mut().zip(offsets) {
+            for point in row {
+                point[0] += offset;
+            }
         }
+        let (s, t) = mesh.param_at(mesh.eval(u, v));
+        assert!((s - u).abs() < 1e-7 && (t - v).abs() < 1e-7, "expected ({u}, {v}), got ({s}, {t})");
+        assert!(mesh.split_u(s));
     }
-    let (s, t) = mesh.param_at(mesh.eval(0.982, 0.49));
-    assert!((s - 0.982).abs() < 1e-7 && (t - 0.49).abs() < 1e-7, "got ({s}, {t})");
-    assert!(mesh.split_u(s));
 }
 
 #[test]

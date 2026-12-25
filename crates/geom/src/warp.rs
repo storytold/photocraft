@@ -885,7 +885,25 @@ impl BezierMesh {
                 }
             }
         }
-        let (mut s, mut t) = (best.0, best.1);
+        let seed = (best.0, best.1);
+        // An interior inverse may temporarily step outside the mesh. Projecting
+        // that step onto a nearby edge can trap it on a different bend.
+        // Try the original Newton path first, then compare the projected path
+        // from the same seed when the first path did not reach the click.
+        for project in [false, true] {
+            if best.2 == 0.0 {
+                break;
+            }
+            let (s, t) = self.refine_param(seed, p, project, &distance2);
+            let d = distance2(s, t);
+            if d < best.2 {
+                best = (s, t, d);
+            }
+        }
+        (best.0, best.1)
+    }
+
+    fn refine_param(&self, (mut s, mut t): (f64, f64), p: [f64; 2], project: bool, distance2: &impl Fn(f64, f64) -> f64) -> (f64, f64) {
         'refine: for _ in 0..12 {
             let h = 1e-5;
             let q = self.eval(s, t);
@@ -905,7 +923,7 @@ impl BezierMesh {
             let previous = (s, t);
             s = u.clamp(0.0, 1.0);
             t = v.clamp(0.0, 1.0);
-            if s != u || t != v {
+            if project && (s != u || t != v) {
                 // Project the overshoot onto the edge tangent in document space.
                 let dot = a * b + c * d;
                 let mut ps = (u + (v - t) * (dot / (a * a + c * c))).clamp(0.0, 1.0);
