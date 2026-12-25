@@ -282,7 +282,8 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     // Use the same Free Transform frame as the multi-layer and rect-less engine routes.
     // The ordinary ink check above still handles empty layers and the independent preview path.
-    let b = photocraft_engine::transform_cmds::transform_frame_of(&doc, &[id]);
+    let canvas = if entry == Entry::Controls { video_canvas_frame(app) } else { None };
+    let b = canvas.unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&doc, &[id]));
     // A paragraph's letters can draw outside its text box (descenders, accents): the preview image
     // covers the box joined with them (`prepare_layer`), and the box's transform carries that area.
     let texture = b.union(&ink);
@@ -467,6 +468,19 @@ fn prepare_command(
             finish(app, prepared)
         }
     }
+}
+
+/// The whole canvas, the box Move › Show Transform Controls draws on a lone blank-made video layer whose current frame
+/// has pixels, as measured in the reference application (#27189). [`begin_from_controls`] opens its session on the same
+/// frame, so the grip a drag took stays under the pointer. Not measured, so the content's box stays: an empty frame,
+/// several or linked layers, a selection, and loaded footage, whose own size the layer does not keep.
+pub(crate) fn video_canvas_frame(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
+    let (_, _, id) = video_layer_to_convert(app)?;
+    let st = app.session.active()?;
+    let layer = st.doc.layer(id)?;
+    let blank = layer.video.as_ref().is_some_and(|video| video.source == photocraft_doc::VideoSource::Blank);
+    let whole = blank && st.doc.selection.is_none() && photocraft_engine::float_cmds::floating(st).is_none();
+    (whole && !photocraft_engine::transform_cmds::content_frame(&st.doc, layer).is_empty()).then(|| st.doc.bounds())
 }
 
 /// A single video layer whose content the Edit transform command would put in the box.
@@ -1181,7 +1195,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         // Warp's texels for an unlinked mask come back with it ([`hold_warp`]).
         swap_mode_texels(pv);
         // Over a smart object's source the session takes the warp's frame again, as when this warp was made.
-        let over_source = placed || pv.texture_frame.is_some();
+        let over_source = placed || super::draw::texture_area(pv).is_some();
         let warp = SessionWarp::new(warp, false);
         report_warp(app, if over_source { warp.stored() } else { warp }, flat);
         return Ok(());
@@ -1195,7 +1209,9 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     let stored_flat = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_flat_doc_space));
     // A controls gesture opens the box before its pixels arrive. Installing the
     // unfiltered texture may change its frame, which the mesh must use even after a move.
-    if (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {
+    // So may a video layer's, whose pixels can reach past the canvas its box frames (#27189).
+    let video = app.session.active().and_then(|d| d.doc.layer(LayerId(layer))).is_some_and(|l| l.video.is_some());
+    if video || (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {
         finish_preview(app, ctx, true);
     }
     // Back into Warp mode after leaving it: the texels it showed are kept, unless an edit could not read them again.
@@ -1222,7 +1238,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     // A smart object's box is over its source, Warp over document space: its mesh goes from the preview
     // texture's rect to where the box carried that rect, and the session takes the rect as its frame
     // (as for a stored warp), which Undo and leaving Warp give back.
-    let texture_frame = t.placed.map(|p| p.frame).or_else(|| app.transform_preview.as_ref()?.texture_frame);
+    let texture_frame = t.placed.map(|p| p.frame).or_else(|| super::draw::texture_area(app.transform_preview.as_ref()?));
     let (rect, quad, over_source) = match texture_frame {
         None => (t.rect_array(), t.quad_array(), false),
         Some(frame) => {
@@ -1512,7 +1528,7 @@ pub fn hold_warp(app: &mut PhotocraftApp) -> bool {
     let now = app.nudge_bundle.now;
     // A stored warp is edited over texels without it, which the box can't show the warp with.
     let edits_stored = app.transform_preview.as_ref().is_none_or(|pv| pv.other_texels.as_ref().is_some_and(|o| o.stored_warp));
-    let texture_frame = app.transform_preview.as_ref().and_then(|pv| pv.texture_frame);
+    let texture_frame = app.transform_preview.as_ref().and_then(super::draw::texture_area);
     let Some(t) = app.ui.transform.as_mut() else { return false };
     let Some((warp, flat_grid)) = t.session.warp().filter(|w| !w.on_type && !edits_stored).map(|w| (w.applied(), w.flat_grid())) else { return false };
     t.session.apply(TransformEdit::LeaveWarp, now);

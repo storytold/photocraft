@@ -24,9 +24,9 @@ use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
 mod clip;
-pub(crate) use begin::video_layer_to_convert;
 #[cfg(test)]
 pub(crate) use begin::{SMART_FILTERS_GROUP, SMART_FILTERS_KEPT, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
+pub(crate) use begin::{video_canvas_frame, video_layer_to_convert};
 mod commit;
 mod draw;
 mod in_place;
