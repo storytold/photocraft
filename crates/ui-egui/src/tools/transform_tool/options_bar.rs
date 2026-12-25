@@ -13,7 +13,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
 use craft::ui::runtime::env::{Env, Label, UnitKind};
-use craft::ui::runtime::overlay;
+use craft::ui::runtime::{focus, overlay};
 use craft::ui::text::RangeAlert;
 use photocraft_engine::prefs::Unit;
 
@@ -45,6 +45,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let t = t.clone();
     let ctx = ui.ctx().clone();
     let popup_picked = t.session.warp().is_some() && bar_popup_closed(ui);
+    let popup_open = !overlay::open_popups(&ctx).is_empty();
     let (x_text, y_text) = ruler_texts(app);
     let units = size_unit_entries();
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
@@ -104,8 +105,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 guide_gear(&mut guides, &mut guide_alert, ui);
             }));
         }
-        bar.show(ui)
+        focus::focus_in_run(&ctx, || bar.show(ui))
     };
+    let (out, bar_focus) = out;
     // The framework returns the checkbox through a session edit as well as its settings.
     settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
     if settings != app.ui.tool_options.transform {
@@ -157,6 +159,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     } else if out.discard {
         cancel(app);
+    } else if bar_focus.is_some() && !popup_open && crate::window_keys::take_escape(&ctx) {
+        // A focused button or closed list has no use for Escape, so it is the session's, as on the canvas (#29240). A
+        // text field keeps its own, and an open list or popup closes first.
+        super::escape(app);
     }
 }
 
