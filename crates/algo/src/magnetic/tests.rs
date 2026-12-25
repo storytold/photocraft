@@ -35,14 +35,58 @@ fn snaps_to_the_edge_centre_within_the_width() {
 }
 
 #[test]
-fn contrast_sets_which_steps_are_edges() {
+fn contrast_drops_the_weak_steps_beside_a_strong_one() {
     let read = Cell::new(0);
-    // A 5% step.
-    let mut f = image(|x, _| grey(if x < 20 { 100 } else { 113 }), &read);
-    let mut t = Tracer::new(Rect::new(0, 0, 64, 32));
-    assert_eq!(t.snap(&mut f, [14.3, 10.5], Settings::new(10.0, 0.10)), Some([14.3, 10.5]), "too faint at 10%");
-    let p = t.snap(&mut f, [14.3, 10.5], Settings::new(10.0, 0.03)).unwrap();
-    assert!((p[0] - 20.0).abs() < 0.01, "an edge at 3%: {p:?}");
+    // A weak step at x = 20; from row 100 on a strong one beside it at x = 27.
+    let mut f = image(|x, y| grey(if x < 20 { [0, 0] } else { [60, if x < 27 { 60 } else { 255 }] }[usize::from(y >= 100)]), &read);
+    let mut t = Tracer::new(Rect::new(0, 0, 60, 200));
+    // The pointer runs 2 px beside the weak one.
+    let mut path = |contrast| t.trace(&mut f, [20.0, 5.0], [20.0, 195.0], &[[18.0, 10.0], [18.0, 190.0]], Settings::new(10.0, contrast));
+    let on_weak = |p: &[f64; 2]| (p[0] - 20.0).abs() < 0.01;
+    let both = path(0.1);
+    assert!(both.iter().all(on_weak), "both count at 10%: {both:?}");
+    let strong = path(0.9);
+    assert!(strong.iter().any(|p| (p[0] - 27.0).abs() < 0.01), "only the strong one at 90%: {strong:?}");
+    assert!(strong.iter().filter(|p| p[1] < 80.0).all(on_weak), "away from it the weak one still counts: {strong:?}");
+}
+
+/// #33367: with nothing stronger beside it, a step far below the contrast is still an edge.
+#[test]
+fn a_faint_edge_is_followed_at_any_contrast() {
+    let read = Cell::new(0);
+    for (level, contrast) in [(250, 0.1), (235, 0.1), (235, 0.5), (235, 1.0)] {
+        // A disc of radius 30 at (50, 50) on white; the pointer runs 4 px outside it.
+        let off = |p: [f64; 2]| (p[0] - 50.0).hypot(p[1] - 50.0) - 30.0;
+        let mut f = image(|x, y| grey(if off([f64::from(x) + 0.5, f64::from(y) + 0.5]) < 0.0 { level } else { 255 }), &read);
+        let mut t = Tracer::new(Rect::new(0, 0, 100, 100));
+        let s = Settings::new(10.0, contrast);
+        let guide: Vec<[f64; 2]> = (0..=9).map(|i| (f64::from(i) * 10.0).to_radians()).map(|a| [50.0 + 34.0 * a.sin(), 50.0 - 34.0 * a.cos()]).collect();
+        let (a, b) = (t.snap(&mut f, guide[0], s).unwrap(), t.snap(&mut f, guide[9], s).unwrap());
+        let path = t.trace(&mut f, a, b, &guide, s);
+        for p in &path {
+            assert!(off(*p).abs() < 1.0, "{level} at {contrast}: {p:?} in {path:?}");
+        }
+    }
+    // A line one pixel wide.
+    let mut f = image(|x, _| grey(if x == 20 { 235 } else { 255 }), &read);
+    let p = Tracer::new(Rect::new(0, 0, 40, 40)).snap(&mut f, [16.0, 20.0], Settings::default()).unwrap();
+    assert!((p[0] - 20.5).abs() <= 1.5, "{p:?}");
+}
+
+#[test]
+fn noise_floor_and_soft_gradients_are_not_faint_edges() {
+    let read = Cell::new(0);
+    let p = [32.3, 10.5];
+    // Two levels of 255, and a ramp of 1.7 levels per pixel.
+    for ramp in [false, true] {
+        let mut f = image(|x, _| grey(if ramp { (f64::from(x) * 1.7) as u8 } else { 253 + 2 * u8::from(x < 30) }), &read);
+        let mut t = Tracer::new(Rect::new(0, 0, 64, 32));
+        assert_eq!(t.snap(&mut f, p, Settings::default()), Some(p), "ramp: {ramp}");
+        // At the image's border too.
+        assert_eq!(t.snap(&mut f, [62.3, 1.5], Settings::default()), Some([62.3, 1.5]), "ramp: {ramp}");
+        let path = t.trace(&mut f, p, [32.3, 30.0], &[], Settings::default());
+        assert!(path.iter().all(|q| (q[0] - p[0]).abs() < 1.0), "ramp: {ramp}: {path:?}");
+    }
 }
 
 #[test]
