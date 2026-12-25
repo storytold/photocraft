@@ -466,7 +466,7 @@ fn save_for_web_downloads_images_and_html_through_the_platform_writer() {
         assert!(html.contains(&format!("src=\"{name}\"")), "missing downloaded image {name}");
         assert!(!bytes.is_empty());
     }
-    assert!(files.iter().any(|(path, _)| path.ends_with("spacer.gif")));
+    assert!(!files.iter().any(|(path, _)| path.ends_with("spacer.gif")), "two slices side by side need no spacer (#28224)");
     drop(files);
 
     app.services.write = Some(Box::new(|_, _| Err("download failed".into())));
