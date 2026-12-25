@@ -185,6 +185,26 @@ fn handle_segment_copy_and_nudge_edits_of_a_live_shape_ask_first() {
     assert_eq!((&info(&mut app, shape)["live"], steps(&app)), (&Value::Null, n + 1));
 }
 
+/// While the question waits the selection is the one from before the release; Yes selects the anchors of the copy,
+/// as a drag without a question does, and No keeps the selection it had.
+#[test]
+fn yes_to_an_alt_segment_drag_selects_the_copy_and_no_keeps_the_selection() {
+    let (mut app, shape) = live(Tool::DirectSelection);
+    drag(&mut app, [650.0, 50.0], [650.0, 90.0], Modifiers::ALT);
+    let id = question(&app).expect("the ⌥-drag asks");
+    let waiting = app.ui.direct_selection.clone();
+    assert!(waiting.anchors.iter().all(|[subpath, _]| *subpath == 0), "the copy does not exist yet: {:?}", waiting.anchors);
+    answer_no(&mut app, id);
+    assert_eq!(app.ui.direct_selection, waiting, "No keeps the selection");
+
+    drag(&mut app, [650.0, 50.0], [650.0, 90.0], Modifiers::ALT);
+    let id = question(&app).expect("the ⌥-drag asks again");
+    answer_yes(&mut app, id, false);
+    let selection = &app.ui.direct_selection;
+    assert_eq!(selection.target, Some(crate::direct_select::PathRef::Layer(shape)));
+    assert!(!selection.anchors.is_empty() && selection.anchors.iter().all(|[subpath, _]| *subpath == 1), "the copy's anchors: {:?}", selection.anchors);
+}
+
 #[test]
 fn a_ticked_dont_show_again_skips_the_later_questions_too() {
     let (mut app, shape) = live(Tool::DirectSelection);

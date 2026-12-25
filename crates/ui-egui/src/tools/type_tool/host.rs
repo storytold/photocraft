@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
 use craft::text::ui::editor::{
-    AltDeleteKeys, CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement, TextSelection,
-    word_boundary,
+    AltDeleteKeys, CaretAffinity, CaretLine, CaretStop, CharToggle, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement,
+    TextSelection, word_boundary,
 };
 use photocraft_doc::LayerId;
 use photocraft_doc::text::ParagraphStyle;
@@ -509,6 +509,11 @@ impl TextEditorHost for LayerHost<'_> {
         }
         let range = if selected.is_empty() { at..at + 1 } else { selected };
         Some(super::edit_steps::delete_in_run(self, selection, range))
+    }
+
+    /// Every toggle that `type.setStyle` has a parameter for; the chord of any other goes to the next binding.
+    fn takes_toggle(&self, toggle: CharToggle) -> bool {
+        super::editing::char_param(toggle, true).is_some()
     }
 
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
