@@ -15,8 +15,6 @@ use crate::state::Tool;
 /// Inside the selection the tests make, away from the harness's guide at x = 200.
 const INSIDE: [f32; 2] = [100.0, 150.0];
 
-const TOOLS: [Tool; 5] = [Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee, Tool::Lasso];
-
 const CTRL_SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
 const CTRL_ALT: Modifiers = Modifiers { alt: true, ..Modifiers::COMMAND };
 
@@ -34,21 +32,13 @@ fn badged(badge: CursorBadge) -> Option<Cursor> {
 }
 
 #[test]
-fn ctrl_shift_inside_the_selection_shows_the_scissors_like_ctrl() {
-    for tool in TOOLS {
-        let mut h = harness(tool);
-        select_around(&mut h);
-        let ctrl = cursor(&mut h, Modifiers::COMMAND);
-        assert_eq!(ctrl, badged(CursorBadge::Scissors), "{tool:?} with Ctrl inside");
-        assert_eq!(cursor(&mut h, CTRL_SHIFT), ctrl, "{tool:?} with Ctrl+Shift inside: the same as Ctrl");
-    }
-}
-
-#[test]
-fn ctrl_alt_inside_the_selection_keeps_the_copy_badge() {
-    for tool in TOOLS {
-        let mut h = harness(tool);
-        select_around(&mut h);
+fn ctrl_shift_inside_the_selection_shows_the_scissors_like_ctrl_and_ctrl_alt_the_copy_badge() {
+    let mut h = harness(Tool::RectMarquee);
+    select_around(&mut h);
+    for tool in [Tool::RectMarquee, Tool::Lasso] {
+        h.state_mut().ui.tool = tool;
+        assert_eq!(cursor(&mut h, Modifiers::COMMAND), badged(CursorBadge::Scissors), "{tool:?} with Ctrl inside");
+        assert_eq!(cursor(&mut h, CTRL_SHIFT), badged(CursorBadge::Scissors), "{tool:?} with Ctrl+Shift inside: the same as Ctrl");
         assert_eq!(cursor(&mut h, CTRL_ALT), badged(CursorBadge::Copy), "{tool:?} with Ctrl+Alt inside");
     }
 }

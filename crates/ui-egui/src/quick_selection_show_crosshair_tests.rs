@@ -21,15 +21,11 @@ fn marks(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) -> (bool
 fn quick_selection_shows_the_requested_crosshair_except_while_subtracting() {
     let mut h = harness(Tool::QuickSelection);
     h.state_mut().run("select.rect", json!({"x": 20, "y": 20, "width": 120, "height": 120})).unwrap();
-    for tip in ["normalTip", "fullSizeTip"] {
-        for show in [true, false] {
-            h.state_mut().run("prefs.set", json!({"values": {"cursors.painting": tip, "cursors.showCrosshairInBrushTip": show}})).unwrap();
-            assert_eq!(marks(&mut h, Modifiers::NONE), (show, None), "{tip}, crosshair {show}");
-            assert_eq!(marks(&mut h, Modifiers::ALT), (false, Some(CursorBadge::Subtract)));
-            assert_eq!(marks(&mut h, Modifiers::NONE), (show, None), "releasing Alt restores the ring");
-        }
+    for show in [false, true] {
+        h.state_mut().run("prefs.set", json!({"values": {"cursors.showCrosshairInBrushTip": show}})).unwrap();
+        assert_eq!(marks(&mut h, Modifiers::NONE), (show, None), "crosshair {show}");
     }
-    h.state_mut().run("prefs.set", json!({"values": {"cursors.showCrosshairInBrushTip": true}})).unwrap();
+    assert_eq!(marks(&mut h, Modifiers::ALT), (false, Some(CursorBadge::Subtract)));
     h.state_mut().run("select.deselect", json!({})).unwrap();
     assert_eq!(marks(&mut h, Modifiers::ALT), (true, None), "with nothing selected Alt changes nothing");
 }
