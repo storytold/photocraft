@@ -570,6 +570,11 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     if let Some(entry) = out.invalid_entry.or(line_size.invalid_entry) {
         crate::option_cells::invalid_entry_alert(app, ui, &entry);
     }
+    if let Some(sides) = &out.emptied {
+        // Emptied Sides keep their number, and the alert says the previous value is back (#28397).
+        let alert = Alert::invalid_entry(range_title(kind), sides, &Env::of(ui));
+        let _ = crate::dialogs::alerts::show(app, alert);
+    }
     let alert = match out.out_of_range.or(line_size.out_of_range) {
         Some(range) => Some(bar_range_alert(kind, range, &Env::of(ui))),
         None => star_points_alert.then(|| star_points_range_alert(range_title(kind), &Env::of(ui))),
@@ -833,6 +838,10 @@ mod line_tool_wh_range_tests;
 #[cfg(test)]
 #[path = "../shape_options_bar_invalid_entry_tests.rs"]
 mod shape_options_bar_invalid_entry_tests;
+
+#[cfg(test)]
+#[path = "../options_bar_empty_field_alert_tests.rs"]
+mod options_bar_empty_field_alert_tests;
 
 #[cfg(test)]
 #[path = "../shape_fields_arrow_step_decimals_tests.rs"]
