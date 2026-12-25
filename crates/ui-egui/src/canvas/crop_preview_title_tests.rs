@@ -100,11 +100,12 @@ fn other_tabs_and_unmeasured_modes_keep_their_title() {
     assert_eq!(title(&app), "oracle @ 100% (Quads, CMYK/8)");
 }
 
-/// Two colour channels targeted together were not measured: the title keeps the active layer and depth.
+/// Two colour channels targeted together were not measured with a crop: it leaves their title (#28561) as it was.
 #[test]
 fn two_targeted_colour_channels_keep_the_title() {
     let mut app = app(16);
     app.run("channel.target", json!({"channel": {"color": "red", "colors": [0, 1]}})).unwrap();
+    assert_eq!(title(&app), "oracle @ 100% (Quads, Red/16...)");
     draw_crop(&mut app);
-    assert_eq!(title(&app), "oracle @ 100% (Quads, RGB/16)");
+    assert_eq!(title(&app), "oracle @ 100% (Quads, Red/16...)");
 }
