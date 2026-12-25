@@ -66,7 +66,7 @@ pub(super) fn vector_mask_add(s: &mut Session, p: &Value, from_path: bool) -> Re
 pub(super) fn vector_mask_edit(s: &mut Session, p: &Value) -> Result<Value> {
     // The reference application names a change of only the density or only the feather after it (#31389); any
     // other edit, or both at once, keeps the command's name.
-    let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| *k != "layer").collect()).unwrap_or_default();
+    let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce")).collect()).unwrap_or_default();
     let label = match keys.as_slice() {
         ["density"] => "Vector Mask Density Change",
         ["feather"] => "Vector Mask Feather Change",

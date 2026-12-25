@@ -26,6 +26,19 @@ fn density_alone_is_a_density_change() {
     assert_eq!(edit_label(&mut s, json!({"density": 50})), "Vector Mask Density Change");
 }
 
+/// The Properties panel adds `coalesce` to every slider edit; one drag is one step with the property's name.
+#[test]
+fn a_slider_drag_is_one_named_step() {
+    let mut s = setup();
+    let past = s.active().unwrap().history.past_len();
+    for value in [10, 20, 30] {
+        s.execute("layer.vectorMask.edit", json!({"density": value, "coalesce": "vector-mask:1:1:density:7"})).unwrap();
+    }
+    let history = &s.active().unwrap().history;
+    assert_eq!(history.past_len(), past + 1);
+    assert_eq!(history.undo_label(), Some("Vector Mask Density Change"));
+}
+
 #[test]
 fn feather_alone_is_a_feather_change() {
     let mut s = setup();
