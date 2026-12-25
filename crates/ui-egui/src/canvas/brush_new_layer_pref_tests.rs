@@ -81,6 +81,8 @@ fn assert_new_layer_above(mut app: Box<PhotocraftApp>, target: &str) {
     assert_eq!(last_step(&app), "Brush Tool");
     assert!(app.session.undo());
     assert_eq!(stack(&app), (before, Some(active)), "{target}: one Undo takes the layer and the stroke away");
+    stroke(&mut app);
+    assert_eq!(stack(&app), (after, now), "{target}: painting again after the Undo adds the layer again");
 }
 
 #[test]
@@ -263,7 +265,10 @@ fn add_content_layer(app: &mut PhotocraftApp, command: &str) {
     };
     app.run(command, params).unwrap();
     app.sync_views();
-    app.run("channel.target.composite", json!({})).unwrap();
+    // A new shape layer has no mask that could be the target.
+    if command != "shape.create" {
+        app.run("channel.target.composite", json!({})).unwrap();
+    }
 }
 
 /// The commands that add those layers.
@@ -298,11 +303,18 @@ fn on_the_mask_of_a_fill_or_adjustment_layer_is_still_painted() {
 /// These kinds were not measured locked: the alert as before, and nothing is added.
 #[test]
 fn a_locked_fill_shape_or_adjustment_layer_keeps_its_alert() {
-    for command in CONTENT_LAYERS {
-        let locked = app_with(true, |app| {
+    let locked = |command, name| {
+        app_with(true, |app| {
             add_content_layer(app, command);
-            lock(app, "all");
-        });
-        assert_refused(locked, "Could not use the brush tool because");
+            lock(app, name);
+        })
+    };
+    for (command, words) in CONTENT_LAYERS.into_iter().zip(["layer is locked", "layer is locked", "not directly editable"]) {
+        assert_refused(locked(command, "all"), words);
+        // Lock Image Pixels has no alert of its own for the Brush.
+        let mut pixels = locked(command, "pixels");
+        let before = stack(&pixels);
+        stroke(&mut pixels);
+        assert_eq!(stack(&pixels), before, "{command}: no layer added");
     }
 }

@@ -133,6 +133,7 @@ pub(crate) struct GradientSmartObjectAlert;
 /// prompt, or drop the press (the Remove tool on a type layer), and return true (the tool must not
 /// see the press). The Remove tool on a Smart Object layer is the one press that goes on without an
 /// answer: its fill lands on a new layer above the smart object, which keeps its content (#12555).
+/// A Brush press that [`press_paints_new_layer`] accepts goes on too, on the new layer it adds.
 /// The Classic gradient (the only Gradient mode that gets here, see [`paints_pixels`]) does not
 /// offer to rasterize a type layer or a Smart Object: it says why it cannot paint and changes
 /// nothing, as the reference does (#12016). Shape and fill layers were not measured and still ask.

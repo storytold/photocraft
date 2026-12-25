@@ -83,7 +83,7 @@ fn the_brush_keeps_its_cursor_where_its_press_paints_a_new_layer() {
         assert_ne!(brush, BLOCKED);
         content_layer(&mut h, smart);
         let shown = cursor(&mut h, Tool::Brush);
-        assert_ne!(shown, BLOCKED, "smart={smart}, after {command:?}");
+        assert!(matches!(shown, Some(Cursor::Painted(_))), "the brush tip, smart={smart}, after {command:?}: {shown:?}");
         // The fill covers the canvas with its own colour, which may turn the tip's outline from dark to light.
         assert!(!smart || shown == brush, "after {command:?}");
         assert_eq!(cursor(&mut h, Tool::Pencil), BLOCKED, "the Pencil asks to rasterize, smart={smart}, after {command:?}");
