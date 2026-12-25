@@ -284,6 +284,7 @@ impl PhotocraftApp {
             tiff_remembered: Default::default(),
             brush_tip: None,
             tip_cell: None,
+            aliased_outline: None,
             ring_backdrop: Default::default(),
             snap_cache: Default::default(),
             guide_dragging: false,
