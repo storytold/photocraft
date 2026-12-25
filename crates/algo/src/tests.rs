@@ -254,6 +254,8 @@ fn all_filters() -> Vec<FilterParams> {
         FilterParams::Offset { horizontal: 7, vertical: -3, undefined: UndefinedAreas::Wrap },
         FilterParams::Mosaic { cell_size: 6.0 },
         FilterParams::Emboss { angle: 135.0, height: 2.0, amount: 100.0 },
+        FilterParams::Blur { transparency_locked: false },
+        FilterParams::Blur { transparency_locked: true },
         FilterParams::FindEdges,
         FilterParams::Solarize,
         FilterParams::Invert,
