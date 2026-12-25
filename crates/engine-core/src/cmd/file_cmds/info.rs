@@ -1,5 +1,8 @@
 use super::{EngineError, Result, Session, Value, json};
 
+mod templates;
+pub use templates::{MAX_TEMPLATE_BYTES, merge_template, validate_template};
+
 // ---------- File Info (XMP) ----------
 
 /// The File Info fields we edit, as (JSON key, XMP property, container kind).
@@ -206,6 +209,10 @@ pub fn copyright_marked(xmp: Option<&str>) -> bool {
 
 /// File Info fields read from an XMP packet.
 pub fn read_file_info(xmp: Option<&str>) -> Value {
+    xmp.and_then(|packet| templates::basic_fields(packet).ok()).unwrap_or_else(|| read_basic_fields(xmp))
+}
+
+fn read_basic_fields(xmp: Option<&str>) -> Value {
     let mut m = serde_json::Map::new();
     let x = xmp.unwrap_or("");
     for (key, prop, kind) in INFO_FIELDS {
@@ -645,9 +652,12 @@ const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNT
 /// although OK then replaces it with the empty starting packet. An edit shows the packet OK writes
 /// for it.
 pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
+    if let Some(packet) = info.get("packet").and_then(Value::as_str) {
+        return templates::write_basic(Some(packet), info).unwrap_or_else(|_| packet.to_owned());
+    }
     match xmp {
         Some(stored) if rdf_end_tag(stored).is_none() && !stored.trim().is_empty() && !edits_file_info(&read_file_info(xmp), info) => stored.to_string(),
-        _ => write_file_info(xmp, info),
+        _ => templates::write_existing(xmp, info).unwrap_or_else(|_| xmp.unwrap_or_default().to_owned()),
     }
 }
 
@@ -656,13 +666,15 @@ pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
 /// unchanged ones, and its keywords as one `; `-separated text, which counts as unchanged when it
 /// is the stored keywords joined as the dialog shows them or lists the same keywords.
 fn edits_file_info(cur: &Value, info: &Value) -> bool {
-    let unchanged_keywords = |v: &Value, stored: &Value| {
-        let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
-        (v.as_str().is_some() && v.as_str() == joined.as_deref()) || field_values("Bag", v) == field_values("Bag", stored)
-    };
-    cur.as_object().is_some_and(|fields| {
-        fields.iter().any(|(key, value)| info.get(key).is_some_and(|v| if key == "keywords" { !unchanged_keywords(v, value) } else { v != value }))
-    })
+    cur.as_object().is_some_and(|fields| fields.iter().any(|(key, value)| info.get(key).is_some_and(|v| !unchanged_file_info_value(key, v, value))))
+}
+
+fn unchanged_file_info_value(key: &str, value: &Value, stored: &Value) -> bool {
+    if key != "keywords" {
+        return value == stored;
+    }
+    let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    (value.as_str().is_some() && value.as_str() == joined.as_deref()) || field_values("Bag", value) == field_values("Bag", stored)
 }
 
 /// The values [`write_file_info`] writes for a field of `kind` (`Alt`, `Seq`, `Bag` or plain) given
@@ -741,11 +753,24 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
 }
 
 pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(operation) = p.get("template") {
+        return templates::operation(s, operation);
+    }
+    let packet = p
+        .get("packet")
+        .map(|packet| {
+            let packet = packet.as_str().ok_or_else(|| EngineError::Other("File Info packet must be text".into()))?;
+            templates::write_basic(Some(packet), p)
+        })
+        .transpose()?;
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let edits = p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
+    let edits = packet.is_some() || p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
     if edits {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        let new = write_file_info(xmp.as_deref(), p);
+        let new = match packet {
+            Some(packet) => packet,
+            None => templates::write_existing(xmp.as_deref(), p)?,
+        };
         s.edit("File Info", |doc, _| {
             doc.metadata.xmp = Some(new.into());
             Ok(())
