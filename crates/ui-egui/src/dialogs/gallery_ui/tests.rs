@@ -331,7 +331,8 @@ fn a_region_renders_the_same_pixels_as_the_full_result() {
         let part = preview_pixels(&source.src, source.canvas, &params, region, 1, &Interrupt::NONE).unwrap();
         let part = part.read_region(Rect::new(0, 0, region.width() as i32, region.height() as i32));
         let worst = full.iter().zip(&part).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(worst < 1e-3, "{}: region differs from the full result by {worst}", f.key());
+        // Both sides round to the 8-bit document, so a value on the edge may land one level apart.
+        assert!(worst < 1.5 / 255.0, "{}: region differs from the full result by {worst}", f.key());
     }
 }
 
