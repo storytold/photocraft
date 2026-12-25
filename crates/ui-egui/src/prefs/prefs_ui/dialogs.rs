@@ -16,7 +16,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::patterns::preferences::{
     Closed, PageArrangement, PageInfo, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow,
-    RowKind, SettingsDocument, SettingsDraft, StandardPage,
+    RowKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage,
 };
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
@@ -208,6 +208,8 @@ pub(crate) struct PrefsDialog {
     state: PreferencesState,
     /// The engine's preferences revision the document was last based on.
     saved_rev: u64,
+    /// How many languages the picker lists.
+    languages: usize,
     /// The language the document's labels are in: the draft's language, which previews before Apply.
     labels: Lang,
     /// Cached framework words for that same draft language, including the footer and window title.
@@ -260,9 +262,14 @@ impl PrefsDialog {
 
     /// Updates what the window reads of the app before a pass: the custom rows' facts, the saved values (an unedited row
     /// follows them; `Err` from the rebase keeps the document as it was) and the labels' language.
-    fn feed(&mut self, custom: PrefsCustom, saved: Option<(u64, PrefPages)>, host: &Host) {
+    /// `offered` is how many languages the interface can be shown in now, with the rules made again when that changed.
+    fn feed(&mut self, custom: PrefsCustom, saved: Option<(u64, PrefPages)>, offered: Option<(usize, Vec<SettingRule>)>, host: &Host) {
         self.custom = custom;
         let Some(mut doc) = self.doc.take() else { return };
+        if let Some((languages, rules)) = offered {
+            doc = doc.rules(rules);
+            self.languages = languages;
+        }
         if let Some((rev, pages)) = saved {
             let _ = doc.rebase(pages);
             self.saved_rev = rev;
@@ -464,6 +471,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         doc: Some(doc),
         state,
         saved_rev,
+        languages: crate::i18n::Lang::all().count(),
         labels: host.lang(),
         words,
         custom,
@@ -485,11 +493,11 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
                 PageInfo::new("integrations", crate::i18n::tr_id(app_lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…'))
                     .search_words([Word::plain("AI Integrations")])
             }
-            // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             // Search also finds Units & Rulers by its groups and by the names its rows had before (#26003).
             StandardPage::UnitsAndRulers => page.info().search_words(
                 ["Column Size", "New Document Preset Resolutions", "Point/Pica Size", "Type units", "Column width", "Point size"].map(Word::plain),
             ),
+            // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
@@ -516,7 +524,9 @@ fn draft_language(doc: &Doc) -> Option<String> {
 /// The language `code` stands for, `host`'s own where it names none.
 fn language_of(host: &Host, code: &str) -> Lang {
     let Some(i18n) = host.i18n_shared() else { return host.lang() };
-    if code == "auto" { i18n.system_lang() } else { i18n.from_code(code).unwrap_or_else(|| host.lang()) }
+    // As the interface resolves it, which on the web leaves out languages it has no font for.
+    let lang = if code == "auto" { Some(crate::i18n::system_lang()) } else { crate::i18n::Lang::from_code(code) };
+    lang.and_then(|lang| i18n.from_code(lang.code())).unwrap_or_else(|| host.lang())
 }
 
 /// Writes the keys Apply or OK changed through the engine, and returns the `prefs.set` reply. Only these keys go,
@@ -554,16 +564,19 @@ fn write_all(app: &mut PhotocraftApp, batches: Vec<Edits>) -> Result<Value, Stri
 
 /// Hands the open window what it reads of the app, before the host runs it.
 pub(crate) fn feed(app: &mut PhotocraftApp) {
-    let Some(shown_rev) = app.framework.dialogs.get::<PrefsDialog>().map(|d| d.saved_rev) else { return };
+    let Some((shown_rev, shown_languages)) = app.framework.dialogs.get::<PrefsDialog>().map(|d| (d.saved_rev, d.languages)) else { return };
     let custom = PrefsCustom::new(&*app, crate::color_picker_ui::window_picker_open(app, PickWindow::Preferences));
     let rev = app.session.prefs.rev();
     let saved = (rev != shown_rev).then(|| (rev, PrefPages::of(app.session.prefs())));
+    // On the web the host's font list can arrive while the window is open and add languages to its picker.
+    let languages = crate::i18n::Lang::all().count();
+    let offered = (languages != shown_languages).then(|| (languages, rules(app.ctx())));
     let host = Arc::clone(app.framework.host());
-    if saved.is_some() {
+    if saved.is_some() || offered.is_some() {
         app.ctx().request_repaint();
     }
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
-        dialog.feed(custom, saved, &host);
+        dialog.feed(custom, saved, offered, &host);
     }
 }
 
@@ -831,5 +844,51 @@ mod language_preview_tests {
         assert_eq!(doc.draft().get::<bool>("interface.showTooltips"), Some(false));
         assert_eq!(app.session.prefs().interface.language, "en");
         assert!(app.session.prefs().general.auto_show_home_screen);
+    }
+
+    /// The window's labels follow the interface: on the web not into a saved language that has no font there.
+    #[test]
+    fn the_labels_keep_to_the_offered_languages() {
+        if !crate::i18n::needs_catalogs() {
+            return;
+        }
+        let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let host = app.framework.host();
+        let labels = || crate::i18n::framework_i18n().code(language_of(host, "gu"));
+        assert_eq!(labels(), "gu", "the desktop");
+        crate::i18n::as_on_web(|| assert_eq!(labels(), crate::i18n::framework_i18n().code(host.lang())));
+        assert_ne!(crate::i18n::framework_i18n().code(host.lang()), "gu");
+    }
+
+    /// On the web a font the host serves can be listed while the window is open: its language joins the picker and
+    /// the draft stays.
+    #[test]
+    fn a_language_offered_later_joins_the_open_picker() {
+        if !crate::i18n::needs_catalogs() {
+            return;
+        }
+        let listed = |app: &PhotocraftApp| {
+            let doc = app.framework.dialogs.get::<PrefsDialog>().unwrap().doc.as_ref().unwrap();
+            let mut rows = doc.pages().into_iter().filter(|page| page.id == "interface").flat_map(|page| page.groups).flat_map(|group| group.rows);
+            let row = rows.find(|row| row.key == "interface.language").expect("the language row");
+            let RowKind::Choice { options, .. } = row.kind else { panic!("the language row is a choice") };
+            options.iter().any(|option| option.value() == Some(&"or"))
+        };
+        crate::i18n::as_on_web(|| {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("prefs.set", json!({"path": "general.autoShowHomeScreen", "value": true})).unwrap();
+            open_preferences(&mut app, "interface");
+            assert!(set_draft(&mut app, "general.autoShowHomeScreen", PrefValue::Bool(false)));
+            feed(&mut app);
+            assert!(!listed(&app), "no font for Odia yet");
+            {
+                let _catalog = crate::served_fonts::changing_catalog();
+                photocraft_text::served::add_fonts(&crate::served_fonts::parse_manifest("Served Test Odia | Regular | fonts/o/O.ttf | Orya\n").0);
+            }
+            feed(&mut app);
+            assert!(listed(&app));
+            let doc = app.framework.dialogs.get::<PrefsDialog>().unwrap().doc.as_ref().unwrap();
+            assert_eq!(doc.draft().get::<bool>("general.autoShowHomeScreen"), Some(false));
+        });
     }
 }
