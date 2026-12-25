@@ -258,9 +258,9 @@ fn ask(app: &mut PhotocraftApp, prompt: Prompt) {
 /// being saved closes once its save succeeded, and stays open when that save fails or is cancelled.
 ///
 /// Each document is checked at its own turn, as an earlier close's script may have edited it since: one with unsaved
-/// work then stays open and is asked about before the final close (see [`advance`]). A document that is the parent of
-/// a Smart Object contents tab still to be asked about stays open too, as closing it would end that tab's link to it;
-/// it closes in a later pass, or with the final close.
+/// work then stays open and is asked about before the final close (see [`advance`]). A document that is the parent, or
+/// further up the chain of contents tabs, of a Smart Object contents tab still to be asked about stays open too, as
+/// closing it would end that tab's link to it; it closes in a later pass, or with the final close.
 fn close_passed(app: &mut PhotocraftApp) {
     let Some(p) = app.discard.as_ref().filter(|p| !matches!(reach(&p.id), Some(Reach::Target))) else { return };
     let Some(&next) = p.docs.first() else { return };
@@ -269,8 +269,7 @@ fn close_passed(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     for doc in passed {
         let Some(p) = app.discard.as_ref() else { return };
-        let holds_a_child = app.session.smart_links.iter().any(|link| link.parent == doc && p.docs.contains(&link.child));
-        if is_unsaved(app, doc) || p.held.contains(&doc) || holds_a_child {
+        if is_unsaved(app, doc) || p.held.contains(&doc) || has_contents_tab_to_ask(app, &p.docs, doc) {
             continue;
         }
         if crate::jobs_ui::close_when_saved(app, doc) {
@@ -286,6 +285,27 @@ fn close_passed(app: &mut PhotocraftApp) {
             app.ui.status_error = true;
         }
     }
+}
+
+/// Whether a Smart Object contents tab in `asked`, the documents still to be asked about, is `doc`'s child or lies
+/// further down its chain of contents tabs (a contents tab can have contents tabs of its own). Closing `doc` would end
+/// the link to it of the tab below it, and saving that tab then could not reach the Smart Object any more.
+fn has_contents_tab_to_ask(app: &PhotocraftApp, asked: &[DocId], doc: DocId) -> bool {
+    let mut parents = vec![doc];
+    let mut seen = vec![doc];
+    while let Some(parent) = parents.pop() {
+        for link in app.session.smart_links.iter().filter(|link| link.parent == parent) {
+            if asked.contains(&link.child) {
+                return true;
+            }
+            // A clean contents tab in between is not asked about, but its own children may be.
+            if !seen.contains(&link.child) {
+                seen.push(link.child);
+                parents.push(link.child);
+            }
+        }
+    }
+    false
 }
 
 /// Makes `doc` the active tab, if it is still open.

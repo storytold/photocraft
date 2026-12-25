@@ -183,3 +183,32 @@ fn a_smart_object_parent_stays_open_until_its_contents_tab_is_answered() {
     assert_eq!(app.session.smart_links.len(), 1);
     assert_eq!(answer_all(&mut app), [child]);
 }
+
+#[test]
+fn a_clean_grandparent_stays_open_until_a_nested_contents_tab_is_answered() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "Grand"})).unwrap();
+    // Each document holds a smart object whose contents are opened in the next tab.
+    for _ in 0..2 {
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("paint.stroke", json!({"points": [[2, 2], [5, 2]], "size": 3, "hardness": 1.0, "color": "#ff0000"})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run("layer.smartObjects.editContents", json!({})).unwrap();
+    }
+    app.run("layer.new.layer", json!({})).unwrap();
+    let names: Vec<String> = open(&app);
+    assert_eq!(app.session.smart_links.len(), 2);
+    let (grand, middle, child) = (names[0].clone(), names[1].clone(), names[2].clone());
+    for name in [&grand, &middle] {
+        activate(&mut app, name);
+        let st = app.session.active_mut().unwrap();
+        st.saved_revision = st.revision;
+    }
+    app.sync_views();
+    activate(&mut app, &grand);
+    // The tab menu starts with the active tab: both unchanged parents come before the changed contents tab.
+    tab_menu(&mut app, &grand, "file.closeAll");
+    assert_eq!(asked(&app).as_deref(), Some(child.as_str()));
+    assert!(open(&app).contains(&grand), "the grandparent stays while the nested contents tab is unanswered");
+    assert_eq!(app.session.smart_links.len(), 2);
+}
