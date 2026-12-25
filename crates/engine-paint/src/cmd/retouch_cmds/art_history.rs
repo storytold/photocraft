@@ -444,9 +444,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
-    // Only the tip itself counts here: a second tip or a texture that cannot be loaded must not stop the stroke.
+    // Only the tip itself counts here, and a stored tip that cannot be loaded does not stop the stroke:
+    // as with the Brush, it keeps painting with its preview (`TipShape::bitmap`), also with no preset store.
     let mut brush = BrushSettings { dual_brush: Default::default(), texture: Default::default(), ..stroke.brush };
-    s.load_brush_tips(&mut brush).map_err(err)?;
+    let _ = s.load_brush_tips(&mut brush);
     let shape = tip_shape(&brush, size, pressure_size);
     // Spacing counts from the short axis of a flattened tip, as with the Brush.
     let across = if brush.spacing_enabled { brush.roundness.clamp(0.01, 1.0) } else { 1.0 };
