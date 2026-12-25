@@ -129,7 +129,8 @@ impl<'a> LabStack<'a> {
             match item {
                 Item::Layer(surf, opacity, mask) => {
                     let opacity = *opacity;
-                    if opacity <= 0.0 || (surf.content_bounds().intersect(&rect).is_empty() && surf.default_pixel().get(LAB).is_none_or(|a| *a <= 0.0)) {
+                    // Without an alpha channel even the untouched pixels are opaque.
+                    if opacity <= 0.0 || (surf.content_bounds().intersect(&rect).is_empty() && surf.default_pixel().get(LAB).is_some_and(|a| *a <= 0.0)) {
                         continue;
                     }
                     let sf = surf.format();
