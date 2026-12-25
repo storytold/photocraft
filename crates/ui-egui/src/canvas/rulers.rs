@@ -296,6 +296,30 @@ pub(crate) fn strips(app: &PhotocraftApp, host: CanvasHost) -> Option<Rulers<'st
     app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::given(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
 }
 
+/// Whether the primary button went down this pass over the top or left ruler strip of the canvas shown over `canvas`,
+/// or is held from a press that began there. The rulers report their guide only from inside the canvas's pass, after
+/// the canvas's snap is built, and a double press on a strip commits its guide in that first pass with no drag before
+/// it, so the snap reads this to know a guide is placed. A press on the corner is the zero point's, not a guide's.
+pub(crate) fn strip_pressed(ui: &egui::Ui, canvas: egui::Rect) -> bool {
+    let (top, left, _corner) = Rulers::strips(ui, canvas);
+    let ctx = ui.ctx();
+    let to_viewport = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    let pressed = ctx.input(|i| {
+        let pointer = &i.pointer;
+        if pointer.primary_pressed() {
+            pointer.latest_pos()
+        } else if pointer.primary_down() {
+            pointer.press_origin()
+        } else {
+            None
+        }
+    });
+    pressed.is_some_and(|at| {
+        let at = to_viewport.inverse() * at;
+        top.contains(at) || left.contains(at)
+    })
+}
+
 /// The pointer while a guide is dragged out of a ruler: the double arrow across it, following the direction Alt turns
 /// it to. The rulers keep the arrow with `arrow_pointer` and nothing else sets a pointer for such a drag over the
 /// canvas. `drag` is what the rulers reported for the pass, `view` the canvas's view.
@@ -337,7 +361,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let page = DocRect::new(0.0, 0.0, w, h);
 
     let show = app.document_show(Some(doc.id));
-    if show.grid {
+    if app.grid_visible(Some(doc.id)) {
         let preview = crate::prefs_ui::overlay_preview(app);
         let grid = preview.as_ref().unwrap_or(g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
