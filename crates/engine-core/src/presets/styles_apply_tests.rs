@@ -1,0 +1,75 @@
+//! Applying a style: Default Style (None) resets the blending too (#32109), and the Background takes no style (#32106).
+
+use photocraft_doc::{BlendMode, LayerId};
+use serde_json::{Value, json};
+
+use crate::Session;
+use crate::presets::PresetsExt;
+
+const NONE: &str = "Default Style (None)";
+
+/// A document with a Background and an active layer at Multiply, opacity 50 % and fill 40 % that has a stroke.
+fn session() -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 2})).unwrap();
+    s.execute("layer.layerStyle.blendingOptions", json!({"blend": "multiply", "opacity": 50, "fillOpacity": 40})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    (s, id)
+}
+
+/// The effects of the layer, its blend mode, and its opacity and fill in %.
+fn look(s: &Session, id: LayerId) -> (Vec<&'static str>, BlendMode, f32, f32) {
+    let l = s.active().unwrap().doc.layer(id).unwrap();
+    let percent = |v: f32| (v * 100.0).round();
+    (l.effects.items.iter().map(|e| e.label()).collect(), l.blend, percent(l.opacity), percent(l.fill_opacity))
+}
+
+fn apply(s: &mut Session, params: Value) {
+    s.execute("style.presets.apply", params).unwrap();
+}
+
+#[test]
+fn the_empty_style_resets_effects_and_blending_in_one_step() {
+    let (mut s, id) = session();
+    let before = look(&s, id);
+    apply(&mut s, json!({"preset": NONE, "add": true}));
+    assert_eq!(look(&s, id), before, "there is nothing to add");
+    apply(&mut s, json!({"preset": NONE}));
+    assert_eq!(look(&s, id), (vec![], BlendMode::Normal, 100.0, 100.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(look(&s, id), before);
+}
+
+/// A library saved before the entry held its blending still resets it; a style the user saved without any stays as it is.
+#[test]
+fn a_saved_library_gets_the_empty_style_of_today() {
+    let (mut s, id) = session();
+    let old = json!({"name": NONE, "effects": [], "blend": null, "fill_opacity": null, "opacity": null});
+    let own = json!({"name": "Plain", "effects": [], "blend": null, "fill_opacity": null, "opacity": null});
+    s.load_presets_json(json!({"styles": [{"name": "Mine", "items": [own, old]}]}));
+    let before = look(&s, id);
+    apply(&mut s, json!({"preset": "Plain"}));
+    assert_eq!(look(&s, id), (vec![], before.1, before.2, 100.0), "this one still resets the fill only");
+    apply(&mut s, json!({"preset": NONE}));
+    assert_eq!(look(&s, id), (vec![], BlendMode::Normal, 100.0, 100.0));
+}
+
+#[test]
+fn the_background_alone_takes_no_style() {
+    let (mut s, id) = session();
+    let background = s.active().unwrap().doc.background().unwrap().id;
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    let (doc, states) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    for params in [json!({"preset": "Drop Shadow"}), json!({"preset": NONE}), json!({"preset": "Drop Shadow", "layer": background.0})] {
+        let error = s.execute("style.presets.apply", params).unwrap_err().to_string();
+        assert!(error.contains("Background"), "{error}");
+    }
+    let st = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &doc) && st.history.past_len() == states);
+    // Naming another layer works, and several layers behave as before.
+    apply(&mut s, json!({"preset": "Drop Shadow", "layer": id.0}));
+    apply(&mut s, json!({"preset": "Drop Shadow", "layers": [background.0, id.0]}));
+    assert!(s.active().unwrap().doc.background().is_none());
+}

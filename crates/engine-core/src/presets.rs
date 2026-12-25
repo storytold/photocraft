@@ -36,6 +36,8 @@ mod curves_preset_file_tests;
 #[path = "presets_pattern_selection_persist_tests.rs"]
 mod pattern_selection_persist_tests;
 #[cfg(test)]
+mod styles_apply_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -371,7 +373,7 @@ impl PresetsExt for Session {
         let p = Persisted {
             gradients: take(&mut m, "gradients"),
             gradient: take(&mut m, "gradient"),
-            styles: take(&mut m, "styles"),
+            styles: take(&mut m, "styles").map(styles::upgrade_saved),
             shapes: take(&mut m, "shapes"),
             pattern_groups: take(&mut m, "pattern_groups"),
             pattern: take(&mut m, "pattern"),

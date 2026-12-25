@@ -310,6 +310,7 @@ fn styles_apply_to_selected_layers_and_new_from_layer() {
     let lb = s.active().unwrap().doc.layer(b).unwrap().clone();
     assert_eq!((lb.effects.items.len(), lb.fill_opacity), (1, 0.0));
     s.execute("style.presets.apply", json!({"preset": "Default Style (None)", "layer": b.0})).unwrap();
+    assert_eq!(fx(&s, b), 0);
     assert_eq!(s.active().unwrap().doc.layer(b).unwrap().fill_opacity, 1.0);
     // One undo step per apply.
     s.execute("edit.undo", json!({})).unwrap();

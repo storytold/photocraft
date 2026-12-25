@@ -62,6 +62,19 @@ impl StylePreset {
     }
 }
 
+/// Default Style (None): no effects and plain blending.
+fn none_style() -> StylePreset {
+    StylePreset { blend: Some(BlendMode::Normal), opacity: Some(1.0), ..StylePreset::from_spec("Default Style (None)", json!([]), Some(1.0)) }
+}
+
+/// The groups of a saved library. One saved before Default Style (None) held its blending gets the entry of today (#32109).
+pub(super) fn upgrade_saved(mut groups: Vec<Group<StylePreset>>) -> Vec<Group<StylePreset>> {
+    let none = none_style();
+    let old = StylePreset { blend: None, fill_opacity: None, opacity: None, ..none.clone() };
+    groups.iter_mut().flat_map(|group| &mut group.items).filter(|style| **style == old).for_each(|style| *style = none.clone());
+    groups
+}
+
 /// Built-in style groups (our own designs).
 pub fn builtin() -> Vec<Group<StylePreset>> {
     let s = StylePreset::from_spec;
@@ -69,7 +82,7 @@ pub fn builtin() -> Vec<Group<StylePreset>> {
         Group::new(
             "Basics",
             vec![
-                s("Default Style (None)", json!([]), None),
+                none_style(),
                 s("Drop Shadow", json!([["dropShadow", {"distance": 6, "size": 8, "opacity": 60}]]), None),
                 s("Soft Shadow", json!([["dropShadow", {"distance": 2, "size": 16, "opacity": 45}]]), None),
                 s("Black Stroke", json!([["stroke", {"size": 3, "color": "#000000", "position": "outside"}]]), None),
@@ -210,8 +223,9 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
     l.effects.psd_raw = None;
     l.effects.enabled = true;
     // Adding keeps the layer's blending unless the preset carries some: a blend mode, or
-    // an Opacity saved on its own (`style.presets.new` with `includeBlending: false`).
-    if !add || style.blend.is_some() || style.opacity.is_some() {
+    // an Opacity saved on its own (`style.presets.new` with `includeBlending: false`). Default Style (None) adds
+    // nothing.
+    if !add || ((style.blend.is_some() || style.opacity.is_some()) && *style != none_style()) {
         if let Some(b) = style.blend {
             l.blend = b;
         }
@@ -233,6 +247,10 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p);
     if ids.is_empty() {
         return Err(bad(CMD, "no target layers"));
+    }
+    // The Background alone takes no style (#32106). Among several layers, or with `add`, it still becomes a normal one.
+    if !add && matches!(ids[..], [id] if s.active().is_some_and(|d| d.doc.is_background(id))) {
+        return Err(bad(CMD, "the Background can't have a style; nothing was applied"));
     }
     // Pattern overlays name their pattern; resolve to library patterns copied into the document.
     let (effects, pats) = resolve_style_effects(s, &style.effects)?;
