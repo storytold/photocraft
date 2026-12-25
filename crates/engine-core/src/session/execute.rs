@@ -221,7 +221,7 @@ impl Session {
     }
 
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
-    fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
+    pub(crate) fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         hidden_target::menu_refusal(self, id, params)
             .map(String::from)
             .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
