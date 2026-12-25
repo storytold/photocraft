@@ -12,7 +12,8 @@ fn separates_the_five_blend_groups_and_keeps_the_layers_paint_net_mode() {
     layer.blend = own;
     let entries = blend_modes(&layer);
     let groups: Vec<_> = entries.windows(2).filter(|pair| pair[0].is_separator()).filter_map(|pair| pair[1].value().map(String::as_str)).collect();
-    assert_eq!(groups, ["Darken", "Lighten", "Overlay", "Difference", "Hue"]);
+    // The layer's own mode has no PSD equivalent: it heads a group after Luminosity, as in the Layers panel.
+    assert_eq!(groups, ["Darken", "Lighten", "Overlay", "Difference", "Hue", own.label()]);
     assert_eq!(entries.iter().filter(|entry| entry.is_separator()).count(), groups.len());
     let keys: Vec<_> = entries.iter().filter_map(|entry| entry.value().map(String::as_str)).collect();
     let expected: Vec<_> = BlendMode::LAYER_MODES.into_iter().chain([own]).map(BlendMode::label).collect();
