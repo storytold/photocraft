@@ -695,10 +695,32 @@ pub fn smart_filtered_among(doc: &Document, ids: &[LayerId]) -> bool {
 /// The layers one box over `targets` moves: `targets` with the layers linked to them, as the Move
 /// tool takes them along. In Photoshop transforming one linked layer transforms the whole link
 /// group (#11217). A linked Background joins only when it is a target itself: a link doesn't
-/// bring it into a box over other layers.
+/// bring it into a box over other layers. Commands that refuse such a link ask [`linked_background`] first.
 pub fn box_targets(doc: &Document, targets: &[LayerId]) -> Vec<LayerId> {
     let mut ids = crate::layer_multi_cmds::move_targets(doc, targets);
     ids.retain(|id| targets.contains(id) || !doc.is_background(*id));
+    ids
+}
+
+/// The Background when only a link brings it along with `targets`, none of which is locked in place itself: a locked
+/// target is refused with its own text.
+pub fn linked_background(doc: &Document, targets: &[LayerId]) -> Option<LayerId> {
+    linked_only(doc, targets).into_iter().find(|id| doc.is_background(*id))
+}
+
+/// Whether a layer that only a link brings along with `targets` is locked in place, the Background included, while no
+/// target is itself. The reference then says that linked layers are locked.
+pub fn linked_layer_locked(doc: &Document, targets: &[LayerId]) -> bool {
+    linked_only(doc, targets).into_iter().any(|id| doc.is_background(id) || locked_for_transform(doc, id))
+}
+
+/// The layers only a link brings along with `targets`; none when a target is the Background or locked in place itself.
+fn linked_only(doc: &Document, targets: &[LayerId]) -> Vec<LayerId> {
+    if targets.iter().any(|id| doc.is_background(*id) || locked_for_transform(doc, *id)) {
+        return Vec::new();
+    }
+    let mut ids = crate::layer_multi_cmds::move_targets(doc, targets);
+    ids.retain(|id| !targets.contains(id));
     ids
 }
 
