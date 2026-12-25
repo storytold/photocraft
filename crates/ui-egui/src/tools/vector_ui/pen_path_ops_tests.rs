@@ -25,6 +25,8 @@ fn app_on(ctx: egui::Context) -> Box<PhotocraftApp> {
 
 fn prepared(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app
 }
