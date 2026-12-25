@@ -1,6 +1,6 @@
 //! #17756: Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges in the Brush Settings
 //! page list, and greys the Opacity Jitter row on Transfer. Stored values stay; the pages other
-//! tools grey are measured too (#27445, #25421).
+//! tools grey are measured too (#27445, #25421, #28358).
 
 use egui::accesskit::{Role, Toggled};
 use egui::vec2;
@@ -27,7 +27,7 @@ const MIXER_GREYED: [&str; 4] = ["Dual Brush", "Color Dynamics", "Noise", "Wet E
 fn greyed_pages(tool: Tool) -> &'static [&'static str] {
     match tool {
         Tool::MixerBrush => &MIXER_GREYED,
-        Tool::Move => &[
+        Tool::Move | Tool::ColorReplacement | Tool::SpotHealing => &[
             "Shape Dynamics",
             "Scattering",
             "Texture",
