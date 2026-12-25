@@ -72,6 +72,11 @@ enum StatusEvent {
     CancelJob,
 }
 
+/// Whether the main window shows a status bar: Window › Status Bar is on and the screen mode shows one.
+pub(crate) fn shown(app: &PhotocraftApp) -> bool {
+    app.ui.panels.status_bar && app.ui.view.shows_status_bar()
+}
+
 /// Retain the shell status slot when an arrangement shows multiple docked document groups.
 pub(crate) fn uses_shell_slot(app: &PhotocraftApp) -> bool {
     let windows = &app.ui.document_windows;
@@ -83,7 +88,7 @@ pub(crate) fn uses_shell_slot(app: &PhotocraftApp) -> bool {
 pub(crate) fn document_area_status(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let env = Env::of(ui);
     let normal_body = env.get::<ShellEntry>().0.is_some_and(|shell| shell.body_mode() == BodyMode::Normal);
-    if !normal_body || !app.ui.panels.status_bar || app.home_screen_up() || uses_shell_slot(app) {
+    if !normal_body || !shown(app) || app.home_screen_up() || uses_shell_slot(app) {
         return;
     }
     let label = env.words::<ShellWords>().status.clone();
