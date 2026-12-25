@@ -389,7 +389,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                     continue;
                 }
                 let r = xywh(pixel_edges(rect));
-                let mut params = json!({"rect": r, "exactFit": true});
+                let mut params = json!({"rect": r, "takeBackground": true, "exactFit": true});
                 // With no board selected the size is the tool option's, so the board keeps its preset name (the engine
                 // stores it, and with an explicit `rect` the rect still decides the size).
                 let preset = bar::preset_name(r[2], r[3]);
