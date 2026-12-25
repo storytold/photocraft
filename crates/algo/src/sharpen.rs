@@ -62,24 +62,51 @@ pub(crate) fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32)
     }
 }
 
+/// The stored middle of a and b where it is not 0.5: Lab at 16 bits keeps neutral at 128/255, which
+/// 0.5 misses by half a level of 8 bits. Other modes and depths (8-bit Lab rounds it away, 32-bit
+/// Lab is not measured) keep adding 0.5.
+pub(crate) fn lab_ab_mid(mode: photocraft_color::ColorMode, sample: photocraft_color::SampleType) -> Option<f32> {
+    (mode == photocraft_color::ColorMode::Lab && sample == photocraft_color::SampleType::U16).then_some(128.0 / 255.0)
+}
+
+/// The value a residual is added to for channel `c`.
+fn mid_of(c: usize, ab_mid: Option<f32>) -> f32 {
+    match ab_mid {
+        Some(mid) if c == 1 || c == 2 => mid,
+        _ => 0.5,
+    }
+}
+
 pub(crate) fn high_pass(src: &Image, out: Rect, ctx: &Ctx, radius: f32) -> Vec<f32> {
+    high_pass_with(src, out, ctx, radius, None)
+}
+
+/// [`high_pass`] adding `ab_mid` ([`lab_ab_mid`]) to channels 1 and 2 instead of 0.5.
+pub(crate) fn high_pass_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ab_mid: Option<f32>) -> Vec<f32> {
     if let Some(boxes) = crate::blur::box_widths(&crate::FilterParams::HighPass { radius }) {
         let mut blurred = crate::blur::box_passes(src, out, ctx.alpha, &boxes);
-        high_pass_residual(&mut blurred, &src.crop(out), src.ch, ctx.alpha);
+        high_pass_residual(&mut blurred, &src.crop(out), src.ch, ctx.alpha, ab_mid);
         return blurred;
     }
-    with_blur(src, out, ctx, radius, |o, b| 0.5 + (o - b))
+    // `with_blur` calls back once per colour channel of each pixel it filters, in order.
+    let colour = (src.ch - usize::from(ctx.alpha)).max(1);
+    let mut c = 0;
+    with_blur(src, out, ctx, radius, |o, b| {
+        let mid = mid_of(c, ab_mid);
+        c = (c + 1) % colour;
+        mid + (o - b)
+    })
 }
 
 /// Turn straight blurred colours into the residual before mixing the selection.
-pub(crate) fn high_pass_residual(blurred: &mut [f32], original: &[f32], n: usize, alpha: bool) {
+pub(crate) fn high_pass_residual(blurred: &mut [f32], original: &[f32], n: usize, alpha: bool, ab_mid: Option<f32>) {
     for (dst, src) in blurred.chunks_exact_mut(n).zip(original.chunks_exact(n)) {
         if alpha && src[n - 1] <= 0.0 {
             dst.copy_from_slice(src);
             continue;
         }
         for c in 0..n - usize::from(alpha) {
-            dst[c] = 0.5 + (src[c] - dst[c]);
+            dst[c] = mid_of(c, ab_mid) + (src[c] - dst[c]);
         }
         if alpha {
             dst[n - 1] = src[n - 1];
