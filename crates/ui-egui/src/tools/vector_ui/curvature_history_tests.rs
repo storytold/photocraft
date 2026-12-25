@@ -109,12 +109,25 @@ fn edits_of_a_finished_path_have_the_measured_names() {
         testing::frame(&mut app);
     }
     assert_eq!(added(&mut app, |a| testing::double_click(a, [250.0, 100.0], Modifiers::NONE)), ["Drag Anchor Point", "Toggle Corner Point"]);
+
+    // Several anchors of the path being drawn deleted at once are one step, and the finish adds none.
+    let mut app = self::app(craft::draw::ui::VectorMode::Path);
+    draw(&mut app, &ANCHORS);
+    let delete = |a: &mut PhotocraftApp| {
+        crate::direct_select::edits::delete_anchors(a, crate::direct_select::PathRef::Pen, &[[0, 1], [0, 2]], true);
+        testing::key(a, Key::Enter, Modifiers::NONE);
+    };
+    assert_eq!(added(&mut app, delete), ["Delete Anchor Point"]);
+    assert_eq!(anchors(&app, 0), [ANCHORS[0], ANCHORS[3], ANCHORS[4]]);
 }
 
 #[test]
 fn the_first_click_in_shape_mode_makes_the_layer_and_each_anchor_is_a_step() {
     let mut app = app(craft::draw::ui::VectorMode::Shape);
     assert_eq!(added(&mut app, |a| draw(a, &ANCHORS[..3])), ["New Shape Layer", "New Anchor Point", "New Anchor Point"]);
+    menu(&mut app, "edit.undo");
+    menu(&mut app, "edit.redo");
+    assert_eq!(app.ui.pen.as_ref().map(|p| (p.curvature, p.draft.knots.len())), Some((true, 3)), "Redo gives the anchor back to the Pen");
     menu(&mut app, "edit.undo");
     assert_eq!(added(&mut app, |a| draw(a, &[ANCHORS[2], ANCHORS[0]])), ["New Anchor Point", "Close Path"]);
     let st = app.session.active().unwrap();

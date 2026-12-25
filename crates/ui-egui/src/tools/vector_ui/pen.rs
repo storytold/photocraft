@@ -590,7 +590,7 @@ fn rebuild_live_draft(app: &mut PhotocraftApp) -> Option<EditSubpath> {
         return None;
     }
     let pen = app.ui.pen.as_ref().filter(|p| p.live_layer || p.live_path)?;
-    let curvature = pen.curvature;
+    let (curvature, carried) = (pen.curvature, pen.carried.clone());
     let (owner, r, live_layer, live_path, kept, live_steps) =
         (pen.owner.clone(), pen.resumes.clone()?, pen.live_layer, pen.live_path, pen.kept, pen.live_steps.clone());
     let rebuilt = app.session.active().and_then(|st| {
@@ -599,6 +599,7 @@ fn rebuild_live_draft(app: &mut PhotocraftApp) -> Option<EditSubpath> {
         draft.live_layer = live_layer;
         draft.live_path = live_path;
         draft.curvature = curvature;
+        draft.carried = carried;
         // The states the Pen's own clicks minted belong to the rebuilt draft too: Redo to the tip and the step after
         // it have to stay recognizable as the Pen's own work (#16686 review).
         draft.live_steps = live_steps;
@@ -629,18 +630,16 @@ fn rebuild_live_draft(app: &mut PhotocraftApp) -> Option<EditSubpath> {
 fn before_the_carry_on(app: &PhotocraftApp) -> bool {
     let (Some(pen), Some(st)) = (app.ui.pen.as_ref(), app.session.active()) else { return false };
     let h = &st.history;
-    pen.curvature && pen.live_path && pen.kept > 0 && !(0..=h.past_len()).any(|row| h.row_id(row).is_some_and(|id| pen.live_steps.contains(&id)))
+    pen.carried.is_some() && !(0..=h.past_len()).any(|row| h.row_id(row).is_some_and(|id| pen.live_steps.contains(&id)))
 }
 
 /// Drops the draft of a carried-on path and selects the endpoint it was carried on from, as before its first anchor:
-/// the next click carries the path on again.
+/// the next click carries the path on again. Further back in History the path is another one, and nothing is selected.
 fn drop_carried_draft(app: &mut PhotocraftApp) {
     let end = app.ui.pen.as_ref().and_then(|pen| {
-        let sub = live_subpath(&app.session.active()?.doc, pen)?;
-        let from = pen.kept.checked_sub(1).and_then(|k| pen.draft.knots.get(k))?.anchor;
-        let last = sub.knots.len().checked_sub(1)?;
-        let at = |k: usize| sub.knots.get(k).is_some_and(|knot| knot.anchor.x == from.x && knot.anchor.y == from.y);
-        Some([pen.resumes.as_ref()?.index, if !at(last) && at(0) { 0 } else { last }])
+        let (knot, was) = pen.carried.as_ref()?;
+        live_subpath(&app.session.active()?.doc, pen).filter(|sub| *sub == was)?;
+        Some([pen.resumes.as_ref()?.index, *knot])
     });
     super::host::drop_draft(app);
     if let Some(end) = end {
@@ -744,10 +743,11 @@ fn carries_on_live_path(app: &PhotocraftApp, pen: &PenPath) -> bool {
 /// step "Pick-up Path". The subpath takes the draft's order, as the finish of a carried-on path always did: picked up
 /// at its first anchor, the draft runs it backwards (#6593), and every further click compares with that order. The
 /// Curvature Pen carries on with the press that adds the next anchor (#10726), so its pick-up is no step of its own.
-pub(super) fn pick_up_live_path(app: &mut PhotocraftApp) {
+pub(super) fn pick_up_live_path(app: &mut PhotocraftApp, knot: usize) {
     if app.ui.pen.as_ref().is_some_and(|p| p.curvature && carries_on_live_path(app, p)) {
         if let Some(pen) = app.ui.pen.as_mut() {
             pen.live_path = true;
+            pen.carried = pen.resumes.as_ref().map(|r| (knot, r.was.clone()));
         }
         return;
     }
@@ -821,6 +821,10 @@ fn curvature_step_name(pen: &PenPath, path: &photocraft_doc::vector::Subpath, dr
     let (was, now) = (&path.knots, &drawing.knots);
     if now.len() > was.len() && now.iter().zip(was).all(|(a, b)| a.anchor == b.anchor) {
         return Some("New Anchor Point");
+    }
+    if now.len() < was.len() {
+        // Also several selected anchors deleted at once.
+        return Some("Delete Anchor Point");
     }
     if now.len() == was.len() {
         if now.iter().zip(was).any(|(a, b)| a.smooth != b.smooth) {
@@ -901,8 +905,8 @@ fn live_finish(app: &PhotocraftApp, pen: &PenPath) -> Option<LiveFinish> {
         // Closing solves the whole curve again, and a path carried on without a new anchor yet may only run backwards.
         return Some(match curvature_step_name(pen, path, &drawing) {
             Some("Close Path") => LiveFinish::Close,
-            Some(_) => LiveFinish::Rest,
-            None => LiveFinish::Skip,
+            None if facing(path, &drawing).knots == drawing.knots => LiveFinish::Skip,
+            _ => LiveFinish::Rest,
         });
     }
     Some(if path.knots == drawing.knots { LiveFinish::Close } else { LiveFinish::Rest })

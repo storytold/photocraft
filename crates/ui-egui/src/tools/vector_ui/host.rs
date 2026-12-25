@@ -760,7 +760,7 @@ fn resume(app: &mut PhotocraftApp, key: u64, knot: KnotRef) {
     app.ui.pen_doc = app.session.active().map(|st| st.doc.id);
     app.ui.pen = Some(pen);
     // On the Work Path that press is the step "Pick-up Path", and the path goes on being drawn live (#12890).
-    pen::pick_up_live_path(app);
+    pen::pick_up_live_path(app, knot.knot);
 }
 
 #[cfg(test)]

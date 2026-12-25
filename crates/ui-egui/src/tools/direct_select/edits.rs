@@ -46,7 +46,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         app.ui.direct_selection.press_at = pointer.press;
         // The Curvature overlay takes a press only on an anchor, which it selects, or on a segment.
         app.ui.direct_selection.pressed_anchor =
-            tool == Tool::CurvaturePen && !mods.cmd && output.select.as_ref().is_some_and(|selection| selection.anchors.len() == 1);
+            tool == Tool::CurvaturePen && mods == Mods::NONE && output.select.as_ref().is_some_and(|selection| selection.anchors.len() == 1);
     }
     let mut commit = false;
     let mut dragged = false;
@@ -66,7 +66,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
                 dragged = true;
                 named_mods = std::mem::take(&mut app.ui.direct_selection.editing_mods);
             }
-            EditEvent::Cancel { .. } => app.ui.direct_selection.editing = None,
+            EditEvent::Cancel { .. } => {
+                app.ui.direct_selection.editing = None;
+                app.ui.direct_selection.pressed_anchor = false;
+            }
             EditEvent::Set { .. } => {
                 commit = true;
                 // An arrow-key nudge: the clock its run of nudges is measured by (`nudge`).
@@ -239,6 +242,9 @@ fn ids(anchors: &[KnotRef]) -> Vec<[usize; 2]> {
 fn curvature_click(app: &mut PhotocraftApp, refs: &[PathRef]) {
     let ds = &app.ui.direct_selection;
     let Some(r) = ds.target.filter(|r| refs.contains(r) && matches!(r, PathRef::Work | PathRef::Saved(_))) else { return };
+    if ds.anchors.len() != 1 {
+        return;
+    }
     let params = json!({"anchors": ds.anchors, "move": [0.0, 0.0], "stepName": "Drag Anchor Point"});
     command(app, r, "path.moveAnchors", params);
 }
