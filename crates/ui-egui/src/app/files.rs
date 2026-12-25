@@ -746,13 +746,11 @@ impl PhotocraftApp {
     /// writing over the new file (#6597). Paths are compared as files, so another letter case on a
     /// case-insensitive volume or a hard link counts. A notice names the documents affected.
     pub(crate) fn detach_others_from_file(&mut self, path: &str, saver: DocId) {
-        let others: Vec<(DocId, String)> = self
-            .session
-            .documents()
-            .iter()
-            .filter(|st| st.doc.id != saver && st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::same_file(p, path)))
-            .map(|st| (st.doc.id, st.doc.name.clone()))
-            .collect();
+        let bound: Vec<(DocId, String)> =
+            self.session.documents().iter().filter(|st| st.doc.id != saver).filter_map(|st| Some((st.doc.id, st.path.clone()?))).collect();
+        let same = bound_to_file(bound, path, |own, path| photocraft_engine::file_cmds::same_file(own, path));
+        let others: Vec<(DocId, String)> =
+            self.session.documents().iter().filter(|st| same.contains(&st.doc.id)).map(|st| (st.doc.id, st.doc.name.clone())).collect();
         let mut detached = Vec::new();
         for (id, name) in others {
             let done = self.with_document(id, |app| {
@@ -1109,6 +1107,40 @@ impl PhotocraftApp {
     }
 }
 
+/// How long a save waits to hear whether the other open documents live in the file it wrote.
+#[cfg(not(target_arch = "wasm32"))]
+const OTHER_FILES_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The documents of `bound` (each with its file) whose file is the one just written to `path`, by `same_file`. Each file is
+/// asked for on a thread of its own: on a network share that is off, Windows takes about 21 s to answer, and this runs on
+/// the UI thread. A file that says nothing within [`OTHER_FILES_WAIT`] is not the one at `path`, which was reached a
+/// moment ago.
+fn bound_to_file(bound: Vec<(DocId, String)>, path: &str, same_file: fn(&str, &str) -> bool) -> Vec<DocId> {
+    let (mut same, others): (Vec<_>, Vec<_>) = bound.into_iter().partition(|(_, own)| own == path);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (answer, answers) = std::sync::mpsc::channel();
+        for (doc, own) in others {
+            let (answer, path) = (answer.clone(), path.to_string());
+            // Without a thread the file gives no answer.
+            let _ = std::thread::Builder::new().name("same-file-check".into()).spawn(move || {
+                if same_file(&own, &path) {
+                    let _ = answer.send((doc, own));
+                }
+            });
+        }
+        // Every thread that ends drops its sender, so this waits only for files that have not answered.
+        drop(answer);
+        let until = std::time::Instant::now() + OTHER_FILES_WAIT;
+        while let Ok(found) = answers.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+            same.push(found);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    same.extend(others.into_iter().filter(|(_, own)| same_file(own, path)));
+    same.into_iter().map(|(doc, _)| doc).collect()
+}
+
 fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path: &str) -> bool {
     photocraft_engine::file_cmds::mockup_export_loses_editability(doc, photocraft_engine::file_cmds::extension(path).as_deref())
 }
@@ -1126,6 +1158,24 @@ pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A document from a server that is off does not hold the window while a save looks for the other documents of the
+    /// file it wrote, and does not hide one of them.
+    #[test]
+    fn a_server_that_is_off_does_not_hold_up_a_save() {
+        fn same_file(own: &str, path: &str) -> bool {
+            if own == "off" {
+                loop {
+                    std::thread::park();
+                }
+            }
+            own.trim_start_matches("link to ") == path
+        }
+        let bound = ["off", "a", "link to b", "b"].iter().zip(1..).map(|(own, id)| (DocId(id), own.to_string())).collect();
+        let mut same = bound_to_file(bound, "b", same_file);
+        same.sort_by_key(|doc| doc.0);
+        assert_eq!(same, [DocId(3), DocId(4)]);
+    }
 
     /// #11117: when Image Assets partially failed after a successful user save, the failures
     /// were dropped with the hook result and the status only counted the assets that worked.
