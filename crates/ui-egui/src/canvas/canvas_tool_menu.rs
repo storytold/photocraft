@@ -2333,6 +2333,12 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
         crate::panels::preset_browser::open_shape_popover(app, [at.x, at.y]);
         return true;
     }
+    // The Menu key and Shift+F10 come with the view's centre as their point, not a place the user chose: the slice menu
+    // opens on the selected slice, so the key neither moves the selection nor misses the slice (#26582).
+    let doc = match source {
+        ContextSource::Key if matches!(tool, Tool::Slice | Tool::SliceSelect) => crate::slice_ui::selected_center(app).unwrap_or(doc),
+        _ => doc,
+    };
     match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
         Some(ContextPopup::Menu(kind)) => {
             let opened = open(app, tool, kind, at, doc, point);
@@ -3139,6 +3145,12 @@ fn other_view_of_active(app: &PhotocraftApp, canvas: egui::Id) -> Option<crate::
     views_of(app, active.doc).into_iter().find(|key| *key != active && host_of(app, *key).is_some_and(|host| host.canvas_id() == canvas))
 }
 
+/// Whether the canvas `canvas` shows the active document: its front view, or another view of it.
+fn shows_active_document(app: &PhotocraftApp, canvas: egui::Id) -> bool {
+    app.session.active_index().is_some_and(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id() == canvas)
+        || other_view_of_active(app, canvas).is_some()
+}
+
 /// Runs every pass of the canvas that owns the menu. Closes a menu whose reason is gone, opens the
 /// one a request asks for (a secondary press the tool did not take, the Menu key, or a guide's
 /// context request, or a secondary press on the Crop frame's overlay), and shows the open menu on the framework's menu layer at its press point, then
@@ -3179,20 +3191,24 @@ pub(crate) fn run(
             // The press maps through the canvas it landed on: a second view of the active document shows another
             // zoom and centre than the front view (#16893).
             && let Some(view) = canvas.space.as_ref().map(|space| space.view).or_else(|| crate::canvas::document_display::active_view(app))
+            && let doc = view.to_doc(request.at)
+            // The slice menu reads the active document's slices, so a click on another document's tile (a pane the
+            // press reached without activating its document) opens none and selects nothing. Its pasteboard menu
+            // stays as it was.
+            && !(matches!(tool, Tool::Slice | Tool::SliceSelect)
+                && !shows_active_document(app, canvas.response.id)
+                && !pasteboard_at(app, tool, [doc.x, doc.y]))
+            && open_at_from(app, tool, mods, request.at, [doc.x, doc.y], None, request.source)
+            && let Some(key) = other_view_of_active(app, canvas.response.id)
+            && let Some(menu) = app.ui.canvas_tool_menu.as_ref()
+            && menu.tool == Tool::Eyedropper
+            && menu.kind == MenuKind::Tool
         {
-            let doc = view.to_doc(request.at);
-            if open_at_from(app, tool, mods, request.at, [doc.x, doc.y], None, request.source)
-                && let Some(key) = other_view_of_active(app, canvas.response.id)
-                && let Some(menu) = app.ui.canvas_tool_menu.as_ref()
-                && menu.tool == Tool::Eyedropper
-                && menu.kind == MenuKind::Tool
-            {
-                // The Eyedropper's colour reads the Sample Size box at the zoom of the view that was clicked, not at
-                // the front view's (#21700 review).
-                let color = crate::canvas::sampling::composite_color_in_view(app, key, doc.x, doc.y);
-                if let Some(menu) = app.ui.canvas_tool_menu.as_mut() {
-                    menu.color = color;
-                }
+            // The Eyedropper's colour reads the Sample Size box at the zoom of the view that was clicked, not at
+            // the front view's (#21700 review).
+            let color = crate::canvas::sampling::composite_color_in_view(app, key, doc.x, doc.y);
+            if let Some(menu) = app.ui.canvas_tool_menu.as_mut() {
+                menu.color = color;
             }
         }
     }

@@ -338,6 +338,13 @@ pub(crate) fn slice_at(app: &PhotocraftApp, at: [f64; 2]) -> Option<u32> {
     u32::try_from(hit.number).ok()
 }
 
+/// The centre of the selected slice's resolved rectangle, in document pixels. `None` with no slice selected or when the
+/// selected number no longer resolves. Resolved pieces do not overlap, so [`slice_at`] finds the selected slice there.
+pub(crate) fn selected_center(app: &PhotocraftApp) -> Option<[f64; 2]> {
+    let rect = resolved(app, app.ui.slices.selected?)?.rect;
+    Some([(f64::from(rect.x0) + f64::from(rect.x1)) / 2.0, (f64::from(rect.y0) + f64::from(rect.y1)) / 2.0])
+}
+
 /// Is display number `number` a user slice (not an auto or layer-based one)? The slice menu opens
 /// only on those: the reference application's states on the others were not measured (#26582).
 pub(crate) fn is_user_slice(app: &PhotocraftApp, number: u32) -> bool {

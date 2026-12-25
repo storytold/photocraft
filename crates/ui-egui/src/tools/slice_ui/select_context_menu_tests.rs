@@ -192,3 +192,82 @@ fn off_the_canvas_and_with_slices_locked_no_slice_menu_opens() {
     assert!(app.ui.canvas_tool_menu.is_none(), "a locked document opens no slice menu");
     assert_eq!(app.ui.slices.selected, selected, "and selects nothing");
 }
+
+#[test]
+fn the_menu_key_opens_the_menu_on_the_selected_slice_not_the_one_under_the_view_centre() {
+    use craft::host::target::Os;
+    use craft::keymap::{Key, Mods};
+    use craft::ui::runtime::windows::WindowHost;
+
+    // The Slice tool: Slice Select lets its slices take the Menu key as parts, so the canvas never gets it there.
+    let (mut app, [a, ..]) = measured(Tool::Slice);
+    craft::ui::testing::windows::set_os(app.ctx(), Os::Windows);
+    testing::shown(&mut app);
+    // Slice D sits under the centre of the view, clear of A, B and C.
+    let view = testing::view(&app).expect("the canvas shows a view");
+    let centre = view.to_doc(view.rect.center());
+    let d = app.run("slice.new", json!({"rect": [centre.x as i32 - 20, centre.y as i32 - 20, 40, 40]})).unwrap()["slice"].as_u64().unwrap() as u32;
+    // A left click on A selects it and gives the canvas the keyboard focus.
+    testing::click(&mut app, IN_A, Modifiers::NONE);
+    let (a_number, d_number) = (number_of(&app, a), number_of(&app, d));
+    assert_eq!(app.ui.slices.selected, Some(a_number), "A is selected");
+    assert!(crate::slice_ui::slice_at(&app, [centre.x, centre.y]) == u32::try_from(d_number).ok(), "D is under the view centre");
+    let before = (steps(&app), ids(&app));
+
+    WindowHost::of(app.ctx()).inject_key(egui::ViewportId::ROOT, Key::Menu, Mods::NONE, false);
+    testing::frame(&mut app);
+    testing::frame(&mut app);
+    let menu = app.ui.canvas_tool_menu.as_ref().expect("the Menu key opens the slice menu");
+    assert_eq!(menu.in_slice, u32::try_from(a_number).ok(), "the menu is on A, not on D");
+    assert_eq!(app.ui.slices.selected, Some(a_number), "A stays selected");
+    assert_eq!((steps(&app), ids(&app)), before, "the key edits nothing");
+}
+
+#[test]
+fn a_right_click_on_another_documents_tile_opens_no_slice_menu_and_selects_nothing() {
+    use craft::behavior::{PointerButton, kurbo::Point};
+    use craft::keymap::Mods;
+    use craft::ui::canvas::ToolHost;
+    use craft::ui::runtime::windows::WindowHost;
+
+    use crate::canvas::document_display::CanvasHost;
+
+    for tool in [Tool::Slice, Tool::SliceSelect] {
+        let (mut app, [a, ..]) = measured(tool);
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 600, "height": 400, "name": "B", "background": "white"})).unwrap();
+        app.run("document.activate", json!({"document": 0})).unwrap();
+        app.sync_views();
+        app.ui.extras.rulers = false;
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "window.arrange.tileAllVertically", json!({})).unwrap();
+        testing::shown(&mut app);
+        let click = |app: &mut PhotocraftApp, at: egui::Pos2| {
+            let host = WindowHost::of(app.ctx());
+            host.inject_click(egui::ViewportId::ROOT, at, PointerButton::Secondary, 1, Mods::NONE, false);
+            for _ in 0..8 {
+                testing::frame(app);
+                if host.injected_idle() {
+                    return;
+                }
+            }
+            panic!("the tile click was not delivered");
+        };
+        let tile = |i| ToolHost::shown_space(&ctx, CanvasHost::main(i).canvas_id()).expect("the tile is shown").view;
+        // A's slice A is at [100,100,250,200] in A; the same document point in B's tile lies in no slice of B.
+        let in_b = tile(1).to_screen(Point::new(IN_A[0], IN_A[1]));
+        assert!(tile(1).rect.contains(in_b) && !tile(0).rect.contains(in_b));
+        let active = app.session.active().unwrap().doc.id;
+        let before = (steps(&app), ids(&app), app.ui.slices.selected);
+
+        click(&mut app, in_b);
+        assert!(app.ui.canvas_tool_menu.is_none(), "{tool:?}: B's tile opens no slice menu for A");
+        assert_eq!(app.session.active().unwrap().doc.id, active, "{tool:?}: the active document stays");
+        assert_eq!((steps(&app), ids(&app), app.ui.slices.selected), before, "{tool:?}: nothing is selected or edited");
+
+        // The active tile's own click on A still opens the menu.
+        let in_a = tile(0).to_screen(Point::new(IN_A[0], IN_A[1]));
+        click(&mut app, in_a);
+        assert_eq!(app.ui.canvas_tool_menu.as_ref().and_then(|m| m.in_slice), u32::try_from(number_of(&app, a)).ok(), "{tool:?}: A's tile opens it");
+    }
+}
