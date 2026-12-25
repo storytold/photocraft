@@ -1,6 +1,8 @@
-use super::planes::{color_count, edit_mode, luminosity, read_plane, tone};
+use super::planes::{color_count, edit_mode, luminosity, tone, try_read_plane};
 use super::view::{color_names, composite_name};
-use super::{BlendMode, ColorMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, from_rgba, sel, to_rgba};
+use super::{BlendMode, ColorMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, sel, to_rgba};
+use photocraft_color::convert::{active_cmyk_space, with_cmyk_space};
+use photocraft_raster::from_rgba_into;
 
 // ---------------------------------------------------------------------------------------------
 // Channel references
@@ -97,37 +99,129 @@ pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(V
     let r = doc.bounds();
     let fmt = doc.pixel_format();
     let n = fmt.channels();
-    // The source is read as dense samples over the whole canvas, whatever tiles it stores, then
-    // returned as `n` native f32 samples per pixel. Refuse a canvas past the working budget
-    // before reading (an empty canvas can be 300000 px a side).
-    let out = (n as u64).saturating_mul(4);
-    match layer {
-        Some(id) => {
-            let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-            let s = match l.surface() {
-                Some(s) => s,
-                None => {
-                    if let LayerContent::Shape(shape) = &l.content {
-                        return Ok((photocraft_compose::shape_paint::render_shape(doc, shape, fmt, r).read_region(r), n));
-                    }
-                    return Err(EngineError::Other(format!("layer \"{}\" has no pixels", l.name)));
-                }
-            };
-            crate::allocation::check_dense(r, (s.channels() as u64).saturating_mul(4).saturating_add(out), "reading this channel source")?;
-            if s.format() == fmt {
-                return Ok((s.read_region(r), n));
-            }
-            let raw = s.read_region(r);
-            let sf = s.format();
-            Ok((raw.chunks_exact(sf.channels()).flat_map(|p| from_rgba(&fmt, to_rgba(&sf, p))).collect(), n))
-        }
-        None => {
-            // The composite is straight RGBA f32.
-            crate::allocation::check_dense(r, 16u64.saturating_add(out), "reading this channel source")?;
-            let buf = photocraft_compose::render(doc, r);
-            Ok((buf.px.iter().flat_map(|p| from_rgba(&fmt, *p)).collect(), n))
-        }
+    check_canvas(doc, layer)?;
+    let mut px = crate::allocation::capacity(r.width() as usize * r.height() as usize * n, PURPOSE)?;
+    colour_bands(doc, layer, |_, band| {
+        px.extend_from_slice(band);
+        Ok(())
+    })?;
+    Ok((px, n))
+}
+
+const PURPOSE: &str = "reading this channel source";
+
+/// Refuses a canvas past the working budget before its colours are read, whatever tiles it stores
+/// (an empty canvas can be 300000 px a side): room for the source and for its native samples, over
+/// the whole canvas. Reading in bands takes less, but the commands go on to hold several planes of
+/// the canvas, and not all of those can be refused.
+fn check_canvas(doc: &Document, layer: Option<LayerId>) -> Result<()> {
+    // A composite is RGBA. A shape layer without pixels counts the colour planes made from it.
+    let source = layer.map_or(4, |id| doc.layer(id).and_then(|l| l.surface()).map_or(0, |s| s.channels()));
+    let source = (source as u64).max(color_count(doc) as u64);
+    let samples = source.saturating_add(doc.pixel_format().channels() as u64);
+    crate::allocation::check_dense(doc.bounds(), samples.saturating_mul(4), PURPOSE)
+}
+
+/// Rows a source of this width is read in at a time: whole tiles, and few enough that a narrow
+/// picture is not read as one band.
+pub(super) fn source_rows(width: u32) -> i32 {
+    photocraft_compose::band_rows_for(width, 0).min(1024)
+}
+
+/// Reads a layer or the merged image over the canvas in bands of whole rows, top to bottom: `sink`
+/// gets the index of the band's first pixel and its native samples (interleaved, as
+/// [`native_pixels`] gives them). Only one band is held at a time, and a buffer that can't be had
+/// is an error rather than the end of the process.
+fn colour_bands(doc: &Document, layer: Option<LayerId>, mut sink: impl FnMut(usize, &[f32]) -> Result<()>) -> Result<()> {
+    let r = doc.bounds();
+    if r.is_empty() {
+        return Ok(());
     }
+    let fmt = doc.pixel_format();
+    let w = r.width() as usize;
+    let mut native = Vec::new();
+    let Some(id) = layer else {
+        return photocraft_compose::try_render_bands(doc, r, source_rows(r.width()), |band| {
+            let first = (band.rect.y0 - r.y0) as usize * w;
+            sink(first, encode_band(&mut native, &fmt, w, band.px.len(), |i| band.px[i])?)
+        })
+        .map_err(|e| match e {
+            photocraft_compose::RenderBandsError::Allocation(e) => crate::allocation::error(PURPOSE, &e.to_string()),
+            photocraft_compose::RenderBandsError::Sink(e) => e,
+        });
+    };
+    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let shape;
+    let s = match (l.surface(), &l.content) {
+        (Some(s), _) => s,
+        (None, LayerContent::Shape(sh)) => {
+            shape = photocraft_compose::shape_paint::render_shape(doc, sh, fmt, r);
+            &shape
+        }
+        _ => return Err(EngineError::Other(format!("layer \"{}\" has no pixels", l.name))),
+    };
+    let (sf, sn) = (s.format(), s.channels());
+    let rows = source_rows(r.width());
+    let mut raw = crate::allocation::filled(w * rows.min(r.height() as i32) as usize * sn, 0.0f32, PURPOSE)?;
+    let mut y = r.y0;
+    while y < r.y1 {
+        let band = photocraft_geom::Rect::new(r.x0, y, r.x1, y.saturating_add(rows).min(r.y1));
+        let (first, len) = ((y - r.y0) as usize * w, w * band.height() as usize);
+        let raw = raw.get_mut(..len * sn).unwrap_or_default();
+        // The read leaves missing tiles alone, so the band before would show through them.
+        raw.fill(0.0);
+        s.read_samples_into(band, raw);
+        if sf == fmt {
+            sink(first, raw)?;
+        } else {
+            sink(first, encode_band(&mut native, &fmt, w, len, |i| to_rgba(&sf, &raw[i * sn..][..sn]))?)?;
+        }
+        y = band.y1;
+    }
+    Ok(())
+}
+
+/// `len` pixels in rows of `w`, `rgba` giving each, as samples of `fmt` in `native` (grown once and
+/// reused by the later bands).
+fn encode_band<'a>(
+    native: &'a mut Vec<f32>,
+    fmt: &photocraft_color::PixelFormat,
+    w: usize,
+    len: usize,
+    rgba: impl Fn(usize) -> [f32; 4] + Sync,
+) -> Result<&'a [f32]> {
+    use rayon::prelude::*;
+    let n = fmt.channels();
+    if native.len() < len * n {
+        *native = crate::allocation::filled(len * n, 0.0f32, PURPOSE)?;
+    }
+    let out = native.get_mut(..len * n).unwrap_or_default();
+    // The CMYK space belongs to a thread, so the workers enter this one's.
+    let space = active_cmyk_space();
+    out.par_chunks_mut(w * n).enumerate().for_each(|(row, out)| {
+        with_cmyk_space(space.as_ref(), || {
+            for (x, out) in out.chunks_exact_mut(n).enumerate() {
+                from_rgba_into(fmt, rgba(row * w + x), out);
+            }
+        });
+    });
+    Ok(out)
+}
+
+/// One plane made from the native samples of a layer or of the merged image: `row` turns a row of
+/// them (interleaved, `n` per pixel) into the plane's values.
+pub(super) fn colour_plane(doc: &Document, layer: Option<LayerId>, row: impl Fn(&[f32], usize, &mut [f32]) -> Result<()> + Sync) -> Result<Vec<f32>> {
+    use rayon::prelude::*;
+    let r = doc.bounds();
+    let (n, w) = (doc.pixel_format().channels(), (r.width() as usize).max(1));
+    check_canvas(doc, layer)?;
+    let space = active_cmyk_space();
+    let mut plane = crate::allocation::filled(r.width() as usize * r.height() as usize, 0.0f32, PURPOSE)?;
+    colour_bands(doc, layer, |first, px| {
+        let out = plane.get_mut(first..first + px.len() / n).unwrap_or_default();
+        out.par_chunks_mut(w).zip(px.par_chunks(w * n)).try_for_each(|(out, px)| with_cmyk_space(space.as_ref(), || row(px, n, out)))
+    })?;
+    Ok(plane)
 }
 
 /// `"layer"` param of a source: a layer id, a layer name (the topmost of that name, as a loaded
@@ -179,35 +273,50 @@ fn gray_for_rgb_name(cmd: &str, rgb_as_gray: bool, doc: &Document, v: &Value) ->
 /// Planes of channel `r` from document `doc` (`layer` = None: merged). A composite gives one
 /// plane per colour channel; everything else gives one plane.
 fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef) -> Result<Vec<Vec<f32>>> {
+    use rayon::prelude::*;
     let area = doc.bounds();
     let colors = color_count(doc);
+    if matches!(r, ChanRef::Composite | ChanRef::Color(_)) {
+        // The native samples with the colour planes, and the toned plane of one channel.
+        let toned = u64::from(matches!(r, ChanRef::Color(_)));
+        let samples = (doc.pixel_format().channels() as u64).saturating_add(colors as u64).saturating_add(toned);
+        crate::allocation::check_dense(area, samples.saturating_mul(4), PURPOSE)?;
+    }
     Ok(match r {
-        ChanRef::Composite | ChanRef::Color(_) => {
-            // After `native_pixels` returns its `n` samples per pixel, the colour planes (and for
-            // one channel the toned plane) are built beside them: check that peak first, as
-            // `native_pixels` only checks its own.
-            let n = doc.pixel_format().channels() as u64;
-            let toned = u64::from(matches!(r, ChanRef::Color(_)));
-            let planes = (colors as u64).saturating_add(toned).saturating_mul(4);
-            crate::allocation::check_dense(area, n.saturating_mul(4).saturating_add(planes), "reading this channel source")?;
-            let (px, n) = native_pixels(doc, layer)?;
-            let planes: Vec<Vec<f32>> = (0..colors).map(|c| px.chunks_exact(n).map(|p| p[c]).collect()).collect();
-            match r {
-                ChanRef::Color(k) => {
-                    let plane = planes.get(k).ok_or_else(|| EngineError::Other(format!("no colour channel {k}")))?;
-                    vec![plane.iter().map(|&v| tone(edit_mode(doc), v)).collect()]
-                }
-                _ => planes,
-            }
+        ChanRef::Color(k) if k >= colors => return Err(EngineError::Other(format!("no colour channel {k}"))),
+        ChanRef::Color(k) => {
+            let mode = edit_mode(doc);
+            vec![colour_plane(doc, layer, |px, n, out| {
+                out.iter_mut().zip(px.chunks_exact(n)).for_each(|(o, p)| *o = tone(mode, p[k]));
+                Ok(())
+            })?]
+        }
+        ChanRef::Composite => {
+            check_canvas(doc, layer)?;
+            let len = area.width() as usize * area.height() as usize;
+            let mut planes = (0..colors).map(|_| crate::allocation::filled(len, 0.0f32, PURPOSE)).collect::<Result<Vec<_>>>()?;
+            let n = doc.pixel_format().channels();
+            colour_bands(doc, layer, |first, px| {
+                planes.par_iter_mut().enumerate().for_each(|(c, plane)| {
+                    plane.iter_mut().skip(first).zip(px.chunks_exact(n)).for_each(|(o, p)| *o = p[c]);
+                });
+                Ok(())
+            })?;
+            planes
         }
         ChanRef::Alpha(i) => {
             let ch = doc.channels.get(i).ok_or_else(|| EngineError::Other(format!("no alpha channel {i}")))?;
-            let plane = read_plane(&ch.surface, area);
+            let mut plane = try_read_plane(&ch.surface, area, PURPOSE)?;
             // A spot channel stores ink (1 = solid) but reads as its tone, as in Photoshop.
-            vec![if ch.spot.is_some() { plane.into_iter().map(|v| 1.0 - v).collect() } else { plane }]
+            if ch.spot.is_some() {
+                plane.iter_mut().for_each(|v| *v = 1.0 - *v);
+            }
+            vec![plane]
         }
-        ChanRef::QuickMask => vec![read_plane(&doc.quick_mask.as_ref().ok_or_else(|| EngineError::Other("not in Quick Mask mode".into()))?.surface, area)],
-        ChanRef::Selection => vec![sel::mask_from_surface(doc.selection.as_ref(), area)],
+        ChanRef::QuickMask => {
+            vec![try_read_plane(&doc.quick_mask.as_ref().ok_or_else(|| EngineError::Other("not in Quick Mask mode".into()))?.surface, area, PURPOSE)?]
+        }
+        ChanRef::Selection => vec![sel::try_mask_from_surface(doc.selection.as_ref(), area)?],
         ChanRef::Transparency => {
             let id = layer.or(active).ok_or_else(|| EngineError::Other("transparency needs a layer".into()))?;
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -236,7 +345,7 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
             let id = layer.or(active).ok_or_else(|| EngineError::Other("layer mask needs a layer".into()))?;
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let m = l.mask.as_ref().ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no mask", l.name)))?;
-            vec![read_plane(&m.surface, area)]
+            vec![try_read_plane(&m.surface, area, PURPOSE)?]
         }
         ChanRef::VectorMask => {
             let id = layer.or(active).ok_or_else(|| EngineError::Other("vector mask needs a layer".into()))?;
@@ -251,53 +360,41 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
 
 /// One grayscale plane (composites reduce to Gray, as in Calculations).
 pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef) -> Result<Vec<f32>> {
-    let mut planes = ref_planes(doc, layer, active, r)?;
-    if planes.len() == 1
-        && let Some(only) = planes.pop()
-    {
-        return Ok(only);
+    let colors = color_count(doc);
+    if r != ChanRef::Composite || colors == 1 {
+        return Ok(ref_planes(doc, layer, active, r)?.pop().unwrap_or_default());
     }
     let fmt = doc.pixel_format();
     // This CMS transform matches the measured default sRGB/RGB8 Gray values (#14512).
     // Other profiles, depths and modes are unmeasured and must keep their existing conversion.
-    if fmt.mode == photocraft_color::ColorMode::Rgb
-        && fmt.sample == photocraft_color::SampleType::U8
-        && let [red, green, blue] = planes.as_slice()
-    {
+    if fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8 && colors == 3 {
         use craft_cms::{Builtin, TransformOptions};
-        use rayon::prelude::*;
 
         let profile = crate::color_cmds::document_profile(doc);
         if profile.same_bytes(Builtin::Srgb.profile()) {
             let error = |e| EngineError::Other(format!("RGB to Gray conversion failed: {e}"));
             let transform = craft_cms::cached(&profile, Builtin::GrayGamma22.profile(), TransformOptions::default()).map_err(error)?;
-            return red
-                .par_iter()
-                .zip(green)
-                .zip(blue)
-                .map_init(
-                    || [0.0; 16],
-                    |out, ((&r, &g), &b)| {
-                        transform.eval(&[r, g, b], out).map_err(error)?;
-                        Ok(out[0])
-                    },
-                )
-                .collect();
+            return colour_plane(doc, layer, |px, n, out| {
+                let mut gray = [0.0; 16];
+                for (o, p) in out.iter_mut().zip(px.chunks_exact(n)) {
+                    transform.eval(&p[..3], &mut gray).map_err(error)?;
+                    *o = gray[0];
+                }
+                Ok(())
+            });
         }
     }
-    let n = planes.first().map_or(0, Vec::len);
-    let mut px = vec![0.0f32; fmt.channels()];
-    Ok((0..n)
-        .map(|i| {
-            for (c, p) in planes.iter().enumerate() {
-                px[c] = p[i];
-            }
+    colour_plane(doc, layer, |px, n, out| {
+        let mut opaque = vec![0.0f32; n];
+        for (o, p) in out.iter_mut().zip(px.chunks_exact(n)) {
+            opaque.copy_from_slice(p);
             if fmt.alpha {
-                px[planes.len()] = 1.0;
+                opaque[colors] = 1.0;
             }
-            luminosity(to_rgba(&fmt, &px))
-        })
-        .collect())
+            *o = luminosity(to_rgba(&fmt, &opaque));
+        }
+        Ok(())
+    })
 }
 
 /// A source spec `{document?, layer?, channel, invert?}`, reduced to planes over the canvas of
@@ -446,6 +543,11 @@ impl ResolvedSource {
         Some((band, plane))
     }
 
+    /// One plane made from the composite's native samples, as [`colour_plane`] does.
+    pub(super) fn composite_plane(&self, row: impl Fn(&[f32], usize, &mut [f32]) -> Result<()> + Sync) -> Result<Vec<f32>> {
+        colour_plane(&self.doc, self.layer, row)
+    }
+
     /// The source's planes over its document's canvas (the heavy part of [`source`]).
     pub(super) fn planes(&self, cmd: &str) -> Result<Vec<Vec<f32>>> {
         let doc = &*self.doc;
@@ -583,6 +685,10 @@ pub(super) fn mask_plane(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec
         }
     }
 }
+
+#[cfg(test)]
+#[path = "channel_source_bands_tests.rs"]
+mod channel_source_bands_tests;
 
 #[cfg(test)]
 #[path = "calculations_gray_channel_tests.rs"]

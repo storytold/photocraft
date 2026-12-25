@@ -1,8 +1,9 @@
 use photocraft_color::SampleType;
+use rayon::prelude::*;
 
 use super::manage::multichannel_document;
-use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane, tone};
-use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source, source_spec};
+use super::planes::{channel_format, next_alpha_name, tone, try_plane_surface, try_read_plane};
+use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source, source_rows, source_spec};
 use super::targeting::{Target, is_channel_target, is_spot_target, target, target_of, target_surface};
 use super::view::{ChannelTarget, keep_view_for_undo, view_before_step};
 use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
@@ -18,6 +19,8 @@ fn whole_level_at_8bit(v: f32) -> bool {
     let level = f64::from(v) * 255.0;
     (level - level.round()).abs() <= 1e-3
 }
+
+const APPLYING: &str = "applying the image";
 
 pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "image.applyImage";
@@ -53,35 +56,38 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
     let color_targets = crate::color_channels::target(s, p)?;
     s.edit("Apply Image", |doc, _| {
         let area = doc.bounds();
-        let selection = doc.selection.as_ref().map(|m| sel::mask_from_surface(Some(m), area));
+        let selection = doc.selection.as_ref().map(|m| sel::try_mask_from_surface(Some(m), area)).transpose()?;
         let weight = |i: usize| opacity * mask.as_ref().map_or(1.0, |m| m[i]) * selection.as_ref().map_or(1.0, |m| m[i]);
         let mask_target = target_of(p) == Target::Mask;
         if is_channel_target(p) || mask_target {
             // A grayscale target gets one plane: a CMYK composite's luminosity (above), the average of
             // another composite's planes.
-            let srcp =
-                if src.len() == 1 { src[0].clone() } else { (0..src[0].len()).map(|i| src.iter().map(|pl| pl[i]).sum::<f32>() / src.len() as f32).collect() };
+            let average;
+            let srcp = if src.len() == 1 {
+                &src[0]
+            } else {
+                let mut v = crate::allocation::filled(src[0].len(), 0.0f32, APPLYING)?;
+                v.par_iter_mut().enumerate().for_each(|(i, v)| *v = src.iter().map(|pl| pl[i]).sum::<f32>() / src.len() as f32);
+                average = v;
+                &average
+            };
             let spot = is_spot_target(doc, p);
             let ink = |v: f32| if spot { 1.0 - v } else { v };
             let (surf, _) = target_surface(doc, layer, p)?;
-            let base = read_plane(surf, area);
-            let out: Vec<f32> = base
-                .iter()
-                .enumerate()
-                .map(|(i, &b)| {
-                    let b = ink(b);
-                    ink(b + (blending.apply(b, srcp[i]) - b) * weight(i))
-                })
-                .collect();
+            let mut out = try_read_plane(surf, area, APPLYING)?;
+            out.par_iter_mut().enumerate().for_each(|(i, v)| {
+                let b = ink(*v);
+                *v = ink(b + (blending.apply(b, srcp[i]) - b) * weight(i));
+            });
             if mask_target {
                 // A layer mask keeps its default (reveal or hide) outside the canvas.
                 if surf.channels() != 1 {
                     return Err(EngineError::Other("the layer mask is not a grayscale surface".into()));
                 }
-                surf.write_region(area, &out);
+                surf.try_write_region(area, &out)?;
                 surf.prune();
             } else {
-                *surf = plane_surface(&out, area, surf.format());
+                *surf = try_plane_surface(&out, area, surf.format(), APPLYING)?;
             }
             return Ok(());
         }
@@ -134,13 +140,13 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
         if whole.is_some() && sf.mode != ColorMode::Rgb {
             return Err(EngineError::Other(format!("Darker Color and Lighter Color need an RGB or one-channel target, not {:?}", sf.mode)));
         }
-        let mut v = surf.read_region(area);
-        for (i, px) in v.chunks_exact_mut(n).enumerate() {
+        // One pixel, `i` its place on the canvas.
+        let apply = |i: usize, px: &mut [f32]| {
             let base_a = if sf.alpha { px[colors].clamp(0.0, 1.0) } else { 1.0 };
             let w = weight(i);
             // Preserve Transparency leaves transparent pixels as they are.
             if w <= 0.0 || (preserve && base_a <= 0.0) {
-                continue;
+                return;
             }
             // Painted over the layer like a brush: the blend only acts where the layer has
             // pixels (where it is transparent the source shows as is), and the alpha grows by
@@ -184,8 +190,18 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
             if sf.alpha {
                 px[colors] = out_a;
             }
+        };
+        // In bands of rows: a large canvas never needs all its samples unpacked at once.
+        let rows = source_rows(area.width());
+        let (mut y, mut first) = (area.y0, 0);
+        while y < area.y1 {
+            let band = photocraft_geom::Rect::new(area.x0, y, area.x1, y.saturating_add(rows).min(area.y1));
+            let mut v = crate::allocation::read_region(surf, band, APPLYING)?;
+            v.par_chunks_exact_mut(n).enumerate().for_each(|(k, px)| apply(first + k, px));
+            surf.write_region_par(band, &v);
+            first += v.len() / n;
+            y = band.y1;
         }
-        surf.write_region(area, &v);
         surf.prune();
         Ok(())
     })?;
@@ -204,8 +220,8 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
     let s2 = source(s, &source_spec(p, "source2", "source2").unwrap_or_else(|| json!({})), cmd, true)?.remove(0);
     let mask = mask_plane(s, p, cmd)?;
     // Source 1 is blended onto Source 2.
-    let out: Vec<f32> =
-        s2.iter().zip(&s1).enumerate().map(|(i, (&b, &t))| b + (blending.apply(b, t) - b) * opacity * mask.as_ref().map_or(1.0, |m| m[i])).collect();
+    let mut out = s2;
+    out.par_iter_mut().zip(&s1).enumerate().for_each(|(i, (b, &t))| *b += (blending.apply(*b, t) - *b) * opacity * mask.as_ref().map_or(1.0, |m| m[i]));
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     match p.get("result").and_then(Value::as_str).unwrap_or("newChannel") {
         "newChannel" => {
@@ -215,7 +231,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
                 let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
                 let area = doc.bounds();
                 let fmt = channel_format(doc);
-                doc.channels.push(AlphaChannel::new(name, plane_surface(&out, area, fmt)));
+                doc.channels.push(AlphaChannel::new(name, try_plane_surface(&out, area, fmt, "the new channel")?));
                 Ok(doc.channels.len() - 1)
             })?;
             // Undo targets and shows what was before, as after New Channel (#14683).
@@ -243,7 +259,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "selection" => {
             let selected = s.edit("Calculations", |doc, _| {
-                doc.selection = sel::combine(None, &out, doc.bounds(), SelectionMode::Replace);
+                doc.selection = sel::try_combine(None, &out, doc.bounds(), SelectionMode::Replace)?;
                 Ok(doc.selection.is_some())
             })?;
             Ok(json!({ "selected": selected }))

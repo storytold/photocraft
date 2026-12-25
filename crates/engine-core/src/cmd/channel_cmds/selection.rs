@@ -120,24 +120,13 @@ struct Luminosity {
 }
 
 impl Luminosity {
-    /// The luminosity plane; `None` when the composite did not read as three planes (the caller
-    /// then loads the channel's values).
-    fn gray(&self, cmd: &str) -> Result<Option<Vec<f32>>> {
-        // Pixels converted per call, so the interleaved RGB copy stays small.
-        const BAND: usize = 1 << 16;
-        let planes = self.src.planes(cmd)?;
-        let [red, green, blue] = planes.as_slice() else { return Ok(None) };
-        let mut gray = vec![0.0f32; red.len()];
-        let mut rgb = Vec::with_capacity(BAND * 3);
-        for (((out, r), g), b) in gray.chunks_mut(BAND).zip(red.chunks(BAND)).zip(green.chunks(BAND)).zip(blue.chunks(BAND)) {
-            rgb.clear();
-            rgb.extend(r.iter().zip(g).zip(b).flat_map(|((&r, &g), &b)| [r, g, b]));
-            self.transform.convert_f32(&rgb, 3, out, 1, false).map_err(cms_err)?;
-        }
+    /// The luminosity plane.
+    fn gray(&self) -> Result<Vec<f32>> {
+        let mut gray = self.src.composite_plane(|px, n, out| self.transform.convert_f32(px, n, out, 1, false).map_err(cms_err))?;
         if self.invert {
             gray.iter_mut().for_each(|v| *v = 1.0 - *v);
         }
-        Ok(Some(gray))
+        Ok(gray)
     }
 }
 
@@ -234,8 +223,8 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Res
                 ctx.progress(0.5, "Making selection");
                 return Ok(sel::combine_band_scaled(old.as_ref(), &plane, band, mode));
             }
-            let mut plane = match luminosity.map(|l| l.gray(cmd)).transpose()?.flatten() {
-                Some(plane) => plane,
+            let mut plane = match luminosity {
+                Some(l) => l.gray()?,
                 None => src.planes(cmd)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,
             };
             if let Some(ch) = alpha.and_then(|i| source_doc.channels.get(i)) {
