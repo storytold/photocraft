@@ -37,6 +37,8 @@ layer.replaceAdjustment
 layer.moveTo
 layer.translate
 layer.setPosition
+layer.place
+layer.stack
 image.imageRotation.flipCanvasHorizontal
 image.imageRotation.flipCanvasVertical
 image.imageRotation.180
