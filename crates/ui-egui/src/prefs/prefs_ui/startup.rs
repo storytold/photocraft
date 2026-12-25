@@ -158,12 +158,19 @@ fn repair_invalid(app: &mut PhotocraftApp, reset: &[craft::settings::SectionErro
 /// the window. Only the completed job's apply step touches the session.
 pub(super) fn recovery(app: &mut PhotocraftApp) {
     if !app.prefs_rt.recovery_started {
-        app.prefs_rt.recovery_started = true;
         if app.session.prefs().file_handling.recover_on_launch
             && let Some(recover) = app.services.recover.as_mut()
         {
-            app.prefs_rt.recovery_queue.extend(recover());
+            match recover() {
+                Ok(Some(entries)) => app.prefs_rt.recovery_queue.extend(entries),
+                Ok(None) => {
+                    app.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                    return;
+                }
+                Err(error) => crate::notices::error(app, error),
+            }
         }
+        app.prefs_rt.recovery_started = true;
     }
     start_next_recovery(app);
 }
@@ -180,14 +187,14 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
             move |ctx| {
                 ctx.check()?;
                 ctx.progress(0.0, "Loading recovery data");
-                let doc = (r.load)().map_err(photocraft_engine::EngineError::Other)?;
+                let loaded = (r.load)().map_err(photocraft_engine::EngineError::Other)?;
                 ctx.check()?;
-                Ok(doc)
+                Ok(loaded)
             },
-            move |s, doc| {
+            move |s, (doc, path)| {
                 let active = s.active().map(|st| st.doc.id);
                 let first = s.documents().is_empty();
-                s.add_document(doc, r.path);
+                s.add_document(doc, path);
                 let st = s.active_mut().ok_or(photocraft_engine::EngineError::NoDocument)?;
                 st.saved_revision = 0;
                 let (id, revision) = (st.doc.id, st.revision);
@@ -198,14 +205,14 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
             },
         );
         match started {
-            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.key)),
-            Ok(Started::Done(v)) => finish_recovery(app, &r.key, &v),
+            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.adopt)),
+            Ok(Started::Done(v)) => finish_recovery(app, r.adopt, &v),
             Err(e) => crate::notices::error(app, format!("{label}: {e}")),
         }
     }
 }
 
-fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
+fn finish_recovery(app: &mut PhotocraftApp, adopt: crate::AdoptRecoveryFn, v: &Value) {
     let recovered = v
         .get("documentId")
         .and_then(Value::as_u64)
@@ -217,8 +224,8 @@ fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
     };
     // Track the admitted snapshot's revision, even if another job has already edited it.
     app.autosave.mark_autosaved(id.0, revision);
-    if let Some(adopt) = app.services.adopt_autosave.as_mut() {
-        adopt(id.0, key);
+    if let Err(error) = adopt(id.0) {
+        crate::notices::error(app, error);
     }
     if v.get("firstDocument").and_then(Value::as_bool) == Some(true) {
         app.ui.chrome.home = None;
@@ -235,9 +242,9 @@ pub(crate) fn on_recovery_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
     if !app.prefs_rt.recovery_pending.as_ref().is_some_and(|(job, _)| *job == e.id) {
         return false;
     }
-    let Some((_, key)) = app.prefs_rt.recovery_pending.take() else { return false };
+    let Some((_, adopt)) = app.prefs_rt.recovery_pending.take() else { return false };
     match &e.outcome {
-        JobOutcome::Done(v) => finish_recovery(app, &key, v),
+        JobOutcome::Done(v) => finish_recovery(app, adopt, v),
         JobOutcome::Failed(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
         JobOutcome::Cancelled => {
             // Native bundle decoding cannot stop midway. Cancel admission and the rest of the

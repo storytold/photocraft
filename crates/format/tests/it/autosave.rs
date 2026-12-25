@@ -8,6 +8,21 @@ use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{DocId, Document};
 use photocraft_format::*;
 
+// Rich autosave fixtures can exceed 30 seconds on a contended Windows runner.
+const AUTOSAVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// `doc` as document `id` with pixel (x, 0) of its paint layer set, so versions are told apart.
+fn edit(mut doc: Document, id: u64, x: i32) -> Document {
+    doc.id = DocId(id);
+    let layer = doc.layers[1].id;
+    doc.layer_mut(layer).unwrap().surface_mut().unwrap().write_pixel(x, 0, &[1.0, 0.0, 0.0, 1.0]);
+    doc
+}
+
+fn version(id: u64, x: i32, mode: ColorMode) -> Document {
+    edit(rich_doc(mode, SampleType::U8), id, x)
+}
+
 #[test]
 fn autosave_then_recover() {
     let dir = temp_dir("recovery");
@@ -105,18 +120,16 @@ fn background_save_outcomes_report_failure_then_recovery() {
     saver.request_checked(doc.clone(), 7, None, SaveOptions::default()).unwrap();
 
     // The bound turns a worker that never reports into a failure instead of a hang. Writes still
-    // flush to disk. The old rich fixture took over 30 s on a busy Windows runner, so keep the
-    // generous deadline below the nextest CI profile's 10-minute limit.
-    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+    // flush to disk. Keep the deadline below the nextest CI profile's 10-minute limit.
     let receive = |saver: &Autosaver| {
-        let deadline = std::time::Instant::now() + PATIENCE;
+        let deadline = std::time::Instant::now() + AUTOSAVE_PATIENCE;
         while std::time::Instant::now() < deadline {
             if let Some(outcome) = saver.take_completed().into_iter().next() {
                 return outcome;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        panic!("autosave worker did not report its completed write within {PATIENCE:?}");
+        panic!("autosave worker did not report its completed write within {AUTOSAVE_PATIENCE:?}");
     };
     let (revision, result) = receive(&saver);
     assert_eq!(revision, 7);
@@ -215,6 +228,11 @@ fn same(mut doc: Document) -> Document {
     doc
 }
 
+fn adopt_key(store: &mut RecoveryStore, dir: &std::path::Path, id: u64, key: &str) {
+    let entry = list_recovery(dir).into_iter().find(|entry| entry.info.key == key).expect("listed recovery snapshot");
+    store.adopt(id, &entry).unwrap();
+}
+
 #[test]
 fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
     let dir = temp_dir("second-crash");
@@ -241,7 +259,7 @@ fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
         assert_eq!(docs.len(), 2);
         assert_eq!(list_recovery(&dir).len(), 2, "recovering must not delete the entries");
         for (i, key) in docs.keys().enumerate() {
-            launch.adopt(10 + i as u64, key);
+            adopt_key(&mut launch, &dir, 10 + i as u64, key);
         }
         docs.into_keys().collect()
     };
@@ -253,9 +271,10 @@ fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
         let mut launch = RecoveryStore::new(&dir);
         let docs = recovered(&launch);
         assert_eq!(docs.values().cloned().collect::<Vec<_>>(), vec![same(a.clone()), same(b.clone())]);
-        launch.adopt(20, &keys[0]);
-        launch.adopt(21, &keys[1]);
+        adopt_key(&mut launch, &dir, 20, &keys[0]);
+        adopt_key(&mut launch, &dir, 21, &keys[1]);
         launch.autosave(&Arc::new(edited.clone()), 9, None);
+        assert_eq!(launch.flush(), vec![(20, 9, Ok(()))]);
         launch.discard(21).unwrap();
         assert_eq!(list_recovery(&dir).len(), 1, "closing removes the adopted entry");
     }
@@ -266,7 +285,7 @@ fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
     // Launch 4 recovers it once more and saves it: the entry goes.
     let mut launch = RecoveryStore::new(&dir);
     assert_eq!(recovered(&launch).into_values().collect::<Vec<_>>(), vec![same(edited)]);
-    launch.adopt(30, &keys[0]);
+    adopt_key(&mut launch, &dir, 30, &keys[0]);
     launch.discard(30).unwrap();
     assert!(list_recovery(&dir).is_empty());
     drop(launch);
@@ -308,6 +327,30 @@ fn flush_writes_every_queued_autosave_before_returning() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Repeated saves for a new document keep the worker's recovery lease instead of
+/// superseding it with a fresh generation on each enqueue.
+#[test]
+fn recovery_store_repeated_autosaves_reuse_one_generation() {
+    let dir = temp_dir("store-repeat-generation");
+    let first = Arc::new(version(31, 2, ColorMode::Rgb));
+    let latest = Arc::new(version(31, 5, ColorMode::Grayscale));
+    let mut store = RecoveryStore::new(&dir);
+
+    store.autosave_checked(&first, 1, None).unwrap();
+    store.autosave_checked(&latest, 2, None).unwrap();
+    let done = store.flush();
+    assert!(!done.is_empty(), "the worker reports at least the coalesced latest save");
+    assert!(done.iter().all(|(_, _, result)| result.is_ok()), "all completed writes retain the active lease: {done:?}");
+
+    let entries = list_recovery(&dir);
+    assert_eq!(entries.len(), 1, "one document keeps one recovery entry");
+    assert_eq!(entries[0].info.revision, 2, "the latest revision is persisted");
+    assert_eq!(recover(&entries[0]).unwrap(), *latest);
+    store.discard(31).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// #6464 review: a document saved or closed after a flush (the app stayed open because a recovery
 /// write failed) still has its entry removed, so it doesn't come back at the next launch.
 #[test]
@@ -339,6 +382,157 @@ fn discard_after_flush_removes_the_entry() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A cleanup held by one app store must not remove the newer snapshot another store adopted from
+/// the same recovery folder while that cleanup was waiting for its own writer to finish.
+#[test]
+fn stale_store_cleanup_preserves_a_newer_adopted_generation() {
+    if let Some(dir) = std::env::var_os("PHOTOCRAFT_TEST_CROSS_PROCESS_RECOVERY") {
+        let dir = std::path::PathBuf::from(dir);
+        let mut later = RecoveryStore::new(&dir);
+        adopt_key(&mut later, &dir, 20, "shared");
+        let newest = Arc::new(load_path(&dir.join("expected-input")).unwrap());
+        later.autosave(&newest, 9, None);
+        assert_eq!(later.flush(), vec![(20, 9, Ok(()))]);
+        return;
+    }
+
+    let dir = temp_dir("cross-store-generation");
+    let original = Arc::new(version(1, 2, ColorMode::Rgb));
+    save_once(&dir, "shared", (*original).clone());
+
+    let mut earlier = RecoveryStore::new(&dir);
+    adopt_key(&mut earlier, &dir, 10, "shared");
+    let first = Arc::new(version(10, 3, ColorMode::Rgb));
+    earlier.autosave(&first, 4, None);
+    earlier.flush();
+    let stale_entry = list_recovery(&dir).pop().expect("first store wrote the adopted key");
+
+    // Pass the exact fixture to the child. Building two rich documents separately
+    // also allocates different layer and other object IDs.
+    let expected = version(20, 5, ColorMode::Grayscale);
+    PcraftWriter::new().save_dir(&expected, &dir.join("expected-input"), &SaveOptions::default()).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("autosave::stale_store_cleanup_preserves_a_newer_adopted_generation")
+        .env("PHOTOCRAFT_TEST_CROSS_PROCESS_RECOVERY", &dir)
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "second process failed: {}", String::from_utf8_lossy(&child.stderr));
+
+    discard_recovery(&dir, &stale_entry).unwrap();
+    // The old store's delayed close/discard has no authority over the generation adopted later.
+    earlier.discard(10).unwrap();
+    let entries = list_recovery(&dir);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].info.key, "shared");
+    assert_eq!(entries[0].info.revision, 9);
+    assert_eq!(recover(&entries[0]).unwrap(), expected);
+
+    // The process-written entry can still be deliberately removed by a fresh adoption.
+    let mut current = RecoveryStore::new(&dir);
+    current.adopt(20, &entries[0]).unwrap();
+    current.discard(20).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn legacy_recovery_without_owner_marker_remains_readable_and_discardable() {
+    let dir = temp_dir("legacy-recovery-owner");
+    let doc = version(1, 3, ColorMode::Rgb);
+    PcraftWriter::new().save_dir(&doc, &dir.join("legacy.pcraft"), &SaveOptions::default()).unwrap();
+    let sidecar = serde_json::json!({
+        "key": "legacy", "document_name": doc.name, "original_path": "/old/file.pcraft", "saved_at": 1, "revision": 3
+    });
+    std::fs::write(dir.join("legacy.json"), serde_json::to_vec(&sidecar).unwrap()).unwrap();
+
+    let entry = list_recovery(&dir).pop().expect("legacy entry is still listed");
+    assert_eq!(recover(&entry).unwrap(), doc);
+    assert_eq!(entry.info.original_path.as_deref(), Some("/old/file.pcraft"));
+    let updated = photocraft_format::autosave::list_updated_recovery(&dir).pop().expect("the updated profile can still read the legacy bundle");
+    assert_eq!(recover(&updated).unwrap(), doc);
+    assert_eq!(updated.info.original_path, None);
+    assert_eq!(updated.info.update_file, Some(photocraft_format::autosave::UpdateRecoveryFile::Detached));
+    discard_recovery(&dir, &entry).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn stale_adoption_neither_revokes_a_writer_nor_overwrites_its_snapshot() {
+    let dir = temp_dir("stale-recovery-adoption");
+    let initial = Arc::new(version(1, 1, ColorMode::Rgb));
+    let writer = Autosaver::new(&dir, "shared");
+    writer.request(initial, 1, None, SaveOptions::default());
+    let deadline = std::time::Instant::now() + AUTOSAVE_PATIENCE;
+    while writer.take_completed().is_empty() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let old = list_recovery(&dir).pop().unwrap();
+    let old_doc = recover(&old).unwrap();
+    let latest = Arc::new(version(1, 3, ColorMode::Rgb));
+    let mut adopter = RecoveryStore::new(&dir);
+    adopter.adopt(old_doc.id.0, &old).unwrap();
+    writer.request(latest.clone(), 2, None, SaveOptions::default());
+    assert!(writer.flush().unwrap().is_ok(), "adoption alone does not revoke the writer");
+
+    let recovered_edit = Arc::new(version(old_doc.id.0, 7, ColorMode::Grayscale));
+    adopter.autosave_checked(&recovered_edit, 5, None).unwrap();
+    assert_eq!(adopter.flush(), vec![(old_doc.id.0, 5, Ok(()))]);
+    let entries = list_recovery(&dir);
+    assert_eq!(entries.len(), 2);
+    let current = entries.iter().find(|entry| entry.info.key == "shared").unwrap();
+    assert_eq!(same(recover(current).unwrap()), same((*latest).clone()));
+    let copy = entries.iter().find(|entry| entry.info.key != "shared").unwrap();
+    assert_eq!(same(recover(copy).unwrap()), same((*recovered_edit).clone()));
+
+    discard_recovery(&dir, &old).unwrap();
+    adopter.discard(old_doc.id.0).unwrap();
+    assert_eq!(list_recovery(&dir), vec![current.clone()]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_discard_retries_its_snapshot_and_retains_previous_session_key() {
+    let dir = temp_dir("recovery-discard-retry");
+    let doc = Arc::new(version(1, 2, ColorMode::Rgb));
+    save_once(&dir, "previous", (*doc).clone());
+    let mut store = RecoveryStore::new(&dir);
+    store.autosave(&doc, 2, None);
+    assert_eq!(store.flush(), vec![(1, 2, Ok(()))]);
+    let entries = list_recovery(&dir);
+    let previous = entries.iter().find(|entry| entry.info.key == "previous").unwrap();
+    let session = entries.iter().find(|entry| entry.info.key != "previous").unwrap();
+    store.adopt(1, previous).unwrap();
+
+    let sidecar = dir.join(format!("{}.json", session.info.key));
+    std::fs::remove_file(&sidecar).unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    assert!(store.discard(1).is_err());
+    assert_eq!(list_recovery(&dir), vec![session.clone()], "other cleanup succeeds and a directory blocks only its own cleanup");
+    std::fs::remove_dir(sidecar).unwrap();
+    store.discard(1).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn long_recovery_key_does_not_extend_lock_or_retirement_filenames() {
+    let dir = temp_dir("long-recovery-key");
+    let key = "k".repeat(245);
+    let doc = version(1, 2, ColorMode::Rgb);
+    save_once(&dir, &key, doc.clone());
+    let entries = list_recovery(&dir);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].info.key, key);
+    assert_eq!(recover(&entries[0]).unwrap(), doc);
+    discard_recovery(&dir, &entries[0]).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the bounded lock bucket remains");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn new_documents_never_overwrite_surviving_entries() {
     let snapshot = |x, mode| {
@@ -361,7 +555,7 @@ fn new_documents_never_overwrite_surviving_entries() {
     let fresh = snapshot(8, ColorMode::Rgb);
     {
         let mut launch = RecoveryStore::new(&dir);
-        launch.adopt(5, "doc-1");
+        adopt_key(&mut launch, &dir, 5, "doc-1");
         launch.autosave(&Arc::new(fresh.clone()), 3, None);
     }
     let docs = recovered(&RecoveryStore::new(&dir));
@@ -371,7 +565,7 @@ fn new_documents_never_overwrite_surviving_entries() {
     assert!(docs.values().any(|d| *d == same(fresh.clone())));
     // Closing the new document removes only its own entry.
     let mut launch = RecoveryStore::new(&dir);
-    launch.adopt(5, "doc-1");
+    adopt_key(&mut launch, &dir, 5, "doc-1");
     launch.autosave(&Arc::new(fresh), 3, None);
     launch.discard(1).unwrap();
     assert_eq!(list_recovery(&dir).len(), 3);

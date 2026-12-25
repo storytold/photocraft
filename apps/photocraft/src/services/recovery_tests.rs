@@ -18,6 +18,18 @@ fn snapshot(tag: &str) -> (PathBuf, Document, RecoveryEntry) {
     (dir, doc, entries.pop().unwrap())
 }
 
+fn discovered(services: &mut Services) -> Vec<Recoverable> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let recover = services.recover.as_mut().unwrap();
+    loop {
+        if let Some(entries) = recover().unwrap() {
+            return entries;
+        }
+        assert!(std::time::Instant::now() < deadline, "recovery discovery did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn recovery_discovers_metadata_before_decoding_and_keeps_a_failed_snapshot() {
     let (dir, doc, entry) = snapshot("corrupt");
@@ -27,7 +39,7 @@ fn recovery_discovers_metadata_before_decoding_and_keeps_a_failed_snapshot() {
     let metadata = std::fs::read(&sidecar).unwrap();
     let mut services = recovery_services(Some(dir.clone()));
 
-    let mut found = services.recover.as_mut().unwrap()();
+    let mut found = discovered(&mut services);
     assert_eq!(found.len(), 1, "discovery lists metadata without decoding the corrupt pixels");
     let pending = found.pop().unwrap();
     assert_eq!(pending.key, entry.info.key);
@@ -46,7 +58,7 @@ fn recovery_discovers_metadata_before_decoding_and_keeps_a_failed_snapshot() {
 fn deferred_recovery_preserves_pixels_and_metadata_until_the_adopted_entry_is_discarded() {
     let (dir, doc, entry) = snapshot("valid");
     let mut services = recovery_services(Some(dir.clone()));
-    let mut found = services.recover.as_mut().unwrap()();
+    let mut found = discovered(&mut services);
     assert_eq!(found.len(), 1);
     let pending = found.pop().unwrap();
     assert_eq!(pending.key, entry.info.key);
@@ -54,16 +66,37 @@ fn deferred_recovery_preserves_pixels_and_metadata_until_the_adopted_entry_is_di
     assert_eq!(pending.path, entry.info.original_path);
 
     // The loader can move to a worker without taking the main thread's recovery store with it.
-    let restored = std::thread::spawn(pending.load).join().unwrap().unwrap();
+    let (restored, path) = std::thread::spawn(pending.load).join().unwrap().unwrap();
+    assert_eq!(path, entry.info.original_path);
     assert_eq!(restored, doc);
     assert_eq!(restored.layers[0].surface().unwrap().pixel(1, 2), vec![1.0, 0.0, 0.0, 1.0]);
-    services.adopt_autosave.as_mut().unwrap()(restored.id.0, &pending.key);
+    (pending.adopt)(restored.id.0).unwrap();
     assert_eq!(list_recovery(&dir), vec![entry.clone()], "loading and adopting retain the recovery files");
 
-    services.discard_autosave.as_mut().unwrap()(restored.id.0);
+    services.discard_autosave.as_mut().unwrap()(restored.id.0).unwrap();
     assert!(list_recovery(&dir).is_empty());
     assert!(!entry.bundle.exists());
     assert!(!dir.join(format!("{}.json", pending.key)).exists());
+    drop(services);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn startup_rediscovery_loads_the_newer_snapshot_with_its_own_path_and_adoption() {
+    let (dir, mut replacement, listed) = snapshot("rediscovery");
+    let mut services = recovery_services(Some(dir.clone()));
+    let pending = discovered(&mut services).pop().unwrap();
+    replacement.name = "Newer recovery".into();
+    let writer = photocraft_format::Autosaver::new(&dir, &listed.info.key);
+    writer.request(Arc::new(replacement.clone()), 7, Some("newer.pcraft".into()), photocraft_format::SaveOptions::default());
+    writer.flush().unwrap().unwrap();
+
+    let (restored, path) = std::thread::spawn(pending.load).join().unwrap().unwrap();
+    assert_eq!(restored, replacement);
+    assert_eq!(path.as_deref(), Some("newer.pcraft"));
+    (pending.adopt)(restored.id.0).unwrap();
+    services.discard_autosave.as_mut().unwrap()(restored.id.0).unwrap();
+    assert!(list_recovery(&dir).is_empty(), "discard recognizes the refreshed entry");
     drop(services);
     std::fs::remove_dir_all(dir).unwrap();
 }
