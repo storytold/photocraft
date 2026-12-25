@@ -134,7 +134,10 @@ pub(crate) fn status_values_of(app: &PhotocraftApp, doc: usize) -> StatusValues 
         let doc: &Document = &st.doc;
         let mut values = StatusValues::default();
         values.document_sizes = Some(document_sizes(doc));
-        values.document_profile = Some(format!("{} ({}bpc)", profile_name(doc), doc.depth.bits()));
+        // A Bitmap document has one bit per pixel although it is edited as 8-bit, so without a profile no depth is shown.
+        let name = profile_name(doc);
+        values.document_profile =
+            Some(if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Bitmap { name } else { format!("{name} ({}bpc)", doc.depth.bits()) });
         values.document_dimensions = Some(PixelSize::new(doc.size.width, doc.size.height));
         values.document_resolution = Some(f64::from(doc.resolution_dpi));
         values.layer_count = Some(doc.layer_count());
@@ -184,6 +187,10 @@ pub fn document_sizes(doc: &Document) -> (u64, u64) {
 pub(crate) fn profile_name(doc: &Document) -> String {
     let mode = crate::canvas::mode_label(doc);
     let Some(bytes) = doc.icc_profile.as_ref() else {
+        // Lab values need no profile, so a Lab document without one is not called untagged.
+        if doc.mode == photocraft_doc::ColorMode::Lab {
+            return tl!("Lab Color").to_string();
+        }
         return crate::i18n::fmt(tl!("Untagged {mode}"), &[("mode", tl!(mode))]);
     };
     let Ok(profile) = photocraft_engine::color_cmds::profile_from_bytes(bytes) else {
