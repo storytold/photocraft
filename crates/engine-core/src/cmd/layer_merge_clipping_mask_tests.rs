@@ -102,32 +102,54 @@ fn a_layer_that_is_not_a_clip_base_still_merges_down() {
     }
 }
 
-/// Not measured in the issue: these keep today's Merge Down.
+/// #18936: a base with effects, a lower Fill or a layer mask, or inside a group, merges its clipped layers too. The effects
+/// and the Fill stay live on the result, the mask is applied, and the composite does not change.
 #[test]
-fn a_base_with_a_layer_mask_or_inside_a_group_keeps_merge_down() {
-    let (mut s, _) = clip_group();
-    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-    s.execute("layer.mergeLayers", json!({})).unwrap();
-    assert_eq!(undo_label(&s), "Merge Down", "a base with a layer mask");
+fn a_styled_masked_or_grouped_base_merges_its_clipped_layers() {
+    let named = |s: &Session, name: &str| s.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.name == name).unwrap().2.id;
+    for case in ["effects and Fill", "layer mask", "in a group"] {
+        let (mut s, red) = clip_group();
+        match case {
+            "effects and Fill" => {
+                s.execute("layer.layerStyle.dropShadow", json!({"angle": 180, "distance": 8, "size": 0, "opacity": 1.0})).unwrap();
+                s.execute("layer.setProps", json!({"fill": 0.5, "blend": "Multiply"})).unwrap();
+            }
+            "layer mask" => {
+                s.execute("select.rect", json!({"x": 0, "y": 0, "width": 25, "height": 40})).unwrap();
+                s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+            }
+            _ => {
+                let layers = ["Masked", "Red", "Top"].map(|name| named(&s, name).0);
+                s.execute("layer.select", json!({"layers": layers})).unwrap();
+                s.execute("layer.groupLayers", json!({})).unwrap();
+                s.execute("layer.select", json!({"layer": red.0})).unwrap();
+            }
+        }
+        let before = flat(&s);
+        let base = s.active().unwrap().doc.layer(red).unwrap().clone();
+        let depth = s.active().unwrap().doc.path_of(red).unwrap().len();
 
-    let (mut s, red) = clip_group();
-    let masked = s.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.name == "Masked").unwrap().2.id;
-    let top = s.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.name == "Top").unwrap().2.id;
-    s.execute("layer.select", json!({"layers": [masked.0, red.0, top.0]})).unwrap();
-    s.execute("layer.groupLayers", json!({})).unwrap();
-    assert!(s.active().unwrap().doc.layer(top).unwrap().clipped, "Top is still clipped inside the group");
-    s.execute("layer.select", json!({"layer": red.0})).unwrap();
-    s.execute("layer.mergeLayers", json!({})).unwrap();
-    assert_eq!(undo_label(&s), "Merge Down", "a base inside a group");
+        s.execute("layer.mergeLayers", json!({})).unwrap();
+
+        assert_eq!(undo_label(&s), "Merge Clipping Mask", "{case}");
+        assert!(!names(&s).contains(&"Top".to_string()), "{case}: Top is merged: {:?}", names(&s));
+        let doc = &s.active().unwrap().doc;
+        let merged = doc.layer(red).unwrap();
+        assert_eq!(merged.effects, base.effects, "{case}: the effects stay live");
+        assert_eq!(merged.fill_opacity, base.fill_opacity, "{case}");
+        assert!(merged.mask.is_none(), "{case}: the mask is applied");
+        assert_eq!(doc.path_of(red).unwrap().len(), depth, "{case}: the result stays where the base was");
+        let diff = max_diff(&before, &flat(&s));
+        assert!(diff < 5e-3, "{case}: the composite changed by {diff}");
+    }
 }
 
-/// A base whose Fill, Blend If, Advanced Blending or excluded channels the merged layer could not carry keeps Merge
+/// A base whose Blend If, Advanced Blending or excluded channels the merged layer could not carry keeps Merge
 /// Down, so the composite is never changed by Merge Clipping Mask.
 #[test]
 fn a_base_with_settings_the_result_cannot_carry_keeps_merge_down() {
     type Set = fn(&mut photocraft_doc::Layer);
-    let cases: [(&str, Set); 4] = [
-        ("Fill 50 %", |l| l.fill_opacity = 0.5),
+    let cases: [(&str, Set); 3] = [
         ("Blend If", |l| l.blend_if.ranges = vec![[photocraft_doc::BlendRange { black: [0, 0], white: [128, 128] }, photocraft_doc::BlendRange::FULL]]),
         ("Blend Clipped Layers as Group off", |l| l.advanced.blend_clipped = false),
         ("an excluded channel", |l| l.excluded_channels = 1),

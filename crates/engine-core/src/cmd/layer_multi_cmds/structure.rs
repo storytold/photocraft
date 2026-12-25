@@ -464,18 +464,15 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     )
 }
 
-/// `⌘E` on `id` alone is Merge Clipping Mask: a visible pixel-bearing top-level layer with layers clipped to it. A base
-/// inside a group, with a layer or vector mask or effects, a group or an adjustment layer as the base, and a hidden base
-/// were not measured (#18481) and keep Merge Down or Merge Group. So does a base whose Fill, Blend If, Advanced Blending
-/// or excluded channels the merged layer could not carry without changing the composite (review of #18858).
+/// `⌘E` on `id` alone is Merge Clipping Mask: a visible pixel-bearing layer with layers clipped to it, at the top level or
+/// in a group, also with effects, a layer mask or a lower Fill (#18936). A base with a vector mask, and a group or an
+/// adjustment layer as the base, were not measured (#18481) and keep Merge Down or Merge Group. So does a base whose
+/// Blend If, Advanced Blending or excluded channels the merged layer could not carry without changing the composite
+/// (review of #18858). A hidden base has no such merge.
 pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
     let Some(l) = doc.layer(id) else { return false };
-    doc.path_of(id).is_some_and(|p| p.len() == 1)
-        && l.visible
-        && l.mask.is_none()
+    l.visible
         && l.vector_mask.is_none()
-        && l.effects.items.is_empty()
-        && l.fill_opacity >= 1.0
         && l.blend_if.is_default()
         && l.advanced.is_default()
         && l.excluded_channels == 0
@@ -518,22 +515,26 @@ pub(super) fn can_merge_layers(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Merge Clipping Mask: the base and the layers clipped to it become one layer with the base's id, name, place, blend mode,
-/// opacity, locks, colour label and link. Clipped pixels are blended inside the base's pixels and dropped outside it, so
-/// the composite does not change; hidden clipped layers are discarded, as Merge Layers does.
+/// Fill, opacity, effects, locks, colour label and link; its layer mask is applied. Clipped pixels are blended inside the
+/// base's pixels and dropped outside it, so the composite does not change; hidden clipped layers are discarded, as Merge
+/// Layers does.
 fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
     s.edit("Merge Clipping Mask", |doc, active| {
         let clipped = crate::clip_group::clipped_to(doc, base_id);
         let base = doc.layer(base_id).ok_or(EngineError::NoLayer(base_id))?.clone();
         let format = doc.pixel_format();
-        // The group alone, the base drawn plainly: its blend mode and opacity stay on the result.
+        // The group alone, the base drawn plainly: its blend mode, opacity, Fill and effects stay on the result.
         let mut plain = base.clone();
         plain.blend = photocraft_doc::BlendMode::Normal;
         plain.opacity = 1.0;
-        let mut solo = Document::new("merge", doc.size, format.mode, format.sample);
-        solo.icc_profile = doc.icc_profile.clone();
+        plain.fill_opacity = 1.0;
+        plain.effects = Default::default();
+        // The document's own settings (its global light among them) draw the clipped layers' effects.
+        let mut solo = doc.clone();
         let mut stack = vec![plain];
         stack.extend(clipped.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned());
         solo.layers = stack.into();
+        solo.mark_from_artboard(doc, std::iter::once(base_id).chain(clipped.iter().copied()));
         // A Background stays canvas-sized and opaque; any other layer keeps its pixels outside the canvas.
         let pixels = if doc.is_background(base_id) {
             crate::pixels::composite_layers(&solo, format, None)
@@ -544,6 +545,8 @@ fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
         merged.id = base_id;
         merged.blend = base.blend;
         merged.opacity = base.opacity;
+        merged.fill_opacity = base.fill_opacity;
+        merged.effects = base.effects;
         merged.locks = base.locks;
         merged.label = base.label;
         merged.link_group = base.link_group;
