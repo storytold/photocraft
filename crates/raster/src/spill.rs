@@ -146,8 +146,15 @@ impl Cell {
         let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let bytes = match slot {
             Some((file, extent)) => {
+                // Declared first so the meter is released after the Vec, on success or error.
+                #[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+                let mut measurement = None;
                 let mut packed = Vec::new();
-                match file.read_into(extent, &mut packed).map_err(|e| e.to_string()).and_then(|()| unpack(&packed, self.len)) {
+                #[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+                let read = file.read_into_measured(extent, &mut packed, &mut measurement);
+                #[cfg(not(all(feature = "testgen", not(target_arch = "wasm32"))))]
+                let read = file.read_into(extent, &mut packed);
+                match read.map_err(|e| e.to_string()).and_then(|()| unpack(&packed, self.len)) {
                     Ok(b) => b,
                     Err(e) => {
                         let error = format!("scratch read failed ({e}); editing and saving are blocked until the tile is readable");
@@ -214,6 +221,81 @@ thread_local! {
     /// of the tile's length, to make that allocation fail.
     static RELOAD_ALLOC_LEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
+
+/// Upper bound on the encoded scratch bytes read during one tile reload. The
+/// decoded native tile outlives this buffer and must be accounted for separately.
+pub fn packed_tile_reload_bytes(format: &photocraft_color::PixelFormat) -> Option<usize> {
+    let bytes = usize::try_from(crate::stored_tiles_bytes(1, format)).ok()?;
+    // lz4_flex's bound uses a multiplication; tile formats have a small fixed
+    // channel count, but check before calling it rather than allowing wraparound.
+    bytes.checked_mul(110)?;
+    Some(lz4_flex::block::get_maximum_output_size(bytes))
+}
+
+#[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+mod packed_measurement {
+    use std::sync::{Mutex, PoisonError};
+
+    #[derive(Default)]
+    struct Counters {
+        active: bool,
+        live: usize,
+        peak: usize,
+    }
+    static COUNTERS: Mutex<Counters> = Mutex::new(Counters { active: false, live: 0, peak: 0 });
+
+    /// One measurement for an isolated native spill fixture. The measured quantity
+    /// is the sum of simultaneous packed Vec lengths, not allocator capacity or RSS.
+    pub struct PackedReloadMeter(());
+
+    impl PackedReloadMeter {
+        pub fn start() -> Option<Self> {
+            let mut counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
+            if counters.active || counters.live != 0 {
+                return None;
+            }
+            *counters = Counters { active: true, ..Counters::default() };
+            Some(Self(()))
+        }
+
+        pub fn peak_and_live(&self) -> (usize, usize) {
+            let counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
+            (counters.peak, counters.live)
+        }
+    }
+
+    impl Drop for PackedReloadMeter {
+        fn drop(&mut self) {
+            COUNTERS.lock().unwrap_or_else(PoisonError::into_inner).active = false;
+        }
+    }
+
+    pub(crate) struct PackedReloadBytes(usize);
+
+    impl PackedReloadBytes {
+        pub(crate) fn enter(bytes: usize) -> Option<Self> {
+            let mut counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
+            if !counters.active {
+                return None;
+            }
+            counters.live += bytes;
+            counters.peak = counters.peak.max(counters.live);
+            Some(Self(bytes))
+        }
+    }
+
+    impl Drop for PackedReloadBytes {
+        fn drop(&mut self) {
+            COUNTERS.lock().unwrap_or_else(PoisonError::into_inner).live -= self.0;
+        }
+    }
+}
+
+#[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+pub(crate) use packed_measurement::PackedReloadBytes;
+#[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub use packed_measurement::PackedReloadMeter;
 
 /// Decode a tile read back from the scratch file. A buffer that can't be allocated is an error
 /// (the tile is then unreadable, like a failed read), never an abort.
@@ -1185,8 +1267,8 @@ pub fn configure_for_tests(dir: &Path, budget_bytes: usize) -> Result<(), String
 
 /// Use a volume with ample space for scratch tests. Missing folders still report unknown space.
 #[doc(hidden)]
-pub fn use_test_volume_space() {
-    M.config().query_space = |dir| dir.is_dir().then_some((32 << 30, 64 << 30));
+pub fn use_test_volume_space() -> fn(&Path) -> Option<(u64, u64)> {
+    std::mem::replace(&mut M.config().query_space, |dir| dir.is_dir().then_some((32 << 30, 64 << 30)))
 }
 
 /// Substitute a volume-space query in an isolated test process.

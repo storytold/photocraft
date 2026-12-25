@@ -541,18 +541,21 @@ fn preserve_details(mut out: Surface, src: Option<(&Surface, Option<Rect>)>, fil
     if let Some((src, canvas)) = dering_src {
         dering(&mut out, src, sx, sy, canvas);
     }
-    let (amount, radius) = match dering_src {
-        Some(_) => (PD_AMOUNT, (PD_RADIUS * sx.max(sy)) as f32),
-        None => (30.0, 0.6 * sx.max(sy) as f32),
-    };
+    let p = preserve_details_filter(sx, sy, dering_src.is_some());
     let dst = out.covered_bounds();
-    let p = crate::FilterParams::UnsharpMask { amount, radius, threshold: 0.0 };
     let area = crate::output_area(&p, dst, dst, None);
     out = crate::apply(&out, &p, area, dst, None);
     if let Some((src, canvas)) = dering_src {
         dering(&mut out, src, sx, sy, canvas);
     }
     out
+}
+
+// Share exact sharpening parameters with support admission; `has_dering_source` keeps
+// the existing source-less callers on their original amount and radius.
+fn preserve_details_filter(sx: f64, sy: f64, has_dering_source: bool) -> crate::FilterParams {
+    let (amount, radius) = if has_dering_source { (PD_AMOUNT, (PD_RADIUS * sx.max(sy)) as f32) } else { (30.0, 0.6 * sx.max(sy) as f32) };
+    crate::FilterParams::UnsharpMask { amount, radius, threshold: 0.0 }
 }
 
 /// Preserve Details' Unsharp Mask amount (%) in the measured case and radius (per unit of
@@ -898,6 +901,22 @@ fn resize_pass(s: &Surface, bounds: Rect, pass: Pass, canvas: Option<Rect>, budg
         }
     }
     out
+}
+
+/// Conservative support of stored pixels after the same passes as [`resize_surface_in_canvas`].
+/// Canvas edges affect sample reads, not the pass destination (`PassState::new`). Include
+/// Preserve Details' final sharpening halo, which can store pixels outside that destination.
+/// No pixels or file data are copied; intermediate rounding is retained for every pass.
+pub fn resize_output_bounds(source: &Surface, sx: f64, sy: f64, filter: Resample) -> Rect {
+    let mut bounds = source.covered_bounds();
+    for pass in plan(filter, sx, sy) {
+        bounds = scaled_rect(bounds, pass.sx, pass.sy);
+    }
+    if sharpens(filter, sx, sy) {
+        let params = preserve_details_filter(sx, sy, derings(source.format(), filter, sx, sy));
+        bounds = crate::output_area(&params, bounds, bounds, None);
+    }
+    bounds
 }
 
 /// [`resize_surface`] (or, with a canvas, [`resize_surface_in_canvas`]) in resumable steps, for a
