@@ -333,10 +333,23 @@ fn pick_under(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, mode: &str, auto
     picked
 }
 
+/// The Move tool's refusal while several colour channels are targeted (`multiple_color_target` lives in
+/// `canvas/strokes.rs`): sets the status text and returns true, before any pick.
+fn refused_on_several_color_channels(app: &mut PhotocraftApp) -> bool {
+    if !crate::canvas::strokes::multiple_color_target(app) {
+        return false;
+    }
+    app.ui.status = "Move and transforms on several color channels are not implemented yet".into();
+    true
+}
+
 /// A press the Artboard tool handed over at `p` and that ended without a drag, inside a board (#33046) or outside the
 /// boards (#33116): Auto-Select picks the layer there, as a click of the Move tool does. An empty spot picks nothing and
-/// keeps the layer selection.
+/// keeps the layer selection. Like the Move tool's own press, it refuses while several colour channels are targeted.
 pub(crate) fn click_handed_over(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods) {
+    if refused_on_several_color_channels(app) {
+        return;
+    }
     if app.ui.tool_options.move_auto_select == mods.cmd || crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
         return;
     }
@@ -368,9 +381,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     if !pixels_now && app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some()) {
         let _ = app.run("select.drop", json!({}));
     }
-    // PLAN: `multiple_color_target` lives in `canvas/strokes.rs`; its owner may move it.
-    if crate::canvas::strokes::multiple_color_target(app) {
-        app.ui.status = "Move and transforms on several color channels are not implemented yet".into();
+    if refused_on_several_color_channels(app) {
         return (ToolAction::Done, None);
     }
     // Auto-Select (or ⌘-click while it is off) picks the layer under the pointer first, not when

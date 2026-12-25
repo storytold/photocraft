@@ -156,6 +156,28 @@ fn a_click_outside_the_boards_selects_the_layer_there_and_the_move_tool() {
     }
 }
 
+/// A handed-over click is refused as the Move tool's own click is while several colour channels are targeted: the
+/// layer selection stays and the status says why.
+#[test]
+fn a_handed_over_click_is_refused_while_several_colour_channels_are_targeted() {
+    let (mut app, board) = board();
+    let square = square(&app, board);
+    {
+        let st = app.session.active_mut().unwrap();
+        st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Color(0);
+        st.channel_view.selected_colors = vec![0, 1];
+    }
+    assert!(crate::canvas::strokes::multiple_color_target(&app));
+    for at in [[180.0, 180.0], [700.0, 700.0]] {
+        app.ui.tool = Tool::Artboard;
+        app.ui.status.clear();
+        drag(&mut app, at, at, |_| {});
+        assert_eq!(app.session.active().unwrap().selected_layers(), [board], "{at:?}");
+        assert_ne!(app.session.active().unwrap().selected_layers(), [square], "{at:?}");
+        assert!(app.ui.status.contains("several color channels"), "{at:?}: {}", app.ui.status);
+    }
+}
+
 #[test]
 fn a_hidden_layer_is_no_content_to_press() {
     let (mut app, board) = board();
