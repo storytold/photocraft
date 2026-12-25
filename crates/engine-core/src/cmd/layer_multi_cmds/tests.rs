@@ -755,9 +755,14 @@ fn find_layers_by_name() {
     assert_eq!(doc(&s).layer(a).unwrap().name, "Sky photo");
     // #10884: Find Layers filters the Layers panel by Name and leaves the selection alone.
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
-    let r = s.execute("select.findLayers", json!({"name": " PHOTO "})).unwrap();
-    assert_eq!(r["selected"], json!([a.0, b.0]), "the matching layers, trimmed and ignoring case");
-    assert_eq!(r["layerFilter"], json!({"by": "name", "name": " PHOTO "}), "the app sets the Name text as given");
+    let r = s.execute("select.findLayers", json!({"name": "PHOTO"})).unwrap();
+    assert_eq!(r["selected"], json!([a.0, b.0]), "the matching layers, ignoring case");
+    // #27829: the spaces around the text count, as in the panel.
+    for (name, matching) in [("PHOTO ", b), (" PHOTO", a)] {
+        let r = s.execute("select.findLayers", json!({"name": name})).unwrap();
+        assert_eq!(r["selected"], json!([matching.0]), "{name:?}");
+        assert_eq!(r["layerFilter"], json!({"by": "name", "name": name}), "the app sets the Name text as given");
+    }
     assert_eq!(s.active().unwrap().selected_layers(), [a], "the selection is unchanged");
     let r = s.execute("select.findLayers", json!({"name": "nothing"})).unwrap();
     assert_eq!(r["selected"], json!([]), "no match lists nothing and is no error");
