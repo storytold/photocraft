@@ -157,6 +157,25 @@ fn an_edge_and_a_ramp_across_the_border_of_a_block_stay() {
 }
 
 #[test]
+fn an_edge_beside_the_border_of_a_block_gets_no_halo() {
+    for turned in [false, true] {
+        for edge in 86..=90 {
+            let before = surface(|x, y| [if (if turned { y } else { x }) < edge { 100.0 } else { 124.0 } / 255.0; 3]);
+            let after = run(&before);
+            let column = |s: &Surface| {
+                let line = if turned { Rect::new(100, 60, 101, 120) } else { Rect::new(60, 77, 120, 78) };
+                values(s, line, brightness)
+            };
+            for (at, (was, is)) in column(&before).iter().zip(column(&after)).enumerate() {
+                assert!((99.5..124.5).contains(&is), "edge at {edge}, turned {turned}: {was} becomes {is} at {}", at + 60);
+                let beside = (at as i32 + 60 - edge).unsigned_abs() <= 1;
+                assert!(beside || (was - is).abs() < 0.6, "edge at {edge}, turned {turned}: {was} becomes {is} at {}", at + 60);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_blocks_are_counted_from_the_corner_of_the_document() {
     let before = noisy_edge();
     let tiled = |tile: i32| apply_tiled(&before, &JPEG, AREA, AREA, None, tile, Some(AREA)).read_region(AREA);
