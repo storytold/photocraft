@@ -770,12 +770,14 @@ settings back; Done and Open save the user's changes also with Preferences › C
 off. A sidecar
 already there, whichever application wrote it, is edited in place, and is found as `IMG_0001.xmp` or
 `IMG_0001.CR2.xmp`. Only what the user changed is written; a value another program changed there since the photo was
-opened is not overwritten. A photo whose change can't be written stays in the dialog instead of opening. A save that fails is undone at once. An interrupted
+opened is not overwritten. A photo whose change can't be written stays in the dialog instead of opening. A save that fails is undone at once where it can
+be checked that the earlier version is back; otherwise it counts as interrupted. An interrupted
 earlier save is undone when the photo is next opened, but only where that save alone can have left the file as it is:
 the same file, empty or holding a start of the new bytes that is not complete XML. Otherwise the file stays as it is,
 both versions are kept, and a notice says where they are. Auto's settings are only put in a new sidecar. No sidecar is
 created beside a DNG, and none is written for a control or MCP request. Done keeps the dialog open when an edit, rating
-or label can't be saved. A file that is not verified to be the one the dialog opened is never moved to the trash.
+or label can't be saved. A file that is not the one the dialog opened when it is checked,
+just before the move, stays where it is, and nothing is written beside it.
 Done, Open and Cancel act only on the photos the dialog shows; a raw that arrives after it opened waits for the next
 dialog. Open first saves every changed raw of the filmstrip, selected or not, then opens exactly the selected ones; it is
 refused, and the dialog stays, when a save fails or a change can't be kept; with Ignore XMP Sidecars on, that includes
