@@ -53,16 +53,21 @@ claude mcp add photocraft -- photocraft-cli mcp --headless --automation-read-roo
 
 ## Security notes
 
-Stdio MCP does not open a network listener. Its client receives only the read and write roots
-explicitly granted at launch; omitting a root omits that authority. Bridge mode authenticates its
-loopback control connection with a bearer token before invoking any control method and uses the
-roots configured on the desktop process.
+Stdio MCP does not open a network listener. Outside bridge mode, `photocraft-cli mcp` requires
+both `--automation-read-root` and `--automation-write-root`, including with `--headless`.
+If either is missing, the CLI exits with status 2 before serving any requests. Folders set in
+Preferences › AI Integrations cannot supply a missing flag.
 
+With `--headless`, the session uses only the roots supplied on the command line. With the
+experimental `AI-MCP` flag, plain `mcp` can use an open window only if its agent read folder
+is within a supplied read root and its write folder is within the supplied write root.
+If the folders fall outside those roots, the session runs headless until the client restarts it.
+
+Bridge mode uses the desktop process's folders and rejects root flags on the CLI. It authenticates
+its loopback control connection with a bearer token before invoking any control method.
 The launcher's switch (off by default) opens the same loopback, token-authenticated control
 listener as `--control`, with a token the app keeps in its settings folder (`agent-control.token`,
-user-only on Unix; delete it for a new one). The folders chosen in Preferences › AI Integrations
-are the desktop process's roots, and the roots of a `mcp` headless session only when agents may
-use the app and *When PhotoCraft is closed* is set to work without a window.
+user-only on Unix; delete it for a new one).
 
 The current server does not issue scoped sessions or distinguish trusted tools from high-impact tools. Authentication proves possession of the token; it does not restrict an authenticated client to document-only access. Do not expose either transport through an untrusted broker, shell, proxy, or remote service without adding an external policy boundary.
 
