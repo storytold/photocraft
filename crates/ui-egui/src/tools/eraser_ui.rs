@@ -23,6 +23,8 @@ const HISTORY_CANVAS_MISMATCH: &str = "Erase to History is unavailable because t
 /// Alt with Erase to History on a layer its source state lacks (#17692): the same text as the missing mask layer's
 /// release alert (`canvas::strokes`).
 const HISTORY_MISSING_LAYER: &str = "Cannot erase to history because the source history state has no matching layer.";
+/// The same when the source has the group but not its mask, or lacks the filter mask (#28514).
+const HISTORY_MISSING_MASK: &str = "Cannot erase to history because the source history state has no matching mask.";
 
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
@@ -69,6 +71,7 @@ fn alert_text(message: &str) -> &str {
         }
         HISTORY_CANVAS_MISMATCH => tl!("Erase to History is unavailable because the canvas and history source have different sizes."),
         HISTORY_MISSING_LAYER => tl!("Cannot erase to history because the source history state has no matching layer."),
+        HISTORY_MISSING_MASK => tl!("Cannot erase to history because the source history state has no matching mask."),
         other => tl!(other),
     }
 }
@@ -186,31 +189,39 @@ pub(crate) fn planned_drag_tool(app: &PhotocraftApp, tool: Tool, alt: bool, conn
     Some(if tool == Tool::Eraser && app.ui.tool_options.erase_to_history != alt { Tool::HistoryBrush } else { tool })
 }
 
-/// The measured Erase to History availability on layer pixels without a selection. This does
+/// The measured Erase to History availability without a selection ([`history_unavailable`]). This does
 /// not alter the saved flag, so Undo, a same-size rotation or a DPI-only change restores it.
 pub(crate) fn history_available(app: &PhotocraftApp) -> bool {
     history_unavailable(app).is_none()
 }
 
 /// Whether the unavailable checkbox keeps its stored check mark: greyed on a layer its source lacks (#17692), hidden
-/// for a source of another canvas size (#17691), as measured.
+/// for a source of another canvas size (#17691) and for a mask its source lacks (#28514), as measured.
 pub(crate) fn history_keeps_check(app: &PhotocraftApp) -> bool {
-    history_unavailable(app) == Some(HISTORY_MISSING_LAYER)
+    crate::canvas::paint_target(app).as_str() == Some("pixels") && history_unavailable(app) == Some(HISTORY_MISSING_LAYER)
 }
 
-/// Why Erase to History is unavailable, as the alert ⌥ gets: the source has another canvas size, or it holds two or
-/// more layers but not the active one (#17692). A selection or a mask or channel target was not measured and keeps
-/// the command's own refusals.
+/// Why Erase to History is unavailable, as the alert ⌥ gets: the source has another canvas size, it holds two or
+/// more layers but not the active one (#17692), or it lacks the targeted group mask or filter mask (#28514). A
+/// selection or any other mask or channel target was not measured and keeps the command's own refusals.
 fn history_unavailable(app: &PhotocraftApp) -> Option<&'static str> {
-    use photocraft_engine::history_source::{canvas_size_mismatch, eraser_source_lacks_layer};
+    use photocraft_engine::history_source::{MissingMask, canvas_size_mismatch, eraser_source_lacks_layer, eraser_source_lacks_mask};
     let st = app.session.active()?;
-    if st.doc.selection.is_some() || crate::canvas::paint_target(app).as_str() != Some("pixels") {
+    if st.doc.selection.is_some() {
         return None;
     }
-    if canvas_size_mismatch(st) {
-        return Some(HISTORY_CANVAS_MISMATCH);
-    }
-    st.active_layer.is_some_and(|id| eraser_source_lacks_layer(st, id)).then_some(HISTORY_MISSING_LAYER)
+    let target = crate::canvas::paint_target(app);
+    let filter = match target.as_str()? {
+        "pixels" if canvas_size_mismatch(st) => return Some(HISTORY_CANVAS_MISMATCH),
+        "pixels" => return st.active_layer.is_some_and(|id| eraser_source_lacks_layer(st, id)).then_some(HISTORY_MISSING_LAYER),
+        "mask" => false,
+        "filterMask" => true,
+        _ => return None,
+    };
+    Some(match eraser_source_lacks_mask(st, st.active_layer?, filter)? {
+        MissingMask::Layer => HISTORY_MISSING_LAYER,
+        MissingMask::Mask => HISTORY_MISSING_MASK,
+    })
 }
 
 /// Whether `tool` is the Eraser in Pencil mode: it erases hard, aliased pixels through

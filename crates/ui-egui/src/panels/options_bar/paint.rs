@@ -504,6 +504,10 @@ mod eraser_history_canvas_size_tests;
 #[path = "../../eraser_history_missing_layer_tests.rs"]
 mod eraser_history_missing_layer_tests;
 
+#[cfg(test)]
+#[path = "../../eraser_history_source_lacks_group_filter_mask_tests.rs"]
+mod eraser_history_source_lacks_group_filter_mask_tests;
+
 /// Puts a command's error on the status line.
 fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {
     if let Err(e) = result {
