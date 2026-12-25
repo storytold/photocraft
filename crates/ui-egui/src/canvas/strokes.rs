@@ -879,8 +879,8 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if doc != st.doc.id {
         return None;
     }
-    // Only the Pencil (#33044) and the Eraser's Block mode (#28495): the other tools and modes keep their line.
-    if (tool == Tool::Pencil || crate::eraser_ui::block_mode(app, tool)) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+    // Only the Pencil (#33044) and the Eraser in every mode (#28495, #33103): the other tools keep their line.
+    if matches!(tool, Tool::Pencil | Tool::Eraser) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
         return None;
     }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
