@@ -271,9 +271,10 @@ pub(crate) fn targets_channel(app: &PhotocraftApp, idx: usize, kind: &str, param
 }
 
 /// Whether the command applies Brightness/Contrast `kind` with `params` about the mean luma of
-/// `target`'s pixels, as Use Legacy does on an 8-bit RGB layer of an RGB document.
+/// `target`'s pixels, as Use Legacy does on an 8-bit RGB layer of an RGB document. Without a contrast
+/// there is nothing to pivot, so such settings stay on the layer path.
 pub(crate) fn pivots_at_mean_luma(doc: &Document, target: LayerId, kind: &str, params: &Value) -> bool {
-    let legacy = params.get("legacy").and_then(Value::as_bool) == Some(true);
+    let legacy = params.get("legacy").and_then(Value::as_bool) == Some(true) && params.get("contrast").and_then(Value::as_f64).is_some_and(|c| c != 0.0);
     let Some(LayerContent::Raster(s)) = doc.layer(target).map(|l| &l.content) else { return false };
     let f = s.format();
     kind == "brightnessContrast" && legacy && doc.mode == ColorMode::Rgb && f.mode == ColorMode::Rgb && f.sample == photocraft_color::SampleType::U8

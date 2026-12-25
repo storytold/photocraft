@@ -833,7 +833,8 @@ fn reopening_legacy_brightness_contrast_restores_the_cpu_reason() {
 
 /// Legacy Brightness/Contrast on an 8-bit RGB layer pivots at the mean luma of the pixels, which the
 /// layer's fixed pivot can't draw: its preview runs the real command through the CPU proxy, with its
-/// own reason, so it matches OK (#14346). Other depths and the non-legacy curve keep the layer path.
+/// own reason, so it matches OK (#14346). 16 bit has a fixed pivot and no mean-luma reason; the
+/// non-legacy curve keeps the layer path.
 #[test]
 fn legacy_brightness_contrast_previews_through_the_command() {
     let open = |depth: SampleType, legacy: bool| {
@@ -886,10 +887,12 @@ fn legacy_brightness_contrast_previews_through_the_command() {
     let doc = app.session.active().unwrap().doc.id.0;
     assert!(!on_layer(&mut app, 0));
     assert_eq!(app.render_path.current(doc), None, "a channel target isn't a fallback");
-    for (depth, legacy) in [(SampleType::U8, false), (SampleType::U16, true)] {
-        let mut app = open(depth, legacy);
-        assert!(on_layer(&mut app, 0), "{depth:?} legacy={legacy} keeps the layer path");
-    }
+    let mut app = open(SampleType::U16, true);
+    let doc = app.session.active().unwrap().doc.id.0;
+    assert!(!on_layer(&mut app, 0), "the command's fixed pivot isn't the layer's either (#25569)");
+    let why = app.render_path.current(doc);
+    assert!(why.is_some() && why != Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")), "{why:?}");
+    assert!(on_layer(&mut open(SampleType::U8, false), 0), "the non-legacy curve keeps the layer path");
 }
 
 /// An app whose active document has a Levels adjustment layer, as the Properties panel edits it: the app and the layer.
