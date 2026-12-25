@@ -141,6 +141,9 @@ pub(crate) fn one_pixel_tip(b: &BrushSettings) -> bool {
 }
 
 const NOISE_SALT: u64 = 0x006E_6F69_7365;
+/// How far below a pixel edge a pointer may be and still count as on it, in pixels: a thousandth, well over the `f32`
+/// error of a window's pointer position (see [`pointer_on_grid`]).
+const POINTER_EDGE_SLACK: f64 = 1e-3;
 
 #[inline]
 /// Where an aliased (Pencil) dab of `diameter` pixels centred near (`x`, `y`) lands on the pixel
@@ -151,6 +154,21 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
     let n = if diameter.is_finite() { diameter.round().max(1.0) as i64 } else { 1 };
     let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { v.round() };
     (snap(x) as f32, snap(y) as f32)
+}
+
+/// The pointer at (`x`, `y`) as the point an aliased (Pencil) stroke of `diameter` pixels goes through, for
+/// [`grid_center`] and [`grid_square`]. An even size sits on a pixel corner, for the pointer always the top-left one of
+/// the pixel under it, as in the reference application: half a pixel less makes that the nearest corner everywhere
+/// inside the pixel. A whole stroke moves by the same amount, so a drag keeps the line it was drawn on.
+///
+/// A pointer within [`POINTER_EDGE_SLACK`] below a pixel edge counts as on that edge, so as in the pixel after it: at
+/// 100 % zoom a window's pointer lies on pixel edges, and its position (physical pixels over the display scale, in
+/// `f32`) can come out a little short of the edge at 125 %, 150 % or 175 %.
+pub fn pointer_on_grid(x: f64, y: f64, diameter: f32) -> (f64, f64) {
+    // Just under half, so a pointer on a pixel edge is no tie (a mirrored one would round to the other side) and one
+    // that fell short of the edge by the position's rounding error is on it.
+    let shift = if grid_center(0.0, 0.0, diameter).0 == 0.0 { 0.5 - POINTER_EDGE_SLACK } else { 0.0 };
+    (x - shift, y - shift)
 }
 
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
