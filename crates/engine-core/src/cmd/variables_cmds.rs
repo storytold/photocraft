@@ -149,13 +149,17 @@ pub(crate) fn drop_unbound(doc: &mut Document, bound: &HashSet<LayerId>) {
 }
 
 /// Drops the variables bound to the layers in `layers`, and the data set values that named them. The layer deletes
-/// (through [`drop_unbound`]) and the conversions that delete a layer's variables in the reference application
-/// (Background from Layer, Convert to Smart Object) call this inside their own edit, so Undo brings both back.
+/// (through [`drop_unbound`]) and Background from Layer call this inside their own edit, so Undo brings both back.
 pub(crate) fn drop_variables_of(doc: &mut Document, layers: &HashSet<LayerId>) {
-    if layers.is_empty() {
-        return;
+    if !layers.is_empty() {
+        drop_variables_where(doc, |d| layers.contains(&d.layer));
     }
-    let (gone, kept): (Vec<VariableDef>, Vec<VariableDef>) = std::mem::take(&mut doc.variables.defs).into_iter().partition(|d| layers.contains(&d.layer));
+}
+
+/// Drops the variables `goes` picks, and the data set values that named them. Convert to Smart Object calls this
+/// inside its own edit.
+pub(crate) fn drop_variables_where(doc: &mut Document, goes: impl Fn(&VariableDef) -> bool) {
+    let (gone, kept): (Vec<VariableDef>, Vec<VariableDef>) = std::mem::take(&mut doc.variables.defs).into_iter().partition(|d| goes(d));
     doc.variables.defs = kept;
     if gone.is_empty() {
         return;

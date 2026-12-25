@@ -5,6 +5,7 @@ use super::{
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
 };
 use photocraft_algo::transform::Interp;
+use photocraft_doc::VarKind;
 use std::collections::HashSet;
 
 /// Rounds float noise off a composed transform (scale 0.1 then 10 should be exactly 1), so
@@ -502,8 +503,9 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             layers_to_smart(doc, &l.name, children)?
         };
         let new_id = so.id;
-        // As in the reference application, the variables of the converted layers (and of the layers inside a
-        // converted group, which move into the contents too) go, with their data set values (#26715).
+        // The variables of the layers that move into the contents (several converted layers, the layers inside a
+        // converted group) go, with their data set values. One converted layer's Visibility variable follows it to
+        // the smart object; its other types, which a smart object can't have, go too (#26715).
         let mut converted = HashSet::new();
         for id in &ids {
             if let Some(l) = doc.layer(*id) {
@@ -516,8 +518,9 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         for id in &ids {
             doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
         }
-        crate::variables_cmds::drop_variables_of(doc, &converted);
-        if let [only] = ids[..] {
+        let only = if let [only] = ids[..] { Some(only) } else { None };
+        crate::variables_cmds::drop_variables_where(doc, |d| converted.contains(&d.layer) && !(only == Some(d.layer) && d.kind == VarKind::Visibility));
+        if let Some(only) = only {
             retarget_layer_refs(doc, only, new_id, source_opacity);
         }
         *active = Some(new_id);
@@ -553,7 +556,7 @@ fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bo
 }
 
 /// Points comps, variables and slices at the smart object that replaced layer `from` (Convert to
-/// Smart Object has dropped the layer's variables already, so for it only comps and slices). The
+/// Smart Object has dropped the variables a smart object can't have already). The
 /// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
 /// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
 /// object allows) instead of multiplying it in twice.
