@@ -7,6 +7,8 @@
 //! - A scrub does the same live, from the zooms before it, and a cancelled one puts them back.
 //! - A zoom rectangle fills every view with its part of the document: the same share of the width and the height.
 //!
+//! With the option off, Shift held at a press of the selected Hand's own zoom (Ctrl or Alt) does the same.
+//!
 //! A view that would pass its smallest or largest zoom stops there. Documents in hidden tabs zoom too; the windows a
 //! full-screen mode puts away do not.
 //!
@@ -42,6 +44,10 @@ mod zoom_all_windows_drag_tests;
 #[path = "zoom_all_windows_marquee_tests.rs"]
 mod zoom_all_windows_marquee_tests;
 
+#[cfg(test)]
+#[path = "zoom_all_windows_shift_tests.rs"]
+mod zoom_all_windows_shift_tests;
+
 /// The zooms from before a scrub.
 pub(crate) struct Before {
     source: f32,
@@ -49,14 +55,14 @@ pub(crate) struct Before {
 }
 
 /// Zooms every other view as `response` says the press zoomed `source`, which still has its view from before this
-/// pass. `before` keeps the zooms a running scrub started from. Does nothing unless the Zoom tool's Zoom All Windows
-/// option is on.
-pub(crate) fn follow(app: &mut PhotocraftApp, before: &mut Option<Before>, source: Source, response: &ToolHostResponse) {
+/// pass. `before` keeps the zooms a running scrub started from. Zooms nothing unless `zoom_all`: the Zoom tool's Zoom All
+/// Windows option is on, or the press chose it with Shift.
+pub(crate) fn follow(app: &mut PhotocraftApp, before: &mut Option<Before>, source: Source, response: &ToolHostResponse, zoom_all: bool) {
     end_cancelled(app, before, response);
     if response.gesture == Some(GesturePhase::Begin) {
         *before = None;
     }
-    if let Some(zoom) = response.zoom.filter(|_| app.ui.tool_options.zoom_all_windows) {
+    if let Some(zoom) = response.zoom.filter(|_| zoom_all) {
         keep_sizes_for_this_zoom(app);
         let next = response.view.map(|view| view.zoom * f64::from(app.ctx().pixels_per_point()));
         match zoom {
@@ -99,10 +105,8 @@ pub(crate) fn end_cancelled(app: &mut PhotocraftApp, before: &mut Option<Before>
 /// that still waits for its first canvas pass has no zoom yet: it opens on its fit.
 pub(super) fn other_views(app: &mut PhotocraftApp, source: Source) -> Vec<ViewKey> {
     let mut others = other_shown_views(app, source);
-    let mut tabs: Vec<ViewKey> = Vec::new();
-    if !main_canvas_hidden(app) {
-        tabs.extend(super::tabs::docked_view_keys(app).into_iter().map(|(_, key)| key));
-    }
+    // Home or an open-file card hides the docked views as another tab does.
+    let mut tabs: Vec<ViewKey> = super::tabs::docked_view_keys(app).into_iter().map(|(_, key)| key).collect();
     if !full_screen_shows_active(app) {
         tabs.extend(app.ui.document_windows.floating.iter().flat_map(|(group, _)| group.documents.iter().copied()));
     }
@@ -147,10 +151,14 @@ fn frame(app: &mut PhotocraftApp, source: Source, center: Point, size: Size, fil
         if !(zoom.is_finite() && center[0].is_finite() && center[1].is_finite()) {
             continue;
         }
-        set_zoom(app, key, ZoomScheme::PHOTOSHOP.clamp(zoom, document) as f32, false);
+        // The centre can move at an unchanged zoom, which `set_zoom` leaves alone.
         if let Some(view) = view_mut(app, key) {
+            view.clear_pending();
+            view.request_zoom_jump();
             view.center = center;
+            craft::ui::runtime::frame::request_repaint(app.ctx());
         }
+        set_zoom(app, key, ZoomScheme::PHOTOSHOP.clamp(zoom, document) as f32, false);
     }
 }
 
@@ -180,8 +188,8 @@ fn framing(view: &CanvasView, sides: [Vec2; 2], fill: bool) -> f64 {
 
 /// Gives the view `key` the `zoom`, at once or eased as a zoom step.
 fn set_zoom(app: &mut PhotocraftApp, key: ViewKey, zoom: f32, animated: bool) {
-    // A view in a hidden tab would only ease once its tab is chosen.
-    let shown = host_of(app, key).is_some();
+    // A hidden view would only ease once it is shown.
+    let shown = host_of(app, key).is_some_and(|host| host.window.is_some() || !main_canvas_hidden(app));
     let Some(view) = view_mut(app, key) else { return };
     if !(zoom.is_finite() && zoom > 0.0) || zoom == view.zoom {
         return;

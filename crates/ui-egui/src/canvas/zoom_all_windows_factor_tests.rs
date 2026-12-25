@@ -132,8 +132,13 @@ fn a_scrub_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
     let next = CanvasView::new(area, craft::behavior::kurbo::Point::new(1000.0, 750.0), CanvasView::points_per_unit(1.0 / 3.0, app.ctx().pixels_per_point()));
     let mut response = craft::ui::canvas::ToolHostResponse::default();
     (response.view, response.zoom) = (Some(next), Some(craft::ui::canvas::ViewZoom::Scrub));
-    super::follow(&mut app, &mut None, super::Source::Window(3), &response);
-    assert!((app.ui.views[0].zoom - 8.0 / 9.0).abs() < 1e-3, "x 4/3: {}", app.ui.views[0].zoom);
+    // The docked view follows behind the Home screen too, as in a hidden tab.
+    for home in [None, Some(app.session.documents().len())] {
+        app.ui.chrome.home = home;
+        app.ui.views[0].zoom = 2.0 / 3.0;
+        super::follow(&mut app, &mut None, super::Source::Window(3), &response, true);
+        assert!((app.ui.views[0].zoom - 8.0 / 9.0).abs() < 1e-3, "Home {home:?}, x 4/3: {}", app.ui.views[0].zoom);
+    }
 }
 
 #[test]
