@@ -1196,6 +1196,8 @@ mod scale_effects_layout_tests;
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
 pub mod screen_picker;
+#[cfg(test)]
+mod select_mask_targeted_mask_tests;
 pub mod select_mask_ui;
 pub mod shape_dialog;
 pub(crate) mod shape_fill_ui;
