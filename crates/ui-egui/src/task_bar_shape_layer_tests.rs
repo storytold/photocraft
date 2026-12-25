@@ -312,6 +312,33 @@ fn more_properties_points_at_the_panel_until_a_press_elsewhere() {
     assert!(h.query_by_label(CALLOUT).is_none(), "a press elsewhere closes it");
 }
 
+/// #17451: the callout does not wait for the Properties panel to come back: a tab in front of it takes the callout
+/// away, and it does not show again when the panel returns.
+#[test]
+fn more_properties_callout_does_not_return_when_the_panel_comes_back() {
+    const CALLOUT: &str = "Properties of the layer are shown";
+    let mut h: AppHarness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
+    });
+    h.state_mut().run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#ff0000"})).unwrap();
+    h.run_steps(6);
+    crate::panel_docking::show_panel(h.state_mut(), "adjustments", Some(true)).unwrap();
+    h.run_steps(6);
+    h.get_by_label("More properties").click();
+    h.run_steps(20);
+    assert!(h.query_all_by_label(CALLOUT).next().is_some(), "the callout shows");
+    crate::panel_docking::show_panel(h.state_mut(), "adjustments", Some(true)).unwrap();
+    h.run_steps(20);
+    assert!(!crate::panel_docking::is_front(h.state(), "properties"), "another tab is in front");
+    assert!(!h.state().properties_callout, "the flag ends with the panel's showing");
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
+    h.run_steps(20);
+    assert!(crate::panel_docking::is_front(h.state(), "properties"), "the panel is back");
+    assert!(h.query_all_by_label(CALLOUT).next().is_none(), "the callout does not come back with no click");
+}
+
 #[test]
 fn hide_bar_from_the_more_menu_turns_the_bar_off() {
     let (mut h, _) = harness(Tool::Move);

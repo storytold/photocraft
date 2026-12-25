@@ -321,6 +321,8 @@ impl PhotocraftApp {
         // Home shows no dock, so no Properties panel either.
         if home || !crate::panel_docking::is_front(self, "properties") {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
+            // The callout points at a panel that shows; it does not wait for the panel to come back (#17451).
+            self.properties_callout = false;
         }
         if home || !crate::blend_preview::layers_shown(self) {
             crate::blend_preview::clear(self);
