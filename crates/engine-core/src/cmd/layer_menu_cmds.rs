@@ -1123,47 +1123,46 @@ fn export_bounds(l: &Layer, canvas: Rect) -> Option<Rect> {
 }
 
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
+    layer_document_in_bands(doc, id, 0)
+}
+
+/// [`layer_document`] composited `band_rows` rows at a time (0: sized to the layer).
+fn layer_document_in_bands(doc: &Document, id: LayerId, band_rows: i32) -> Result<Document> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     // A layer drawn alone is the one the group whitening below reads; a clipping stack paints
     // other layers too, so it keeps its colours.
     let clip = clipping_stack(doc, id);
     let alone = clip.is_none().then(|| export_base(l));
     let layers = clip.unwrap_or_else(|| alone.iter().cloned().collect());
+    let mut tmp = doc.clone();
+    tmp.layers = layers.into();
+    let stack: Vec<_> = tmp.layers.iter().map(|l| l.id).collect();
+    tmp.mark_from_artboard(doc, stack);
+    tmp.selection = None;
+    // The exporter's own check sees only the finished layer: a scratch read that failed here
+    // would be blank pixels in the file, or make the layer look empty, which an export of several
+    // layers skips.
+    let scratch = crate::artboard_cmds::ScratchGuard::new(&tmp)?;
     let canvas = doc.bounds();
     // Only where the layer can draw (a clipping group: where its base draws). The whole canvas of a
     // storyboard over 2^30 px is more than one render holds: it came back empty, and the layer was
     // reported empty.
     // A Multichannel document's picture is its channels, printed as the backdrop under every layer
     // across the canvas (its Background row is left transparent): all of it is there.
-    let area = if doc.mode == ColorMode::Multichannel { canvas } else { export_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas) };
+    let area = if doc.mode == ColorMode::Multichannel { canvas } else { export_bounds(&tmp.layers[0], canvas).unwrap_or(canvas).intersect(&canvas) };
     // A layer that can't draw anything is empty whatever its bounds (a Solid Color fill with no opacity covers the
     // canvas): said so before the size check, so Export As of several layers skips it, as it did. In a clipping group
     // the clipped layers can still draw inside a base that doesn't (Blend Clipped Layers as Group off), so the group
     // is empty only when none of its layers draws.
     // A Multichannel document's channels are printed whatever its layers draw.
-    if area.is_empty() || (doc.mode != ColorMode::Multichannel && layers.iter().all(draws_nothing)) {
+    if area.is_empty() || (doc.mode != ColorMode::Multichannel && tmp.layers.iter().all(draws_nothing)) {
+        scratch.check()?;
         return Err(other(EMPTY_LAYER));
     }
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
         return Err(other(format!("the layer covers {} × {} px, more than one image can hold", area.width(), area.height())));
     }
-    let mut tmp = doc.clone();
-    tmp.layers = layers.into();
-    let stack: Vec<_> = tmp.layers.iter().map(|l| l.id).collect();
-    tmp.mark_from_artboard(doc, stack);
-    tmp.selection = None;
-    let mut buf = photocraft_compose::render(&tmp, area);
-    let w = area.width() as usize;
-    let mut b = Rect::EMPTY;
-    for (i, q) in buf.px.iter().enumerate() {
-        if q[3] > 0.0 {
-            let (x, y) = (area.x0 + (i % w) as i32, area.y0 + (i / w) as i32);
-            b = b.union(&Rect::new(x, y, x + 1, y + 1));
-        }
-    }
-    if b.is_empty() {
-        return Err(other(EMPTY_LAYER));
-    }
+    let (dx, dy) = (area.x0.saturating_neg(), area.y0.saturating_neg());
     // #14990: the area a group's children never painted is empty, and the reference application
     // stores it as 255,255,255,0 - all of it, including the pixels right against a child's edge,
     // which no rule read from the flattened pixels can tell apart from a pixel an effect reached.
@@ -1171,26 +1170,64 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     // stays: that is what keeps the fully clear outer corner of a 5 px outside stroke its black
     // (#14816). Only an RGB document at 8 bits was measured, so a grayscale or CMYK document and a
     // 16- or 32-bit depth keep the colours they have, as elsewhere in #14816.
-    if let Some(alone) = alone.as_ref().filter(|a| a.is_group())
-        && doc.mode == ColorMode::Rgb
-        && doc.depth == SampleType::U8
-    {
-        never_painted_to_white(&mut buf.px, w, area, b, alone);
-    }
+    let whiten = alone.as_ref().filter(|a| a.is_group() && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8).map(|a| painted_reach(a, area));
+    // Composited and stored a band at a time: the whole layer as floats is 16 bytes a pixel.
+    let purpose = "exporting the layer";
+    let short = |e: photocraft_raster::AllocationError| crate::allocation::error(purpose, &e.to_string());
     let fmt = doc.pixel_format();
+    let n = fmt.channels();
+    let mut surf = Surface::new(fmt);
+    let mut b = Rect::EMPTY;
+    photocraft_compose::try_render_bands(&tmp, area, band_rows, |mut band| {
+        let r = band.rect;
+        let w = r.width().max(1) as usize;
+        for (y, row) in (r.y0..r.y1).zip(band.px.chunks_exact(w)) {
+            let drawn = |q: &[f32; 4]| q[3] > 0.0;
+            if let (Some(first), Some(last)) = (row.iter().position(drawn), row.iter().rposition(drawn)) {
+                b = b.union(&Rect::new(r.x0 + first as i32, y, r.x0 + last as i32 + 1, y + 1));
+            }
+        }
+        if let Some(reach) = &whiten {
+            never_painted_to_white(&mut band.px, r, reach, purpose)?;
+        }
+        let mut raw = crate::allocation::filled(band.px.len().saturating_mul(n), 0.0f32, purpose)?;
+        let mut enc = [0.0f32; 8];
+        for (q, out) in band.px.iter().zip(raw.chunks_exact_mut(n)) {
+            photocraft_raster::from_rgba_into(&fmt, *q, &mut enc);
+            out.copy_from_slice(&enc[..n]);
+        }
+        surf.try_write_region(r.translate(dx, dy), &raw).map_err(short)
+    })
+    .map_err(|e| match e {
+        photocraft_compose::RenderBandsError::Allocation(e) => short(e),
+        photocraft_compose::RenderBandsError::Sink(e) => e,
+    })?;
+    if b.is_empty() {
+        scratch.check()?;
+        return Err(other(EMPTY_LAYER));
+    }
+    if b != area {
+        surf = cropped(&surf, b.translate(dx, dy), purpose)?;
+    }
+    scratch.check()?;
     let mut out = Document::new(l.name.clone(), photocraft_doc::Size::new(b.width(), b.height()), doc.mode, doc.depth);
     out.resolution_dpi = doc.resolution_dpi;
     out.icc_profile = doc.icc_profile.clone();
-    let mut surf = Surface::new(fmt);
-    let rows: Vec<f32> = (b.y0..b.y1)
-        .flat_map(|y| {
-            let row = (y - area.y0) as usize * w;
-            let px = &buf.px;
-            (b.x0..b.x1).flat_map(move |x| photocraft_raster::from_rgba(&fmt, px[row + (x - area.x0) as usize]))
-        })
-        .collect();
-    surf.write_region(Rect::from_xywh(0, 0, b.width(), b.height()), &rows);
     out.layers.push(Layer::new(l.name.clone(), LayerContent::Raster(surf)));
+    Ok(out)
+}
+
+/// The pixels of `surf` inside `r`, moved to the origin, a row of tiles at a time.
+fn cropped(surf: &Surface, r: Rect, purpose: &str) -> Result<Surface> {
+    let mut out = Surface::new(surf.format());
+    let mut y = r.y0;
+    while y < r.y1 {
+        let strip = Rect::new(r.x0, y, r.x1, y.saturating_add(photocraft_geom::TILE_SIZE).min(r.y1));
+        let raw = crate::allocation::read_region(surf, strip, purpose)?;
+        let to = strip.translate(r.x0.saturating_neg(), r.y0.saturating_neg());
+        out.try_write_region(to, &raw).map_err(|e| crate::allocation::error(purpose, &e.to_string()))?;
+        y = strip.y1;
+    }
     Ok(out)
 }
 
@@ -1202,11 +1239,8 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
 /// exported bounds outside every box were never painted by anything, and are stored white with a zero
 /// alpha (#14990, #14816 review). The exported group itself follows the same rule (#14968 review):
 /// a root without paint of its own adds nothing, and one with a style grows the reach like any
-/// other group. The boxes are rasterised into one bit per exported pixel before the pixels are
-/// visited (#14968 review), so a clear pixel costs one bit read instead of a scan of every box: a
-/// 4096 × 4096 group with 1000 children would otherwise ask whether ~16 million clear pixels lie in
-/// each box.
-fn never_painted_to_white(px: &mut [[f32; 4]], w: usize, area: Rect, b: Rect, group: &Layer) {
+/// other group.
+fn painted_reach(group: &Layer, area: Rect) -> Vec<Rect> {
     let mut reach: Vec<Rect> = Vec::new();
     let mut stack: Vec<&Layer> = vec![group];
     while let Some(l) = stack.pop() {
@@ -1225,11 +1259,17 @@ fn never_painted_to_white(px: &mut [[f32; 4]], w: usize, area: Rect, b: Rect, gr
         let margin = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
         reach.push(own.inflate(margin));
     }
-    // One bit per pixel of the exported bounds `b`, set where any reach box covers it. `b` is a
-    // subset of `area`, whose pixels `px` already holds, so `bw * bh` stays within that buffer.
+    reach
+}
+
+/// Whitens the clear pixels of `px`, the pixels of `b`, that no box of `reach` ([`painted_reach`])
+/// covers. The boxes are rasterised into one bit per pixel before the pixels are visited (#14968
+/// review), so a clear pixel costs one bit read instead of a scan of every box: a 4096 × 4096 group
+/// with 1000 children would otherwise ask whether ~16 million clear pixels lie in each box.
+fn never_painted_to_white(px: &mut [[f32; 4]], b: Rect, reach: &[Rect], purpose: &str) -> Result<()> {
     let (bw, bh) = (b.width() as usize, b.height() as usize);
-    let mut covered = vec![0u8; bw.saturating_mul(bh) / 8 + 1];
-    for r in &reach {
+    let mut covered = crate::allocation::filled(bw.saturating_mul(bh) / 8 + 1, 0u8, purpose)?;
+    for r in reach {
         let r = r.intersect(&b);
         if r.is_empty() {
             continue;
@@ -1251,14 +1291,14 @@ fn never_painted_to_white(px: &mut [[f32; 4]], w: usize, area: Rect, b: Rect, gr
             if covered[i / 8] & (1u8 << (i % 8)) != 0 {
                 continue;
             }
-            let (x, y) = (b.x0 + x as i32, b.y0 + y as i32);
-            let Some(q) = px.get_mut((y - area.y0) as usize * w + (x - area.x0) as usize) else { continue };
+            let Some(q) = px.get_mut(i) else { continue };
             if q[3] > 0.0 {
                 continue;
             }
             *q = [1.0, 1.0, 1.0, 0.0];
         }
     }
+    Ok(())
 }
 
 /// `l` as an export draws it at the bottom of its stack: shown, unclipped, in Normal (Pass
@@ -1474,6 +1514,8 @@ mod export_clipping_tests;
 mod global_light_background_only_tests;
 #[cfg(test)]
 mod global_light_new_document_default_tests;
+#[cfg(test)]
+mod layer_export_bands_tests;
 #[cfg(test)]
 #[path = "scale_effects_multi_select_tests.rs"]
 mod scale_effects_multi_select_tests;
