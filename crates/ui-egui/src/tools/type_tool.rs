@@ -23,6 +23,7 @@ mod editing;
 mod fonts;
 mod glyph_alternates;
 mod host;
+pub(crate) mod hyphenation_dialog;
 pub(crate) mod insertion_style;
 mod layout;
 pub(crate) mod missing_font_alert;

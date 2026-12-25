@@ -1,0 +1,127 @@
+//! The Hyphenation dialog (#29152) through its panel menu row and its control-channel fields.
+
+use photocraft_doc::LayerId;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::new_layer_ui::testing::{fields, set, top};
+use crate::tools::type_tool::text_layer;
+
+fn new_app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app
+}
+
+/// A two-paragraph type layer.
+fn text(app: &mut PhotocraftApp) -> LayerId {
+    let made = app.run("type.create", json!({"text": "First\nSecond", "x": 40, "y": 80})).unwrap();
+    LayerId(made["layer"].as_u64().unwrap())
+}
+
+/// Opens the dialog from the Paragraph panel's menu.
+fn open_dialog(app: &mut PhotocraftApp) -> DialogId {
+    let entry = crate::panels::registry::entry("paragraph").unwrap();
+    let rows = (entry.rows)(app);
+    let [PanelRow::Command(command)] = &rows[..] else { panic!("one row: Hyphenation...") };
+    let ctx = app.ctx().clone();
+    assert!((entry.run)(app, &ctx, command));
+    top(app)
+}
+
+fn ok(app: &mut PhotocraftApp, id: DialogId) {
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+}
+
+/// Each paragraph's hyphenation switch, word length and zone.
+fn stored(app: &PhotocraftApp, id: LayerId) -> Vec<(bool, f64, f64)> {
+    let t = text_layer(&app.session.active().unwrap().doc, id).unwrap();
+    let runs = t.paragraph_runs();
+    let of = |p: &ParagraphStyle| (p.hyphenate, (LIMITS[0].get)(p), (LIMITS[4].get)(p));
+    photocraft_text::layout::split_paragraphs(&t.text)
+        .into_iter()
+        .map(|p| {
+            let mut end = 0;
+            let run = runs.iter().find(|r| {
+                end += r.len;
+                p.start < end
+            });
+            of(&run.unwrap().style)
+        })
+        .collect()
+}
+
+fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+#[test]
+fn ok_sets_every_paragraph_of_the_selected_layers_in_one_step_and_leaves_mixed_values() {
+    let mut app = new_app();
+    let layers = [text(&mut app), text(&mut app)];
+    app.run("type.setStyle", json!({"layer": layers[0].0, "range": [0, 1], "hyphenateWordSize": 9})).unwrap();
+    app.run("layer.select", json!({"layer": layers[0].0, "mode": "replace"})).unwrap();
+    app.run("layer.select", json!({"layer": layers[1].0, "mode": "add"})).unwrap();
+    let (before, words) = (steps(&app), stored(&app, layers[0]).iter().map(|s| s.1).collect::<Vec<_>>());
+
+    let id = open_dialog(&mut app);
+    assert!(fields(&app, id).is_mixed("hyphenateWordSize"));
+    // A greyed value takes no input until Hyphenation is on.
+    assert!(set(&mut app, id, "hyphenationZone", json!(5)).is_err());
+    set(&mut app, id, "hyphenate", json!(true)).unwrap();
+    set(&mut app, id, "hyphenationZone", json!(5)).unwrap();
+    ok(&mut app, id);
+
+    assert_eq!(steps(&app), before + 1);
+    for layer in layers {
+        assert!(stored(&app, layer).iter().all(|&(on, _, zone)| on && zone == 60.0), "5 picas are 60 points: {:?}", stored(&app, layer));
+    }
+    assert_eq!(stored(&app, layers[0]).iter().map(|s| s.1).collect::<Vec<_>>(), words, "the mixed word length stays per paragraph");
+}
+
+#[test]
+fn an_edit_previews_and_changes_only_the_carets_paragraph() {
+    let mut app = new_app();
+    let id = text(&mut app);
+    app.ui.tool = crate::state::Tool::Type;
+    crate::type_tool::edit_active(&mut app);
+    let ed = app.ui.text_edit.as_mut().expect("the layer is edited");
+    (ed.caret, ed.anchor) = (8, 8);
+    let (before, untouched) = (steps(&app), stored(&app, id));
+
+    let shown = |app: &mut PhotocraftApp| crate::type_font_preview::display_doc(app, 0).map(|(doc, _)| (*text_layer(&doc, id).unwrap()).clone());
+    let dialog = open_dialog(&mut app);
+    set(&mut app, dialog, "hyphenate", json!(true)).unwrap();
+    let preview = shown(&mut app).expect("the canvas previews the dialog");
+    assert!(preview.paragraph_runs().last().unwrap().style.hyphenate);
+    let ctx = app.ctx().clone();
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+    assert!(shown(&mut app).is_none(), "Cancel ends the preview");
+    assert_eq!((steps(&app), stored(&app, id)), (before, untouched));
+    assert!(app.ui.text_edit.is_some(), "the edit goes on");
+
+    let dialog = open_dialog(&mut app);
+    set(&mut app, dialog, "hyphenate", json!(true)).unwrap();
+    ok(&mut app, dialog);
+    assert_eq!(stored(&app, id).iter().map(|s| s.0).collect::<Vec<_>>(), [false, true]);
+    assert!(app.ui.text_edit.is_some());
+}
+
+#[test]
+fn without_a_type_layer_it_sets_the_next_types_values() {
+    let mut app = new_app();
+    let before = steps(&app);
+    let id = open_dialog(&mut app);
+    set(&mut app, id, "hyphenate", json!(true)).unwrap();
+    set(&mut app, id, "hyphenateWordSize", json!(8)).unwrap();
+    ok(&mut app, id);
+    assert_eq!(steps(&app), before, "no history state");
+
+    let id = open_dialog(&mut app);
+    assert_eq!(fields(&app, id).number("hyphenateWordSize"), Some(8.0), "it opens on them again");
+    let ctx = app.ctx().clone();
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    let new = defaults::default_style_params(&app, &app.ui.tool_options);
+    assert_eq!((&new["hyphenate"], &new["hyphenateWordSize"]), (&Value::from(true), &json!(9.0)), "a word needs more letters than the stored length");
+}
