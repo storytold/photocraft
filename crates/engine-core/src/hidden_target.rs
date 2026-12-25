@@ -116,6 +116,9 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 /// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
 /// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    if id == "path.stroke" {
+        return path_stroke_hidden(s, params);
+    }
     if !GATED.contains(&id) {
         return None;
     }
@@ -175,6 +178,19 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         "paint.patch" if target == Target::Pixels => PATCH_HIDDEN,
         _ => HIDDEN,
     })
+}
+
+/// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), with
+/// every tool. Only that was measured: a layer hidden by its group, and a targeted mask, alpha channel
+/// or Quick Mask, keep today's behaviour, in which the tools that run their own command refuse a
+/// hidden target there and the Brush, Pencil and Eraser paint.
+fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
+    let params = crate::channel_cmds::inject_target(s, "path.stroke", params.clone());
+    if target_of(&params) != Target::Pixels {
+        return None;
+    }
+    let layer = s.active()?.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
+    (!layer.visible).then_some(HIDDEN)
 }
 
 /// Whether the Art History Brush's measured mask texts (#18337) apply to `layer`'s raster mask: an enabled mask on a
