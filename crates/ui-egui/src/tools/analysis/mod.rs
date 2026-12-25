@@ -142,12 +142,13 @@ pub struct AnalysisUi {
     pub(crate) deleted_notes: Vec<DeletedNote>,
 }
 
-/// A note deletion: the document, its notes just before and the deleted note's index.
+/// A note deletion: the document, its notes just before, the deleted note's index and the History name of the step.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DeletedNote {
     document: photocraft_doc::DocId,
     before: Vec<photocraft_doc::Note>,
     index: usize,
+    step: String,
 }
 
 /// How many note deletions are kept for their undo; older ones are forgotten.
@@ -397,14 +398,14 @@ pub(crate) fn selected_note(app: &PhotocraftApp) -> Option<usize> {
     app.ui.analysis.note_selected.filter(|&i| i < n)
 }
 
-/// Remembers that note `index` of the active document was deleted, `before` being its notes just before.
+/// Remembers that note `index` of the active document was just deleted, `before` being its notes just before.
 pub(crate) fn remember_deleted_note(app: &mut PhotocraftApp, before: Vec<photocraft_doc::Note>, index: usize) {
-    let Some(document) = app.session.active().map(|s| s.doc.id) else { return };
+    let Some((document, step)) = app.session.active().map(|s| (s.doc.id, s.history.current_label().to_owned())) else { return };
     let kept = &mut app.ui.analysis.deleted_notes;
     if kept.len() >= DELETED_NOTES_KEPT {
         kept.remove(0);
     }
-    kept.push(DeletedNote { document, before, index });
+    kept.push(DeletedNote { document, before, index, step });
 }
 
 /// The active document and its number of notes, read before a command runs.
@@ -412,16 +413,24 @@ pub(crate) fn note_count(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, 
     app.session.active().map(|s| (s.doc.id, s.doc.notes.len()))
 }
 
-/// After a command that added one note to the active document: when its notes are again as they were just before a
-/// remembered deletion, the command undid it, and the restored note is selected (#31274). Any other command leaves the
-/// selection as it is.
+/// After a command that added one note to the active document: when the step it stepped back over is a remembered
+/// deletion's (by History name) and the notes are again as they were just before it, the command undid that deletion, and
+/// the restored note is selected (#31274). Any other command, the undo of Clear All included, leaves the selection as it is.
 pub(crate) fn reselect_restored_note(app: &mut PhotocraftApp, before: Option<(photocraft_doc::DocId, usize)>) {
     let Some((document, count)) = before else { return };
     if app.ui.analysis.deleted_notes.is_empty() {
         return;
     }
-    let Some(doc) = app.session.active().map(|s| &s.doc).filter(|d| d.id == document && d.notes.len() == count.saturating_add(1)) else { return };
-    let restored = app.ui.analysis.deleted_notes.iter().rev().find(|d| d.document == document && d.before == doc.notes).map(|d| d.index);
+    let Some(state) = app.session.active().filter(|s| s.doc.id == document && s.doc.notes.len() == count.saturating_add(1)) else { return };
+    let undone = state.history.redo_label();
+    let restored = app
+        .ui
+        .analysis
+        .deleted_notes
+        .iter()
+        .rev()
+        .find(|d| d.document == document && undone == Some(d.step.as_str()) && d.before == state.doc.notes)
+        .map(|d| d.index);
     if let Some(index) = restored {
         app.ui.analysis.note_selected = Some(index);
     }

@@ -155,3 +155,24 @@ fn undoing_clear_all_selects_nothing() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!((notes(&app), app.ui.analysis.note_selected), (3, None), "as before: not measured");
 }
+
+#[test]
+fn undoing_clear_all_after_an_undone_deletion_selects_nothing() {
+    let mut app = app_with_notes();
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(note_alerts::DELETE_NOTE_PREF.into(), json!({"skip": true}));
+    });
+    // Down to one note, then the one-note state the deletion record describes.
+    note_alerts::ask_delete_note(&mut app, 2);
+    note_alerts::ask_delete_note(&mut app, 1);
+    note_alerts::ask_delete_note(&mut app, 0);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (1, Some(0)));
+    note_alerts::ask_clear_notes(&mut app);
+    let id = crate::dialogs::alerts::prompt_tagged::<NoteQuestion>(&app).expect("the alert");
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (0, None));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (1, None), "Clear All's undo selects nothing");
+}
