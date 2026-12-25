@@ -49,6 +49,14 @@ fn deliver(app: &mut PhotocraftApp) {
     }
 }
 
+/// Turns the pen to its eraser end, which stands in for the Pencil in hand.
+fn turn_to_eraser_end(app: &mut PhotocraftApp) {
+    app.stylus.feed.set(Some(crate::stylus::PenSample { eraser: true, ..Default::default() }));
+    testing::window(app, vec2(900.0, 650.0));
+    testing::shown(app);
+    assert_eq!((app.ui.tool, app.stylus.tool_before_eraser), (Tool::Eraser, Some(Tool::Pencil)));
+}
+
 /// Presses `letter` and leaves it down. Its release is a tap however many frames pass in between.
 fn press_letter(app: &mut PhotocraftApp, letter: HostKey) {
     app.session.edit_prefs(|p| p.tools.spring_loaded_timing_ms = 10_000);
@@ -110,10 +118,7 @@ fn a_tapped_letter_commits_normal_and_a_held_one_keeps_the_mode() {
 fn a_tap_from_the_pen_eraser_over_the_pencil_commits_normal() {
     let mut app = app(Item::Behind);
     open(&mut app, "image.mode.indexedColor");
-    app.stylus.feed.set(Some(crate::stylus::PenSample { eraser: true, ..Default::default() }));
-    testing::window(&mut app, vec2(900.0, 650.0));
-    testing::shown(&mut app);
-    assert_eq!((app.ui.tool, app.stylus.tool_before_eraser), (Tool::Eraser, Some(Tool::Pencil)));
+    turn_to_eraser_end(&mut app);
     press_letter(&mut app, HostKey::V);
     release_letter(&mut app, HostKey::V);
     assert_eq!(app.ui.tool, Tool::Move);
@@ -160,15 +165,20 @@ fn the_committed_normal_is_saved_as_the_last_brush() {
 
 #[test]
 fn closing_the_active_indexed_document_commits_normal() {
-    for (active, convert) in [(1, "image.mode.indexedColor"), (0, "image.mode.indexedColor"), (1, "image.mode.bitmap")] {
+    for (active, convert, eraser_end) in
+        [(1, "image.mode.indexedColor", false), (1, "image.mode.indexedColor", true), (0, "image.mode.indexedColor", false), (1, "image.mode.bitmap", false)]
+    {
         let mut app = app(Item::Clear);
         open(&mut app, convert);
         app.run("document.activate", json!({"document": active})).unwrap();
+        if eraser_end {
+            turn_to_eraser_end(&mut app);
+        }
         app.run("file.close", json!({"document": 1, "save": "discard"})).unwrap();
         assert_eq!(app.session.documents().len(), 1);
         let commits = active == 1 && convert == "image.mode.indexedColor";
         let wanted = if commits { Item::Blend(BlendMode::Normal) } else { Item::Clear };
-        assert_eq!(stored(&app, Tool::Pencil), Some(wanted), "document {active} active, {convert}");
+        assert_eq!(back_on_the_pencil(&mut app), Some(wanted), "document {active} active, {convert}, eraser end {eraser_end}");
     }
 }
 
