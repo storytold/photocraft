@@ -789,6 +789,9 @@ pub struct PresetStore {
     groups: HashMap<String, Synced>,
     /// Group files that failed to load: left on disk untouched, so a sync never writes them.
     skipped: HashSet<String>,
+    /// The groups (by name) whose file the last [`Self::sync`] could not write and never will for the same presets: over
+    /// a limit, or a file that could not be read and is left alone.
+    refused: HashSet<String>,
     /// Tip hash → file size, for every tip file the store owns.
     tips: HashMap<String, u64>,
     index: Option<IndexFile>,
@@ -925,6 +928,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         retry_wanted: false,
         groups: HashMap::new(),
         skipped: HashSet::new(),
+        refused: HashSet::new(),
         tips: HashMap::new(),
         index: None,
         actions_rev: 0,
@@ -1132,6 +1136,12 @@ impl PresetStore {
         std::mem::take(&mut self.warnings)
     }
 
+    /// Whether the group's file can't be written with the presets it has now, also not by a later command: what was
+    /// added to it since it was last saved is lost at the next start. A disk error or a full store is not that.
+    pub fn refuses_group(&self, group: &str) -> bool {
+        self.refused.contains(group)
+    }
+
     /// Total bytes of the files the store owns.
     pub fn bytes(&self) -> u64 {
         self.groups.values().map(|g| g.bytes).sum::<u64>() + self.tips.values().sum::<u64>()
@@ -1195,6 +1205,7 @@ impl PresetStore {
         // so the last saved copy is never dropped; every other change is still saved.
         let files: Vec<String> = order.iter().map(|(group, _)| group_file_name(group)).collect();
         self.retry_wanted = false;
+        self.refused.clear();
         let mut want = IndexFile::for_library(presets, files.clone());
         // Check before changing any group files, so the last readable library stays intact.
         if let Err(error) = want.encode() {
@@ -1237,6 +1248,7 @@ impl PresetStore {
                         self.warnings.push(message);
                     }
                     unsaved.insert(group);
+                    self.refused.insert(group.clone());
                     continue;
                 }
                 let retained = self.retained_presets(file, idx, presets, &unwritten);
@@ -1254,6 +1266,9 @@ impl PresetStore {
                         let is_full = e.message.starts_with(STORE_FULL);
                         full |= is_full;
                         self.retry_wanted |= e.retry && !is_full;
+                        if !e.retry {
+                            self.refused.insert(group.clone());
+                        }
                         pending = true;
                         unsaved.insert(group);
                         let message = format!("Couldn't save brush presets `{}`: {}", if group.is_empty() { "(ungrouped)" } else { group }, e.message);
@@ -1324,7 +1339,17 @@ impl PresetStore {
             let r = if empty && self.index.is_none() { Ok(()) } else { want.encode().and_then(|b| self.backend.write(INDEX_FILE, &b)) };
             match r {
                 Ok(()) => self.index = Some(want),
-                Err(e) => self.warnings.push(format!("Couldn't save the brush preset index: {e}")),
+                Err(e) => {
+                    // The old index stays on disk, and a name it lacks sorts to the end at the next start: the
+                    // revision stays pending, so the next command writes the index again (a failed encode was
+                    // refused above, so this is a disk error, which a retry may get past).
+                    pending = true;
+                    self.retry_wanted = true;
+                    let message = format!("Couldn't save the brush preset index: {e}");
+                    if self.sync_warned.insert(message.clone()) {
+                        self.warnings.push(message);
+                    }
+                }
             }
         }
         if !pending {
