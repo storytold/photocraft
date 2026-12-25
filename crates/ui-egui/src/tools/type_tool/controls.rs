@@ -24,7 +24,7 @@ use craft::ui::runtime::env::{Env, Label};
 use photocraft_raster::Surface;
 use serde_json::json;
 
-use super::editing::{cancel, commit_with, edit_home, end_if_left};
+use super::editing::{cancel, commit_with, discard_emptied, edit_home, emptied, end_if_left};
 use super::host::LayerHost;
 use super::layout::{deform, doc_point_on_line, drawn_frame, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
@@ -271,11 +271,13 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     };
     let quote_style = smart_quotes.then(|| smart_quote_style(app));
     let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
+    // Escape brings the text of an emptied layer back instead of committing (#33088).
+    let was_emptied = emptied(app);
     let out = {
         let mut host = LayerHost::new(app, id);
         let mut editor = TextEditor::new(Label::from(&*tl!("Type editor")), &mut host, Bind::bound(&mut selection))
             // A Type Mask commits on Escape whatever "Use ESC to commit" says; the options bar's Cancel still throws it away (#12070).
-            .esc_commits(mask || esc_commits)
+            .esc_commits(mask || (esc_commits && !was_emptied))
             .doc_key(TYPE_EDITOR);
         if let Some(style) = quote_style {
             editor = editor.smart_quotes(style);
@@ -319,7 +321,16 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
             if background_press {
                 app.canvas_tools.type_tool.began_with_session = true;
             }
-            commit_with(app, mods);
+            // A click outside leaves an emptied layer as Escape does (#33088).
+            if !(background_press && discard_emptied(app)) {
+                commit_with(app, mods);
+            }
+        }
+        Some(EditorEnd::Cancel) if was_emptied => {
+            // Text typed in the same pass as the Escape is committed as usual, not thrown away.
+            if !discard_emptied(app) {
+                if esc_commits { commit_with(app, mods) } else { cancel(app) }
+            }
         }
         Some(EditorEnd::Cancel) => cancel(app),
         _ => {}

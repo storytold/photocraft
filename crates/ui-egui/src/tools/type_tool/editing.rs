@@ -616,6 +616,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         projects_glyphs = false;
     }
     let Some(ed) = app.ui.text_edit.take() else { return };
+    // The key of the edit's latest step, while nothing else came after it.
+    let own_step = app.session.active().filter(|_| latest_step_matches(app, &ed.session)).and_then(|st| st.coalesce.clone());
     // An undone step still counts while it is available to redo.
     let recorded = app
         .recorded_type_edit
@@ -687,12 +689,22 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.status = error;
             app.ui.status_error = true;
         }
+    } else if let Some(key) = own_step.filter(|_| ends_an_edit && text.is_empty() && auto_named_empty(app, layer)) {
+        // #33088: the reference application names a layer kept without its text "Layer N", in the edit's own state.
+        if let Some(name) = app.session.active().map(|st| st.doc.next_layer_name("Layer")) {
+            let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "provisionalName": true, "coalesce": key}));
+        }
     } else if ends_an_edit && worked_on_layer(app, &ed) && !recorded {
         // Ending an edit of an existing layer is a step of its own even when the session changed
         // nothing (#12050), so the History list shows the edit the user just ended. The Cancel
         // button ends through `cancel`, which never runs this.
         let _ = app.run("type.edit", json!({"layer": ed.layer, "coalesce": ed.session}));
     }
+}
+
+/// Does the layer have the name the engine gives a type layer whose text was deleted?
+fn auto_named_empty(app: &PhotocraftApp, layer: LayerId) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(layer)).is_some_and(|l| l.name == photocraft_engine::type_cmds::layer_name(""))
 }
 
 /// The `type.createSelection` `operation` the mode a Type Mask was started with (#12508) asks for.
@@ -929,6 +941,49 @@ pub fn cancel(app: &mut PhotocraftApp) {
     } else {
         undo_session(app, &ed);
     }
+}
+
+/// How many History states an open edit that deleted all the text of an existing type layer has to take back to be as
+/// before the edit (#33088). `None` when the text is not gone or was not there before, or when the edit cannot be taken
+/// back alone: another change came between its states or after them, or the state before it is no longer held.
+fn emptied_steps(app: &PhotocraftApp) -> Option<usize> {
+    let ed = app.ui.text_edit.as_ref().filter(|ed| !ed.created && !ed.mask)?;
+    let st = app.session.active()?;
+    let layer = LayerId(ed.layer);
+    if !text_layer(&st.doc, layer)?.text.is_empty() {
+        return None;
+    }
+    let (_, rows) = app.recorded_type_edit.as_ref().filter(|(key, _)| *key == ed.session)?;
+    let h = &st.history;
+    let own = |i: usize| h.row_id(i).is_some_and(|id| rows.contains(&id));
+    let steps = (0..=h.past_len()).rev().take_while(|&i| own(i)).count();
+    let start = (h.past_len() + 1).checked_sub(steps + 1)?;
+    let had_text = text_layer(&*h.state(start)?, layer).is_some_and(|t| !t.text.is_empty());
+    (steps > 0 && had_text && !(0..start).any(own)).then_some(steps)
+}
+
+/// Would [`discard_emptied`] take the open edit back?
+pub(super) fn emptied(app: &PhotocraftApp) -> bool {
+    emptied_steps(app).is_some()
+}
+
+/// Ends an edit that deleted all the text of an existing layer as Escape and a click outside do in the reference
+/// application (#33088): the text and the name are as before the edit, and none of its History states stays, not even to
+/// redo. Returns false, with the edit still open, when there is nothing to take back (see [`emptied_steps`]).
+pub(super) fn discard_emptied(app: &mut PhotocraftApp) -> bool {
+    let Some(steps) = emptied_steps(app) else { return false };
+    let rows = app.recorded_type_edit.as_ref().map(|(_, rows)| rows.clone()).unwrap_or_default();
+    for _ in 0..steps {
+        // Step Backward, not Undo: with the legacy undo shortcuts a second Undo is a redo.
+        if app.run("history.stepBackward", json!({})).is_err() {
+            break;
+        }
+    }
+    if let Some(st) = app.session.active_mut() {
+        while st.history.row_id(st.history.past_len() + 1).is_some_and(|id| rows.contains(&id)) && st.history.remove_later(0) {}
+    }
+    cancel(app);
+    true
 }
 
 /// Remove only this mask's hidden worker in its owning document. An unrelated retained-layer

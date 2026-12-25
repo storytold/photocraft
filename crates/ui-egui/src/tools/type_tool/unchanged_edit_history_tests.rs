@@ -111,6 +111,69 @@ fn a_click_outside_the_text_records_one_edit_type_state() {
     ended(&app, id, &before, "click outside the text");
 }
 
+/// Deleting all the text of an existing layer (#33088): Escape and a click outside bring text, name and history back as
+/// before the edit, with every step of the edit gone; Ctrl+Enter keeps the empty layer as "Layer N" in the edit's one
+/// state, and the next text names it again.
+#[test]
+fn an_emptied_layer_comes_back_on_escape_and_a_click_outside() {
+    use egui::{Key, Modifiers};
+    let name = |app: &PhotocraftApp, id| app.session.active().unwrap().doc.layer(id).unwrap().name.clone();
+    let rows = |app: &PhotocraftApp| app.session.active().unwrap().history.row_ids().collect::<Vec<_>>();
+    for (how, styled) in [("Escape", false), ("Escape", true), ("click outside", false), ("Ctrl+Enter", false)] {
+        let (mut app, id) = app();
+        let (named, before) = (name(&app, id), rows(&app));
+        super::commit_tests::edit_active(&mut app);
+        if styled {
+            super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+        }
+        crate::canvas::testing::key(&mut app, Key::A, Modifiers::COMMAND);
+        crate::canvas::testing::key(&mut app, Key::Backspace, Modifiers::NONE);
+        assert_eq!(text_of(&app, id), "", "{how}: the text is deleted");
+        assert_eq!(rows(&app).len(), before.len() + 1 + usize::from(styled), "{how}: the style is a step of its own");
+        match how {
+            "Escape" => crate::canvas::testing::key(&mut app, Key::Escape, Modifiers::NONE),
+            "click outside" => super::mask_replace_selection_tests::click(&mut app, 380.0, 20.0, Modifiers::NONE),
+            _ => crate::canvas::testing::key(&mut app, Key::Enter, Modifiers::COMMAND),
+        }
+        assert!(app.ui.text_edit.is_none(), "{how}: the session ended");
+        if how != "Ctrl+Enter" {
+            assert_eq!((text_of(&app, id).as_str(), name(&app, id)), ("Hello", named), "{how}");
+            assert_eq!(rows(&app), before, "{how}: no state, not even one to redo");
+            continue;
+        }
+        assert_eq!((text_of(&app, id).as_str(), name(&app, id).as_str()), ("", "Layer 1"));
+        assert_eq!(rows(&app).len(), before.len() + 1);
+        assert_eq!(history(&app).last().map(String::as_str), Some("Edit Type Layer"));
+        app.run("type.edit", json!({"layer": id.0, "text": "Again"})).unwrap();
+        assert_eq!(name(&app, id), "Again");
+    }
+}
+
+/// An edit that cannot be taken back alone is committed on Escape, so nothing else is lost with it (#33088): another
+/// change came after a step of it, or the layer had no text before.
+#[test]
+fn escape_on_an_empty_layer_commits_what_it_cannot_take_back_alone() {
+    let escape = |app: &mut PhotocraftApp| crate::canvas::testing::key(app, egui::Key::Escape, egui::Modifiers::NONE);
+    let (mut app, id) = app();
+    super::commit_tests::edit_active(&mut app);
+    super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Renamed"})).unwrap();
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    let before = history(&app);
+    escape(&mut app);
+    assert!(app.ui.text_edit.is_none());
+    assert_eq!((text_of(&app, id), history(&app)), (String::new(), before), "the rename and the edit stay");
+
+    super::commit_tests::edit_active(&mut app);
+    let opened = history(&app).len();
+    app.run("type.edit", json!({"layer": id.0, "antialias": "none", "coalesce": app.ui.text_edit.as_ref().unwrap().session})).unwrap();
+    let before = history(&app);
+    assert_eq!(before.len(), opened + 1, "a setting changed in the edit");
+    escape(&mut app);
+    assert_eq!(history(&app), before, "a change to a layer that was empty before the edit stays");
+}
+
 /// The Cancel button discards the session and adds no history state.
 #[test]
 fn cancel_still_adds_no_history_state() {
