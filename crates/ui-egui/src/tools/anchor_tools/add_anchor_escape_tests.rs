@@ -148,4 +148,8 @@ fn escape_puts_the_shape_layers_path_away_and_a_click_on_its_edge_then_adds_noth
     app.sync_views();
     app.ui.tool = crate::state::Tool::AddAnchorPoint;
     assert!(shown(&app), "so does choosing another tool");
+    escape(&mut app);
+    crate::tool_memory::select(&mut app, crate::state::Tool::DirectSelection);
+    crate::tool_memory::select(&mut app, crate::state::Tool::AddAnchorPoint);
+    assert!(shown(&app), "also when both choices land before the next frame");
 }
