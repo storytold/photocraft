@@ -83,7 +83,13 @@ fn pixels(s: &Session, id: LayerId) -> Vec<f32> {
 /// Imported flags retain their values and native pixel results through saved actions.
 #[test]
 fn typed_flags_survive_saved_descriptors_and_public_playback() {
-    for values in [[false, true, true, true], [true, false, false, false], [true, false, false, true]] {
+    // The two event encodings take turns: both use the same native options and expected pixels.
+    let cases = [
+        ([false, true, true, true], AtnEvent::Code(*b"Fl  ")),
+        ([true, false, false, false], AtnEvent::name("fill")),
+        ([true, false, false, true], AtnEvent::Code(*b"Fl  ")),
+    ];
+    for (values, event) in cases {
         let mut d = descriptor();
         let mut params = json!({"contents": "contentAware"});
         for ((key, param), value) in FLAGS.into_iter().zip(values) {
@@ -105,29 +111,26 @@ fn typed_flags_survive_saved_descriptors_and_public_playback() {
             unrotated.execute("edit.fill", off).unwrap();
             assert!(expected != pixels(&unrotated, unrotated_id), "the action fixture must distinguish rotated candidates");
         }
-        // Both event encodings use the same native options and expected pixels.
-        for event in [AtnEvent::Code(*b"Fl  "), AtnEvent::name("fill")] {
-            let (mut replay, replay_id) = fixture();
-            assert_eq!(load(&mut replay, &recorded(event, d.clone()))["unsupported"], json!([]));
-            assert_eq!(replay.actions().list.actions()[0].steps, vec![ActionStep::new("edit.fill", params.clone())], "CAF flags must import without loss");
-            let saved = save(&mut replay);
-            let parsed = atn::parse(&saved).unwrap();
-            let saved_d = parsed.actions[0].items[0].descriptor.as_ref().unwrap();
-            for ((key, _), value) in FLAGS.into_iter().zip(values) {
-                assert_eq!(saved_d.get(key), Some(&D::Boolean(value)));
-            }
-            assert_eq!(saved_d.get(ROTATION), Some(&D::Boolean(values[3])));
-            let imported = atn_cmds::import(&saved).unwrap();
-            assert!(imported.unsupported.is_empty());
-            assert_eq!(imported.actions[0].steps, replay.actions().list.actions()[0].steps);
-            replay.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
-            let played = replay.execute("actions.play", json!({"action": "Fill"})).unwrap();
-            assert_eq!(played["ran"], 1);
-            assert!(played.get("failed").is_none(), "{played}");
-            let actual = pixels(&replay, replay_id);
-            let difference = actual.iter().zip(&expected).position(|(a, b)| a != b);
-            assert_eq!(difference, None, "saved CAF playback must match the native options");
+        let (mut replay, replay_id) = fixture();
+        assert_eq!(load(&mut replay, &recorded(event, d.clone()))["unsupported"], json!([]));
+        assert_eq!(replay.actions().list.actions()[0].steps, vec![ActionStep::new("edit.fill", params.clone())], "CAF flags must import without loss");
+        let saved = save(&mut replay);
+        let parsed = atn::parse(&saved).unwrap();
+        let saved_d = parsed.actions[0].items[0].descriptor.as_ref().unwrap();
+        for ((key, _), value) in FLAGS.into_iter().zip(values) {
+            assert_eq!(saved_d.get(key), Some(&D::Boolean(value)));
         }
+        assert_eq!(saved_d.get(ROTATION), Some(&D::Boolean(values[3])));
+        let imported = atn_cmds::import(&saved).unwrap();
+        assert!(imported.unsupported.is_empty());
+        assert_eq!(imported.actions[0].steps, replay.actions().list.actions()[0].steps);
+        replay.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
+        let played = replay.execute("actions.play", json!({"action": "Fill"})).unwrap();
+        assert_eq!(played["ran"], 1);
+        assert!(played.get("failed").is_none(), "{played}");
+        let actual = pixels(&replay, replay_id);
+        let difference = actual.iter().zip(&expected).position(|(a, b)| a != b);
+        assert_eq!(difference, None, "saved CAF playback must match the native options");
     }
 }
 

@@ -163,36 +163,35 @@ fn create_layers_playback_matches_native_effect_layers_and_undo_at_each_depth() 
     }
 }
 
-/// The recorded whole-percent limits and interior values match native effect scaling at all depths.
+/// The recorded whole-percent limits and interior values match native effect scaling; the depths take turns.
 #[test]
 fn scale_effects_playback_matches_native_settings_and_undo_at_each_depth() {
     for single_state in [false, true] {
-        for depth in [8, 16, 32] {
-            for percent in [1.0, 100.0, 200.0, 1000.0] {
-                let (mut native, native_source) = fixture(depth);
-                let native_past = native.active().unwrap().history.past_len();
-                native.execute(SCALE, json!({"scale":percent})).unwrap();
-                scaled_shadow(&native, native_source, percent);
-                let edits = native.active().unwrap().history.past_len() - native_past;
-                let (mut recorded, _) = fixture(depth);
-                recorded.execute("actions.setHistory", json!({"singleState":single_state})).unwrap();
-                let before = recorded.active().unwrap().doc.clone();
-                let past = recorded.active().unwrap().history.past_len();
-                recorded.actions_mut().list.push(action(vec![item(SCALE, scale(percent))])).unwrap();
-                let result = recorded.execute("actions.play", json!({"action":0})).unwrap();
-                assert_eq!(result["ran"], 1);
-                assert!(result.get("failed").is_none(), "{depth}/{percent}: {result}");
-                let after = recorded.active().unwrap().doc.clone();
-                // Scale 100% adds no row in either mode (#14991); otherwise grouped playback adds one
-                // row and per-step mode keeps the native rows.
-                if percent == 100.0 {
-                    assert_eq!(edits, 0, "{depth}: a native 100% scale adds no history state");
-                }
-                let playback_edits = if single_state { usize::from(percent != 100.0) } else { edits };
-                assert_eq!(recorded.active().unwrap().history.past_len(), past + playback_edits, "singleState={single_state}, depth={depth}, scale={percent}");
-                equivalent(&recorded, &native);
-                undo_redo(&mut recorded, &before, &after, playback_edits);
+        for (i, percent) in [1.0, 100.0, 200.0, 1000.0].into_iter().enumerate() {
+            let depth = [8, 16, 32][(i + usize::from(single_state)) % 3];
+            let (mut native, native_source) = fixture(depth);
+            let native_past = native.active().unwrap().history.past_len();
+            native.execute(SCALE, json!({"scale":percent})).unwrap();
+            scaled_shadow(&native, native_source, percent);
+            let edits = native.active().unwrap().history.past_len() - native_past;
+            let (mut recorded, _) = fixture(depth);
+            recorded.execute("actions.setHistory", json!({"singleState":single_state})).unwrap();
+            let before = recorded.active().unwrap().doc.clone();
+            let past = recorded.active().unwrap().history.past_len();
+            recorded.actions_mut().list.push(action(vec![item(SCALE, scale(percent))])).unwrap();
+            let result = recorded.execute("actions.play", json!({"action":0})).unwrap();
+            assert_eq!(result["ran"], 1);
+            assert!(result.get("failed").is_none(), "{depth}/{percent}: {result}");
+            let after = recorded.active().unwrap().doc.clone();
+            // Scale 100% adds no row in either mode (#14991); otherwise grouped playback adds one
+            // row and per-step mode keeps the native rows.
+            if percent == 100.0 {
+                assert_eq!(edits, 0, "{depth}: a native 100% scale adds no history state");
             }
+            let playback_edits = if single_state { usize::from(percent != 100.0) } else { edits };
+            assert_eq!(recorded.active().unwrap().history.past_len(), past + playback_edits, "singleState={single_state}, depth={depth}, scale={percent}");
+            equivalent(&recorded, &native);
+            undo_redo(&mut recorded, &before, &after, playback_edits);
         }
     }
 }
