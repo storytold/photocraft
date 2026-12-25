@@ -166,6 +166,33 @@ impl RasterSource for AfterRaster {
     }
 }
 
+/// The before picture: the undeveloped proxy. While it is shown the workspace reads no other picture, so each pass
+/// that asks for its revision also collects the refinement and starts the one that waits, as [`AfterRaster`] does.
+struct BeforeRaster {
+    picture: Arc<SharedPicture>,
+    detail: Arc<Mutex<DetailPreview>>,
+}
+
+impl RasterSource for BeforeRaster {
+    fn size(&self) -> PixelSize {
+        RasterSource::size(&*self.picture)
+    }
+
+    fn revision(&self) -> Revision {
+        // The refinement of the settings the after picture shows is not waiting for the view to return to it.
+        self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refresh();
+        RasterSource::revision(&*self.picture)
+    }
+
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        RasterSource::damage(&*self.picture, since)
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        RasterSource::read(&*self.picture, region, factor, out);
+    }
+}
+
 /// What [`PcRawSource::new`] is built from.
 pub(crate) struct SourceInit {
     pub(crate) proxy: Vec<[f32; 4]>,
@@ -214,7 +241,7 @@ pub(crate) struct PcRawSource {
     pub(crate) scope_transform: Arc<craft::cms::Transform>,
     pub(crate) before_histogram: RgbHistogram,
     pub(crate) detail: Arc<Mutex<DetailPreview>>,
-    before: Arc<SharedPicture>,
+    before: BeforeRaster,
     after: AfterRaster,
     /// The last develop's result; the jobs fill it before they return.
     developed: Arc<Mutex<Option<Arc<Developed>>>>,
@@ -280,9 +307,11 @@ impl PcRawSource {
         } = init;
         let size = PixelSize::new(full_size.0 as u32, full_size.1 as u32);
         // Before (Y) is the undeveloped proxy, shown through the document's display.
-        let before = SharedPicture::new(size);
-        before.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
+        let picture = SharedPicture::new(size);
+        picture.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
+        let running = detail.proxies.clone();
         let detail = Arc::new(Mutex::new(detail));
+        let before = BeforeRaster { picture, detail: detail.clone() };
         let picture = SharedPicture::new(size);
         let after = AfterRaster { picture, detail: detail.clone(), display: display.clone() };
         PcRawSource {
@@ -306,7 +335,7 @@ impl PcRawSource {
             after,
             detail,
             developed: Arc::default(),
-            running: Arc::default(),
+            running,
             issued: AtomicU64::new(0),
             asked: Mutex::new(None),
             generation: Arc::default(),
@@ -406,6 +435,10 @@ impl PcRawSource {
         };
         {
             let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // New settings, whether or not the view needs a refinement: a later zoom does not count as a change.
+            if generation == order {
+                detail.changed = web_time::Instant::now();
+            }
             if self.needs_detail(request) {
                 let visible = detail.to_document(request.visible);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
@@ -568,7 +601,7 @@ impl RawDevelopSource for PcRawSource {
     }
 
     fn before(&self) -> &dyn RasterSource {
-        &*self.before
+        &self.before
     }
 
     fn develop(&self, request: &RawPreviewRequest) -> Job<PreviewDone, String> {
