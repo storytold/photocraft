@@ -917,6 +917,9 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     let colors = crate::color_channels::stroke_target(s, p)?;
     // The Eraser's Pencil and Block modes and a stroke into single colour channels were not measured (#28550).
     brush.lab8_levels = colors.is_none() && !brush.erase && !block;
+    // One channel takes the colour's grey level (#28557); the composite and 32 bit are not part of #28564.
+    brush.native_multiply =
+        colors.is_some_and(|set| set.len() > 1) && !brush.erase && !block && s.active().is_some_and(|st| st.doc.depth != photocraft_color::SampleType::F32);
     if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
     } else if let Some(set) = colors.filter(|set| set.len() == 1)
@@ -3345,6 +3348,10 @@ mod brush_indexed_transparent_slot_tests;
 #[cfg(test)]
 #[path = "brush_bitmap_threshold_tests.rs"]
 mod brush_bitmap_threshold_tests;
+
+#[cfg(test)]
+#[path = "../pencil_native_channel_multiply_tests.rs"]
+mod pencil_native_channel_multiply_tests;
 
 #[cfg(test)]
 #[path = "../pencil_duotone_grey_tests.rs"]
