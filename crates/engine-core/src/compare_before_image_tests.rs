@@ -582,6 +582,8 @@ fn a_filter_layer_and_a_frame_stroke_end_at_the_opened_canvas() {
         vector_mask: Some(VectorMask::new(photocraft_vector::shapes::rect(50.0, 10.0, 50.0, 40.0))),
         ..Layer::new("Frame", LayerContent::Group(group))
     };
+    // The session installs the renderer of the filter layers; without it `flatten` draws the blur as nothing.
+    let _session = crate::session();
     for (what, layers, inset) in [("a blur", vec![pixels(), blur], 10), ("a frame with a stroke", vec![frame], 0)] {
         let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
         doc.layers.extend(layers);
