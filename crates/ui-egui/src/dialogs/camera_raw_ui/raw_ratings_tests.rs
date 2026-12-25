@@ -465,6 +465,23 @@ fn no_sidecar_is_written_beside_a_file_that_replaced_the_marked_one() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A second name for the marked file changes its change time (Unix), not the photo: when it stays, its rating is saved.
+#[test]
+fn a_marked_file_that_got_a_second_name_keeps_its_rating() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("linked-rated", None);
+    let ctx = app.ctx().clone();
+    app.services.trash = Some(Box::new(|_: &str| Err("synthetic refusal".to_string())));
+    std::fs::write(&raw_path, &dng).unwrap();
+    app.open_file(&raw_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "markedForDeletion": true}}})).unwrap().unwrap();
+    std::fs::hard_link(&raw_path, dir.join("second name.cr2")).unwrap();
+    let result = done(&mut app, &ctx).unwrap();
+    assert_eq!(result["notTrashed"], json!(["IMG_0100.cr2"]), "{result}");
+    assert_eq!(written.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A photo that could not be moved is saved instead: the status says both, as an error.
 #[test]
 fn done_says_what_was_saved_and_why_a_file_stayed() {

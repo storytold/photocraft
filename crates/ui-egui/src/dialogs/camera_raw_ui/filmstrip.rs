@@ -601,7 +601,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
         // What is at its path is another photograph now: this one's settings are not written beside it.
-        let result = if file_replaced(&raw) { Stored::Skipped } else { store_sidecar(app, &raw, p) };
+        let result = if another_file_there(&raw) { Stored::Skipped } else { store_sidecar(app, &raw, p) };
         match &result {
             Stored::Written(name) => saved.push(name.clone()),
             Stored::Failed => unsaved = true,
@@ -704,6 +704,13 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 /// not known to be another.
 fn file_replaced(raw: &RawOpen) -> bool {
     raw.file.is_some() && raw.path.as_deref().is_some_and(|path| super::sidecar::file_mark(path) != raw.file)
+}
+
+/// [`file_replaced`], for a save beside the file: one that was linked, or whose permissions were changed, since it was
+/// opened is not moved to the trash unchecked, but it is still the photo its settings belong to.
+fn another_file_there(raw: &RawOpen) -> bool {
+    let now = raw.path.as_deref().and_then(super::sidecar::file_mark);
+    file_replaced(raw) && !raw.file.as_ref().zip(now).is_some_and(|(opened, now)| opened.only_change_time_differs(&now))
 }
 
 /// Whether the rating or label differs from what the raw opened with, clearing included. Labels are
