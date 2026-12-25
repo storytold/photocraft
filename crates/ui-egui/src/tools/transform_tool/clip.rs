@@ -22,7 +22,7 @@ use photocraft_doc::{BlendIf, Document, FillCache, Layer, LayerContent, LayerId,
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use super::preview::{composite_image, solo_layer};
+use super::preview::{composite_image, solo_layer, unmask_groups};
 use crate::PhotocraftApp;
 use crate::transform_fx::{self, PlacedMask};
 
@@ -242,8 +242,9 @@ impl Rendered {
     /// Composited at most `max_side` on a side, in bands or reduced: a large layer never takes a
     /// full-size float copy. [`Prep::Coverage`] renders white in place of the layer's content, so
     /// the alpha is its masks' coverage: an adjustment layer's, which has no pixels of its own.
-    /// The groups it is in add their masks but not their opacity, fill or style, which the moving
-    /// layer is drawn without too and which the cache key does not follow.
+    /// The groups it is in add nothing: the moving layer is drawn without their opacity, fill and
+    /// style too, and their masks clip the composite as a whole ([`ClipSource::compose`]). The
+    /// cache key follows none of them.
     fn of(doc: &Document, id: LayerId, max_side: usize, prep: Prep) -> Option<Self> {
         let coverage = prep == Prep::Coverage;
         let layer = doc.layer(id)?;
@@ -266,6 +267,7 @@ impl Rendered {
                 }
             }
         }
+        unmask_groups(&mut solo, id);
         let l = solo.layer_mut(id)?;
         l.effects.enabled = false;
         l.opacity = 1.0;
@@ -386,6 +388,8 @@ impl StyledSource for ClipSource<'_> {
             mask.clip(&mut placed.texels, area, plan.scale);
         }
         let hiding = PlacedMask::of(self.layer, canvas, true);
+        // The masks of the groups around the clipping group stay in place as well (#27058).
+        let groups = PlacedMask::around(self.doc, self.layer.id);
         match self.clip {
             Group::Clipped { base, shape } => {
                 let mut buf = transform_fx::compose(self.doc, &work, plan, placed)?;
@@ -401,9 +405,10 @@ impl StyledSource for ClipSource<'_> {
                     let (x, y) = (x0 + (i % w) as i32, y0 + (i / w) as i32);
                     p[3] *= shape.at((f64::from(x) + 0.5) / s, (f64::from(y) + 0.5) / s)[3] * opacity;
                 }
+                transform_fx::clip_all(&groups, &mut buf, plan.scale);
                 Some(transform_fx::image(&buf))
             }
-            Group::Base { .. } => self.compose_group(work, plan, &placed, hiding.as_ref()),
+            Group::Base { .. } => self.compose_group(work, plan, &placed, hiding.as_ref(), &groups),
         }
     }
 }
@@ -411,7 +416,15 @@ impl StyledSource for ClipSource<'_> {
 impl ClipSource<'_> {
     /// The moving base (`work`, with `content` as its pixels) and the layers clipped to it,
     /// composited at `plan.scale` over `plan.shown` by the compositor that draws the document.
-    fn compose_group(&self, mut work: Layer, plan: &StylePlan, content: &StyledContent, hiding: Option<&PlacedMask>) -> Option<ColorImage> {
+    /// `hiding` and `groups` are the masks that clip the result.
+    fn compose_group(
+        &self,
+        mut work: Layer,
+        plan: &StylePlan,
+        content: &StyledContent,
+        hiding: Option<&PlacedMask>,
+        groups: &[PlacedMask],
+    ) -> Option<ColorImage> {
         let area = Rect::new(content.rect.x0, content.rect.y0, content.rect.x1, content.rect.y1);
         if content.texels.len() != area.width() as usize * area.height() as usize {
             return None;
@@ -448,11 +461,20 @@ impl ClipSource<'_> {
         group.global_light = self.doc.global_light;
         group.patterns = self.doc.patterns.clone();
         group.layers = layers.into();
-        let mut out = photocraft_compose::render(&group, shown);
+        // The base and clipped members are raster proxies. Plain groups still lay their gradient
+        // strokes over the original canvas, not the scratch document's visible rectangle.
+        let gradient_groups: Vec<_> = std::iter::once(self.layer)
+            .chain(self.clipped().map(|(layer, _)| layer))
+            .filter(|layer| photocraft_compose::group_gradient_stroke_frame(self.doc, layer).is_some())
+            .map(|layer| layer.id)
+            .collect();
+        let canvas = transform_fx::scaled_rect(self.doc.bounds(), s);
+        let mut out = photocraft_compose::render_with_proxy_group_strokes(&group, shown, &gradient_groups, canvas);
         if let Some(mask) = hiding {
             let rect = out.rect;
             mask.clip(&mut out.px, rect, s);
         }
+        transform_fx::clip_all(groups, &mut out, s);
         Some(transform_fx::image(&out))
     }
 }

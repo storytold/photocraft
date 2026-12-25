@@ -1,5 +1,5 @@
 //! Frozen scalar convolution from main 5dac5c6, used as an exact-output oracle.
-use photocraft_algo::retouch::local_blur;
+use photocraft_algo::retouch::{local_blur, local_blur3x3};
 
 #[test]
 fn matches_scalar_blur_bit_for_bit_across_layouts_edges_and_hdr() {
@@ -87,4 +87,25 @@ fn scalar_local_blur(data: &[f32], w: usize, h: usize, ch: usize, alpha: Option<
         }
     }
     out
+}
+
+/// The Blur dab has a quick loop for colour with alpha last, away from the edges of `bounds`. The
+/// same pixels with alpha first go through the general loop and must give the same bits.
+#[test]
+fn a_blur_dab_gives_the_same_bits_wherever_alpha_lies() {
+    let (w, h) = (23, 17);
+    // A clear patch in the middle, where a pixel without any opaque neighbour keeps its colour.
+    let alpha = |x: usize, y: usize| if (8..13).contains(&x) && (6..10).contains(&y) { 0.0 } else { [0.0, 1e-8, 0.25, 0.75, 1.0][(x + 3 * y) % 5] };
+    let last: Vec<f32> = (0..w * h * 4).map(|i| if i % 4 == 3 { alpha(i / 4 % w, i / 4 / w) } else { ((i * 73 + 19) % 113) as f32 / 17.0 - 2.0 }).collect();
+    let rotated = |v: &[f32]| v.chunks(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect::<Vec<_>>();
+    let first = rotated(&last);
+    for bounds in [(0, 0, w, h), (3, 2, 19, 15)] {
+        for win in [(0, 0, w, h), (3, 2, 19, 15), (5, 4, 17, 13), (5, 2, 17, 15), (3, 4, 17, 13)] {
+            let quick = local_blur3x3(&last, w, h, 4, Some(3), win, bounds);
+            let general = local_blur3x3(&first, w, h, 4, Some(0), win, bounds);
+            assert_eq!(quick.len(), (win.2 - win.0) * (win.3 - win.1) * 4);
+            let same = rotated(&quick).iter().zip(&general).all(|(a, b)| a.to_bits() == b.to_bits());
+            assert!(same, "window {win:?} in {bounds:?}");
+        }
+    }
 }

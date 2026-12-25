@@ -625,6 +625,7 @@ type.characterStyle.apply
 type.characterStyle.redefine
 type.characterStyle.clearOverride
 type.characterStyle.list
+type.characterStyle.load
 type.paragraphStyle.new
 type.paragraphStyle.duplicate
 type.paragraphStyle.delete
@@ -781,6 +782,7 @@ channel.rename
 channel.move
 channel.target
 channel.setVisible
+channel.toggleColors
 channel.options
 channel.mergeSpot
 channel.split
@@ -869,6 +871,7 @@ edit.transform.splitWarpCrosswise
 edit.transform.splitWarpHorizontally
 edit.transform.splitWarpVertically
 edit.transform.removeWarpSplit
+edit.transform.convertWarpAnchorPoint
 edit.transform.warpGrid
 layerComp.new
 layerComp.update

@@ -8,11 +8,12 @@ use std::sync::Arc;
 use craft::behavior::{EditEvent, EditEvents, GesturePhase};
 use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
 use craft::keymap::Mods;
+use craft::theme::Srgba;
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked, bind_tracked};
 use craft::ui::dialog::Alert;
 use craft::ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft::ui::primitives::textures::TextureCache;
-use craft::ui::primitives::{ContentPainterCx, FacePaint};
+use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
@@ -28,6 +29,7 @@ use serde_json::{Value, json};
 use super::{UNGROUPED, commit_keyed};
 use crate::PhotocraftApp;
 use crate::brush_preview;
+use crate::state::Tool;
 use crate::theme::Tokens;
 
 /// What a row of the brush lists is: a preset, or a group (`folder` empty) or a folder of a group.
@@ -266,7 +268,7 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             let count = counts.get(&(label, &path[..=k])).copied().unwrap_or(0);
             rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: path[..=k].to_vec() }, name.as_str(), k + 1).count(count));
         }
-        rows.push(brush_row(
+        let mut row = brush_row(
             BrushKey::preset(&p.name, nth.get(i).copied().unwrap_or(0)),
             preset_label(p).to_string(),
             path.len() + 1,
@@ -274,9 +276,19 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             parts,
             env,
             &paint_of(&p.brush),
-        ));
+        );
+        row.trailing.extend(color_chip(p));
+        rows.push(row);
     }
     rows
+}
+
+/// The chip of the foreground colour a preset stores (Include Color), at the end of its list row, and the chip's
+/// name, which the row's accessible description reads (#28238). `None` for a preset that leaves the colour alone.
+fn color_chip(p: &BrushPreset) -> Option<(IconSpec<'static>, String)> {
+    let [r, g, b, _] = p.brush.color;
+    let color = Srgba::rgb(r, g, b);
+    p.captures.color.then(|| (IconSpec::swatch(color), format!("{} {}", tl!("Color"), color.to_hex())))
 }
 
 /// The current preset's row: only while a preset of that name exists, so a deleted preset does not stay picked.
@@ -538,25 +550,54 @@ fn announce_move(app: &PhotocraftApp, reply: &Value) {
     );
 }
 
-/// Picking a preset with a tool that has no brush (#17653) makes the Brush tool current first, so
-/// the preset lands in a tool that can paint with it, as the reference application does. A tool that
+/// Picking a preset with a tool that has no brush (#17653) first makes the painting tool used last
+/// current (#28240), so the preset lands in a tool that can paint with it, as the reference
+/// application does; the Brush where there is none to return to ([`tool_for_pick`]). A tool that
 /// already has the options-bar brush chip keeps it and takes the preset as before. The switch adds no
 /// History state: it changes no document, and the pick stays the one journaled command.
 ///
 /// Two picks do not switch: one naming a preset that is not in the list, because `tools.setBrush`
-/// refuses it and promises a failed pick leaves the brush state intact, and one with no Brush slot on
-/// the toolbar - a Brush hidden in Extra Tools is not there to switch to, as in #18237. It reads
-/// `app.ui.tool` and not `tool_memory::selected`: only the panel and the picker call this, both from
-/// a click in the Brushes panel or its picker, where no spring-loaded or pen-eraser tool is held.
+/// refuses it and promises a failed pick leaves the brush state intact, and one with no slot on the
+/// toolbar for either tool. It reads `app.ui.tool` and not `tool_memory::selected`: only the panel and
+/// the picker call this, both from a click in the Brushes panel or its picker, where no spring-loaded
+/// or pen-eraser tool is held.
 fn brush_tool_for_pick(app: &mut PhotocraftApp, name: &str) {
-    if crate::paint_mouse::has_brush_picker(app.ui.tool)
-        || !app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name))
-        || !app.session.prefs().toolbar.layout().toolbar.iter().flatten().any(|n| n == "Brush")
-    {
+    if crate::paint_mouse::has_brush_picker(app.ui.tool) || !app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
         return;
     }
-    crate::tool_memory::select(app, crate::state::Tool::Brush);
+    let Some(tool) = tool_for_pick(app) else { return };
+    crate::tool_memory::select(app, tool);
     crate::paint_mouse::sync_tool_brush(app);
+}
+
+/// The tool a preset picked without a brush tool goes to: the painting tool used last, which still owns
+/// the live brush (`UiState::brush_tool`, the Brush until another is used), else the Brush. None when
+/// neither has a slot: a tool hidden in Extra Tools is not there to switch to, as in #18237.
+///
+/// The healing brushes, Remove, Background Eraser, Color Replacement, Adjustment Brush and the
+/// selection brushes own a brush too, but the reference was not measured after them: the Brush, as before.
+fn tool_for_pick(app: &PhotocraftApp) -> Option<Tool> {
+    let last = Some(app.ui.brush_tool).filter(|tool| {
+        matches!(
+            tool,
+            Tool::Pencil
+                | Tool::MixerBrush
+                | Tool::Eraser
+                | Tool::CloneStamp
+                | Tool::PatternStamp
+                | Tool::HistoryBrush
+                | Tool::ArtHistoryBrush
+                | Tool::Blur
+                | Tool::Sharpen
+                | Tool::Smudge
+                | Tool::Dodge
+                | Tool::Burn
+                | Tool::Sponge
+        )
+    });
+    let toolbar = app.session.prefs().toolbar.layout().toolbar;
+    let shown = |tool: &Tool| toolbar.iter().flatten().any(|name| Tool::from_name(name) == Some(*tool));
+    last.into_iter().chain([Tool::Brush]).find(shown)
 }
 
 /// `tools.setBrush`'s params picking the `nth` preset called `name`; the occurrence only for a later one of a name.
@@ -788,3 +829,6 @@ mod brushes_size_curve_tests;
 #[cfg(test)]
 #[path = "brushes_size_disabled_tests.rs"]
 mod brushes_size_disabled_tests;
+#[cfg(test)]
+#[path = "color_chip_tests.rs"]
+mod color_chip_tests;

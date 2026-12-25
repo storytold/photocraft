@@ -302,6 +302,43 @@ impl Headless {
         self.saved_source_of(requested).is_some_and(|target| target == source)
     }
 
+    /// `requested` was just written from document `saver`, a copy or not, and is the file `written`. Any other open
+    /// document that was that file loses its path and reads as unsaved, as in the desktop app, so its next save
+    /// without a path is refused instead of writing over the new file (#27260).
+    fn detach_others_from_file(&mut self, requested: &str, written: Option<&Path>, saver: u64) {
+        let on_disk = |path: &str| match &self.filesystem {
+            Filesystem::Denied => None,
+            Filesystem::TrustedLocal => Some(PathBuf::from(path)),
+            Filesystem::Workspace(workspace) => workspace.write_location(path),
+        };
+        let target = on_disk(requested);
+        let others: Vec<_> = self
+            .session
+            .documents()
+            .iter()
+            .filter(|d| {
+                d.doc.id.0 != saver
+                    && ((written.is_some() && self.sources.get(&d.doc.id.0).map(PathBuf::as_path) == written)
+                        // The path as well: `file.open` records no source, and a link the write replaced names the new
+                        // file, not the one the document was read from.
+                        || d.path.as_deref().and_then(on_disk).zip(target.as_ref()).is_some_and(|(path, target)| file_cmds::same_file(path, target)))
+            })
+            .map(|d| d.doc.id)
+            .collect();
+        for id in others {
+            // A source that was not replaced (the file behind a replaced link) stays: a lossy export must not overwrite it.
+            if self.sources.get(&id.0).map(PathBuf::as_path) == written {
+                self.sources.remove(&id.0);
+            }
+            // Not through `on_doc`: switching documents would end the saver's Find and Replace round.
+            if let Some(d) = self.session.document_mut(id) {
+                d.path = None;
+                // No revision ever equals this, so the document reads as unsaved until it is saved again.
+                d.saved_revision = u64::MAX;
+            }
+        }
+    }
+
     /// The index of the open document read from `source`, if one is open.
     fn open_index_of(&self, source: &Path) -> Option<usize> {
         self.session.documents().iter().position(|d| self.sources.get(&d.doc.id.0).is_some_and(|s| s == source))
@@ -532,12 +569,9 @@ impl Headless {
             }
         };
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&doc));
-        // Copy or not, another document that was read from the file just replaced no longer is
-        // that file: opening it reads what was written.
+        // Copy or not, another document that was that file no longer is: opening it reads what was written.
         let written = self.saved_source_of(target_text);
-        if let Some(written) = &written {
-            self.sources.retain(|id, other| *id == doc.id.0 || other != written);
-        }
+        self.detach_others_from_file(target_text, written.as_deref(), doc.id.0);
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,

@@ -22,7 +22,7 @@ pub(crate) mod dialogs;
 mod dispatch;
 mod options;
 
-pub(crate) use arrange::{document_area_laid_out, document_is_floating};
+pub(crate) use arrange::{BeforeActivation, document_area_laid_out, document_is_floating, limit_activated_tab};
 pub(crate) use dialogs::{DATA_SETS, nest_artboard_export_options, nest_data_sets_compatibility, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
@@ -234,8 +234,13 @@ impl ViewOptions {
         // `ui.set` can store any string; only the dialog's 0.1–10 range is drawn.
         if self.pixel_aspect_correction && r.is_finite() { r.clamp(0.1, 10.0) } else { 1.0 }
     }
-    /// Photoshop's full screen modes show no scroll bars.
+    /// Whether the screen mode shows the canvas's scroll bars: only Standard Screen Mode does (#31565).
     pub fn shows_scrollbars(&self) -> bool {
+        self.screen_mode.tabs_visible()
+    }
+    /// Whether the screen mode shows the documents' status bar, where Window › Status Bar has it on: only Standard
+    /// Screen Mode does (#31565).
+    pub fn shows_status_bar(&self) -> bool {
         self.screen_mode.tabs_visible()
     }
 }
@@ -298,11 +303,26 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the contextual task bars, which the canvas body draws, hide with the shell: the user hid the editor's
-/// chrome with Tab in Standard Screen Mode (#16841) or only the dock with Shift+Tab (#19903). The shell keeps that
-/// state, hides its own bars by it, and hides the panel dock and its toolbar through `ShellCx`.
+/// chrome with Tab in Standard Screen Mode (#16841) or only the dock with Shift+Tab (#19903), or Full Screen Mode
+/// shows the canvas alone (#31620). The shell keeps that state, hides its own bars by it, and hides the panel dock and its
+/// toolbar through `ShellCx`.
 pub(crate) fn chrome_hiding(app: &crate::PhotocraftApp) -> bool {
     let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
-    chrome.chrome_hidden || chrome.panels_hidden
+    chrome.chrome_hidden || chrome.panels_hidden || full_screen_hiding(app)
+}
+
+/// Whether Full Screen Mode hides the bars: it does until Tab shows them. A panel revealed at a window edge, or the
+/// dock alone with Shift+Tab, does not bring them back.
+fn full_screen_hiding(app: &crate::PhotocraftApp) -> bool {
+    app.ui.view.screen_mode == craft::ui::shell::ScreenMode::FullScreen && !app.full_screen_bars
+}
+
+/// Whether Tab shows the bars and panels in a body-only window. The toolbar's dock shows there by Tab or by its edge's
+/// reveal, and Shift+Tab leaves it alone.
+pub(crate) fn tab_shows_bars(shell: &craft::ui::runtime::env::ShellCx) -> bool {
+    use craft::ui::contract::PaneEdge;
+    use craft::ui::runtime::env::{BodyMode, RevealEdge};
+    shell.body_mode() == BodyMode::Only && shell.dock_visible(PaneEdge::Start) && !shell.edge_revealed(RevealEdge::Start)
 }
 
 /// [`chrome_hiding`] while drawing in `ui`: the shell publishes its stored state after the body, so a bar drawn in
@@ -310,7 +330,7 @@ pub(crate) fn chrome_hiding(app: &crate::PhotocraftApp) -> bool {
 pub(crate) fn chrome_hiding_in(app: &crate::PhotocraftApp, ui: &egui::Ui) -> bool {
     use craft::ui::runtime::env::{Env, ShellEntry};
     let shell = Env::of(ui).get::<ShellEntry>().0;
-    shell.map_or_else(|| chrome_hiding(app), |shell| shell.chrome_hidden() || shell.panels_hidden())
+    shell.map_or_else(|| chrome_hiding(app), |shell| shell.chrome_hidden() || shell.panels_hidden() || full_screen_hiding(app))
 }
 
 /// The saved and command names of the screen modes, in [`ScreenMode`]'s cycle order.
@@ -359,8 +379,8 @@ pub(crate) const FACTORY_PIXEL_ASPECTS: [(&str, f32); 8] = [
     ("d1DvNtscWidescreen", 1.21),
     ("hdv1080", 1.33),
     ("d1DvPalWidescreen", 1.46),
-    ("dvcproHd1080", 1.5),
     ("anamorphic2To1", 2.0),
+    ("dvcproHd1080", 1.5),
 ];
 
 /// Whether `id` is a factory pixel aspect ratio's id.
@@ -395,6 +415,10 @@ mod save_a_copy_name_tests;
 #[cfg(test)]
 #[path = "view_cmds/arrange_enabled_tests.rs"]
 mod arrange_enabled_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_float_keeps_panes_tests.rs"]
+mod arrange_float_keeps_panes_tests;
 
 #[cfg(test)]
 #[path = "view_cmds/arrange_match_rotation_enabled_tests.rs"]

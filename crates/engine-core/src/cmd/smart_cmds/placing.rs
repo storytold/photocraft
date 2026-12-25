@@ -261,6 +261,12 @@ pub(super) fn shift_layer(l: &mut Layer, dx: i32, dy: i32) {
     if let Some(fc) = &mut l.fill_cache {
         fc.surface = mv(&fc.surface);
     }
+    // A generative layer moves whole, so picking another variation shows it in the same place.
+    if let Some(g) = &mut l.generative {
+        for v in &mut Arc::make_mut(g).variations {
+            *v = mv(v);
+        }
+    }
     match &mut l.content {
         LayerContent::Raster(s) => *s = mv(s),
         LayerContent::Text(t) => {

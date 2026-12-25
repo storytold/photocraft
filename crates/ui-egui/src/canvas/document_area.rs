@@ -66,6 +66,10 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }
+    if shows_empty_workspace(app) {
+        // No canvas to register: Tab still hides the panels, as over a document (#27196).
+        craft::ui::runtime::focus::host_empty_canvas(ctx);
+    }
     crate::gradient_ui::live_overlay::prune_shared_selections(app);
     retain_gpu_documents(app);
     publish_shown(app);
@@ -85,6 +89,12 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::crop_ui::each_pass(app);
 }
 
+/// Whether the document area is the empty workspace: no document open, opening or waiting on its open
+/// prompt, and not the Home screen.
+fn shows_empty_workspace(app: &mut PhotocraftApp) -> bool {
+    app.session.documents().is_empty() && app.jobs.opens.is_empty() && !crate::open_prompt::waiting(app) && !app.home_screen_up()
+}
+
 /// Where each pane of Window › Arrange's n-up or Tile arrangement is in `rect`, with the document it shows: pane `i` is
 /// docked group `i` of `app.ui.document_windows`, showing that group's shown document, in the rect `SplitViews`
 /// places it in with the dividers at `app.ui.split_at`. `None` with no arrangement or fewer than two docked groups:
@@ -101,12 +111,7 @@ pub(crate) fn pane_views(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(ViewKey
 /// [`pane_views`] with the docked group each pane shows: `(group, view, document, rect)`.
 fn arranged_groups(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usize, ViewKey, usize, Rect)>> {
     let windows = &app.ui.document_windows;
-    let layout = windows.arrangement?;
-    let count = windows.docked.len();
-    if count < 2 {
-        return None;
-    }
-    let panes = app.ui.split_at.placed(layout, count, rect, crate::direction::is_rtl());
+    let panes = app.ui.split_at.window_panes(windows, rect, crate::direction::is_rtl())?;
     Some(
         windows
             .docked
@@ -159,12 +164,13 @@ pub(crate) fn arranged_view_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec
     Some(panes.into_iter().map(|(key, d, cell)| (CanvasHost { view: key.view, ..CanvasHost::main(d) }, d, cell)).collect())
 }
 
-/// The heights of a pane's tab bar (a tab's, or a title's with Large Tabs on) and of its status bar.
+/// The heights of a pane's tab bar (a tab's, or a title's with Large Tabs on) and of its status bar, 0 in the screen
+/// modes that show none.
 fn pane_bar_heights(app: &PhotocraftApp) -> (f32, f32) {
     StyleCx::with_root(app.ctx(), |cx| {
         let size = &cx.tokens.size.bar;
         let tabs = if crate::prefs_ui::large_tabs(app) { size.title } else { size.tab };
-        (tabs, size.status)
+        (tabs, if app.ui.view.shows_status_bar() { size.status } else { 0.0 })
     })
 }
 
@@ -372,7 +378,9 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let panes: Vec<(ViewKey, usize, Rect)> = groups.iter().map(|&(_, key, d, pane)| (key, d, pane)).collect();
     let heights = pane_bar_heights(app);
     let count = app.ui.document_windows.docked.len();
-    let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key)).unwrap_or(0);
+    let columns = app.ui.document_windows.columns().to_vec();
+    // `None` while the active document floats: then no pane is the active one, and a press on any of them activates it.
+    let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key));
     let shown: Vec<Option<ViewKey>> = app.ui.document_windows.docked.iter().map(|group| group.shown).collect();
     // The panes are laid out from the dividers as this pass starts; an edit of them lands after the pass.
     let mut at = app.ui.split_at.clone();
@@ -382,7 +390,9 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let plain_eyedropper = sampling::plain_eyedropper(app, ui.ctx());
     let pane_press = if eyedropper { PanePress::Interact } else { PanePress::Select };
     let mut sampled = None;
-    let out = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).active(active_pane).pane_press(pane_press).show(ui, |ui, _| {
+    let views = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).columns(columns);
+    let views = views.active(active_pane.unwrap_or(0)).active_elsewhere(active_pane.is_none());
+    let out = views.pane_press(pane_press).show(ui, |ui, _| {
         for &(key, d, pane) in &panes {
             let Some(view) = view_of(app, key) else { continue };
             let canvas = PaneLayout::new(pane, heights).canvas;
@@ -451,8 +461,16 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
 }
 
 #[cfg(test)]
+#[path = "arrange_closed_pane_tests.rs"]
+mod arrange_closed_pane_tests;
+
+#[cfg(test)]
 #[path = "arrange_keeps_zoom_tests.rs"]
 mod arrange_keeps_zoom_tests;
+
+#[cfg(test)]
+#[path = "document_tab_consolidate_enabled_tests.rs"]
+mod document_tab_consolidate_enabled_tests;
 
 #[cfg(test)]
 #[path = "status_bar_in_document_area_tests.rs"]
@@ -477,3 +495,7 @@ mod eyedropper_inactive_document_tests;
 #[cfg(test)]
 #[path = "eyedropper_views_tests.rs"]
 mod eyedropper_views_tests;
+
+#[cfg(test)]
+#[path = "tab_without_document_tests.rs"]
+mod tab_without_document_tests;

@@ -177,6 +177,8 @@ pub struct EditState {
     pub find_start: Option<LayerId>,
     /// Multi-selection a Find Next narrowed to its match layer, put back when the search ends.
     pub find_selection: Option<FindSelection>,
+    /// Color Balance Preserve Luminosity last changed in layer Properties or a confirmed image adjustment.
+    pub color_balance_preserve_luminosity: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -434,6 +436,11 @@ fn procedural(name: &str, w: u32, h: u32, f: impl Fn(u32, u32) -> [f32; 3]) -> P
 
 /// Built-in patterns: generated procedurally here (our own, CC0), so the library is never empty.
 pub fn builtin() -> Vec<Pattern> {
+    static BUILTIN: std::sync::OnceLock<Vec<Pattern>> = std::sync::OnceLock::new();
+    BUILTIN.get_or_init(build_builtin).clone()
+}
+
+fn build_builtin() -> Vec<Pattern> {
     let g = |v: f32| [v, v, v];
     vec![
         procedural("Checkerboard", 16, 16, |x, y| g(if (x / 8 + y / 8) % 2 == 0 { 0.8 } else { 1.0 })),

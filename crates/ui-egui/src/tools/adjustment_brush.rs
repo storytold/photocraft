@@ -3,8 +3,8 @@
 //! the stroke, or paints into the mask of the active adjustment layer of that kind. The stroke
 //! shows as the painting tools' trail while it is drawn and is applied on release.
 
-use craft::behavior::IconId;
 use craft::behavior::kurbo::{Point, Rect};
+use craft::behavior::{IconId, Mixed};
 use craft::imaging::ui::select::SelectWords;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::canvas::ToolContext;
@@ -13,7 +13,7 @@ use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
 use craft::ui::display::Divider;
 use craft::ui::pickers::Select;
-use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT};
+use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT, NO_MASK_ERROR};
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
 use serde_json::json;
 
@@ -35,14 +35,17 @@ pub fn kind(app: &PhotocraftApp) -> &'static str {
     }
 }
 
-/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443).
+/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443, in Lab #28455).
 fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
     use photocraft_doc::{ColorMode, SampleType};
 
     let st = app.session.active()?;
     let (mode, depth) = (st.doc.mode, st.doc.depth);
     let stored = stored_kind(app);
-    let measured = matches!((stored, mode, depth), ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32));
+    let measured = matches!(
+        (stored, mode, depth),
+        ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32) | ("colorVibrance", ColorMode::Lab, _)
+    );
     (measured && !ab::enabled_in(stored, mode, depth)).then_some(stored)
 }
 
@@ -59,6 +62,31 @@ pub fn follow_active_layer(app: &mut PhotocraftApp) {
     if let Some(k) = ab::active_kind(&app.session).filter(|k| *k != "light" || ab::offered_now(&app.session, k)) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }
+}
+
+/// Whether a stroke now paints into the active adjustment layer's mask with that mask's own swatches as the current
+/// pair, so the foreground colour is what it paints (#31172). Quick Mask and an alpha channel bring other swatches.
+fn paints_with_foreground(app: &PhotocraftApp) -> bool {
+    let tools = &app.session.tools;
+    tools.mask_targeted && !tools.alpha_swatches && !tools.quick_mask_on && ab::paints_active(&app.session, kind(app))
+}
+
+/// Whether the tool subtracts: on an existing layer's mask Subtract and a black foreground are the same state (#31172),
+/// so X switches it too; elsewhere it is the button's own. A grey or coloured foreground doesn't subtract (not measured).
+pub fn subtracts(app: &PhotocraftApp) -> bool {
+    if paints_with_foreground(app) {
+        let [r, g, b, _] = app.session.tools.foreground;
+        return r <= 0.0 && g <= 0.0 && b <= 0.0;
+    }
+    app.ui.tool_options.adjustment_brush_subtract
+}
+
+/// Whether a stroke now paints a grey or a colour into the mask: neither Subtract's black nor Add's white. The options
+/// bar then picks neither, so a click on either sets its colours (#31172).
+fn paints_neither(app: &PhotocraftApp) -> bool {
+    let [r, g, b, _] = app.session.tools.foreground;
+    let white = r >= 1.0 && g >= 1.0 && b >= 1.0;
+    paints_with_foreground(app) && !subtracts(app) && !white
 }
 
 /// Subtract (black over white) or Add (white over black): the mode and the colours the stroke
@@ -86,6 +114,18 @@ pub fn press_refused(app: &mut PhotocraftApp) -> bool {
         let _ = crate::dialogs::alerts::alert(app, indexed_alert());
     }
     indexed
+}
+
+/// A press that would paint the mask of a hidden adjustment layer: an alert that says so, and no stroke (#31672).
+pub fn hidden_refused(app: &mut PhotocraftApp) -> bool {
+    follow_active_layer(app);
+    // `finish_stroke` has its own alert for an entry the document can't take.
+    if unavailable_kind(app).is_some() || ab::hidden_refusal(&app.session, kind(app)).is_none() {
+        return false;
+    }
+    let message = crate::i18n::fmt(tl!(crate::brush_refusal::HIDDEN), &[("tool", tl!("adjustment brush"))]);
+    let _ = crate::dialogs::alerts::alert(app, message);
+    true
 }
 
 /// Whether a press of `tool` is a "Choose an object" click or drag (#17619, #17620): the Adjustment
@@ -180,9 +220,14 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
     let choose = app.ui.tool_options.adjustment_brush_choose_object;
     let mut p = json!({
         "kind": kind(app),
-        "subtract": app.ui.tool_options.adjustment_brush_subtract,
         "zoom": app.point_zoom(),
     });
+    if !choose && paints_with_foreground(app) {
+        let [r, g, b, _] = app.session.tools.foreground;
+        p["color"] = json!([r, g, b]);
+    } else {
+        p["subtract"] = json!(subtracts(app));
+    }
     let rect = choose.then(|| choose_rect(points)).flatten();
     if let Some(r) = rect {
         // "Choose an object" drag (#17620): the object inside the rectangle, by the engine's `rect`
@@ -221,6 +266,10 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         }
         Err(e) if e.contains(INDEXED_ALERT) => {
             let _ = crate::dialogs::alerts::alert(app, indexed_alert());
+        }
+        Err(e) if e.contains(NO_MASK_ERROR) => {
+            app.ui.status = tl!("The active adjustment layer has no layer mask to paint on. Add a layer mask first.").into();
+            app.ui.status_error = true;
         }
         Err(e) => {
             app.ui.status = e;
@@ -340,10 +389,9 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
         Entry::new(true, tl!("Subtract from mask areas to remove adjustment from areas of the image").to_owned()).icon(IconId::new("minus")),
         Entry::new(false, tl!("Add to mask areas to apply adjustment to more of the image").to_owned()).icon(IconId::new("plus")),
     ];
-    let subtract = app.ui.tool_options.adjustment_brush_subtract;
-    if let Some(next) = Segmented::new(tl!("Mask mode").to_owned(), Bind::given(subtract), &modes).show(ui).value().copied()
-        && next != subtract
-    {
+    let held = if paints_neither(app) { Mixed::Mixed } else { Mixed::Same(subtracts(app)) };
+    // The row writes only the pick of a segment it does not hold.
+    if let Some(next) = Segmented::new(tl!("Mask mode").to_owned(), Bind::given(held), &modes).show(ui).value().copied() {
         set_subtract(app, next);
     }
     Divider::vertical().show(ui);
@@ -443,6 +491,10 @@ mod adjustment_brush_choose_rect_tests;
 #[cfg(test)]
 #[path = "../adjustment_brush_tool_tests.rs"]
 mod adjustment_brush_tool_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_greyed_in_lab_tests.rs"]
+mod adjustment_brush_greyed_in_lab_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_greyed_entry_tests.rs"]

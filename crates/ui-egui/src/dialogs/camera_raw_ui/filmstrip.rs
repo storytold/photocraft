@@ -332,6 +332,7 @@ fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &Thu
             source_key: crate::camera_raw_gpu::source_key(),
             inputs: photocraft_algo::camera_raw::DevelopInputs { seed: 0, pixel_scale: (*w as f32 / full_w as f32).min(1.0), encoding_gamma },
             retoned: std::sync::Arc::default(),
+            toned: std::sync::Arc::default(),
         },
         params: settings.clone(),
     };
