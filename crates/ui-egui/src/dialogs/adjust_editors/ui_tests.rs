@@ -406,6 +406,8 @@ fn cmyk_channel_mixer_is_kept_out_of_the_rgb_editor() {
     assert!(matches!(&before, Adjustment::ChannelMixer { cmyk: Some(_), .. }), "{before:?}");
     let steps = history_len(&h);
     h.run_steps(4);
+    let panel = h.get_by_role_and_label(Role::TabPanel, "Properties");
+    assert!(panel.query_by_role_and_label(Role::ComboBox, "Preset").is_none(), "RGB presets are not offered on ink outputs");
     assert!(label_rect(&h, CMYK_MIXER_UNAVAILABLE).is_some(), "the Properties panel says why");
     assert_ne!(h.state().ui.status, CMYK_MIXER_UNAVAILABLE, "the status bar is left alone");
     let err = crate::adjust_dialog::open(h.state_mut(), "image.adjustments.channelMixer").unwrap_err();
@@ -417,6 +419,76 @@ fn cmyk_channel_mixer_is_kept_out_of_the_rgb_editor() {
     // An RGB document's mixer still opens in the dialog.
     let mut h = app_harness("channelMixer", "rgb", 8);
     assert!(crate::adjust_dialog::open(h.state_mut(), "image.adjustments.channelMixer").is_ok(), "RGB mixers open");
+}
+
+/// A preset uses the normal adjustment-layer history, including reselecting and undoing.
+#[test]
+fn channel_mixer_preset_properties_commits_one_edit_and_default_is_undoable() {
+    let mut h = app_harness("channelMixer", "rgb", 8);
+    let (id, identity) = layer(&h);
+    let choose = |h: &mut Harness<'_, Box<PhotocraftApp>>, name| {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(4);
+        h.get_by_label(name).click();
+        h.run_steps(4);
+    };
+    let shown = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().value();
+    assert_eq!(shown(&h).as_deref(), Some("Default"));
+
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "green": [20, 80, 0, 4]})).unwrap();
+    h.run_steps(4);
+    let original = photocraft_engine::adjust_params::to_params(&layer(&h).1);
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+    let steps = history_len(&h);
+
+    choose(&mut h, "Blue Mix");
+    let (_, mixed) = layer(&h);
+    let Adjustment::ChannelMixer { matrix, monochrome: true, .. } = mixed else { panic!("{mixed:?}") };
+    assert_eq!(matrix[0], [0.08, 0.12, 0.8, 0.0]);
+    let params = photocraft_engine::adjust_params::to_params(&mixed);
+    assert_eq!(params["green"], original["green"], "the hidden green output is kept");
+    assert_eq!(shown(&h).as_deref(), Some("Blue Mix"));
+    assert_eq!(history_len(&h), steps + 1);
+    assert!(h.state().live_adjust.is_none(), "preset selection leaves no pending preview");
+
+    choose(&mut h, "Custom");
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+    assert_eq!(layer(&h).1, mixed);
+    assert_eq!(history_len(&h), steps + 1);
+    choose(&mut h, "Blue Mix");
+    assert_eq!(shown(&h).as_deref(), Some("Blue Mix"));
+    assert_eq!(history_len(&h), steps + 1, "reselecting the same mix does not create a history step");
+
+    choose(&mut h, "Default");
+    assert_eq!(shown(&h).as_deref(), Some("Default"));
+    assert_eq!(layer(&h).1, identity);
+    assert_eq!(history_len(&h), steps + 2);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(layer(&h).1, mixed);
+    assert_eq!(shown(&h).as_deref(), Some("Blue Mix"));
+
+    // Mark the same coefficients as manual, then leave and revisit them through history.
+    choose(&mut h, "Custom");
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(layer(&h).1, identity);
+    assert_eq!(shown(&h).as_deref(), Some("Default"));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(layer(&h).1, mixed);
+    assert_eq!(shown(&h).as_deref(), Some("Blue Mix"));
+
+    // Both history commands can run before Properties paints again.
+    choose(&mut h, "Custom");
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(layer(&h).1, identity);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(layer(&h).1, mixed);
+    assert_eq!(shown(&h).as_deref(), Some("Blue Mix"));
 }
 
 /// #3264: wheel browsing previews without recording one edit per selected LUT.

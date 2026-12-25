@@ -558,6 +558,83 @@ fn curves_reset_keeps_the_captured_mask_or_native_space_after_retargeting() {
     }
 }
 
+/// The Channel Mixer menu affects the dialog's preview until OK. Manual Monochrome and Reset
+/// update the same menu while keeping the original document and history intact.
+#[test]
+fn channel_mixer_preset_dialog_previews_and_resets() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let (mut h, id) = open_in_harness(app_with_image(), "image.adjustments.channelMixer");
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    let initial = params(h.state_mut(), id);
+    let shown = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().value();
+    let choose = |h: &mut Harness<'_, Box<PhotocraftApp>>, name| {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(4);
+        h.get_by_label(name).click();
+        h.run_steps(4);
+    };
+    assert_eq!(shown(&h).as_deref(), Some("Default"));
+
+    h.get_by_role_and_label(Role::CheckBox, "Monochrome").click();
+    h.run_steps(4);
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+    assert_eq!(field(h.state_mut(), id, "monochrome"), json!(true));
+    let gray = field(h.state_mut(), id, "gray");
+
+    h.get_by_role_and_label(Role::CheckBox, "Monochrome").click();
+    h.run_steps(4);
+    let rgb = params(h.state_mut(), id);
+    assert_eq!(rgb["monochrome"], false);
+    for output in ["red", "green", "blue"] {
+        assert_eq!(rgb[output], gray, "leaving Monochrome keeps the preview gray");
+    }
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+    choose(&mut h, "Default");
+    assert_eq!(params(h.state_mut(), id), initial, "Default restores the opening coefficients");
+    assert_eq!(shown(&h).as_deref(), Some("Default"));
+
+    let presets = [
+        ("Infrared Mix", [-20.0, 155.0, -35.0, 0.0]),
+        ("Blue Mix", [8.0, 12.0, 80.0, 0.0]),
+        ("Green Mix", [15.0, 75.0, 10.0, 0.0]),
+        ("Orange Mix", [68.0, 27.0, 5.0, 0.0]),
+        ("Red Mix", [80.0, 16.0, 4.0, 0.0]),
+        ("Yellow Mix", [40.0, 55.0, 5.0, 0.0]),
+    ];
+    h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+    h.run_steps(4);
+    let options: Vec<_> = h.query_all_by_role(Role::ListBoxOption).filter_map(|node| node.accesskit_node().label()).collect();
+    let expected: Vec<_> = std::iter::once("Default").chain(presets.map(|(name, _)| name)).chain(std::iter::once("Custom")).collect();
+    assert_eq!(options, expected);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    for (name, weights) in presets {
+        choose(&mut h, name);
+        assert_eq!(shown(&h).as_deref(), Some(name));
+        let mixed = params(h.state_mut(), id);
+        assert_eq!(mixed["monochrome"], json!(true), "{name}");
+        assert_eq!(mixed["gray"], json!(weights), "{name}");
+        for output in ["red", "green", "blue"] {
+            assert_eq!(mixed[output], initial[output], "{name} keeps the hidden output {output}");
+        }
+    }
+    assert!(crate::adjust_preview::display_doc(h.state_mut(), 0).is_some());
+    assert!(std::sync::Arc::ptr_eq(&doc, &h.state().session.active().unwrap().doc));
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+
+    press_reset(&mut h);
+    assert_eq!(shown(&h).as_deref(), Some("Default"));
+    assert_eq!(params(h.state_mut(), id), initial);
+    assert!(h.state().framework.dialogs.stack().ids().any(|open| open == id), "Reset keeps the dialog open");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert!(std::sync::Arc::ptr_eq(&doc, &h.state().session.active().unwrap().doc));
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+}
+
 #[test]
 fn gradient_map_reopens_from_swatches_and_alt_reset_restores_the_current_classic_source() {
     const COMMAND: &str = "image.adjustments.gradientMap";

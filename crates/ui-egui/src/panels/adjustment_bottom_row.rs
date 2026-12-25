@@ -122,6 +122,9 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         {
             app.adjust_previous = None;
         }
+        if reset_result.is_ok() && matches!(adj, Adjustment::ChannelMixer { .. }) {
+            crate::adjust_editors::channel_mixer_presets::clear_properties_status(ui);
+        }
         if matches!(adj, Adjustment::BlackWhite { .. }) {
             crate::adjust_editors::black_white_presets::clear_custom(ui);
         }

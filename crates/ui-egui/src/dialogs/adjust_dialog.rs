@@ -928,6 +928,14 @@ fn open_hosted(
             }
             reset
         });
+    } else if kind == "channelMixer" {
+        let ctx = app.ctx().clone();
+        adjust_editors::channel_mixer_presets::clear_dialog_status(&ctx);
+        let reset = reset_target(kind.clone(), None);
+        dialog = dialog.reset_with(move |live, opened| {
+            adjust_editors::channel_mixer_presets::clear_dialog_status(&ctx);
+            reset(live, opened)
+        });
     } else if selective_opening.is_some() {
         // Only a normal opening keeps Method on Reset. The editor owns the range picker.
         dialog = dialog.reset_with(|live, opened| {
