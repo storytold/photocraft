@@ -320,6 +320,14 @@ pub fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
         // Use the edit rules before deserialization can normalize the timing as saved data.
         check_value("tools.springLoadedTimingMs", timing)?;
     }
+    if path == "general" {
+        // Use the edit rules before deserialization turns a stored Preserve Details into Bicubic Automatic. It would
+        // also take the section as a list of its values, which names no method to check.
+        let section = v.as_object().ok_or("`general` needs an object")?;
+        if let Some(method) = section.get("imageInterpolation") {
+            check_value("general.imageInterpolation", method)?;
+        }
+    }
     if path == "performance"
         && let Some(size) = v.get("cacheTileSize")
     {
