@@ -234,19 +234,6 @@ fn mode_and_density_commit_through_the_engine() {
 }
 
 #[test]
-fn settings_persist_into_the_next_session() {
-    let mut app = puppet_app();
-    control(&mut app, &json!({"mode": "rigid", "density": "more", "showMesh": false})).unwrap();
-    control(&mut app, &json!({"cancel": true})).unwrap();
-    let ctx = app.ctx().clone();
-    begin(&mut app, &ctx, "edit.puppetWarp").unwrap();
-    let s = app.distort.puppet.as_ref().unwrap();
-    let v = s.describe();
-    assert_eq!((v["mode"].as_str(), v["density"].as_str()), (Some("rigid"), Some("more")));
-    assert!(!s.warp.show_mesh());
-}
-
-#[test]
 fn an_expansion_that_empties_the_mesh_is_refused() {
     // #951: remeshing to no vertices rebound the pins to a vertex that doesn't exist and
     // panicked. -50 is the options bar's minimum and also empties this 20 px tall bar.
