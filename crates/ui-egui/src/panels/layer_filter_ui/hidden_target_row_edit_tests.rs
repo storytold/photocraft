@@ -69,7 +69,7 @@ fn typing_opacity_edits_a_hidden_target_then_disables_the_property_row() {
 }
 
 #[test]
-fn a_scrub_back_to_the_active_value_still_commits_a_change_to_other_targets() {
+fn a_scrub_back_to_the_shown_value_still_commits_a_change_to_other_targets() {
     check_mixed_opacity_scrub(false);
 }
 
@@ -80,13 +80,13 @@ fn an_opacity_scrub_after_undo_uses_its_start_even_when_redo_is_kept() {
 
 fn check_mixed_opacity_scrub(non_linear: bool) {
     let (mut h, drawing, guide) = panel(json!({"by": "name", "name": "Guide"}));
-    h.state_mut().run("layer.setProps", json!({"layer": guide.0, "opacity": 0.5})).unwrap();
+    h.state_mut().run("layer.setProps", json!({"layer": drawing.0, "opacity": 0.5})).unwrap();
     if non_linear {
         h.state_mut().run("history.options", json!({"allowNonLinearHistory": true})).unwrap();
-        h.state_mut().run("layer.setProps", json!({"layer": guide.0, "opacity": 1.0})).unwrap();
+        h.state_mut().run("layer.setProps", json!({"layer": drawing.0, "opacity": 1.0})).unwrap();
         h.state_mut().run("edit.undo", json!({})).unwrap();
         let st = h.state().session.active().unwrap();
-        assert_eq!(st.doc.layer(guide).unwrap().opacity, 0.5);
+        assert_eq!(st.doc.layer(drawing).unwrap().opacity, 0.5);
         assert!(st.history.can_redo(), "redo holds the same values the scrub will commit");
     }
     select(&mut h, guide, "replace");
@@ -107,21 +107,21 @@ fn check_mixed_opacity_scrub(non_linear: bool) {
         h.run_steps(1);
     }
     let st = h.state().session.active().unwrap();
-    assert!(st.doc.layer(drawing).unwrap().opacity < 1.0, "the scrub changes opacity before release");
+    assert!(st.doc.layer(guide).unwrap().opacity < 1.0, "the scrub changes opacity before release");
     assert!(st.selected_layers().contains(&drawing), "the hidden target stays selected while scrubbing");
 
     let end = start + vec2(24.0, 0.0);
     h.hover_at(end);
     h.run_steps(2);
     let st = h.state().session.active().unwrap();
-    assert_eq!(st.doc.layer(drawing).unwrap().opacity, 1.0, "the active layer is back at its starting value");
+    assert_eq!(st.doc.layer(guide).unwrap().opacity, 1.0, "the topmost layer, whose value the field shows, is back at its starting value");
     assert!(st.selected_layers().contains(&drawing));
 
     h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(4);
 
     let st = h.state().session.active().unwrap();
-    assert_eq!(st.doc.layer(guide).unwrap().opacity, 1.0, "the other layer's opacity changed");
+    assert_eq!(st.doc.layer(drawing).unwrap().opacity, 1.0, "the other layer's opacity changed");
     assert_eq!(st.history.row_ids().count(), steps + 1);
     assert_eq!(st.selected_layers(), &[guide], "the committed edit drops the hidden target");
 }

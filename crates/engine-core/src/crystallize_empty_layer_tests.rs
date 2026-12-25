@@ -94,6 +94,17 @@ fn the_layer_the_call_names_decides_and_not_the_active_one() {
     refused(&mut s, CRYSTALLIZE, json!({"cellSize": 5, "layer": empty.0}));
 }
 
+/// The menu offers to rasterize a type layer first; without text that leaves nothing to filter (#30223).
+#[test]
+fn a_type_layer_without_text_is_refused_once_it_is_rasterized() {
+    for id in FILTERS {
+        let (mut s, ..) = session();
+        s.execute("type.create", json!({"x": 2, "y": 20, "text": "", "size": 12})).unwrap();
+        s.execute("type.rasterize", json!({})).unwrap();
+        refused(&mut s, id, json!({}));
+    }
+}
+
 /// A white Background stores no pixels of its own either, but it is covered; a layer erased to nothing is empty.
 #[test]
 fn a_plain_background_runs_and_a_layer_of_clear_pixels_is_refused() {
