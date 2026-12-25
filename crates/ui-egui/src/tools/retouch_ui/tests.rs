@@ -689,6 +689,27 @@ fn remove_tool_fills_the_layer_with_its_mask_selected() {
     }
 }
 
+/// With the mask's row targeted, showing the mask alone (or hiding it again) moves what a waiting Remove stroke would
+/// fill between the layer and the mask: the stroke is dropped, not applied to the other one (#32972).
+#[test]
+fn waiting_remove_strokes_are_dropped_when_the_mask_view_changes_what_they_fill() {
+    for (drawn, then) in [("off", "gray"), ("gray", "off")] {
+        let mut app = app();
+        app.run("layer.new.layerFromBackground", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 28, "y": 18, "width": 4, "height": 24})).unwrap();
+        app.run("layer.layerMask.hideSelection", json!({})).unwrap();
+        app.run("channel.target", json!({"channel": "mask"})).unwrap();
+        app.run("view.layerMask", json!({"mode": drawn})).unwrap();
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = false;
+        gesture(&mut app, &[[30.0, 18.0], [30.0, 42.0]]);
+        assert!(remove_pending_live(&mut app), "drawn with the view {drawn}");
+        app.run("view.layerMask", json!({"mode": then})).unwrap();
+        assert!(!remove_pending_commit(&mut app), "view {drawn}, then {then}");
+        assert!(app.remove_pending.is_empty(), "view {drawn}, then {then}");
+    }
+}
+
 /// A waiting Remove stroke keeps the brush it was drawn with (#8923 review): changing the brush
 /// before ↩ neither changes its tint nor what its removal takes.
 #[test]

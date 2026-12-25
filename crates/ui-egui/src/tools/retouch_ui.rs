@@ -769,18 +769,22 @@ pub(crate) fn notice_edits_layer(app: &mut PhotocraftApp) {
 }
 
 /// The selection a queued Remove stroke was drawn against. A later selection must not
-/// redirect the queued strokes to a different layer or colour component.
+/// redirect the queued strokes to a different layer or colour component, nor may showing or
+/// hiding the mask move them between the layer's pixels and its mask (#32972).
 #[derive(Clone, PartialEq)]
 pub(crate) struct RemoveTarget {
     doc: photocraft_doc::DocId,
     layer: Option<photocraft_doc::LayerId>,
     channel: photocraft_engine::channel_cmds::ChannelTarget,
     paint: Value,
+    /// What the strokes would fill ([`remove_paint_target`]): it can change while `paint` stays.
+    fill: Value,
 }
 
 fn remove_target(app: &PhotocraftApp) -> Option<RemoveTarget> {
     let st = app.session.active()?;
-    Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint: crate::canvas::paint_target(app) })
+    let (paint, fill) = (crate::canvas::paint_target(app), remove_paint_target(app));
+    Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint, fill })
 }
 
 /// [`remove_pending_stroke`] with the stroke adding its footprint: the bar's Add to brushed area.
