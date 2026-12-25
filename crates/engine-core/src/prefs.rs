@@ -486,6 +486,9 @@ pub struct General {
     /// File › New opens the classic New dialog instead of the New Document dialog (#25926).
     pub use_legacy_new_document_interface: bool,
     pub auto_show_home_screen: bool,
+    /// Desktop: an open document whose file another program changed is read again by itself; one with unsaved
+    /// changes asks first (#25927). Off, no open document's file is watched.
+    pub auto_update_open_documents: bool,
     /// Desktop: check published stable releases once in the background at launch.
     pub automatically_check_updates: bool,
 }
@@ -507,6 +510,7 @@ impl Default for General {
             use_legacy_free_transform: false,
             use_legacy_new_document_interface: false,
             auto_show_home_screen: true,
+            auto_update_open_documents: false,
             automatically_check_updates: true,
         }
     }
