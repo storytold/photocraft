@@ -169,6 +169,12 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     draw(s, "Flame…", p, prims, json!({ "usedPath": used_path }))
 }
 
+/// The part of the canvas inside the selection's bounds, all of it without a selection.
+fn selected_area(s: &Session) -> Result<Rect> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    Ok(doc.selection.as_ref().map_or(doc.bounds(), |sel| doc.bounds().intersect(&sel.content_bounds())))
+}
+
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     let mut m = normalized(p, &["leavesColor", "branchesColor"]);
     index_param(&mut m, "baseTreeType", &render2::tree_type_names());
@@ -180,7 +186,7 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     }
     whole_numbers(&mut m, &["baseTreeType", "lightDirection", "seed"]);
     let spec: TreeSpec = spec_from(m)?;
-    let prims = render2::tree(&spec, canvas(s)?);
+    let prims = render2::tree(&spec, selected_area(s)?);
     let name = render2::tree_type_names()[(spec.base_tree_type.clamp(1, 34) - 1) as usize];
     draw(s, "Tree…", p, prims, json!({ "treeType": name }))
 }

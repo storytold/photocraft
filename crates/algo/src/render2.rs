@@ -77,23 +77,44 @@ impl Prim {
     /// Pixel bounds this primitive can touch.
     pub fn bounds(&self) -> Rect {
         let s = self.soft.max(1.0) + 1.0;
-        let (x0, y0, x1, y1) = match self.shape {
-            Shape::Capsule { a, b, ra, rb } => {
-                let r = ra.max(rb) + s;
-                (a.0.min(b.0) - r, a.1.min(b.1) - r, a.0.max(b.0) + r, a.1.max(b.1) + r)
-            }
-            Shape::Ellipse { c, rx, ry, angle } => {
-                let (sn, cs) = angle.sin_cos();
-                let ex = ((rx * cs).powi(2) + (ry * sn).powi(2)).sqrt() + s;
-                let ey = ((rx * sn).powi(2) + (ry * cs).powi(2)).sqrt() + s;
-                (c.0 - ex, c.1 - ey, c.0 + ex, c.1 + ey)
-            }
-        };
+        let (x0, y0, x1, y1) = self.extent();
+        let (x0, y0, x1, y1) = (x0 - s, y0 - s, x1 + s, y1 + s);
         if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
             return Rect::EMPTY;
         }
         let cl = |v: f32| v.clamp(-1.0e8, 1.0e8) as i32;
         Rect::new(cl(x0.floor()), cl(y0.floor()), cl(x1.ceil()), cl(y1.ceil()))
+    }
+
+    /// The shape's left, top, right and bottom without its soft edge.
+    fn extent(&self) -> (f32, f32, f32, f32) {
+        match self.shape {
+            Shape::Capsule { a, b, ra, rb } => {
+                let r = ra.max(rb);
+                (a.0.min(b.0) - r, a.1.min(b.1) - r, a.0.max(b.0) + r, a.1.max(b.1) + r)
+            }
+            Shape::Ellipse { c, rx, ry, angle } => {
+                let (sn, cs) = angle.sin_cos();
+                let ex = ((rx * cs).powi(2) + (ry * sn).powi(2)).sqrt();
+                let ey = ((rx * sn).powi(2) + (ry * cs).powi(2)).sqrt();
+                (c.0 - ex, c.1 - ey, c.0 + ex, c.1 + ey)
+            }
+        }
+    }
+
+    /// Scales the shape by `k` and moves the point `from` to `to`.
+    fn place(&mut self, k: f32, from: (f32, f32), to: (f32, f32)) {
+        let at = |p: (f32, f32)| (to.0 + (p.0 - from.0) * k, to.1 + (p.1 - from.1) * k);
+        match &mut self.shape {
+            Shape::Capsule { a, b, ra, rb } => {
+                (*a, *b) = (at(*a), at(*b));
+                (*ra, *rb) = (*ra * k, *rb * k);
+            }
+            Shape::Ellipse { c, rx, ry, .. } => {
+                *c = at(*c);
+                (*rx, *ry) = (*rx * k, *ry * k);
+            }
+        }
     }
 
     /// Coverage (0–1) and colour position (0–1) at a pixel centre.
@@ -819,10 +840,10 @@ pub struct TreeSpec {
     /// Flat shading (no light variation).
     pub flat_shading: bool,
     pub seed: u32,
-    /// Base position as a fraction of the canvas.
+    /// Where the tree stands, the middle of its lower edge, as a fraction of the area.
     pub x: f32,
     pub y: f32,
-    /// Height as a fraction of the canvas height.
+    /// Size as a fraction of the area's shorter side. At 0.8 the whole tree takes 0.89 of it.
     pub size: f32,
 }
 
@@ -970,11 +991,21 @@ impl TreeCtx<'_> {
     }
 }
 
-/// Builds tree primitives inside `canvas`.
-pub fn tree(spec: &TreeSpec, canvas: Rect) -> Vec<Prim> {
+/// Scales `tree` so that its larger side is `side` px and stands it on `foot`: the crowns of some types are wider than the
+/// tree is high, and some hang below the foot of the trunk.
+fn stand(tree: &mut [Prim], foot: (f32, f32), side: f32) {
+    let Some(b) = tree.iter().map(Prim::extent).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { return };
+    let k = side / (b.2 - b.0).max(b.3 - b.1);
+    if k.is_finite() {
+        tree.iter_mut().for_each(|p| p.place(k, ((b.0 + b.2) / 2.0, b.3), foot));
+    }
+}
+
+/// Builds the primitives of a tree that stands in `area` (#32287).
+pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
     let kind = &TREES[(spec.base_tree_type.clamp(1, TREES.len() as u32) - 1) as usize];
-    let h = canvas.height() as f32 * spec.size.clamp(0.05, 2.0);
-    let base = (canvas.x0 as f32 + canvas.width() as f32 * spec.x, canvas.y0 as f32 + canvas.height() as f32 * spec.y);
+    let h = area.width().min(area.height()) as f32 * spec.size.clamp(0.05, 2.0);
+    let base = (area.x0 as f32 + area.width() as f32 * spec.x, area.y0 as f32 + area.height() as f32 * spec.y);
     let la = match spec.light_direction.clamp(1, 5) {
         1 => 180.0f32,
         2 => 225.0,
@@ -1118,6 +1149,7 @@ pub fn tree(spec: &TreeSpec, canvas: Rect) -> Vec<Prim> {
     t.leaves.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out = t.branches;
     out.extend(t.leaves.into_iter().map(|(_, p)| p));
+    stand(&mut out, base, h / 0.9);
     out
 }
 
