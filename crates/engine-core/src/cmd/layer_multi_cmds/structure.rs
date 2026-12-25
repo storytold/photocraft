@@ -624,9 +624,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
                 // are released too; the selected originals and the copies keep their own clipping. An artboard's
                 // copy changes nothing.
                 let keep: Vec<LayerId> = originals.iter().chain(&copies).copied().collect();
-                for &copy in &copies {
-                    crate::clip_group::release_above_copy_except(doc, copy, &keep);
-                }
+                crate::clip_group::release_above_copies(doc, &copies, &keep);
             }
         }
         if let (Some(name), [only]) = (name.filter(|n| !n.is_empty()), copies.as_slice())

@@ -15,7 +15,7 @@
 //!    the layers it left are released (`B, C1*, C2*` + Bring Forward on B → `C1, B*, C2`).
 //! 4. A clipped layer left with nothing below it to clip to is released.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 
@@ -70,29 +70,41 @@ pub(crate) fn clipped_above(doc: &Document, id: LayerId) -> Vec<LayerId> {
 /// puts a copy inside a clip group (#32898): they would clip to the copy, or past it to its base. The copy keeps the
 /// clipping it has. An artboard's copy changes nothing (not measured).
 pub(crate) fn release_above_copy(doc: &mut Document, copy: LayerId) {
-    release_above_copy_except(doc, copy, &[]);
+    release_above_copies(doc, &[copy], &[]);
 }
 
-/// [`release_above_copy`] that leaves the layers in `keep` clipped: the originals and copies of one Duplicate Layer, which
-/// keep their own clipping while other copies sit below them. The run is found and cleared in one pass over its sibling
-/// list, so the layer index is rebuilt once, not once per layer.
-pub(crate) fn release_above_copy_except(doc: &mut Document, copy: LayerId, keep: &[LayerId]) {
-    if doc.layer(copy).is_some_and(|l| l.artboard().is_some()) {
-        return;
-    }
-    let Some(path) = doc.path_of(copy) else { return };
-    let Some((&idx, parent)) = path.split_last() else { return };
-    let list: &mut [Layer] = if parent.is_empty() {
-        &mut doc.layers[..]
-    } else {
-        match doc.layer_at_mut(parent).and_then(Layer::children_mut) {
-            Some(children) => children.as_mut_slice(),
-            None => return,
-        }
-    };
-    for l in list.iter_mut().skip(idx.saturating_add(1)).take_while(|l| l.clipped) {
-        if !keep.contains(&l.id) {
-            l.clipped = false;
+/// [`release_above_copy`] for several copies at once, leaving the layers in `keep` clipped: the originals and copies of
+/// one Duplicate Layer, which keep their own clipping while other copies sit below them. Each sibling list holding a copy
+/// is passed over once, so a long clipped run is not scanned again for every copy in it.
+pub(crate) fn release_above_copies(doc: &mut Document, copies: &[LayerId], keep: &[LayerId]) {
+    // Every path is read before the first change, so the layer index is built once.
+    let parents: BTreeSet<Vec<usize>> = copies
+        .iter()
+        .filter_map(|&copy| {
+            let mut path = doc.path_of(copy)?;
+            path.pop()?;
+            Some(path)
+        })
+        .collect();
+    let copies: HashSet<LayerId> = copies.iter().copied().collect();
+    let keep: HashSet<LayerId> = keep.iter().copied().collect();
+    for parent in parents {
+        let list: &mut [Layer] = if parent.is_empty() {
+            &mut doc.layers[..]
+        } else {
+            match doc.layer_at_mut(&parent).and_then(Layer::children_mut) {
+                Some(children) => children.as_mut_slice(),
+                None => continue,
+            }
+        };
+        // Whether only clipped layers lie between this one and a copy below it.
+        let mut above_copy = false;
+        for l in list.iter_mut() {
+            let in_run = above_copy && l.clipped;
+            if in_run && !keep.contains(&l.id) {
+                l.clipped = false;
+            }
+            above_copy = in_run || (copies.contains(&l.id) && l.artboard().is_none());
         }
     }
 }
