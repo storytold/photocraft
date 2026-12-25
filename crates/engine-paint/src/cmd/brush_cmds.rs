@@ -985,18 +985,28 @@ const SEVERAL_CHANNELS_COLORS: [[f32; 4]; 2] = photocraft_engine_core::ToolState
 
 /// Run `paint` for the stroke `p`, then once more on the alpha channel targeted together with the colour
 /// channels, if there is one. Both are one history step; when the second fails the first is taken back.
+/// The alpha channel always takes the several-channels pair, so the stroke's own `color` is left out of
+/// its pass. A `fill` paints the colour channels only.
 fn with_joint_alpha(s: &mut Session, p: &Value, paint: impl Fn(&mut Session, &Value) -> Result<Value>) -> Result<Value> {
-    let Some(alpha) = crate::channel_cmds::joint_alpha_of_stroke(s, p) else { return paint(s, p) };
+    let joint = crate::channel_cmds::joint_alpha_of_stroke(s, p).filter(|_| !flag(p, "fill", false));
+    let Some(alpha) = joint else { return paint(s, p) };
     let checkpoint = s.active().cloned().ok_or(EngineError::NoDocument)?;
     let key = s.coalesce_request.clone();
     s.coalesce_request = Some(key.clone().unwrap_or_else(|| format!("joint-alpha:{:?}:{}", checkpoint.doc.id, checkpoint.revision)));
     let result = paint(s, p).and_then(|mut painted| {
         let mut on_alpha = p.clone();
+        if let Some(params) = on_alpha.as_object_mut() {
+            params.remove("color");
+        }
         on_alpha["target"] = json!({ "channel": alpha });
         let shown = ([s.tools.foreground, s.tools.background], s.tools.cmyk_roles[0]);
         [s.tools.foreground, s.tools.background] = SEVERAL_CHANNELS_COLORS;
         s.tools.cmyk_roles[0] = [None; 2];
-        let second = paint(s, &on_alpha);
+        // A panic here would leave the colour pass committed and the swapped pair set: it is caught so
+        // both are put back below, and the stroke fails as one.
+        let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paint(s, &on_alpha))).unwrap_or_else(|_| {
+            Err(EngineError::Other("the stroke on the alpha channel failed with an internal error (logged); the document is unchanged".into()))
+        });
         ([s.tools.foreground, s.tools.background], s.tools.cmyk_roles[0]) = shown;
         second?;
         painted["jointAlpha"] = json!(alpha);

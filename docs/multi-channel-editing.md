@@ -15,9 +15,10 @@ the toolbox background colour into the selected components, preserving transpare
 Copy, Cut, Paste, Paste Into and Paste Outside carry the selected component planes.
 With an alpha channel in the set, a Brush, Pencil or Eraser stroke also paints that
 channel, in the same undo step. The alpha channel does not take the colours the swatches
-show: it takes the pair kept for several targeted channels, black over white. The live
-preview shows the colour channels; the alpha channel follows on release. Every other
-command edits the colour channels only.
+show, nor a `color` the command names: it takes the pair kept for several targeted
+channels, black over white. The live preview shows the colour channels; the alpha channel
+follows on release. Every other command, and a `paint.stroke` with `fill`, edits the
+colour channels only.
 Each committed operation records one undo step. Live drawing previews protect the
 same components as the committed edit.
 
