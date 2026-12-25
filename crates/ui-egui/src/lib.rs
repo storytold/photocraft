@@ -486,7 +486,7 @@ pub struct PhotocraftApp {
     /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
     /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
     standard_maximized: bool,
-    /// History as the last stroke left it, which ends a Block Eraser's ⇧-click line once it moves (#28495).
+    /// History as the last stroke left it, which ends the Eraser's and the Pencil's ⇧-click line once it moves (#28495, #33044).
     last_stroke_history: Option<canvas::strokes::StrokeHistory>,
     /// Whether Tab shows the bars and panels in Full Screen Mode, as the shell's last pass had it (`view_cmds::chrome_hiding`).
     full_screen_bars: bool,
