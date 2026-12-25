@@ -28,9 +28,15 @@ pub use spelling::{SPELLING, SpellDialog, open_spelling};
 pub struct TypePanelsUi {
     /// Style Options editor open for (paragraph?, id).
     pub options: Option<(bool, u32)>,
+    /// The document of the style in `options`: in another document its id names another style.
+    #[serde(skip)]
+    options_doc: Option<photocraft_doc::DocId>,
     /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
     pub style_selection: [Selection<u64>; 2],
+    /// The type each of the two lists last took its selected row from.
+    #[serde(skip)]
+    pub(crate) style_source: [Option<styles::StyleSource>; 2],
     /// The Glyphs panel's own family and style; `None` follows the type selection.
     pub glyph_face: Option<(String, String)>,
     /// The Glyphs panel's category, zoom and recent glyphs. Saved with the UI state because PhotoCraft's runtime
@@ -72,9 +78,15 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         _ => return None,
     };
     let style = params.get("options").and_then(Value::as_u64)?;
-    app.ui.type_panels.options = Some((paragraph, style as u32));
+    open_options(app, paragraph, style as u32);
     let panel = if paragraph { "paragraphStyles" } else { "characterStyles" };
     Some(crate::panel_docking::show_panel(app, panel, Some(true)).map(|visible| json!({ "visible": visible })))
+}
+
+/// Opens Style Options on the style `id` of the active document.
+fn open_options(app: &mut PhotocraftApp, paragraph: bool, id: u32) {
+    app.ui.type_panels.options = Some((paragraph, id));
+    app.ui.type_panels.options_doc = app.session.active().map(|st| st.doc.id);
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, p: Value) -> Option<Value> {

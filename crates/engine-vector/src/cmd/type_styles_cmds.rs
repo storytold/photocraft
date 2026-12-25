@@ -451,32 +451,41 @@ fn target_ranges(s: &Session, p: &Value) -> Result<Vec<Target>> {
         .collect())
 }
 
+/// The index of the character run that byte range `a..b` starts in. A bare caret between two runs belongs to the run
+/// before it, whose style typed text takes and the Character panel shows.
+fn char_run_at(runs: &[TextRun], a: usize, b: usize) -> usize {
+    let mut end = 0;
+    let hit = runs.iter().position(|r| {
+        end += r.len;
+        a < end || (a == b && a > 0 && a == end)
+    });
+    hit.unwrap_or(runs.len().saturating_sub(1))
+}
+
+/// The index of the paragraph that holds byte `a`. The end of the text is in the last paragraph, also when that one is empty.
+fn paragraph_at(paras: &[ParagraphRun], a: usize) -> usize {
+    let mut end = 0;
+    let hit = paras.iter().position(|r| {
+        end += r.len;
+        a < end
+    });
+    hit.unwrap_or(paras.len().saturating_sub(1))
+}
+
 /// The run and paragraph at the start of the target (for new/redefine), with the layer and the
 /// run's byte range.
 fn sample(s: &Session, p: &Value) -> Option<(CharStyle, ParagraphStyle, LayerId, (usize, usize))> {
     let st = s.active()?;
     let id = *targets(s, p).ok()?.first()?;
     let t = text_of(&st.doc, id)?;
-    let (a, _) = range_of(&t.text, p);
-    let mut at = 0;
-    let mut run = None;
-    for r in t.char_runs() {
-        let (s0, e0) = (at, at + r.len);
-        at = e0;
-        if a < e0 || e0 == t.text.len() {
-            run = Some((r.style, (s0, e0)));
-            break;
-        }
-    }
-    let (run, span) = run?;
-    let mut at = 0;
+    let (a, b) = range_of(&t.text, p);
+    let runs = t.char_runs();
+    let at = char_run_at(&runs, a, b);
+    let run = runs.get(at)?;
+    let start: usize = runs[..at].iter().map(|r| r.len).sum();
     let paras = t.paragraph_runs();
-    let para = paras.iter().find(|r| {
-        let hit = a < at + r.len || at + r.len == t.text.len();
-        at += r.len;
-        hit
-    })?;
-    Some((run, para.style.clone(), id, span))
+    let para = paras.get(paragraph_at(&paras, a))?;
+    Some((run.style.clone(), para.style.clone(), id, (start, start + run.len)))
 }
 
 /// Character / paragraph style state of the target: (char id, char override, para id, para
@@ -491,22 +500,26 @@ fn current(s: &Session, p: &Value) -> Option<Value> {
         let t = text_of(&st.doc, *id)?;
         let (a, b) = r.unwrap_or((0, t.text.len()));
         let pr = t.paragraph_runs();
+        // A bare caret is in one paragraph and one run, whatever it touches.
+        let caret_para = (a == b).then(|| paragraph_at(&pr, a));
         let mut at = 0;
         let mut para_spans = Vec::new();
-        for x in &pr {
+        for (i, x) in pr.iter().enumerate() {
             let (s0, e0) = (at, at + x.len);
             at = e0;
-            if (s0 < b && e0 > a) || (a == b && a >= s0 && (a < e0 || e0 == t.text.len())) || t.text.is_empty() {
+            if caret_para.map_or(s0 < b && e0 > a, |at| at == i) {
                 paras.push(x.style.style_sheet.unwrap_or(0));
                 p_over |= !styles.para_overrides(&x.style).is_empty();
             }
             para_spans.push((s0, e0, x.style.style_sheet));
         }
+        let runs = t.char_runs();
+        let caret_run = (a == b).then(|| char_run_at(&runs, a, b));
         let mut at = 0;
-        for x in t.char_runs() {
+        for (i, x) in runs.iter().enumerate() {
             let (s0, e0) = (at, at + x.len);
             at = e0;
-            if (s0 < b && e0 > a) || (a == b && a >= s0 && a <= e0) || t.text.is_empty() {
+            if caret_run.map_or(s0 < b && e0 > a, |at| at == i) {
                 let pref = para_spans.iter().rev().find(|p| p.0 <= s0).and_then(|p| p.2);
                 chars.push(x.style.style_sheet.unwrap_or(0));
                 c_over |= !styles.char_overrides(&x.style, pref, FAMILY).is_empty();
