@@ -257,13 +257,21 @@ fn a_repeated_drop_is_a_new_task_bar_context() {
     let mut h = harness_tool(Tool::ContentAwareMove);
     h.state_mut().run("select.rect", json!({"x": 120, "y": 100, "width": 40, "height": 40})).unwrap();
     assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
+    h.run_steps(4);
+    let doc = h.state().session.active().unwrap().doc.id.0;
     let first = h.state().ui.cam_transform.as_ref().unwrap().id;
+    assert_eq!(h.state().ui.task_bar_track.context, crate::state::TaskBarContext::DroppedPatch { doc, session: first });
+    drag_task_bar_grip(&mut h);
+    assert!(h.state().ui.panels.task_bar.offset.is_some(), "the unpinned bar was dragged away");
+
+    // Cancel and drop again onto the same spot before any frame shows another bar.
     crate::cam_transform::cancel(h.state_mut());
     assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
     let second = h.state().ui.cam_transform.as_ref().unwrap().id;
     assert_ne!(first, second);
-    let doc = h.state().session.active().unwrap().doc.id.0;
-    assert_ne!(crate::state::TaskBarContext::DroppedPatch { doc, session: first }, crate::state::TaskBarContext::DroppedPatch { doc, session: second });
+    h.run_steps(4);
+    assert_eq!(h.state().ui.task_bar_track.context, crate::state::TaskBarContext::DroppedPatch { doc, session: second });
+    assert_eq!(h.state().ui.panels.task_bar.offset, None, "the bar of the new box is back in its place");
 }
 
 /// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, centred on it.
