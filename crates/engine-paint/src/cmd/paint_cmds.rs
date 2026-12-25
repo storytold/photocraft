@@ -126,6 +126,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         .active()
         .filter(|_| source != "pattern" && (opacity <= 0.49 || opacity >= 0.5))
         .and_then(|d| indexed_fill_color(&d.doc, p, c).map(|entry| (entry, d.doc.color_table.clone())));
+    // One grey on an ink or spot channel, as Edit › Fill paints it (#28466).
+    let c = crate::channel_cmds::ink_grey(s, p, c).unwrap_or(c);
     let (c, aa, table) = match indexed {
         Some((entry, table)) => (entry, false, table),
         None => (c, aa, None),
@@ -223,7 +225,11 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit("Paint Bucket", |doc, _| {
             let area = doc.bounds();
             let sel = doc.selection.clone();
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            let ink = crate::channel_cmds::is_spot_target(doc, p);
+            let (stored, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            // An ink channel stores ink: the fill goes over its tone (#28466).
+            let mut tone = ink.then(|| crate::channel_cmds::InkTone::of(stored));
+            let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             let pre = table.as_ref().map(|_| surf.clone());
             let ok = if all && region.is_none() {
                 false
@@ -249,6 +255,9 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
                 crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
             }
             surf.prune();
+            if let Some(tone) = tone {
+                tone.store(stored, area)?;
+            }
             Ok(ok)
         })
     })?;
@@ -393,6 +402,8 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         (c, inks)
     };
     let (sc, stroke_inks) = stroke_paint.unwrap_or((c, inks));
+    let grey = |c| if new_layer { c } else { crate::channel_cmds::ink_grey(s, p, c).unwrap_or(c) };
+    let (c, sc) = (grey(c), grey(sc));
     // Behind skips every pixel that is already opaque (and every pixel when transparency is locked). A region
     // paints only with its own paint's alpha, so a transparent fill leaves an opaque stroke eligible. An outline
     // that can only skip pixels must not count as an Undo step.
@@ -429,7 +440,12 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 (layer, p)
             };
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, target, tp)?;
+            let area = doc.bounds();
+            let ink = crate::channel_cmds::is_spot_target(doc, tp);
+            let (stored, lock) = crate::channel_cmds::target_surface(doc, target, tp)?;
+            // Over the tone of an ink channel, as the Paint Bucket (#28466).
+            let mut tone = ink.then(|| crate::channel_cmds::InkTone::of(stored));
+            let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             if let Some(r) = &fill_region {
                 bucket_fill_region_inks(surf, r, paint_opacity, paint_sel.as_ref(), lock, |_, _| c, inks, mode);
             }
@@ -437,6 +453,9 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
                 bucket_fill_region_inks(surf, r, paint_opacity, paint_sel.as_ref(), lock, |_, _| sc, stroke_inks, mode);
             }
             surf.prune();
+            if let Some(tone) = tone {
+                tone.store(stored, area)?;
+            }
             Ok(target.filter(|_| new_layer))
         })
     })?;

@@ -20,6 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 None
             };
             if let Some(t) = channel {
+                let bg = crate::channel_cmds::ink_grey(s, &t, bg).unwrap_or(bg);
                 s.edit("Clear", |doc, _| crate::channel_cmds::clear_channel(doc, &t, bg))?;
                 return Ok(Value::Null);
             }
