@@ -1937,6 +1937,22 @@ impl StrokeRenderer {
                         } else if matches!(b.mode, BlendMode::Normal | BlendMode::Dissolve) {
                             let src = covered.as_ref().filter(|_| k >= 1.0).unwrap_or(&src);
                             over_native(&fmt, px, &src[..n], k, lock_transparency);
+                        } else if b.native_multiply && b.mode == BlendMode::Multiply && matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab) {
+                            let (da, sa) = a_idx.map_or((1.0, b.color[3]), |a| (px[a], src[a]));
+                            let alpha = if fmt.mode == ColorMode::Cmyk {
+                                let (dst, ink) = ([px[0], px[1], px[2], px[3]], [src[0], src[1], src[2], src[3]]);
+                                let (out, alpha) = photocraft_color::blend::composite_inks(b.mode, dst, da, ink, sa * k, lock_transparency);
+                                px[..4].copy_from_slice(&out);
+                                alpha
+                            } else {
+                                let (dst, lab) = ([px[0], px[1], px[2]], [src[0], src[1], src[2]]);
+                                let (out, alpha) = photocraft_color::blend::composite_lab_multiply(dst, da, lab, sa * k, lock_transparency);
+                                px[..3].copy_from_slice(&out);
+                                alpha
+                            };
+                            if let Some(a) = a_idx {
+                                px[a] = alpha;
+                            }
                         } else {
                             let d = to_rgba(&fmt, px);
                             let sr = to_rgba(&fmt, &src[..n]);
