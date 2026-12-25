@@ -1332,7 +1332,8 @@ fn duplicates_on_release(app: &PhotocraftApp, start: [f64; 2], offset: [f64; 2])
     target_path(app).is_none()
         && path_selection_pick(app, start, tol).is_some_and(|id| match st.doc.layer(id).map(|layer| &layer.content) {
             Some(LayerContent::Shape(shape)) => {
-                crate::direct_select::writable(app, &PathRef::Layer(id.0)) && crate::path_components::duplicated_at(PathRef::Layer(id.0), &shape.path, start, tol, offset).is_some()
+                crate::direct_select::writable(app, &PathRef::Layer(id.0))
+                    && crate::path_components::duplicated_at(PathRef::Layer(id.0), &shape.path, start, tol, offset).is_some()
             }
             _ => false,
         })
