@@ -212,6 +212,8 @@ fn native_steps_save_the_measured_keys() {
             json!({"x": 10, "y": 20, "width": 100, "height": 50, "name": "Hero", "preset": "", "background": "white", "takeBackground": false}),
             no_ids(new_board("Hero", [20.0, 10.0, 70.0, 110.0])),
         ),
+        // What the New Artboard dialog's OK records (#25788).
+        (NEW, json!({"rect": [10, 20, 100, 50], "name": "Hero", "nestLayers": true}), no_ids(new_board("Hero", [20.0, 10.0, 70.0, 110.0]))),
         (NEW, json!({"rect": [10.0, 20, 100, 50], "name": ""}), unnamed.clone()),
         (NEW, json!({"rect": [10, 20, 100, 50]}), unnamed),
         (FROM_LAYERS, json!({"name": "Cards"}), no_ids(from_layers("Cards"))),

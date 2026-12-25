@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Artboard, ArtboardBackground, Document, Layer, LayerContent, LayerId, Size};
+use photocraft_doc::{Artboard, ArtboardBackground, Document, Fill, Layer, LayerContent, LayerId, Size};
 use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -507,6 +507,11 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`takeBackground` must be true or false"))?,
     };
+    // New Artboard's dialog sends it (#25788); direct calls and the Artboard tool keep an empty board.
+    let nest_layers = match p.get("nestLayers") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`nestLayers` must be true or false"))?,
+    };
     // The Artboard tool's boards keep the exact growth (#14565: not measured).
     let exact_fit = match p.get("exactFit") {
         None => false,
@@ -517,12 +522,17 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         set_artboard(&mut g, Artboard { rect, background, preset });
         // Only the first board takes the Background in (decided before the board exists).
         let take = take_background && doc.artboards().is_empty() && doc.background().is_some();
+        // Not measured with the active layer in an artboard (or an artboard active): no nesting, as before.
+        let nest = nest_layers && active.is_none_or(|a| doc.artboard_of(a).is_none());
         // Right above the active layer, or above the artboard holding it, since artboards stay
         // top-level (#25786). Any other nested layer, or none, keeps the top of the stack.
         // `insert_new` steps past layers clipped to the anchor, so their clipping group stays whole.
         let above = active.and_then(|a| doc.artboard_of(a).or_else(|| (doc.path_of(a)?.len() == 1).then_some(a)));
         let id = crate::layer_place::insert_new(doc, above, g, crate::layer_place::Place::Above);
-        if take {
+        if nest {
+            nest_overlapping(doc, id, rect)?;
+        }
+        if take && doc.background().is_some() {
             move_background_into(doc, id, rect);
         }
         let shift = if exact_fit { fit_canvas(doc) } else { fit_canvas_for_new_board(doc) };
@@ -532,6 +542,73 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
     follow_shift(s, shift);
     crate::layer_multi_cmds::set_selection(s, vec![id], Some(id), Some(id))?;
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
+}
+
+/// New Artboard's OK (#25788): moves into `board` every visible top-level layer or group that is
+/// not fully locked and not an artboard and whose bounds meet `rect` (a group whole, its children
+/// outside the rect too), in their order, with the empty pixel layers at the bottom of the board.
+/// The Background, which covers the canvas, goes in as "Layer 0": a Solid Color fill of its colour
+/// when every pixel holds that colour, else a normal pixel layer. Pixels stay where they are.
+fn nest_overlapping(doc: &mut Document, board: LayerId, rect: Rect) -> Result<()> {
+    let canvas = doc.bounds();
+    let background = doc.background().map(|l| l.id);
+    let (mut empty, mut meeting) = (Vec::new(), Vec::new());
+    for l in doc.layers.iter().filter(|l| l.id != board && l.artboard().is_none() && l.visible && !l.locks.all) {
+        // A Background filled with its default pixel stores no tiles; it still covers the canvas.
+        let bounds = if background == Some(l.id) { Some(canvas) } else { crate::layer_multi_cmds::layer_bounds(l) };
+        match bounds {
+            Some(b) if !b.intersect(&rect).is_empty() => meeting.push(l.id),
+            Some(_) => {}
+            // Fill and adjustment layers have no bounds either; not measured, so they stay outside.
+            None if matches!(l.content, LayerContent::Raster(_)) => empty.push(l.id),
+            None => {}
+        }
+    }
+    let ids: Vec<LayerId> = empty.into_iter().chain(meeting).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mode = doc.mode;
+    let clips = crate::clip_group::Before::read(doc, &ids);
+    let mut children = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let mut layer = doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
+        if background == Some(*id) {
+            crate::extra_cmds::unlock_background(&mut layer);
+            if let Some(color) = uniform_color(&layer, canvas, mode) {
+                layer.content = LayerContent::Fill(Fill::Solid(color));
+            }
+        }
+        children.push(layer);
+    }
+    // The layers left clipped to a base that moved into the board are released (clip groups, rule 3).
+    crate::clip_group::settle(doc, &[], &clips, false);
+    let Some(kids) = doc.layer_mut(board).and_then(Layer::children_mut) else {
+        return Err(EngineError::NoLayer(board));
+    };
+    kids.extend(children);
+    // A moved layer clipped to a base that stayed behind is released (clip groups).
+    crate::clip_group::settle(doc, &ids, &clips, false);
+    crate::layer_multi_cmds::check_group_depth(doc, "New Artboard")
+}
+
+/// The one opaque colour every pixel of `l` holds over `canvas`, or `None` when they vary. RGB
+/// documents only: the other modes were not measured and keep a pixel layer.
+fn uniform_color(l: &Layer, canvas: Rect, mode: ColorMode) -> Option<Color> {
+    if mode != ColorMode::Rgb || canvas.is_empty() {
+        return None;
+    }
+    let surface = l.surface()?;
+    let first = surface.pixel(canvas.x0, canvas.y0);
+    let mut row = Vec::new();
+    for y in canvas.y0..canvas.y1 {
+        surface.read_region_into(Rect::new(canvas.x0, y, canvas.x1, y + 1), &mut row);
+        if row.chunks(first.len().max(1)).any(|px| px != first.as_slice()) {
+            return None;
+        }
+    }
+    let [r, g, b, a] = surface.rgba(canvas.x0, canvas.y0);
+    (a >= 1.0).then(|| Color::rgb(r, g, b))
 }
 
 /// Turns the Background into a normal layer ("Layer 0"). An artboard drawn wholly outside the
@@ -1945,7 +2022,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.new.artboard",
             "Artboard…",
             &["Layer", "New"],
-            r##"{"rect":[x,y,w,h]? | "x","y","width","height"? (default: canvas size, right of the last board),"preset":"iPhone 14|Web 1920|A4|…"?,"name":str?,"background":"white|black|transparent|custom"="white","color":[r,g,b]|"#rrggbb"? (custom),"takeBackground":bool=false (the first board in the document also takes in the Background as a normal layer "Layer 0"; the Artboard tool's drag sets it),"exactFit":bool=false (grow the canvas just far enough for the board instead of by whole canvas widths and heights; the Artboard tool sets it)} → {layer, rect}"##,
+            r##"{"rect":[x,y,w,h]? | "x","y","width","height"? (default: canvas size, right of the last board),"preset":"iPhone 14|Web 1920|A4|…"?,"name":str?,"background":"white|black|transparent|custom"="white","color":[r,g,b]|"#rrggbb"? (custom),"takeBackground":bool=false (the first board in the document also takes in the Background as a normal layer "Layer 0"; the Artboard tool's drag sets it),"nestLayers":bool=false (move the visible, not fully locked top-level layers and groups that meet the board into it, empty pixel layers at its bottom, the Background as "Layer 0", a Solid Color fill when it is one colour; the New Artboard dialog sends it),"exactFit":bool=false (grow the canvas just far enough for the board instead of by whole canvas widths and heights; the Artboard tool sets it)} → {layer, rect}"##,
             crate::edit_cmds::layer_new_mode_enabled,
             new_artboard
         ),
@@ -2035,6 +2112,9 @@ mod include_background_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/include_name_tests.rs"]
 mod include_name_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/new_artboard_nest_tests.rs"]
+mod new_artboard_nest_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/new_artboard_stack_position_tests.rs"]
 mod new_artboard_stack_position_tests;
