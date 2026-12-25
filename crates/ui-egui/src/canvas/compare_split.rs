@@ -35,7 +35,7 @@ use photocraft_engine::display_color::CanvasDisplay;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::display::{canvas_display, display_image};
+use super::display::{BakedChecker, canvas_display, display_image};
 use super::raster_source::write_region;
 use super::{Document, PhotocraftApp};
 use crate::state::Tool;
@@ -509,6 +509,8 @@ struct BeforePicture {
     sampled: bool,
     /// No transparency grid: transparent pixels show white, so the current image under them does not.
     on_white: bool,
+    /// The transparency grid mixed into the full-resolution texels, as the canvas mixes it under the current image.
+    checker: Option<BakedChecker>,
 }
 
 impl RasterSource for BeforePicture {
@@ -533,6 +535,9 @@ impl RasterSource for BeforePicture {
                     *pixel = Color32::WHITE.blend(*pixel);
                 }
             }
+            if let Some(checker) = self.checker.filter(|_| factor == 1) {
+                checker.mix_under(&mut image, [area.x0, area.y0]);
+            }
             Some((image.size[0], image.pixels))
         });
     }
@@ -546,6 +551,8 @@ pub(crate) struct CompareCanvas<'a> {
     pub label: &'a str,
     /// The canvas shows a transparency grid.
     pub grid: bool,
+    /// That grid in document pixels, where its cells fall on whole ones.
+    pub checker: Option<BakedChecker>,
 }
 
 /// The opened image left of the line or above it, and the line, over the picture of the active document's own canvas; in
@@ -571,8 +578,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     let (display, display_key) = canvas_display(app, &before, canvas.output);
     let (sampled, on_white) = (app.ui.view.pixel_art_preview, !canvas.grid);
     let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize);
-    let revision = Revision::of(&(made, display_key, sampled, on_white));
-    let picture = BeforePicture { doc: before, display, revision, sampled, on_white };
+    let checker = canvas.checker.filter(|_| before.depth != photocraft_doc::SampleType::F32);
+    let revision = Revision::of(&(made, display_key, sampled, on_white, checker));
+    let picture = BeforePicture { doc: before, display, revision, sampled, on_white, checker };
     let mut opened = canvas.rect;
     match view {
         CompareView::LeftRight => opened.max.x = line_at(canvas.rect, position, false),

@@ -144,3 +144,25 @@ fn the_cpu_canvas_follows_edits_and_the_grid_setting() {
     h.run_steps(4);
     assert_near(cells(&mut h, 32.0), [RED_OVER[1], RED_OVER[0]], "swapped cells");
 }
+
+/// View › Compare with Original: an image nobody changed shows the same colours as the original and as the current one.
+#[test]
+fn the_compared_original_mixes_with_the_checkerboard_as_the_canvas_does() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    for gpu in [true, false] {
+        let Some(mut h) = harness(gpu, 8) else { return };
+        let app = h.state_mut();
+        let doc = photocraft_doc::Document::clone(&app.session.active().unwrap().doc);
+        app.session.add_document(doc, None);
+        app.sync_views();
+        app.run("view.actualPixels", json!({})).unwrap();
+        h.run_steps(8);
+        let current = cells(&mut h, 32.0);
+        assert_near(current, RED_OVER, &format!("gpu {gpu}: current"));
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "view.compareWithOriginal", json!({"position": 1.0})).unwrap();
+        h.run_steps(8);
+        assert!(crate::canvas::compare_split::on(h.state()));
+        assert_near(cells(&mut h, 32.0), current, &format!("gpu {gpu}: original"));
+    }
+}
