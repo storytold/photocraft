@@ -136,23 +136,33 @@ const NOISE_SALT: u64 = 0x006E_6F69_7365;
 /// for even ones. Its footprint is then a whole-pixel block around that point, the same square
 /// the Pencil cursor shows ([`grid_square`]).
 pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
+    snap_to_grid(x, y, diameter, f64::round)
+}
+
+/// [`grid_center`] with `corner` choosing the pixel corner an even diameter snaps to.
+fn snap_to_grid(x: f64, y: f64, diameter: f32, corner: impl Fn(f64) -> f64) -> (f32, f32) {
     let n = if diameter.is_finite() { diameter.round().max(1.0) as i64 } else { 1 };
-    let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { v.round() };
+    let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { corner(v) };
     (snap(x) as f32, snap(y) as f32)
 }
 
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
 /// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
 /// Brush Projection retains its existing center: these extents do not include its compression.
-fn aliased_dab_center(d: &Dab, enlarged: bool) -> (f32, f32) {
+/// `periodic` breaks an even dab's ties upwards on both sides of zero: `f64::round` turns there, so
+/// the repeats of a wrapped stroke ([`StrokeRenderer::with_wrap`]) would land a pixel apart.
+fn aliased_dab_center(d: &Dab, enlarged: bool, periodic: bool) -> (f32, f32) {
+    let center = |diameter: f32| {
+        if periodic { snap_to_grid(d.center.x, d.center.y, diameter, |v| grid_cell(v, 0.0)) } else { grid_center(d.center.x, d.center.y, diameter) }
+    };
     if !enlarged || d.roundness >= 1.0 || d.radius <= 0.0 || d.proj_scale < 0.999 {
-        return grid_center(d.center.x, d.center.y, 2.0 * d.radius);
+        return center(2.0 * d.radius);
     }
     let ro = d.roundness.max(0.5 / d.radius).min(1.0);
     let (sn, cs) = d.angle.sin_cos();
     let width = 2.0 * d.radius * cs.hypot(ro * sn);
     let height = 2.0 * d.radius * sn.hypot(ro * cs);
-    (grid_center(d.center.x, d.center.y, width).0, grid_center(d.center.x, d.center.y, height).1)
+    (center(width).0, center(height).1)
 }
 
 /// The measured F32 shrink must not remove a qualifying low-pressure minimum at or just
@@ -375,6 +385,8 @@ pub struct BrushContext {
     /// The target is an 8 or 16-bit RGB document, where the aliased round tip takes the reference's
     /// measured rim ([`pencil_rim`], #17698, #17699).
     rim_depth: Option<RimDepth>,
+    /// The stroke wraps round a repeating tile, so its aliased dabs snap alike in every repeat ([`aliased_dab_center`]).
+    periodic: bool,
 }
 
 fn prepare_pattern(b: &BrushSettings) -> Option<Arc<PatternImage>> {
@@ -474,6 +486,7 @@ impl BrushContext {
             float_target: false,
             u8_target: false,
             rim_depth: None,
+            periodic: false,
         }
     }
 
@@ -655,7 +668,8 @@ impl BrushContext {
         let wet = b.wet_edges && !dual && depth.is_none();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
-        let (cx, cy) = if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure)) } else { (d.center.x as f32, d.center.y as f32) };
+        let (cx, cy) =
+            if aliased { aliased_dab_center(d, pencil_pressure_floor_applies(b, d.pressure), self.periodic) } else { (d.center.x as f32, d.center.y as f32) };
         // The Block's square is anchored on the pointer, not centred on the grid (#17667).
         let block = if aliased && b.square { block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32) } else { [0; 4] };
         let (sn, cs) = d.angle.sin_cos();
@@ -1187,6 +1201,59 @@ impl DabValues<'_> {
     }
 }
 
+// The unique pixels a dab reaches in the canonical tile, split at its two seams.
+fn projected_rects(rect: Rect, tile: Rect) -> [Rect; 4] {
+    let axis = |start: i32, length: u32, lo: i32, hi: i32| {
+        let (lo, hi) = (i64::from(lo), i64::from(hi));
+        let size = hi - lo;
+        let start = lo + (i64::from(start) - lo).rem_euclid(size);
+        let length = i64::from(length).min(size);
+        let first = length.min(hi - start);
+        [(start as i32, (start + first) as i32), (lo as i32, (lo + length - first) as i32)]
+    };
+    let xs = axis(rect.x0, rect.width(), tile.x0, tile.x1);
+    let ys = axis(rect.y0, rect.height(), tile.y0, tile.y1);
+    std::array::from_fn(|i| Rect::new(xs[i % 2].0, ys[i / 2].0, xs[i % 2].1, ys[i / 2].1))
+}
+
+// Several aliases of a large dab can reach the same pixel. Reduce them by maximum
+// before applying flow, so a single dab only paints that pixel once.
+fn accumulate_wrapped(map: &mut CoverageMap, tile: Rect, source: Rect, mask: &[f32], opacity: f32, color: Option<&[f32]>, depth: Option<&[f32]>) {
+    let (w, h) = (source.width() as usize, source.height() as usize);
+    let (tw, th) = (tile.width() as usize, tile.height() as usize);
+    let start_x = (i64::from(source.x0) - i64::from(tile.x0)).rem_euclid(tw as i64);
+    let start_y = (i64::from(source.y0) - i64::from(tile.y0)).rem_euclid(th as i64);
+    let mut coverage = Vec::new();
+    let mut depths = Vec::new();
+    for dest in projected_rects(source, tile).into_iter().filter(|r| !r.is_empty()) {
+        coverage.clear();
+        depths.clear();
+        for y in dest.y0..dest.y1 {
+            let sy = (i64::from(y) - i64::from(tile.y0) - start_y).rem_euclid(th as i64) as usize;
+            for x in dest.x0..dest.x1 {
+                let sx = (i64::from(x) - i64::from(tile.x0) - start_x).rem_euclid(tw as i64) as usize;
+                let mut reach = 0.0f32;
+                let mut wet = 0.0f32;
+                for iy in (sy..h).step_by(th) {
+                    for ix in (sx..w).step_by(tw) {
+                        let i = iy * w + ix;
+                        let value = mask[i];
+                        reach = reach.max(value);
+                        if let Some(depth) = depth.filter(|_| value > 0.0) {
+                            wet = wet.max(depth[i]);
+                        }
+                    }
+                }
+                coverage.push(reach);
+                if depth.is_some() {
+                    depths.push(wet);
+                }
+            }
+        }
+        map.accumulate(dest, &coverage, opacity, color, depth.map(|_| depths.as_slice()));
+    }
+}
+
 /// Incremental stroke rendering: feed points, composite dirty tiles from the pre-stroke pixels.
 #[derive(Clone, Debug)]
 pub struct StrokeRenderer {
@@ -1206,6 +1273,7 @@ pub struct StrokeRenderer {
     regions: RegionPool,
     /// Dabs whose rectangle misses this one are not rasterized (see [`with_clip`](Self::with_clip)).
     clip: Option<Rect>,
+    wrap: Option<Rect>,
     /// Dab-rectangle pixels the stroke may still rasterize (see [`MAX_STROKE_DAB_AREA`]).
     area_left: u64,
     /// The same budget for the Dual Brush's dabs, so primary and dual dabs are charged apart and
@@ -1361,6 +1429,7 @@ impl StrokeRenderer {
                         all_dabs: None,
                         regions: RegionPool::default(),
                         clip: p.clip,
+                        wrap: p.wrap,
                         area_left: p.area_left,
                         dual_area_left: p.dual_area_left,
                         refused: p.refused,
@@ -1427,6 +1496,7 @@ impl StrokeRenderer {
             all_dabs: None,
             regions: RegionPool::default(),
             clip: None,
+            wrap: None,
             area_left: MAX_STROKE_DAB_AREA,
             dual_area_left: MAX_STROKE_DAB_AREA,
             refused: false,
@@ -1448,6 +1518,14 @@ impl StrokeRenderer {
     /// inside `clip` come out exactly as without it.
     pub fn with_clip(mut self, clip: Rect) -> Self {
         self.clip = Some(clip);
+        self
+    }
+
+    /// Map every dab into the repeating canvas tile. The generator still follows the
+    /// continuous pointer path, so spacing, jitter and smoothing cross seams uninterrupted.
+    pub fn with_wrap(mut self, tile: Rect) -> Self {
+        self.wrap = (!tile.is_empty()).then_some(tile);
+        self.ctx.periodic = self.wrap.is_some();
         self
     }
 
@@ -1491,7 +1569,7 @@ impl StrokeRenderer {
         let dabs = std::mem::take(&mut self.dab_buf);
         let duals = std::mem::take(&mut self.dual_buf);
         #[cfg(not(target_arch = "wasm32"))]
-        let batched = self.raster_round_batches(&dabs);
+        let batched = self.wrap.is_none() && self.raster_round_batches(&dabs);
         #[cfg(target_arch = "wasm32")]
         let batched = false;
         if !batched {
@@ -1502,11 +1580,15 @@ impl StrokeRenderer {
         if let Some(dm) = self.dual.as_mut() {
             for d in &duals {
                 let rect = self.ctx.dab_rect(d, true);
-                if !admit(self.clip, &mut self.dual_area_left, &mut self.refused, rect) {
+                if !admit(if self.wrap.is_some() { None } else { self.clip }, &mut self.dual_area_left, &mut self.refused, rect) {
                     continue;
                 }
                 self.ctx.rasterize(d, true, rect, &mut self.scratch);
-                dm.accumulate(rect, &self.scratch, 1.0, None, None);
+                if let Some(tile) = self.wrap.filter(|tile| !tile.contains_rect(&rect)) {
+                    accumulate_wrapped(dm, tile, rect, &self.scratch, 1.0, None, None);
+                } else {
+                    dm.accumulate(rect, &self.scratch, 1.0, None, None);
+                }
             }
         }
         self.dabs_done += dabs.len();
@@ -1520,19 +1602,26 @@ impl StrokeRenderer {
     }
 
     fn raster_primary_dab(&mut self, dab: &Dab, rect: Rect) {
-        if !admit(self.clip, &mut self.area_left, &mut self.refused, rect) {
+        if !admit(if self.wrap.is_some() { None } else { self.clip }, &mut self.area_left, &mut self.refused, rect) {
             return;
         }
         // Wet Edges acts on the whole stroke (#2088): the dab records how deep it reaches each
         // pixel and the stroke darkens its own rim when composited, not every dab's.
         let wet = self.ctx.brush.wet_edges;
         self.ctx.rasterize_into(dab, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
+        let wrap = self.wrap.filter(|tile| !tile.contains_rect(&rect));
         if dab.fine.is_some() && !rect.is_empty() {
             // `accumulate` adds `v · (ceiling − c)`: the share that lifts `c` to this dab's own
             // strength, so overlapping dabs leave the strongest one.
             for (row, y) in self.scratch.chunks_exact_mut(rect.width() as usize).zip(rect.y0..) {
                 for (v, x) in row.iter_mut().zip(rect.x0..) {
-                    let room = dab.opacity - self.cov.get(x, y);
+                    // Wrapped coverage is stored in the canonical tile, including prior dabs.
+                    let (cx, cy) = wrap.map_or((x, y), |tile| {
+                        let canonical =
+                            |p: i32, origin: i32, size: u32| (i64::from(origin) + (i64::from(p) - i64::from(origin)).rem_euclid(i64::from(size))) as i32;
+                        (canonical(x, tile.x0, tile.width()), canonical(y, tile.y0, tile.height()))
+                    });
+                    let room = dab.opacity - self.cov.get(cx, cy);
                     *v = if room > 0.0 { (1.0 - (1.0 - *v) * dab.opacity / room).max(0.0) } else { 0.0 };
                 }
             }
@@ -1545,7 +1634,12 @@ impl StrokeRenderer {
             }
             _ => None,
         };
-        self.cov.accumulate(rect, &self.scratch, dab.opacity, col, wet.then_some(&self.depth_scratch[..]));
+        let depth = wet.then_some(self.depth_scratch.as_slice());
+        if let Some(tile) = wrap {
+            accumulate_wrapped(&mut self.cov, tile, rect, &self.scratch, dab.opacity, col, depth);
+        } else {
+            self.cov.accumulate(rect, &self.scratch, dab.opacity, col, depth);
+        }
     }
 
     /// See [`DabGenerator::wants_time`].
@@ -1621,9 +1715,12 @@ impl StrokeRenderer {
             if r.is_empty() {
                 continue;
             }
-            for ty in r.y0.div_euclid(COV_TILE)..=(r.y1 - 1).div_euclid(COV_TILE) {
-                for tx in r.x0.div_euclid(COV_TILE)..=(r.x1 - 1).div_euclid(COV_TILE) {
-                    keys.insert((tx, ty));
+            let chunks = self.wrap.map_or([r, Rect::EMPTY, Rect::EMPTY, Rect::EMPTY], |tile| projected_rects(r, tile));
+            for r in chunks.into_iter().filter(|r| !r.is_empty()) {
+                for ty in r.y0.div_euclid(COV_TILE)..=(r.y1 - 1).div_euclid(COV_TILE) {
+                    for tx in r.x0.div_euclid(COV_TILE)..=(r.x1 - 1).div_euclid(COV_TILE) {
+                        keys.insert((tx, ty));
+                    }
                 }
             }
         }
@@ -1648,6 +1745,7 @@ impl StrokeRenderer {
             all_dabs: None,
             regions: RegionPool::default(),
             clip: self.clip,
+            wrap: self.wrap,
             area_left: self.area_left,
             dual_area_left: self.dual_area_left,
             refused: self.refused,

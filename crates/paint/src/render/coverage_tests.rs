@@ -281,3 +281,53 @@ fn texture_at_scaled_is_the_bilinear_of_the_wrapped_texels() {
         assert!((got - want).abs() < 1e-5, "({x}, {y}): {got} vs {want}");
     }
 }
+
+#[test]
+fn fine_eraser_overlapping_dabs_keep_the_same_coverage_in_repeated_tiles() {
+    let tile = Rect::new(-10, 7, 22, 31);
+    let brush = BrushSettings { size: 13.0, erase: true, pressure_size: true, ..Default::default() };
+    let stroke = crate::Stroke { brush: brush.clone(), points: vec![StrokePoint::new(6.5, 19.5, 0.1)] };
+    let dabs = crate::dabs(&stroke);
+    let dab = dabs[0];
+    assert!(dab.fine.is_some(), "the pressure-sized eraser must exercise FineDab");
+    let render = || StrokeRenderer::new(&brush, Some(PixelFormat::RGBA32F), 1.0).with_wrap(tile);
+    let mut control = render();
+    control.raster_primary_dab(&dab, control.ctx.dab_rect(&dab, false));
+    let first = control.coverage_in(tile);
+    assert!(first.iter().any(|&v| v > 0.0 && v < dab.opacity), "the dab has partially covered pixels");
+    control.raster_primary_dab(&dab, control.ctx.dab_rect(&dab, false));
+    let expected = control.coverage_in(tile);
+
+    for (dx, dy) in [(-64.0, 0.0), (32.0, 0.0), (0.0, -24.0), (0.0, 48.0), (-32.0, 24.0)] {
+        let mut repeated = render();
+        repeated.raster_primary_dab(&dab, repeated.ctx.dab_rect(&dab, false));
+        let mut alias = dab;
+        alias.center.x += dx;
+        alias.center.y += dy;
+        repeated.raster_primary_dab(&alias, repeated.ctx.dab_rect(&alias, false));
+        assert_eq!(repeated.coverage_in(tile), expected, "overlapping fine dabs in the repeat at ({dx}, {dy}) must match in-tile coverage");
+    }
+}
+
+/// #24693: an even-sized Pencil dab on a pixel centre is a tie between two grid corners. It must
+/// break the same way in every repeat of the tile, also across zero, where `f64::round` turns.
+#[test]
+fn even_pencil_dabs_on_pixel_centres_snap_alike_in_repeated_tiles() {
+    let tile = Rect::new(0, 0, 8, 8);
+    for (size, square) in [(2.0, false), (4.0, false), (4.0, true)] {
+        let brush = BrushSettings { size, hardness: 1.0, aliased: true, square, ..Default::default() };
+        let coverage = |x: f64, y: f64| {
+            let stroke = crate::Stroke { brush: brush.clone(), points: vec![StrokePoint::new(x, y, 1.0)] };
+            let mut renderer = StrokeRenderer::new(&brush, Some(PixelFormat::RGBA8), 1.0).with_wrap(tile);
+            for dab in crate::dabs(&stroke) {
+                renderer.raster_primary_dab(&dab, renderer.ctx.dab_rect(&dab, false));
+            }
+            renderer.coverage_in(tile)
+        };
+        let expected = coverage(4.5, 4.5);
+        assert!(expected.iter().any(|&v| v > 0.0), "size {size}: the dab paints");
+        for (dx, dy) in [(-8.0, 0.0), (0.0, -8.0), (-16.0, -8.0), (8.0, 0.0), (8.0, 16.0)] {
+            assert_eq!(coverage(4.5 + dx, 4.5 + dy), expected, "size {size}, square {square}: the repeat at ({dx}, {dy})");
+        }
+    }
+}

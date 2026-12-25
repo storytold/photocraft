@@ -491,6 +491,22 @@ pub(crate) fn doc_cmyk_space(s: &Session) -> Option<std::sync::Arc<photocraft_co
     photocraft_color::convert::CmykSpace::for_profile(s.active().and_then(|d| d.doc.icc_profile.as_ref()))
 }
 
+fn shifted(pts: &[StrokePoint], offset: (f64, f64)) -> Vec<StrokePoint> {
+    pts.iter().copied().map(|point| offset_point(point, offset)).collect()
+}
+
+fn offset_point(point: StrokePoint, (dx, dy): (f64, f64)) -> StrokePoint {
+    StrokePoint { x: point.x + dx, y: point.y + dy, ..point }
+}
+
+/// Translate a stroke beginning in a repeated tile into the document, preserving its continuous path.
+fn canonical_offset(point: Option<&StrokePoint>, canvas: Rect, wrap: bool) -> (f64, f64) {
+    let Some(point) = point.filter(|_| wrap && !canvas.is_empty()) else { return (0.0, 0.0) };
+    let (x, y) = (point.x - f64::from(canvas.x0), point.y - f64::from(canvas.y0));
+    let (w, h) = (f64::from(canvas.width()), f64::from(canvas.height()));
+    (-x.div_euclid(w) * w, -y.div_euclid(h) * h)
+}
+
 /// [`stroke_with`] for another tool's stroke (the Adjustment Brush painting a mask): `brush`
 /// resolved, no Auto Erase, history state `label`.
 pub(super) fn stroke_into(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushSettings, pts: Vec<StrokePoint>) -> Result<Value> {
@@ -535,8 +551,10 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let erase_bg = if bitmap_erase { bitmap_erase_bg(s, raw_bg) } else { bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
+            let canvas = doc.bounds();
+            let wrap = flag(p, "wrap", false) && !canvas.is_empty();
             if let Some(grey) = ink_erase {
-                return Ok(erase_inks(doc, &brush, grey, &pts, zoom, ink_colors));
+                return Ok(erase_inks(doc, &brush, grey, &pts, zoom, ink_colors, wrap));
             }
             if let Some(l) = live {
                 let (surf, _) = crate::channel_cmds::target_surface(doc, id, p)?;
@@ -546,10 +564,11 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let sel = doc.selection.clone();
             let mut table = paint_color_table(doc, p);
             let bitmap_eraser = is_bitmap_eraser(doc, p, &brush) && !short_low_flow;
-            let canvas = doc.bounds();
             let mode = doc.mode;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
+            let offset = canonical_offset(pts.first(), canvas, wrap);
+            let pts = if offset == (0.0, 0.0) { pts } else { shifted(&pts, offset) };
             let mut brush = brush;
             if threshold {
                 threshold_indexed_bitmap(&mut brush);
@@ -593,30 +612,26 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 r.finish();
                 r.composite(&pre, surf, sel.as_ref(), lock, true)
             };
-            let damage = if let Some(axis) = &symmetry {
-                let reflected = axis.reflected_passes(&pts);
-                let copies: Vec<_> = reflected
+            let damage = if symmetry.is_some() || wrap {
+                let reflected: Vec<_> = symmetry
                     .iter()
-                    .filter(|p| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, p))
-                    .map(|p| {
-                        let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom)
-                            .with_brush_clear(brush_clear)
-                            .with_geometric_sampled_anchor()
-                            .with_clip(clip)
-                            .with_bitmap_threshold(bitmap_eraser);
-                        renderer.push(p);
-                        renderer.finish();
-                        renderer
-                    })
+                    .flat_map(|axis| axis.reflected_passes(&pts))
+                    .filter(|r| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, r))
                     .collect();
+                let render = |pass: &[StrokePoint]| {
+                    let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom)
+                        .with_brush_clear(brush_clear)
+                        .with_clip(clip)
+                        .with_bitmap_threshold(bitmap_eraser);
+                    let renderer = if wrap { renderer.with_wrap(canvas) } else { renderer };
+                    let mut renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
+                    renderer.push(pass);
+                    renderer.finish();
+                    renderer
+                };
+                let mut original = render(&pts);
+                let copies: Vec<_> = reflected.iter().map(|p| render(p)).collect();
                 let pre = surf.clone();
-                let mut original = StrokeRenderer::new(&brush, Some(surf.format()), zoom)
-                    .with_brush_clear(brush_clear)
-                    .with_geometric_sampled_anchor()
-                    .with_clip(clip)
-                    .with_bitmap_threshold(bitmap_eraser);
-                original.push(&pts);
-                original.finish();
                 if copies.is_empty() {
                     original.composite(&pre, surf, sel.as_ref(), lock, true)
                 } else {
@@ -694,9 +709,21 @@ fn erase_inks(
     pts: &[StrokePoint],
     zoom: f32,
     colors: Option<crate::color_channels::ColorChannels>,
+    wrap: bool,
 ) -> Rect {
+    if pts.is_empty() {
+        return Rect::EMPTY;
+    }
     let sel = doc.selection.clone();
     let canvas = doc.bounds();
+    let offset = canonical_offset(pts.first(), canvas, wrap);
+    let shifted_points;
+    let pts = if offset == (0.0, 0.0) {
+        pts
+    } else {
+        shifted_points = shifted(pts, offset);
+        &shifted_points
+    };
     let ink = 1.0 - grey[0];
     // The tone is a density, not a colour to vary: Color Dynamics would turn it into a hue.
     let brush = BrushSettings { erase: false, color: [ink, ink, ink, grey[3]], color_cmyk: None, color_dynamics: Default::default(), ..brush.clone() };
@@ -706,7 +733,14 @@ fn erase_inks(
             continue;
         }
         let clip = paintable_area(canvas, surf);
-        dmg = dmg.union(&render_stroke_clipped(surf, &brush, pts, sel.as_ref(), false, zoom, Some(clip)));
+        let pre = surf.clone();
+        let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
+        if wrap {
+            renderer = renderer.with_wrap(canvas);
+        }
+        renderer.push(pts);
+        renderer.finish();
+        dmg = dmg.union(&renderer.composite(&pre, surf, sel.as_ref(), false, true));
     }
     dmg
 }
@@ -1241,6 +1275,8 @@ pub struct LiveStroke {
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     mirrors: Vec<StrokeRenderer>,
     mirror_distinct: Vec<bool>,
+    /// Translation from the pointer's starting tile into the document.
+    offset: (f64, f64),
     /// What the symmetric preview drew last, once a mirror differs from the stroke, and how many
     /// passes it merged (a mirror joining redraws every tile).
     union_live: Option<(photocraft_paint::UnionLive, usize)>,
@@ -1307,6 +1343,8 @@ impl LiveStroke {
         let mode = doc.mode;
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
+        let wrap = flag(p, "wrap", false) && !canvas.is_empty();
+        let offset = canonical_offset(pts.first(), canvas, wrap);
         if bitmap_eraser {
             brush.aliased = true;
         }
@@ -1332,7 +1370,7 @@ impl LiveStroke {
             Some(apply_auto_erase(
                 &mut brush,
                 surf,
-                pts.first(),
+                pts.first().copied().map(|point| offset_point(point, offset)).as_ref(),
                 fg,
                 bitmap_raw_bg.unwrap_or(auto_erase_bg),
                 bg_inks,
@@ -1342,18 +1380,13 @@ impl LiveStroke {
             None
         };
         let symmetry = s.active().and_then(|st| st.symmetry.clone());
-        let renderer =
-            StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_brush_clear(clear_mode(p)).with_clip(clip).with_bitmap_threshold(bitmap_eraser);
-        let renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
-        let mirrors: Vec<_> = (0..symmetry.as_ref().map_or(0, |s| s.mirror_count()))
-            .map(|_| {
-                StrokeRenderer::new(&brush, Some(surf.format()), zoom)
-                    .with_brush_clear(clear_mode(p))
-                    .with_geometric_sampled_anchor()
-                    .with_clip(clip)
-                    .with_bitmap_threshold(bitmap_eraser)
-            })
-            .collect();
+        let renderer = || {
+            let r = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_brush_clear(clear_mode(p)).with_clip(clip).with_bitmap_threshold(bitmap_eraser);
+            let r = if wrap { r.with_wrap(canvas) } else { r };
+            if symmetry.is_some() { r.with_geometric_sampled_anchor() } else { r }
+        };
+        let mirrors: Vec<_> = (0..symmetry.as_ref().map_or(0, |s| s.mirror_count())).map(|_| renderer()).collect();
+        let renderer = renderer();
         let mirror_distinct = vec![false; mirrors.len()];
         let pre = surf.clone();
         let gradient_damage = live_damage::Tracker::new(&doc, layer);
@@ -1366,6 +1399,7 @@ impl LiveStroke {
             symmetry,
             mirrors,
             mirror_distinct,
+            offset,
             union_live: None,
             pre,
             colors: crate::color_channels::stroke_target(s, p)?,
@@ -1413,15 +1447,20 @@ impl LiveStroke {
         self.initial_damage
     }
 
+    /// Convert a renderer position back to the document coordinates of the visible pointer tile.
+    fn feedback_position(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        [x - self.offset.0, y - self.offset.1]
+    }
+
     /// `(brush, pointer)` document positions while smoothing holds the brush back from the
     /// pointer: the canvas draws a line between them.
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
-        self.renderer.smoothing_string()
+        self.renderer.smoothing_string().map(|(brush, pointer)| (self.feedback_position(brush), self.feedback_position(pointer)))
     }
 
     /// Pulled String Mode's brush end and string length, in document units: the canvas rings the brush end with it.
     pub fn pulled_string(&self) -> Option<([f64; 2], f64)> {
-        self.renderer.pulled_string()
+        self.renderer.pulled_string().map(|(center, radius)| (self.feedback_position(center), radius))
     }
 
     /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or
@@ -1438,14 +1477,20 @@ impl LiveStroke {
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         check_coords(pts, &self.cmd)?;
         self.points.extend_from_slice(pts);
+        let shifted_points;
+        let pts = if self.offset == (0.0, 0.0) {
+            pts
+        } else {
+            shifted_points = shifted(pts, self.offset);
+            &shifted_points
+        };
         let cmyk = self.cmyk.clone();
         let mut dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || -> Result<Rect> {
             self.renderer.push(pts);
-            if let Some(symmetry) = &self.symmetry {
-                for ((mirror, distinct), reflected) in self.mirrors.iter_mut().zip(&mut self.mirror_distinct).zip(symmetry.reflected_passes(pts)) {
-                    *distinct |= crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(pts, &reflected);
-                    mirror.push(&reflected);
-                }
+            let reflected = self.symmetry.as_ref().map(|s| s.reflected_passes(pts)).unwrap_or_default();
+            for ((mirror, distinct), r) in self.mirrors.iter_mut().zip(&mut self.mirror_distinct).zip(&reflected) {
+                *distinct |= crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(pts, r);
+                mirror.push(r);
             }
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
             if self.mirror_distinct.iter().any(|d| *d) {
@@ -1463,8 +1508,8 @@ impl LiveStroke {
                         (photocraft_paint::UnionLive::default(), true, old)
                     }
                 };
-                let mut renderers: Vec<&mut StrokeRenderer> = std::iter::once(&mut self.renderer)
-                    .chain(self.mirrors.iter_mut().zip(&self.mirror_distinct).filter(|(_, d)| **d).map(|(r, _)| r))
+                let mut renderers: Vec<_> = std::iter::once(&mut self.renderer)
+                    .chain(self.mirrors.iter_mut().zip(&self.mirror_distinct).filter_map(|(r, distinct)| distinct.then_some(r)))
                     .collect();
                 dmg = dmg.union(&StrokeRenderer::composite_union_live(&mut renderers, &mut live, full, &self.pre, surf, self.sel.as_ref(), self.lock));
                 self.tail = old.union(&live.bounds());
@@ -2643,7 +2688,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.pencil",
             "Pencil",
-            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode; 47 px at zoom 1/3 and 23 or 24 px at 2/3),"zoom":view zoom in screen points per px=1,"displayScale":f64=1 (screen pixels per point; with block, the 1/3 and 2/3 sizes apply only at 1),"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px, from 7 screen px before each point to 9 after, each edge rounded; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode; 47 px at zoom 1/3 and 23 or 24 px at 2/3),"zoom":view zoom in screen points per px=1,"displayScale":f64=1 (screen pixels per point; with block, the 1/3 and 2/3 sizes apply only at 1),"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"wrap":bool=false (View › Pattern Preview: the stroke also comes back at the opposite edge of the canvas),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             crate::cmd::has_paintable_or_ink_erase,
             pencil,
             true

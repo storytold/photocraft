@@ -1881,6 +1881,74 @@ fn mixer_load_fills_the_reservoir_from_the_canvas_and_keeps_the_foreground() {
     assert_eq!(s.active().unwrap().revision, revision);
 }
 
+/// #8883: with View › Pattern Preview (`"wrap": true`) a stroke that leaves one edge of the
+/// canvas comes back at the opposite one, as the repeated tiles show; one away from the edges
+/// paints once; the live preview shows what the commit paints.
+#[test]
+fn pattern_preview_strokes_wrap_round_the_canvas() {
+    let new = || {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 60, "height": 40, "background": "transparent"})).unwrap();
+        s
+    };
+    let alpha = |s: &Session, x, y| surface(s).rgba(x, y)[3];
+    let edge = json!({"points": [[1, 20], [1, 21]], "size": 10, "hardness": 1.0, "smoothing": 0.0});
+    for wrap in [false, true] {
+        let mut s = new();
+        let mut p = edge.clone();
+        p["wrap"] = json!(wrap);
+        s.execute("paint.stroke", p).unwrap();
+        assert!(alpha(&s, 1, 20) > 0.99);
+        assert_eq!(alpha(&s, 58, 20) > 0.99, wrap, "wrap {wrap}: the far edge");
+    }
+    // A corner comes back at all four corners.
+    let mut s = new();
+    s.execute("paint.stroke", json!({"points": [[1, 1], [2, 2]], "size": 10, "hardness": 1.0, "wrap": true})).unwrap();
+    for (x, y) in [(1, 1), (58, 1), (1, 38), (58, 38)] {
+        assert!(alpha(&s, x, y) > 0.99, "corner ({x}, {y})");
+    }
+    // Away from the edges nothing is copied: the layer holds the stroke alone.
+    let centre = json!({"points": [[30, 20], [31, 20]], "size": 6, "hardness": 1.0});
+    let (mut a, mut b) = (new(), new());
+    a.execute("paint.stroke", centre.clone()).unwrap();
+    let mut wrapped = centre;
+    wrapped["wrap"] = json!(true);
+    let centered = LiveStroke::begin(&b, &wrapped).unwrap();
+    assert!(Rect::new(20, 10, 40, 30).contains_rect(&centered.bounds()), "an interior preview damages only its dab footprint");
+    b.execute("paint.stroke", wrapped).unwrap();
+    assert_eq!(surface(&a).content_bounds(), surface(&b).content_bounds());
+    // The live stroke previews the wrapped copies the commit paints.
+    let mut s = new();
+    let mut p = json!({"points": [[1, 20]], "size": 10, "hardness": 0.5, "smoothing": 0.0, "wrap": true, "target": "pixels"});
+    let mut live = LiveStroke::begin(&s, &p).unwrap();
+    live.push(&[StrokePoint::new(3.0, 24.0, 1.0), StrokePoint::new(5.0, 28.0, 1.0)]).unwrap();
+    p["points"] = json!([[1, 20], [3, 24], [5, 28]]);
+    p["seed"] = json!(live.seed);
+    s.execute("paint.stroke", p).unwrap();
+    let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+    assert!(same_pixels(&shown, &surface(&s), Rect::new(-10, -10, 70, 50)));
+    assert!(shown.rgba(58, 24)[3] > 0.1, "the preview wraps too");
+}
+
+/// #8883 review: with smoothing on, the brush lags the pointer and only the catch-up tail drawn at
+/// the stroke's end reaches the edge; the live preview still starts the wrapped copy the commit
+/// paints. Catch-Up On Stroke End (off by default, as in Photoshop) is what draws that tail.
+#[test]
+fn pattern_preview_wraps_a_smoothing_tail_that_alone_reaches_an_edge() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 60, "height": 40, "background": "transparent"})).unwrap();
+    let mut p = json!({"points": [[30, 20]], "size": 8, "hardness": 1.0, "smoothing": 0.8, "brush": {"smoothing": {"catchUpOnEnd": true}}, "wrap": true, "target": "pixels"});
+    let mut live = LiveStroke::begin(&s, &p).unwrap();
+    live.push(&[StrokePoint::new(16.0, 20.0, 1.0), StrokePoint::new(1.0, 20.0, 1.0)]).unwrap();
+    p["points"] = json!([[30, 20], [16, 20], [1, 20]]);
+    p["seed"] = json!(live.seed);
+    s.execute("paint.stroke", p).unwrap();
+    let committed = surface(&s);
+    assert!(committed.rgba(59, 20)[3] > 0.5, "the commit wraps the tail");
+    let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+    assert!(same_pixels(&shown, &committed, Rect::new(-10, -10, 70, 50)), "the preview shows the commit");
+}
+
 /// The review on #9644: a soft 2048 px stroke along the diagonal whose input points pass the point
 /// estimate (6956 x 6956 px) but whose dab rectangles render over 8192 x 8192 px (a soft tip reaches
 /// further than half its size), which `apply_dab_stroke` would read and clone whole. That is still
@@ -2152,6 +2220,154 @@ fn enlarged_odd_tip_fringe_stays_clipped_while_shifted_even_tip_survives_live_an
             assert!(actual.rgba(128, 128)[3] > 0.9);
         }
     }
+}
+
+#[test]
+fn pattern_preview_pencil_in_a_repeated_tile_wraps_and_is_one_undo_step() {
+    let mut s = session(60, 40);
+    let p = json!({"points": [[124, -20]], "size": 8, "wrap": true, "target": "pixels", "seed": 17});
+    let mut live = LiveStroke::begin_with(&s, "paint.pencil", &p).unwrap();
+    live.push(&[StrokePoint::without_pressure(116.0, -20.0)]).unwrap();
+    let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+    let mut p = p;
+    p["points"] = json!([[124, -20], [116, -20]]);
+    let before = surface(&s);
+    s.offer_live_stroke(live).unwrap();
+    assert_eq!(s.execute("paint.pencil", p.clone()).unwrap()["fromLive"], json!(true));
+    let painted = surface(&s);
+    let tile = Rect::new(0, 0, 60, 40);
+    assert!(painted.rgba(0, 20)[3] > 0.0);
+    assert!(painted.rgba(59, 20)[3] > 0.0);
+    assert!(same_pixels(&painted, &shown, tile));
+    let mut fresh = session(60, 40);
+    fresh.execute("paint.pencil", p).unwrap();
+    assert!(same_pixels(&painted, &surface(&fresh), tile));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(same_pixels(&before, &surface(&s), tile));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(same_pixels(&painted, &surface(&s), tile));
+}
+
+#[test]
+fn pattern_preview_eraser_wraps_inside_the_selection() {
+    let mut s = session(60, 40);
+    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    s.execute("select.rect", json!({"x": 55, "y": 18, "width": 5, "height": 4})).unwrap();
+    let p = json!({"points": [[1, 20]], "size": 12, "hardness": 1.0, "erase": true, "wrap": true, "target": "pixels", "seed": 17});
+    let live = LiveStroke::begin(&s, &p).unwrap();
+    let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+    s.execute("paint.stroke", p).unwrap();
+    let painted = surface(&s);
+    assert!(painted.rgba(59, 20)[3] < 1.0, "the wrapped edge erases within the selection");
+    assert_eq!(painted.rgba(59, 17)[3], 1.0, "the wrapped edge respects the selection");
+    assert_eq!(painted.rgba(0, 20)[3], 1.0, "the starting edge is outside the selection");
+    assert!(same_pixels(&painted, &shown, Rect::new(0, 0, 60, 40)));
+}
+
+#[test]
+fn pattern_preview_smoothing_feedback_stays_in_the_pointer_tile() {
+    let s = session(60, 40);
+    let stroke = |start, end| {
+        let p = json!({
+            "points": [start], "wrap": true, "target": "pixels", "seed": 17,
+            "brush": {"smoothing": {"enabled": true, "amount": 0.5, "pulledString": true}}
+        });
+        let mut live = LiveStroke::begin(&s, &p).unwrap();
+        live.push(&[end]).unwrap();
+        (live.smoothing_string().expect("smoothing leash"), live.pulled_string().expect("pulled-string ring"))
+    };
+    let ((brush, pointer), (center, radius)) = stroke([4, 20], StrokePoint::without_pressure(24.0, 26.0));
+    let ((repeat_brush, repeat_pointer), (repeat_center, repeat_radius)) = stroke([124, -20], StrokePoint::without_pressure(144.0, -14.0));
+    let in_repeat = |[x, y]: [f64; 2]| [x + 120.0, y - 40.0];
+    assert_eq!(pointer, [24.0, 26.0]);
+    assert_eq!(repeat_brush, in_repeat(brush));
+    assert_eq!(repeat_pointer, [144.0, -14.0]);
+    assert_eq!(repeat_center, in_repeat(center));
+    assert_eq!(repeat_radius, radius);
+}
+
+#[test]
+fn pattern_preview_large_brush_does_not_build_up_opacity_where_copies_overlap() {
+    let mut s = session(16, 16);
+    s.execute("paint.stroke", json!({"points": [[8, 8]], "size": 80, "hardness": 1.0, "opacity": 0.4, "flow": 0.4, "wrap": true, "seed": 17})).unwrap();
+    let with_wrap = surface(&s);
+    let mut s = session(16, 16);
+    s.execute("paint.stroke", json!({"points": [[8, 8]], "size": 80, "hardness": 1.0, "opacity": 0.4, "flow": 0.4, "seed": 17})).unwrap();
+    assert!(same_pixels(&with_wrap, &surface(&s), Rect::new(0, 0, 16, 16)));
+}
+
+#[test]
+fn pattern_preview_merges_symmetry_and_wrapping_without_building_up_opacity() {
+    let p = json!({"points": [[0, 20]], "size": 12, "hardness": 1.0, "opacity": 0.4, "wrap": true, "seed": 17, "target": "pixels"});
+    let mut plain = session(60, 40);
+    plain.execute("paint.stroke", p.clone()).unwrap();
+    let mut s = session(60, 40);
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [30, 20]})).unwrap();
+    let live = LiveStroke::begin(&s, &p).unwrap();
+    let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+    s.execute("paint.stroke", p).unwrap();
+    let painted = surface(&s);
+    assert!(painted.rgba(59, 20)[3] > 0.0);
+    assert_eq!(painted.rgba(59, 20)[3], rgba(&plain, 59, 20)[3]);
+    assert!(same_pixels(&painted, &shown, Rect::new(0, 0, 60, 40)));
+}
+
+#[test]
+fn pattern_preview_wraps_strokes_on_layer_masks() {
+    let mut s = session(60, 40);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let p = json!({"points": [[1, 1]], "size": 12, "hardness": 1.0, "color": "#000000", "target": "mask", "wrap": true, "seed": 17});
+    let live = LiveStroke::begin(&s, &p).unwrap();
+    let before = surface(&s);
+    s.execute("paint.stroke", p).unwrap();
+    let st = s.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let mask = &st.doc.layer(layer).unwrap().mask.as_ref().unwrap().surface;
+    let shown = &live.doc.layer(layer).unwrap().mask.as_ref().unwrap().surface;
+    assert!(mask.sample_channel(59, 39, 0) < mask.sample_channel(30, 20, 0));
+    assert!(same_pixels(mask, shown, Rect::new(0, 0, 60, 40)));
+    assert!(same_pixels(&before, &surface(&s), Rect::new(0, 0, 60, 40)));
+}
+
+#[test]
+fn pattern_preview_preserves_bitmap_and_indexed_brush_thresholds() {
+    for mode in ["image.mode.indexedColor", "image.mode.bitmap"] {
+        let mut s = crate::session();
+        let color_mode = if mode == "image.mode.bitmap" { "grayscale" } else { "rgb" };
+        s.execute("file.new", json!({"width": 60, "height": 40, "mode": color_mode, "background": "white"})).unwrap();
+        s.execute("paint.stroke", json!({"points": [[30, 20]], "size": 8, "color": "#000000", "hardness": 1.0})).unwrap();
+        s.execute(mode, json!({})).unwrap();
+        let before = rgba(&s, 59, 20);
+        let mut p = json!({"points": [[0, 20]], "size": 12, "color": "#000000", "opacity": 0.4, "wrap": true, "seed": 17, "target": "pixels"});
+        s.execute("paint.stroke", p.clone()).unwrap();
+        assert_eq!(rgba(&s, 59, 20), before, "{mode} below threshold");
+        p["opacity"] = json!(0.6);
+        let live = LiveStroke::begin(&s, &p).unwrap();
+        let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        s.execute("paint.stroke", p).unwrap();
+        assert_ne!(rgba(&s, 59, 20), before, "{mode} above threshold");
+        assert!(same_pixels(&surface(&s), &shown, Rect::new(0, 0, 60, 40)), "{mode} preview matches commit");
+    }
+}
+
+#[test]
+fn pattern_preview_drag_keeps_painting_across_multiple_tiles() {
+    let mut s = session(32, 32);
+    let mut p = json!({"points": [[8, 4]], "size": 3, "hardness": 1.0, "smoothing": 0.0, "wrap": true, "target": "pixels", "seed": 17});
+    let mut live = LiveStroke::begin(&s, &p).unwrap();
+    for (x, y) in [(40, 10), (72, 16), (104, 22), (104, 62), (104, 94), (120, 94)] {
+        live.push(&[StrokePoint::without_pressure(f64::from(x), f64::from(y))]).unwrap();
+        p["points"].as_array_mut().unwrap().push(json!([x, y]));
+    }
+    s.execute("paint.stroke", p).unwrap();
+    let committed = surface(&s);
+    let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
+    for (x, y) in [(8, 4), (8, 10), (8, 16), (8, 22), (23, 30)] {
+        assert!(committed.rgba(x, y)[3] > 0.5, "commit lost the drag at ({x}, {y})");
+        assert!(shown.rgba(x, y)[3] > 0.5, "preview lost the drag at ({x}, {y})");
+    }
+    assert_eq!(committed.rgba(30, 27)[3], 0.0, "wrapping must not connect points across the tile interior");
+    assert!(same_pixels(shown, &committed, Rect::new(0, 0, 32, 32)));
 }
 
 #[test]

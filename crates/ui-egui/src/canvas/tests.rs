@@ -1564,3 +1564,31 @@ fn a_drag_on_another_documents_canvas_leaves_the_crop_frame_alone() {
     let after = h.state().canvas_tools.crop.tool.frame().expect("the frame stays");
     assert!(after.rect.width() < frame.rect.width(), "the same drag on the active document's canvas resizes its frame: {after:?}");
 }
+
+#[test]
+fn pattern_preview_wraps_brush_pencil_and_eraser_during_a_canvas_gesture() {
+    for tool in [Tool::Brush, Tool::Pencil, Tool::Eraser] {
+        for wrap in [false, true] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+            app.run("file.new", json!({"width": 60, "height": 40, "background": "transparent"})).unwrap();
+            if tool == Tool::Eraser {
+                app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+            }
+            crate::tool_memory::select(&mut app, tool);
+            crate::paint_mouse::sync_tool_brush(&mut app);
+            app.run("tools.setBrush", json!({"brush": {"size": 12, "opacity": 1.0, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+            app.sync_views();
+            app.ui.view.pattern_preview = wrap;
+            let st = app.session.active().unwrap();
+            let layer = st.active_layer.unwrap();
+            let before = st.doc.layer(layer).unwrap().surface().unwrap().pixel(59, 20);
+            tool_event(&mut app, ToolEvent::Down { x: 1.0, y: 20.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            tool_event(&mut app, ToolEvent::Move { x: -1.0, y: 20.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            let preview = display_doc(&mut app, 0).0.layer(layer).unwrap().surface().unwrap().pixel(59, 20);
+            assert_eq!(preview != before, wrap, "{tool:?} opposite edge during the gesture");
+            tool_event(&mut app, ToolEvent::Up { x: -1.0, y: 20.0 }, egui::Modifiers::NONE);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.doc.layer(layer).unwrap().surface().unwrap().pixel(59, 20), preview, "{tool:?} after release");
+        }
+    }
+}

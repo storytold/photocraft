@@ -484,6 +484,10 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
         p["block"] = json!(true);
         p["displayScale"] = json!(app.canvas_ppp());
     }
+    // With the tiles shown, what leaves one edge comes back at the other (#8883).
+    if app.ui.view.pattern_preview && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
+        p["wrap"] = json!(true);
+    }
     p
 }
 
