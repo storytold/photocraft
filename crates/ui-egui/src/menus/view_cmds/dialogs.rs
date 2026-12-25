@@ -781,16 +781,16 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
 
         crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(app)),
         "file.scripts.imageProcessor" => {
+            let subfolders = Label::from(tl!("Include All sub-folders"));
             let mut rows = vec![
-                Param::section(tl!("1. Select the images to process")),
-                image_processor_source(),
-                Param::new("includeSubfolders", tl!("Include All sub-folders"), ParamKind::bool(false))
-                    .enabled_when("source", "folder")
-                    .tooltip(tl!("Also process images in nested source folders")),
-                image_processor_folder(),
-                Param::section(tl!("2. Select location to save processed images")),
+                image_processor_section("1", tl!("Select the images to process")),
+                image_processor_source(subfolders.clone()),
+                // The source group above draws and edits this field. Keep its typed default and
+                // remembered value here, since hosted forms don't remember custom rows.
+                Param::new("includeSubfolders", subfolders, ParamKind::bool(false)).shown(false),
+                image_processor_section("2", tl!("Select location to save processed images")),
                 folder("output", tl!("Output Folder"), format!("{dir}/processed")),
-                Param::section(tl!("3. File Type")),
+                image_processor_section("3", tl!("File Type")),
                 // One section per format: the checkbox that enables it, then its own options and size.
                 Param::new("jpeg/enabled", tl!("Save as JPEG"), ParamKind::bool(true)),
                 Param::new("jpeg/quality", tl!("Quality"), ParamKind::number(Some(1.0), Some(12.0), 5.0, 1.0, 2)).enabled_when("jpeg/enabled", true),
@@ -810,7 +810,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("tiff/height", tl!("H"), ParamKind::int(Some(1), Some(30_000), 1)).enabled_when("tiff/resize", true),
             ];
             rows.extend(image_processor_action_rows(app));
-            plain(rows)
+            Some((rows, DialogFields::from_pairs([("input", "")])))
         }
         "file.automate.batch" => batch_form(app, &dir, None),
         "select.saveSelection" | "select.loadSelection" | "image.applyImage" | "image.calculations" => channel_form(app, id),
@@ -818,57 +818,120 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
     }
 }
 
-/// Interactive source choices; legacy XML/recorded `current` remains a valid internal value.
-fn image_processor_source() -> Param {
+/// The number has its own square slot so its outline stays circular in every theme.
+fn image_processor_section(number: &'static str, title: impl Into<Label>) -> Param {
+    use craft::ui::contract::Sizing;
+    use craft::ui::display::{Divider, Picture};
+    use craft::ui::layout_components::Row;
+    use craft::ui::list::ThumbAspect;
+    use craft::ui::primitives::{HAlign, PaintShape, StrokePlace, StrokeWidth, TextRun};
+    use craft::ui::sections::{HeaderStrength, TitleRow};
+    use craft::ui::style::TypeRole;
+
+    let title = title.into();
+    Param::custom(format!("section:{number}"), Label::Empty, move |ui, _, _| {
+        Stack::new()
+            .sizing(Sizing::FillWidth)
+            .show(ui, |ui, _| {
+                if number != "1" {
+                    Divider::horizontal().show(ui);
+                }
+                Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                    Picture::painter(number, ThumbAspect::SQUARE, |cx, rect| {
+                        cx.with_draw(|draw| {
+                            let ring = PaintShape::Circle(rect.center(), rect.width().min(rect.height()) / 2.0);
+                            let ink = draw.role(|colors| colors.text.normal);
+                            draw.stroke_placed(&ring, StrokePlace::Inside, StrokeWidth::Thin, ink);
+                            draw.text(rect, &TextRun::new(number).role(TypeRole::Caption).align(HAlign::Center).color(ink));
+                        });
+                    })
+                    .checker(false)
+                    // The label names the badge for a screen reader; as a tooltip it would only repeat the number.
+                    .tooltip("")
+                    .show(ui);
+                    TitleRow::new(title.clone()).strength(HeaderStrength::Section).show(ui);
+                });
+            })
+            .output
+    })
+    .full_width()
+    .on_set(|_, _, _| Err("Section headings are read-only".into()))
+}
+
+/// Buttons join a surrounding radio group's arrow navigation. Keep the picker beside the
+/// group in its own column, aligned with the last radio, so Tab can reach it independently.
+fn image_processor_folder_picker(ui: &mut egui::Ui, fields: &DialogFields, folder: bool) {
+    use craft::ui::contract::Sizing;
+    use craft::ui::display::Elide;
+    use craft::ui::layout_components::Row;
+
+    Stack::new()
+        .fill()
+        .footer(|ui, _| {
+            Row::new().fill_width().show(ui, |ui, _| {
+                if clicked(&Button::new(tl!("Select Folder…")).enabled(folder).tooltip(tl!("Choose the folder containing source images")).show(ui)) {
+                    image_processor_ui::request_source_folder(ui.ctx());
+                }
+                let path = fields
+                    .text("input")
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| Label::from(tl!("No images have been selected")), |path| Label::from(path.to_owned()));
+                Text::new(path).enabled(folder).elide(Elide::Middle).sizing(Sizing::FillWidth).show(ui);
+            });
+        })
+        .show(ui, |_, _| {});
+}
+
+/// Keep the radios in one keyboard group even with the subfolder check between them.
+fn image_processor_source(subfolders: Label) -> Param {
     use craft::ui::choice::{Radio, RadioGroup};
-    Param::custom("source", Label::Empty, move |ui, fields, _| {
+    use craft::ui::layout_components::Row;
+
+    Param::custom("source", Label::Empty, move |ui, fields, cx| {
         let current = fields.text("source").unwrap_or("folder").to_owned();
+        let folder = current == "folder";
         let has_open = image_processor_ui::has_open_documents(ui.ctx());
-        let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
-                Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
-                Radio::new("folder".to_owned()).label(tl!("Use a folder")).show(ui);
+        Stack::new()
+            .fill_width()
+            .show(ui, |ui, _| {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
+                        Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
+                        let check = Checkbox::new(Bind::given(fields.bool("includeSubfolders").unwrap_or(false)))
+                            .label(subfolders.clone())
+                            .enabled(folder)
+                            .tooltip(tl!("Also process images in nested source folders"));
+                        let check = if let Some(key) = cx.part_key("includeSubfolders") { check.automation_key(key) } else { check };
+                        let shown = check.show(ui);
+                        cx.gesture(&shown.events);
+                        if let Some(&on) = shown.value() {
+                            fields.set("includeSubfolders", on);
+                        }
+                        Radio::new("folder".to_owned()).label(tl!("Use a folder")).show(ui);
+                    });
+                    if let Some(picked) = group.output.value() {
+                        fields.set("source", FieldValue::Text(picked.clone()));
+                    }
+                    image_processor_folder_picker(ui, fields, folder);
+                });
                 if current == "current" {
                     Text::new(tl!("Using the current document from loaded settings.")).show(ui);
                 }
-            });
-        });
-        if let Some(picked) = group.output.value() {
-            fields.set("source", FieldValue::Text(picked.clone()));
-        }
-        group.output.response.clone()
+            })
+            .output
     })
     .full_width()
     .opens_with("folder")
+    .companions(["includeSubfolders", "input"])
     .on_set(|fields, key, value| {
-        let Some(source) = value.as_str().filter(|source| matches!(*source, "current" | "open" | "folder")) else {
-            return Err("source must be current, open or folder".into());
-        };
-        fields.set(key, FieldValue::Text(source.to_owned()));
-        Ok(())
-    })
-}
-
-/// A display-only folder path; the existing hosted pick lifecycle supplies its value.
-fn image_processor_folder() -> Param {
-    Param::custom("input", Label::Empty, |ui, fields, _| {
-        source_row_body(ui, |ui| {
-            if clicked(&Button::new(tl!("Select Folder…")).tooltip(tl!("Choose the folder containing source images")).show(ui)) {
-                image_processor_ui::request_source_folder(ui.ctx());
-            }
-            let shown = fields
-                .text("input")
-                .filter(|path| !path.is_empty())
-                .map_or_else(|| Label::from(tl!("No images have been selected")), |path| Label::from(path.to_owned()));
-            Text::new(shown).show(ui);
-        })
-    })
-    .full_width()
-    .opens_with("")
-    .enabled_when("source", "folder")
-    .on_set(|fields, key, value| {
-        let Value::String(path) = value else { return Err(format!("{key} must be text")) };
-        fields.set(key, FieldValue::Text(path));
+        match (key, value) {
+            ("source", Value::String(source)) if matches!(source.as_str(), "current" | "open" | "folder") => fields.set(key, FieldValue::Text(source)),
+            ("source", _) => return Err("source must be current, open or folder".into()),
+            _ if fields.text("source") != Some("folder") => return Err(format!("{key} requires a folder source")),
+            ("input", Value::String(path)) => fields.set(key, FieldValue::Text(path)),
+            ("includeSubfolders", Value::Bool(on)) => fields.set(key, on),
+            _ => return Err(format!("Invalid value for {key}")),
+        }
         Ok(())
     })
 }
@@ -889,7 +952,7 @@ fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
         }
     }
     let first = actions.first();
-    let mut rows = vec![Param::section(tl!("4. Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
+    let mut rows = vec![image_processor_section("4", tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
     if !sets.is_empty() {
         // An action outside any set has no set to name: the empty choice sends none (`nest` drops it).
         let mut choices = named(&sets);
