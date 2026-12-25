@@ -125,9 +125,8 @@ fn convert_point_escape_puts_the_shape_path_and_the_work_path_away() {
     assert_eq!(steps(&app), n, "a drag from either corner changes nothing");
 
     // Another tool brings both back.
-    app.ui.tool = Tool::DirectSelection;
-    app.sync_views();
-    app.ui.tool = Tool::ConvertPoint;
+    crate::tool_memory::select(&mut app, Tool::DirectSelection);
+    crate::tool_memory::select(&mut app, Tool::ConvertPoint);
     assert!(paths.iter().all(|path| shown(&app, *path).is_some()));
 
     // So does selecting the Work Path in the Paths panel, and it converts again.
