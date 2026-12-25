@@ -558,15 +558,23 @@ pub(crate) fn supply_cell_size(s: &Session, id: &str, p: &mut Value) {
     }
 }
 
-/// A flattened document (or one of its layers) as a map image, and whether it is 8-bit. Displace
-/// shifts by the map's first two channels: a CMYK or Lab document's own, red and green otherwise.
+/// A flattened document (or one of its layers, alone) over the canvas, laid over white, as an opaque
+/// map image, and whether it is 8-bit. Displace shifts by the map's first two channels: a CMYK or Lab
+/// document's own, red and green otherwise. On an 8-bit document, partly transparent pixels are
+/// rounded to whole levels, as a map embedded in a smart filter stores them. The canvas is rendered
+/// whole and then copied into the map, so both full-canvas RGBA `f32` buffers are admitted before
+/// anything is rendered: a canvas too large to hold them is an error, not an allocation failure.
 pub(crate) fn map_from_document(doc: &Document, layer: Option<u64>) -> Result<Option<(algo::Image, bool)>> {
     let layer = layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l)));
-    let area = layer.and_then(Layer::surface).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
+    // Over the canvas, not the layer's painted area: its unpainted surround counts as white too.
+    let area = doc.bounds();
     let levels = doc.depth == SampleType::U8;
     if matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) {
         return Ok(native_map(doc, layer, area)?.map(|img| (img, levels)));
     }
+    let canvas_px = u64::from(area.width()).saturating_mul(u64::from(area.height()));
+    // Held until the render buffer is dropped, with the map's own copy of it alive beside it.
+    let _working = photocraft_raster::memory::try_reserve_operation(canvas_px.saturating_mul(2 * 16)).map_err(EngineError::Other)?;
     let buf = match layer {
         Some(l) => crate::adjust_cmds::layer_alone(doc, l, area),
         None => photocraft_compose::flatten(doc),
@@ -574,12 +582,24 @@ pub(crate) fn map_from_document(doc: &Document, layer: Option<u64>) -> Result<Op
     if buf.rect.is_empty() {
         return Ok(None);
     }
-    let img = algo::Image { rect: buf.rect, ch: 4, data: buf.px.iter().flatten().copied().collect() };
+    let data =
+        buf.px.iter().flat_map(|&[r, g, b, a]| [over_white(r, 1.0, a, levels), over_white(g, 1.0, a, levels), over_white(b, 1.0, a, levels), 1.0]).collect();
+    let img = algo::Image { rect: buf.rect, ch: 4, data };
     Ok(Some((img, levels)))
 }
 
+/// A map sample `v` with alpha `a` laid over white, whose sample is `white`. Displace reads only the colour, so no paint
+/// counts as white and partial paint as its mix with white. An embedded map keeps whole 8-bit levels, so with `levels`
+/// a mix is rounded to one here too: otherwise the same map would displace differently read from a file and embedded
+/// from an open document.
+fn over_white(v: f32, white: f32, a: f32, levels: bool) -> f32 {
+    let mixed = v * a + white * (1.0 - a);
+    if levels && a < 1.0 { (mixed * 255.0).round() / 255.0 } else { mixed }
+}
+
 /// [`map_from_document`] in a CMYK or Lab document's own channels: cyan and magenta (inverted, so
-/// no ink is the positive end), or lightness and a. Clear pixels read 0, as in an RGB map.
+/// no ink is the positive end), or lightness and a. It lies over white, as an RGB map does:
+/// no ink, or full lightness and a neutral a.
 fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Result<Option<algo::Image>> {
     // Past the render limit the map is empty, as an RGB one is.
     let pixels = u64::from(area.width()) * u64::from(area.height());
@@ -600,7 +620,8 @@ fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Result<Optio
     flat.layers = painting(only.as_ref().map_or(&doc.layers[..], |l| l.as_slice()), area).into();
     let fmt = PixelFormat::new(doc.mode, SampleType::F32, true);
     // A neutral a is stored as level 128, which is an 8-bit map's zero; a deeper map's is half.
-    let a_offset = if doc.depth == SampleType::U8 { 0.0 } else { 0.5 - photocraft_compose::adjust::LAB_NEUTRAL };
+    let levels = doc.depth == SampleType::U8;
+    let a_offset = if levels { 0.0 } else { 0.5 - photocraft_compose::adjust::LAB_NEUTRAL };
     let n = fmt.channels();
     // Composited and converted a band at a time, so only the map itself covers the whole area.
     let mut data = crate::allocation::capacity::<f32>((pixels as usize).saturating_mul(4), "the displacement map")?;
@@ -609,11 +630,11 @@ fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Result<Optio
         photocraft_compose::composite_to_surface(&flat, band, fmt, None).read_region_into(band, &mut samples);
         data.extend(samples.chunks_exact(n).flat_map(|p| {
             let alpha = p[n - 1];
-            match doc.mode {
-                _ if alpha <= 0.0 => [0.0; 4],
-                ColorMode::Cmyk => [1.0 - p[0], 1.0 - p[1], 0.0, alpha],
-                _ => [p[0], p[1] + a_offset, 0.0, alpha],
-            }
+            let (across, down, white_down) = match doc.mode {
+                ColorMode::Cmyk => (1.0 - p[0], 1.0 - p[1], 1.0),
+                _ => (p[0], p[1] + a_offset, photocraft_compose::adjust::LAB_NEUTRAL + a_offset),
+            };
+            [over_white(across, 1.0, alpha, levels), over_white(down, white_down, alpha, levels), 0.0, 1.0]
         }));
     }
     Ok(Some(algo::Image { rect: area, ch: 4, data }))
