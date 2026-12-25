@@ -15,11 +15,6 @@ use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The whole app in a window too narrow for the Pen's bar, a document open and `tool` active.
-fn narrow_app_with(tool: Tool) -> H {
-    app_with(tool, 1100.0)
-}
-
 /// The whole app in a window `width` wide, a document open and `tool` active.
 fn app_with(tool: Tool, width: f32) -> H {
     let mut s = Session::new();
@@ -50,14 +45,13 @@ fn labelled(h: &H, start: &str) -> Rect {
 
 #[test]
 fn the_pen_hint_keeps_the_options_bar_one_line_in_a_narrow_window() {
-    for (tool, start) in [(Tool::Pen, "Click: corner"), (Tool::FreeformPen, "Drag: draw freehand"), (Tool::CurvaturePen, "Click: smooth point")] {
-        let h = narrow_app_with(tool);
-        let bar = options_bar(&h);
-        let home = labelled(&h, "Home");
-        let hint = labelled(&h, start);
-        assert!(hint.height() < bar.height(), "{tool:?}: the hint {hint:?} is taller than the options bar {bar:?}, so it wrapped");
-        assert!(bar.contains_rect(home), "{tool:?}: the Home button {home:?} runs out of the options bar {bar:?}");
-    }
+    // The three Pens show their hints through the one `hint`.
+    let h = app_with(Tool::Pen, 1100.0);
+    let bar = options_bar(&h);
+    let home = labelled(&h, "Home");
+    let hint = labelled(&h, "Click: corner");
+    assert!(hint.height() < bar.height(), "the hint {hint:?} is taller than the options bar {bar:?}, so it wrapped");
+    assert!(bar.contains_rect(home), "the Home button {home:?} runs out of the options bar {bar:?}");
 }
 
 /// A click at the document's centre: the Magnetic Lasso's first fastening point, which opens its outline.

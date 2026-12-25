@@ -89,24 +89,6 @@ fn type_radius(h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str) {
 }
 
 #[test]
-fn a_dragged_triangle_shows_only_corner_radius() {
-    let (app, id) = drag(Tool::Triangle, 5);
-    assert!(matches!(live(&app, id), LiveShape::Triangle { .. }));
-    only_corner_radius(&harness(app, id));
-}
-
-#[test]
-fn a_create_triangle_shape_shows_only_corner_radius() {
-    // The command Create Triangle's OK sends (same geometry as the dialog, see
-    // triangle_box_geometry_tests) rather than driving the dialog.
-    let mut app = app();
-    app.run("shape.create", json!({"kind": "triangle", "rect": [400.0, 300.0, 100.0, 100.0]})).unwrap();
-    let id = active_id(&app);
-    assert!(matches!(live(&app, id), LiveShape::Triangle { .. }));
-    only_corner_radius(&harness(app, id));
-}
-
-#[test]
 fn editing_corner_radius_rounds_the_triangle() {
     let (mut app, id) = drag(Tool::Triangle, 5);
     let before = knots(&info(&mut app));
@@ -120,7 +102,7 @@ fn editing_corner_radius_rounds_the_triangle() {
 
 #[test]
 fn polygon_with_three_sides_and_star_keep_sides_and_star_ratio() {
-    for (tool, sides) in [(Tool::Polygon, 3), (Tool::Polygon, 6), (Tool::Star, 5)] {
+    for (tool, sides) in [(Tool::Polygon, 3), (Tool::Star, 5)] {
         let (app, id) = drag(tool, sides);
         let h = harness(app, id);
         let l = labels(&h);

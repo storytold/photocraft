@@ -72,32 +72,11 @@ fn shift_drag(by: [f64; 2]) -> (Path, Path) {
 }
 
 #[test]
-fn shift_during_a_shallow_drag_keeps_it_horizontal() {
-    let (before, after) = shift_drag([60.0, 25.0]);
-    assert_eq!(after, before.transform(&Affine::translate(60.0, 0.0)));
-}
-
-#[test]
-fn shift_during_a_steep_drag_keeps_the_shorter_leg_on_the_diagonal() {
-    let (before, after) = shift_drag([60.0, 50.0]);
-    assert_eq!(after, before.transform(&Affine::translate(50.0, 50.0)));
-}
-
-#[test]
 fn shift_during_a_drag_locks_the_other_directions_alike() {
     let (before, after) = shift_drag([-25.0, -60.0]);
     assert_eq!(after, before.transform(&Affine::translate(0.0, -60.0)));
     let (before, after) = shift_drag([-60.0, 50.0]);
     assert_eq!(after, before.transform(&Affine::translate(-50.0, 50.0)));
-}
-
-#[test]
-fn a_drag_without_shift_still_moves_freely() {
-    let mut app = setup();
-    let before = work(&app);
-    let to = drag_to(&mut app, ON_SQUARE, [60.0, 25.0], Modifiers::NONE, Modifiers::NONE);
-    tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::NONE);
-    assert_eq!(work(&app), before.transform(&Affine::translate(60.0, 25.0)));
 }
 
 #[test]

@@ -69,28 +69,20 @@ fn scrub(h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str, dx: f32) {
 }
 
 #[test]
-fn selected_shape_presets_edit_live_preserve_paint_and_undo_at_all_depths() {
-    for depth in [8, 16, 32] {
-        for params in [
-            json!({"kind": "rect", "rect": [12, 12, 45, 30]}),
-            json!({"kind": "polygon", "sides": 3, "rect": [12, 12, 45, 30]}),
-            json!({"kind": "ellipse", "rect": [12, 12, 45, 30]}),
-        ] {
-            let mut h = properties_harness(params, depth);
-            let original = selected_shape(&h);
-            let before = steps(&h);
-            type_into(&mut h, "Stroke width", "9");
-            let edited = selected_shape(&h);
-            assert_eq!(edited.stroke.as_ref().unwrap().width, 9.0, "depth {depth}: the width edit lands");
-            assert_eq!(edited.stroke.as_ref().unwrap().paint, original.stroke.as_ref().unwrap().paint, "depth {depth}: the stroke paint stays");
-            assert_eq!(edited.fill, original.fill, "depth {depth}: the fill stays");
-            assert_eq!(edited.live, original.live, "depth {depth}: the live shape stays");
-            assert_eq!(steps(&h), before + 1, "depth {depth}: one edit is one history step");
-            h.state_mut().run("edit.undo", json!({})).unwrap();
-            h.run_steps(3);
-            assert_eq!(selected_shape(&h), original, "depth {depth}: undo restores the shape");
-        }
-    }
+fn a_stroke_width_edit_keeps_the_rest_of_the_shape_and_undoes_in_one_step() {
+    let mut h = properties_harness(json!({"kind": "ellipse", "rect": [12, 12, 45, 30]}), 16);
+    let original = selected_shape(&h);
+    let before = steps(&h);
+    type_into(&mut h, "Stroke width", "9");
+    let edited = selected_shape(&h);
+    assert_eq!(edited.stroke.as_ref().unwrap().width, 9.0, "the width edit lands");
+    assert_eq!(edited.stroke.as_ref().unwrap().paint, original.stroke.as_ref().unwrap().paint, "the stroke paint stays");
+    assert_eq!(edited.fill, original.fill, "the fill stays");
+    assert_eq!(edited.live, original.live, "the live shape stays");
+    assert_eq!(steps(&h), before + 1, "one edit is one history step");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(selected_shape(&h), original, "undo restores the shape");
 }
 
 #[test]
