@@ -592,7 +592,7 @@ fn arrange_steps_a_row_at_a_time_through_open_groups() {
         let mut s = session_with_doc();
         s.execute("actions.setHistory", json!({"singleState": false})).unwrap();
         let mut run = |cmd: &str, p: Value| s.execute(cmd, p).unwrap()["layer"].clone();
-        let g = run(container, json!({"name": "G", "rect": [0, 0, 32, 32]}));
+        let g = run(container, if container == "layer.new.artboard" { json!({"name": "G", "rect": [0, 0, 32, 32]}) } else { json!({"name": "G"}) });
         for name in ["B", "A"] {
             let layer = run("layer.new.layer", json!({"name": name}));
             run("layer.moveTo", json!({"layer": layer, "target": g, "position": "into"}));
