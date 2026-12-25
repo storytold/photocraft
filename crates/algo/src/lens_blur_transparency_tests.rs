@@ -25,6 +25,32 @@ fn the_edge_of_a_red_block_gets_the_measured_fringe() {
     assert_eq!(out.pixel(20, 50), [0.0; 4], "an empty area stays empty");
 }
 
+/// Only what is fully transparent counts as white. A soft brush stroke would turn pale otherwise.
+#[test]
+fn a_partly_transparent_colour_stays() {
+    let half = [1.0, 0.0, 0.0, 128.0 / 255.0];
+    let layer = |s: &mut Surface| s.fill_rect(CANVAS, &half);
+    let out = blurred(true, layer);
+    assert_eq!(out.pixel(100, 50), half, "all of one colour and opacity");
+    let mut soft = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    for x in CANVAS.x0..CANVAS.x1 {
+        soft.fill_rect(Rect::new(x, CANVAS.y0, x + 1, CANVAS.y1), &[1.0, 0.0, 0.0, ((x + 1) as f32 / 100.0).min(1.0)]);
+    }
+    for radius in [0.0, 3.0] {
+        assert!(apply_in(&soft, &lens(radius), CANVAS, CANVAS, None, CANVAS) == soft, "radius {radius} changes nothing");
+    }
+    // In focus, beside something opaque that is not.
+    let mut params = lens(30.0);
+    if let FilterParams::LensBlur { depth, focal_distance, .. } = &mut params {
+        (*depth, *focal_distance) = (DepthSource::Transparency, 128.0);
+    }
+    let mut two = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    layer(&mut two);
+    two.fill_rect(Rect::new(100, 0, 200, 100), &[0.0, 0.0, 1.0, 1.0]);
+    let out = apply_in(&two, &params, CANVAS, CANVAS, None, CANVAS);
+    assert!((0..100).all(|x| out.pixel(x, 50) == half) && out.pixel(101, 50) != two.pixel(101, 50), "the focal plane stays sharp");
+}
+
 #[test]
 fn an_opaque_layer_blurs_as_one_without_transparency() {
     let picture = |s: &mut Surface| {

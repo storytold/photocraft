@@ -8,7 +8,7 @@ use std::f32::consts::{PI, TAU};
 
 use photocraft_geom::Rect;
 
-use crate::fxutil::{MAXC, luma, native, ncol, premul_window, smoothstep, unpremul_px, xy};
+use crate::fxutil::{MAXC, luma, native, ncol, smoothstep, unpremul_px, xy};
 use crate::image::Image;
 use crate::noise::hash01;
 use crate::{BlurQuality, BlurShape, Ctx, DepthSource, Distribution, SmartBlurMode};
@@ -162,7 +162,7 @@ fn conv_spans(src: &Image, out: Rect, ctx: &Ctx, spans: &Spans) -> Vec<f32> {
     let n = src.ch;
     let win = src.rect;
     let (ww, wh) = (win.width() as usize, win.height() as usize);
-    let p = premul_window(src, win, ctx.alpha);
+    let p = crate::fxutil::premul_window(src, win, ctx.alpha);
     let pre = Prefix::new(&p, ww, wh, n);
     let mut acc = [0.0f64; MAXC];
     let mut px = [0.0f32; MAXC];
@@ -406,7 +406,9 @@ pub(crate) fn iris_radius(radius: f32) -> f32 {
 /// Lens Blur: an iris-shaped (polygon → circle by curvature) bokeh kernel,
 /// with highlights above the threshold brightened first so they bloom into
 /// iris shapes. With a depth map the iris radius grows with distance from
-/// the focal plane. Transparent pixels are mixed in as white (#30687).
+/// the focal plane. Each channel is mixed by itself, and fully transparent
+/// pixels are mixed in as white (#30687): partly transparent ones keep their
+/// colour, so what the iris does not reach past stays as it is.
 /// Finally optional noise restores grain.
 pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> Vec<f32> {
     let n = src.ch;
@@ -426,33 +428,25 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
     };
     let levels: Vec<Spans> = (0..=LENS_LEVELS).map(|k| Spans::new(iris_radius(rmax * k as f32 / LENS_LEVELS as f32), iris)).collect();
     // Specular highlight boost before blurring.
-    let mut p = premul_window(src, win, ctx.alpha);
+    let mut p = src.crop(win);
+    if ctx.alpha {
+        let white = native(ctx, [1.0; 4]);
+        for px in p.chunks_exact_mut(n).filter(|px| px[n - 1] <= 0.0) {
+            px[n - 1] = 0.0;
+            px[..n - 1].iter_mut().zip(&white).for_each(|(v, w)| *v = *w);
+        }
+    }
     let boost = spec.brightness.clamp(0.0, 100.0) / 100.0 * 4.0;
     if boost > 0.0 {
         let th = spec.threshold.clamp(0.0, 255.0) / 255.0;
         let sub = crate::fxutil::subtractive(ctx);
         for px in p.chunks_exact_mut(n) {
-            let a = if ctx.alpha { px[n - 1] } else { 1.0 };
-            if a <= 0.0 {
+            if ctx.alpha && px[n - 1] <= 0.0 {
                 continue;
             }
-            let mut st = [0.0f32; MAXC];
-            for c in 0..n {
-                st[c] = if ctx.alpha && c < n - 1 { px[c] / a } else { px[c] };
-            }
-            let l = luma(ctx, &st[..n]);
-            let k = 1.0 + boost * smoothstep(th, th + 0.02, l);
+            let k = 1.0 + boost * smoothstep(th, th + 0.02, luma(ctx, px));
             for v in px.iter_mut().take(cc) {
-                *v = if sub { a - (a - *v) / k } else { *v * k };
-            }
-        }
-    }
-    if ctx.alpha {
-        let white = native(ctx, [1.0; 4]);
-        for px in p.chunks_exact_mut(n) {
-            let clear = 1.0 - px[n - 1];
-            for (v, w) in px[..n - 1].iter_mut().zip(&white) {
-                *v += clear * w;
+                *v = if sub { 1.0 - (1.0 - *v) / k } else { *v * k };
             }
         }
     }

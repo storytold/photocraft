@@ -1402,6 +1402,10 @@ fn lens_blur_previews_as_wide_as_it_applies() {
         let diff = mean_abs(&every_kth(&applied, k), &every_kth(&shown, 1));
         assert!(diff < 0.02, "radius {radius}: the preview shows what OK applies ({diff})");
     }
+    for map in ["transparency", "layerMask", "channel"] {
+        assert_eq!(preview_factor(LENS_BLUR, &json!({"radius": 60.0, "depthMap": map}), 4), 1, "{map}: near the focal distance the iris is small");
+    }
+    assert_eq!(preview_factor(LENS_BLUR, &json!({"radius": 60.0, "depthMap": "none"}), 4), 4);
 }
 
 /// #2063: proxy previews scaled what isn't a length (Tree's canvas fraction, Lens Correction's

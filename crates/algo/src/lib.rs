@@ -1659,8 +1659,11 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
-                FilterParams::LensBlur { .. } => {
-                    let selected = selection.map(|sel| extent.map_or_else(|| Image::read(sel, src.rect), |e| Image::read_clamped(sel, src.rect, e)));
+                FilterParams::LensBlur { depth, .. } => {
+                    // A selection together with a depth map was not measured (#30684): that one mixes past it as before.
+                    let selected = selection
+                        .filter(|_| depth == DepthSource::None)
+                        .map(|sel| extent.map_or_else(|| Image::read(sel, src.rect), |e| Image::read_clamped(sel, src.rect, e)));
                     Some(lens_blur(params, src, *t, &ctx, selected.as_ref()))
                 }
                 _ => Some(kernel(params, src, *t, &ctx)),

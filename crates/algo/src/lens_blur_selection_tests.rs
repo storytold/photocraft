@@ -34,6 +34,21 @@ fn an_edge_well_inside_the_selection_blurs_as_without_one() {
     assert_eq!(blurred(&halves(), Some(&selection(|_| 1.0))), free);
 }
 
+/// Not measured, so it stays as it was: with a depth map the blur mixes past the selection.
+#[test]
+fn a_depth_map_mixes_past_the_selection_as_before() {
+    let mut params = lens(15.0);
+    if let FilterParams::LensBlur { depth, depth_map, .. } = &mut params {
+        let mut far = Image::new(CANVAS, 1);
+        far.data.fill(1.0);
+        (*depth, *depth_map) = (DepthSource::LayerMask, Some(std::sync::Arc::new(far)));
+    }
+    let sel = selection(|x| f32::from(u8::from(x < 100)));
+    let row = middle_row(&apply_in(&halves(), &params, CANVAS, CANVAS, Some(&sel), CANVAS));
+    assert_eq!(row[..100], blurred(&halves(), None)[..100], "the selected half reads the other one");
+    assert!(row[100..].iter().all(|v| *v == 255), "which itself stays");
+}
+
 #[test]
 fn a_feathered_selection_leaves_no_seam() {
     let feathered = selection(|x| ((x - 80) as f32 / 40.0).clamp(0.0, 1.0));

@@ -270,8 +270,12 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
         return rounded_radius_factor(r, k, whole);
     }
-    // Lens Blur's iris is in proportion to a radius of 15 and more, and smaller below it (#30681).
+    // Lens Blur's iris is in proportion to a radius of 15 and more, and smaller below it (#30681). A depth map uses all radii
+    // up to the one that is set, so no reduced preview is in proportion.
     if command == rows::LENS_BLUR {
+        if params.get("depthMap").and_then(Value::as_str).is_some_and(|map| map != "none") {
+            return 1;
+        }
         let radius = params.get("radius").and_then(Value::as_f64).unwrap_or(15.0);
         return (1..=k).rev().find(|&factor| radius / f64::from(factor) >= 15.0).unwrap_or(1);
     }
