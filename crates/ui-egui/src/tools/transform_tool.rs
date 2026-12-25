@@ -73,6 +73,16 @@ pub(crate) use sharp_type::sharpen_type;
 pub(crate) use warp::{cylinder_values, flat_warp_grid, nudge_step, nudge_warp};
 pub use warp::{edit_session_warp, picked_inner_anchor, picked_split_point, split};
 
+/// Whether the open box holds back `id`: Cut, Copy and Copy Merged read the document's pixels, which
+/// don't have the transform yet, so the reference application greys them until the box is committed
+/// or cancelled (#12876). Only in the box's own document: one still being applied in the background
+/// doesn't stop a copy in another tab. Layer via Copy and Cut make a layer and are a different case.
+pub(crate) fn holds_clipboard(app: &PhotocraftApp, id: &str) -> bool {
+    matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged")
+        && app.ui.transform.is_some()
+        && transform_document(app).is_none_or(|home| app.active_doc_id().ok() == Some(home))
+}
+
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
 type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, preview::Prepared) -> Result<(), String>>;
 

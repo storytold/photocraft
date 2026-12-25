@@ -1060,6 +1060,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     {
         return Some(false);
     }
+    // Also while the commit is still being applied, when the document has the old pixels (#27059).
+    if super::holds_clipboard(app, id) {
+        return Some(false);
+    }
     if committing(app).is_some() {
         return box_command(id).then_some(false);
     }
