@@ -813,6 +813,11 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     let mut brush = pencil_shape(with_blend_mode(s, resolve_brush(s, p, "paint.pencil")?, p, true), p)?;
+    // The Pencil's Opacity acts in steps of 1/255 at every depth: 50 % is 128/255 (#28565). The
+    // Eraser's Pencil mode was not measured, and a 50 % switch compares the Opacity as it is set.
+    if !brush.erase && !pencil_opacity_is_switch(s, p, brush.mode) {
+        brush.opacity = (brush.opacity * 255.0).round() / 255.0;
+    }
     // Brush Settings shows Transfer as on for the Pencil while Pressure for Opacity is on (#20502), so its
     // jitters and other controls apply with the stored check off too (#23682). The Eraser's Pencil mode and
     // the Brush keep the stored check, which their panel shows.
@@ -3059,6 +3064,10 @@ pub(crate) fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surf
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../pencil_opacity_step_tests.rs"]
+mod pencil_opacity_step_tests;
 
 #[cfg(test)]
 #[path = "../pencil_behind_clear_refused_stroke_tests.rs"]
