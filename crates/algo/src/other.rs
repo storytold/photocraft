@@ -48,11 +48,13 @@ impl Disc {
             }
             for dx in half + 1..=reach {
                 let share = Self::share(dx, dy.abs(), radius);
-                if share > 0.0 {
-                    rim.push((dx, dy, share));
-                    if dx > 0 {
-                        rim.push((-dx, dy, share));
-                    }
+                if share <= 0.0 {
+                    // Nor does it cover the pixels further out.
+                    break;
+                }
+                rim.push((dx, dy, share));
+                if dx > 0 {
+                    rim.push((-dx, dy, share));
                 }
             }
         }

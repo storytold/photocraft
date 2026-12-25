@@ -1340,7 +1340,22 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
             }
         }
     };
-    windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
+    let planes = soft_disc_bytes(params, tile, threads);
+    windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).saturating_add(planes).max(relight::prepared_bytes(
+        params,
+        area,
+        bounds,
+        channels as u64,
+    ))
+}
+
+/// The window of one channel that every worker of Roundness holds as well ([`other::min_max_preserve`] with a soft disc).
+fn soft_disc_bytes(params: &FilterParams, tile: u64, threads: u64) -> u64 {
+    let (FilterParams::Minimum { radius, preserve: Preserve::Roundness } | FilterParams::Maximum { radius, preserve: Preserve::Roundness }) = params else {
+        return 0;
+    };
+    let side = tile.saturating_add(2 * (radius.max(0.0).ceil() as u64 + 1));
+    side.saturating_mul(side).saturating_mul(4).saturating_mul(threads)
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur
