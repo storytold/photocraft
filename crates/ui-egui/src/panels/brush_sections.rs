@@ -182,10 +182,11 @@ struct Pane<'a> {
     out: SectionOut,
     pressure_size: bool,
     pressure_opacity: bool,
-    /// The Eraser's Block mode erases a fixed square and the Move tool paints nothing: the tip's Size and Spacing do
-    /// not apply and show no value.
+    /// The Eraser's Block mode erases a fixed square and a `blank` page's tool uses no settings: the tip's Size and
+    /// Spacing do not apply and show no value.
     no_tip: bool,
-    /// The page is greyed for the Move tool, which uses none: its number fields show no value (#27445).
+    /// The page is greyed for a tool that uses none of them (the Move tool, Color Replacement, Spot Healing): its number
+    /// fields show no value (#27445, #28358).
     blank: bool,
 }
 
@@ -686,7 +687,7 @@ pub(super) fn pressure_toggles_shown(tool: Tool) -> bool {
 /// last edit.
 pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSettings, i: usize, tool: Tool) -> SectionOut {
     let defaults = BrushSettings::default();
-    let blank = tool == Tool::Move && !ui.is_enabled();
+    let blank = super::brush_panel::no_brush_settings(tool) && !ui.is_enabled();
     let no_tip = blank || eraser_ui::block_mode(app, tool);
     let mut pane = Pane {
         app,

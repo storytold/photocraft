@@ -8,7 +8,7 @@ use craft::ui::primitives::Revision;
 use photocraft_engine::BrushSettings;
 
 use super::brush_panel::brushes::{BrushKey, preset_params};
-use super::brush_panel::{CHECKBOX_ONLY_START, SECTIONS, bitmap_document, section_cleared, section_flag, section_lock, section_usable};
+use super::brush_panel::{CHECKBOX_ONLY_START, SECTIONS, bitmap_document, no_brush_settings, section_cleared, section_flag, section_lock, section_usable};
 use super::brush_sections::SectionOut;
 use super::brush_settings_events::{apply_action, apply_section_events};
 use super::{brush_preview, brush_sections};
@@ -59,8 +59,8 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let eraser_mode = app.ui.tool_options.eraser_mode.clone();
     let bitmap = bitmap_document(app);
     let rows = sections(&mut brush, pressure_size, pressure_opacity, tool, &eraser_mode, bitmap);
-    // The Move tool paints nothing, so there is no stroke to preview (#27445).
-    let no_stroke = tool == Tool::Move;
+    // A tool that uses none of the settings has no stroke to preview.
+    let no_stroke = no_brush_settings(tool);
     let can_update =
         app.session.tools.current_preset.as_deref().is_some_and(|name| app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)));
     // The section is bound through a copy so the pane closure can borrow the whole app.
