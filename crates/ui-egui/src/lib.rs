@@ -1574,6 +1574,9 @@ mod view_sync_tests;
 mod stamp_tests;
 
 #[cfg(test)]
+mod clone_source_offset_fields_tests;
+
+#[cfg(test)]
 mod alt_click_tests;
 #[cfg(test)]
 mod artboard_first_board_tests;
