@@ -287,6 +287,25 @@ fn selecting_a_maskless_brightness_contrast_layer_keeps_the_chosen_adjustment() 
     assert_eq!(crate::adjustment_brush::kind(&app), "curves");
 }
 
+/// A stroke on an adjustment layer without a mask changes nothing and says why (#31669); with another kind
+/// picked it makes that layer above.
+#[test]
+fn a_stroke_on_a_maskless_adjustment_layer_changes_nothing_and_says_why() {
+    let mut app = app();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    app.sync_views();
+    let before = (layers(&app), steps(&app), active(&app).id);
+    stroke(&mut app, 100.0);
+    assert_eq!(crate::adjustment_brush::kind(&app), "invert");
+    assert_eq!((layers(&app), steps(&app), active(&app).id), before);
+    assert!(app.ui.status_error && app.ui.status.contains("no layer mask"), "{}", app.ui.status);
+
+    app.ui.tool_options.adjustment_brush_kind = "levels".into();
+    stroke(&mut app, 100.0);
+    assert_eq!((layers(&app), active(&app).name.as_str()), (before.0 + 1, "Levels 1"));
+}
+
 /// The brush paints Grain (#25442), so selecting a Grain layer picks it.
 #[test]
 fn selecting_a_grain_layer_sets_the_dropdown() {
