@@ -6,6 +6,7 @@ use craft::behavior::EditEvents;
 use craft::behavior::geometry::SnapLine;
 use craft::behavior::geometry::quad::{BoxPart, TransformMode};
 use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
+use craft::behavior::overlay::Side;
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{
     ApplyBy, BoundsReach, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
@@ -652,8 +653,17 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
     // A right-click over the grid opens the transform menu in its Warp form, not the tool's own menu (#12493).
     let words = Env::of(ui).words::<TransformMenuWords>();
     let entries = warp_menu(app, t, &words);
-    if let Some(choice) = Menu::context(tl!("Free Transform").to_owned(), &shown.mesh.response).pick(ui, &entries).picked {
-        out.menu_command = warp_menu_command(&choice);
+    let mut menu = Menu::context(tl!("Free Transform").to_owned(), &shown.mesh.response);
+    // An embedded smart object's menu opens upward from the pointer, as over its box (#27208).
+    if t.session.has_placement_menu() {
+        menu = menu.side(Side::Above);
+    }
+    match menu.pick(ui, &entries).picked {
+        // Place and Cancel end the session as the box's menu does: the options bar's check mark and cancel button.
+        Some(TransformChoice::Place) => out.apply = Some(ApplyBy::Menu),
+        Some(TransformChoice::Cancel) => out.discard = true,
+        Some(choice) => out.menu_command = warp_menu_command(&choice),
+        None => {}
     }
     out.mesh = Some((shown.mesh.events, matches!(shown.edit, Some(WarpEdit::Split { .. }))));
     // A preset style's one square, over the grid so it takes the press first (#22370).
@@ -679,7 +689,8 @@ pub(crate) fn warp_grid_menu(app: &PhotocraftApp) -> bool {
 /// Object / the rotations / the flips) with Content-Aware Scale and Puppet Warp as their own group before Rotate
 /// Object, as the box's menu has them. The Split Warp rows and Remove Warp Split are enabled as Edit › Transform enables
 /// them (Remove Warp Split and Convert Warp Anchor Point only with a point on a split line picked); Toggle Guides is
-/// always enabled here.
+/// always enabled here. An embedded smart object keeps its placement menu, which lists neither Content-Aware Scale nor
+/// Puppet Warp (#27208).
 pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
     let mut entries: Vec<Entry<TransformChoice>> = t
         .session
@@ -702,6 +713,9 @@ pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &Transfor
             _ => entry,
         })
         .collect();
+    if t.session.has_placement_menu() {
+        return entries;
+    }
     let app_rows = crate::canvas_tool_menu::transform_app_rows()
         .into_iter()
         .enumerate()
@@ -713,7 +727,8 @@ pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &Transfor
 }
 
 /// The Edit › Transform command a pick in [`warp_menu`] runs, as the Edit menu runs it: a box mode sets the session's
-/// mode, the Split Warp rows cut the grid. Warp (already open) and the greyed rows run nothing.
+/// mode, the Split Warp rows cut the grid. Warp (already open) and the greyed rows run nothing; [`show_warp`] handles
+/// Place and Cancel, which are no commands.
 fn warp_menu_command(choice: &TransformChoice) -> Option<&'static str> {
     match choice {
         TransformChoice::Mode(mode) => [
@@ -1007,6 +1022,10 @@ mod context_menu_entries_tests;
 #[cfg(test)]
 #[path = "smart_object_menu_tests.rs"]
 mod smart_object_menu_tests;
+
+#[cfg(test)]
+#[path = "smart_object_warp_menu_tests.rs"]
+mod smart_object_warp_menu_tests;
 
 #[cfg(test)]
 #[path = "../../free_transform_far_drag_tests.rs"]
