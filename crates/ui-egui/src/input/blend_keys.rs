@@ -101,7 +101,8 @@ pub fn tool_mode(app: &mut PhotocraftApp) -> Option<BlendMode> {
 
 /// Whether the Pencil shows Normal in place of a stored Behind or Clear on a target where the Normal key was measured
 /// to change nothing: an Indexed or Bitmap document, an alpha channel, Quick Mask (#28571). The Background, a layer
-/// mask and locked transparent pixels were not measured; there the key still picks Normal.
+/// mask, locked transparent pixels and a 32-bit RGB document were not measured; there the key still picks Normal. Quick
+/// Mask and the other measured targets win over a lock on the layer: the stored mode is kept there too.
 fn pencil_normal_is_forced(app: &PhotocraftApp) -> bool {
     matches!(brush_mode_menu::stored(app, Tool::Pencil), Some(Item::Behind | Item::Clear))
         && (brush_mode_menu::threshold_label(app)
