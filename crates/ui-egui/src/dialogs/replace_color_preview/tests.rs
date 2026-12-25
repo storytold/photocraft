@@ -1,5 +1,6 @@
 use craft::keymap::{Mods, Platform};
 use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog};
+use egui_kittest::{Harness, kittest::Queryable as _};
 use serde_json::{Value, json};
 
 use super::*;
@@ -212,6 +213,29 @@ fn big_documents_are_reduced_and_the_view_is_not_a_param() {
     assert!(w < 1600 && h < 900 && w * 900 == h * 1600, "reduced, same shape: {w}×{h}");
     assert!(mask.iter().all(|&v| v > 0.9));
     assert!(crate::filter_dialog::command_params(REPLACE_COLOR, &fields_of(&app, id)).get(VIEW).is_none());
+}
+
+/// A thumbnail showing an error still samples.
+#[test]
+fn a_thumbnail_showing_an_error_still_samples() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 40, "height": 40, "background": "#ff0000"})).unwrap();
+    let app = PhotocraftApp::new(s, crate::Services::default());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(900.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    let id = open(h.state_mut(), REPLACE_COLOR).unwrap();
+    set(h.state_mut(), id, "labMinimum", FieldValue::Json(json!([0.0, -10.0, -10.0])));
+    // The taller dialog takes a few passes to reach its full height.
+    h.run_steps(10);
+    let mask = h.ctx.data(|d| d.get_temp::<Pictures>(pictures_id())).and_then(|p| p.mask).expect("a mask");
+    let error = mask.expect_err("recorded Lab bounds cannot be judged");
+    // The message lies on the thumbnail, so a click on it is a click on the thumbnail.
+    h.get_by_label(&error).click();
+    h.run_steps(3);
+    assert_eq!(fields_of(h.state(), id).color("color"), Some([1.0, 0.0, 0.0]), "the click sampled the red");
 }
 
 /// Values the matcher can't judge (recorded Lab bounds) are an error the thumbnail shows, never a

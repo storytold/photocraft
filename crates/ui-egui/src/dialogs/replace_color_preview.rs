@@ -1,8 +1,9 @@
 //! Image › Adjustments › Replace Color's Selection / Image thumbnail (#6281), as in Photoshop:
 //! Selection shows the pixels the dialog's settings change (white = fully, grey = partly, black =
 //! not at all), Image shows the picture to sample from. Clicking the thumbnail samples like a click
-//! on the canvas (Shift adds, Alt subtracts). The mask comes from the command's own matcher
-//! (`ReplaceColorMatch`) on a reduced copy of the document, so it shows what OK would change.
+//! on the canvas (Shift adds, Alt subtracts), also while it shows an error. The mask comes from the
+//! command's own matcher (`ReplaceColorMatch`) on a reduced copy of the document, so it shows what OK
+//! would change.
 //!
 //! The row ([`row`]) only draws: [`feed`] runs each pass with the app, builds the pictures for the
 //! open dialog's values, and answers a click the row left for it.
@@ -14,6 +15,7 @@ use craft::keymap::Mods;
 use craft::ui::choice::{Radio, RadioGroup};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, StackDialog as _};
+use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, PreviewPane, PreviewState, PreviewView};
 use craft::ui::primitives::TextureCache;
@@ -212,12 +214,20 @@ fn texture(ctx: &egui::Context, image: &Arc<egui::ColorImage>, key: (&'static st
     SizedTexture::new(id, egui::vec2(w as f32, h as f32))
 }
 
+/// A transparent picture of the proxy's size, for a view that can't be drawn: the pane reports
+/// clicks only while it shows a picture, and the thumbnail samples with an error on it too.
+fn blank(ctx: &egui::Context, proxy: &Document) -> SizedTexture {
+    let id = TextureCache::texture(ctx, "replace-color-thumbnail-blank", || egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]));
+    SizedTexture::new(id, egui::vec2(proxy.size.width as f32, proxy.size.height as f32))
+}
+
 /// The thumbnail and its Selection / Image choice: the row drawn where Replace Color's Hue,
 /// Saturation and Lightness begin.
 pub(crate) fn row() -> Param {
     Param::custom(VIEW, Label::from(tl!("Thumbnail")), |ui, fields, _cx| {
         let image = fields.text(VIEW) == Some("image");
         let pictures = ui.ctx().data(|d| d.get_temp::<Pictures>(pictures_id()));
+        let mut error = None;
         let state = match &pictures {
             None => PreviewState::Pending(None),
             Some(p) => {
@@ -226,13 +236,24 @@ pub(crate) fn row() -> Param {
                 match picture {
                     None => PreviewState::Pending(None),
                     Some(Ok(img)) => PreviewState::Ready(texture(ui.ctx(), img, key)),
-                    Some(Err(e)) => PreviewState::Failed(Label::from(e.clone())),
+                    Some(Err(e)) => {
+                        error = Some(e.clone());
+                        PreviewState::Ready(blank(ui.ctx(), &p.proxy))
+                    }
                 }
             }
         };
         Stack::new()
             .show(ui, |ui, _| {
-                let pane = PreviewPane::state(Label::from(tl!("Thumbnail")), state.clone(), &PreviewView::fixed()).aspect(1.0).click_centres(false).show(ui);
+                let pane = PreviewPane::state(Label::from(tl!("Thumbnail")), state.clone(), &PreviewView::fixed())
+                    .aspect(1.0)
+                    .click_centres(false)
+                    .opaque(error.is_some())
+                    .show(ui);
+                if let Some(message) = &error {
+                    let well = pane.response.rect.shrink(ui.spacing().item_spacing.x);
+                    Text::new(Label::from(message.clone())).show(&mut ui.new_child(egui::UiBuilder::new().max_rect(well)));
+                }
                 if let (Some(at), Some(p)) = (pane.clicked, &pictures) {
                     // The picture is the proxy, reduced `k` times: the sample is the centre of its pixel in document pixels.
                     let k = f64::from(p.k);
