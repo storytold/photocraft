@@ -236,6 +236,11 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if quick_mask_blocks(doc, id) {
         return true;
     }
+    // Multichannel greys the selections that read a composite image; Color Range stays (#28417). Only the menu state:
+    // the commands still run from a script or an action.
+    if doc.mode == ColorMode::Multichannel && matches!(id, "select.focusArea" | "select.subject" | "select.sky" | "select.selectAndMask") {
+        return true;
+    }
     let Some(l) = active else { return false };
     if crate::doc_props_ui::is_background(doc, l) && background_blocks(id, doc.selection.is_some()) {
         return true;
@@ -938,6 +943,10 @@ mod quick_mask_menus_greyed_tests;
 #[cfg(test)]
 #[path = "quick_mask_select_menu_tests.rs"]
 mod quick_mask_select_menu_tests;
+
+#[cfg(test)]
+#[path = "select_menu_multichannel_tests.rs"]
+mod select_menu_multichannel_tests;
 
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
