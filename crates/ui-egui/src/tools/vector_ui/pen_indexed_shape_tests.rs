@@ -1,8 +1,8 @@
-//! #12910: in an Indexed Color document the Pen keeps Path mode and Make: Shape is refused with the
+//! #12910, #33443: in an Indexed Color document the Pen and the Curvature Pen keep Path mode and Make: Shape is refused with the
 //! reference application's alert ("Could not use the pen tool … Indexed Color images …") and OK, and
 //! the document stays as it was. Path mode still draws a Work Path there. RGB, 16-bit CMYK and the
-//! other colour modes keep making shape layers, and the other pens and tools keep today's Indexed
-//! behaviour (not measured).
+//! other colour modes keep making shape layers, and the shape tools keep today's Indexed behaviour
+//! (not measured).
 
 use egui::Modifiers;
 use egui::accesskit::Role;
@@ -18,7 +18,7 @@ use crate::canvas::testing;
 use crate::state::Tool;
 use crate::tools::brush_refusal::brush_refusal_alert_tests::alerts;
 
-/// The measured alert for the Pen (#12910). #12840 measured the Freeform Pen with different wording,
+/// The measured alert for the Pen (#12910) and the Curvature Pen (#33443). #12840 measured the Freeform Pen with different wording,
 /// so the message belongs to the active tool, not to the Make: Shape path in general.
 const INDEXED_ALERT: &str = "Could not use the pen tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
 
@@ -128,15 +128,18 @@ fn shapes(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(LayerId, Path)> {
 // ---------------------------------------------------------------------------------------------
 // Done when 1: choosing Shape in the mode dropdown keeps Path
 
-/// #12910: the mode dropdown still lists Shape enabled, and picking it leaves the Pen in Path mode.
+/// #12910, #33443: the mode dropdown still lists Shape enabled, and picking it leaves the Pen and the
+/// Curvature Pen in Path mode.
 #[test]
 fn choosing_shape_in_the_mode_dropdown_keeps_path_in_an_indexed_document() {
-    let mut h = indexed_bar(Tool::Pen);
-    assert_eq!(shown_mode(&h), "Path", "the Pen starts in Path mode");
-    pick_mode(&mut h, "Shape");
-    let app = h.state();
-    assert_eq!(app.ui.tool_options.vector_mode, VectorMode::Path, "Shape cannot be chosen: the mode stays Path");
-    assert_eq!(shown_mode(&h), "Path", "and the dropdown keeps showing Path");
+    for tool in [Tool::Pen, Tool::CurvaturePen] {
+        let mut h = indexed_bar(tool);
+        assert_eq!(shown_mode(&h), "Path", "{tool:?} starts in Path mode");
+        pick_mode(&mut h, "Shape");
+        let app = h.state();
+        assert_eq!(app.ui.tool_options.vector_mode, VectorMode::Path, "{tool:?}: Shape cannot be chosen: the mode stays Path");
+        assert_eq!(shown_mode(&h), "Path", "{tool:?}: and the dropdown keeps showing Path");
+    }
 }
 
 /// A second pick changes nothing either, so the mode cannot slip through over two frames.
@@ -256,38 +259,46 @@ fn make_shape_still_turns_a_work_path_into_a_shape_layer_in_rgb() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Not measured cases keep today's behaviour: the other pens and the other tools
+// Not measured cases keep today's behaviour: the shape tools
 
-/// The Curvature Pen in Indexed Color was not measured: Shape is still chosen in the dropdown it
-/// shares with the Pen. The Freeform Pen stays in Path mode there (#12840).
-#[test]
-fn another_pen_still_chooses_shape_in_an_indexed_document() {
-    let mut h = indexed_bar(Tool::CurvaturePen);
-    pick_mode(&mut h, "Shape");
-    assert_eq!(h.state().ui.tool_options.vector_mode, VectorMode::Shape, "not measured, today's behaviour");
-}
-
-/// Make: Shape with the Curvature Pen and with the Rectangle tool in an Indexed Color document still
-/// makes the shape layer from the Work Path: only the Pen is refused.
+/// Make: Shape with the Rectangle tool in an Indexed Color document still makes the shape layer from
+/// the Work Path: only the pens are refused.
 #[test]
 fn another_tool_still_makes_its_shape_layer_in_an_indexed_document() {
-    for tool in [Tool::CurvaturePen, Tool::Rectangle] {
-        let mut h = indexed_bar(Tool::Pen);
-        square(&mut h);
-        let before = steps(&h);
-        let app = h.state_mut();
-        app.ui.tool = tool;
-        if tool == Tool::Rectangle {
-            app.ui.tool_options.shape_mode = VectorMode::Path;
-        }
-        h.run_steps(2);
-        assert!(!shape_button_disabled(&h), "{tool:?}: the Shape button is there and enabled");
-        click_shape_button(&mut h);
-        h.run_steps(3);
-        let made = shapes(&h);
-        assert_eq!(made.len(), 1, "{tool:?}: the shape layer");
-        assert_eq!(made[0].1.subpaths[0].knots.len(), 4, "{tool:?}: the Work Path became the shape");
-        assert_eq!(steps(&h), before + 1, "{tool:?}: one History step");
-        assert!(alerts(h.state()).is_empty(), "{tool:?}: no alert");
+    let mut h = indexed_bar(Tool::Pen);
+    square(&mut h);
+    let before = steps(&h);
+    let app = h.state_mut();
+    app.ui.tool = Tool::Rectangle;
+    app.ui.tool_options.shape_mode = VectorMode::Path;
+    h.run_steps(2);
+    assert!(!shape_button_disabled(&h), "the Shape button is there and enabled");
+    click_shape_button(&mut h);
+    h.run_steps(3);
+    let made = shapes(&h);
+    assert_eq!(made.len(), 1, "the shape layer");
+    assert_eq!(made[0].1.subpaths[0].knots.len(), 4, "the Work Path became the shape");
+    assert_eq!(steps(&h), before + 1, "one History step");
+    assert!(alerts(h.state()).is_empty(), "no alert");
+}
+
+/// #33443: three clicks with the Curvature Pen still draw a path in Path mode; Make: Shape on the path
+/// being drawn opens the alert and leaves the document and the drawing as they were.
+#[test]
+fn make_shape_while_the_curvature_pen_draws_in_an_indexed_document_alerts_and_keeps_the_path() {
+    let mut h = indexed_bar(Tool::CurvaturePen);
+    for at in [[20.0, 120.0], [70.0, 40.0], [120.0, 120.0]] {
+        testing::click(h.state_mut(), at, Modifiers::NONE);
     }
+    h.run_steps(2);
+    let drawing = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().ui.pen.as_ref().map(|p| p.draft.knots.len());
+    assert_eq!(drawing(&h), Some(3), "Path mode still draws: three anchors, still open");
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let before = steps(&h);
+    click_shape_button(&mut h);
+    h.run_steps(3);
+    assert_eq!(alerts(h.state()), [INDEXED_ALERT], "the alert, once");
+    assert!(std::sync::Arc::ptr_eq(&doc, &h.state().session.active().unwrap().doc), "the document is unchanged");
+    assert_eq!(steps(&h), before, "no History step");
+    assert_eq!(drawing(&h), Some(3), "the path is still being drawn");
 }
