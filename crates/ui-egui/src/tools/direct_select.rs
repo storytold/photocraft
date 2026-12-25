@@ -294,6 +294,37 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
 }
 
+/// The active shape layer while it is the path the anchor tools edit and its anchors have not been drawn yet: with
+/// Delete Anchor Point only its outline shows, and a first click on an anchor selects it (#33484).
+fn undrawn_shape(app: &PhotocraftApp) -> Option<PathRef> {
+    let shape = active_shape(app).filter(|shape| app.canvas_tools.vector.drawn_shape != Some(*shape))?;
+    let panel_path = app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some();
+    (!panel_path).then_some(PathRef::Layer(shape.1))
+}
+
+/// The active layer and its document, when it is a shape layer.
+fn active_shape(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, u64)> {
+    let st = app.session.active()?;
+    let layer = st.doc.layer(st.active_layer?)?;
+    matches!(layer.content, LayerContent::Shape(_)).then_some((st.doc.id, layer.id.0))
+}
+
+/// Keeps `drawn_shape` about the active layer. The other path tools draw a shape's anchors as soon as its layer is
+/// active, so they are still drawn when Delete Anchor Point is picked after them.
+fn track_drawn_shape(app: &mut PhotocraftApp) {
+    let active = active_shape(app);
+    let draws = matches!(
+        app.ui.tool,
+        Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::ConvertPoint | Tool::PathSelection | Tool::DirectSelection
+    );
+    let drawn = &mut app.canvas_tools.vector.drawn_shape;
+    if draws {
+        *drawn = active;
+    } else if *drawn != active {
+        *drawn = None;
+    }
+}
+
 /// Drop the first Escape's hidden handles once its saved path is no longer targeted.
 pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
     app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
@@ -305,6 +336,7 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
     clear_stale_escape(app);
+    track_drawn_shape(app);
     let ds = &app.ui.direct_selection;
     // A running gesture is held to the owner it began on, a selection to its own: a marquee begun with nothing
     // selected has a gesture and no selection yet.
@@ -388,6 +420,14 @@ pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelectio
         && let Some(index) = escape_hidden_path(app)
     {
         return PathSelection::new(Some(PathRef::Saved(index).key()), Vec::new(), None).shown(Some(Vec::new()));
+    }
+    // An anchor or segment selected on another path keeps the overlay's one selection.
+    let holds = still_valid(app, ds) && (!ds.anchors.is_empty() || ds.segment.is_some());
+    if bezier == BezierTool::DeleteAnchor
+        && !holds
+        && let Some(shape) = undrawn_shape(app)
+    {
+        return PathSelection::new(Some(shape.key()), Vec::new(), None).shown(Some(Vec::new()));
     }
     // ⌘ on a Pen path being drawn, or Direct Selection picked while it is open and with no selection of its own: its
     // last anchor is the one selected, as it is drawn, so the handles drawn on it take a drag (under ⌘ a press on them
