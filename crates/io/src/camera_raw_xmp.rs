@@ -397,6 +397,14 @@ pub fn merge_sidecar(
                 changed.insert((*name).to_string(), value.clone());
             }
         }
+        for (name, field) in CURVES {
+            if *field(&mut from) != *field(&mut to)
+                && let Some(value) = full.get(*name)
+                && !same_value(name, have.get(name), Some(value))
+            {
+                changed.insert((*name).to_string(), value.clone());
+            }
+        }
     }
     // A reject (-1) reads as no stars, and clearing it is still a change to the file.
     let rating = rating.map(|stars| stars.min(5)).filter(|stars| have.rating.map_or(0, i64::from) != i64::from(*stars));
@@ -418,8 +426,11 @@ pub fn merge_sidecar(
         }
     }
     // Checked once everything that will be written is known.
-    let mut theirs: Vec<&str> =
-        changed.iter().filter(|(name, value)| have.get(name) != before.get(name) && have.get(name) != Some(*value)).map(|(name, _)| name.as_str()).collect();
+    let was_changed = |name: &str, value: &Value| {
+        let now = have.get(name);
+        !same_value(name, now, before.get(name)) && !same_value(name, now, Some(value))
+    };
+    let mut theirs: Vec<&str> = changed.iter().filter(|(name, value)| was_changed(name, value)).map(|(name, _)| name.as_str()).collect();
     if rating.is_some() && have.rating != before.rating {
         theirs.push("Rating");
     }
@@ -455,6 +466,21 @@ pub fn merge_sidecar(
         out = merge(&out, &fresh, &owned)?;
     }
     Ok(out.into_bytes())
+}
+
+/// Whether two values of the setting `name` are one: a slider's number and a curve's points in any digits (`+0.4` and
+/// `+0.40`), everything else as it is written.
+fn same_value(name: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a, b) {
+        (Some(Value::Text(a)), Some(Value::Text(b))) if SCALARS.iter().any(|(scalar, ..)| *scalar == name) => {
+            number(a).zip(number(b)).is_some_and(|(a, b)| a == b)
+        }
+        (Some(Value::Seq(a)), Some(Value::Seq(b))) if CURVES.iter().any(|(curve, _)| *curve == name) => points(a).zip(points(b)).is_some_and(|(a, b)| a == b),
+        _ => false,
+    }
 }
 
 /// `existing` with the `owned` properties replaced by those `fresh` states.
@@ -818,6 +844,50 @@ mod tests {
             let out = merge_sidecar(&now, Some(&seen), Some(&opened), &cr!(opened.clone() => contrast: 20.0), None, None);
             assert_eq!(out.unwrap(), now, "{held}: nothing to write");
         }
+    }
+
+    /// Another program gave the value the photo opened with other digits: that is no change of theirs, and the user's
+    /// edit of it is written. Another value still is one.
+    #[test]
+    fn a_value_put_in_other_digits_since_opening_does_not_stop_an_edit_of_it() {
+        let packet = |contrast: &str, curve: [&str; 3]| {
+            let points: String = curve.iter().map(|point| format!("<rdf:li>{point}</rdf:li>")).collect();
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Contrast2012="{contrast}" crs:HasSettings="True" crs:ToneCurveName2012="Custom"><crs:ToneCurvePV2012Red><rdf:Seq>{points}</rdf:Seq></crs:ToneCurvePV2012Red></rdf:Description></rdf:RDF></x:xmpmeta>"#
+            )
+            .into_bytes()
+        };
+        let seen = packet("+0.4", ["0, 0", "10.4, 20", "255, 255"]);
+        let mut opened = CameraRaw::default();
+        load(&mut opened, &seen).unwrap();
+        let mut edited = cr!(opened.clone() => contrast: 7.0);
+        edited.point_curve_red[1] = [40.0, 90.0];
+        let merge = |now: &[u8]| merge_sidecar(now, Some(&seen), Some(&opened), &edited, None, None);
+        let out = merge(&packet("+0.40", ["0,0", "10.40, 20.0", "255, 255"])).unwrap();
+        let mut back = CameraRaw::default();
+        load(&mut back, &out).unwrap();
+        assert_eq!((back.contrast, back.point_curve_red[1]), (7.0, [40.0, 90.0]));
+        for (contrast, point, name) in [("+0.5", "10.4, 20", "Contrast2012"), ("+0.4", "10.5, 20", "ToneCurvePV2012Red")] {
+            let refused = merge(&packet(contrast, ["0, 0", point, "255, 255"])).unwrap_err();
+            assert!(refused.contains(name), "{refused}");
+        }
+    }
+
+    /// A file can hold a curve point between whole numbers. Moving it to the whole number beside it is the user's change.
+    #[test]
+    fn a_curve_point_moved_within_a_whole_number_is_written() {
+        let seen = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:HasSettings="True"><crs:ToneCurvePV2012Red><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>10.4, 20</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012Red></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let mut opened = CameraRaw::default();
+        load(&mut opened, seen).unwrap();
+        assert_eq!(opened.point_curve_red[1], [10.4, 20.0], "the file's point is kept as it is read");
+        let mut moved = opened.clone();
+        moved.point_curve_red[1] = [10.0, 20.0];
+        let out = merge_sidecar(seen, Some(seen), Some(&opened), &moved, None, None).unwrap();
+        let mut back = CameraRaw::default();
+        load(&mut back, &out).unwrap();
+        assert_eq!(back.point_curve_red[1], [10.0, 20.0]);
+        let other = merge_sidecar(seen, Some(seen), Some(&opened), &cr!(opened.clone() => contrast: 5.0), None, None).unwrap();
+        assert!(String::from_utf8(other).unwrap().contains("10.4, 20"), "a curve that was not moved keeps the file's point");
     }
 
     #[test]
