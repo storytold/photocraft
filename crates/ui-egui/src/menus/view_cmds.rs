@@ -298,11 +298,26 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the contextual task bars, which the canvas body draws, hide with the shell: the user hid the editor's
-/// chrome with Tab in Standard Screen Mode (#16841) or only the dock with Shift+Tab (#19903). The shell keeps that
-/// state, hides its own bars by it, and hides the panel dock and its toolbar through `ShellCx`.
+/// chrome with Tab in Standard Screen Mode (#16841) or only the dock with Shift+Tab (#19903), or Full Screen Mode
+/// shows the canvas alone (#31620). The shell keeps that state, hides its own bars by it, and hides the panel dock and its
+/// toolbar through `ShellCx`.
 pub(crate) fn chrome_hiding(app: &crate::PhotocraftApp) -> bool {
     let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
-    chrome.chrome_hidden || chrome.panels_hidden
+    chrome.chrome_hidden || chrome.panels_hidden || full_screen_hiding(app)
+}
+
+/// Whether Full Screen Mode hides the bars: it does until Tab shows them. A panel revealed at a window edge, or the
+/// dock alone with Shift+Tab, does not bring them back.
+fn full_screen_hiding(app: &crate::PhotocraftApp) -> bool {
+    app.ui.view.screen_mode == craft::ui::shell::ScreenMode::FullScreen && !app.full_screen_bars
+}
+
+/// Whether Tab shows the bars and panels in a body-only window. The toolbar's dock shows there by Tab or by its edge's
+/// reveal, and Shift+Tab leaves it alone.
+pub(crate) fn tab_shows_bars(shell: &craft::ui::runtime::env::ShellCx) -> bool {
+    use craft::ui::contract::PaneEdge;
+    use craft::ui::runtime::env::{BodyMode, RevealEdge};
+    shell.body_mode() == BodyMode::Only && shell.dock_visible(PaneEdge::Start) && !shell.edge_revealed(RevealEdge::Start)
 }
 
 /// [`chrome_hiding`] while drawing in `ui`: the shell publishes its stored state after the body, so a bar drawn in
@@ -310,7 +325,7 @@ pub(crate) fn chrome_hiding(app: &crate::PhotocraftApp) -> bool {
 pub(crate) fn chrome_hiding_in(app: &crate::PhotocraftApp, ui: &egui::Ui) -> bool {
     use craft::ui::runtime::env::{Env, ShellEntry};
     let shell = Env::of(ui).get::<ShellEntry>().0;
-    shell.map_or_else(|| chrome_hiding(app), |shell| shell.chrome_hidden() || shell.panels_hidden())
+    shell.map_or_else(|| chrome_hiding(app), |shell| shell.chrome_hidden() || shell.panels_hidden() || full_screen_hiding(app))
 }
 
 /// The saved and command names of the screen modes, in [`ScreenMode`]'s cycle order.
