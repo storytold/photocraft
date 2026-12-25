@@ -63,6 +63,22 @@ fn a_corner_three_pixels_inside_the_canvas_edge_is_not_pulled_to_it() {
     stays(y1, 797.0, 800, "3 px inside the bottom edge");
 }
 
+/// #32904: the canvas centre lines (x 500, y 400) do not pull a corner either.
+#[test]
+fn a_corner_beside_the_canvas_centre_stays_where_drawn() {
+    for tool in [Tool::RectMarquee, Tool::EllipseMarquee] {
+        let mut app = test_document();
+        app.ui.tool = tool;
+        app.ui.view.snap_to.document_bounds = true;
+        let [x0, y0, _, _] = marquee(&mut app, [504.0, 404.0], [700.0, 600.0]).unwrap();
+        stays(x0, 504.0, 500, "beside the vertical centre line");
+        stays(y0, 404.0, 400, "beside the horizontal centre line");
+        let [_, _, x1, y1] = marquee(&mut app, [300.0, 250.0], [496.0, 396.0]).unwrap();
+        stays(x1, 496.0, 500, "ending beside the vertical centre line");
+        stays(y1, 396.0, 400, "ending beside the horizontal centre line");
+    }
+}
+
 #[test]
 fn guides_still_pull_the_corners() {
     let mut app = test_document();
