@@ -66,7 +66,9 @@ pub enum Place {
     /// group (or an artboard the content is on), else directly above it. A locked group takes the
     /// layer too, as in Photoshop (checked with Lock All): the layer is locked through it.
     Auto,
-    /// New adjustment layers also enter a selected collapsed plain group.
+    /// A new adjustment layer with several layers selected: like [`Place::Auto`], but it also enters
+    /// a collapsed active plain group. Not measured; with that group alone selected the layer goes
+    /// above it, by [`Place::Auto`] (#28269).
     Adjustment,
     /// Canonical New Layer inside an expanded, visible, unlocked artboard: its optional neutral
     /// fill covers the document, so its centre must not disqualify that board.
