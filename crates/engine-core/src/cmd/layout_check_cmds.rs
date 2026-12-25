@@ -333,7 +333,10 @@ fn options(s: &Session, p: &Value) -> Result<Options> {
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let options = options(s, p)?;
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    // Moved pixels that still float are checked where the canvas shows them.
+    let shown = crate::float_cmds::displayed(st, (0, 0));
+    let doc: &Document = shown.as_ref().unwrap_or(&st.doc);
     let seen = visible(doc, options.layers.as_ref());
     let mut out = Report::default();
     let mut texts = Vec::new();

@@ -1,4 +1,5 @@
 use photocraft_doc::{BlendRange, LayerContent, LayerId};
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -301,6 +302,28 @@ fn checking_changes_nothing() {
     assert!(s.active().unwrap().doc == before);
     assert_eq!(s.execute("document.inspect", json!({})).unwrap(), state);
     assert!(s.execute("document.checkLayout", json!({"layers": ["Nobody"]})).is_err());
+}
+
+#[test]
+fn a_floating_piece_stays_and_is_checked_where_it_is_shown() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "transparent"})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    s.edit("Paint", |doc, _| {
+        doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    assert_eq!(check(&mut s, json!({}))["findings"], json!([]));
+    s.execute("select.float", json!({"dx": 200, "dy": 0})).unwrap();
+    let st = s.active().unwrap();
+    let (before, steps) = (st.doc.clone(), st.history.past_len());
+    let report = check(&mut s, json!({}));
+    assert_eq!(report["findings"][0]["kind"], "layout.outside", "{report}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before && st.history.past_len() == steps);
+    assert_eq!(crate::float_cmds::floating(st).unwrap().offset, (200, 0));
 }
 
 /// Not a limit, a number to read: `cargo test --release … check_speed -- --ignored --nocapture`.
