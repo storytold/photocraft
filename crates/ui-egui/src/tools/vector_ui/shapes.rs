@@ -283,8 +283,9 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
     finish_drag_pressed(app, kind, geometry, mods, Mods::default());
 }
 
-/// A Custom Shape Shift press joins no shape layer that is hidden or has Lock All: the drag makes a
-/// new layer (#33426). Alt, Shift+Alt and a layer locked or hidden only by its group are not measured.
+/// Over a shape layer that is hidden or has Lock All, a Custom Shape press with Shift alone picks no
+/// path operation, so the options bar decides: New Layer makes a new layer (#33426). Not measured, so
+/// unchanged: Alt, Shift+Alt, a pixel lock alone, and a layer locked or hidden only by its group.
 fn active_shape_locked_or_hidden(app: &PhotocraftApp) -> bool {
     super::options::selected_shape(&app.session).and_then(|id| app.session.active()?.doc.layer(id)).is_some_and(|layer| layer.locks.all || !layer.visible)
 }
