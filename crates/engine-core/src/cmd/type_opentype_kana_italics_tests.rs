@@ -118,6 +118,26 @@ fn kana_and_roman_italics_follow_the_other_opentype_target_rules() {
 }
 
 #[test]
+fn japanese_toggles_refuse_a_range_without_an_eligible_run() {
+    for command in ["type.openType.kana", "type.openType.romanItalics"] {
+        for change in [json!({"language": "en-US"}), json!({"font": "Inter"})] {
+            let mut s = session();
+            let id = text_layer(&mut s, "abcd", "ja");
+            let mut params = change;
+            params["layer"] = json!(id.0);
+            params["range"] = json!([0, 2]);
+            s.execute("type.setStyle", params).unwrap();
+            let before = text(&s, id).clone();
+            let target = json!({"layer": id.0, "range": [0, 2], "on": true});
+            assert!(!s.is_enabled_with(command, &target), "{command}: the range has no eligible run");
+            assert!(s.execute(command, target).is_err(), "{command}: the range has no eligible run");
+            assert_eq!(*text(&s, id), before, "{command}: refusal must not change the layer");
+            assert!(s.execute(command, json!({"layer": id.0, "range": [2, 4], "on": true})).is_ok(), "{command}: supported text still works");
+        }
+    }
+}
+
+#[test]
 fn the_three_rows_are_registered_after_the_opentype_toggles() {
     let rows = open_type_rows();
     let kana = ("type.openType.kana", "Kana");

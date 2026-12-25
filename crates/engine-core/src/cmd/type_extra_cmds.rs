@@ -1311,27 +1311,31 @@ fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(),
     japanese_format_target(s, tag, &Value::Null)
 }
 
-/// The precondition of Kana and Roman Italics for a call that lists its `"layers"`: judged on those
-/// layers, which are the ones the command writes, not on the selection (#18312 review). A call
-/// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). `None` for
-/// other commands and calls.
+/// The precondition of Kana and Roman Italics for explicit layers or ranges: judge the runs the
+/// command will write, not the whole current selection (#18312 review). `None` for other calls.
 pub(crate) fn japanese_feature_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     let tag = match id {
         "type.openType.kana" => KANA_FEATURE_TAG,
         "type.openType.romanItalics" => ROMAN_ITALIC_FEATURE_TAG,
         _ => return None,
     };
-    (p.get("layers").is_some() && p.get("layer").is_none()).then(|| japanese_format_target(s, tag, p))
+    (p.get("range").is_some() || (p.get("layers").is_some() && p.get("layer").is_none())).then(|| japanese_format_target(s, tag, p))
 }
 
-/// [`has_japanese_format_target`] over the layers `p` targets, each over its whole text.
+/// [`has_japanese_format_target`] over the layers and ranges `p` targets.
 fn japanese_format_target(s: &Session, tag: &str, p: &Value) -> std::result::Result<(), String> {
     let ids = format_targets(s, p).map_err(|e| e.to_string())?;
     let st = s.active().ok_or("no document open".to_string())?;
     let texts = || ids.iter().filter_map(|id| st.doc.layer(*id)).filter_map(|l| if let LayerContent::Text(t) = &l.content { Some(t) } else { None });
-    if texts().any(|t| japanese_run_offers_bytes(t, 0, t.text.len(), tag)) {
+    if texts().any(|t| {
+        let (a, b) = feature_byte_range(t, p);
+        japanese_run_offers_bytes(t, a, b, tag)
+    }) {
         Ok(())
-    } else if texts().any(|t| japanese_run(t, 0, t.text.len()).is_some()) {
+    } else if texts().any(|t| {
+        let (a, b) = feature_byte_range(t, p);
+        japanese_run(t, a, b).is_some()
+    }) {
         Err(format!("the font of the targeted Japanese text has no {tag} feature"))
     } else {
         Err("no targeted run has Japanese as its text language".into())
@@ -1376,6 +1380,10 @@ pub fn japanese_feature_current(s: &Session, p: &Value, tag: &str) -> Result<Opt
 /// selection that also holds another language keeps its own forms (#18312). The toggle direction
 /// reads the first Japanese run the write would touch.
 fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+    if let Err(why) = japanese_format_target(s, tag, p) {
+        let command = if tag == KANA_FEATURE_TAG { "type.openType.kana" } else { "type.openType.romanItalics" };
+        return Err(EngineError::Disabled(command.into(), why));
+    }
     let cur = japanese_feature_current(s, p, tag)?;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
     with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
