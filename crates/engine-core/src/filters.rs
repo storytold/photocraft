@@ -857,6 +857,40 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     Some((id, params))
 }
 
+/// What a filter last ran with (#27720). Kept apart from the journal: a Conditional replaces the runs of its steps there
+/// by its own entry, and a Batch that goes on after a pause leaves none.
+#[derive(Clone, Default)]
+pub(crate) struct LastRun {
+    values: serde_json::Map<String, Value>,
+    /// Not taken by the app yet ([`Session::take_filter_run`]).
+    new: bool,
+}
+
+/// Keeps the values command `id` ran with if it is a filter. A value the run did not have stays as it was.
+pub(crate) fn note_run(s: &mut Session, id: &str, p: &Value) {
+    if !id.starts_with("filter.") {
+        return;
+    }
+    let run = s.last_runs.entry(id.to_owned()).or_default();
+    run.new = true;
+    for (key, value) in p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        run.values.insert(key.clone(), value.clone());
+    }
+}
+
+/// The `key` value of the last run of filter `id` in this session that had one (#27720).
+pub(crate) fn last_param(s: &Session, id: &str, key: &str) -> Option<Value> {
+    s.last_runs.get(id)?.values.get(key).cloned()
+}
+
+impl Session {
+    /// The values filter `id` last ran with, once for each run: a dialog that follows the runs asks after it (#27720).
+    pub fn take_filter_run(&mut self, id: &str) -> Option<Value> {
+        let run = self.last_runs.get_mut(id)?;
+        std::mem::take(&mut run.new).then(|| Value::Object(run.values.clone()))
+    }
+}
+
 /// The `redirect` hook: Last Filter runs as the filter it repeats, journaled, recorded in an
 /// action, faded and run as a job like that filter, so a recorded step replays the same filter
 /// anywhere (#3089), as Transform Again records its transform (#1440). The `target` and `layer` it

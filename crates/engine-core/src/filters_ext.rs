@@ -515,6 +515,7 @@ fn uses_colours(id: &str) -> bool {
 pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     let _ = resolve_shape_path(s, id, &mut out);
+    supply_cell_size(s, id, &mut out);
     if uses_colours(id)
         && let Value::Object(m) = &mut out
     {
@@ -538,6 +539,22 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
         p["shapePath"] = crate::vector_cmds::path_json(&crate::presets::shapes::filter_path(s, p)?);
     }
     Ok(())
+}
+
+/// Crystallize without a `cellSize` runs with the size of its last run, as in the reference application (#27720), or
+/// with the schema's 10 when there was none. A played step without one keeps running at 10. Also a `run_params` hook,
+/// so the journal and a recorded step hold the size that ran.
+pub(crate) fn supply_cell_size(s: &Session, id: &str, p: &mut Value) {
+    if id != "filter.pixelate.crystallize" || p.get("cellSize").is_some() {
+        return;
+    }
+    let last = if s.recording.playing > 0 { None } else { crate::filters::last_param(s, id, "cellSize") };
+    if p.is_null() {
+        *p = json!({});
+    }
+    if let Value::Object(m) = p {
+        m.insert("cellSize".into(), last.unwrap_or_else(|| json!(10)));
+    }
 }
 
 /// A flattened document (or one of its layers) as an RGBA map image, and whether it is 8-bit.

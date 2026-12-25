@@ -2409,6 +2409,7 @@ impl Session {
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
+        crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
         }

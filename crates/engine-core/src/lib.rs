@@ -273,6 +273,8 @@ pub struct Session {
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
+    /// What each filter last ran with, by command id (#27720).
+    pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
@@ -474,6 +476,8 @@ mod quick_mask_history_name_tests;
 #[cfg(test)]
 mod reduce_noise_empty_layer_tests;
 
+#[cfg(test)]
+mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
 #[cfg(test)]
