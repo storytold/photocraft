@@ -285,57 +285,107 @@ fn record_painted_indices(
     if r.is_empty() || n < 3 || before.format() != fmt || source.format() != fmt {
         return;
     }
-    let known = pre.color_indices.as_ref().and_then(|c| c.known(id, before, r));
-    let (old, new, from) = (before.read_region(r), after.read_region(r), source.read_region(r));
-    let from_indices = source_indices.to_interleaved(r);
-    let selected = pre.selection.as_ref().map(|s| {
-        let mut row = vec![0.0f32; r.width() as usize];
-        let mut all = Vec::new();
-        for y in r.y0..r.y1 {
-            s.sample_row_strided(y, r.x0, 1, 0, &mut row);
-            all.extend_from_slice(&row);
-        }
-        all
-    });
+    let known = pre.color_indices.as_ref().filter(|map| map.holds(id, before));
+    // A map may have entries beyond the content bounds, for example after import. Do not
+    // retain them if a later stroke expands the surface into those positions again.
+    let reusable = known.filter(|map| indices_within(&map.indices, r));
+    let (work, mut indices) = match reusable {
+        Some(map) => (r.intersect(&damage), map.indices.clone()),
+        None => (r, Surface::new(PixelFormat::GRAY8)),
+    };
     let rgb8 = |q: &[f32]| {
         let c = photocraft_raster::to_rgba(&fmt, q);
         [c[0], c[1], c[2]].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
     };
-    let width = r.width() as usize;
     let mut cache = std::collections::HashMap::<[u8; 3], u8>::new();
-    let indices: Vec<u8> = old
-        .chunks_exact(n)
-        .zip(new.chunks_exact(n))
-        .zip(from.chunks_exact(n))
-        .enumerate()
-        .map(|(i, ((old, new), from))| {
-            let (x, y) = (r.x0 + (i % width) as i32, r.y0 + (i / width) as i32);
-            let covered = coverage.as_ref().is_some_and(|(bounds, cov, opacity, least)| {
-                let inside = x >= bounds.x0 && x < bounds.x1 && y >= bounds.y0 && y < bounds.y1;
-                inside
-                    && cov
-                        .get((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize)
-                        .is_some_and(|c| c * opacity * selected.as_ref().and_then(|s| s.get(i)).copied().unwrap_or(1.0) >= *least)
-            });
-            let in_damage = x >= damage.x0 && x < damage.x1 && y >= damage.y0 && y < damage.y1;
-            let color = rgb8(new);
-            if in_damage
-                && (covered || old != new)
-                && color == rgb8(from)
-                && let Some(&k) = from_indices.get(i)
+    let mut after_pixels = Vec::new();
+    let mut old_pixels = Vec::new();
+    let mut source_pixels = Vec::new();
+    let mut selected = Vec::new();
+    let mut recorded = Vec::new();
+    for tile in work.tiles() {
+        let rect = tile.rect().intersect(&work);
+        let changed = rect.intersect(&damage);
+        let width = rect.width() as usize;
+        let changed_width = changed.width() as usize;
+        let known_indices = known.map(|map| map.indices.to_interleaved(rect));
+        after.read_region_into(rect, &mut after_pixels);
+        let painted_indices = if changed.is_empty() {
+            Vec::new()
+        } else {
+            before.read_region_into(changed, &mut old_pixels);
+            source.read_region_into(changed, &mut source_pixels);
+            source_indices.to_interleaved(changed)
+        };
+        selected.resize(changed_width, 1.0);
+        recorded.clear();
+        for y in rect.y0..rect.y1 {
+            if let Some(selection) = &pre.selection
+                && y >= changed.y0
+                && y < changed.y1
             {
-                return k;
+                selection.sample_row_strided(y, changed.x0, 1, 0, &mut selected);
             }
-            if old == new
-                && let Some(&k) = known.as_ref().and_then(|v| v.get(i))
-            {
-                return k;
+            for x in rect.x0..rect.x1 {
+                let i = (y - rect.y0) as usize * width + (x - rect.x0) as usize;
+                let new = &after_pixels[i * n..(i + 1) * n];
+                let existing = known_indices.as_ref().map(|map| map[i]);
+                let color = rgb8(new);
+                let index = if changed.contains(x, y) {
+                    let col = (x - changed.x0) as usize;
+                    let j = (y - changed.y0) as usize * changed_width + col;
+                    let old = &old_pixels[j * n..(j + 1) * n];
+                    let from = &source_pixels[j * n..(j + 1) * n];
+                    let covered = coverage.as_ref().is_some_and(|(bounds, cov, opacity, least)| {
+                        bounds.contains(x, y)
+                            && cov
+                                .get((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize)
+                                .is_some_and(|c| c * opacity * selected[col] >= *least)
+                    });
+                    if (covered || old != new) && color == rgb8(from) {
+                        Some(painted_indices[j])
+                    } else if old == new {
+                        existing
+                    } else {
+                        None
+                    }
+                } else {
+                    existing
+                };
+                recorded.push(
+                    index.unwrap_or_else(|| {
+                        *cache.entry(color).or_insert_with(|| u8::try_from(table.nearest(color.map(|v| f32::from(v) / 255.0))).unwrap_or(0))
+                    }),
+                );
             }
-            *cache.entry(color).or_insert_with(|| u8::try_from(table.nearest(color.map(|v| f32::from(v) / 255.0))).unwrap_or(0))
-        })
-        .collect();
-    doc.color_indices = ColorIndices::new(id, after, r, &indices);
+        }
+        if indices.try_write_interleaved(rect, &recorded).is_err() {
+            doc.color_indices = None;
+            return;
+        }
+    }
+    doc.color_indices = Some(ColorIndices { layer: id, pixels: after.clone(), indices });
 }
+
+/// Whether every non-default index lies within the layer's current content bounds. Tiles fully
+/// inside `bounds` need no pixel inspection, including allocated all-zero tiles.
+fn indices_within(indices: &Surface, bounds: Rect) -> bool {
+    let default = indices.default_bytes();
+    if default != [0] {
+        return false;
+    }
+    indices.tiles().all(|(coord, tile)| {
+        let tile_rect = coord.rect();
+        if bounds.contains_rect(&tile_rect) {
+            return true;
+        }
+        tile.content_bounds(default).is_none_or(|(x0, y0, x1, y1)| {
+            let occupied = Rect::new(x0.into(), y0.into(), x1.into(), y1.into()).translate(tile_rect.x0, tile_rect.y0);
+            bounds.contains_rect(&occupied)
+        })
+    })
+}
+
 fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str, within: Option<Rect>) -> Result<HistorySource> {
     use crate::channel_cmds::{Target, target_of};
     use crate::history_source::{SourceRefusal, checked_source};
@@ -818,13 +868,24 @@ fn repeating_patch(img: &Region, hole: &[bool], bounds: Rect, fmt: &PixelFormat)
     Some(filled.data)
 }
 
-/// Fill the stroke area with no source, then gradient-domain blend it into its surroundings. With
-/// `all` (Sample All Layers) it heals what is visible, so it works on an empty layer above the image.
+enum SpotMode {
+    Blend(BlendMode),
+    Replace,
+}
+
+struct SpotOptions {
+    kind: SpotType,
+    mode: SpotMode,
+    sample_all: bool,
+}
+
+/// Fill the stroke area from its surroundings, then adapt the patch to the destination unless
+/// using Replace. Sample All Layers heals what is visible, even on an empty layer above the image.
 ///
 /// Photoshop 25.4 (measured): a dab changes exactly the brush's footprint, and Content-Aware takes
 /// its texture from around it, as Edit › Fill does from its window
 /// ([`crate::content_sampling::sampling_window`] of the stroke's bounds), which is what this samples.
-fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: SpotType, all: bool, sel: Option<&Surface>, lock: bool) -> Result<Rect> {
+fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, options: SpotOptions, sel: Option<&Surface>, lock: bool) -> Result<Rect> {
     let (bounds, cov) = coverage("paint.spotHealing", stroke)?;
     let size = stroke.brush.size;
     let region_rect = crate::content_sampling::sampling_window(bounds, pre.bounds());
@@ -834,7 +895,7 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     // Proximity Match looks for its source anywhere in that window.
     let margin = (region_rect.width().max(region_rect.height()) / 2) as i32;
     let fmt = surf.format();
-    let img = if all { composite_region(pre, None, SampleLayers::All, region_rect, fmt) } else { Region::read(surf, region_rect) };
+    let img = if options.sample_all { composite_region(pre, None, SampleLayers::All, region_rect, fmt) } else { Region::read(surf, region_rect) };
     let (w, h, ch) = (img.width(), img.height(), img.ch);
     let bw = bounds.width() as usize;
     let mut stroke_cov = vec![0.0f32; w * h];
@@ -852,10 +913,9 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     // carry synthesised values that differ from the untouched surroundings: that mismatch is what the
     // membrane corrects (otherwise the Dirichlet data would be all zero and the blend a no-op).
     let domain = dilate(w, h, &hole, 2);
-    let heal_mask = dilate(w, h, &hole, 1);
     let content_aware =
         |img: &[f32]| inpaint::complete(w, h, ch, img, &domain, &CompleteParams::default()).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain));
-    let filled = match kind {
+    let filled = match options.kind {
         SpotType::ContentAware if stroke.points.len() == 1 => repeating_patch(&img, &hole, bounds, &fmt).unwrap_or_else(|| content_aware(&img.data)),
         SpotType::ContentAware => content_aware(&img.data),
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
@@ -868,10 +928,14 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
         }
     };
     let src = Region { rect: region_rect, ch, data: filled };
-    let healed = heal_region(&fmt, &src, &img, &heal_mask);
+    let (paint, blend) = match options.mode {
+        SpotMode::Blend(blend) => (heal_region(&fmt, &src, &img, &dilate(w, h, &hole, 1)), blend),
+        // As with the Healing Brush, Replace copies the source patch without the healing solve.
+        SpotMode::Replace => (src, BlendMode::Normal),
+    };
     let dmg = bounds.intersect(&region_rect);
     let dmg_cov: Vec<f32> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| stroke_cov[img.index(x, y)]).collect();
-    Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &healed, BlendMode::Normal))
+    Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &paint, blend))
 }
 
 /// The reference's alert for the Spot Healing Brush in an Indexed Color document (#12582). Bitmap, Duotone and
@@ -879,11 +943,46 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
 pub const SPOT_INDEXED_REFUSAL: &str =
     "Could not use the spot healing brush because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
 
-pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "paint.spotHealing";
+fn spot_mode_named(name: &str) -> Option<SpotMode> {
+    Some(match name {
+        "normal" => SpotMode::Blend(BlendMode::Normal),
+        "replace" => SpotMode::Replace,
+        "multiply" => SpotMode::Blend(BlendMode::Multiply),
+        "screen" => SpotMode::Blend(BlendMode::Screen),
+        "darken" => SpotMode::Blend(BlendMode::Darken),
+        "lighten" => SpotMode::Blend(BlendMode::Lighten),
+        "color" => SpotMode::Blend(BlendMode::Color),
+        "luminosity" => SpotMode::Blend(BlendMode::Luminosity),
+        _ => return None,
+    })
+}
+
+/// Whether this is a canonical Spot Healing mode (also used to restore the tool's saved choice).
+pub fn spot_healing_mode_supported(name: &str) -> bool {
+    spot_mode_named(name).is_some()
+}
+
+const SPOT_CMD: &str = "paint.spotHealing";
+
+fn spot_healing_mode(s: &Session, p: &Value) -> Result<SpotMode> {
     if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
         return Err(EngineError::Other(SPOT_INDEXED_REFUSAL.into()));
     }
+    let name = match p.get("mode") {
+        None => "normal",
+        Some(value) => value.as_str().ok_or_else(|| bad(SPOT_CMD, "mode must be a string"))?,
+    };
+    spot_mode_named(name).ok_or_else(|| bad(SPOT_CMD, format!("unknown blend mode `{name}`")))
+}
+
+/// Refuse unsupported modes before dispatch commits a floating selection.
+pub(crate) fn spot_healing_admit(s: &Session, p: &Value) -> Result<()> {
+    spot_healing_mode(s, p).map(|_| ())
+}
+
+pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = SPOT_CMD;
+    let mode = spot_healing_mode(s, p)?;
     let (stroke, id) = parse_brush(s, p, CMD)?;
     reject_huge_stroke(CMD, &stroke)?;
     let kind = match string(p, "type", "contentAware") {
@@ -892,8 +991,8 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
         "proximityMatch" => SpotType::ProximityMatch,
         o => return Err(bad(CMD, format!("unknown type `{o}` (contentAware|createTexture|proximityMatch)"))),
     };
-    let all = sample_all_layers(p);
-    let dmg = run_stroke(s, "Spot Healing Brush", id, p, |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, kind, all, sel, lock))?;
+    let options = SpotOptions { kind, mode, sample_all: sample_all_layers(p) };
+    let dmg = run_stroke(s, "Spot Healing Brush", id, p, |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, options, sel, lock))?;
     Ok(json!({ "damage": damage_json(dmg) }))
 }
 

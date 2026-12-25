@@ -62,6 +62,7 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         crop: None,
         initial_auto: None,
         marks: Default::default(),
+        read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
     };
@@ -99,6 +100,21 @@ fn completion_identity_reports_the_live_replacement_after_id_collision() {
     assert_ne!(replacement, control.doc.id);
     assert_eq!(result["docId"], replacement.0, "the callback needs the session's actual replacement identity");
     control.assert_untouched(&app);
+}
+
+/// #27775: the replacement takes the opening place of the raw it replaces, which Ctrl+Tab follows, even with the
+/// raw's tab dragged elsewhere.
+#[test]
+fn a_redeveloped_raw_keeps_its_opening_place() {
+    let (mut app, raw, control) = identity_app();
+    app.session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let last = app.session.active().unwrap().doc.id;
+    app.session.move_document(1, 0).unwrap();
+    let imported = photocraft_io::import("synthetic.dng", &synthetic_raw()).unwrap();
+    let result = replace_raw_document(&mut app.session, raw.document, imported, false).unwrap();
+    let replacement = photocraft_doc::DocId(result["docId"].as_u64().unwrap());
+    assert_eq!(app.session.document_opening_order(), [control.doc.id, replacement, last]);
+    assert_eq!(app.session.documents()[0].doc.id, replacement, "and the raw's tab");
 }
 
 #[test]

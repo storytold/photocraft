@@ -511,6 +511,20 @@ impl PhotocraftApp {
         self.pick_file_bytes_titled(extensions, initial_dir, None, None, None, then)
     }
 
+    /// Same picker without eagerly reading a desktop path. Use this when the selected path can be
+    /// handed to a bounded reader; browser selections still carry their bytes.
+    pub(crate) fn pick_file_filtered_with_path(
+        &mut self,
+        extensions: &[&str],
+        then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let request = self.open_file_request(PickKind::Open, None, extensions);
+        self.ask_file(request, move |app, picked| {
+            let file = picked_files(picked)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, file)
+        })
+    }
+
     /// [`Self::pick_file_bytes_filtered`] for a file that is never larger than `max` bytes (a preset): a larger one fails
     /// with "<file name>: <why>" before its contents are read. `then` gets the chosen file or why it couldn't be read, so
     /// a dialog can show either the same way; a cancelled picker doesn't call it.
@@ -626,6 +640,23 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| {
             let (name, bytes) = read_picked(picked)?;
             then(app, name, bytes)
+        })
+    }
+
+    /// [`Self::pick_file_bytes_typed`] titled `title`, handing a desktop file over by its path, unread.
+    pub(crate) fn pick_file_typed_with_path(
+        &mut self,
+        title: &str,
+        types: &[(&str, &[&str])],
+        then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = types.iter().fold(PickRequest::open("file").title(title), |req, (name, exts)| req.filter(*name, exts));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let file = picked_files(picked)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, file)
         })
     }
 

@@ -95,7 +95,7 @@ fn ctrl_tab_cycles_through_the_document_tabs() {
     press(&mut h, true);
     assert_eq!(active(&h), Some(2), "and wraps to the last tab");
     assert!(panels_shown(&h), "Ctrl+Tab doesn't hide the panels");
-    // Tab order is document order, so a dragged tab is cycled through at its new place.
+    // Dragging a tab does not change the cycle, which follows the order the documents opened in.
     h.state_mut().session.move_document(0, 2);
     h.state_mut().session.set_active(1);
     press(&mut h, false);

@@ -18,6 +18,20 @@ fn system_title_bar_defaults_to_integrated_and_preserves_saved_choices() {
     }
 }
 
+#[test]
+fn foreground_composite_caching_defaults_on_and_round_trips() {
+    let path = "performance.foregroundCompositeCaching";
+    let old: Preferences = serde_json::from_value(json!({"performance": {}})).unwrap();
+    assert!(old.performance.foreground_composite_caching);
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": path, "value": false})).unwrap();
+    assert_eq!(s.execute("prefs.get", json!({"path": path})).unwrap(), json!(false));
+    let restored: Preferences = serde_json::from_value(s.prefs().to_json()).unwrap();
+    assert!(!restored.performance.foreground_composite_caching);
+    s.execute("prefs.reset", json!({"path": path})).unwrap();
+    assert!(s.prefs().performance.foreground_composite_caching);
+}
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -890,6 +904,13 @@ fn linux_only_preferences_show_only_on_linux() {
     assert!(LINUX_ONLY.contains(&"performance.gpuAdapter"));
     let free_text = ["performance.gpuAdapter"];
     assert!(LINUX_ONLY.iter().all(|p| free_text.contains(p) || choices(p).is_some()), "every Linux-only preference is a real one");
+}
+
+/// #21967: the system Color Picker is the Windows colour dialog, so the choice shows only there.
+#[test]
+fn windows_only_preferences_show_only_on_windows() {
+    assert_eq!(is_hidden("general.colorPicker"), !cfg!(target_os = "windows"));
+    assert!(WINDOWS_ONLY.iter().all(|p| choices(p).is_some()), "every Windows-only preference is a real one");
 }
 
 #[test]

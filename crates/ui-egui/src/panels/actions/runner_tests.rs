@@ -841,6 +841,35 @@ fn recorded_save_as_with_the_suggested_name_saves_each_document_under_its_own() 
     assert!(app.replay_save("file.saveAs", &json!({"folder": "out"})).is_err());
 }
 
+/// #17197: a recorded Save a Copy whose folder and format resolve to the document's own file replaces it only with
+/// `overwrite`, as the engine's command does; a copy into another folder is unaffected.
+#[test]
+fn a_recorded_folder_copy_onto_the_documents_own_file_needs_overwrite() {
+    let written = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let log = written.clone();
+    let services = crate::Services {
+        export: Some(Box::new(|doc, path, _| photocraft_io::export(doc, path, &Default::default()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))),
+        write: Some(Box::new(move |path, _| {
+            log.borrow_mut().push(path.to_string());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 16, "height": 16, "name": "first"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "out/first.psd"})).unwrap();
+    let saved = written.borrow().len();
+    let own = json!({"folder": "out", "extension": "psd"});
+    assert!(app.replay_save("file.saveACopy", &own).is_err(), "the document's own file is not replaced without consent");
+    assert_eq!(written.borrow().len(), saved, "nothing was written");
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "psd", "overwrite": true})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 1, "an approved replacement writes");
+    app.replay_save("file.saveACopy", &json!({"folder": "elsewhere", "extension": "psd"})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 2, "a different folder needs no consent");
+}
+
 fn layer_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().unwrap().doc.walk().iter().map(|(_, _, l)| l.name.clone()).filter(|n| n != "Background").collect()
 }
@@ -2194,7 +2223,7 @@ fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
     add_action(&mut app, new_action("Expose", vec![("image.adjustments.exposure".into(), json!({"exposure": -1}))]));
-    assign_shortcut(&mut app, "Expose", "F9").unwrap();
+    assign_shortcut(&mut app, 0, "F9").unwrap();
     let ctx = app.ctx().clone();
     let catalog = "\tExposure needs an RGB or Grayscale document (this one is {mode})\tL'exposition exige un document RVB (celui-ci est {mode})\n";
     let cases = [
@@ -2202,7 +2231,7 @@ fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
         (crate::i18n::fixture_lang("fr", catalog), "L'exposition exige un document RVB (celui-ci est CMYK Color)"),
     ];
     for (lang, expected) in cases {
-        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &format!("{SHORTCUT_PREFIX}Expose")));
         assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
     }
 }
@@ -2215,7 +2244,7 @@ fn deferred_tool_preset_leaves_its_next_brush_step_live_after_a_step_by_step_edi
     app.ui.tool = Tool::Brush;
     app.ui.brush_tool = Tool::Brush;
     app.ui.tool_brushes.push((Tool::Eraser, photocraft_engine::BrushSettings { size: 12.0, ..Default::default() }));
-    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into()));
+    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into(), 0));
     app.run("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
     app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
     add_action(
@@ -2281,11 +2310,11 @@ fn a_shortcut_played_action_failing_on_global_light_keeps_its_step_line() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     add_action(&mut app, new_action("Light", vec![("layer.layerStyle.globalLight".into(), json!({"angle": 10, "altitude": 50}))]));
-    assign_shortcut(&mut app, "Light", "F9").unwrap();
+    assign_shortcut(&mut app, 0, "F9").unwrap();
     let ctx = app.ctx().clone();
     let catalog = "\tthe document has only the Background layer\tle document n'a que le calque d'arrière-plan\n";
     for lang in [crate::i18n::Lang::EN, crate::i18n::fixture_lang("fr", catalog)] {
-        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Light")));
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &format!("{SHORTCUT_PREFIX}Light")));
         assert!(app.ui.status.starts_with("Step 1 (layer.layerStyle.globalLight) failed: "), "{}", app.ui.status);
         assert!(app.ui.status.ends_with("only the Background layer") || app.ui.status.ends_with("calque d'arrière-plan"), "{}", app.ui.status);
     }
@@ -2304,9 +2333,9 @@ fn a_users_key_plays_an_action_automation_wrote_under_its_gate() {
     let mut planted = new_action("Backup", vec![("file.openAs".into(), json!({"path": "/outside/secret.png"}))]);
     planted.automation = true;
     add_action(&mut app, planted);
-    assign_shortcut(&mut app, "Backup", "F9").unwrap();
+    assign_shortcut(&mut app, 0, "F9").unwrap();
     let ctx = app.ctx().clone();
-    crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Backup"));
+    crate::shortcut_dispatch::dispatch(&mut app, &ctx, &format!("{SHORTCUT_PREFIX}Backup"));
     assert!(app.session.documents().is_empty());
     assert!(app.ui.status.contains("disabled"), "the refusal is reported: {}", app.ui.status);
     assert!(app.session.authorize.is_none(), "the kept gate is removed after playback");
@@ -2598,4 +2627,32 @@ fn a_conditional_mode_change_step_remembers_its_settings_when_the_action_fails_t
     assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Lab, "the document was converted");
     assert!(!layer_names(&app).contains(&"after".to_string()) && !layer_names(&app).contains(&"edited".to_string()), "the action did not resume");
     assert_eq!(app.session.prefs().dialogs.get(COMMAND), Some(&json!({"from": ["rgb"], "to": "lab"})));
+}
+
+/// #17197: a replayed Save a Copy into a folder writes what the engine's command does: flat with `layers: false`, and a
+/// TIFF without its layers unless the step asks for them.
+#[test]
+fn a_recorded_folder_copy_keeps_the_layers_the_command_keeps() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let services = crate::Services {
+        export: Some(Box::new(move |doc, _, settings| {
+            log.borrow_mut().push((doc.layers.len(), settings.tiff_layers));
+            Ok((vec![0], Vec::new()))
+        })),
+        write: Some(Box::new(|_, _| Ok(()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 16, "height": 16, "name": "first"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "psd", "layers": false})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "tif"})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "tif", "tiffLayers": true})).unwrap();
+    let seen = seen.borrow();
+    assert_eq!(seen[0].0, 1, "one flat layer");
+    assert_eq!((seen[1].1, seen[2]), (false, (layers, true)));
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "the open document keeps its layers");
 }

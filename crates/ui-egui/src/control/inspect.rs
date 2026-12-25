@@ -233,7 +233,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             let fitted = overview.fitted();
             json!({ "active": true, "originalZoom": original.zoom, "fitZoom": fitted.zoom,
                 "rotation": original.rotation,
-                "frame": overview.frame().map(|point| [point.x, point.y]),
+                "frame": overview.shows_frame().then(|| overview.frame().map(|point| [point.x, point.y])),
                 "center": [overview.center().x, overview.center().y] })
         }),
         "dialogs": dialogs,

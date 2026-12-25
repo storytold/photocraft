@@ -256,6 +256,108 @@ fn clear_and_undo() {
     assert_eq!(effects(&s).len(), 1);
 }
 
+#[test]
+fn style_mutations_discard_only_preserved_effect_blocks_and_undo_restores_them() {
+    for action in ["clear", "delete", "replace", "add-delete"] {
+        let mut s = session();
+        if action != "add-delete" {
+            s.execute("layer.layerStyle.stroke", json!({"size": 3})).unwrap();
+        }
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("seed opaque PSD style", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            l.effects.psd_raw = Some(std::sync::Arc::new(vec![0, 0, 0, 1]));
+            l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![1, 2, 3])));
+            l.psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![4, 5, 6])));
+            l.psd_blocks.push((*b"lyvr", std::sync::Arc::new(vec![7, 8, 9])));
+            Ok(())
+        })
+        .unwrap();
+        match action {
+            "clear" => {
+                s.execute("layer.layerStyle.clear", json!({})).unwrap();
+            }
+            "delete" => {
+                s.execute("layer.layerStyle.clear", json!({"effect": 0})).unwrap();
+            }
+            "add-delete" => {
+                s.execute("layer.layerStyle.stroke", json!({"size": 3})).unwrap();
+                s.execute("layer.layerStyle.clear", json!({"effect": 0})).unwrap();
+            }
+            _ => {
+                s.execute("layer.layerStyle.replace", json!({"layer": id.0, "effects": []})).unwrap();
+            }
+        }
+        let l = s.active().unwrap().doc.layer(id).unwrap();
+        assert!(l.effects.psd_raw.is_none(), "{action}");
+        assert!(!l.psd_blocks.iter().any(|(k, _)| matches!(k, b"lrFX" | b"lmfx")), "{action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lyvr"), "unrelated metadata survives {action}");
+        s.execute("edit.undo", json!({})).unwrap();
+        let l = s.active().unwrap().doc.layer(id).unwrap();
+        assert!(l.effects.psd_raw.is_some(), "undo restores opaque modern style for {action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lrFX"), "undo restores legacy style for {action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lmfx"), "undo restores modern style for {action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lyvr"), "undo retains unrelated metadata for {action}");
+    }
+}
+
+#[test]
+fn clear_selected_layers_includes_opaque_style_and_preserves_unrelated_layers_and_blocks() {
+    let mut s = session();
+    let decoded = s.active().unwrap().active_layer.unwrap();
+    let opaque = s.execute("layer.new.layer", json!({"name": "Opaque style"})).unwrap()["layer"].as_u64().unwrap();
+    let legacy = s.execute("layer.new.layer", json!({"name": "Legacy-only style"})).unwrap()["layer"].as_u64().unwrap();
+    let group = s.execute("layer.new.group", json!({"name": "Opaque group"})).unwrap()["layer"].as_u64().unwrap();
+    let untouched = s.execute("layer.new.layer", json!({"name": "Untouched"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"layer": decoded.0, "size": 3})).unwrap();
+    s.edit("seed opaque PSD style", |doc, _| {
+        let layer = doc.layer_mut(photocraft_doc::LayerId(opaque)).unwrap();
+        layer.effects.psd_raw = Some(std::sync::Arc::new(vec![1, 2, 3]));
+        layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![4, 5])));
+        layer.psd_blocks.push((*b"lyvr", std::sync::Arc::new(vec![6, 7])));
+        doc.layer_mut(photocraft_doc::LayerId(legacy)).unwrap().psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![10, 11])));
+        doc.layer_mut(photocraft_doc::LayerId(group)).unwrap().effects.psd_raw = Some(std::sync::Arc::new(vec![12, 13]));
+        doc.layer_mut(photocraft_doc::LayerId(untouched)).unwrap().psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![8, 9])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.select", json!({"layer": decoded.0, "mode": "replace"})).unwrap();
+    s.execute("layer.select", json!({"layer": opaque, "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": legacy, "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": group, "mode": "add"})).unwrap();
+    s.execute("layer.layerStyle.clear", json!({})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.layer(decoded).unwrap().effects.items.is_empty());
+    let opaque_after = doc.layer(photocraft_doc::LayerId(opaque)).unwrap();
+    assert!(opaque_after.effects.psd_raw.is_none());
+    assert!(!opaque_after.psd_blocks.iter().any(|(k, _)| matches!(k, b"lrFX" | b"lmfx")));
+    assert!(opaque_after.psd_blocks.iter().any(|(k, b)| k == b"lyvr" && b.as_ref() == &[6, 7]));
+    assert!(!doc.layer(photocraft_doc::LayerId(legacy)).unwrap().psd_blocks.iter().any(|(k, _)| matches!(k, b"lrFX" | b"lmfx")));
+    assert_eq!(doc.layer(photocraft_doc::LayerId(group)).unwrap().effects.psd_raw.as_deref().map(|b| b.as_slice()), Some(&[12, 13][..]));
+    assert!(doc.layer(photocraft_doc::LayerId(untouched)).unwrap().psd_blocks.iter().any(|(k, b)| k == b"lmfx" && b.as_ref() == &[8, 9]));
+}
+
+#[test]
+fn unchanged_empty_replace_preserves_opaque_style_blocks() {
+    let mut s = session();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("seed opaque PSD style", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        l.effects.psd_raw = Some(std::sync::Arc::new(vec![0, 0, 0, 1]));
+        l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![1, 2, 3])));
+        l.psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![4, 5, 6])));
+        l.psd_blocks.push((*b"lyvr", std::sync::Arc::new(vec![7, 8, 9])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.replace", json!({"layer": id.0, "blendingOptions": {}, "effects": []})).unwrap();
+    let l = s.active().unwrap().doc.layer(id).unwrap();
+    assert!(l.effects.psd_raw.is_some());
+    assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lrFX"));
+    assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lmfx"));
+    assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lyvr"));
+}
+
 /// A legacy `lrFX` block kept beside a modern style goes with the style it described: it parses to nothing for a bevel,
 /// so the export could not tell the style was cleared and would write the bevel back.
 #[test]
@@ -308,15 +410,24 @@ fn clear_one_effect_by_index() {
     s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
     s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
     let layer = s.active().unwrap().active_layer.unwrap().0;
+    s.edit("Keep legacy effects", |doc, _| {
+        let layer = doc.layer_mut(photocraft_doc::LayerId(layer)).unwrap();
+        layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0, 0, 0, 0])));
+        Ok(())
+    })
+    .unwrap();
     // Stored in the canonical list order, so the overlay is row 0 and the shadow row 1.
     s.execute("layer.layerStyle.clear", json!({"layer": layer, "effect": 0})).unwrap();
     assert!(matches!(effects(&s)[..], [Effect::DropShadow(_)]));
+    let kept_legacy = |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(layer)).unwrap().psd_blocks.iter().any(|(key, _)| key == b"lrFX");
+    assert!(!kept_legacy(&s));
     for bad in [json!({"effect": 5}), json!({"effect": -1}), json!({"effect": "x"}), json!({"effect": 0, "layer": u64::MAX})] {
         assert!(s.execute("layer.layerStyle.clear", bad).is_err());
     }
     assert_eq!(effects(&s).len(), 1, "bad params change nothing");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(effects(&s).len(), 2);
+    assert!(kept_legacy(&s));
 }
 
 #[test]
