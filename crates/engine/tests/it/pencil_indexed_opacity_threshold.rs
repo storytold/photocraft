@@ -255,3 +255,114 @@ fn the_pencil_still_paints_table_colours_and_thresholds_the_foreground() {
     click_at(&mut s, 100);
     assert_eq!(rgb8(&s, 20, 20), BLACK, "148 is black by the 50 % K rule");
 }
+
+/// A selection rising from 0 at the left edge to 255 at x = 40, or one flat `level`.
+fn select_levels(s: &mut Session, flat: Option<u8>) {
+    let mut sel = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::GRAY8);
+    for y in 0..64 {
+        for x in 0..64 {
+            sel.write_pixel(x, y, &[flat.map_or((x as f32 / 40.0).min(1.0), |l| f32::from(l) / 255.0)]);
+        }
+    }
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(sel);
+}
+
+/// Every tool that paints an Indexed or a Bitmap Background, as command and parameters.
+fn painting_tools() -> Vec<(&'static str, &'static str, serde_json::Value)> {
+    let dab = json!([[20, 20]]);
+    vec![
+        ("Pencil", "paint.pencil", json!({"points": dab, "size": 9})),
+        ("Brush", "paint.stroke", json!({"points": dab, "size": 9})),
+        ("soft Brush", "paint.stroke", json!({"points": dab, "size": 9, "hardness": 0.0})),
+        ("Brush fill", "paint.stroke", json!({"points": [[14, 14], [28, 14], [28, 28], [14, 28]], "size": 9, "fill": true, "hardness": 1.0})),
+        ("Eraser", "paint.stroke", json!({"points": dab, "size": 9, "erase": true})),
+        ("Eraser, Pencil", "paint.pencil", json!({"points": dab, "size": 9, "erase": true})),
+        ("Eraser, Block", "paint.pencil", json!({"points": dab, "erase": true, "block": true})),
+    ]
+}
+
+/// The document after `cmd` in black at `opacity`, checked against the live stroke's pixels.
+fn painted(doc: fn() -> Session, flat: Option<u8>, cmd: &str, params: &serde_json::Value, opacity: f32) -> Vec<[u8; 3]> {
+    use photocraft_engine::brush_cmds::{LiveStroke, LiveStrokeExt};
+    let run = |live: bool| {
+        let mut s = doc();
+        s.execute("tools.setColors", json!({"foreground": "#000000", "background": "#000000"})).unwrap();
+        select_levels(&mut s, flat);
+        let mut p = params.clone();
+        p["opacity"] = json!(opacity);
+        p["seed"] = json!(7);
+        if live {
+            let stroke = LiveStroke::begin_with(&s, cmd, &p).unwrap();
+            s.offer_live_stroke(stroke).unwrap();
+            let r = s.execute(cmd, p).unwrap();
+            assert_eq!(r["fromLive"], json!(true), "{cmd} {params}: the live stroke's pixels are taken");
+        } else {
+            s.execute(cmd, p).unwrap();
+        }
+        pixels(&s)
+    };
+    let done = run(false);
+    if params["fill"] != json!(true) {
+        assert_eq!(run(true), done, "{cmd} {params} at opacity {opacity}: live and finished stroke agree");
+    }
+    done
+}
+
+/// #27097: in a partly selected area each tool paints a pixel fully in its own colour where opacity
+/// times selection level is at least 50 %, and leaves it alone elsewhere, in both modes.
+#[test]
+fn every_tool_switches_on_opacity_times_selection() {
+    for (mode, doc) in [("Indexed", indexed_doc as fn() -> Session), ("Bitmap", bitmap_doc)] {
+        for (tool, cmd, params) in painting_tools() {
+            let block = params["block"] == json!(true);
+            let full = painted(doc, Some(255), cmd, &params, 1.0);
+            assert!(full.contains(&BLACK), "{mode} {tool} paints");
+            for opacity in [1.0_f32, 0.75, 0.5] {
+                // Block mode has no Opacity.
+                let used = if block { 1.0 } else { opacity };
+                let case = format!("{mode} {tool} at opacity {opacity}");
+                let half = painted(doc, Some(128), cmd, &params, opacity);
+                if used == 1.0 {
+                    assert_eq!(half, full, "{case}: a 50 % selection paints the whole dab");
+                } else {
+                    assert!(half.iter().all(|&p| p == WHITE), "{case}: a 50 % selection paints nothing");
+                }
+                let ramp = painted(doc, None, cmd, &params, opacity);
+                for (i, (&got, &whole)) in ramp.iter().zip(&full).enumerate() {
+                    let level = ((i % 64) as f32 / 40.0).min(1.0);
+                    let level = (level * 255.0).round() / 255.0;
+                    let want = if used * level >= 0.5 { whole } else { WHITE };
+                    assert_eq!(got, want, "{case}: pixel ({}, {}) at selection {level}", i % 64, i / 64);
+                }
+            }
+        }
+    }
+}
+
+/// The Brush tips whose partly covered pixels keep their coverage (#19259) follow the same switch:
+/// inside a 50 % selection they paint what they paint without one, or nothing.
+#[test]
+fn a_squashed_brush_tip_does_not_blend_by_the_selection() {
+    let params = json!({"points": [[20, 20]], "size": 12, "brush": {"roundness": 0.4, "hardness": 1.0}});
+    let full = painted(indexed_doc, Some(255), "paint.stroke", &params, 1.0);
+    assert!(full.contains(&BLACK));
+    assert_eq!(painted(indexed_doc, Some(128), "paint.stroke", &params, 1.0), full);
+    assert!(painted(indexed_doc, Some(128), "paint.stroke", &params, 0.75).iter().all(|&p| p == WHITE));
+}
+
+/// Opacity from 50 % up is only a switch: a Wet Edges stroke keeps its full-opacity shape, which two
+/// close grays in the table tell apart.
+#[test]
+fn wet_edges_paint_the_same_at_seventy_five_as_at_one_hundred_percent() {
+    fn grays() -> Session {
+        let mut s = indexed_doc();
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.color_table = Some(ColorTable { colors: vec![WHITE, BLACK, [105; 3], [128; 3]], transparent: None });
+        s
+    }
+    let params = json!({"points": [[32, 32]], "size": 30, "smoothing": 0,
+        "brush": {"wetEdges": true, "hardness": 1.0, "pressureSize": false}});
+    let full = painted(grays, Some(255), "paint.stroke", &params, 1.0);
+    assert!(full.iter().any(|&p| p != WHITE));
+    assert_eq!(painted(grays, Some(255), "paint.stroke", &params, 0.75), full);
+}

@@ -57,6 +57,8 @@ enum InkOp<'a> {
     Tables([Vec<f32>; INKS]),
     /// Invert, Posterize, Threshold or a CMYK Channel Mixer (`adjust::stored_channels`).
     Rules(&'a Adjustment),
+    /// Legacy Brightness/Contrast at this brightness and contrast, on every ink.
+    Legacy(f32, f32),
     /// Hue/Saturation or Color Balance on C, M and Y as inverted RGB (`adjust::apply_cmy`).
     Cmy(&'a Adjustment),
 }
@@ -72,6 +74,10 @@ impl InkOp<'_> {
                         *v = adjust::ink_through(table, *v);
                     }
                 }
+            }
+            InkOp::Legacy(brightness, contrast) => {
+                let through = adjust::legacy_layer_ink(*brightness, *contrast, depth);
+                out.iter_mut().flatten().for_each(|v| *v = through(*v));
             }
             InkOp::Rules(adj) => out.iter_mut().for_each(|ink| adjust::stored_channels(adj, ColorMode::Cmyk, Some(depth), ink)),
             InkOp::Cmy(adj) => adjust::apply_cmy(adj, &mut out),
@@ -91,8 +97,9 @@ fn ink_op(layer: &Layer, depth: SampleType) -> Option<InkOp<'_>> {
             Some(InkOp::Rules(adj))
         }
         _ if adjust::cmy_adjustment(adj) => Some(InkOp::Cmy(adj)),
-        Adjustment::BrightnessContrast { brightness, contrast, legacy } => {
-            let t = adjust::ink_brightness_contrast_lut(*brightness, *contrast, *legacy);
+        Adjustment::BrightnessContrast { brightness, contrast, legacy: true } => Some(InkOp::Legacy(*brightness, *contrast)),
+        Adjustment::BrightnessContrast { brightness, contrast, .. } => {
+            let t = adjust::ink_brightness_contrast_lut(*brightness, *contrast, false);
             Some(InkOp::Tables([t.clone(), t.clone(), t.clone(), t]))
         }
         Adjustment::Levels { space: ToneSpace::Cmyk, .. } | Adjustment::Curves { space: ToneSpace::Cmyk, .. } => {
@@ -318,18 +325,7 @@ pub(crate) fn render_cmyk_with<A: crate::BufferAlloc>(doc: &Document, rect: Rect
             }
         });
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use rayon::prelude::*;
-        let chunk_len = w.saturating_mul(rows).min(out.px.len()).max(1);
-        out.px.par_chunks_mut(chunk_len).enumerate().for_each(|(i, px)| band(i, px));
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let chunk_len = w.saturating_mul(rows).min(out.px.len()).max(1);
-        for (i, px) in out.px.chunks_mut(chunk_len).enumerate() {
-            band(i, px);
-        }
-    }
+    let chunk_len = w.saturating_mul(rows).min(out.px.len()).max(1);
+    crate::par::for_each_chunk(&mut out.px, chunk_len, band);
     Ok(Some(out))
 }

@@ -398,9 +398,11 @@ fn tonal_ranges() {
     let g = |v: f32| [v / 255.0, v / 255.0, v / 255.0, 1.0];
     let px = vec![g(0.0), g(60.0), g(75.0), g(128.0), g(200.0), g(255.0)];
     let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
-    // Shadows up to 65, fading over 20 levels.
+    // Shadows up to 65 at Fuzziness 20 %, fading along a curve over 20 % of the 190 levels above
+    // the limit (#26931). Gray 75 lies between the measured 238 at gray 72 and 176 at gray 80.
     let sh = tone_range(&px, 0.0, 65.0, 20.0);
-    assert!(near(&sh, &[1.0, 1.0, 0.5, 0.0, 0.0, 0.0]), "{sh:?}");
+    assert!(near(&sh[..2], &[1.0, 1.0]) && near(&sh[3..], &[0.0, 0.0, 0.0]), "{sh:?}");
+    assert!(sh[2] > 176.0 / 255.0 && sh[2] < 238.0 / 255.0, "gray 75: {}", sh[2]);
     // Highlights from 190.
     let h = tone_range(&px, 190.0, 255.0, 20.0);
     assert!(near(&h, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0]), "{h:?}");
