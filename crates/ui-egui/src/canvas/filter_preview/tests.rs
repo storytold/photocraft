@@ -806,7 +806,9 @@ fn a_smart_displace_preview_takes_a_relative_map_from_the_documents_folder() {
         // Saved in another folder while the dialog is open: the map there is taken.
         let params = preview.key.params.clone();
         app.session.active_mut().unwrap().path = Some(elsewhere.to_str().unwrap().to_owned());
+        let old = app.filter_preview.as_ref().unwrap().key.clone();
         ensure_filter_preview(&mut app, 0, &ctx);
+        assert!(!same_target(&app, &old), "the picture from the old folder is not kept meanwhile");
         drive_until(&mut app, &ctx, "the preview from the other folder", |app| {
             let result = app.filter_preview.as_ref().filter(|p| !p.fast).and_then(|p| p.result.as_ref());
             result.is_some_and(|doc| photocraft_compose::flatten(doc).into_px() != shown)
