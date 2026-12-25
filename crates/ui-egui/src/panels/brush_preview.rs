@@ -61,6 +61,19 @@ pub fn preview_sig(b: &BrushSettings) -> u64 {
     h.finish()
 }
 
+/// `b` as the Pencil paints it, for its stroke preview: every dab is covered or not, whatever the Hardness. It has no
+/// Flow, and its Wet Edges page is greyed, so neither thins the preview (#28356).
+pub(super) fn pencil_brush(b: &BrushSettings) -> BrushSettings {
+    let mut pencil = b.clone();
+    pencil.aliased = true;
+    pencil.pencil_rim_hardness = Some(b.hardness);
+    pencil.hardness = 1.0;
+    pencil.flow = 1.0;
+    pencil.transfer.flow = paint::Dynamic::default();
+    pencil.wet_edges = false;
+    pencil
+}
+
 /// Signature of a tip thumbnail's inputs.
 pub fn tip_sig(tip: &TipShape, hardness: f32, angle: f32, roundness: f32, flip: (bool, bool)) -> u64 {
     let mut h = DefaultHasher::new();
@@ -233,6 +246,17 @@ pub fn tip_image(tip: &TipShape, (hardness, angle, roundness): (f32, f32, f32), 
     let side = n.clamp(2, 512) as usize;
     let px: Vec<u8> = a.iter().flat_map(|v| [color.r(), color.g(), color.b(), (v * 255.0).round() as u8]).collect();
     egui::ColorImage::from_rgba_unmultiplied([side, side], &px)
+}
+
+/// [`tip_image`] as the Pencil stamps the tip: every pixel is covered or not, and a computed tip is a hard disc whatever
+/// its hardness (#28356). `shape` is angle and roundness; the short axis stays at least 2 pixels across, so a thin tip
+/// does not fall between the pixels.
+pub(super) fn pencil_tip_image(tip: &TipShape, (angle, roundness): (f32, f32), n: u32, color: Color32) -> egui::ColorImage {
+    let side = n.clamp(2, 512);
+    let radius = (side as f32 / 2.0 - 1.0).max(1.0);
+    let covered = tip_alpha(tip, 1.0, angle, roundness.max(1.0 / radius), (false, false), side);
+    let pixels = covered.iter().map(|&a| if a >= 0.5 { color } else { Color32::TRANSPARENT }).collect();
+    egui::ColorImage::new([side as usize; 2], pixels)
 }
 
 #[cfg(test)]

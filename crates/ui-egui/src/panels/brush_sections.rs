@@ -24,7 +24,7 @@ use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brush_panel::brushes::{BrushKey, brush_source, current_key};
+use super::brush_panel::brushes::{BrushKey, brush_source, current_key, pencil_tip_source};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
 use crate::eraser_ui;
@@ -242,10 +242,11 @@ impl Pane<'_> {
     }
 
     /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. Returns the clicked preset's
-    /// key.
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<BrushKey> {
+    /// key. With `pencil` the tips are drawn as the Pencil stamps them.
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>, pencil: bool) -> Option<BrushKey> {
         let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
-        let source = brush_source(&self.app.session.tools.presets, parts);
+        let presets = &self.app.session.tools.presets;
+        let source = if pencil { pencil_tip_source(presets, parts) } else { brush_source(presets, parts) };
         let mut state = PresetState::<BrushKey>::new();
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
@@ -423,9 +424,9 @@ impl Pane<'_> {
     /// Brush Tip Shape: the tip grid and the tip's own controls. Picking a tip copies the tip fields only (the
     /// dynamics sections stay as they are, as in Photoshop) and reports the preset's name so the caller can mark it
     /// current; the fields are also copied into the working brush so this frame's controls start from them.
-    fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
+    fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings, tool: Tool) {
         let selected = current_key(&self.app.session.tools);
-        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected)
+        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, tool == Tool::Pencil)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             let tip_name = key.preset_in(&self.app.session.tools.presets).and_then(|p| p.brush.tip_name.clone());
@@ -550,7 +551,7 @@ impl Pane<'_> {
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None)
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None, false)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
@@ -661,7 +662,7 @@ pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSe
         blank,
     };
     match i {
-        0 => pane.tip_shape(ui, b, &defaults),
+        0 => pane.tip_shape(ui, b, &defaults, tool),
         1 => pane.shape_dynamics(ui, b, &defaults),
         2 => pane.scattering(ui, b, &defaults),
         3 => pane.texture(ui, b, &defaults),
