@@ -84,7 +84,8 @@ fn controls_visible(app: &PhotocraftApp, pressed: bool) -> bool {
         && app.ui.tool_options.move_show_transform
         && app.ui.view.extras
         && app.ui.transform.is_none()
-        && !app.canvas_tools.mover.dragging()
+        // The layer marquee moves nothing: the box follows the layers it selects (#28543).
+        && (!app.canvas_tools.mover.dragging() || app.layer_box.is_some())
         && (pressed || !crate::shape_controls::editing(app))
         // A Blur Gallery dialog's canvas presses are its pins': the box would sit above them and transform the layer.
         && !crate::blur_pins::gallery_open(app)
