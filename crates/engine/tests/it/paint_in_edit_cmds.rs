@@ -226,7 +226,8 @@ fn paste_into_and_outside_a_targeted_mask_keep_to_the_selection() {
     s.execute("edit.pasteSpecial.pasteInto", json!({"target": "mask"})).unwrap();
     assert!((mask_at(&s, m, 9, 9) - lum).abs() < 2.0 / 255.0);
     assert_eq!(mask_at(&s, m, 7, 7), 0.0, "pasted, but outside the selection");
-    assert!(s.active().unwrap().doc.selection.is_none());
+    let selected = s.active().unwrap().doc.selection.as_ref().map(photocraft_raster::Surface::content_bounds);
+    assert!(selected.is_some_and(|b| b.contains(7, 7)), "the whole paste is selected (#29072), {selected:?}");
     assert_eq!(s.active().unwrap().doc.layers.len(), 3, "no new layer");
     s.execute("layer.layerMask.hideAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
