@@ -61,14 +61,40 @@ impl Distort {
 
 /// The active layer's pixels (a pixel layer, or a smart object's rendering) and its id.
 pub(crate) fn active_pixels(app: &PhotocraftApp) -> Result<(LayerId, Surface, bool), String> {
+    active_pixels_ref(app).map(|(id, surf, smart)| (id, surf.clone(), smart))
+}
+
+/// [`active_pixels`] without the copy, for checks.
+fn active_pixels_ref(app: &PhotocraftApp) -> Result<(LayerId, &Surface, bool), String> {
     let st = app.session.active().ok_or("no document")?;
     let id = st.active_layer.ok_or("no active layer")?;
     let l = st.doc.layer(id).ok_or("no layer")?;
     match &l.content {
-        LayerContent::Raster(s) => Ok((id, s.clone(), false)),
-        LayerContent::Smart(sm) => sm.cache.clone().map(|c| (id, c, true)).ok_or_else(|| "the smart object has no pixels".to_string()),
+        LayerContent::Raster(s) => Ok((id, s, false)),
+        LayerContent::Smart(sm) => sm.cache.as_ref().map(|c| (id, c, true)).ok_or_else(|| "the smart object has no pixels".to_string()),
         other => Err(format!("needs a pixel layer or smart object (active layer is {} {} layer)", other.article(), other.kind_name())),
     }
+}
+
+/// Liquify and RAW Develop preview the same surface their command will edit. Capture the target
+/// with it so a channel change before OK cannot redirect the edit. Menu checks only borrow the
+/// surface, including for large sparse masks.
+pub(crate) fn dialog_source<'a>(app: &'a PhotocraftApp, id: &str) -> Result<(LayerId, &'a Surface, Value), String> {
+    use photocraft_engine::channel_cmds;
+
+    let params = channel_cmds::inject_target(&app.session, id, app.with_mask_target(id, Value::Null));
+    if let Some(reason) = app.session.disabled_reason_with(id, &params) {
+        return Err(reason);
+    }
+    if channel_cmds::gray_target(&params).is_some() {
+        let st = app.session.active().ok_or("no document")?;
+        let layer = st.active_layer.ok_or("no active layer")?;
+        let surface = channel_cmds::read_target_surface(&st.doc, Some(layer), &params).map_err(|e| e.to_string())?;
+        return Ok((layer, surface, params["target"].clone()));
+    }
+    let (layer, surface, _) = active_pixels_ref(app)?;
+    let target = photocraft_engine::color_channels::selected(&app.session).map_or_else(|| json!("pixels"), |colors| colors.params());
+    Ok((layer, surface, target))
 }
 
 /// The colour set full-window filters capture, or Null when none is targeted: the command then
@@ -140,6 +166,51 @@ pub(crate) mod component_tests {
             .unwrap();
         app.run("channel.target", json!({"colors":[0,2]})).unwrap();
         app
+    }
+
+    /// A two-tone plane with an edge through the middle, distinct from the solid red layer below it.
+    pub fn gray_target(case: &str) -> (Box<PhotocraftApp>, Value) {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":120, "height":80})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color":"#ff0000"})).unwrap();
+        let target = match case {
+            "mask" | "adjustment" => {
+                if case == "adjustment" {
+                    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+                } else {
+                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+                }
+                app.run("channel.target", json!({"channel":"mask"})).unwrap();
+                json!("mask")
+            }
+            "alpha" => {
+                app.run("channel.new", json!({"name":"saved"})).unwrap();
+                app.run("channel.target", json!({"channel":"saved"})).unwrap();
+                json!({"channel":0})
+            }
+            "quickMask" => {
+                app.run("select.editInQuickMaskMode", json!({"on":true})).unwrap();
+                json!("quickMask")
+            }
+            _ => panic!("unexpected case {case}"),
+        };
+        let params = json!({"target":target});
+        app.session
+            .edit("Two tones", |doc, layer| {
+                let (surface, _) = photocraft_engine::channel_cmds::target_surface(doc, *layer, &params)?;
+                for (x, gray) in [(0, 0.25), (60, 0.75)] {
+                    surface.write_region(Rect::from_xywh(x, 0, 60, 80), &vec![gray; 60 * 80]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        (app, params)
+    }
+
+    pub fn plane<'a>(app: &'a PhotocraftApp, params: &Value) -> &'a Surface {
+        let st = app.session.active().unwrap();
+        photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, params).unwrap()
     }
 
     pub fn without_alpha(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
@@ -410,6 +481,23 @@ mod tests {
 
     fn pin(x: f64, y: f64) -> Pin {
         Pin::new(Point::new(x, y), Point::new(x, y))
+    }
+
+    #[test]
+    fn mask_filter_menus_follow_the_target_on_pixel_and_adjustment_layers() {
+        for case in ["adjustment", "mask"] {
+            let (mut app, _) = component_tests::gray_target(case);
+            for id in [photocraft_engine::distort_cmds::LIQUIFY, photocraft_engine::lens_cmds::RAW] {
+                assert!(app.session.is_enabled(id), "{id}: the engine takes the {case} mask");
+                assert!(crate::menus::is_enabled(&app, id), "{id}: the dialog can open on the {case} mask");
+            }
+            if case == "adjustment" {
+                app.run("layer.layerMask.delete", json!({})).unwrap();
+                for id in [photocraft_engine::distort_cmds::LIQUIFY, photocraft_engine::lens_cmds::RAW] {
+                    assert!(!crate::menus::is_enabled(&app, id), "{id}: no pixels or mask to preview");
+                }
+            }
+        }
     }
 
     /// #5115: Puppet Warp is per-document. Switching tabs drops the session so Ctrl+Z and

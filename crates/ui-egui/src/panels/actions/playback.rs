@@ -10,6 +10,7 @@
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 use web_time::{Duration, Instant};
 
@@ -61,11 +62,11 @@ pub(super) fn step_pause(app: &PhotocraftApp) -> Option<Duration> {
 
 /// Park `action` after its step `i` (`ran` steps of it so far): it continues from the next step
 /// after `wait`. Returns the `paused` value the runner reports.
-pub(super) fn pace(app: &mut PhotocraftApp, action: &str, i: usize, id: &str, ran: u64, wait: Duration) -> Value {
-    let rev = app.session.actions.list.revision();
+pub(super) fn pace(app: &mut PhotocraftApp, action: &super::runner::PlayRef, i: usize, id: &str, ran: u64, wait: Duration) -> Value {
+    let rev = app.session.actions().list.revision();
     let gate = app.session.authorize;
     let pb = &mut app.paused_playbacks;
-    let token = pb.pause(action.to_string(), i.saturating_add(1), gate);
+    let token = pb.pause(action.clone(), i.saturating_add(1), gate);
     if let Some(entry) = pb.paused.get_mut(&token) {
         entry.timed = true;
         entry.ran = ran;
@@ -96,13 +97,18 @@ pub(crate) fn stop(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Takes the Esc of the running window that ends a waiting paced playback; the caller stops it.
+pub(crate) fn escape(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    pending(app) && !app.dialog_open() && crate::window_keys::take_escape(ctx)
+}
+
 /// Once per frame: play the next step when its wait is over, or end the playback on Esc, an edit of
 /// the action list or a new recording. A frame's Esc belongs to its first pass; a second pass of the frame finds
 /// the wait already ended (or no Esc) and applies only its own input.
 pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(timer) = app.paused_playbacks.timer else { return };
-    let esc = !app.dialog_open() && crate::window_keys::take_escape(ctx);
-    let changed = timer.rev != app.session.actions.list.revision() || app.session.actions.recording.is_some();
+    let esc = escape(app, ctx);
+    let changed = timer.rev != app.session.actions().list.revision() || app.session.recording.target.is_some();
     if esc || changed || !app.paused_playbacks.paused.contains_key(&timer.token) {
         stop(app);
         return;

@@ -3,6 +3,7 @@
 //! layer. Delete on keeps the Background, and Image › Reveal All is unchanged (#10867).
 
 use craft_psd::{atn, descriptor::Value as D};
+use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::actions_cmds::{Action, ActionList, ActionStep, ActionsFile};
 use photocraft_engine::{EngineError, Session, atn_cmds};
 use photocraft_geom::Rect;
@@ -124,7 +125,7 @@ fn the_action_steps_turned_crop_unlocks_the_background() {
     assert_eq!((step.command.as_str(), &step.params["deleteCroppedPixels"]), ("image.crop", &json!(false)));
 
     let mut s = doc();
-    s.actions.list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
+    s.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
     let before = past(&s);
     s.execute("actions.play", json!({"action": "Crop"})).unwrap();
     assert_eq!(past(&s), before + 1, "one undo step");
@@ -133,14 +134,16 @@ fn the_action_steps_turned_crop_unlocks_the_background() {
 }
 
 #[test]
-fn content_aware_with_delete_off_keeps_the_background() {
-    // Not measured in the reference: the Background stays, and the fill goes on it, as before.
+fn content_aware_with_delete_off_unlocks_the_background() {
+    // Layer 0 is transparent in the new area and the active layer is synthesised there (#28487).
     let mut s = doc();
     let mut p = json!({"x": 0, "y": 0, "width": 90, "height": 50, "contentAware": true});
     p["deleteCroppedPixels"] = json!(false);
     s.execute("image.crop", p).unwrap();
     assert_eq!(size(&s), (90, 50));
-    assert_eq!(d(&s).background().map(|l| l.name.as_str()), Some("Background"));
+    assert_layer_0(&s, "contentAware");
+    assert_eq!(content(&s, 0), Rect::new(0, 0, 80, 50), "Layer 0 is not extended");
+    assert_eq!(content(&s, 1), Rect::new(0, 0, 90, 50), "Quads is synthesised");
 }
 
 #[test]

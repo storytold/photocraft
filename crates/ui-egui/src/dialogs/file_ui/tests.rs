@@ -1,13 +1,14 @@
 use craft::print::ui::HostedPrint;
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedSaveForWeb, Resample, SAVE_PATH_KEY, WebFormat, WebSlices};
+use photocraft_engine::print_cmds::PrintExt;
 
 use super::*;
 use std::sync::Arc;
 
 pub(super) fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.session.printer_source =
+    *app.session.printer_source_mut() =
         Some(Arc::new(|| vec![craft::print::Printer { name: "Test printer".into(), default: true, two_sided: None, description: String::new() }]));
     app.run("file.new", json!({"width": 120, "height": 80, "name": "web"})).unwrap();
     app
@@ -86,14 +87,14 @@ fn check_saved_settings_with_cached_printers(cached: &'static [&'static str]) {
     let ctx = app.ctx().clone();
     let available = Arc::new(AtomicBool::new(false));
     let listed = Arc::clone(&available);
-    app.session.printer_source = Some(Arc::new(move || {
+    *app.session.printer_source_mut() = Some(Arc::new(move || {
         if listed.load(Ordering::SeqCst) { vec![listed_printer("Saved printer")] } else { cached.iter().map(|name| listed_printer(name)).collect() }
     }));
     app.session.prefs.edit(|p| {
         p.dialogs.insert(photocraft_engine::print_cmds::REMEMBERED.into(), json!({"printer": "Saved printer", "printerSettings": "0011"}));
     });
     let mut lister = photocraft_engine::Session::new();
-    lister.printer_source = app.session.printer_source.clone();
+    *lister.printer_source_mut() = app.session.printer_source().cloned();
     let (held_tx, held) = std::sync::mpsc::channel();
     let (release, released_rx) = std::sync::mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {
@@ -131,7 +132,7 @@ fn check_saved_settings_with_cached_printers(cached: &'static [&'static str]) {
 fn an_empty_fresh_printer_list_drops_the_saved_driver_settings() {
     let mut app = app();
     let ctx = app.ctx().clone();
-    app.session.printer_source = Some(Arc::new(Vec::new));
+    *app.session.printer_source_mut() = Some(Arc::new(Vec::new));
     app.session.prefs.edit(|p| {
         p.dialogs.insert(photocraft_engine::print_cmds::REMEMBERED.into(), json!({"printer": "Saved printer", "printerSettings": "0011"}));
     });
@@ -181,7 +182,7 @@ fn print_dialog_retries_an_uncached_printer_list_after_the_spooler_is_released()
     let ctx = app.ctx().clone();
     let asked = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&asked);
-    app.session.printer_source = Some(Arc::new(move || {
+    *app.session.printer_source_mut() = Some(Arc::new(move || {
         counted.fetch_add(1, Ordering::SeqCst);
         vec![craft::print::Printer { name: "Retry printer".into(), default: true, two_sided: None, description: String::new() }]
     }));
@@ -487,6 +488,72 @@ fn press_save(app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     h.into_state()
 }
 
+/// An already-open Save for Web must write the document it previews, not the newly focused one.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn save_for_web_uses_the_opening_document_after_focus_changes() {
+    use craft::draw::ui::crop::CropFill;
+    use craft::host::{PickKind, Picked, ScriptedFiles};
+
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin");
+    let other_dir = dir.path().join("other");
+    std::fs::create_dir_all(&origin).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let path = dir.path().join("export.png");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![path.clone()])]));
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files.clone()), ..Default::default() });
+    app.run("file.new", json!({"width": 120, "height": 80, "name": "blue"})).unwrap();
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    app.session.active_mut().unwrap().path = Some(origin.join("blue.png").to_string_lossy().into_owned());
+    let id = open_web(&mut app).expect("an open document");
+    set_option(&mut app, id, "format", json!(WebFormat::Png24));
+
+    app.run("file.new", json!({"width": 19, "height": 11, "name": "red"})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.session.active_mut().unwrap().path = Some(other_dir.join("red.png").to_string_lossy().into_owned());
+    let other = app.active_doc_id().unwrap();
+    app.ui.tool_options.crop.fill = CropFill::ContentAware;
+    let mut app = press_save(app);
+    let ctx = app.ctx().clone();
+    take(&mut app, &ctx);
+    app.poll_file_dialog();
+    pass(&mut app);
+    confirm(&mut app, id);
+
+    let bytes = std::fs::read(&path).unwrap();
+    let written = photocraft_io::import("export.png", &bytes).unwrap().document;
+    assert_eq!(photocraft_compose::flatten(&written).px[0], [0.0, 0.0, 1.0, 1.0], "export should match the blue preview, not the focused red document");
+    assert_eq!((written.size.width, written.size.height), (120, 80));
+    assert_eq!(app.active_doc_id().unwrap(), other, "export should not steal focus");
+    assert_eq!(app.ui.tool_options.crop.fill, CropFill::ContentAware, "export shouldn't reconcile views against temporary focus");
+    let asked = files.requests();
+    assert!(
+        matches!(asked.as_slice(), [request] if request.kind == PickKind::Save
+        && request.directory.as_deref() == Some(origin.as_path())
+        && request.file_name.as_deref() == Some("blue.png")),
+        "{asked:?}"
+    );
+}
+
+/// A closed source cannot be replaced silently by whatever document is still open.
+#[test]
+fn save_for_web_does_not_export_a_different_document_if_the_source_closes() {
+    let mut app = app();
+    let id = open_web(&mut app).expect("an open document");
+    set_option(&mut app, id, "format", json!(WebFormat::Png24));
+    app.run("file.new", json!({"width": 19, "height": 11, "name": "other"})).unwrap();
+    let other = app.active_doc_id().unwrap();
+    app.session.close(0).expect("close the original document");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("export.png").to_string_lossy().into_owned();
+    answer_path(&mut app, id, &path);
+    confirm(&mut app, id);
+    assert!(!std::path::Path::new(&path).exists(), "an export must not write a fallback document");
+    assert!(app.ui.status_error);
+    assert_eq!(app.active_doc_id().unwrap(), other);
+}
+
 /// The export policy judges the parameters when Save… asks for a path: a denied export opens no picker and writes nothing.
 #[test]
 fn save_for_web_authorizes_before_opening_a_picker() {
@@ -523,7 +590,7 @@ fn save_for_web_authorizes_generated_palette_before_opening_a_picker() {
         set_option(&mut app, id, "format", json!(WebFormat::Gif));
         if synthetic_input {
             app.automation_input = true;
-            app.services.automation_command = Some(Box::new(|cmd, p| deny_palette(cmd, p).map_err(|e| e.to_string())));
+            app.services.automation_command = Some(Box::new(deny_palette));
         } else {
             app.session.authorize = Some(deny_palette);
         }
@@ -555,7 +622,14 @@ fn the_printable_area_goes_only_with_a_print_to_the_printer() {
     let area = json!([0.0, 0.0, 842.29, 1191.14]);
     let mut f = DialogFields::new();
     f.set("printable", fv(area.clone()));
-    assert_eq!(print_params(&f)["printable"], area);
+    // Four numbers read back as the dialog fields' four-component (f32) value, so they come back within f32's
+    // precision; `file.print` allows 2 pt between the driver's area and the paper.
+    // Every element must be a number: one that is not fails here rather than being dropped.
+    let numbers = |v: &Value| -> Option<[f64; 4]> { <[f64; 4]>::try_from(v.as_array()?.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>()?).ok() };
+    let params = print_params(&f);
+    let sent = numbers(&params["printable"]).unwrap_or_else(|| panic!("the area is four numbers [x, y, w, h]: {}", params["printable"]));
+    let want = numbers(&area).expect("the test's area is four numbers");
+    assert!(sent.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-3), "the driver's area goes with the print: {sent:?}");
     f.set("output", "/tmp/out.pdf");
     assert!(print_params(&f).get("printable").is_none());
     f.set("output", "");

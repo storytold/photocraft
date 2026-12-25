@@ -1,46 +1,31 @@
-//! #16433: Edit › Menus lists File › Open Recent as one row, not a row per recent file.
+//! #16433, #27031: Edit › Menus lists only Clear Recent File List under File › Open Recent, not a row per recent file,
+//! and a mark stored for a recent file's place in the list has no effect.
 
-use super::shortcuts::listed_items;
-use crate::PhotocraftApp;
+use egui_kittest::kittest::Queryable;
+use serde_json::json;
+
+use super::shortcut_capture_tests::harness;
 
 #[test]
-fn the_menus_tab_lists_no_recent_files() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+fn recent_files_are_no_rows_of_the_menus_tab_and_take_no_marks() {
+    let mut h = harness();
+    let app = h.state_mut();
     *app.ui.recent_files = vec!["/tmp/a.png".into(), "/dir/b.psd".into()];
-    let rows = crate::menus::base_rows(&app);
-    let recent: Vec<String> =
-        listed_items(&rows).iter().filter(|r| r.path.iter().any(|p| p == "Open Recent")).map(|r| format!("{} {}", r.command.id, r.label)).collect();
-    assert_eq!(recent, ["file.clearRecent Clear Recent File List"], "Open Recent has one row in the Menus tab");
-    assert!(listed_items(&rows).iter().any(|r| r.command.id == "file.open"), "other items stay listed");
-}
+    let marks = json!({"hide": ["file.openRecent.0", "edit.fade"], "color": {"file.openRecent.1": "red", "file.clearRecent": "blue"}});
+    app.run("edit.menus", marks).unwrap();
 
-#[test]
-fn recent_files_ignore_legacy_position_colors() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    *app.ui.recent_files = vec!["/tmp/a.png".into()];
-    app.run(
-        "prefs.set",
-        serde_json::json!({"values": {
-            "interface.showMenuColors": true,
-            "menus.colors.file.openRecent.0": "red",
-            "menus.colors.file.open": "blue"
-        }}),
-    )
-    .unwrap();
+    let rows = crate::menus::menu_rows(app);
+    let row = |id: &str| rows.iter().find(|r| r.command.id == id);
+    assert!(row("file.openRecent.0").is_some(), "the mark of the first place hides no file");
+    assert!(row("file.openRecent.1").expect("the second file").tint.is_none(), "nor does a colour stay on the second");
+    assert!(row("edit.fade").is_none() && row("file.clearRecent").expect("Clear Recent File List").tint.is_some(), "other marks work");
 
-    let rows = crate::menus::menu_rows(&app);
-    let tint = |id| rows.iter().find(|r| r.command.id == id).unwrap().tint;
-    assert!(tint("file.openRecent.0").is_none());
-    assert!(tint("file.open").is_some());
-}
-
-#[test]
-fn recent_files_ignore_legacy_position_hiding() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    *app.ui.recent_files = vec!["/tmp/a.png".into()];
-    app.session.execute("edit.menus", serde_json::json!({"hide": ["file.openRecent.0", "edit.fade"]})).unwrap();
-
-    let rows = crate::menus::menu_rows(&app);
-    assert!(rows.iter().any(|r| r.command.id == "file.openRecent.0"));
-    assert!(!rows.iter().any(|r| r.command.id == "edit.fade"));
+    app.prefs_rt.menus_tree.expanded = ["File", "File > Open Recent"].map(String::from).into();
+    crate::prefs_ui::open_shortcuts(app, 1);
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Clear Recent File List").next().is_some(), "Open Recent is open in the tree");
+    for file in ["a.png", "b.psd"] {
+        // The numbered label is the menu's; the Home screen shows the bare name.
+        assert!(h.query_all_by_label_contains(&format!(" {file}")).next().is_none(), "{file} is no row");
+    }
 }

@@ -9,12 +9,12 @@ fn corpus_rejects_unknown_arguments_before_fetching() {
 
 #[test]
 fn changed_atn_root_triggers_corpus_tests() {
-    assert!(is_critical("crates/engine/src/cmd/atn_cmds.rs"));
+    assert!(is_critical("crates/engine-core/src/cmd/atn_cmds.rs"));
 }
 
 #[test]
 fn changed_atn_modules_trigger_corpus_tests() {
-    for path in ["crates/engine/src/cmd/atn_cmds/steps_render.rs", "crates/engine/src/cmd/atn_cmds/tests.rs"] {
+    for path in ["crates/engine-core/src/cmd/atn_cmds/steps_render.rs", "crates/engine-core/src/cmd/atn_cmds/tests.rs"] {
         assert!(is_critical(path), "{path}");
     }
 }
@@ -22,10 +22,10 @@ fn changed_atn_modules_trigger_corpus_tests() {
 #[test]
 fn similarly_named_atn_siblings_do_not_trigger_corpus_tests() {
     for path in [
-        "crates/engine/src/cmd/atn_cmds_extra.rs",
-        "crates/engine/src/cmd/atn_cmds_old/tests.rs",
-        "crates/engine/src/cmd/atn_cmds.rs.bak",
-        "crates/engine/src/cmd/atn_cmds",
+        "crates/engine-core/src/cmd/atn_cmds_extra.rs",
+        "crates/engine-core/src/cmd/atn_cmds_old/tests.rs",
+        "crates/engine-core/src/cmd/atn_cmds.rs.bak",
+        "crates/engine-core/src/cmd/atn_cmds",
     ] {
         assert!(!is_critical(path), "{path}");
     }
@@ -47,7 +47,7 @@ fn existing_critical_sources_still_trigger_corpus_tests() {
 
 #[test]
 fn unrelated_sources_do_not_trigger_corpus_tests() {
-    for path in ["crates/engine/src/jobs.rs", "crates/engine/src/cmd/layer_cmds.rs", "docs/actions.md", "apps/photocraft-web/src/main.rs"] {
+    for path in ["crates/engine-core/src/jobs.rs", "crates/engine-core/src/cmd/layer_cmds.rs", "docs/actions.md", "apps/photocraft-web/src/main.rs"] {
         assert!(!is_critical(path), "{path}");
     }
 }
@@ -109,6 +109,65 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn gimp_fixture(path: &Path) -> Entries {
+    std::fs::create_dir(path).unwrap();
+    std::fs::write(path.join("oracle.xcf"), b"fixture bytes").unwrap();
+    for notice in GIMP_ARCHIVE_NOTICES {
+        std::fs::write(path.join(notice), notice).unwrap();
+    }
+    vec![(crate::sha256::hex(b"fixture bytes"), "oracle.xcf".into())]
+}
+
+#[test]
+fn gimp_archive_round_trip_preserves_verified_files() {
+    let f = Fixture::new();
+    let source = f.0.join("source");
+    let archive = f.0.join("target/gate-gimp-fixtures");
+    let dest = f.0.join("corpus/gimp");
+    let manifest = gimp_fixture(&source);
+    copy_gimp_for_ci(&source, &archive, &manifest, false).unwrap();
+    assert_eq!(std::fs::read_to_string(archive.join(GIMP_ARCHIVE_PIN_FILE)).unwrap().trim(), PHOTOCRAFT_CORPUS_GIMP_COMMIT);
+    copy_gimp_for_ci(&archive, &dest, &manifest, true).unwrap();
+    assert_eq!(std::fs::read(dest.join("oracle.xcf")).unwrap(), b"fixture bytes");
+    for notice in GIMP_ARCHIVE_NOTICES {
+        assert_eq!(std::fs::read(dest.join(notice)).unwrap(), notice.as_bytes());
+    }
+    assert_eq!(std::fs::read_dir(dest).unwrap().count(), GIMP_ARCHIVE_NOTICES.len() + manifest.len());
+}
+
+#[test]
+fn gimp_archive_rejects_wrong_pin_and_corrupt_fixtures_before_installing() {
+    let f = Fixture::new();
+    let source = f.0.join("source");
+    let archive = f.0.join("archive");
+    let dest = f.0.join("corpus/gimp");
+    let manifest = gimp_fixture(&source);
+    copy_gimp_for_ci(&source, &archive, &manifest, false).unwrap();
+    copy_gimp_for_ci(&archive, &dest, &manifest, true).unwrap();
+    std::fs::write(archive.join(GIMP_ARCHIVE_PIN_FILE), b"another pin\n").unwrap();
+    assert!(copy_gimp_for_ci(&archive, &dest, &manifest, true).unwrap_err().contains("upstream pin mismatch"));
+    std::fs::write(archive.join(GIMP_ARCHIVE_PIN_FILE), format!("{PHOTOCRAFT_CORPUS_GIMP_COMMIT}\n")).unwrap();
+    std::fs::write(archive.join("oracle.xcf"), b"corrupt fixture").unwrap();
+    assert!(copy_gimp_for_ci(&archive, &dest, &manifest, true).unwrap_err().contains("sha256 mismatch"));
+    assert_eq!(std::fs::read(dest.join("oracle.xcf")).unwrap(), b"fixture bytes");
+}
+
+#[cfg(unix)]
+#[test]
+fn gimp_archive_rejects_symlinked_files() {
+    let f = Fixture::new();
+    let source = f.0.join("source");
+    let archive = f.0.join("archive");
+    let dest = f.0.join("corpus/gimp");
+    let manifest = gimp_fixture(&source);
+    copy_gimp_for_ci(&source, &archive, &manifest, false).unwrap();
+    let fixture = archive.join("oracle.xcf");
+    std::fs::remove_file(&fixture).unwrap();
+    std::os::unix::fs::symlink(source.join("oracle.xcf"), fixture).unwrap();
+    assert!(copy_gimp_for_ci(&archive, &dest, &manifest, true).unwrap_err().contains("expected a regular file"));
+    assert!(!dest.exists());
 }
 
 fn fixture_manifest() -> String {
@@ -293,7 +352,7 @@ fn pngsuite_reads_are_bounded_and_malformed_manifests_are_rejected() {
     let f = Fixture::new();
     let file = f.0.join("large");
     std::fs::File::create(&file).unwrap().set_len(PNGSUITE_MAX_ARCHIVE_BYTES + 1).unwrap();
-    assert!(pngsuite_bytes(&file, PNGSUITE_MAX_ARCHIVE_BYTES).unwrap_err().contains("regular file"));
+    assert!(regular_corpus_bytes(&file, PNGSUITE_MAX_ARCHIVE_BYTES).unwrap_err().contains("regular file"));
     for malformed in ["", "invalid", "00  a.png", &format!("{}  ../outside\n", crate::sha256::hex(b""))] {
         assert!(verify_pngsuite(&f.0, malformed).is_err());
     }

@@ -87,6 +87,13 @@ fn a_developed_raw_keeps_its_exif() {
     assert_eq!((r.document.size.width, r.document.size.height), (16, 48));
 }
 
+/// The tags of IFD0 of an EXIF block (a little-endian TIFF stream).
+fn ifd0_tags(b: &[u8]) -> Vec<u16> {
+    assert_eq!(&b[..2], b"II");
+    let at = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+    (0..usize::from(u16::from_le_bytes([b[at], b[at + 1]]))).map(|k| u16::from_le_bytes([b[at + 2 + 12 * k], b[at + 3 + 12 * k]])).collect()
+}
+
 /// The tags of the Exif directory of an EXIF block (a little-endian TIFF stream).
 fn exif_ifd_tags(b: &[u8]) -> Vec<u16> {
     assert_eq!(&b[..2], b"II");
@@ -333,6 +340,114 @@ fn cr3_opens_its_upright_camera_jpeg_with_explicit_preview_warning() {
     assert_eq!(r.document.depth, SampleType::U8);
     assert!(r.warnings[0].contains("8-bit, not the raw sensor data"));
     assert!(r.warnings[0].contains("CR3"));
+}
+
+/// A little-endian TIFF stream whose first directory holds `entries`: a CR3 CMT box.
+fn cmt(entries: Vec<(u16, Val)>) -> Vec<u8> {
+    let mut t = TiffBuilder::default();
+    let ifd = t.ifd(entries);
+    t.chain = vec![ifd];
+    t.build()
+}
+
+/// A plain 32x20 camera JPEG.
+fn camera_jpeg() -> Vec<u8> {
+    let img = Image::from_u8(32, 20, ChannelLayout::Rgb, vec![180; 32 * 20 * 3]).unwrap();
+    photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap()
+}
+
+/// A CR3 keeps its camera data in CMT boxes (IFD0 in CMT1, the Exif directory in CMT2, GPS in
+/// CMT4), not in a TIFF stream: the preview it opens keeps it for File Info's Camera Data,
+/// upright (the preview is already turned) and with the Exif pixel dimensions of the image.
+#[test]
+fn a_cr3_preview_keeps_the_raws_camera_data() {
+    let ifd0 = [(271, Val::Ascii("Canon".into())), (272, Val::Ascii("Canon EOS Synthetic".into()))];
+    let exif = [
+        (33434, Val::Rational(vec![(1, 200)])),
+        (33437, Val::Rational(vec![(56, 10)])),
+        (34855, Val::Short(vec![800])),
+        (42036, Val::Ascii("RF24-105mm F4 L IS USM".into())),
+        (40962, Val::Long(vec![6720])),
+        (40963, Val::Long(vec![4480])),
+    ];
+    let raw = photocraft_raw::testgen::cr3_preview_with_exif(&camera_jpeg(), 6, &ifd0, &exif, &[(0, Val::Byte(vec![2, 3, 0, 0]))]);
+    let r = import("shot.cr3", &raw).unwrap();
+    assert!(r.warnings[0].contains("CR3"), "the preview: {:?}", r.warnings);
+    assert_eq!((r.document.size.width, r.document.size.height), (20, 32), "upright");
+    let exif = r.document.metadata.exif.as_deref().expect("the CR3's EXIF");
+    let camera = photocraft_algo::exif::read(exif);
+    assert_eq!((camera.make.as_deref(), camera.model.as_deref()), (Some("Canon"), Some("Canon EOS Synthetic")));
+    assert_eq!(camera.lens.as_deref(), Some("RF24-105mm F4 L IS USM"));
+    assert_eq!((camera.exposure_time, camera.f_number, camera.iso), (Some(1.0 / 200.0), Some(5.6), Some(800.0)));
+    assert_eq!(photocraft_codecs::exif_orientation(exif), 1, "no orientation to apply a second time");
+    let stated = craft_metadata::read_exif(exif);
+    assert_eq!((stated.width, stated.height), (Some(20), Some(32)), "the image's size, not the sensor's");
+    assert!(ifd0_tags(exif).contains(&34853), "the GPS directory");
+}
+
+/// A CMT2 in the other byte order than CMT1 is still read: its values are not read the wrong
+/// way round, nor dropped.
+#[test]
+fn a_cr3_exif_directory_in_the_other_byte_order_is_read() {
+    let mut t = TiffBuilder { big_endian: true, ..Default::default() };
+    let ifd = t.ifd(vec![(33434, Val::Rational(vec![(1, 200)]))]);
+    t.chain = vec![ifd];
+    let boxes = [(*b"CMT1", cmt(vec![(271, Val::Ascii("Canon".into()))])), (*b"CMT2", t.build())];
+    let r = import("shot.cr3", &photocraft_raw::testgen::cr3_with_boxes(&camera_jpeg(), &boxes)).unwrap();
+    let camera = photocraft_algo::exif::read(r.document.metadata.exif.as_deref().expect("EXIF"));
+    assert_eq!((camera.make.as_deref(), camera.exposure_time), (Some("Canon"), Some(1.0 / 200.0)));
+}
+
+/// A CR3 preview that carries an EXIF block of its own (here only an orientation) still gets the
+/// raw's camera data.
+#[test]
+fn a_cr3_preview_with_its_own_exif_takes_the_raws_camera_data() {
+    let plain = camera_jpeg();
+    let app1 = [b"Exif\0\0".as_slice(), &cmt(vec![(274, Val::Short(vec![1]))])].concat();
+    let jpeg = [&plain[..2], &[0xFF, 0xE1], &((app1.len() + 2) as u16).to_be_bytes(), &app1, &plain[2..]].concat();
+    let ifd0 = [(271, Val::Ascii("Canon".into())), (272, Val::Ascii("Canon EOS Synthetic".into()))];
+    let r = import("shot.cr3", &photocraft_raw::testgen::cr3_preview_with_exif(&jpeg, 1, &ifd0, &[], &[])).unwrap();
+    let camera = photocraft_algo::exif::read(r.document.metadata.exif.as_deref().expect("EXIF"));
+    assert_eq!((camera.make.as_deref(), camera.model.as_deref()), (Some("Canon"), Some("Canon EOS Synthetic")));
+}
+
+/// A damaged CMT2 before a good one: the good one's exposure is read.
+#[test]
+fn a_damaged_cmt2_gives_way_to_a_later_one() {
+    let boxes = [
+        (*b"CMT1", cmt(vec![(271, Val::Ascii("Canon".into()))])),
+        (*b"CMT2", b"II*\0\xff\xff\0\0".to_vec()),
+        (*b"CMT2", cmt(vec![(33434, Val::Rational(vec![(1, 200)]))])),
+    ];
+    let r = import("shot.cr3", &photocraft_raw::testgen::cr3_with_boxes(&camera_jpeg(), &boxes)).unwrap();
+    let camera = photocraft_algo::exif::read(r.document.metadata.exif.as_deref().expect("EXIF"));
+    assert_eq!((camera.make.as_deref(), camera.exposure_time), (Some("Canon"), Some(1.0 / 200.0)));
+}
+
+/// A RAF's EXIF is in the camera's JPEG: the developed document keeps its camera data, without
+/// the JPEG's orientation (the developed image is already upright).
+#[test]
+fn a_developed_raf_keeps_the_camera_data_of_its_jpeg() {
+    use photocraft_raw::testgen::{RafSpec, mosaic_cfa};
+    let (w, h) = (24, 12);
+    let raf = RafSpec { orientation: 6, ..RafSpec::new(w, h, mosaic_cfa(&scene(w, h), w, &[0, 1, 1, 2], 2, 1024, 16000), vec![0, 1, 1, 2]) };
+    let r = import("DSCF0001.RAF", &raf.build()).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)), "developed, not a preview: {:?}", r.warnings);
+    let exif = r.document.metadata.exif.as_deref().expect("the RAF's EXIF");
+    let camera = photocraft_algo::exif::read(exif);
+    assert_eq!((camera.make.as_deref(), camera.model.as_deref()), (Some("FUJIFILM"), Some("X-Synthetic")));
+    assert_eq!(photocraft_codecs::exif_orientation(exif), 1, "no orientation to apply a second time");
+}
+
+/// Cut short anywhere, a CR3 with camera data opens or fails, never panics.
+#[test]
+fn truncated_cr3s_with_camera_data_do_not_panic() {
+    let ifd0 = [(271, Val::Ascii("Canon".into()))];
+    let exif = [(33434, Val::Rational(vec![(1, 200)]))];
+    let b = photocraft_raw::testgen::cr3_preview_with_exif(&camera_jpeg(), 6, &ifd0, &exif, &[(0, Val::Byte(vec![2, 3, 0, 0]))]);
+    for n in 0..b.len() {
+        let _ = import("shot.cr3", &b[..n]);
+    }
 }
 
 #[test]
@@ -597,7 +712,12 @@ fn truncated_raws_with_a_fittable_preview_do_not_panic() {
 #[test]
 fn a_re_develop_keeps_the_fitted_look() {
     let (w, h) = (480, 320);
-    let cam = patches(w, h);
+    let mut cam = patches(w, h);
+    // A blown highlight, as a real exposure has: a NEF states no white level, so the decoder takes each colour's
+    // saturation plateau. Without one it took the brightest patch of the lowest colour for white.
+    for y in 0..16 {
+        cam[y * w..y * w + 16].fill([1.0; 3]);
+    }
     let nef = nef_uncompressed(&cam, w, h, Some(camera_rendering(&cam, w, h)));
     let opened = import("DSC_0003.NEF", &nef).unwrap();
     let (again, _) = photocraft_io::raw::import_raw_tuned("DSC_0003.NEF", &nef, &Default::default()).unwrap();
@@ -687,6 +807,61 @@ fn a_kept_decode_gives_the_same_pixels_and_decodes_once() {
     assert_eq!((got.document.size.width, got.document.size.height), (w as u32, h as u32));
 }
 
+const DNG_KEYWORD_XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag><rdf:li>citrus blossom</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+const DNG_KEYWORD_IIM: &[u8; 12] = b"\x1c\x02\x19\x00\x07orchard";
+
+fn save_dng_with_keywords(big_endian: bool, tuned: bool, tag: u16, value: Val) -> photocraft_doc::Metadata {
+    let (w, h) = (40, 24);
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    spec.big_endian = big_endian;
+    spec.ifd0_extra.push((tag, value));
+    use craft_tiff::tags;
+    let input = spec.build_with_gps_ifd(vec![
+        (tags::GPS_VERSION_ID, Val::Byte(vec![2, 3, 0, 0])),
+        (tags::GPS_LATITUDE_REF, Val::Ascii("N".into())),
+        (tags::GPS_LATITUDE, Val::Rational(vec![(12, 1), (30, 1), (0, 1)])),
+        (tags::GPS_LONGITUDE_REF, Val::Ascii("W".into())),
+        (tags::GPS_LONGITUDE, Val::Rational(vec![(34, 1), (15, 1), (0, 1)])),
+    ]);
+    let raw = if tuned {
+        let tuning = photocraft_io::raw::RawTuning { exposure: 1.0, ..Default::default() };
+        photocraft_io::raw::import_raw_tuned("keywords.dng", &input, &tuning).unwrap().0
+    } else {
+        import("keywords.dng", &input).unwrap()
+    };
+    let encoded = photocraft_io::export(&raw.document, "keywords.psd", &Default::default()).unwrap();
+    let saved = import("keywords.psd", &encoded.bytes).unwrap().document.metadata;
+    let exif = saved.exif.as_deref().expect("EXIF remains in the PSD");
+    assert_eq!(photocraft_algo::exif::read(exif).make.as_deref(), Some("Photocraft"));
+    let tiff = craft_tiff::Tiff::parse(exif).unwrap();
+    let gps = tiff.ifds[0].gps.as_ref().expect("the GPS directory survives the PSD save");
+    assert_eq!(gps.string(tags::GPS_LATITUDE_REF).as_deref(), Some("N"));
+    assert_eq!(gps.f64s(tags::GPS_LATITUDE), Some(vec![12.0, 30.0, 0.0]));
+    assert_eq!(gps.string(tags::GPS_LONGITUDE_REF).as_deref(), Some("W"));
+    assert_eq!(gps.f64s(tags::GPS_LONGITUDE), Some(vec![34.0, 15.0, 0.0]));
+    saved
+}
+
+#[test]
+fn dng_xmp_keywords_survive_develop_and_psd_save() {
+    for (big_endian, tuned) in [(false, false), (true, false), (false, true)] {
+        let saved = save_dng_with_keywords(big_endian, tuned, craft_tiff::tags::XMP, Val::Byte(DNG_KEYWORD_XMP.as_bytes().to_vec()));
+        assert!(saved.xmp.as_deref().is_some_and(|packet| packet.contains("<rdf:li>citrus blossom</rdf:li>")), "{:?}", saved.xmp);
+    }
+}
+
+#[test]
+fn dng_iptc_keywords_survive_develop_and_psd_save() {
+    let words = DNG_KEYWORD_IIM.as_chunks::<4>().0;
+    let little = words.iter().copied().map(u32::from_le_bytes).collect();
+    let big = words.iter().copied().map(u32::from_be_bytes).collect();
+    for (big_endian, field) in [(false, Val::Undefined(DNG_KEYWORD_IIM.to_vec())), (false, Val::Long(little)), (true, Val::Long(big))] {
+        let saved = save_dng_with_keywords(big_endian, true, craft_tiff::tags::IPTC_NAA, field);
+        let iim = saved.psd_resources.iter().find(|(id, _, _)| *id == 1028).map(|(_, _, bytes)| bytes.as_slice());
+        assert_eq!(iim, Some(DNG_KEYWORD_IIM.as_slice()), "IPTC resource in the reopened PSD");
+    }
+}
+
 #[test]
 fn raw_open_legacy_baseline_pixels() {
     use photocraft_io::raw::{RawTuning, import_raw_tuned};
@@ -739,15 +914,15 @@ fn raw_open_legacy_baseline_pixels() {
     // center pixel `[47838, 39368, 49721]` matches legacy bit-for-bit); `tuned_px`/`tuned_hash` reflects
     // the `craft_develop` cutover for `RawTuning` (`camera_raw::develop`). Whole-image hashes differ by
     // 1 LSB between MSVC and glibc `libm` float math on Windows.
-    let expected_def_hash = if cfg!(target_os = "windows") { 9_388_097_638_634_194_548 } else { 4_616_854_110_774_268_375 };
-    let expected_tuned_hash = if cfg!(target_os = "windows") { 5_472_991_315_859_343_413 } else { 17_835_173_337_254_648_648 };
+    let expected_def_hash = if cfg!(target_os = "windows") { 15_396_184_765_895_906_317 } else { 10_802_259_885_448_765_778 };
+    let expected_tuned_hash = if cfg!(target_os = "windows") { 2_792_208_992_597_872_838 } else { 12_255_299_099_314_572_538 };
     assert_eq!(
         (def_px, def_hash, wb, tuned_px, tuned_hash),
         (
-            [[29689, 25226, 50514], [47838, 39368, 49721], [54535, 41252, 44908]],
+            [[29689, 25226, 50514], [47838, 39368, 49721], [58598, 42281, 45071]],
             expected_def_hash,
             false,
-            [[39311, 33399, 65535], [63418, 52119, 65535], [65535, 54440, 59060]],
+            [[39333, 33449, 65535], [63354, 52144, 65535], [65535, 55781, 59230]],
             expected_tuned_hash,
         )
     );
@@ -806,17 +981,18 @@ fn raw_open_camera_wb_legacy_baseline_pixels() {
     let tuned_px = [sample_rgb16(tuned_img.data(), w, 0, 0), sample_rgb16(tuned_img.data(), w, 7, 7), sample_rgb16(tuned_img.data(), w, 15, 15)];
     let tuned_hash = fnv1a_u16(tuned_img.data());
 
-    // Default RAW Open (`def_px`/`def_hash`) runs `craft_develop::sensor::demosaic` (`reflect` borders;
-    // center pixel `[51905, 40291, 54669]` matches legacy bit-for-bit); `tuned_px`/`tuned_hash` reflects
-    // the `craft_develop` cutover for `RawTuning` (`camera_raw::develop`).
-    let expected_tuned_hash = if cfg!(target_os = "windows") { 16_896_394_607_103_456_502 } else { 1_068_984_693_251_983_675 };
+    // Default RAW Open (`def_px`/`def_hash`) runs `craft_develop::sensor::demosaic` (`reflect` borders);
+    // `tuned_px`/`tuned_hash` reflects the `craft_develop` cutover for `RawTuning` (`camera_raw::develop`).
+    // The fixture states no white level, so the decoder infers it from the data: since storytold/craft-libs
+    // 54db2f7117 a NEF's white is the lowest of the colours' saturation plateaus (was the plateau of all
+    // samples), which developed this scene brighter. Windows and Linux agree on both hashes since then.
     assert_eq!(
         (def_px, def_hash, tuned_px, tuned_hash),
         (
-            [[32235, 25796, 56002], [51905, 40291, 54669], [55142, 41405, 49143]],
-            11_523_078_668_107_121_059,
-            [[42084, 33938, 65535], [65535, 53409, 65535], [65535, 54586, 62244]],
-            expected_tuned_hash,
+            [[41938, 33561, 65535], [65535, 52420, 65535], [65535, 56754, 64373]],
+            15_822_862_236_240_123_491,
+            [[54884, 44037, 65535], [65535, 65535, 65535], [65535, 65535, 65535]],
+            11_608_494_287_871_286_357,
         )
     );
 }
