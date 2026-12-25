@@ -311,6 +311,11 @@ impl FileIdentity {
 /// BLAKE3 of a file's content.
 pub type ContentDigest = [u8; 32];
 
+/// The digest of `bytes`.
+pub fn content_digest(bytes: &[u8]) -> ContentDigest {
+    *blake3::hash(bytes).as_bytes()
+}
+
 /// The file a document was opened from, as its open read it: which file it was, and what it held.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedFile {
@@ -322,7 +327,7 @@ impl OpenedFile {
     /// The file `path` leads to now, when it holds `bytes`: for bytes read from it earlier, which another file may have
     /// taken the place of since. `None` when it holds anything else, or changes while it is read.
     pub fn holding(path: &std::path::Path, bytes: &[u8]) -> Option<Self> {
-        let content = *blake3::hash(bytes).as_bytes();
+        let content = content_digest(bytes);
         let (identity, now) = Self::digest(path).ok()??;
         (now == content).then_some(Self { identity, content })
     }

@@ -68,11 +68,7 @@ fn thumb_image(app: &PhotocraftApp, document: photocraft_doc::DocId, px: &[[f32;
 /// The pixels of a filmstrip thumbnail of document `index` (a just-developed raw: its first pixel
 /// layer), straight RGBA, with their width and height.
 pub(super) fn thumbnail_pixels(app: &PhotocraftApp, index: usize) -> Option<ThumbPixels> {
-    document_thumbnail(&app.session.documents().get(index)?.doc)
-}
-
-/// [`thumbnail_pixels`] of `doc`.
-pub(super) fn document_thumbnail(doc: &photocraft_doc::Document) -> Option<ThumbPixels> {
+    let doc = &app.session.documents().get(index)?.doc;
     let surf = doc.layers.iter().find_map(|l| l.surface())?;
     let area = doc.bounds();
     let (w, h) = (area.width() as usize, area.height() as usize);

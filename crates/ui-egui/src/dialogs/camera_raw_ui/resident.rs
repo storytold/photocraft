@@ -13,7 +13,7 @@ use std::sync::Arc;
 use photocraft_doc::{DocId, Document, LayerContent};
 use photocraft_engine::color_cmds::ColorExt;
 
-use super::filmstrip::{ThumbPixels, auto_settings, document_thumbnail, thumbnail_pixels};
+use super::filmstrip::{ThumbPixels, auto_settings, thumbnail_pixels};
 use super::open::document_index;
 use super::sidecar::FileMark;
 use super::{CameraRaw, PhotocraftApp, RawOpen};
@@ -205,16 +205,22 @@ fn read_as(name: &str, path: &str, file: &std::fs::File, mark: Option<&FileMark>
     if FileMark::of_handle(file).ok().as_ref() != mark { Err(changed(name)) } else { Ok(bytes) }
 }
 
-/// [`read_joined`], or the bytes of a file that may be the joined one moved away and back, with its identity now. What
-/// they develop to has to be the photograph that joined before anything takes that identity.
+/// [`read_joined`], or the bytes of the joined file moved away and back, with its identity now: only its change time is
+/// another, and it holds what the open read (`content`).
 #[cfg(not(target_arch = "wasm32"))]
-fn read_returned(name: &str, path: &str, joined: Option<&FileMark>) -> Result<(Vec<u8>, Option<FileMark>), String> {
+fn read_returned(
+    name: &str,
+    path: &str,
+    joined: Option<&FileMark>,
+    content: Option<photocraft_io::ContentDigest>,
+) -> Result<(Vec<u8>, Option<FileMark>), String> {
     let file = open_plain(name, path)?;
     let now = FileMark::of_handle(&file).ok();
     if let (Some(before), Some(now)) = (joined, now)
         && before.only_change_time_differs(&now)
     {
-        return Ok((read_as(name, path, &file, Some(&now))?, Some(now)));
+        let bytes = read_as(name, path, &file, Some(&now))?;
+        return if content == Some(photocraft_io::content_digest(&bytes)) { Ok((bytes, Some(now))) } else { Err(changed(name)) };
     }
     Ok((read_joined(name, path, joined)?, None))
 }
@@ -287,7 +293,7 @@ pub(super) fn stall(app: &mut PhotocraftApp, at: usize, seen: Option<FileMark>) 
 /// and developed here, on the caller's thread, and the Color Settings policy the open applied is applied again. A file
 /// that is not the one that joined the dialog is refused, and so is a develop that does not come out as the document
 /// is: another size, or another colour space or depth (the policy changed since), whose pixels would be read wrongly.
-/// A file that was moved away and back is taken when it develops to the thumbnail that joined; `raw` and the dialog's
+/// A file that was moved away and back is taken when it holds what the open read; `raw` and the dialog's
 /// other copies then have its new identity.
 pub(super) fn restore(app: &mut PhotocraftApp, raw: &mut RawOpen) -> Result<(), String> {
     if !released(app, raw.document) {
@@ -300,7 +306,7 @@ pub(super) fn restore(app: &mut PhotocraftApp, raw: &mut RawOpen) -> Result<(), 
         (Some(bytes), _) => bytes.clone(),
         #[cfg(not(target_arch = "wasm32"))]
         (None, Some(path)) => {
-            let (bytes, mark) = read_returned(&raw.name, path, raw.file.as_ref())?;
+            let (bytes, mark) = read_returned(&raw.name, path, raw.file.as_ref(), raw.content)?;
             returned = mark;
             Arc::new(bytes)
         }
@@ -320,14 +326,6 @@ pub(super) fn restore(app: &mut PhotocraftApp, raw: &mut RawOpen) -> Result<(), 
     let opened_with = app.raw_pixels.conversions.iter().find(|(id, _)| *id == raw.document).map(|(_, conversion)| *conversion);
     if report["action"] == "converted" && opened_with.is_some_and(|opened_with| opened_with != conversion(app)) {
         return Err(settings_changed());
-    }
-    if returned.is_some() {
-        let same = document_thumbnail(&developed.document)
-            .zip(app.raw_pixels.of(raw.document).and_then(|kept| kept.thumbnail.as_ref()))
-            .is_some_and(|(now, before)| now == **before);
-        if !same {
-            return Err(changed(&raw.name));
-        }
     }
     let st = app.session.tracked(raw.document).ok_or("the raw document was closed")?;
     let same_size = developed.document.size == st.doc.size;
