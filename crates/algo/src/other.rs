@@ -3,18 +3,143 @@
 use photocraft_geom::Rect;
 
 use crate::image::{Edge, Image};
-use crate::{Ctx, Preserve, UndefinedAreas};
+use crate::{Ctx, UndefinedAreas};
 
-/// Minimum or Maximum with the dialog's Preserve option: a square (`min_max`) or a disc
-/// (`min_max_round`).
-pub(crate) fn min_max_preserve(src: &Image, out: Rect, radius: f32, max: bool, preserve: Preserve) -> Vec<f32> {
-    match preserve {
-        Preserve::Squareness => min_max(src, out, radius, max),
-        Preserve::Roundness => min_max_round(src, out, radius, max),
+/// The neighbours that Minimum and Maximum look at.
+#[derive(Clone, Copy)]
+pub(crate) enum Reach {
+    Square,
+    /// A disc of whole pixels.
+    WholeDisc,
+    /// A disc with a soft rim.
+    SoftDisc,
+}
+
+/// Minimum or Maximum over the neighbours in `reach`.
+pub(crate) fn min_max_preserve(src: &Image, out: Rect, radius: f32, max: bool, reach: Reach) -> Vec<f32> {
+    match reach {
+        Reach::Square => min_max(src, out, radius, max),
+        Reach::WholeDisc => min_max_round(src, out, radius, max),
+        Reach::SoftDisc => min_max_soft(src, out, radius, max),
     }
 }
 
-/// Minimum or Maximum over a disc (Preserve: Roundness): the whole-pixel radius `r` reaches `r`
+/// A disc about the centre of a pixel, by the pixels it touches.
+struct Disc {
+    /// How far it reaches along an axis.
+    reach: i32,
+    /// The rows `dy` in which it covers pixels whole, with how far these go to either side.
+    whole: Vec<(i32, i32)>,
+    /// The pixels `(dx, dy)` on its rim, each with the share that it covers.
+    rim: Vec<(i32, i32, f32)>,
+}
+
+impl Disc {
+    fn new(radius: f64) -> Disc {
+        let reach = (radius + 0.5).ceil() as i32 - 1;
+        let (mut whole, mut rim) = (Vec::new(), Vec::new());
+        for dy in -reach..=reach {
+            let edge = f64::from(dy.abs()) + 0.5;
+            let half = ((radius * radius - edge * edge).max(0.0).sqrt() - 0.5).floor() as i32;
+            // The pixel itself counts whole, however small the disc is.
+            let half = if dy == 0 { half.max(0) } else { half };
+            if half >= 0 {
+                whole.push((dy, half));
+            }
+            for dx in half + 1..=reach {
+                let share = Self::share(dx, dy.abs(), radius);
+                if share > 0.0 {
+                    rim.push((dx, dy, share));
+                    if dx > 0 {
+                        rim.push((-dx, dy, share));
+                    }
+                }
+            }
+        }
+        Disc { reach, whole, rim }
+    }
+
+    /// The share of the pixel `(dx, dy)`, neither of them negative, that a disc of this radius covers.
+    fn share(dx: i32, dy: i32, radius: f64) -> f32 {
+        const STEPS: i32 = 64;
+        // Slices across the shorter distance, in which the rim is flat.
+        let (near, far) = (f64::from(dx.min(dy)), f64::from(dx.max(dy)));
+        let covered = |step: i32| {
+            let x = near - 0.5 + (f64::from(step) + 0.5) / f64::from(STEPS);
+            let half = (radius * radius - x * x).max(0.0).sqrt();
+            (half.min(far + 0.5) - (far - 0.5).max(-half)).max(0.0)
+        };
+        ((0..STEPS).map(covered).sum::<f64>() / f64::from(STEPS)) as f32
+    }
+}
+
+/// Minimum or Maximum over a disc of radius `radius + 0.5` with a soft rim (Preserve: Roundness in 8 and 16 bits), fitted to
+/// the values measured for #30770 and #30888. A neighbour counts by the share of its pixel that the disc covers. At each
+/// level the shares of the neighbours that reach it add up, to 1 at most. So the pixels covered whole give the extreme among
+/// them, as the disc of whole pixels does, and the rim adds to it where its pixels go further.
+fn min_max_soft(src: &Image, out: Rect, radius: f32, max: bool) -> Vec<f32> {
+    /// The rim is compared with the extreme so far this many pixels at a time. Most of them don't go further.
+    const RUN: usize = 16;
+    let n = src.ch;
+    let disc = Disc::new(f64::from(radius.max(0.0)) + 0.5);
+    let (w, h) = (out.width() as usize, out.height() as usize);
+    let win = out.inflate(disc.reach);
+    let stride = win.width() as usize;
+    // Minimum is Maximum of the negated samples.
+    let sign = if max { 1.0 } else { -1.0 };
+    let mut res = vec![0.0f32; w * h * n];
+    let (mut plane, mut ext) = (Vec::with_capacity(stride * win.height() as usize), Vec::new());
+    let mut further: Vec<Vec<(f32, f32)>> = vec![Vec::new(); w];
+    for c in 0..n {
+        plane.clear();
+        plane.extend((win.y0..win.y1).flat_map(|y| (win.x0..win.x1).map(move |x| sign * src.get(x, y, c))));
+        let row_at = |y: usize, dy: i32| (y as i32 + disc.reach + dy) as usize * stride;
+        for y in 0..h {
+            let mut line = vec![f32::MIN; w];
+            for &(dy, half) in &disc.whole {
+                let (at, skip) = (row_at(y, dy), (disc.reach - half) as usize);
+                running_extreme(&plane[at + skip..at + stride - skip], (2 * half + 1) as usize, true, &mut ext);
+                line.iter_mut().zip(&ext).for_each(|(m, v)| *m = m.max(*v));
+            }
+            for &(dx, dy, share) in &disc.rim {
+                let at = row_at(y, dy) + (disc.reach + dx) as usize;
+                for (run, (values, line)) in plane[at..at + w].chunks(RUN).zip(line.chunks(RUN)).enumerate() {
+                    if values.iter().zip(line).fold(false, |any, (v, m)| any | (v > m)) {
+                        for (i, (v, m)) in values.iter().zip(line).enumerate() {
+                            if v > m {
+                                further[run * RUN + i].push((*v, share));
+                            }
+                        }
+                    }
+                }
+            }
+            for (x, (m, further)) in line.iter().zip(&mut further).enumerate() {
+                res[(y * w + x) * n + c] = sign * with_rim(*m, further);
+            }
+        }
+    }
+    res
+}
+
+/// The extreme `whole` of the pixels that the disc covers whole, with the `(value, share)` pairs of the rim that go `further`
+/// than it. Leaves `further` empty.
+fn with_rim(whole: f32, further: &mut Vec<(f32, f32)>) -> f32 {
+    // From the furthest value down: `sum` is what the levels above `level` give, and `share` is how much of the disc reaches it.
+    let (mut sum, mut share, mut level) = (0.0f32, 0.0f32, whole);
+    while share < 1.0 {
+        let Some(i) = (0..further.len()).max_by(|&a, &b| further[a].0.total_cmp(&further[b].0)) else {
+            return sum + share * (level - whole) + whole;
+        };
+        let (value, part) = further.swap_remove(i);
+        sum += share * (level - value);
+        share += part;
+        level = value;
+    }
+    further.clear();
+    sum + level
+}
+
+/// Minimum or Maximum over a disc of whole pixels (Preserve: Roundness in 32 bits): the whole-pixel radius `r` reaches `r`
 /// pixels along each axis, and the disc has radius `r + 0.5` like the reference application's
 /// (every offset with `dx² + dy² ≤ r² + r`; radius 5 gives half-widths 5, 5, 5, 4, 3, 2), so
 /// corners and straight edges move by the same distance. Each row of the disc is a horizontal

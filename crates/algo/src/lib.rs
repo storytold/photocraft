@@ -911,8 +911,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
         FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some(*threshold)),
-        FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve),
-        FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
+        FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, min_max_reach(*preserve, false, false)),
+        FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, min_max_reach(*preserve, true, false)),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
         FilterParams::Mosaic { cell_size } => stylize::mosaic(src, out, ctx, *cell_size),
         FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount),
@@ -1096,7 +1096,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
 /// Minimum / Maximum in the document's polarity. CMYK samples are ink, so there Maximum spreads
 /// paper white and Minimum spreads ink (as Photoshop does): the colour channels run inverted,
 /// alpha keeps its usual polarity.
-fn min_max_ink(src: &Image, out: Rect, ctx: &Ctx, radius: f32, max: bool, preserve: Preserve) -> Vec<f32> {
+fn min_max_ink(src: &Image, out: Rect, ctx: &Ctx, radius: f32, max: bool, preserve: other::Reach) -> Vec<f32> {
     if !fxutil::subtractive(ctx) {
         return other::min_max_preserve(src, out, radius, max, preserve);
     }
@@ -1108,6 +1108,16 @@ fn min_max_ink(src: &Image, out: Rect, ctx: &Ctx, radius: f32, max: bool, preser
     let mut res = other::min_max_preserve(&inv, out, radius, max, preserve);
     flip(&mut res);
     res
+}
+
+/// What Preserve stands for. In 32 bits (`float`) Roundness is the square for Minimum, as measured (#30890), and stays the disc
+/// of whole pixels for Maximum, of which only one radius was measured.
+fn min_max_reach(preserve: Preserve, max: bool, float: bool) -> other::Reach {
+    match preserve {
+        Preserve::Roundness if !float => other::Reach::SoftDisc,
+        Preserve::Roundness if max => other::Reach::WholeDisc,
+        _ => other::Reach::Square,
+    }
 }
 
 /// Output tile size used by [`apply`].
@@ -1652,6 +1662,12 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
+                FilterParams::Minimum { radius, preserve } if fmt.sample == photocraft_color::SampleType::F32 => {
+                    Some(min_max_ink(src, *t, &ctx, radius, false, min_max_reach(preserve, false, true)))
+                }
+                FilterParams::Maximum { radius, preserve } if fmt.sample == photocraft_color::SampleType::F32 => {
+                    Some(min_max_ink(src, *t, &ctx, radius, true, min_max_reach(preserve, true, true)))
+                }
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
@@ -1954,6 +1970,12 @@ mod custom_zero_matrix_tests;
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod maximum_roundness_tests;
+#[cfg(test)]
+mod minimum_32_bit_tests;
+#[cfg(test)]
+mod minimum_roundness_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
