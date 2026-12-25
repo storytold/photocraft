@@ -749,6 +749,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             let id = photocraft_doc::LayerId(id.ok_or_else(|| EngineError::Other("no active layer".into()))?);
             st.doc.layer(id).ok_or_else(|| EngineError::Other("no such layer".into()))?;
             app.layers_rename = Some(id);
+            // The name field needs the layer's row: its closed groups open and the row scrolls into view (#28448).
+            app.pending_reveal = Some((id, craft::layers::ui::panel::Groups::Open));
             Ok(Value::Null)
         })()),
         // With the work path selected in the Paths panel, Clear deletes it, not the layer's pixels (#29600).
