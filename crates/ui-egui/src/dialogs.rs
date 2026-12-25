@@ -326,10 +326,10 @@ pub(crate) mod params {
         let dialog = if key == "edit.colorSettings" { filter_dialog::color_settings_host(app, dialog) } else { dialog };
         // Bitmap remembers the chosen method even when the dialog is cancelled (#28997).
         let dialog = if key == crate::bitmap_dialog::COMMAND { crate::bitmap_dialog::keep_method_on_close(app.ctx(), dialog) } else { dialog };
-        // Keep Scale Effects' Preview within this app run, including when the dialog is cancelled (#14994).
-        let dialog = if key == crate::filter_dialog::SCALE_EFFECTS {
+        // Keep Scale Effects' and Global Light's Preview within this app run, including when the dialog is cancelled
+        // (#14994, #14674). Global Light with no document has no Preview box, so it neither reads nor writes the choice.
+        let dialog = if let Some(preview) = sticky_preview(key).filter(|_| !filter_dialog::global_light_without_document(app, key)) {
             let ctx = app.ctx();
-            let preview = egui::Id::unique("scale effects preview");
             let dialog = if ctx.data(|data| data.get_temp(preview)).unwrap_or(true) { dialog } else { dialog.preview_off() };
             dialog.on_close_values(move |ctx, _, on| {
                 ctx.data_mut(|data| data.insert_temp(preview, on));
@@ -341,6 +341,16 @@ pub(crate) mod params {
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
         app.framework.captured.insert(key.to_owned(), captured);
         app.framework.dialogs.open(dialog)
+    }
+
+    /// The id the dialog `key` keeps its last Preview choice under for this app run, when it keeps one: each dialog
+    /// keeps its own, and a restart opens them with Preview on again.
+    fn sticky_preview(key: &str) -> Option<egui::Id> {
+        match key {
+            crate::filter_dialog::SCALE_EFFECTS => Some(egui::Id::unique("scale effects preview")),
+            crate::filter_dialog::GLOBAL_LIGHT => Some(egui::Id::unique("global light preview")),
+            _ => None,
+        }
     }
 
     /// The per-open state the dialog `key` was opened with, `Value::Null` when it had none.
@@ -475,6 +485,12 @@ pub(crate) mod params {
                 if let Some(message) = contact_sheet_ui::take_font_size_alert(ctx) {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
+            }
+            // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
+            if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
+                range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
             }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
@@ -618,6 +634,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_layers_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
+    delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
@@ -650,6 +667,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_tool_presets_dialog::answer,
     open_prompt::answer_prompt,
     crate::type_panels_ui::spelling::answer,
+    crate::type_panels_ui::character_styles_load::answer,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
@@ -813,7 +831,9 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
 pub fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Result<(), String> {
     // A prompt answers Escape with its escape button, as an answer its family takes; the host's own cancel is a result
     // that reaches no family (it stands for a replaced prompt).
+    let mut gpu_fallback = false;
     let escape = app.framework.dialogs.get_dyn_mut(id).and_then(|dialog| dialog.downcast_mut::<StandardPrompt>()).and_then(|prompt| {
+        gpu_fallback = crate::gpu_status::is_fallback_prompt(prompt);
         let choice = prompt.escape_choice()?;
         prompt.set_choice(choice);
         Some(())
@@ -824,6 +844,9 @@ pub fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Res
     }
     if !app.framework.dialogs.cancel_by_id(ctx, id) {
         return Err(format!("no dialog {}", id.value()));
+    }
+    if gpu_fallback {
+        app.ui.gpu_fallback_notice = None;
     }
     take_results(app, ctx);
     Ok(())
@@ -1031,6 +1054,8 @@ mod calculations_layout_tests;
 mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
+#[cfg(test)]
+mod new_brush_include_color_row_tests;
 
 #[cfg(test)]
 mod calculations_source2_group_tests;
@@ -1075,6 +1100,7 @@ mod define_pattern_dialog_tests;
 #[cfg(test)]
 mod define_pattern_empty_name_tests;
 pub(crate) mod delete_brush_group_alert;
+pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
 pub mod discard_ui;
@@ -1086,6 +1112,8 @@ mod droplet_ok_validation_tests;
 mod duplicate_layer_layout_tests;
 #[cfg(test)]
 mod duplicate_layer_other_document_name_tests;
+#[cfg(test)]
+mod duplicate_layer_same_document_artboard_tests;
 pub mod duplicate_layer_ui;
 pub mod equalize_ui;
 pub mod export_dialog;
