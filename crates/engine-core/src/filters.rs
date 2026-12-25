@@ -462,12 +462,17 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
         ) || layer.surface().is_none_or(|surface| surface.format().alpha))
 }
 
-/// The reference application's alert for Crystallize on a pixel layer with nothing on it (#27719).
+/// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
-/// Why Crystallize with `p` (its target filled in) must stop before it edits anything (#27719): the pixel layer it runs
-/// on has no visible pixel. Masks, channels and an empty selected part of a painted layer run as before.
-pub(crate) fn crystallize_refusal(s: &Session, p: &Value) -> Result<()> {
+/// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
+pub(crate) fn requires_pixels(id: &str) -> bool {
+    matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
+}
+
+/// Check the resolved pixel target before editing (#27719, #31760). Masks, channels and
+/// an empty selected part of a painted layer still run.
+pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -487,8 +492,8 @@ pub(crate) fn crystallize_refusal(s: &Session, p: &Value) -> Result<()> {
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
 /// opaque by default, as some imported backgrounds are, `has_visible_pixels` looks at the canvas alone, because the fill
-/// beside it can't be told from paint. Only Crystallize asks this: the commands that share that function stay as they
-/// are.
+/// beside it can't be told from paint. Only the filters in [`requires_pixels`] ask this: the other commands that share
+/// that function stay as they are.
 fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     let (fmt, default) = (s.format(), s.default_bytes());
     let (alpha, bpp, side) = (fmt.channels() - 1, fmt.bytes_per_pixel(), photocraft_geom::TILE_SIZE as usize);
@@ -536,8 +541,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         m.remove("__kind");
     }
     let colors = crate::color_channels::target(s, p)?;
-    if id == "filter.pixelate.crystallize" {
-        crystallize_refusal(s, p)?;
+    if requires_pixels(id) {
+        empty_layer_refusal(s, p)?;
     }
     let id = id.to_string();
     let p = p.clone();
