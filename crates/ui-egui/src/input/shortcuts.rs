@@ -492,7 +492,7 @@ fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<cra
     handle_escape_and_view_keys(app, ctx, view);
 }
 
-/// Esc (reset a rotated view, else leave full screen, else deselect), the Add and Delete Anchor Point and Path
+/// Esc (reset a rotated view, else leave full screen, else deselect), the Add, Delete and Convert Point and Path
 /// Selection Esc stages, and the `+` / `−` path operations.
 /// Runs last, so every state that owns Esc has already had its chance.
 fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {

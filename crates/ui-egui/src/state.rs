@@ -602,10 +602,9 @@ pub struct UiState {
     /// Point (#12745): see [`crate::direct_select::escape_put_away_shape`].
     #[serde(skip)]
     pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64, Tool)>,
-    /// Convert Point's Escape hid `hidden_work_path` (#12745), so that tool leaves the Work Path alone as well. It
-    /// still edits one that making a selection hid.
+    /// The document and Work Path that Convert Point's Escape put away (#12745), for that tool only.
     #[serde(skip)]
-    pub(crate) work_path_put_away: bool,
+    pub(crate) put_away_work: Option<(photocraft_doc::DocId, photocraft_doc::Path)>,
     /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
     /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
     /// (Undo, Redo, another edit), leaves it alone.
@@ -917,7 +916,7 @@ impl Default for UiState {
             selected_path_saved: false,
             hidden_work_path: None,
             put_away_shape: None,
-            work_path_put_away: false,
+            put_away_work: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),

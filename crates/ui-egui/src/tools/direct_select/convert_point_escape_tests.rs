@@ -124,7 +124,15 @@ fn convert_point_escape_puts_the_shape_path_and_the_work_path_away() {
     }
     assert_eq!(steps(&app), n, "a drag from either corner changes nothing");
 
-    // Selecting the Work Path in the Paths panel brings it back, and it converts again.
+    // Another tool brings both back.
+    app.ui.tool = Tool::DirectSelection;
+    app.sync_views();
+    app.ui.tool = Tool::ConvertPoint;
+    assert!(paths.iter().all(|path| shown(&app, *path).is_some()));
+
+    // So does selecting the Work Path in the Paths panel, and it converts again.
+    escape(&mut app);
+    assert!(shown(&app, PathRef::Work).is_none());
     crate::vector_ui::apply_paths_event(&mut app, craft::draw::ui::paths::PathsEvent::Select(Some(PathRef::Work)));
     drag(&mut app, corners[1], [140.0, 70.0], Modifiers::NONE);
     assert_eq!(steps(&app), n + 1);

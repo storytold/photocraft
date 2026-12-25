@@ -311,10 +311,20 @@ fn put_away_target(app: &PhotocraftApp) -> Option<u64> {
     matches!(active.content, LayerContent::Shape(_)).then_some(layer)
 }
 
-/// Whether Convert Point's Escape put the Work Path away (#12745), until it is selected in the Paths panel, changes, or
-/// something on it is picked with ⌘/Ctrl held.
+/// Whether Convert Point's Escape put the Work Path away (#12745), until another tool or document is chosen, a path is
+/// selected in the Paths panel, the Work Path changes, or something on it is picked with ⌘/Ctrl held.
 fn work_path_put_away(app: &PhotocraftApp) -> bool {
-    app.ui.work_path_put_away && !crate::vector_ui::work_path_shown(app) && app.ui.direct_selection.target != Some(PathRef::Work)
+    app.ui.tool == Tool::ConvertPoint && put_away_work_holds(app)
+}
+
+/// Whether `put_away_work` is still the active document's Work Path, with nothing picked on it and neither it nor a
+/// saved path selected in the Paths panel.
+fn put_away_work_holds(app: &PhotocraftApp) -> bool {
+    let Some((doc, path)) = &app.ui.put_away_work else { return false };
+    app.session.active().is_some_and(|st| st.doc.id == *doc && st.doc.work_path.as_ref() == Some(path))
+        && app.ui.direct_selection.target != Some(PathRef::Work)
+        && app.ui.selected_path.as_deref() != Some("work")
+        && crate::vector_ui::selected_saved_path_index(app).is_none()
 }
 
 /// What Escape puts away with the anchor tools: the active shape layer's path, the Work Path, or both.
@@ -337,7 +347,7 @@ pub(crate) fn escape_put_away_target(app: &PhotocraftApp) -> Option<PutAway> {
     if (work_selected && !convert) || crate::vector_ui::selected_saved_path_index(app).is_some() {
         return None;
     }
-    if convert && (drafted(app).is_some() || (!work_selected && crate::vector_ui::targeted_vector_mask(app).is_some())) {
+    if convert && (drafted(app).is_some() || (!work_selected && crate::vector_ui::targeted_vector_mask_id(app).is_some())) {
         return None;
     }
     let shape = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| matches!(l.content, LayerContent::Shape(_))).map(|l| l.id.0).filter(|id| {
@@ -358,16 +368,16 @@ pub(crate) fn escape_put_away(app: &mut PhotocraftApp, PutAway { shape, work }: 
         return;
     }
     if work {
-        // Deselected as after making a selection from it, and Convert Point leaves it alone too.
-        crate::vector_ui::deselect_loaded_path(app, "work");
-        app.ui.work_path_put_away = true;
+        app.ui.put_away_work = app.session.active().and_then(|st| st.doc.work_path.clone().map(|path| (st.doc.id, path)));
     }
     if let Some(id) = shape {
         app.ui.put_away_shape = app.session.active().map(|st| (st.doc.id, id, app.ui.tool));
     }
     app.ui.direct_selection = DirectSelection::default();
-    // Only a path put away here can be selected in the panel, and it is no longer the target.
-    app.ui.selected_path = None;
+    // A path put away here is no longer the panel's target; another layer path selected there stays.
+    if shape.is_some() || app.ui.selected_path.as_deref() == Some("work") {
+        app.ui.selected_path = None;
+    }
 }
 
 /// Drop the first Escape's hidden handles once its saved path is no longer targeted, and a put away shape path once
@@ -377,6 +387,9 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
     let other_tool = app.ui.put_away_shape.is_some_and(|(_, _, tool)| app.ui.tool != tool);
     if put_away_target(app).is_none() || (other_tool && app.ui.spring.is_none()) {
         app.ui.put_away_shape = None;
+    }
+    if app.ui.put_away_work.is_some() && (!put_away_work_holds(app) || (app.ui.tool != Tool::ConvertPoint && app.ui.spring.is_none())) {
+        app.ui.put_away_work = None;
     }
     app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
     if app.ui.direct_selection.escape_hidden.is_none() {
@@ -510,7 +523,7 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         BezierTool::Convert => {
             // The tool's targets, and the Work Path behind them.
             let mut paths = targeted(app);
-            if !paths.iter().any(|(r, _)| *r == PathRef::Work) && !work_path_put_away(app) {
+            if !paths.iter().any(|(r, _)| *r == PathRef::Work) {
                 paths.extend(app.session.active().and_then(|st| st.doc.work_path.clone()).map(|p| (PathRef::Work, p)));
             }
             paths
@@ -533,6 +546,9 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         && let Some(id) = escape_put_away_shape(app)
     {
         front.retain(|(r, _)| *r != PathRef::Layer(id));
+    }
+    if bezier == BezierTool::Convert && work_path_put_away(app) {
+        front.retain(|(r, _)| *r != PathRef::Work);
     }
     let stood_for = front.iter().any(|(r, _)| *r == PathRef::Pen).then(|| drafted_subpath(app)).flatten();
     let (mut paths, mut refs) = (Vec::new(), Vec::new());
