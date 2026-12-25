@@ -84,13 +84,11 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     true
 }
 
-/// Deletes the styles `ids` in one history step, and reports the first one refused. Returns whether all are gone.
+/// Deletes the styles `ids`, and reports the first one refused. Returns whether all are gone.
 fn delete(app: &mut PhotocraftApp, ids: &[u64]) -> bool {
     app.ui.type_panels.options = None;
-    // The revision keeps a later delete from joining this step (#27582).
-    let step = app.session.active_tracked().map(|st| format!("deleteStyles:{}:{}", st.source(), st.revision));
     for id in ids {
-        if let Err(error) = app.run("type.characterStyle.delete", json!({"id": id, "coalesce": step})) {
+        if let Err(error) = app.run("type.characterStyle.delete", json!({"id": id})) {
             alerts::report_error(app, error);
             return false;
         }

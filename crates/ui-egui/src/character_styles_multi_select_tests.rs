@@ -153,9 +153,7 @@ fn delete_removes_every_selected_style_but_none_and_the_text_keeps_its_look() {
         click_row(&mut h, "None", Modifiers::COMMAND);
         click_row(&mut h, "Plain", Modifiers::COMMAND);
         assert_eq!(picked(&h).len(), 3);
-        let steps = h.state().session.active().unwrap().history.entries().len();
         delete(&mut h, by_key);
-        assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps + 1, "one step for all of them");
         assert_eq!(names(&h), ["Quiet"], "by key {by_key}");
         assert_eq!(panel(&h).query_all_by_role(Role::ListItem).count(), 2, "None stays in the list");
         let after = text(&h, layer).char_runs()[0].style.clone();
