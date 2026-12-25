@@ -2128,3 +2128,5 @@ mod reduce_noise_jpeg_tests;
 mod reduce_noise_sharpen_tests;
 #[cfg(test)]
 mod ripple_pattern_tests;
+#[cfg(test)]
+mod spherize_edge_tests;
