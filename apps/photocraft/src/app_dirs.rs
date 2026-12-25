@@ -64,6 +64,11 @@ pub fn recovery_dir() -> Option<PathBuf> {
     })
 }
 
+/// Where Home keeps its recent files' pictures: beside the recovery folder, on this machine only.
+pub fn recent_thumbnails_dir() -> Option<PathBuf> {
+    Some(resolve_recovery(current(), |k| std::env::var_os(k))?.with_file_name("Recent Thumbnails"))
+}
+
 /// The recovery folder for `data`. Autosaves hold whole documents and are rewritten every few
 /// minutes, so with the platform convention they stay out of what is synced with the settings:
 /// - Windows (#5648): the machine-local `%LOCALAPPDATA%\Photocraft\Recovery`; the roaming

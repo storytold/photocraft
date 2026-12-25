@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -203,11 +204,13 @@ pub(crate) struct ThumbnailCache {
     recheck: std::time::Duration,
     /// How many times the window has gained focus: every file is due a new stat after each.
     focus: u64,
+    /// The folder that keeps the pictures between starts, one file per path ([`kept_file`]); `None` keeps none.
+    kept: Option<PathBuf>,
 }
 
 impl Default for ThumbnailCache {
     fn default() -> Self {
-        Self { stamps: HashMap::new(), must_stat_waiting: false, recheck: RECHECK_INTERVAL, focus: 0 }
+        Self { stamps: HashMap::new(), must_stat_waiting: false, recheck: RECHECK_INTERVAL, focus: 0, kept: None }
     }
 }
 
@@ -215,6 +218,14 @@ impl ThumbnailCache {
     /// Invalidate the cached thumbnail for a single path (e.g. after save, open, or remove).
     pub(crate) fn invalidate(&mut self, path: &str) {
         self.stamps.entry(path.to_string()).or_default().next_generation();
+        if let Some(dir) = &self.kept {
+            let _ = std::fs::remove_file(kept_file(dir, path));
+        }
+    }
+
+    /// Keep the pictures in `dir` from now on.
+    pub(crate) fn keep_in(&mut self, dir: PathBuf) {
+        self.kept = Some(dir);
     }
 
     /// The size of the file at `path` from its last stat, which the thumbnails' revision makes within each pass's stat
@@ -254,7 +265,48 @@ impl ThumbnailCache {
         for stamp in self.stamps.values_mut() {
             stamp.next_generation();
         }
+        if let Some(dir) = &self.kept {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
+}
+
+/// The file in `dir` that keeps the picture of the recent file at `path`. The name does not tell the path.
+fn kept_file(dir: &Path, path: &str) -> PathBuf {
+    let mut hasher = std::hash::DefaultHasher::new();
+    path.hash(&mut hasher);
+    dir.join(format!("{:016x}.thumb", hasher.finish()))
+}
+
+/// The picture of the recent file at `path`: the one kept in `dir` when the file's time and size are still the ones it
+/// was made from, else made by `make` and kept. A kept file is those two numbers and a PNG of the premultiplied pixels.
+#[cfg(not(target_arch = "wasm32"))]
+fn kept_or_made(dir: &Path, path: &str, make: impl FnOnce() -> Option<ColorImage>) -> Option<ColorImage> {
+    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
+    let stamp = std::fs::metadata(path).ok().and_then(|m| {
+        let modified = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some([(modified.as_nanos() as u64).to_le_bytes(), m.len().to_le_bytes()].concat())
+    });
+    let Some(stamp) = stamp else { return make() };
+    let file = kept_file(dir, path);
+    if let Ok(bytes) = std::fs::read(&file)
+        && let Some(png) = bytes.strip_prefix(&stamp[..])
+        && let Ok(img) = photocraft_codecs::decode(png)
+        && img.layout() == ChannelLayout::Rgba
+    {
+        return Some(ColorImage::from_rgba_premultiplied([img.width() as usize, img.height() as usize], img.data()));
+    }
+    let made = make()?;
+    let pixels = made.pixels.iter().flat_map(|p| p.to_array()).collect();
+    let png = Image::from_raw(made.width() as u32, made.height() as u32, ChannelLayout::Rgba, SampleType::U8, pixels)
+        .and_then(|img| photocraft_codecs::encode(&img, Format::Png, &Default::default()));
+    if let Ok(png) = png
+        && std::fs::create_dir_all(dir).is_ok()
+        && let Err(e) = photocraft_format::atomic_write(&file, &[stamp, png].concat())
+    {
+        log::warn!("a recent file's picture was not kept: {e}");
+    }
+    Some(made)
 }
 
 fn lock(cache: &Mutex<ThumbnailCache>) -> MutexGuard<'_, ThumbnailCache> {
@@ -265,7 +317,7 @@ fn lock(cache: &Mutex<ThumbnailCache>) -> MutexGuard<'_, ThumbnailCache> {
 /// cache and this pass's stat budget.
 pub(crate) struct RecentThumbs<'a> {
     docs: &'a [craft::ui::contract::Tracked<photocraft_engine::DocState>],
-    cache: &'a Mutex<ThumbnailCache>,
+    cache: &'a Arc<Mutex<ThumbnailCache>>,
     ctx: egui::Context,
     budget: StatBudget,
 }
@@ -343,14 +395,33 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
         // there gets a job too: `Blank` would drop the picture the card holds. It may have been saved since, so that job
         // (`len` is `None`) takes the size itself.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(len) = lock(self.cache).stamps.get(&*path).and_then(|s| match &s.disk {
-            Some(disk) => disk.seen.map(|(_, len)| Some(len)),
-            None => s.had_file.then_some(None),
-        }) {
-            let path = path.into_owned();
+        let found = {
+            let cache = lock(self.cache);
+            cache.stamps.get(&*path).and_then(|s| {
+                let len = match &s.disk {
+                    Some(disk) => disk.seen.map(|(_, len)| Some(len)),
+                    None => s.had_file.then_some(None),
+                }?;
+                Some((len, s.generation, cache.kept.clone()))
+            })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((len, generation, kept)) = found {
+            let (path, cache) = (path.into_owned(), Arc::clone(self.cache));
             let job: ThumbJob = Box::new(move |_cancel| {
                 let Some(len) = len.or_else(|| std::fs::metadata(&path).ok().map(|m| m.len())) else { return Ok(LoadedPicture::Blank) };
-                Ok(match load_thumbnail_catching_panic(|| load_thumbnail_image_bounded(&path, len)) {
+                let make = || load_thumbnail_image_bounded(&path, len);
+                let picture = load_thumbnail_catching_panic(|| match &kept {
+                    Some(dir) => kept_or_made(dir, &path, make),
+                    None => make(),
+                });
+                // Saved, removed or cleared meanwhile: what this job kept is not wanted any more.
+                if let Some(dir) = &kept
+                    && lock(&cache).stamps.get(&path).is_none_or(|s| s.generation != generation)
+                {
+                    let _ = std::fs::remove_file(kept_file(dir, &path));
+                }
+                Ok(match picture {
                     Some(img) => LoadedPicture::Image(img),
                     None => LoadedPicture::Blank,
                 })
@@ -742,6 +813,38 @@ mod tests {
         let state = recent_thumbnail_pass(&app, &mut frames, &key);
         assert_recent_picture(&mut frames, state, [20, 100, 60, 255]);
         assert!(thumbnails(app.ctx()).shutdown(std::time::Duration::from_secs(2)), "the completed loader has no running work");
+    }
+
+    /// The kept picture is shown again as it was, not after the file changed, and it is gone once its file leaves the list.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_kept_picture_follows_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept");
+        let path = dir.path().join("photo.png").to_string_lossy().into_owned();
+        std::fs::write(&path, flat_png([200, 100, 50, 128])).unwrap();
+        let load = || load_thumbnail_image_bounded(&path, std::fs::metadata(&path).unwrap().len());
+        let made = kept_or_made(&kept, &path, load).expect("a picture");
+        let again = kept_or_made(&kept, &path, || panic!("the photo was decoded again")).expect("the kept picture");
+        assert_eq!((again.size, &again.pixels), (made.size, &made.pixels));
+
+        // The same size with another time is another file.
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+        std::fs::write(&path, flat_png([50, 100, 200, 255])).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        let changed = kept_or_made(&kept, &path, load).expect("a picture");
+        assert_ne!(changed.pixels, made.pixels);
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.keep_recent_thumbnails(kept.clone());
+        app.push_recent(&path);
+        kept_or_made(&kept, &path, load).expect("a picture");
+        assert!(kept_file(&kept, &path).exists());
+        app.remove_recent(&path);
+        assert!(!kept_file(&kept, &path).exists());
+        kept_or_made(&kept, &path, load).expect("a picture");
+        app.clear_recent();
+        assert!(!kept_file(&kept, &path).exists());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
