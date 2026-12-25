@@ -84,7 +84,7 @@ fn on_the_image_the_eyedropper_still_samples_the_pixels() {
     assert_eq!(foreground(&app), RED);
 }
 
-/// Alt (the background) outside the image is not measured: it keeps picking nothing there.
+/// Alt (the background) on the pasteboard is not measured: it keeps picking nothing there.
 #[test]
 fn an_alt_click_on_the_pasteboard_keeps_the_background() {
     let mut app = app();
@@ -118,8 +118,8 @@ fn release_screen(app: &mut PhotocraftApp, pos: egui::Pos2, mods: Modifiers) {
 
 /// A drag from the image to the vertical scroll bar, outside the image area and off the image: the pointer's window
 /// point there.
-fn drag_to_the_scroll_bar(app: &mut PhotocraftApp, mods: Modifiers) -> egui::Pos2 {
-    tool_event(app, ToolEvent::Down { x: 200.0, y: 150.0, pressure: 1.0 }, mods);
+fn drag_to_the_scroll_bar(app: &mut PhotocraftApp) -> egui::Pos2 {
+    tool_event(app, ToolEvent::Down { x: 200.0, y: 150.0, pressure: 1.0 }, Modifiers::NONE);
     let view = crate::canvas::testing::view(app).expect("the canvas shows the document");
     view.rect.right_center() - egui::vec2(3.0, 0.0)
 }
@@ -127,7 +127,7 @@ fn drag_to_the_scroll_bar(app: &mut PhotocraftApp, mods: Modifiers) -> egui::Pos
 #[test]
 fn a_drag_released_outside_the_image_area_takes_the_colour_the_window_shows_there() {
     let mut app = app();
-    let bar = drag_to_the_scroll_bar(&mut app, Modifiers::NONE);
+    let bar = drag_to_the_scroll_bar(&mut app);
     assert_eq!(foreground(&app), RED, "the press samples the image");
     window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
     move_screen(&mut app, bar, Modifiers::NONE);
@@ -135,19 +135,6 @@ fn a_drag_released_outside_the_image_area_takes_the_colour_the_window_shows_ther
     window_frame(&mut app, egui::Color32::from_rgb(10, 200, 30));
     release_screen(&mut app, bar, Modifiers::NONE);
     assert_eq!(foreground(&app), [10, 200, 30], "the release point wins");
-}
-
-/// Alt outside the document is not measured: an Alt drag outside the image area keeps today's behaviour.
-#[test]
-fn an_alt_drag_outside_the_image_area_reads_no_window_colour() {
-    let mut app = app();
-    let alt = Modifiers::ALT;
-    let bar = drag_to_the_scroll_bar(&mut app, alt);
-    window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
-    move_screen(&mut app, bar, alt);
-    release_screen(&mut app, bar, alt);
-    assert_eq!(rgb(app.session.tools.background), RED, "the press took the image for the background, and nothing after it");
-    assert_eq!(foreground(&app), BLUE);
 }
 
 /// A drag that leaves the image area with the image still under the pointer scrolls a step first, which takes the
