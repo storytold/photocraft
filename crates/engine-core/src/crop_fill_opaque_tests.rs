@@ -107,7 +107,7 @@ fn a_partly_transparent_layer_keeps_a_partly_transparent_extension() {
     for (frame, area) in frames() {
         let (mut s, id) = scene(8, [1.0; 4], |surf| blocks(surf, 0.5));
         s.execute("image.crop", frame.clone()).unwrap();
-        assert!(alphas(surface(&s, id), area).iter().all(|a| *a < 0.9), "{frame}");
+        assert!(alphas(surface(&s, id), area).iter().all(|a| *a > 0.1 && *a < 0.9), "{frame}");
     }
 }
 

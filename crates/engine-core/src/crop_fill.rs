@@ -128,14 +128,25 @@ impl Coverage {
         Rect::new(low(|p| p.0), low(|p| p.1), high(|p| p.0), high(|p| p.1))
     }
 
-    /// Whether the original document's pixel (x, y) reaches the cropped `canvas`: its centre maps
-    /// inside, or no more than [`Coverage::RESAMPLED`] outside. The map only turns and moves.
-    fn in_frame(&self, x: i32, y: i32, canvas: Rect) -> bool {
+    /// The original document's pixels of row `y` that reach the cropped `canvas`, from the first x up
+    /// to (not including) the second: their centres map inside, or no more than
+    /// [`Coverage::RESAMPLED`] outside. The map only turns and moves.
+    fn frame_row(&self, y: i32, canvas: Rect) -> (i32, i32) {
         let [a, b, c, d, e, f] = self.map;
-        let (dx, dy) = (f64::from(x) + 0.5 - e, f64::from(y) + 0.5 - f);
-        let (u, v) = (a * dx + c * dy, b * dx + d * dy);
+        let dy = f64::from(y) + 0.5 - f;
         let m = Self::RESAMPLED;
-        u >= f64::from(canvas.x0) - m && v >= f64::from(canvas.y0) - m && u <= f64::from(canvas.x1) + m && v <= f64::from(canvas.y1) + m
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        // Along the row each canvas coordinate is `slope * (x + 0.5 - e) + at`.
+        for (slope, at, from, to) in [(a, c * dy, canvas.x0, canvas.x1), (b, d * dy, canvas.y0, canvas.y1)] {
+            let (from, to) = (f64::from(from) - m - at, f64::from(to) + m - at);
+            if slope.abs() > 1e-9 {
+                let (p, q) = (from / slope, to / slope);
+                (low, high) = (low.max(p.min(q)), high.min(p.max(q)));
+            } else if from > 0.0 || to < 0.0 {
+                return (0, 0);
+            }
+        }
+        ((low + e - 0.5).ceil() as i32, ((high + e - 0.5).floor() + 1.0) as i32)
     }
 
     fn margin(&self) -> f64 {
@@ -283,7 +294,12 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own: Opti
             Some(original) => {
                 let frame = cov.frame_bounds(canvas);
                 let area = if original.default_is_clear() { original.content_bounds().intersect(&frame) } else { frame };
-                !any_alpha(original, area, |x, y, a| is_soft(a) && cov.in_frame(x, y, canvas))
+                let alpha = original.channels().saturating_sub(1);
+                // Row by row inside the frame: its bounds can be far larger than a narrow turned frame.
+                !(area.y0..area.y1).into_par_iter().any(|y| {
+                    let (x0, x1) = cov.frame_row(y, canvas);
+                    (x0.max(area.x0)..x1.min(area.x1)).any(|x| is_soft(original.sample_channel(x, y, alpha)))
+                })
             }
             None => !any_alpha(surf, canvas, |x, y, a| is_soft(a) && label(x, y) == 0),
         };
