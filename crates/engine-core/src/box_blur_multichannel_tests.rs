@@ -226,6 +226,7 @@ fn a_run_that_fails_on_a_later_ink_leaves_the_users_recording_unmarked() {
     s.authorize = Some(|_, _| Ok(()));
     assert!(s.dispatch_on_each_ink(BOX_BLUR, json!({"radius": 3}), &[0, 99]).is_err());
     s.authorize = None;
+    s.execute("actions.stop", json!({})).unwrap();
     let action = &s.actions().list.actions()[0];
     assert!(action.steps.is_empty() && !action.automation, "{action:?}");
 }
