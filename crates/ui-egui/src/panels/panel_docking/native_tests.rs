@@ -108,18 +108,23 @@ impl Desktop {
 
     /// [`Desktop::new`] with the window system `windows` (`None`: the headless default).
     fn on(app: Box<PhotocraftApp>, windows: Option<Arc<FakeSystem>>) -> Self {
+        Self::built(move |_| app, windows)
+    }
+
+    /// [`Desktop::on`] with an app that `make` builds on the harness's own context, for what reads the app's context.
+    fn built(make: impl FnOnce(egui::Context) -> Box<PhotocraftApp> + 'static, windows: Option<Arc<FakeSystem>>) -> Self {
         let size = vec2(1400.0, 900.0);
         let host = Rc::new(RefCell::new(Host { size, ..Default::default() }));
         let shared = host.clone();
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
-        let app = std::cell::Cell::new(Some(app));
+        let make = std::cell::Cell::new(Some(make));
         let h = Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
             match &windows {
                 Some(windows) => PhotocraftApp::setup_context_with(&cc.egui_ctx, Default::default(), windows.clone()),
                 None => PhotocraftApp::setup_context(&cc.egui_ctx, Default::default()),
             }
             cc.egui_ctx.set_embed_viewports(false);
-            app.take().expect("one app")
+            make.take().expect("one app")(cc.egui_ctx.clone())
         });
         let mut desktop = Self { h, host };
         desktop.steps(4);
@@ -625,4 +630,75 @@ fn a_floating_panel_on_a_monitor_that_is_gone_reopens_on_the_main_one() {
     let (reopened, _) = reopened_at(right, pos2(4300.0, 1300.0), 1.0, vec![main_monitor()]);
     assert_eq!(reopened.max.x, main.max.x, "{reopened:?}");
     assert!(main.contains_rect(reopened), "{reopened:?}");
+}
+
+/// The labels the OS window `viewport` showed in its last passes' access tree, after clearing what earlier passes left.
+fn window_shows(desktop: &mut Desktop, viewport: ViewportId, text: &str) -> bool {
+    desktop.host.borrow_mut().windows.get_mut(&viewport).expect("a native window").nodes.clear();
+    desktop.steps(3);
+    let host = desktop.host.borrow();
+    host.windows[&viewport].nodes.values().any(|node| node.role() == egui::accesskit::Role::Label && node.label() == Some(text))
+}
+
+/// The Hand tool's Info hint of a panel in an OS window of its own reads the pointer, buttons and keys of the window with
+/// the canvas, not its own: Ctrl and Alt over the image change the line, and a drag that leaves the image keeps the
+/// line of its press (#28541).
+#[test]
+fn the_info_hand_hint_in_its_own_window_follows_the_canvas_windows_keys_and_press() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    const HAND: &str = if cfg!(target_os = "macos") {
+        "Drag to scroll the image in any direction.  Option and Command give more options"
+    } else {
+        "Drag to scroll the image in any direction.  Alt and Ctrl give more options"
+    };
+    const ZOOM_IN: &str = if cfg!(target_os = "macos") {
+        "Click to zoom in, or drag a marquee to zoom to that area.  Option and Command give more options."
+    } else {
+        "Click to zoom in, or drag a marquee to zoom to that area.  Alt and Ctrl give more options."
+    };
+    let mut desktop = Desktop::built(
+        |ctx| {
+            let mut app = PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), Default::default());
+            app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+            crate::tool_memory::select(&mut app, crate::state::Tool::Hand);
+            app.sync_views();
+            app
+        },
+        None,
+    );
+    desktop.h.state_mut().run("window.panel.window", json!({"panel": "info"})).unwrap();
+    desktop.steps(3);
+    // The window holds the group that the Info panel shares with the Navigator: show its tab.
+    desktop.h.state_mut().run("window.panel.activate", json!({"panel": "info"})).unwrap();
+    desktop.steps(3);
+    let info = desktop.window("info").expect("the Info panel floats in its own OS window");
+    let view = &mut desktop.h.state_mut().ui.views[0];
+    view.zoom = 1.0;
+    view.center = [200.0, 150.0];
+    view.clear_pending();
+    desktop.steps(4);
+
+    let on = crate::canvas::testing::to_screen(desktop.h.state(), [200.0, 150.0]);
+    // The drag scrolls the image with the pointer, so only a pointer that leaves the canvas view leaves the image.
+    let off = pos2(crate::canvas::testing::view(desktop.h.state()).expect("the canvas shows a view").rect.left() - 10.0, on.y);
+    desktop.h.event(Event::PointerMoved(on));
+    assert!(window_shows(&mut desktop, info, HAND), "the plain line over the image");
+
+    let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
+    desktop.h.event(Event::ModifiersChanged(command));
+    assert!(window_shows(&mut desktop, info, ZOOM_IN), "Ctrl in the main window shows the zoom-in line");
+    desktop.h.event(Event::ModifiersChanged(Modifiers::ALT));
+    assert!(window_shows(&mut desktop, info, "Zoom out"), "Alt in the main window shows the zoom-out line");
+    desktop.h.event(Event::ModifiersChanged(Modifiers::NONE));
+    assert!(window_shows(&mut desktop, info, HAND));
+
+    // A pan that leaves the image keeps the line of its press, whatever the keys do meanwhile.
+    desktop.h.event(Event::PointerButton { pos: on, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    desktop.steps(2);
+    desktop.h.event(Event::PointerMoved(off));
+    desktop.h.event(Event::ModifiersChanged(Modifiers::ALT));
+    desktop.steps(3);
+    assert!(crate::panels::info::hover_pixel(desktop.h.state()).is_none(), "the pointer is off the image");
+    assert!(window_shows(&mut desktop, info, HAND), "the drag keeps the line of its press");
+    assert!(!window_shows(&mut desktop, info, "Zoom out"));
 }
