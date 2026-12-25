@@ -125,7 +125,7 @@ fn rename_target(doc: &Document, names: &HashMap<&str, Vec<LayerId>>, value: &Va
 /// space and a zero-padded count, in the order listed: "Frame 001", "Frame 002", ...
 pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "layer.renameLayer";
-    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(ID, "missing `name`"))?.to_string();
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "missing `name`"))?.to_string();
     let ids = match p.get("layers") {
         None | Some(Value::Null) => vec![crate::commands::layer_param(s, p)?],
         Some(Value::String(mode)) if mode == "selected" => {
