@@ -214,6 +214,35 @@ fn an_alt_drag_onto_another_window_puts_its_colour_in_the_background() {
     }
 }
 
+/// A quick release over the drag's own scroll bar comes before any frame of its window: the colour lands once it arrives.
+#[test]
+fn a_quick_release_outside_the_image_area_takes_the_colour_once_the_frame_arrives() {
+    for modifiers in [Modifiers::NONE, Modifiers::ALT] {
+        let mut desktop = Desktop::new();
+        desktop.h.state_mut().ui.views[0].zoom = 0.5;
+        desktop.steps(2);
+        let a = desktop.at(false, [250.0, 200.0]);
+        desktop.event(false, Event::PointerMoved(a));
+        let viewport = desktop.viewport(false);
+        desktop.host.borrow_mut().focused = Some(viewport);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+        desktop.event(false, button(a, true));
+        let host = CanvasHost { idx: 0, window: Some(desktop.a), view: 0 };
+        let rect = ToolHost::shown_space(&desktop.h.ctx, host.canvas_id()).unwrap().view.rect;
+        let bar = pos2(rect.center().x, rect.max.y + 4.0);
+        desktop.event(false, button(bar, false));
+        let swatch = |desktop: &Desktop| {
+            let tools = &desktop.h.state().session.tools;
+            if modifiers.alt { tools.background } else { tools.foreground }
+        };
+        near(swatch(&desktop), RED);
+        desktop.answer_screenshots();
+        desktop.steps(2);
+        let shown = drawn(false, bar.x as usize, bar.y as usize);
+        near(swatch(&desktop), [shown.r(), shown.g(), shown.b()].map(|v| f32::from(v) / 255.0));
+    }
+}
+
 /// Windows on displays of different scales report their places in different units: B's place in its own points lies
 /// inside A's rect here, but off A on the desktop. On a Mac both report the desktop's points.
 #[test]

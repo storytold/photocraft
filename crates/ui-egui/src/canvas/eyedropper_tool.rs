@@ -108,11 +108,11 @@ pub(crate) struct EyedropperState {
     pub(crate) frame: Option<Arc<egui::ColorImage>>,
     /// The window `frame_slot` and `frame` are of: a drag onto another window grabs that one's anew (#27171).
     frame_of: Option<egui::ViewportId>,
-    /// A release over another window whose frame had not arrived yet: [`drain`] samples it when it does (#27171).
+    /// A release over a window whose frame had not arrived yet: [`drain`] samples it when it does (#27171).
     landing: Option<Landing>,
 }
 
-/// Where a drag ended in another window of the app, waiting for that window's frame.
+/// Where a drag ended in a window of the app, waiting for that window's frame.
 #[derive(Debug, Clone, Copy)]
 struct Landing {
     /// The release point in that window.
@@ -228,7 +228,7 @@ pub(crate) fn stand_in_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut Eyedrop
     Box::new(PcEyedropper::new(scope, state, host, true))
 }
 
-/// Samples a release over another window once that window's frame arrives (#27171). `press`, `release` and `cancel`
+/// Samples a release over a window once that window's frame arrives (#27171). `press`, `release` and `cancel`
 /// clear the gesture's other flags themselves.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut EyedropperState, _response: &ToolHostResponse) {
     let Some(landing) = state.landing else { return };
@@ -369,15 +369,17 @@ impl<'a> PcEyedropper<'a> {
         !self.stand_in && !inside
     }
 
-    /// The colour the window shows at `pointer` while it is off the image and outside the image area (#11755), through
-    /// the view as it is now ([`measures_window`]).
-    fn sample_window(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> Option<Srgba> {
-        let at = cx.space()?.view.to_doc(pointer.pos);
+    /// Ends a drag outside the image area of its own window: off the image, through the view as it is now
+    /// ([`measures_window`]), the release takes the colour the window shows at `pointer` (#11755). Returns whether it
+    /// waits for the window's frame.
+    fn release_outside(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
+        let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos)) else { return false };
         if !self.scope.with_app(|app| measures_window(app, [at.x, at.y], app.ui.tool_options.eyedropper.source)) {
-            return None;
+            return false;
         }
         let own = WindowHost::of(self.scope.ctx()).current();
-        self.window_pixel(own, pointer.pos, cx)
+        let color = self.window_pixel(own, pointer.pos, cx);
+        self.land(own, pointer.pos, color, pointer.mods.alt)
     }
 
     /// The window floating in front of the drag's own under `pointer` (a document's, a panel's), with the point there in
@@ -452,7 +454,12 @@ impl<'a> PcEyedropper<'a> {
         self.window_color.set(Some(WindowSample { color: None, other: true }));
         self.inner.release(pointer, cx);
         self.window_color.set(None);
-        let background = pointer.mods.alt;
+        self.land(viewport, at, color, pointer.mods.alt)
+    }
+
+    /// Writes the `color` a release found at the point `at` of `viewport`'s window; without one because no frame of that
+    /// window has arrived yet, leaves it to [`drain`]. Returns whether it waits.
+    fn land(&mut self, viewport: egui::ViewportId, at: egui::Pos2, color: Option<Srgba>, background: bool) -> bool {
         if let Some(c) = color {
             self.set_color(c, background, None);
         }
@@ -794,8 +801,10 @@ impl CanvasTool for PcEyedropper<'_> {
             }
             self.inner.release(pointer, cx);
             self.apply();
-            if outside && let Some(c) = self.sample_window(pointer, cx) {
-                self.set_color(c, pointer.mods.alt, None);
+            if outside && self.release_outside(pointer, cx) {
+                self.keep_ring();
+                self.state.previous = None;
+                return;
             }
         }
         self.keep_ring();
