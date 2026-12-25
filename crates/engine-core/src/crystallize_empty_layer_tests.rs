@@ -94,14 +94,14 @@ fn the_layer_the_call_names_decides_and_not_the_active_one() {
     refused(&mut s, CRYSTALLIZE, json!({"cellSize": 5, "layer": empty.0}));
 }
 
-/// The menu offers to rasterize a type layer first; without text that leaves nothing to filter (#30223).
+/// The menu offers to rasterize a type layer first. Without text that leaves nothing to filter, and the refusal takes
+/// the rasterize step back (#30223).
 #[test]
-fn a_type_layer_without_text_is_refused_once_it_is_rasterized() {
+fn a_type_layer_without_text_is_refused_after_the_rasterize_answer() {
     for id in FILTERS {
         let (mut s, ..) = session();
         s.execute("type.create", json!({"x": 2, "y": 20, "text": "", "size": 12})).unwrap();
-        s.execute("type.rasterize", json!({})).unwrap();
-        refused(&mut s, id, json!({}));
+        refused(&mut s, id, json!({"rasterize": true}));
     }
 }
 
