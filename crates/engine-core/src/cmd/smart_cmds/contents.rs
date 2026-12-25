@@ -769,7 +769,8 @@ fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::
 
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
 /// parent) and marks it saved. Returns `None` if `index` isn't an Edit Contents document, else the
-/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518).
+/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518, or a kept filter that is not
+/// applied, #28028).
 pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>> {
     let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
@@ -778,7 +779,10 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     // The contents' own file once they were saved as one, else the file they came from.
     let link_base = st.link_path().map(str::to_owned);
     let bytes = Arc::new(encode_source(&child)?);
+    // Drawn anew from the new contents, so with the preference of now (#28338).
+    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
     let prev = s.active;
+    let used = s.use_order();
     s.active = Some(parent);
     s.note_active_change();
     let r = s.edit("Update Smart Objects", |doc, _| {
@@ -790,6 +794,11 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
+            for told in unapplied_filters(smart(doc, id)?).iter().map(|name| unapplied_filter_warning(name)) {
+                if !warnings.contains(&told) {
+                    warnings.push(told);
+                }
+            }
             let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
             if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
@@ -809,6 +818,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             };
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
             sm.source = SmartSource::Embedded { file_name: format!("{stem}.pcraft"), bytes: bytes.clone() };
+            sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;
@@ -817,6 +827,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     });
     s.active = prev;
     s.note_active_change();
+    s.restore_use_order(used);
     let warnings = r?;
     // The saved contents are still the file's contents, edited, so the origin applies to them too.
     // The entry for the earlier bytes stays: Undo of the update puts those bytes back.

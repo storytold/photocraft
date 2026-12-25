@@ -96,6 +96,16 @@ fn a_dense_nominal_grid_does_not_exhaust_the_background_eraser_stamp_budget() {
 }
 
 #[test]
+fn a_moving_pen_tilt_that_does_not_stretch_the_tip_keeps_the_dense_grid_whole() {
+    let mut brush = brush(1.0, 0.01, 0.01, 0.0);
+    brush.shape_dynamics.enabled = true;
+    brush.shape_dynamics.size.control = crate::Control::PenTilt;
+    brush.shape_dynamics.tilt_scale = 0.0;
+    let points = vec![StrokePoint::new(50.0, 30.0, 1.0), StrokePoint { tilt_x: 1.0, ..StrokePoint::new(300.0, 30.0, 1.0) }];
+    assert_pitch(&background_dabs(&Stroke { brush, points }), 0.5, 250.0);
+}
+
+#[test]
 fn a_nominal_skip_cannot_run_past_a_turn_toward_the_short_axis() {
     let points = vec![StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(1.0, 0.0, 1.0), StrokePoint::new(1.0, 12.0, 1.0)];
     let stroke = Stroke { brush: brush(20.0, 0.03, 0.1, 0.0), points };

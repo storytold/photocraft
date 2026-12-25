@@ -8,22 +8,23 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The page's controls by role and label, as the accessibility tree names them. GPU Backend is inside the Advanced
-/// section, which the tests open first; the section's header only opens it and has no tip.
+/// The page's controls by role and label, as the accessibility tree names them. GPU Backend is in the dialog of Advanced
+/// Settings….
 const CONTROLS: &[(Role, &str)] = &[
     (Role::SpinButton, "Per-document RAM limit (MB)"),
     (Role::CheckBox, "Memory Usage Percent"),
     (Role::SpinButton, "Memory Usage Percent"),
-    (Role::SpinButton, "History states"),
-    (Role::SpinButton, "Cache levels"),
-    (Role::ComboBox, "Cache tile size"),
-    (Role::ComboBox, "GPU Backend"),
-    (Role::CheckBox, "Low resolution previews"),
+    (Role::SpinButton, "History States:"),
+    (Role::SpinButton, "Cache Levels:"),
+    (Role::ComboBox, "Cache Tile Size:"),
+    (Role::CheckBox, "Low Resolution Previews"),
     (Role::CheckBox, "Low-Latency Drawing (vsync off, applies at next launch)"),
     (Role::SpinButton, "GPU Memory (MB, 0 = Automatic)"),
-    (Role::SpinButton, "Effect cache mb"),
-    (Role::ComboBox, "Rendering Mode"),
-    (Role::CheckBox, "Foreground composite caching"),
+    (Role::SpinButton, "Effect Cache (MB)"),
+    (Role::CheckBox, "Use Graphics Processor"),
+    (Role::Button, "Advanced Settings…"),
+    (Role::CheckBox, "Multithreaded compositing"),
+    (Role::CheckBox, "Foreground Composite Caching"),
     (Role::Button, "Web / UI Design"),
     (Role::Button, "Default / Photos"),
     (Role::Button, "Huge Pixel Dimensions"),
@@ -32,7 +33,7 @@ const CONTROLS: &[(Role, &str)] = &[
 /// Where the pointer rests away from every control: outside the Preferences window.
 const AWAY: egui::Pos2 = egui::pos2(5.0, 995.0);
 
-/// Preferences open on the Performance page with its Advanced section open.
+/// Preferences open on the Performance page.
 fn harness() -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -42,10 +43,6 @@ fn harness() -> H {
         app
     });
     h.run_steps(5);
-    h.get_by_role_and_label(Role::Button, "Advanced").scroll_to_me();
-    h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "Advanced").click();
-    h.run_steps(4);
     h
 }
 
@@ -105,6 +102,15 @@ fn every_performance_control_shows_a_tooltip_and_no_caption_line() {
         let drawn: Vec<_> = h.query_all_by_label(sentence).map(|node| node.accesskit_node().role()).collect();
         assert!(drawn.is_empty(), "{sentence:?} is hover text only, not a line on the page: {drawn:?}");
     }
+}
+
+#[test]
+fn the_backend_choice_of_the_advanced_dialog_shows_a_tooltip() {
+    let mut h = harness();
+    h.get_by_role_and_label(Role::Button, "Advanced Settings…").click();
+    h.run_steps(4);
+    let (_, shown) = hover(&mut h, (Role::ComboBox, "GPU Backend"));
+    assert_eq!(shown.len(), 1, "{shown:?}");
 }
 
 #[test]
