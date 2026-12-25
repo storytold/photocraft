@@ -32,7 +32,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | G10 | Missing and partial file formats | file format | medium | 120–220 h | [file-format-parity](file-format-parity.md) |
 | G11 | Actions and scripting | ecosystem | medium | 120–200 h | [target-app-parity](target-app-parity.md) |
 | G12 | Pen tablets and display hardware | hardware | medium | 80–150 h | [hardware-parity](hardware-parity.md) |
-| G13 | Languages: Hindi, Arabic, Vietnamese, RTL, engine messages | localization | medium | 80–140 h + human | [localization-parity](localization-parity.md) |
+| G13 | Languages: Arabic, Vietnamese, RTL, engine messages, Hindi review | localization | medium | 80–140 h + human | [localization-parity](localization-parity.md) |
 | G14 | Camera Raw depth | features, formats | medium | 120–200 h | [file-format-parity](file-format-parity.md#camera-raw) |
 | G15 | AI and generative features | AI | medium (high for some users) | 300–600 h + human | [target-app-parity](target-app-parity.md) |
 | G16 | Plug-in compatibility (.8BF, UXP) | ecosystem | medium | 250–450 h + human | [target-app-parity](target-app-parity.md) |
@@ -474,8 +474,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 
 ## Localization gaps
 
-### G13. Hindi, Arabic, Vietnamese, RTL and engine messages
-- **Missing:** catalogs for Hindi, Arabic and Vietnamese (3 of the 12 key languages); right-to-
+### G13. Arabic, Vietnamese, RTL, engine messages and Hindi review
+- **Missing:** catalogs for Arabic and Vietnamese (2 of the 12 key languages); right-to-
   left UI layout; Devanagari fallback fonts (Thai #1909 and Khmer, Lao and Myanmar #3259 landed); engine error and status messages in
   English in every language; browser-locale detection and CJK fonts on the web; Japanese IME on
   Windows (#590); installed Japanese fonts missing from the font list (#2330); Arabic layer names
@@ -486,6 +486,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   had (filter and adjustment parameters, Camera Raw, lighting, History/Layers/paths menus,
   metadata, System Info, status templates, dialogs), with a terminology note
   ([localization-ru](localization-ru.md)); engine errors remain English. This does not close G13.
+- **Evidence (2026-12-24):** the Hindi catalog has 3,348 of 3,357 measured keys, AI-assisted and not
+  reviewed by a native speaker. This does not close G13.
 - **Detail:** [`localization-parity.md`](localization-parity.md).
 - **Estimate:** 80–140 h. **Human:** native-speaker review of every catalog (none is recorded).
 
