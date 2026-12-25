@@ -1355,8 +1355,10 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
                 base.saturating_add(bands.bytes)
             } else {
                 let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
+                // Minimum and Maximum change a copy of the window (`min_max_ink`).
+                let windows = if matches!(params, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) { 2 } else { 1 };
                 let scratch = tile.saturating_mul(tile).saturating_mul(tile_buffers(params));
-                base.saturating_add(side.saturating_mul(side).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
+                base.saturating_add(side.saturating_mul(side).saturating_mul(windows).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
             }
         }
     };

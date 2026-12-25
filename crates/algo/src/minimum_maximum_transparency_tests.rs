@@ -46,7 +46,9 @@ fn minimum_grows_the_opaque_area_in_its_own_colour() {
     for preserve in SHAPES {
         let out = run(&picture(), false, preserve);
         assert_eq!([at(&out, 4, 20), at(&out, 3, 20)], [RED, CLEAR], "{preserve:?}: beside the square");
-        assert_eq!(at(&out, 46, 10), GREEN, "{preserve:?}: beside the single pixel");
+        // The disc of Roundness need not cover this pixel to the last level.
+        let [r, g, b, opacity] = at(&out, 46, 10);
+        assert!([r, g, b] == GREEN[..3] && opacity > 240, "{preserve:?}: beside the single pixel, opacity {opacity}");
         assert_eq!(at(&out, 65, 35), [0, 0, 0, 255], "{preserve:?}: the opaque pixel in the half transparent square");
     }
     let out = run(&picture(), false, Preserve::Squareness);

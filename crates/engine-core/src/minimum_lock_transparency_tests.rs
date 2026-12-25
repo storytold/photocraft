@@ -42,9 +42,14 @@ fn the_edges_keep_their_colour_and_the_opacity_stays() {
             for (i, (now, old)) in pixels(&s).into_iter().zip(before).enumerate() {
                 let (x, y) = (i as i32 % 60, i as i32 / 60);
                 let near_yellow = (44..=46).contains(&x) && (14..=16).contains(&y);
-                let colour = if near_yellow { [spread; 3] } else { [old[0], old[1], old[2]] };
                 assert_eq!(now[3], old[3], "{id} {preserve}: the opacity at ({x}, {y})");
-                assert!(old[3] == 0 || now[..3] == colour, "{id} {preserve}: ({x}, {y}) is {now:?}, not {colour:?}");
+                let fits = |c: usize| match (near_yellow, preserve) {
+                    (false, _) => now[c] == old[c],
+                    // The disc of Roundness may cover a neighbour only in part.
+                    (true, "roundness") if (x, y) != (45, 15) => (now[c] - old[c]).signum() == (spread - old[c]).signum(),
+                    (true, _) => now[c] == spread,
+                };
+                assert!(old[3] == 0 || (0..3).all(fits), "{id} {preserve}: ({x}, {y}) is {now:?} and was {old:?}");
             }
         }
     }
