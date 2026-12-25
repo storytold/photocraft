@@ -5,7 +5,8 @@
 //! craft-menu owns the layout, the clash rules, the key equivalents and the driver. This module
 //! supplies what is PhotoCraft's: the app name, the translated labels, the shortcuts bound outside
 //! the menus and the gate and modal rules ([`crate::menus::menu_gate`]). The menus are laid out again
-//! only when the model's bar or the keymap changed.
+//! only when the model's bar, the keymap or the greyed Pixel Aspect Ratio Correction row's missing key
+//! equivalent ([`greyed_but_runnable`]) changed.
 //!
 //! A menu click is a fired command ([`poll`] fires it with `FireSource::Menu`); the runtime's
 //! drain runs it like any other fired command, so the menu has no command path of its own.
@@ -87,8 +88,9 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Once per frame after the pass: sets what may run from the menus and brings the menus up to date
-/// when what they show changed: the model's bar (its revision) or the keymap whose keys the layout
-/// gives way to.
+/// when what they show changed: the model's bar (its revision), the keymap whose keys the layout
+/// gives way to, or whether the greyed Pixel Aspect Ratio Correction row has to go without its key
+/// equivalent ([`greyed_but_runnable`]).
 pub fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Taken out for the pass: the layout borrows the whole app.
     let Some(mut native) = app.services.native_menu.take() else { return };
