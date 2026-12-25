@@ -227,6 +227,13 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     if let Some(r) = crate::edit_cmds::auto_target_enabled(s, id, p) {
         return Some(r);
     }
+    // Threshold greys a 32-bit document and a hidden pixel layer; masks and channels keep their
+    // own checks (#26665).
+    if id == crate::adjust_cmds::THRESHOLD_ID
+        && let Some(r) = crate::adjust_cmds::threshold_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params
         // is refused as one from the Channels panel is (#10457).

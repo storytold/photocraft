@@ -955,6 +955,70 @@ pub(crate) fn selective_color_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Image › Adjustments › Threshold's id.
+pub(crate) const THRESHOLD_ID: &str = "image.adjustments.threshold";
+/// The reference application's alert for Threshold on a document or target it refuses.
+pub(crate) const THRESHOLD_UNAVAILABLE: &str = "The command \"Threshold\" is not currently available.";
+/// The reference application's alert for Threshold on an empty pixel layer.
+pub(crate) const THRESHOLD_EMPTY: &str = "Could not complete the Threshold command because the active layer is empty.";
+
+/// Threshold's precondition with no params: the Channels panel's target, as
+/// [`threshold_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn threshold_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, THRESHOLD_ID, Value::Null);
+    threshold_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Threshold's precondition for a call with `p`, its target filled in from the Channels panel, as
+/// the reference application has it (#26665): greyed in a 32-bit document and on a hidden pixel
+/// layer (the active one or the one `"layer"` names); otherwise [`has_adjustable`]'s. An alpha
+/// channel, the Quick Mask and single colour channels were not measured and keep
+/// [`has_adjustable`], as do a layer inside a hidden group and a hidden smart object; `None` for a
+/// layer mask or a filter mask, which keep their own checks.
+pub(crate) fn threshold_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    if matches!(crate::channel_cmds::target_of(p), Target::Mask | Target::FilterMask) {
+        return None;
+    }
+    if !threshold_edits_whole_pixels(s, p) {
+        return Some(has_adjustable(s));
+    }
+    let d = s.active()?;
+    let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+    let hidden = layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+    let refused = hidden || d.doc.depth == photocraft_color::SampleType::F32;
+    Some(if refused { Err(THRESHOLD_UNAVAILABLE.into()) } else { has_adjustable(s) })
+}
+
+/// Whether Threshold with `p` works on a layer's own pixels in every colour channel, the target
+/// its refusals were measured on.
+fn threshold_edits_whole_pixels(s: &Session, p: &Value) -> bool {
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None))
+}
+
+/// Why Threshold with `p` (its target filled in) must stop before it edits anything (#26665):
+/// [`threshold_enabled_with`]'s refusals, or an empty pixel layer. `Ok` for every target Threshold
+/// works on.
+pub(crate) fn threshold_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = threshold_enabled_with(s, p) {
+        return Err(EngineError::Disabled(THRESHOLD_ID.into(), why));
+    }
+    if !threshold_edits_whole_pixels(s, p) {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(THRESHOLD_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// Whether `s` has a pixel the layer shows, as the reference application's "the active layer is
 /// empty" counts it: alpha above 0, so pixels the Eraser cleared (it keeps their colour bytes) are
 /// empty. A tile that can't be read from scratch storage is an error, not an empty layer.
@@ -1715,3 +1779,7 @@ mod adjust_match_color_hidden_source_tests;
 #[cfg(test)]
 #[path = "adjust_match_color_ignore_selection_tests.rs"]
 mod adjust_match_color_ignore_selection_tests;
+
+#[cfg(test)]
+#[path = "threshold_refusals_tests.rs"]
+mod threshold_refusals_tests;
