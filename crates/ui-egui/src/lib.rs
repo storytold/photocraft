@@ -1550,6 +1550,9 @@ mod hidden_layer_tests;
 mod layer_content_options_multi_select_tests;
 
 #[cfg(test)]
+mod lock_layers_initial_state_tests;
+
+#[cfg(test)]
 mod warp_text_dialog_tests;
 
 #[cfg(test)]
