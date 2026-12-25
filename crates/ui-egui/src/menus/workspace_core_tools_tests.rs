@@ -80,3 +80,40 @@ fn a_workspace_saved_from_core_tools_leaves_the_users_toolbar_alone() {
         assert_eq!(layout(&app), mine, "captures: {captures}");
     }
 }
+
+#[test]
+fn a_restart_after_a_reset_on_quit_keeps_the_toolbar_of_core_tools() {
+    let mut app = app();
+    choose(&mut app, "coreTools");
+    let core = layout(&app);
+    let edited = customize(&mut app, "Crop");
+    assert_ne!(edited, core);
+    // Reset Preferences On Quit resets the toolbar and keeps the saved workspace settings.
+    app.session.prefs.edit(|p| p.toolbar = photocraft_engine::prefs::ToolbarCustomization::default());
+    let mut app = restarted(&app);
+    assert_eq!(app.workspaces.set.current, "coreTools");
+    assert_eq!(layout(&app), core, "the toolbar Core Tools was left with is its own: a first visit gives the 16 slots");
+    choose(&mut app, "essentials");
+    choose(&mut app, "coreTools");
+    assert_eq!(layout(&app), core, "leaving Core Tools does not store the default toolbar as its own");
+}
+
+#[test]
+fn a_saved_workspace_named_core_tools_keeps_working_after_the_built_in_took_the_name() {
+    let mut app = app();
+    invoke(&mut app, "workspace.new", json!({"name": "Mine"}));
+    let id = app.workspaces.set.current.clone();
+    let mut stored = app.session.prefs().workspace_set.clone();
+    stored["saved"][0]["name"] = json!("Core Tools");
+    app.session.prefs.edit(|p| p.workspace_set = stored);
+    let mut app = restarted(&app);
+    assert_eq!(app.workspaces.set.current, id, "it is still the current workspace");
+    let saved = app.workspaces.set.find(&id).unwrap();
+    assert_eq!(saved.name, "Core Tools (2)");
+    choose(&mut app, "coreTools");
+    assert_eq!(app.workspaces.set.current, "coreTools", "the name Core Tools is the built-in's");
+    invoke(&mut app, "window.workspace.select", json!({"name": "Core Tools (2)"}));
+    assert_eq!(app.workspaces.set.current, id, "the saved workspace is reached by its new name");
+    invoke(&mut app, "workspace.new", json!({"name": "Core Tools (2)"}));
+    assert_eq!(app.workspaces.set.current, id, "and saved over under it");
+}

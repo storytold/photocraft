@@ -211,8 +211,13 @@ pub fn load(app: &mut PhotocraftApp) {
             if set.find(&stored.current).is_some() {
                 set.current = stored.current;
             }
+            // A workspace saved before a built-in took its name keeps its id, captures and place as current.
+            let renamed = rename_taken_saved(&mut set);
             let options_place = options_place_of(&prefs, &set.current);
             *app.workspaces = Workspaces { set, options_place };
+            if renamed {
+                store(app);
+            }
         }
         None => {
             let moved = migrate(app, &prefs, &mut set);
@@ -223,6 +228,64 @@ pub fn load(app: &mut PhotocraftApp) {
             }
         }
     }
+    restore_own_toolbar(app);
+}
+
+/// Whether a built-in workspace has `name` as its name, title or id, in any case; the names the framework refuses to save.
+fn builtin_name(set: &WorkspaceSet<String>, name: &str) -> bool {
+    let same = |other: &str| other.to_lowercase() == name.trim().to_lowercase();
+    set.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id))
+}
+
+/// Whether `name` is a built-in's, or a saved workspace other than `except` has it.
+fn name_taken(set: &WorkspaceSet<String>, name: &str, except: &str) -> bool {
+    builtin_name(set, name) || set.saved.iter().any(|w| w.id != except && w.name.to_lowercase() == name.to_lowercase())
+}
+
+/// `name` when it is free for a workspace saved under `except`, else `name (2)`, `name (3)`, and so on.
+fn free_saved_name(set: &WorkspaceSet<String>, name: &str, except: &str) -> String {
+    let mut candidate = name.to_owned();
+    let mut n = 2_u32;
+    while name_taken(set, &candidate, except) {
+        candidate = format!("{name} ({n})");
+        n += 1;
+    }
+    candidate
+}
+
+/// Gives each saved workspace whose name a built-in has taken a free one; true when one was renamed. The framework
+/// refuses to save over or select by a built-in's name, so the saved one would be out of reach by name.
+fn rename_taken_saved(set: &mut WorkspaceSet<String>) -> bool {
+    let mut renamed = false;
+    for i in 0..set.saved.len() {
+        let (id, name) = (set.saved[i].id.clone(), set.saved[i].name.clone());
+        if !builtin_name(set, &name) {
+            continue;
+        }
+        let free = free_saved_name(set, name.trim(), &id);
+        set.saved[i].name = free;
+        renamed = true;
+    }
+    renamed
+}
+
+/// Shows the toolbar of the current workspace when it has one of its own and the live toolbar is the default one,
+/// which is what Reset Preferences On Quit leaves: it keeps the saved workspace settings but resets the toolbar. The
+/// toolbar the workspace was left with comes back, else its own.
+fn restore_own_toolbar(app: &mut PhotocraftApp) {
+    let id = app.workspaces.set.current.clone();
+    let Some(own) = own_toolbar(&id) else { return };
+    if app.session.prefs().toolbar != ToolbarCustomization::default() {
+        return;
+    }
+    let stored = app
+        .session
+        .prefs()
+        .workspace_extras
+        .get(&id)
+        .and_then(|extras| extras.get(TOOLBAR_KEY))
+        .and_then(|value| serde_json::from_value::<ToolbarCustomization>(value.clone()).ok());
+    app.session.prefs.edit(|p| p.toolbar = stored.unwrap_or(own));
 }
 
 /// The options bar's place workspace `id` keeps; docked at the top when it keeps none or one that does not read.
@@ -320,6 +383,7 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
         return false;
     }
     let mut extras = std::collections::BTreeMap::new();
+    let mut renamed: Vec<(String, String)> = Vec::new();
     for (name, entry) in &prefs.workspaces {
         // The old entry's layout loads through the dock's own one-time move, into the live workspace and out again.
         let live = app.ui.docking.clone();
@@ -327,15 +391,25 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
         let layout = std::mem::replace(&mut app.ui.docking, live);
         let has = |key: &str| entry.get(key).is_some();
         let keeps = WorkspaceKeeps::new(has("shortcuts"), has("menus"), has("toolbar"));
-        let Ok(id) = set.save(name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
+        // A name a built-in has taken since is saved under a free one; the current workspace's name still finds it.
+        let saved_name = if builtin_name(set, name) { free_saved_name(set, name.trim(), "") } else { name.clone() };
+        let Ok(id) = set.save(&saved_name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
+        if saved_name != *name {
+            renamed.push((name.clone(), id.clone()));
+        }
         let captured: Map<String, Value> = EXTRAS.iter().filter_map(|key| entry.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
         if !captured.is_empty() {
             extras.insert(id, Value::Object(captured));
         }
     }
     set.locked = prefs.workspace_locked;
-    set.current =
-        current.and_then(|name| set.builtin.iter().chain(&set.saved).find(|w| w.name == name).map(|w| w.id.clone())).unwrap_or_else(|| ESSENTIALS.to_owned());
+    // A name an entry was renamed from can only have been that entry's: no built-in had it when it was saved.
+    set.current = current
+        .and_then(|name| {
+            let moved = renamed.iter().find(|(old, _)| *old == name).map(|(_, id)| id.clone());
+            moved.or_else(|| set.builtin.iter().chain(&set.saved).find(|w| w.name == name).map(|w| w.id.clone()))
+        })
+        .unwrap_or_else(|| ESSENTIALS.to_owned());
     app.session.prefs.edit(|p| {
         p.workspace_extras.extend(extras);
         p.workspaces.clear();
