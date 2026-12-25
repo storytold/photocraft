@@ -104,6 +104,10 @@ fn edits_of_a_finished_path_have_the_measured_names() {
     assert_eq!(added(&mut app, |a| click(a, ANCHORS[1])), ["Drag Anchor Point"]);
     assert_eq!(work(&app), before, "a click moves and solves nothing");
     assert_eq!(added(&mut app, |a| drag(a, ANCHORS[1], [250.0, 100.0], Modifiers::NONE)), ["Drag Anchor Point"]);
+    // Past the double-click time: the drag's press is not the first of the next two clicks.
+    for _ in 0..60 {
+        testing::frame(&mut app);
+    }
     assert_eq!(added(&mut app, |a| testing::double_click(a, [250.0, 100.0], Modifiers::NONE)), ["Drag Anchor Point", "Toggle Corner Point"]);
 }
 
