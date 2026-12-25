@@ -79,15 +79,19 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(id) => slot.open_document().and_then(|_| app.session.documents().iter().find(|d| d.doc.id == id).map(|st| &**st)),
         None => app.session.active(),
     };
+    // Only where the source is: the layer is named when the document has more than one (#27621).
     let source_line = match (slot.source, source_doc) {
-        (Some(_), None) => tl!("Source: document closed").to_string(),
-        (Some(_), Some(d)) => match slot.layer.and_then(|l| d.doc.layer(photocraft_doc::LayerId(l))) {
-            Some(l) => format!("Source: {} : {}", d.doc.name, l.name),
+        (None, _) => None,
+        (Some(_), None) => Some(tl!("Source: document closed").to_string()),
+        (Some(_), Some(d)) => Some(match slot.layer.and_then(|l| d.doc.layer(photocraft_doc::LayerId(l))) {
+            Some(l) if d.doc.layer_count() == 1 && !l.is_group() => d.doc.name.clone(),
+            Some(l) => format!("{} : {}", d.doc.name, l.name),
             None => "Source: set".to_string(),
-        },
-        _ => crate::i18n::fmt(tl!("Source: not set ({key}-click with Clone Stamp)"), &[("key", &crate::shortcuts::pretty("Alt"))]),
+        }),
     };
-    Text::new(source_line).show(ui);
+    if let Some(line) = source_line {
+        Text::new(line).show(ui);
+    }
 
     let mut set: Option<(Value, Option<GestureId>)> = None;
     // X/Y show the pairing at the last hover point (or the last committed one), in document pixels;
