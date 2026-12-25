@@ -170,7 +170,7 @@ fn print_stops(stops: &mut [(f32, Color)], before: Option<&Fill>, space: &Arc<Cm
     for (t, c) in stops {
         let rgb = c.to_rgb();
         // The stop at the same location, else the closest colour: two stops can differ by less than a level.
-        let kept = held.iter().filter(|h| same_level(h.1, rgb)).min_by(|a, b| {
+        let kept = held.iter().filter(|h| sent_back(h.1, rgb)).min_by(|a, b| {
             let rank = |h: &(f32, [f32; 3])| (h.0 != *t, h.1.iter().zip(rgb).map(|(a, b)| (a - b).abs()).sum::<f32>());
             let (a, b) = (rank(a), rank(b));
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
@@ -180,9 +180,11 @@ fn print_stops(stops: &mut [(f32, Color)], before: Option<&Fill>, space: &Arc<Cm
     }
 }
 
-/// Whether two colours are the same in the 8-bit levels the editors show and send back.
-fn same_level(a: [f32; 3], b: [f32; 3]) -> bool {
-    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 0.51 / 255.0)
+/// Whether `sent` is the colour `held` as an edit sends it back: unchanged, or in the 8-bit levels the
+/// editors show. Any other colour is a new one, however close.
+fn sent_back(held: [f32; 3], sent: [f32; 3]) -> bool {
+    let same = |held: [f32; 3]| held.iter().zip(sent).all(|(a, b)| (a - b).abs() <= 1e-5);
+    same(held) || same(held.map(|v| (v * 255.0).round() / 255.0))
 }
 
 /// The just noticeable difference between two Lab colours.

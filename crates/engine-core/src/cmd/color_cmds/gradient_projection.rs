@@ -1,6 +1,6 @@
 //! Bounded render-only gradient projection, with Mode's complete Fill-cache equality.
 
-use super::{Color, ColorMode, Fill, Result, Separation, Transform, convert_color, convert_gradient_source};
+use super::{Color, ColorMode, Fill, Result, Separation, Transform, convert_color, convert_gradient_source, convert_plain_stops};
 use photocraft_doc::effects::GradientInterpolation;
 use photocraft_io::gradient_bake::{PreparedInterpolation, try_prepare_interpolation};
 
@@ -98,7 +98,7 @@ fn project_stops(
         }
         Some(retained)
     } else {
-        converted.iter_mut().for_each(|s| convert(&mut s.1));
+        convert_plain_stops(&mut converted, from, separation.as_ref(), &mut convert);
         None
     };
     Ok(ProjectedStops { stops: converted, retained })

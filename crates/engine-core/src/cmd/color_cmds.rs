@@ -1308,7 +1308,7 @@ fn convert_gradient(
     cc: &mut dyn FnMut(&mut Color),
 ) {
     let Some(source) = source else {
-        stops.iter_mut().for_each(|s| cc(&mut s.1));
+        convert_plain_stops(stops, from, separation, cc);
         return;
     };
     let baked = photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity);
@@ -1318,6 +1318,15 @@ fn convert_gradient(
     } else {
         stops.iter_mut().for_each(|s| cc(&mut s.1));
     }
+}
+
+/// Converts the stops of a gradient that keeps no other. Leaving a CMYK document they can be RGB (a fill
+/// layer at Smoothness 0, #28532): `separation` brings those into its inks first, as the compositor does.
+fn convert_plain_stops(stops: &mut [(f32, Color)], from: ColorMode, separation: Option<&Separation>, cc: &mut dyn FnMut(&mut Color)) {
+    if let Some(Separation(space)) = separation {
+        with_cmyk_space(space.as_ref(), || stops.iter_mut().filter(|s| s.1.mode != from).for_each(|s| s.1 = s.1.in_mode(from)));
+    }
+    stops.iter_mut().for_each(|s| cc(&mut s.1));
 }
 
 /// The retained-source conversion order shared by Mode and bounded native brush projection.

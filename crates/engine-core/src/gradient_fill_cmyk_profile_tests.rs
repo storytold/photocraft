@@ -163,6 +163,24 @@ fn a_mode_change_converts_the_kept_gradient() {
     }
 }
 
+/// So does a fill that keeps no gradient, as Layer > New Fill Layer makes it (#28532).
+#[test]
+fn a_mode_change_converts_a_fill_without_a_kept_gradient() {
+    let mut s = session("cmyk", 16, fogra39());
+    let made = s.execute("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "angle": 0, "dither": false})).unwrap();
+    let id = LayerId(made["layer"].as_u64().unwrap());
+    let Fill::Gradient { stops, interpolation: None, .. } = fill(doc(&s), id) else { panic!("a gradient is kept") };
+    let space = CmykSpace::for_profile(fogra39().as_ref());
+    let inks = with_cmyk_space(space.as_ref(), || stops[0].1.in_mode(ColorMode::Cmyk));
+    let mut d = doc(&s).clone();
+    d.layers.push(Layer::new("Inks", LayerContent::Fill(Fill::Solid(inks))));
+    crate::color_cmds::convert_document(&mut d, Builtin::SGray.profile(), craft_cms::Intent::RelativeColorimetric, true).unwrap();
+    let Fill::Gradient { stops, .. } = fill(&d, id) else { panic!("not a gradient") };
+    assert!(stops.iter().all(|(_, c)| c.mode == ColorMode::Grayscale), "{stops:?}");
+    let LayerContent::Fill(Fill::Solid(solid)) = &d.layers.last().unwrap().content else { panic!("not a solid fill") };
+    assert!(far(&stops[0].1.to_rgb(), &solid.to_rgb()) < 0.005, "{:?}, the same inks {solid:?}", stops[0]);
+}
+
 /// Gradients whose stops were stored through the built-in conversion (Classic, and every method in a
 /// document that got its profile later) are found baked when the document leaves CMYK (#28530).
 #[test]
@@ -261,6 +279,9 @@ fn nearly_equal_stops_are_not_merged() {
     s.execute(STOP, json!({"layer": id.0, "action": "add", "location": 0.5, "color": "#00c800"})).unwrap();
     let three = kept(&s);
     assert_eq!([three[0], three[2]], [first[0], first[1]]);
+    // A colour given that close to the one it replaces is an edit too.
+    s.execute(STOP, json!({"layer": id.0, "action": "color", "index": 0, "color": [0.4015, 0.4015, 0.4015, 1]})).unwrap();
+    assert_ne!(kept(&s)[0].1, first[0].1);
 }
 
 /// A ramp stored before the document had a profile stays in its inks until a colour or the method changes.
