@@ -318,8 +318,8 @@ pub fn magic_wand(px: &[[f32; 4]], area: Rect, seed: (i32, i32), tolerance: f32,
 /// 249 and 123 gives 110; a straight fade to zero at 216 levels gives all three.
 const FRINGE_LEVELS: f32 = 216.0;
 
-/// Coverage (0–255) of an anti-aliased fringe pixel: a neighbour of the region whose most
-/// different colour channel is `over` levels past the tolerance, and `alpha` (0–255) the lower
+/// Coverage (0–255) of an anti-aliased fringe pixel: a neighbour of the region whose colour
+/// distance is `over` levels past the tolerance, and `alpha` (0–255) the lower
 /// of its and the clicked pixel's opacity. Photoshop keeps the region itself fully selected and
 /// softens only the pixels just outside it, fading with the distance past the tolerance; a
 /// neighbour without colour (transparent, next to a shape on its own layer) gets none.
@@ -607,6 +607,9 @@ pub enum ColorDistance {
     /// halved pair within `⌊T / 2⌋` (#17739). Only opaque colours were measured, so a partly
     /// transparent seed or pixel uses [`Self::LargestChannel`].
     HalvedPairs,
+    /// [`Self::HalvedPairs`] for partly transparent colours too, as measured for the Magic Wand
+    /// (#33313). A fully transparent seed or pixel uses [`Self::LargestChannel`].
+    HalvedPairsVisible,
 }
 
 impl ColorDistance {
@@ -617,15 +620,17 @@ impl ColorDistance {
     fn rgb_levels(self, p: [i32; 4], seed: [i32; 4]) -> i32 {
         let d = [0, 1, 2].map(|c| p[c].saturating_sub(seed[c]));
         let largest = d.iter().fold(0, |m, v| m.max(v.saturating_abs()));
+        let opaque = p[3] == 255 && seed[3] == 255;
+        let visible = p[3] > 0 && seed[3] > 0;
         match self {
-            Self::Spread if p[3] == 255 && seed[3] == 255 => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
-            Self::HalvedPairs if p[3] == 255 && seed[3] == 255 => {
+            Self::Spread if opaque => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
+            Self::HalvedPairs | Self::HalvedPairsVisible if opaque || (self == Self::HalvedPairsVisible && visible) => {
                 // Halves round towards minus infinity, as in the reference.
                 let half = |c: [i32; 4], i: usize, j: usize| c[i].saturating_sub(c[j]).div_euclid(2);
                 let pairs = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (half(p, i, j) - half(seed, i, j)).abs());
                 largest.max(2 * pairs.into_iter().max().unwrap_or(0))
             }
-            Self::LargestChannel | Self::Spread | Self::HalvedPairs => largest,
+            Self::LargestChannel | Self::Spread | Self::HalvedPairs | Self::HalvedPairsVisible => largest,
         }
     }
 }
@@ -1021,7 +1026,7 @@ impl WandMatch<'_> {
 }
 
 /// [`wand_region`] over any [`WandPixels`] with the Tolerance bound chosen: RGBA with
-/// [`WandBound::AtMost`] is [`wand_region`] itself, unless opacity is ignored
+/// [`WandBound::AtMost`] and [`ColorDistance::LargestChannel`] is [`wand_region`] itself, unless opacity is ignored
 /// ([`WandMatch::any_opacity`]); [`WandBound::Below`] is how the Magic Wand
 /// measures a document's own colour channels (#11785). `None` when the seed is outside the area
 /// or the picture is not something the wand can compare.
