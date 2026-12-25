@@ -265,6 +265,38 @@ fn it_waits_for_an_open_edit() {
     assert!(!on(h.state()) && h.state().distort.perspective.is_some(), "the warp stays open");
 }
 
+/// A job started before could change the compared document once it ends.
+#[test]
+fn it_waits_for_a_background_job_on_the_document() {
+    let mut h = harness();
+    let (finish, wait) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &photocraft_engine::jobs::JobCtx| {
+        let _ = wait.recv();
+        Ok(())
+    };
+    let started = h.state_mut().session.start_job("test.slow", json!({}), "Slow Filter", true, work, |_, ()| Ok(json!(null))).unwrap();
+    let photocraft_engine::jobs::Started::Job(job) = started else { panic!("ran inline") };
+    assert!(!enabled(&h, COMMAND));
+    assert!(invoke(&mut h, COMMAND, json!({"on": true})).is_err() && !on(h.state()));
+    drop(finish);
+    h.state_mut().session.wait_job(job).unwrap();
+    assert!(enabled(&h, COMMAND));
+}
+
+#[test]
+fn a_selected_tool_preset_keeps_its_highlight() {
+    let mut h = harness();
+    h.state_mut().run("tool.presets.new", json!({"name": "Mine", "tool": Tool::Brush.id(), "options": {}})).unwrap();
+    crate::preset_panels::select_tool_preset(h.state_mut(), "Mine");
+    let key = crate::panels::preset_browser::TOOL_PRESETS.id;
+    h.state_mut().ui.presets_ui.selected.insert(key.to_owned(), "Mine".to_owned());
+    for _ in 0..2 {
+        invoke(&mut h, COMMAND, json!({})).unwrap();
+        assert!(h.state().ui.presets_ui.selected.contains_key(key), "comparing: {}", on(h.state()));
+    }
+    assert!(!on(h.state()));
+}
+
 #[test]
 fn picking_hand_again_does_not_bring_it_back() {
     let mut h = compared();
