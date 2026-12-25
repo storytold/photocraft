@@ -117,7 +117,14 @@ impl InkTone {
     /// touched. A 32-bit sample it left alone goes back as it was stored: turning it over twice can move it by a
     /// rounding step.
     pub fn store(&self, to: &mut Surface, area: Rect) -> Result<()> {
-        let coords: std::collections::BTreeSet<_> = self.painted.tiles().chain(self.before.tiles()).map(|(c, _)| *c).collect();
+        // Only tiles of `area`: its own tiles when it holds fewer than the channel stores, else the stored ones it reaches,
+        // so the cost of a push follows the smaller of the two.
+        let stored = self.painted.tile_count() + self.before.tile_count();
+        let coords: std::collections::BTreeSet<_> = if area.tile_count() <= stored as u64 {
+            area.tiles().collect()
+        } else {
+            self.painted.tiles().chain(self.before.tiles()).map(|(c, _)| *c).filter(|c| !c.rect().intersect(&area).is_empty()).collect()
+        };
         let mut turned = TurnedTiles::default();
         for c in coords {
             let r = c.rect().intersect(&area);

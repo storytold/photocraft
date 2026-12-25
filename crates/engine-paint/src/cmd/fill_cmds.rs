@@ -495,13 +495,22 @@ fn ink_fill(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel
     }
 }
 
-/// Blends `src` over the tone of an ink channel, one tile at a time.
+/// Blends `src` over the tone of an ink channel, one tile at a time. A sample the blend left alone (outside the
+/// selection, zero coverage or opacity) goes back as it was stored: turning a 32-bit value over twice can move it by a
+/// rounding step.
 fn fill_tone(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel: Option<&photocraft_raster::Surface>, blend: Blend) -> Result<()> {
+    const WHY: &str = "filling a Multichannel channel";
     for tc in area.tiles() {
         let r = tc.rect().intersect(&area);
+        let ink = crate::allocation::read_region(surf, r, WHY)?;
         invert(surf, r)?;
+        let tone = crate::allocation::read_region(surf, r, WHY)?;
         blend_into(surf, r, src, sel, blend)?;
-        invert(surf, r)?;
+        let mut now = crate::allocation::read_region(surf, r, WHY)?;
+        for ((now, tone), ink) in now.iter_mut().zip(&tone).zip(&ink) {
+            *now = if *now == *tone { *ink } else { 1.0 - *now };
+        }
+        surf.try_write_region(r, &now)?;
     }
     Ok(())
 }
