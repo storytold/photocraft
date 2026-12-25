@@ -65,6 +65,9 @@ enum GesturePick {
     Selected,
 }
 
+/// A document (its id) and the canvas that shows it.
+type ShownOn = (u64, CanvasHost);
+
 /// Every canvas family's state between passes. `run` takes it out of the app for a pass (`std::mem::take`), so a family
 /// reads its own state through the tool it is given, and readers outside a pass read the fields through the app.
 // PLAN: each family module's `tool(scope, state, host)` / `drain(app, state, response)` path and state type follow cw.P1's
@@ -121,7 +124,7 @@ pub(crate) struct CanvasTools {
     gesture_on: Option<(u64, CanvasHost)>,
     /// The document and canvas of the selected Hand's last press: every canvas runs the one Hand, and only this one
     /// takes the glide of its flick (#32983).
-    hand_on: Option<(u64, CanvasHost)>,
+    hand_on: Option<ShownOn>,
     /// The painting stroke being drawn, by where it began, and whether its press came from automation (injected
     /// input) rather than the person's pointer; `None` while no stroke is drawn. While the person holds a stroke, the
     /// control channel refuses what would change the document or drive the pointer (#17589).
@@ -505,7 +508,7 @@ struct Preflight<'a, 'x> {
     warp_nudge: Option<&'a Cell<Option<Vec2>>>,
     /// Set while the selected Hand runs the pass: where its last press was (`CanvasTools::hand_on`), and this canvas
     /// with the document it shows.
-    hand: Option<(&'a mut Option<(u64, CanvasHost)>, (u64, CanvasHost))>,
+    hand: Option<(&'a mut Option<ShownOn>, ShownOn)>,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
