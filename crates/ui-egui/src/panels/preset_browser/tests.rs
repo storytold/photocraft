@@ -216,11 +216,12 @@ fn each_panel_uses_a_preset_its_own_way() {
         .find(|p| crate::canvas::document_display::doc_point_at(&app, *p).is_some_and(|doc| !bounds.contains(doc.x.floor() as i32, doc.y.floor() as i32)))
         .expect("the canvas shows pasteboard around the small document");
     assert_eq!(panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), pasteboard, none)), None);
-    // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side.
+    // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side, as one
+    // "Make Shape from Path" step (#31961).
     let drop = canvas_drop_rect(&app).center();
     let c = craft::behavior::kurbo::Point::new(32.0, 24.0);
     let side = (48.0_f64 * 0.3).max(8.0);
-    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side]});
+    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side], "historyName": "Make Shape from Path"});
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
 }
 

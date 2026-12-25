@@ -1236,6 +1236,10 @@ fn shape_place(app: &PhotocraftApp, key: &str, at: Option<Pos2>) -> Value {
         let side = (d.doc.size.width.min(d.doc.size.height) as f64 * 0.3).max(8.0);
         params["rect"] = json!([c.x - side / 2.0, c.y - side / 2.0, side, side]);
     }
+    // A drop onto the canvas is the reference's one "Make Shape from Path" step (#31961).
+    if at.is_some() {
+        params["historyName"] = json!("Make Shape from Path");
+    }
     params
 }
 
@@ -3093,6 +3097,9 @@ mod tests;
 #[cfg(test)]
 #[path = "preset_browser/custom_shape_duplicate_tests.rs"]
 mod custom_shape_duplicate_tests;
+#[cfg(test)]
+#[path = "shapes_drop_history_tests.rs"]
+mod shapes_drop_history_tests;
 
 #[cfg(test)]
 #[path = "shape_picker_groups_tests.rs"]
