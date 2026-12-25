@@ -78,17 +78,20 @@ impl ProxyBase {
         if tone.is_identity() || rest.is_identity() {
             return develop(input, p, self.float);
         }
-        let mut kept = self.toned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let px = match kept.as_ref().filter(|t| t.key == key && t.settings == tone) {
-            Some(t) => t.px.clone(),
+        // Locked only to look up and to store, never while developing: a develop on the UI thread must not wait
+        // behind a background one, and a job waiting for the lock cannot ask `stop`. Jobs that miss together
+        // each develop, and the last one stores.
+        let lock = || self.toned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = lock().as_ref().filter(|t| t.key == key && t.settings == tone).map(|t| t.px.clone());
+        let px = match kept {
+            Some(px) => px,
             None => {
                 // As a float develop: only the last stage clips to 0..1.
                 let px = Arc::new(develop(input, &tone, true)?);
-                *kept = Some(Toned { key, settings: tone, px: px.clone() });
+                *lock() = Some(Toned { key, settings: tone, px: px.clone() });
                 px
             }
         };
-        drop(kept);
         develop(&px, &rest, self.float)
     }
 
