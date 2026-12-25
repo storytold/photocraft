@@ -2,8 +2,10 @@
 //!
 //! The engine doesn't know the shell's options-bar fields, so a preset's `options` are opaque
 //! JSON that the frontend writes and reads back (the desktop shell stores its `ToolOptions` under
-//! `"toolOptions"`). Two keys the engine understands itself: `"brush"` (brush settings, applied
-//! to the session brush like `tools.setBrush`) and `"foreground"` (Include Color).
+//! `"toolOptions"`). Three keys the engine understands itself: `"brush"` (brush settings, applied
+//! to the session brush like `tools.setBrush`), `"foreground"` (Include Color) and, in presets of the
+//! Gradient tool, `"gradient"` (the tool's gradient itself, so deleting it from the Gradients panel
+//! leaves the preset whole).
 //!
 //! The Crop tool's options-bar presets (New / Delete Crop Preset…) are tool presets of the
 //! `"crop"` tool, as in Photoshop, so they also show in the Tool Presets panel.
@@ -16,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use super::gradients::{GradientPreset, StopColor};
 use super::{Group, Named, always, bad, edit_groups, req_str, str_param};
 use crate::commands::CommandSpec;
 use crate::{Result, Session};
@@ -487,6 +490,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     if options.get("brush").is_none() && brushy.contains(&norm(&tool).as_str()) {
         options["brush"] = serde_json::to_value(&*s.tools.brush).unwrap_or(Value::Null);
     }
+    if options.get("gradient").is_none() && is_gradient_tool(&tool) {
+        options["gradient"] = serde_json::to_value(&s.presets().gradient).unwrap_or(Value::Null);
+    }
     if p.get("includeColor").and_then(Value::as_bool).unwrap_or(false) {
         let f = s.tools.foreground;
         options["foreground"] = json!(f);
@@ -514,6 +520,27 @@ fn is_stored_color(value: &Value) -> bool {
     value.as_array().is_some_and(|channels| matches!(channels.len(), 3 | 4) && channels.iter().all(Value::is_number))
 }
 
+fn is_gradient_tool(tool: &str) -> bool {
+    norm(tool) == "gradient"
+}
+
+/// The gradient a Gradient tool preset stores; `None` for other tools' presets and for one saved without a gradient.
+fn stored_gradient(t: &ToolPreset, cmd: &str) -> Result<Option<GradientPreset>> {
+    let Some(value) = t.options.get("gradient").filter(|v| !v.is_null() && is_gradient_tool(&t.tool)) else { return Ok(None) };
+    let damaged = || bad(cmd, format!("tool preset \"{}\": its `gradient` is damaged", t.name));
+    let gradient = GradientPreset::deserialize(value).map_err(|_| damaged())?;
+    // Channels are 0..1, give or take a rounding error: a 0..255 colour would paint as a flat, clipped band.
+    let sound_color = |c: &StopColor| match c {
+        StopColor::Rgb(rgb) => rgb.iter().all(|v| (-0.001..=1.001).contains(v)),
+        StopColor::Foreground | StopColor::Background => true,
+    };
+    let sound = gradient.stops.len() >= 2
+        && gradient.stops.iter().all(|(at, color)| at.is_finite() && sound_color(color))
+        && gradient.opacity.iter().all(|(at, opacity)| at.is_finite() && opacity.is_finite())
+        && gradient.color_midpoints.iter().chain(&gradient.opacity_midpoints).all(|v| v.is_finite());
+    if sound { Ok(Some(gradient)) } else { Err(damaged()) }
+}
+
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
     let name = preset_key(p, CMD)?;
@@ -539,6 +566,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
         }
     };
+    let gradient = stored_gradient(&t, CMD)?;
     // The desktop shell can hand over the destination tool's typed brush and apply the
     // preset brush after switching tools. Headless callers have no shell, so a deferred
     // request without that handoff still applies the brush here.
@@ -574,6 +602,11 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.model_roles[0] = None;
     }
     s.tools.foreground = foreground;
+    // The tool's gradient alone: the active layer, even a gradient fill, stays as it is.
+    if let Some(gradient) = gradient.filter(|g| *g != s.presets().gradient) {
+        s.presets_mut().gradient = gradient;
+        presets_changed(s);
+    }
     Ok(json!({"name": t.name, "tool": t.tool, "options": t.options}))
 }
 
@@ -623,12 +656,30 @@ fn preset_key<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
     }
 }
 
-fn rename_index(presets: &[ToolPreset], from: &str, to: &str, cmd: &str) -> Result<usize> {
-    let at = presets.iter().position(|preset| preset.name == from).ok_or_else(|| bad(cmd, format!("no preset \"{from}\"")))?;
-    if presets.iter().enumerate().any(|(other, preset)| other != at && preset.name == to) {
-        return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
+/// Names the tool preset at `at` `name`, unless another preset has that name.
+fn rename_at(s: &mut Session, at: usize, name: &str, cmd: &str) -> Result<()> {
+    if s.presets().tool_presets.iter().enumerate().any(|(other, preset)| other != at && preset.name == name) {
+        return Err(bad(cmd, format!("a preset named \"{name}\" already exists")));
     }
-    Ok(at)
+    let st = &mut **s.presets_mut();
+    let Some(preset) = st.tool_presets.get_mut(at) else { return Err(bad(cmd, format!("no preset {at}"))) };
+    let renamed = preset.name != name;
+    preset.name = name.to_owned();
+    if st.tool_presets_sorted {
+        sort(&mut st.tool_presets);
+    } else if renamed {
+        // Only the renamed preset moves: other tools and the neighbours keep their manual order.
+        let tool = norm(&preset.tool);
+        let key = sort_key(preset);
+        let different = |p: &ToolPreset| norm(&p.tool) != tool;
+        let start = st.tool_presets[..at].iter().rposition(different).map_or(0, |i| i + 1);
+        let end = st.tool_presets[at..].iter().position(different).map_or(st.tool_presets.len(), |i| at + i);
+        let preset = st.tool_presets.remove(at);
+        let to = st.tool_presets[start..end - 1].iter().position(|p| sort_key(p) > key).map_or(end - 1, |i| start + i);
+        st.tool_presets.insert(to, preset);
+    }
+    presets_changed(s);
+    Ok(())
 }
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
@@ -649,14 +700,8 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         if str_param(p, "group").is_some() {
             return Err(bad(CMD, format!("no preset \"{from}\"")));
         }
-        let at = rename_index(&s.presets().tool_presets, from, &name, CMD)?;
-        let st = &mut **s.presets_mut();
-        let Some(preset) = st.tool_presets.get_mut(at) else { return Err(bad(CMD, "the tool preset no longer exists")) };
-        preset.name = name.clone();
-        if st.tool_presets_sorted {
-            sort(&mut st.tool_presets);
-        }
-        presets_changed(s);
+        let at = s.presets().tool_presets.iter().position(|t| t.name == from).ok_or_else(|| bad(CMD, format!("no preset \"{from}\"")))?;
+        rename_at(s, at, &name, CMD)?;
         return Ok(json!({"name": name}));
     }
     // The shared scalar-name parser rejects empty names. Its array delete already addresses exact names, including empty.
@@ -675,6 +720,34 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     presets_changed(s);
     Ok(r)
+}
+
+/// Preset Manager: renames the tool preset at `at` as the Tool Presets panel does (`tool.presets.edit`), but by its
+/// row: a loaded set can hold a name twice.
+pub(crate) fn manager_rename(s: &mut Session, at: usize, name: &str, cmd: &str) -> Result<()> {
+    let name = cut_name(name, cmd)?;
+    rename_at(s, at, &name, cmd)
+}
+
+/// Preset Manager: deletes the tool preset at `at`, by its row as [`manager_rename`] does.
+pub(crate) fn manager_delete(s: &mut Session, at: usize, cmd: &str) -> Result<()> {
+    if at >= s.presets().tool_presets.len() {
+        return Err(bad(cmd, format!("no preset {at}")));
+    }
+    s.presets_mut().tool_presets.remove(at);
+    presets_changed(s);
+    Ok(())
+}
+
+/// Preset Manager: moves the tool preset at `at` to `to`.
+pub(crate) fn manager_move(s: &mut Session, at: usize, to: usize, cmd: &str) -> Result<()> {
+    // With Sort by Tool on the list is kept in tool order: a move would be undone by the next rename, delete or load.
+    if s.presets().tool_presets_sorted {
+        return Err(bad(cmd, "turn off Sort by Tool before moving a tool preset"));
+    }
+    crate::move_item(&mut s.presets_mut().tool_presets, at, to).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
+    presets_changed(s);
+    Ok(())
 }
 
 /// The tools whose presets Convert All turns into brush presets: the ones measured in the
@@ -817,8 +890,12 @@ fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) 
         Some(_) => return Err(bad(cmd, format!("tool preset \"{}\": `foreground` must be [r, g, b] or [r, g, b, a] numbers", t.name))),
     };
     let sets = |keys: &[&str]| patch.is_some_and(|p| keys.iter().any(|k| p.get(k).is_some()));
-    let captures =
-        photocraft_paint::PresetCaptures { size: sets(&["size"]), tool_settings: sets(&["mode", "opacity", "flow", "pressureSize", "pressureOpacity"]), color };
+    let captures = photocraft_paint::PresetCaptures {
+        size: sets(&["size"]),
+        tool_settings: sets(&["mode", "opacity", "flow", "pressureSize", "pressureOpacity"]),
+        color,
+        pattern: None,
+    };
     Ok(photocraft_paint::BrushPreset { name, brush, builtin: false, group: group.to_string(), folder: Vec::new(), captures })
 }
 
@@ -945,7 +1022,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Tool Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools),"includeColor":bool=false}"##,
+            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools, "gradient" to the current gradient for the gradient tool),"includeColor":bool=false}"##,
             enabled: always,
             run: new_preset,
             journal: true,
@@ -955,7 +1032,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
+            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} (applies "brush", "foreground" and a gradient preset's "gradient"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
             enabled: always,
             run: select,
             journal: true,
@@ -1066,3 +1143,7 @@ mod tool_presets_convert_all_confirm_tests;
 #[cfg(test)]
 #[path = "tool_preset_sets_tests.rs"]
 mod tool_preset_sets_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_gradient_tests.rs"]
+mod tool_presets_gradient_tests;
