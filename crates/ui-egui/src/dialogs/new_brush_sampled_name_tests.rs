@@ -91,3 +91,24 @@ fn a_tip_without_a_name_keeps_it_after_the_preset_it_came_with_is_deleted() {
         assert_eq!(suggestion(&mut h, json!({"preset": format!("{original} 1")})), format!("{original} 2"));
     }
 }
+
+#[test]
+fn an_update_right_after_the_save_keeps_the_tip_name() {
+    let tip = photocraft_paint::GrayTile::from_fn(8, 8, |x, _| if x < 4 { 1.0 } else { 0.0 });
+    let mut h = harness();
+    std::sync::Arc::make_mut(&mut *h.state_mut().session.tools.presets).push(photocraft_paint::BrushPreset {
+        name: "Dune Grass".into(),
+        brush: photocraft_paint::BrushSettings { tip: photocraft_paint::TipShape::Sampled(tip).into(), size: 40.0, ..Default::default() },
+        builtin: false,
+        group: String::new(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    });
+    assert_eq!(suggestion(&mut h, json!({"preset": "Dune Grass"})), "Dune Grass 1");
+    close(&mut h, "OK");
+    // The Brush Settings panel's Update sends the whole brush it shows.
+    let shown = serde_json::to_value(&*h.state().session.tools.brush).unwrap();
+    h.state_mut().run("brush.presets.update", json!({"brush": shown})).unwrap();
+    h.state_mut().run("brush.presets.delete", json!({"name": "Dune Grass"})).unwrap();
+    assert_eq!(suggestion(&mut h, json!({"preset": "Dune Grass 1"})), "Dune Grass 2");
+}
