@@ -7,7 +7,7 @@
 
 use craft::behavior::geometry::quad::BoxAllow;
 use craft::behavior::kurbo::{Point, Rect};
-use craft::draw::ui::transform::{ApplyBy, TransformOverlay, TransformSession};
+use craft::draw::ui::transform::{ApplyBy, TransformOverlay, TransformPreset, TransformSession};
 use craft::imaging::ui::selection::{PointMap, SelectionOverlay};
 
 use crate::PhotocraftApp;
@@ -100,13 +100,26 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
     }
 }
 
+/// The box, while what it was made for is unchanged: the tool, the document and its edits.
+pub(crate) fn current(app: &PhotocraftApp) -> Option<&CamTransform> {
+    app.ui.cam_transform.as_ref().filter(|t| {
+        app.ui.tool == Tool::ContentAwareMove
+            && app.session.active().is_some_and(|st| st.doc.id.0 == t.document && st.revision == t.revision && st.doc.selection.is_some())
+    })
+}
+
 /// Drop the box when what it was made for changed: another tool, document or edit.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) {
-    let Some(t) = &app.ui.cam_transform else { return };
-    let valid = app.ui.tool == Tool::ContentAwareMove
-        && app.session.active().is_some_and(|st| st.doc.id.0 == t.document && st.revision == t.revision && st.doc.selection.is_some());
-    if !valid {
+    if active(app) && current(app).is_none() {
         cancel(app);
+    }
+}
+
+/// Turns or flips the box, as the contextual task bar's buttons do. A flip mirrors it as it lies on screen.
+pub(crate) fn apply_preset(app: &mut PhotocraftApp, preset: TransformPreset) {
+    if let Some(t) = app.ui.cam_transform.as_mut() {
+        let preset = crate::transform_tool::on_screen(preset, t.session.state());
+        t.session.apply_grouped_preset(preset);
     }
 }
 

@@ -68,6 +68,8 @@ pub enum TaskBarContext {
     None,
     /// Free Transform's bar for one transform session.
     Transform { doc: u64, session: u64 },
+    /// The bar of the box Transform On Drop puts on a patch dropped `offset` away (#33101).
+    DroppedPatch { doc: u64, revision: u64, offset: [i32; 2] },
     /// The Crop tool's bar for one crop frame: `frame` counts the frames applied or discarded so far.
     Crop { doc: u64, frame: u64 },
     /// The Frame tool's bar for one frame layer.
