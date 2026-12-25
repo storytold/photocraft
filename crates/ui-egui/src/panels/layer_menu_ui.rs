@@ -122,6 +122,11 @@ pub(crate) fn plain_group(l: &Layer) -> bool {
     l.is_group() && l.artboard().is_none() && l.frame.is_none()
 }
 
+/// Whether a plain group has something to copy as CSS: it has children and is shown.
+pub(crate) fn group_copyable(l: &Layer) -> bool {
+    !l.children().is_none_or(<[Layer]>::is_empty) && l.visible
+}
+
 /// Whether the row menu is one of the group menus: the right-clicked plain group's own, or, with several layers
 /// selected (`multi`), the menu of a selection with a plain group in it (`selection_has_group`). A selection
 /// without a group keeps the layer menu (#17357 measured selections with a group only).
@@ -193,7 +198,7 @@ fn group_entries(l: &Layer) -> Vec<Entry> {
         v.push(None);
     }
     // The reference's Copy SVG follows; PhotoCraft has no Copy SVG command yet.
-    if !empty && !hidden {
+    if group_copyable(l) {
         v.push(Some((tl!("Copy CSS"), "layer.copyCSS")));
     }
     v

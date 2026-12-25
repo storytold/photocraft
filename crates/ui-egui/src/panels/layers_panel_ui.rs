@@ -172,7 +172,10 @@ impl<'a> LayerEntries<'a> {
                 FRAME_FROM_LAYERS => !group && !matches!(content, Content::Adjustment(_) | Content::Text(_) | Content::Shape(_)),
                 MASK_ALL_OBJECTS => matches!(content, Content::Raster(_) | Content::Smart(_) | Content::Adjustment(_)),
                 RASTERIZE_STYLE => !group,
-                photocraft_engine::layer_css_cmds::ID | photocraft_engine::layer_svg_cmds::ID => !matches!(content, Content::Adjustment(_)),
+                // An empty or hidden plain group has nothing to copy, as in its row menu.
+                photocraft_engine::layer_css_cmds::ID | photocraft_engine::layer_svg_cmds::ID => {
+                    !matches!(content, Content::Adjustment(_)) && (!group || crate::layer_menu_ui::group_copyable(layer))
+                }
                 // A fully locked layer keeps its place, its look and its kind, as in the row menu (#18482).
                 DELETE | BLENDING_OPTIONS | CONVERT_TO_SMART_OBJECT => !layer.locks.all,
                 _ => true,

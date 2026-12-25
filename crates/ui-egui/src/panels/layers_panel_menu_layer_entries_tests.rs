@@ -120,6 +120,23 @@ fn each_layer_kind_offers_what_was_measured_for_it() {
 }
 
 #[test]
+fn an_empty_or_hidden_group_offers_no_copy_css_or_svg() {
+    let mut app = app();
+    crate::layers_panel_nodes::painted_layer(&mut app, "Child");
+    app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
+    let shown_now = shown(&app);
+    assert!(shown_now.contains(&COPY_CSS) && shown_now.contains(&COPY_SVG), "group with a child: {shown_now:?}");
+
+    app.run("layer.hideLayers", json!({})).unwrap();
+    let hidden = shown(&app);
+    assert!(!hidden.contains(&COPY_CSS) && !hidden.contains(&COPY_SVG), "hidden group: {hidden:?}");
+
+    app.run("layer.new.group", json!({"name": "Empty"})).unwrap();
+    let empty = shown(&app);
+    assert!(!empty.contains(&COPY_CSS) && !empty.contains(&COPY_SVG), "empty group: {empty:?}");
+}
+
+#[test]
 fn several_layers_offer_what_acts_on_all_of_them() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = app();
