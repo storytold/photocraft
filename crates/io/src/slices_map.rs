@@ -104,28 +104,17 @@ pub fn export_resource(doc: &Document, layer_ids: &HashMap<LayerId, u32>) -> (Op
         })
         .collect();
     let taken: Vec<Rect> = doc.slices.list.iter().map(|s| s.rect).collect();
-    let mut used: std::collections::HashSet<u32> = doc.slices.list.iter().map(|s| s.id).collect();
-    // Keep the usual above-max numbering when possible; if stored ids include u32::MAX, use the
-    // first available id instead of wrapping or colliding with a reserved one.
-    let mut next_id = doc.slices.next_id().or(Some(1));
+    let used: std::collections::HashSet<u32> = doc.slices.list.iter().map(|s| s.id).collect();
+    // Visit each nonzero id at most once, continuing in the gaps below the stored maximum
+    // even when an auto slice itself gets the last high id.
+    let first = doc.slices.next_id().unwrap_or(1);
+    let mut available = (first..=u32::MAX).chain(1..first).filter(|id| !used.contains(id));
     let mut omitted_auto_slices = false;
     for r in slices::auto_slices(doc.bounds(), &taken) {
-        let Some(mut id) = next_id else {
+        let Some(id) = available.next() else {
             omitted_auto_slices = true;
             break;
         };
-        while used.contains(&id) {
-            let Some(next) = id.checked_add(1) else {
-                omitted_auto_slices = true;
-                break;
-            };
-            id = next;
-        }
-        if omitted_auto_slices {
-            break;
-        }
-        used.insert(id);
-        next_id = id.checked_add(1);
         records.push(SliceRecord { id, origin: 0, kind: 1, rect: [r.x0, r.y0, r.x1, r.y1], ..Default::default() });
     }
     let group_name = if doc.slices.group_name.is_empty() { slices::base_name(doc) } else { doc.slices.group_name.clone() };
@@ -175,6 +164,24 @@ mod tests {
         assert_eq!(back.slices.list, d.slices.list);
         assert!(unchanged(&back));
         assert_eq!(export_resource(&back, &ids), (None, None), "unchanged → keep the raw resource");
+    }
+
+    #[test]
+    fn auto_slice_ids_continue_after_assigning_the_last_high_id() {
+        let mut d = Document::new("site.psd", Size::new(120, 90), ColorMode::Rgb, SampleType::U8);
+        let taken = [Rect::new(10, 10, 20, 20), Rect::new(20, 10, 30, 20)];
+        for (rect, id) in taken.into_iter().zip([1, u32::MAX - 1]) {
+            d.slices.list.push(Slice { id, rect, ..Default::default() });
+        }
+        let (resource, warning) = export_resource(&d, &HashMap::new());
+        assert_eq!(warning, None);
+        let data = resource.flatten().unwrap();
+        let decoded = SlicesResource::from_bytes(&data).unwrap();
+        let ids: Vec<_> = decoded.slices.iter().map(|s| s.id).collect();
+        assert_eq!(ids, [1, u32::MAX - 1, u32::MAX, 2, 3, 4]);
+        let auto: Vec<_> = decoded.slices.iter().filter(|s| s.origin == 0).map(|s| s.rect).collect();
+        let expected: Vec<_> = slices::auto_slices(d.bounds(), &taken).iter().map(|r| [r.x0, r.y0, r.x1, r.y1]).collect();
+        assert_eq!(auto, expected);
     }
 
     #[test]
