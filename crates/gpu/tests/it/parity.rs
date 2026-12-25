@@ -61,10 +61,16 @@ pub(crate) fn on_one_device(cases: &[(&str, fn())]) {
     assert!(failed.is_empty(), "failed on the shared device: {failed:?}");
 }
 
+/// The device of the running [`on_one_device`] group, for a case that draws with another pass.
+pub(crate) fn shared_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    SHARED.with_borrow(|s| s.as_ref().map(|g| (g.device.clone(), g.queue.clone())))
+}
+
 /// The cases of [`on_one_device`], each under its own name.
 macro_rules! cases {
     ($($case:path),+ $(,)?) => { &[$((stringify!($case), $case as fn())),+] };
 }
+pub(crate) use cases;
 
 /// Simulated texture limit (pages and chunks of 256 px).
 const PAGED_LIMIT: u32 = 256;
@@ -171,7 +177,7 @@ pub(crate) fn gpu() -> Option<Gpu> {
     let lock = GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let required = std::env::var_os("WGPU_BACKEND").is_some();
     let instance = crate::instance();
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
+    let adapter = match pollster::block_on(instance.request_adapter(&crate::adapter_options())) {
         Ok(a) => a,
         Err(e) => {
             assert!(!required, "WGPU_BACKEND is set but has no adapter: {e}");

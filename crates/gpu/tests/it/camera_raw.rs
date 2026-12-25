@@ -8,6 +8,8 @@
 use photocraft_algo::camera_raw::{self as raw, CameraRaw, DevelopInputs, StoredVignetteStyle, Wheel};
 use photocraft_gpu::{CameraRawDevelop, DeviceHealth, Fault};
 
+use crate::parity::{cases, on_one_device, shared_device};
+
 /// The settings and the job inputs (scale, grain seed, encoding) of one develop; `CameraRaw` is `#[non_exhaustive]`, so
 /// cases are built by [`cr!`].
 #[derive(Clone, Debug, Default)]
@@ -74,17 +76,21 @@ struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     dev: CameraRawDevelop,
-    _lock: std::sync::MutexGuard<'static, ()>,
+    /// `None` for a case of [`on_one_device`], which holds the lock itself.
+    _lock: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 fn gpu() -> Option<Gpu> {
+    if let Some((device, queue)) = shared_device() {
+        // Its own pass, so no source, plan or image of another case; the device keeps the compiled shaders.
+        let dev = CameraRawDevelop::new(&device).unwrap_or_else(|e| panic!("the Camera Raw pipeline didn't build: {}", e.0));
+        return Some(Gpu { device, queue, dev, _lock: None });
+    }
     let lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let required = std::env::var_os("WGPU_BACKEND").is_some();
     // `WGPU_BACKEND` picks the backend; `PHOTOCRAFT_TEST_FALLBACK_ADAPTER=1` the software one (WARP).
     let instance = crate::instance();
-    let fallback = std::env::var_os("PHOTOCRAFT_TEST_FALLBACK_ADAPTER").is_some();
-    let options = wgpu::RequestAdapterOptions { force_fallback_adapter: fallback, ..Default::default() };
-    let adapter = match pollster::block_on(instance.request_adapter(&options)) {
+    let adapter = match pollster::block_on(instance.request_adapter(&crate::adapter_options())) {
         Ok(a) => a,
         Err(e) => {
             assert!(!required, "WGPU_BACKEND is set but has no adapter: {e}");
@@ -109,7 +115,7 @@ fn gpu() -> Option<Gpu> {
     eprintln!("Camera Raw GPU tests on {:?} ({})", info.backend, info.name);
     // The adapter can run the pass: a pipeline that doesn't build is a bug in it, not a skip.
     let dev = CameraRawDevelop::new(&device).unwrap_or_else(|e| panic!("the Camera Raw pipeline didn't build on {}: {}", info.name, e.0));
-    Some(Gpu { device, queue, dev, _lock: lock })
+    Some(Gpu { device, queue, dev, _lock: Some(lock) })
 }
 
 /// The Camera Raw shaders parse and validate (naga, as wgpu does before any driver sees them),
@@ -229,17 +235,14 @@ fn compare_cases(g: &mut Gpu, name: &str, sets: &[Case], size: (usize, usize)) {
     }
 }
 
-#[test]
 fn white_balance_and_exposure() {
     check("white balance", &[cr! { temperature: 40.0, tint: -25.0}, cr! { temperature: -70.0, tint: 60.0, exposure: -1.2}, cr! { exposure: 1.5}]);
 }
 
-#[test]
 fn contrast_without_texture_or_clarity() {
     check("contrast", &[cr! { contrast: 60.0}, cr! { contrast: -80.0, exposure: 0.4}]);
 }
 
-#[test]
 fn whites_and_blacks() {
     check(
         "whites/blacks",
@@ -254,7 +257,6 @@ fn whites_and_blacks() {
     );
 }
 
-#[test]
 fn tone_curves() {
     check(
         "tone curves",
@@ -274,12 +276,10 @@ fn tone_curves() {
     );
 }
 
-#[test]
 fn vibrance_and_saturation() {
     check("presence", &[cr! { vibrance: 70.0}, cr! { saturation: -60.0}, cr! { vibrance: -40.0, saturation: 50.0}]);
 }
 
-#[test]
 fn color_mixer() {
     let ramp = |k: f32| std::array::from_fn(|i| ((i as f32 * 37.0 + k) % 200.0) - 100.0);
     check(
@@ -293,7 +293,6 @@ fn color_mixer() {
     );
 }
 
-#[test]
 fn color_grading() {
     check(
         "color grading",
@@ -309,7 +308,6 @@ fn color_grading() {
     );
 }
 
-#[test]
 fn vignette() {
     check(
         "vignette",
@@ -327,7 +325,6 @@ fn vignette() {
     );
 }
 
-#[test]
 fn grain_in_full_resolution_coordinates() {
     check(
         "grain",
@@ -340,7 +337,6 @@ fn grain_in_full_resolution_coordinates() {
     );
 }
 
-#[test]
 fn every_per_pixel_stage_at_once() {
     let mut hsl = [0.0; 8];
     hsl[1] = 35.0;
@@ -368,7 +364,6 @@ fn every_per_pixel_stage_at_once() {
     );
 }
 
-#[test]
 fn identity_leaves_pixels_alone_and_detail_has_stages() {
     let Some(mut g) = gpu() else { return };
     let p = Case::default();
@@ -401,7 +396,6 @@ fn identity_leaves_pixels_alone_and_detail_has_stages() {
     }
 }
 
-#[test]
 fn a_cached_source_is_reused_and_a_new_key_uploads() {
     let Some(mut g) = gpu() else { return };
     let p = cr! { exposure: 0.5};
@@ -417,7 +411,6 @@ fn a_cached_source_is_reused_and_a_new_key_uploads() {
     assert!(other.iter().zip(&cpu).all(|(x, y)| (0..3).all(|c| (x[c] - y[c]).abs() <= TOL)));
 }
 
-#[test]
 fn bad_sizes_and_faulted_devices_are_errors() {
     let Some(mut g) = gpu() else { return };
     let stages = per_pixel(&cr! { exposure: 0.5}, 4, 4, false, None).unwrap();
@@ -432,7 +425,6 @@ fn bad_sizes_and_faulted_devices_are_errors() {
     assert!(g.dev.develop(&g.device, &g.queue, Some(&DeviceHealth::new()), &px, None, [4, 4], &stages).is_ok());
 }
 
-#[test]
 fn shadows_and_highlights() {
     let sets = [
         cr! { shadows: 50.0},
@@ -447,7 +439,6 @@ fn shadows_and_highlights() {
     check_at("shadows/highlights", &sets, (171, 48));
 }
 
-#[test]
 fn shadows_and_highlights_on_tiny_odd_and_flat_frames() {
     let Some(mut g) = gpu() else { return };
     let p = cr! { shadows: 60.0, highlights: -40.0, whites: 20.0};
@@ -473,7 +464,6 @@ fn shadows_and_highlights_on_tiny_odd_and_flat_frames() {
     }
 }
 
-#[test]
 fn shadows_and_highlights_with_per_pixel_stages() {
     let mut hsl = [0.0; 8];
     hsl[1] = 35.0;
@@ -526,7 +516,6 @@ fn assert_moves(sets: &[Case]) {
     }
 }
 
-#[test]
 fn clarity_texture_and_dehaze() {
     let sets = [
         cr! { clarity: 50.0},
@@ -596,7 +585,6 @@ fn clarity_texture_and_dehaze_with_shadows_highlights_and_per_pixel_stages() {
     }
 }
 
-#[test]
 fn clarity_texture_and_dehaze_on_tiny_and_odd_frames() {
     let Some(mut g) = gpu() else { return };
     let p = cr! { dehaze: 45.0, clarity: 50.0, texture: 60.0, whites: 20.0, blacks: -20.0};
@@ -624,7 +612,6 @@ fn clarity_texture_and_dehaze_on_tiny_and_odd_frames() {
 /// #9273: the GPU opens the dark channel like the CPU, so a sky beside a dark tower clears as it
 /// does there. The scene of algo's `dehaze_leaves_no_halo_beside_dark_objects`: a clear sky and a
 /// dark tower hazed with `I = J·t + A·(1 − t)`.
-#[test]
 fn dehaze_opens_the_dark_channel_like_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let (w, h) = (600usize, 400usize);
@@ -649,7 +636,6 @@ fn dehaze_opens_the_dark_channel_like_the_cpu() {
 /// Each of Detail's controls alone and together: sharpening (Detail at 0 and 100, Masking off
 /// and on), luminance and colour noise reduction (their Detail at 0 and 100), at full size and on
 /// a proxy.
-#[test]
 fn detail_sharpening_and_noise_reduction() {
     let sets = [
         cr! { sharpen_amount: 60.0},
@@ -733,7 +719,6 @@ fn detail_with_every_other_stage() {
     }
 }
 
-#[test]
 fn detail_on_tiny_odd_and_flat_frames() {
     let Some(mut g) = gpu() else { return };
     let p = cr! { noise_luminance: 60.0, noise_color: 50.0, sharpen_amount: 100.0, sharpen_masking: 30.0, whites: 20.0};
@@ -752,7 +737,6 @@ fn detail_on_tiny_odd_and_flat_frames() {
 
 /// Settings that change which of Detail's parts run, in turn on one pass: each develop picks its
 /// own plan and textures and still matches the CPU.
-#[test]
 fn detail_parts_switch_on_and_off_between_develops() {
     let Some(mut g) = gpu() else { return };
     let sets = [
@@ -769,7 +753,6 @@ fn detail_parts_switch_on_and_off_between_develops() {
     }
 }
 
-#[test]
 fn dehaze_remakes_its_copy_when_the_white_balance_changes() {
     let Some(mut g) = gpu() else { return };
     // The dialog's proxy width, so the copy is subsampled as there; the cache key doesn't hold the
@@ -790,7 +773,6 @@ fn dehaze_remakes_its_copy_when_the_white_balance_changes() {
 
 /// Each luminance noise reduction setting makes its own plan; a drag through a hundred of them
 /// keeps at most 64 cached, and every develop still matches the CPU.
-#[test]
 fn a_slider_drag_keeps_the_plan_cache_bounded() {
     let Some(mut g) = gpu() else { return };
     for (i, amount) in (1..=100).enumerate() {
@@ -804,4 +786,44 @@ fn a_slider_drag_keeps_the_plan_cache_bounded() {
         assert!(g.dev.cached_plans() <= 64, "{} plans after {} settings", g.dev.cached_plans(), i + 1);
     }
     assert!(g.dev.cached_plans() > 0);
+}
+
+// ---- the cases above on one device; the two slowest tests stay on their own ---------------------
+
+/// The per-pixel stages, the source cache and refused input.
+#[test]
+fn per_pixel_stages_and_the_source_cache_match_the_cpu() {
+    on_one_device(cases![
+        white_balance_and_exposure,
+        contrast_without_texture_or_clarity,
+        whites_and_blacks,
+        tone_curves,
+        vibrance_and_saturation,
+        color_mixer,
+        color_grading,
+        vignette,
+        grain_in_full_resolution_coordinates,
+        every_per_pixel_stage_at_once,
+        identity_leaves_pixels_alone_and_detail_has_stages,
+        a_cached_source_is_reused_and_a_new_key_uploads,
+        bad_sizes_and_faulted_devices_are_errors,
+    ]);
+}
+
+/// The stages that read neighbours: tones, clarity, texture, dehaze and detail.
+#[test]
+fn spatial_stages_match_the_cpu() {
+    on_one_device(cases![
+        shadows_and_highlights,
+        shadows_and_highlights_on_tiny_odd_and_flat_frames,
+        shadows_and_highlights_with_per_pixel_stages,
+        clarity_texture_and_dehaze,
+        clarity_texture_and_dehaze_on_tiny_and_odd_frames,
+        dehaze_opens_the_dark_channel_like_the_cpu,
+        detail_sharpening_and_noise_reduction,
+        detail_on_tiny_odd_and_flat_frames,
+        detail_parts_switch_on_and_off_between_develops,
+        dehaze_remakes_its_copy_when_the_white_balance_changes,
+        a_slider_drag_keeps_the_plan_cache_bounded,
+    ]);
 }
