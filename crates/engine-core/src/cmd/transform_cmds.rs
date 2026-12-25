@@ -936,6 +936,8 @@ fn smart_masks(doc: &Document, ids: &[LayerId], h: &Homography, interp: &LayerIn
             || sm.perspective.is_some()
             || sm.warp.as_ref().is_some_and(|w| !w.is_identity())
             || !scales(&old)
+            // A visible filter that can't be applied stops the redraw: the cached pixels move by `h`, and so do the masks.
+            || !crate::smart_cmds::unapplied_filters(sm).is_empty()
         {
             continue;
         }
@@ -1110,7 +1112,14 @@ fn apply_transform(
     if let Some(vm) = l.vector_mask.as_mut()
         && vm.linked
     {
-        vm.path = match (own, affine) {
+        // As the linked mask above: a pixel layer's or a group's path follows the whole pixels they are drawn on.
+        let on_pixels = match &l.content {
+            LayerContent::Raster(_) | LayerContent::Group(_) if lift.is_none() => {
+                interp.snapped(h, interp.pixels).map(|s| Affine { m: [s.0[0], 0.0, 0.0, s.0[4], s.0[2], s.0[5]] })
+            }
+            _ => None,
+        };
+        vm.path = match (own, on_pixels.or(affine)) {
             (Some(o), _) => vm.path.transform(&o.affine),
             (None, Some(a)) => vm.path.transform(&a),
             (None, None) => crate::vector_cmds::map_path(&vm.path, Some(h), None)?,

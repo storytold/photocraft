@@ -800,7 +800,7 @@ pub(super) fn unapplied_filter_warning(name: &str) -> String {
     format!("the {name} smart filter is not supported, so it was not applied")
 }
 
-pub(super) fn unapplied_filters(sm: &SmartObject) -> Vec<String> {
+pub(crate) fn unapplied_filters(sm: &SmartObject) -> Vec<String> {
     unapplied_filter_names(&sm.smart_filters, sm.filters_enabled).map(str::to_string).collect()
 }
 
