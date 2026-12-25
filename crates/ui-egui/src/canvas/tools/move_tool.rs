@@ -349,7 +349,10 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     // The pick skips the locked Background, but a plain drag on the only Background still offers its conversion
     // through the lock route below, as with Auto-Select off (#24802).
     let converts = !standing_in && mods == Mods::NONE && crate::move_lock::background_target(app).is_some() && inside_document(app, p);
-    if !pixels_now && !converts && app.ui.tool_options.move_auto_select != flip {
+    // A press on the line of the transform controls' box is on what the box frames, whatever pixel lies under it and
+    // whichever modifier is held (#28324): the line never falls through to the pick or its marquee.
+    let on_controls = !standing_in && crate::canvas::on_transform_controls_line(app, p);
+    if !pixels_now && !converts && !on_controls && app.ui.tool_options.move_auto_select != flip {
         let target = app.ui.tool_options.move_target.clone();
         let auto = !standing_in;
         let mode = if !mods.shift {

@@ -57,16 +57,16 @@ fn assert_resize_quad(q: [[f64; 2]; 4], bounds: [f64; 4], at: [f64; 2]) {
 }
 
 #[test]
-fn every_edge_resizes_from_inside_and_outside_with_a_matching_press() {
-    // Off the middle handles, on both halves of each edge and on opposite sides.
+fn every_edge_resizes_from_outside_and_its_middle_handle_from_inside_with_a_matching_press() {
+    // Outside, off the middle handles and on both halves; inside, only at the middle handles (#28324).
     for (at, expected, bounds) in [
         ([150.0, 90.0], CursorIcon::ResizeVertical, [100.0, 103.0, 300.0, 220.0]),
-        ([250.0, 110.0], CursorIcon::ResizeVertical, [100.0, 123.0, 300.0, 220.0]),
-        ([150.0, 210.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 223.0]),
+        ([200.0, 110.0], CursorIcon::ResizeVertical, [100.0, 123.0, 300.0, 220.0]),
+        ([200.0, 210.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 223.0]),
         ([250.0, 230.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 243.0]),
         ([90.0, 130.0], CursorIcon::ResizeHorizontal, [99.0, 100.0, 300.0, 220.0]),
-        ([110.0, 190.0], CursorIcon::ResizeHorizontal, [119.0, 100.0, 300.0, 220.0]),
-        ([290.0, 130.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 299.0, 220.0]),
+        ([110.0, 160.0], CursorIcon::ResizeHorizontal, [119.0, 100.0, 300.0, 220.0]),
+        ([290.0, 160.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 299.0, 220.0]),
         ([310.0, 190.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 319.0, 220.0]),
     ] {
         let mut app = app([200, 120], 1.0);
@@ -88,7 +88,7 @@ fn opposite_corners_switch_from_diagonal_to_edge_at_the_same_integer_offsets() {
         ([300.0, 220.0], [1.0, 1.0], CursorIcon::ResizeNwSe),
         ([100.0, 220.0], [-1.0, 1.0], CursorIcon::ResizeNeSw),
     ] {
-        for distance in [0.0, 7.0, 8.0, 10.0] {
+        for distance in [0.0, 7.0, 8.0, 12.0] {
             let mut app = app([200, 120], 1.0);
             app.ui.tool_options.transform.aspect_linked = false;
             let at = [corner[0] + outward[0] * distance, corner[1] + outward[1] * distance];
@@ -143,7 +143,7 @@ fn rotation_fills_all_sides_and_corners_and_the_press_rotates() {
         ([300.0, 220.0], [1.0, 1.0]),
         ([100.0, 220.0], [-1.0, 1.0]),
     ] {
-        for distance in [11.0, 23.0] {
+        for distance in [13.0, 24.0] {
             let mut app = trial();
             let at = [edge[0] + outward[0] * distance, edge[1] + outward[1] * distance];
             let cursor = hover(&mut app, at);
@@ -155,7 +155,7 @@ fn rotation_fills_all_sides_and_corners_and_the_press_rotates() {
             assert!((q[1][1] - q[0][1]).abs() > 1.0, "{at:?}: the press rotates, rather than resizing");
         }
         let mut app = trial();
-        let at = [edge[0] + outward[0] * 24.0, edge[1] + outward[1] * 24.0];
+        let at = [edge[0] + outward[0] * 25.0, edge[1] + outward[1] * 25.0];
         assert!(!matches!(hover(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })), "{at:?}: past the rotate ring");
         drag(&mut app, at);
         assert!(app.ui.transform.is_none(), "{at:?}: the press remains Move's");
@@ -163,26 +163,16 @@ fn rotation_fills_all_sides_and_corners_and_the_press_rotates() {
 }
 
 #[test]
-fn another_zoom_and_the_existing_thin_fixture_keep_legacy_zones() {
-    for (size, zoom) in [([200, 120], 2.0), ([120, 6], 1.0)] {
-        let mut app = app(size, zoom);
-        let frame = frame(&app).unwrap();
-        assert!(measured_bands(&testing::view(&app).unwrap(), frame, app.ctx().pixels_per_point()).is_none());
-        // #15351's legacy corner-band press remains a rotation, even on the thin box.
-        let at = [90.0, 90.0];
-        if zoom == 1.0 {
-            assert!(matches!(hover(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })));
-            drag(&mut app, at);
-            let q = app.ui.transform.as_ref().unwrap().quad_array();
-            assert!((q[1][1] - q[0][1]).abs() > 1.0);
-        } else {
-            // The middle of a side has no rotate band in the legacy geometry.
-            let at = [200.0, 90.0];
-            assert!(!matches!(hover(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })));
-            drag(&mut app, at);
-            assert!(app.ui.transform.is_none());
-        }
-    }
+fn a_thin_box_keeps_the_legacy_zones() {
+    let mut app = app([120, 6], 1.0);
+    let frame = frame(&app).unwrap();
+    assert!(measured_bands(&testing::view(&app).unwrap(), frame, app.ctx().pixels_per_point()).is_none());
+    // #15351's legacy corner-band press remains a rotation, even on the thin box.
+    let at = [90.0, 90.0];
+    assert!(matches!(hover(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })));
+    drag(&mut app, at);
+    let q = app.ui.transform.as_ref().unwrap().quad_array();
+    assert!((q[1][1] - q[0][1]).abs() > 1.0);
 }
 
 #[test]
@@ -191,6 +181,7 @@ fn measured_pixel_distances_scale_with_display_density() {
     let frame = frame(&app).unwrap();
     let mut view = testing::view(&app).unwrap();
     view.zoom = 0.5;
-    assert_eq!(measured_bands(&view, frame, 2.0).unwrap(), [5.25, 5.25, 3.75, 11.75]);
+    let bands = measured_bands(&view, frame, 2.0).unwrap();
+    assert_eq!(bands, MeasuredBands { line: 0.25, edge: 5.25, corner: 3.75, rotate: 11.75, handle: 5.5 });
     assert!(measured_bands(&view, frame, 0.0).is_none());
 }

@@ -4,7 +4,7 @@ use crate::state::Tool;
 use craft::behavior::EditEvent;
 use craft::behavior::geometry::quad::{BoxPart, BoxRules, BoxState, TransformMode};
 use craft::behavior::kurbo::{self, BezPath};
-use craft::draw::ui::transform::{RotateZone, TransformBox, TransformEdit, TransformReach};
+use craft::draw::ui::transform::{ApplyBy, RotateZone, TransformBox, TransformEdit, TransformReach};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 
 // The hit-zone tests (`transform_hit_zone_tests.rs`, tools-w31) read `super::*`.
@@ -258,8 +258,8 @@ pub(crate) enum ControlsPress {
     Refused,
 }
 
-/// Enter Free Transform on a still corner click or the first `Begin` of the controls' box: on every
-/// selected layer, as the frame shows them (#6501). With the Background among them it shows the
+/// Enter Free Transform on a still click on a handle or in the rotate zone, or on the first `Begin` of the controls'
+/// box: on every selected layer, as the frame shows them (#6501). With the Background among them it shows the
 /// locked-layer alert and changes nothing (#11101).
 pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> ControlsPress {
     if framed(app, true).is_none() {
@@ -283,19 +283,75 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 /// The Move tool's transform box in the accessibility tree.
 const CONTROLS_LABEL: &str = "Transform controls";
 
-/// The view the controls were measured in: 100% zoom in screen pixels, upright, with square pixels.
-fn measured_view(view: &craft::behavior::CanvasView, pixels_per_point: f32) -> bool {
-    (view.zoom * f64::from(pixels_per_point) - 1.0).abs() < 1e-6 && view.rotation == 0.0 && view.aspect == 1.0
+/// The measured zones, in screen points. They keep their size in screen pixels at every zoom (#28325), so the distances
+/// divide by the display scale, not the document zoom. Boxes too small on screen for them keep their original zones.
+/// Rotated views were not measured.
+/// Half-pixel boundaries treat opposite sides symmetrically: outside the box, integer offsets 1..=12 belong to the
+/// edge, 13..=24 to rotation, and 25 and beyond to Move. A corner or middle handle takes a press within 11 pixels
+/// (#28327). The line itself and the inside are Move's, except near the handles (#28324).
+/// At other display scales than 100 %, where nothing was measured, the edge ends at 10 and rotation at 23, and a corner
+/// takes 7 outside the box.
+/// A Free Transform session shares the zones ([`session_bands`]).
+fn measured_bands(view: &craft::behavior::CanvasView, start: kurbo::Rect, pixels_per_point: f32) -> Option<MeasuredBands> {
+    let scale = view.zoom * f64::from(pixels_per_point);
+    let fits = [start.width(), start.height()].into_iter().all(|side| side * scale > 47.0);
+    let measured = view.rotation == 0.0 && view.aspect == 1.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0;
+    (measured && fits).then(|| {
+        let (edge, rotate) = if unscaled(pixels_per_point) { (12.5, 24.5) } else { (10.5, 23.5) };
+        let [line, edge, corner, rotate, handle] = [LINE, edge, 7.5, rotate, 11.0].map(|pixels| pixels / pixels_per_point);
+        MeasuredBands { line, edge, corner, rotate, handle }
+    })
 }
 
-/// The measured 100%-zoom zones, in screen points. Smaller boxes keep their original zones:
-/// opposing 23.5-pixel outer reaches must fit without overlapping. Other zooms and rotated views
-/// were not measured. Pixel distances divide by the display scale, not the document zoom.
-/// Half-pixel boundaries treat opposite sides symmetrically: integer offsets 0..=7 belong to
-/// the corner, 8..=10 to the edge, 11..=23 to rotation, and 24 and beyond to Move.
-fn measured_bands(view: &craft::behavior::CanvasView, start: kurbo::Rect, pixels_per_point: f32) -> Option<[f32; 4]> {
-    (measured_view(view, pixels_per_point) && start.width() > 47.0 && start.height() > 47.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0)
-        .then(|| [10.5, 10.5, 7.5, 23.5].map(|pixels| pixels / pixels_per_point))
+/// Whether a point is one screen pixel, as where the zones were measured.
+fn unscaled(pixels_per_point: f32) -> bool {
+    (pixels_per_point - 1.0).abs() < 1e-3
+}
+
+/// The zones of a Free Transform session's box over `quad`, where they were measured ([`measured_bands`], on a
+/// rectangular box at a display scale of 100 %): the Move tool's, with all of the outside past the edges rotating. `None`
+/// keeps the box's own zones, as for a skewed or distorted box.
+/// Pass the quad the running drag began on, so a box dragged small or skew keeps the zone the press went down on.
+pub(crate) fn session_bands(view: &craft::behavior::CanvasView, quad: [kurbo::Point; 4], pixels_per_point: f32) -> Option<MeasuredBands> {
+    let [a, b, c, d] = quad;
+    let (along, down) = (b - a, d - a);
+    let (width, height) = (along.hypot(), down.hypot());
+    let rectangular = (a + along + down - c).hypot() <= 1e-3 && along.dot(down).abs() <= 1e-6 * width * height;
+    // A turned box is measured along its own sides, not by the bounds around it.
+    let size = kurbo::Rect::new(0.0, 0.0, width, height);
+    measured_bands(view, size, pixels_per_point).filter(|_| rectangular && unscaled(pixels_per_point))
+}
+
+/// How far off a side's line, in screen pixels, a press still is on it.
+const LINE: f32 = 0.5;
+
+/// The zones of [`measured_bands`], in screen points from the box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MeasuredBands {
+    /// Where an edge's zone starts, outside its line.
+    pub(crate) line: f32,
+    /// Where an edge's zone ends and the rotation's starts.
+    pub(crate) edge: f32,
+    /// Half the side of a corner's square.
+    pub(crate) corner: f32,
+    /// Where the rotation's zone ends.
+    pub(crate) rotate: f32,
+    /// How far inside the box a corner or middle handle takes a press; at 100 % display scale a corner outside too.
+    pub(crate) handle: f32,
+}
+
+/// Whether the document point `at` lies on a side's line of the controls' box, where [`measured_bands`] apply. A drag from there
+/// moves the layers the box frames (measured, #28324), though the pixel under it is past their right or bottom edge.
+pub(crate) fn on_edge_line(app: &mut PhotocraftApp, [x, y]: [f64; 2]) -> bool {
+    let Some(view) = super::document_display::active_view(app) else { return false };
+    let Some(bounds) = framed(app, true) else { return false };
+    let Some(bands) = measured_bands(&view, bounds, app.ctx().pixels_per_point()) else { return false };
+    let (_, state) = pressed_box_start(app, bounds, true);
+    let [a, b, c, d] = state.quad;
+    let reach = (f64::from(bands.line) / view.zoom).powi(2);
+    [(a, b), (b, c), (c, d), (d, a)]
+        .into_iter()
+        .any(|(from, to)| kurbo::ParamCurveNearest::nearest(&kurbo::Line::new(from, to), kurbo::Point::new(x, y), 1e-6).distance_sq <= reach)
 }
 
 /// The Move tool's controls box: `start` and `state` from [`box_start`], with the measured zones
@@ -318,8 +374,9 @@ fn controls_box(
         .inside_moves(false)
         .session_arrows(false)
         .id(id);
-    if let Some([inside, outside, corner, rotate]) = measured_bands(view, bounds, pixels_per_point) {
-        control.control_bands(inside, outside, corner, rotate)
+    if let Some(MeasuredBands { line, edge, corner, rotate, handle }) = measured_bands(view, bounds, pixels_per_point) {
+        let control = control.control_bands(-line, edge, corner, rotate).control_handles(handle);
+        if unscaled(pixels_per_point) { control.control_corners(handle) } else { control }
     } else {
         control
     }
@@ -329,7 +386,7 @@ fn controls_box(
 /// (past the corner rotate bands) and arrow keys stay the Move tool's. With the Show Reference Point preference on, its
 /// centre is the reference point: a drag there moves the point in a Free Transform session, not the layer (measured,
 /// #18161). Off, no point is drawn and a drag there moves the layer (measured, #25467). Its first `Begin`, or a still
-/// click on a corner in the [`measured_view`], runs [`begin_controls`]; once a session starts, this pass's box
+/// click on a corner, on an edge or in the rotate band, runs [`begin_controls`]; once a session starts, this pass's box
 /// events go to the session, and from the next pass the session's `TransformOverlay`, given the same
 /// [`box_id`](crate::transform_tool::box_id), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, idx: usize, session_box_shown: bool) {
@@ -371,14 +428,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
         return;
     }
     if !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
-        // A still corner click opens the unchanged box on release (#25468). Use the grip the box hit, even on small
-        // frames. Other grips and views were not measured and stay drag-only, and so do floating pixels: a session
-        // drops them into the layer first, a history step Escape would leave behind.
+        // A still click on a corner, an edge or the rotate band opens the unchanged box on release, at every zoom
+        // (#25468, #26897). The box reports a click on its rotate band as a click outside it. Floating pixels stay
+        // drag-only: a session drops them into the layer first, a history step Escape would leave behind.
         // Any movement begins an edit, and its release then carries the edit's end: only a pass without edit events is a
         // still click.
-        let still = out.edit.events.is_empty() && matches!(out.clicked, Some((BoxPart::Corner(_), _)));
+        let on_control = matches!(out.clicked, Some((BoxPart::Corner(_) | BoxPart::Edge(_), _))) || matches!(out.apply, Some(ApplyBy::ClickOutside { .. }));
         let floating = app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some());
-        if still && !floating && measured_view(&space.view, ui.ctx().pixels_per_point()) {
+        if on_control && out.edit.events.is_empty() && !floating {
             begin_controls(app, ui.ctx());
         }
         return;
@@ -403,6 +460,14 @@ mod hit_zone_tests;
 #[cfg(test)]
 #[path = "transform_controls_zone_tests.rs"]
 mod transform_controls_zone_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_inside_edge_tests.rs"]
+mod transform_controls_inside_edge_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_zoomed_band_tests.rs"]
+mod transform_controls_zoomed_band_tests;
 
 #[cfg(test)]
 #[path = "transform_controls_click_tests.rs"]

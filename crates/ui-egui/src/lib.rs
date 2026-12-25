@@ -1305,6 +1305,8 @@ mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
 mod free_transform_video_layer_tests;
 #[cfg(test)]
+mod free_transform_zone_size_tests;
+#[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;

@@ -142,6 +142,8 @@ pub(crate) use tools::selection::floating_outline;
 pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
+pub(crate) use transform_controls::on_edge_line as on_transform_controls_line;
+pub(crate) use transform_controls::{MeasuredBands, session_bands};
 
 /// One document view's cached display state.
 #[derive(Default)]
