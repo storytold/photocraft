@@ -7,10 +7,11 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
-use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+use photocraft_color::ColorMode;
 use serde_json::{Value, json};
 
 use super::pen_pending;
@@ -83,24 +84,48 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
+/// Indexed Color and Bitmap documents cannot take anti-aliased edges.
+fn hard_edges_only(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap))
+}
+
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     let fg = app.session.tools.foreground;
     vec![
         Param::new("color", tl!("Color:").to_string(), ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
         Param::new("opacity", tl!("Opacity:").to_string(), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
         Param::new("feather", tl!("Feather Radius (pixels):").to_string(), ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)),
-        Param::new("antiAlias", tl!("Anti-aliased").to_string(), ParamKind::bool(true)),
+        fill_anti_alias(app),
     ]
 }
 
+/// Fill Path's Anti-aliased row: greyed and off in a [`hard_edges_only`] document, on elsewhere.
+fn fill_anti_alias(app: &PhotocraftApp) -> Param {
+    let hard = hard_edges_only(app);
+    let row = Param::new("antiAlias", tl!("Anti-aliased").to_string(), ParamKind::bool(!hard));
+    // No value enables it, so neither the user nor automation can turn it on; it shows unchecked whatever its own
+    // field holds, the same as the `false` OK sends.
+    if hard { row.enabled_when_in("antiAlias", Vec::<FieldValue>::new()).disabled_value(false) } else { row }
+}
+
 /// Keeps a confirmed Fill Path's settings for the next opening. A swatch left at the foreground colour is not
-/// kept, so the next dialog follows the foreground of that moment.
+/// kept, so the next dialog follows the foreground of that moment. In a [`hard_edges_only`] document the greyed
+/// Anti-aliased is not a choice, so the one kept before stays.
 fn remember_fill(app: &PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
     let fg = app.session.tools.foreground;
     let bytes = |c: [f32; 3]| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     let mut values = ParamDialog::remembered(&fill_params(app), &result.fields);
     if values.color("color").map(bytes) == Some(bytes([fg[0], fg[1], fg[2]])) {
         values.remove("color");
+    }
+    if hard_edges_only(app) {
+        let kept = saved_value::<Option<DialogFields>>(ctx, &fill_memory()).and_then(|fields| fields.bool("antiAlias"));
+        match kept {
+            Some(on) => values.set("antiAlias", on),
+            None => {
+                values.remove("antiAlias");
+            }
+        }
     }
     set_saved_value(ctx, &fill_memory(), Some(values));
 }
@@ -317,7 +342,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
                 "color": format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b)),
                 "opacity": num("opacity", 100.0),
                 "feather": round1(num("feather", 0.0)),
-                "antiAlias": f.bool("antiAlias").unwrap_or(true),
+                "antiAlias": !hard_edges_only(app) && f.bool("antiAlias").unwrap_or(true),
             })
         }
         "path.stroke" => json!({"name": name, "tool": f.text("tool").unwrap_or("brush"), "simulatePressure": f.bool("simulatePressure").unwrap_or(false)}),
