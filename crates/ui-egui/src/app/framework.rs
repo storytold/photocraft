@@ -389,6 +389,8 @@ fn base_root() -> RootEnv {
     // The window behind a modal dialog stays as it is, the reference application's: no dim fading in over a window
     // whose controls all turned grey at once, which read as a blink (#26844).
     root.values.set(craft::ui::style::ModalBackdrop::Clear);
+    // The readout of a transform box's drag: whole pixels, arrows for a move, the angle alone (#28336).
+    root.values.set(craft::draw::ui::transform::BoxReadout::Compact);
     root
 }
 
