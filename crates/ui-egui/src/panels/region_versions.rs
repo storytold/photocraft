@@ -259,7 +259,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 (drag.from.map(|from| from.map(f32::to_bits)), drag.to.map(f32::to_bits), drag.redraw.is_some(), app.ui.tool_options.gradient_classic)
             });
             // The Zoom and Hand tools' hints read the options bar's direction and a drag's end (#17963), and the Hand's
-            // whether the canvas has turned it off; the Type tool's
+            // whether the canvas has turned it off and whether a button is pressed in this frame; the Type tool's
             // whether a text edit is open (#17908). Only the Type tool's hint shows the edit, so the key is
             // Type-tool scoped: a text edit opened by another tool (Vertical Type, a Type Mask session, the Move
             // tool's double-click, the paragraph dialog) leaves the Info body alone.

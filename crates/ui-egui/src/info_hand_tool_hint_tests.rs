@@ -97,6 +97,33 @@ fn the_hand_hint_keeps_the_line_of_the_press_that_began_the_drag() {
 }
 
 #[test]
+fn the_hand_hint_shows_for_a_pointer_that_reaches_the_image_in_the_frame_of_its_press() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = layered();
+    let off = to_screen(h.state(), [200.0, -40.0]);
+    let on = to_screen(h.state(), [200.0, 150.0]);
+    move_pointer(&mut h, off);
+    assert!(crate::panels::info::hover_pixel(h.state()).is_none() && !shown(&h, HAND));
+
+    // A touch brings the move and the press together, and takes the pointer away when it ends.
+    h.input_mut().events.push(Event::PointerMoved(on));
+    h.input_mut().events.push(Event::PointerButton { pos: on, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert!(crate::panels::info::hover_pixel(h.state()).is_some());
+    assert!(shown(&h, HAND), "the drag shows the line of a press on the image");
+    let end = on + egui::vec2(28.0, 18.0);
+    move_pointer(&mut h, end);
+    assert!(shown(&h, HAND));
+    press(&mut h, end, PointerButton::Primary, false, Modifiers::NONE);
+
+    // A press off the image, brought by the pointer in the same frame, has no line.
+    h.input_mut().events.push(Event::PointerMoved(off));
+    h.input_mut().events.push(Event::PointerButton { pos: off, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert!(!shown(&h, HAND), "a press off the image keeps no line");
+}
+
+#[test]
 fn the_hand_hint_is_empty_while_the_canvas_turns_the_hand_off() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = layered();
@@ -121,7 +148,7 @@ fn the_hand_hint_is_empty_while_the_canvas_turns_the_hand_off() {
     let layer = h.state().session.active().unwrap().active_layer.unwrap();
     crate::layer_picker::arm(h.state_mut(), layer, Some(TonePicker::White));
     h.run_steps(4);
-    assert!(crate::dialogs::canvas_input::armed(h.state()).is_some() && h.state().hover_doc.is_some());
+    assert!(crate::dialogs::canvas_input::armed(h.state()).is_some() && crate::panels::info::hover_pixel(h.state()).is_some());
     assert!(!shown(&h, HAND));
     modifiers(&mut h, Modifiers::ALT);
     assert!(!shown(&h, "Zoom out"));
@@ -135,7 +162,7 @@ fn the_hand_hint_is_empty_while_the_canvas_turns_the_hand_off() {
     h.state_mut().transform_preview.as_mut().unwrap().committing = Some(JobId(u64::MAX));
     h.run_steps(4);
     move_pointer(&mut h, at);
-    assert!(h.state().hover_doc.is_some() && !shown(&h, HAND));
+    assert!(crate::panels::info::hover_pixel(h.state()).is_some() && !shown(&h, HAND));
     modifiers(&mut h, Modifiers::ALT);
     assert!(!shown(&h, "Zoom out"));
 }
