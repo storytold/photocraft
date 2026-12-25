@@ -86,11 +86,20 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
             Section::new(section.title).show(ui, |ui, _| {
                 // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
                 let rows = [
-                    ("density", tl!("Density"), f64::from(density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
-                    ("feather", tl!("Feather"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
+                    (
+                        "density",
+                        tl!("Density"),
+                        tl!("Set the density of the mask"),
+                        f64::from(density) * 100.0,
+                        100.0,
+                        100.0,
+                        UnitKind::Percent,
+                        SliderScale::Linear,
+                    ),
+                    ("feather", tl!("Feather"), tl!("Set the feather of the mask"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
                 ];
-                for (field, label, value, max, reset, unit, scale) in rows {
-                    let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).show(ui);
+                for (field, label, tip, value, max, reset, unit, scale) in rows {
+                    let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).controls_tooltip(tip).scale(scale).unit_kind(unit).show(ui);
                     for event in &out.events {
                         // A cancel lands on the value from before the drag, written into the same undo step.
                         let Some(value) = event.landed() else { continue };
