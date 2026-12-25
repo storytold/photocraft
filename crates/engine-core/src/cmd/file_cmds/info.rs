@@ -668,6 +668,14 @@ pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
     }
 }
 
+/// The File Info fields ([`read_file_info`]) the metadata `xmp` has after the template `imports`
+/// (a list of `{packet, mode}`) are merged into it, as the step does when it runs. `None` when
+/// there are no imports or they are refused.
+pub fn imported_file_info(xmp: Option<&str>, imports: &Value) -> Option<Value> {
+    let merged = templates::import_all(xmp, imports).ok().flatten()?;
+    Some(read_file_info(Some(&merged)))
+}
+
 /// Whether `info` changes any File Info field of `cur` ([`read_file_info`]), as [`write_file_info`]
 /// sees a change: a field differs from its stored value. The dialog submits all fields, including
 /// unchanged ones, and its keywords as one `; `-separated text, which counts as unchanged when it

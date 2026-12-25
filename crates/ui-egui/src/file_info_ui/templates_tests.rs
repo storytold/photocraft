@@ -390,6 +390,64 @@ fn opening_file_info_and_importing_records_no_action_steps() {
     assert!(params["imports"][0]["packet"].as_str().unwrap().contains("Imported"));
 }
 
+/// A document's packet with an author and one keyword.
+fn person(author: &str, keyword: &str) -> String {
+    packet(
+        "Opening",
+        &format!("<dc:creator><rdf:Seq><rdf:li>{author}</rdf:li></rdf:Seq></dc:creator><dc:subject><rdf:Bag><rdf:li>{keyword}</rdf:li></rdf:Bag></dc:subject>"),
+    )
+}
+
+/// Records importing `template` in `mode` on a document by Ann, then plays the step on one by Bob:
+/// the author, keywords and title the import does not set stay Bob's own, and the step does not
+/// carry Ann's.
+fn record_on_ann_and_play_on_bob(mode: &str, template: &str) -> (Value, Value) {
+    let (mut app, dir, _) = app();
+    let ctx = app.ctx().clone();
+    crate::dialogs::cancel(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    app.session
+        .edit("Ann", |doc, _| {
+            doc.metadata.xmp = Some(person("Ann", "a").into());
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    let path = dir.path().join("Template.xmp");
+    std::fs::write(&path, template).unwrap();
+    crate::file_info_ui::open(&mut app).unwrap();
+    let owner = owner(&app).unwrap();
+    import_path(&mut app, owner, path.to_str().unwrap().into()).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, dialog_id(IMPORT), "mode", json!(mode)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    let (_, params) = app.session.journal.last().unwrap().clone();
+    for key in ["title", "author", "description", "authorTitle"] {
+        assert!(params.get(key).is_none(), "{key} is not part of the recorded step: {params}");
+    }
+    app.run("file.new", json!({"width":16,"height":12,"name":"Bob.psd"})).unwrap();
+    app.session
+        .edit("Bob", |doc, _| {
+            doc.metadata.xmp = Some(person("Bob", "b").into());
+            Ok(())
+        })
+        .unwrap();
+    app.run(COMMAND, params).unwrap();
+    let played = app.run(COMMAND, json!({})).unwrap();
+    (played["author"].clone(), played["keywords"].clone())
+}
+
+const COPYRIGHT_ONLY: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Template notice</rdf:li></rdf:Alt></dc:rights><dc:subject><rdf:Bag><rdf:li>t</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+
+#[test]
+fn a_recorded_import_that_keeps_the_original_metadata_keeps_the_played_documents_own() {
+    let (author, keywords) = record_on_ann_and_play_on_bob("replaceMatching", COPYRIGHT_ONLY);
+    assert_eq!(author, "Bob");
+    assert_eq!(keywords, json!(["t"]), "the template's keywords replace the matching property, Ann's never arrive");
+    let (author, keywords) = record_on_ann_and_play_on_bob("append", COPYRIGHT_ONLY);
+    assert_eq!(author, "Bob");
+    assert_eq!(keywords, json!(["b", "t"]), "the template's keywords extend Bob's, Ann's never arrive");
+}
+
 /// The opening document's metadata with Photoshop History text, which a template may not have.
 fn history_packet() -> String {
     packet("Opening", "<photoshop:History>Old history</photoshop:History>")

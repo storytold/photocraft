@@ -881,9 +881,19 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some((id, serial, document, answer)) = pending {
         let mut params = command_params(&answer.fields);
         // What was imported, not the packet it made: the step merges it into the metadata the
-        // document has when it runs, so a recording played on another document keeps that one's own.
+        // document has when it runs. Only the Basic fields the user changed beyond that result go
+        // with it, so a recording played on another document keeps that one's own title, author and
+        // the rest the import did not set.
         if !answer.imports.is_empty() {
-            params["imports"] = answer.imports.to_json();
+            let imports = answer.imports.to_json();
+            let xmp = app.session.documents().iter().find(|state| state.doc.id == document).and_then(|state| state.doc.metadata.xmp.clone());
+            if let Some(imported) = photocraft_engine::file_cmds::imported_file_info(xmp.as_deref(), &imports) {
+                let produced = initial_fields(&imported);
+                if let Some(sent) = params.as_object_mut() {
+                    sent.retain(|key, _| answer.fields.text(key) != produced.text(key));
+                }
+            }
+            params["imports"] = imports;
         }
         let result = app
             .with_document(document, |app| {
