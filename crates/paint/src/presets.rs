@@ -8,6 +8,7 @@ use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
     Smoothing, Texture, TipShape, Transfer,
 };
+use crate::erodible_tip::{ErodibleShape, ErodibleTip};
 use crate::procedural::{
     bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, ragged_disc_tip, rake_tip, salt_tip, spatter_tip, sponge_tip, star_tip, wet_blot_tip,
 };
@@ -27,7 +28,7 @@ pub fn current_group(group: &str) -> &str {
 }
 
 fn preset(group: &str, name: &str, mut brush: BrushSettings) -> BrushPreset {
-    if !matches!(*brush.tip, TipShape::Round) && brush.tip_name.is_none() {
+    if matches!(*brush.tip, TipShape::Sampled(_) | TipShape::Stored(_)) && brush.tip_name.is_none() {
         brush.tip_name = Some(name.to_string());
     }
     BrushPreset {
@@ -168,6 +169,17 @@ fn dry_media(base: &BrushSettings) -> Vec<BrushPreset> {
                 shape_dynamics: size_dyn(pressure_min(0.4)),
                 transfer: transfer(pressure_min(0.15), Dynamic::default()),
                 texture: Texture { scale: 0.5, ..paper(21, 0.8) },
+                ..base.clone()
+            },
+        ),
+        // A stick that starts as a fine point and wears broad, on paper.
+        g(
+            "Wearing Pencil",
+            BrushSettings {
+                size: 30.0,
+                tip: TipShape::Erodible(ErodibleTip { shape: ErodibleShape::Point, softness: 0.4, ..Default::default() }).into(),
+                spacing: 0.02,
+                texture: Texture { scale: 0.5, ..paper(23, 0.6) },
                 ..base.clone()
             },
         ),

@@ -106,6 +106,7 @@ pub(super) fn builtin_name(name: &str) -> Option<&str> {
         "Calligraphy Flat" => tl!("Calligraphy Flat"),
         "Hard Pencil" => tl!("Hard Pencil"),
         "Soft Pencil" => tl!("Soft Pencil"),
+        "Wearing Pencil" => tl!("Wearing Pencil"),
         "Chalk" => tl!("Chalk"),
         "Charcoal" => tl!("Charcoal"),
         "Pastel" => tl!("Pastel"),
@@ -226,6 +227,23 @@ pub(crate) fn tip_paint(tip: &TipShape, shape: (f32, f32, f32)) -> FacePaint {
 /// `parts`. The rows are built once per presets revision and parts.
 pub(crate) fn brush_source(presets: &Tracked<Arc<Vec<BrushPreset>>>, parts: BrushCardParts) -> PresetSource<'_, BrushKey> {
     PresetSource::new((presets, parts), PresetFns::new(brush_rows))
+}
+
+/// [`brush_source`] for the Dual Brush grid: the presets whose tip can't be a dual tip are greyed and say why.
+pub(crate) fn dual_brush_source(presets: &Tracked<Arc<Vec<BrushPreset>>>, parts: BrushCardParts) -> PresetSource<'_, BrushKey> {
+    PresetSource::new((presets, parts), PresetFns::new(dual_brush_rows))
+}
+
+/// The rows of [`dual_brush_source`].
+fn dual_brush_rows(input: &(&Tracked<Arc<Vec<BrushPreset>>>, BrushCardParts), env: &Env) -> Vec<PresetRow<BrushKey>> {
+    let greyed = |row: PresetRow<BrushKey>| {
+        if row.key.preset_in(input.0).is_none_or(|p| p.brush.tip.erodible().is_none()) {
+            return row;
+        }
+        let why = format!("{}: {}", row.label, tl!("not available as a dual brush tip"));
+        row.dimmed(true).tooltip(why.clone()).accessible_name(why)
+    };
+    brush_rows(input, env).into_iter().map(greyed).collect()
 }
 
 /// The rows of [`brush_source`].

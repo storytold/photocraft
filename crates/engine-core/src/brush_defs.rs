@@ -29,6 +29,12 @@ pub fn validate_brush(brush: &BrushSettings, cmd: &str) -> Result<()> {
     if brush.dual_brush.enabled && !(dual > 0.0 && dual <= max) {
         return Err(bad(cmd, format!("dual brush size must be between 0 (exclusive) and {max} px")));
     }
+    if brush.tip.erodible().is_some_and(|e| !e.is_valid()) {
+        return Err(bad(cmd, "an erodible tip needs `softness` between 0 and 1 and `wear` of 0 or more"));
+    }
+    if brush.dual_brush.tip.erodible().is_some() {
+        return Err(bad(cmd, "an erodible tip can't be the dual brush's tip"));
+    }
     // Spacing is a fraction of the tip: 1..1000 %. A huge value left dabs thousands of pixels apart.
     if !(MIN_SPACING..=MAX_SPACING).contains(&brush.spacing) {
         return Err(bad(cmd, format!("brush spacing must be between {MIN_SPACING} and {MAX_SPACING} (1 to 1000 %)")));

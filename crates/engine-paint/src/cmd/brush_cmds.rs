@@ -197,6 +197,13 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
     if let Some(t) = tip {
         out.tip = t;
     }
+    // Another shape is another tip: it starts sharp unless the patch says how worn it is.
+    if let (Some(old), TipShape::Erodible(new)) = (base.tip.erodible(), &*out.tip)
+        && old.shape != new.shape
+        && patch.pointer("/tip/erodible/wear").is_none()
+    {
+        out.tip = TipShape::Erodible(new.sharpened()).into();
+    }
     out.drop_stale_tip_name(touches(&["tip"]) && !touches(&["tipName"]));
     if let Some(t) = dual_tip {
         out.dual_brush.tip = t;
@@ -1759,7 +1766,7 @@ fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
                 "builtin": pr.builtin,
                 "size": pr.brush.size,
                 "hardness": pr.brush.hardness,
-                "tip": match &*pr.brush.tip { TipShape::Round => "round", TipShape::Sampled(_) | TipShape::Stored(_) => "sampled" },
+                "tip": match &*pr.brush.tip { TipShape::Round => "round", TipShape::Sampled(_) | TipShape::Stored(_) => "sampled", TipShape::Erodible(_) => "erodible" },
             });
             if full {
                 // Full settings embed the bitmaps: load stored tips (a tip that can't be loaded
@@ -2360,6 +2367,9 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     }
     b = merge_brush(&b, &patch, cmd)?;
     validate_brush(&b, cmd)?;
+    if b.size > b.max_size() {
+        b.resize_with_dual_brush(b.max_size());
+    }
     // The painting tools' Opacity takes 1-100 %, as in Photoshop: a 0 % brush paints nothing (#11812).
     // The on-canvas HUD opacity drag is allowed to reach 0 % (#17618).
     if brings_opacity && !allow_zero_opacity {
@@ -2417,6 +2427,37 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // The one accepted brush change everyone (UI sliders, control channel, presets) lands here.
     s.tools.brush_changed();
     Ok(brush_json(&s.tools.brush))
+}
+
+/// `brush.sharpenTip`: the current erodible tip as new. Returns the tip.
+fn sharpen_tip(s: &mut Session, _: &Value) -> Result<Value> {
+    let Some(tip) = s.tools.brush.tip.erodible().map(|t| t.sharpened()) else {
+        return Err(bad("brush.sharpenTip", NO_ERODIBLE_TIP));
+    };
+    set_worn_tip(s, tip);
+    Ok(json!({ "tip": &*s.tools.brush.tip }))
+}
+
+const NO_ERODIBLE_TIP: &str = "the current brush tip does not wear, so there is nothing to sharpen";
+
+fn set_worn_tip(s: &mut Session, tip: photocraft_paint::ErodibleTip) {
+    if s.tools.brush.tip.erodible() != Some(&tip) {
+        s.tools.brush.tip = TipShape::Erodible(tip).into();
+        s.tools.brush_changed();
+    }
+}
+
+/// After a stroke with the tool's own erodible tip, the tip is as worn as the stroke left it. The tip is
+/// tool state, so Undo of the stroke keeps the wear. A stroke that brings a tip of its own wears nothing.
+pub(crate) fn wear_tip(s: &mut Session, id: &str, p: &Value) {
+    let Some(tip) = s.tools.brush.tip.erodible().copied() else { return };
+    let own_tip = p.get("preset").is_some_and(|v| !v.is_null()) || p.pointer("/brush/tip").is_some();
+    if !id.starts_with("paint.") || own_tip || flag(p, "fill", false) || flag(p, "block", false) {
+        return;
+    }
+    let Some(pts) = p.get("points").and_then(|_| parse_points(p, id).ok()) else { return };
+    let distance = pts.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y)).sum();
+    set_worn_tip(s, tip.worn(distance));
 }
 
 /// Remember the current brush in `Preferences::last_brush` (see [`remembered_brush`]). Called
@@ -2739,6 +2780,14 @@ pub fn specs() -> Vec<CommandSpec> {
             true
         ),
         spec!("brush.defineFromSelection", "Define Brush Preset…", r##"{"name":string}"##, has_selection_and_pixels, define_from_selection, true),
+        spec!(
+            "brush.sharpenTip",
+            "Sharpen Brush Tip",
+            r##"{} → {"tip":{"erodible":{"shape","softness"}}} (an erodible tip as new; adds no history state)"##,
+            |s| s.tools.brush.tip.erodible().map(|_| ()).ok_or_else(|| NO_ERODIBLE_TIP.into()),
+            sharpen_tip,
+            true
+        ),
         spec!("brush.get", "Get Brush", "{}", always, |s, _| Ok(brush_json(&s.tools.brush)), false),
         spec!(
             "tools.setBrush",

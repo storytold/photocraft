@@ -29,22 +29,26 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
     let ro = effective_roundness(b);
     let (sn, cs) = b.angle.to_radians().sin_cos();
     let (fx, fy) = (if b.flip_x { -1.0 } else { 1.0 }, if b.flip_y { -1.0 } else { 1.0 });
+    // An ellipse of radius `f`.
+    let disc = |f: f32| -> Vec<[f32; 2]> {
+        (0..ELLIPSE_SEGMENTS)
+            .map(|i| {
+                let t = std::f32::consts::TAU * i as f32 / ELLIPSE_SEGMENTS as f32;
+                // Tip-local (y up), rotated CCW by the angle, then flipped to screen y down.
+                let (lx, ly) = (t.cos() * f, t.sin() * f * ro);
+                [lx * cs - ly * sn, -(lx * sn + ly * cs)]
+            })
+            .collect()
+    };
     match &*b.tip {
+        TipShape::Erodible(e) if e.bitmap().is_none() => Some(vec![disc(1.0)]),
         TipShape::Round => {
             // The normal cursor is the 50 % contour, matching the plain-circle path (#2744):
             // the soft tip falls off as (1 - t²)⁴, not the old smoothstep midpoint.
             let f = if full { 1.0 } else { crate::half_coverage_radius(1.0, b.hardness) };
-            let ring = (0..ELLIPSE_SEGMENTS)
-                .map(|i| {
-                    let t = std::f32::consts::TAU * i as f32 / ELLIPSE_SEGMENTS as f32;
-                    // Tip-local (y up), rotated CCW by the angle, then flipped to screen y down.
-                    let (lx, ly) = (t.cos() * f, t.sin() * f * ro);
-                    [lx * cs - ly * sn, -(lx * sn + ly * cs)]
-                })
-                .collect();
-            Some(vec![ring])
+            Some(vec![disc(f)])
         }
-        TipShape::Sampled(_) | TipShape::Stored(_) => {
+        TipShape::Sampled(_) | TipShape::Stored(_) | TipShape::Erodible(_) => {
             let t = b.tip.bitmap()?;
             if !t.is_valid() {
                 return None;

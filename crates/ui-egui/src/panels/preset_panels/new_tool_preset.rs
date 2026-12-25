@@ -13,7 +13,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use photocraft_engine::paint::brush::TipShape;
+use photocraft_engine::paint::{ErodibleShape, brush::TipShape};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -80,11 +80,21 @@ fn keeps_brush(tool: Tool) -> bool {
 const HARD_FROM: f32 = 0.5;
 
 /// The current tip's name and whether the size follows it: a computed tip is named from its settings (Hard or Soft
-/// from the hardness, Elliptical below full roundness, else Round) and takes the size; a sampled tip goes by the
+/// from the hardness, Elliptical below full roundness, else Round; a wearing tip by its shape) and takes the size; a sampled tip goes by the
 /// selected brush preset's name and takes no size.
 fn tip_name(app: &PhotocraftApp) -> (&str, bool) {
     let tools = &app.session.tools;
     let brush = &tools.brush;
+    if let Some(tip) = brush.tip.erodible() {
+        let name = match tip.shape {
+            ErodibleShape::Point => tl!("Wearing Point"),
+            ErodibleShape::Flat => tl!("Wearing Flat"),
+            ErodibleShape::Round => tl!("Wearing Round"),
+            ErodibleShape::Square => tl!("Wearing Square"),
+            ErodibleShape::Triangle => tl!("Wearing Triangle"),
+        };
+        return (name, true);
+    }
     if !matches!(&*brush.tip, TipShape::Round) {
         let preset = tools.current_preset.as_deref().and_then(|name| tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)));
         return (preset.map_or(tl!("Sampled Brush"), |p| p.name.as_str()), false);

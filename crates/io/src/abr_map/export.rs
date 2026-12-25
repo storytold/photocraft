@@ -240,6 +240,9 @@ impl AbrWriter {
         if !tip.is_loaded() {
             return Err("its brush tip isn't loaded".into());
         }
+        if tip.erodible().is_some() {
+            return Err("brushes with an erodible tip can't be saved in an .abr file yet".into());
+        }
         let Some(tile) = tip.bitmap() else { return Ok(Descriptor::new("computedBrush")) };
         check_tile(tile)?;
         if tile.width.max(tile.height) > abr::MAX_EDGE {

@@ -9,7 +9,7 @@ use craft::behavior::{EditEvents, IconId, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
 use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::ToggleButton;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Icon, Shade, Text};
@@ -22,9 +22,9 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::text::NumberField;
 use egui::Ui;
 use photocraft_engine::BrushSettings;
-use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
+use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, ErodibleShape, ErodibleTip, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brush_panel::brushes::{BrushKey, brush_source, current_key};
+use super::brush_panel::brushes::{BrushKey, brush_source, current_key, dual_brush_source};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
 use crate::eraser_ui;
@@ -62,6 +62,16 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
     (PatternStyle::Noise, "Noise"),
     (PatternStyle::Dots, "Dots"),
     (PatternStyle::Wash, "Wash"),
+];
+
+/// The shapes of an erodible tip; `None` is the entry that changes nothing.
+const ERODIBLE_SHAPES: [(Option<ErodibleShape>, &str); 6] = [
+    (Some(ErodibleShape::Point), "Point"),
+    (Some(ErodibleShape::Flat), "Flat"),
+    (Some(ErodibleShape::Round), "Round"),
+    (Some(ErodibleShape::Square), "Square"),
+    (Some(ErodibleShape::Triangle), "Triangle"),
+    (None, "Custom"),
 ];
 
 /// The largest dual brush tip, in pixels.
@@ -207,7 +217,8 @@ impl Pane<'_> {
         // Exhaustive, so a new tip kind must say whether Hardness applies to it rather than being blanked by default.
         let sampled = match tip {
             TipShape::Round => false,
-            TipShape::Sampled(_) | TipShape::Stored(_) => true,
+            // An erodible tip has a page of its own; as in the reference application it is never a dual tip.
+            TipShape::Sampled(_) | TipShape::Stored(_) | TipShape::Erodible(_) => true,
         };
         let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
         let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
@@ -242,10 +253,11 @@ impl Pane<'_> {
     }
 
     /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. Returns the clicked preset's
-    /// key.
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<BrushKey> {
+    /// key. On the Dual Brush page (`dual`) the tips it can't use are greyed and take no click.
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>, dual: bool) -> Option<BrushKey> {
         let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
-        let source = brush_source(&self.app.session.tools.presets, parts);
+        let presets = &self.app.session.tools.presets;
+        let source = if dual { dual_brush_source(presets, parts) } else { brush_source(presets, parts) };
         let mut state = PresetState::<BrushKey>::new();
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
@@ -256,7 +268,7 @@ impl Pane<'_> {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
-            PresetEvent::Select { key, .. } => key.preset_name().is_some().then_some(key),
+            PresetEvent::Select { key, .. } => key.preset_in(presets).is_some_and(|p| !dual || p.brush.tip.erodible().is_none()).then_some(key),
             _ => None,
         })
     }
@@ -425,7 +437,7 @@ impl Pane<'_> {
     /// current; the fields are also copied into the working brush so this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
         let selected = current_key(&self.app.session.tools);
-        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected)
+        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, false)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             let tip_name = key.preset_in(&self.app.session.tools.presets).and_then(|p| p.brush.tip_name.clone());
@@ -433,7 +445,15 @@ impl Pane<'_> {
             self.out.picked = Some(key);
             return;
         }
-        self.size(ui, &mut b.size, f64::from(MAX_BRUSH_SIZE), &b.tip.clone());
+        let max = f64::from(b.max_size());
+        self.size(ui, &mut b.size, max, &b.tip.clone());
+        if let Some(mut tip) = b.tip.erodible().copied() {
+            if self.erodible(ui, &mut tip) {
+                b.tip = TipShape::Erodible(tip).into();
+            }
+            self.spacing(ui, b, d.spacing);
+            return;
+        }
         Row::new().show(ui, |ui, _| {
             self.check(ui, tl!("Flip X"), &mut b.flip_x);
             self.check(ui, tl!("Flip Y"), &mut b.flip_y);
@@ -449,6 +469,31 @@ impl Pane<'_> {
         }
         self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
         self.spacing(ui, b, d.spacing);
+    }
+
+    /// An erodible tip's own controls: Softness, Shape and the button that sharpens it. Whether `tip` was edited.
+    fn erodible(&mut self, ui: &mut Ui, tip: &mut ErodibleTip) -> bool {
+        let mut edited = self.field(ui, tl!("Softness"), &mut tip.softness, ErodibleTip::default().softness, AMOUNT, true);
+        let entries: Vec<Entry<Option<ErodibleShape>>> = ERODIBLE_SHAPES.iter().map(|(s, l)| Entry::new(*s, tl!(*l).to_string())).collect();
+        let shown = (!tip.custom).then_some(tip.shape);
+        let mut shape = shown;
+        Field::new(tl!("Shape")).show(ui, |ui, _| {
+            let edit = Select::new(tl!("Shape"), Bind::bound(&mut shape), &entries).show(ui);
+            self.out.note(&edit);
+        });
+        if shape != shown {
+            // Another shape starts sharp; the shape the tip already has comes back as it was.
+            *tip = match shape {
+                None => ErodibleTip { custom: true, ..*tip },
+                Some(s) if s == tip.shape => ErodibleTip { custom: false, ..*tip },
+                Some(shape) => ErodibleTip { shape, ..tip.sharpened() },
+            };
+            edited = true;
+        }
+        if Button::new(tl!("Sharpen")).tooltip(tl!("Give the worn brush tip its new shape again")).show(ui).clicked() {
+            super::brush_panel::run_or_status(self.app, "brush.sharpenTip", serde_json::json!({}));
+        }
+        edited
     }
 
     fn shape_dynamics(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
@@ -550,7 +595,7 @@ impl Pane<'_> {
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None)
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None, true)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);

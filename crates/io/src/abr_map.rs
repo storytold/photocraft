@@ -16,8 +16,8 @@ use craft_psd::descriptor::{Descriptor, Value};
 use craft_psd::patterns::PsdPattern;
 use photocraft_color::BlendMode;
 use photocraft_paint::{
-    BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose, PresetCaptures, ShapeDynamics,
-    TipShape, Transfer,
+    BrushPreset, BrushSettings, Control, DualBrush, Dynamic, ErodibleShape, ErodibleTip, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose,
+    PresetCaptures, ShapeDynamics, TipShape, Transfer,
 };
 
 use crate::effects_map::blend_from_id;
@@ -191,7 +191,6 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum UnsupportedTip {
     Bristle,
-    Erodible,
     Airbrush,
 }
 
@@ -199,36 +198,44 @@ impl UnsupportedTip {
     fn label(self) -> &'static str {
         match self {
             Self::Bristle => "bristle",
-            Self::Erodible => "erodible",
             Self::Airbrush => "airbrush",
         }
     }
 }
 
-/// Identify an unsupported tip descriptor (`dBrush` = bristle; `dTips` = erodible or airbrush).
+/// Identify an unsupported tip descriptor (`dBrush` = bristle; `dTips` = erodible, which imports, or airbrush).
 fn unsupported_tip(t: &Descriptor) -> Option<UnsupportedTip> {
     if t.class_id.is("dBrush") {
         return Some(UnsupportedTip::Bristle);
     }
+    (t.class_id.is("dTips") && !is_erodible(t)).then_some(UnsupportedTip::Airbrush)
+}
+
+/// Whether a `dTips` descriptor is an erodible tip: by its type, else by the keys it has.
+fn is_erodible(t: &Descriptor) -> bool {
     if !t.class_id.is("dTips") {
-        return None;
+        return false;
     }
     match num(t, "dtipsType").map(|v| v as i64) {
-        Some(1) => Some(UnsupportedTip::Airbrush),
-        Some(0) => Some(UnsupportedTip::Erodible),
+        Some(1) => false,
+        Some(0) => true,
         _ => {
-            if get(t, "dtipsErodibleTipHeightMap").is_some() || get(t, "dtipsErodibleTipCustomized").is_some() {
-                Some(UnsupportedTip::Erodible)
-            } else if ["dtipsAirbrushCutoffAngle", "dtipsAirbrushGranularity", "dtipsAirbrushStreakiness", "dtipsAirbrushSplatSize", "dtipsAirbrushSplatCount"]
-                .iter()
-                .any(|k| get(t, k).is_some())
-            {
-                Some(UnsupportedTip::Airbrush)
-            } else {
-                Some(UnsupportedTip::Erodible)
-            }
+            get(t, "dtipsErodibleTipHeightMap").is_some()
+                || get(t, "dtipsErodibleTipCustomized").is_some()
+                || !["dtipsAirbrushCutoffAngle", "dtipsAirbrushGranularity", "dtipsAirbrushStreakiness", "dtipsAirbrushSplatSize", "dtipsAirbrushSplatCount"]
+                    .iter()
+                    .any(|k| get(t, k).is_some())
         }
     }
+}
+
+/// The erodible tip of `t`, sharp: how worn the file's height map is was not measured.
+fn erodible_tip(t: &Descriptor) -> ErodibleTip {
+    let shape = num(t, "Shp ").or_else(|| num(t, "shape")).filter(|v| *v >= 0.0).and_then(|v| ErodibleShape::ALL.get(v as usize).copied());
+    let fresh = ErodibleTip::default();
+    // The file keeps the opposite of the softness.
+    let softness = pct(t, "dtipsHardness").map_or(fresh.softness, |hard| (1.0 - hard).clamp(0.0, 1.0));
+    ErodibleTip { shape: shape.unwrap_or_default(), softness, ..fresh }
 }
 
 // ------------------------------------------------------------------ descriptor helpers
@@ -365,9 +372,9 @@ struct Mapper<'a> {
 }
 
 /// The name the file gives the sampled `tip` of the tip object `t`, not the preset's (#20184): `None`
-/// for a computed or an unnamed tip.
+/// for a computed, an erodible or an unnamed tip.
 fn sampled_tip_name(t: &Descriptor, tip: &TipShape) -> Option<String> {
-    let name = text(t, "Nm  ").filter(|_| !matches!(tip, TipShape::Round))?;
+    let name = text(t, "Nm  ").filter(|_| !matches!(tip, TipShape::Round | TipShape::Erodible(_)))?;
     Some(name.trim().to_string()).filter(|n| !n.is_empty())
 }
 
@@ -416,6 +423,9 @@ impl Mapper<'_> {
     /// Tip-shape fields from a `computedBrush` / `sampledBrush` object. `None` when the sampled
     /// tip it references is missing.
     fn tip_shape(&mut self, t: &Descriptor) -> Option<(TipShape, Option<f32>)> {
+        if is_erodible(t) {
+            return Some((TipShape::Erodible(erodible_tip(t)), None));
+        }
         let sampled = t.class_id.is("sampledBrush") || get(t, "sampledData").is_some();
         if !sampled {
             return Some((TipShape::Round, None));
@@ -480,7 +490,7 @@ impl Mapper<'_> {
             let (tip, sampled_size) = self.tip_shape(t)?;
             b.tip_name = sampled_tip_name(t, &tip);
             b.tip = tip.into();
-            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
+            b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, b.max_size());
             if let Some(v) = pct(t, "Hrdn") {
                 b.hardness = v.clamp(0.0, 1.0);
             }
@@ -551,7 +561,8 @@ impl Mapper<'_> {
             if let Some(t) = obj(db, "Brsh") {
                 match self.tip_shape(t) {
                     Some((tip, sampled_size)) => {
-                        dual.tip = tip;
+                        // An erodible tip can't be a dual tip: a round one stands in.
+                        dual.tip = if tip.erodible().is_some() { TipShape::Round } else { tip };
                         dual.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(dual.size).clamp(0.01, 5000.0);
                     }
                     None => {

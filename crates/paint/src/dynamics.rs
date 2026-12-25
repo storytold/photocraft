@@ -7,6 +7,7 @@
 use photocraft_geom::Point;
 
 use crate::brush::{BrushSettings, Control, Dynamic, Smoothing};
+use crate::erodible_tip::ErodibleTip;
 use crate::rng::{rand_signed, rand01, stream};
 use crate::{Dab, FineDab, StrokePoint};
 
@@ -1087,11 +1088,24 @@ pub struct DabBuilder {
     history_brush: bool,
     // Brush Clear erases too, but keeps the ordinary Brush response.
     eraser: bool,
+    /// An erodible tip as worn at this point of the stroke.
+    erodible: Option<ErodibleTip>,
+    /// The last step's position, from which the tip wears on.
+    worn_to: Option<Point>,
 }
 
 impl DabBuilder {
     pub fn new(brush: &BrushSettings) -> Self {
-        Self { brush: brush.clone(), seed: brush.seed, stroke_color: None, next_index: 0, history_brush: false, eraser: brush.erase }
+        Self {
+            brush: brush.clone(),
+            seed: brush.seed,
+            stroke_color: None,
+            next_index: 0,
+            history_brush: false,
+            eraser: brush.erase,
+            erodible: brush.tip.erodible().copied(),
+            worn_to: None,
+        }
     }
 
     pub fn step_len(&self, p: &StrokePoint) -> f64 {
@@ -1102,7 +1116,22 @@ impl DabBuilder {
         self.build_step(*s, out);
     }
 
+    /// Wear an erodible tip by the way from the last step to `at`.
+    fn wear_to(&mut self, at: Point) {
+        if let Some(tip) = &mut self.erodible {
+            let last = self.worn_to.replace(at).unwrap_or(at);
+            *tip = tip.worn((at.x - last.x).hypot(at.y - last.y));
+        }
+    }
+
+    /// How far the pen's rotation turns an erodible tip, in degrees. Brush Projection already turns it.
+    fn erodible_turn(&self, p: &StrokePoint) -> f32 {
+        let sd = &self.brush.shape_dynamics;
+        if sd.enabled && sd.brush_projection { 0.0 } else { p.rotation }
+    }
+
     fn build_step(&mut self, mut s: StepInput, out: &mut Vec<Dab>) {
+        self.wear_to(Point::new(s.point.x, s.point.y));
         let b = &self.brush;
         // Both initial Airbrush dabs share the first Fade step. Count jitter uses the emitted step.
         let emitted_step = s.step;
@@ -1175,6 +1204,15 @@ impl DabBuilder {
                     }
                 }
             }
+            let mut c = Point::new(s.point.x, s.point.y);
+            if let Some(tip) = &self.erodible {
+                let print = tip.print(diameter, &s.point);
+                diameter = print.diameter;
+                c = Point::new(c.x + print.offset.0, c.y + print.offset.1);
+                angle += self.erodible_turn(&s.point);
+                proj_angle = (-s.point.tilt_y).atan2(s.point.tilt_x);
+                proj_scale = print.tilt_scale;
+            }
             // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab. The
             // settings decide, so a stroke does not switch shape where a jittered dab lands on full size.
             let tilt_scaled = sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0;
@@ -1184,7 +1222,6 @@ impl DabBuilder {
             let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
             let radius = fine.map_or((diameter / 2.0).max(0.5), |(shape, _)| shape.core + shape.shoulder);
             // Scatter.
-            let mut c = Point::new(s.point.x, s.point.y);
             if sc.enabled && sc.scatter.jitter > 0.0 {
                 let cv = dynamic_value(&sc.scatter, s);
                 let amt = f64::from(sc.scatter.jitter * cv * radius);

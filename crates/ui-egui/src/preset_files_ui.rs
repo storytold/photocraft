@@ -453,7 +453,7 @@ mod tests {
         assert!(is_shown(&app, "brushes"), "the Brushes tab shows the new brush");
     }
 
-    /// Importing an `.abr` with unsupported bristle/erodible/airbrush tips posts a visible notice
+    /// Importing an `.abr` with unsupported bristle/airbrush tips posts a visible notice
     /// naming the tip kinds and skipped presets, while computed round brushes import without one (#25339).
     #[test]
     fn abr_import_posts_a_notice_for_unsupported_tips_and_stays_quiet_for_round() {
@@ -485,7 +485,7 @@ mod tests {
         open(&mut app, "Mixed.abr", &mixed).unwrap().unwrap();
         let notice = app.ui.notices.last().expect("unsupported tips post a notice");
         assert!(notice.lines.iter().any(|l| l.contains("bristle") && l.contains("Round Point Stiff")), "{:?}", notice.lines);
-        assert!(notice.lines.iter().any(|l| l.contains("erodible") && l.contains("Square Charcoal")), "{:?}", notice.lines);
+        assert!(!notice.lines.iter().any(|l| l.contains("Square Charcoal")), "erodible tips import (#28360): {:?}", notice.lines);
         assert!(notice.lines.iter().any(|l| l.contains("airbrush") && l.contains("Watercolor Wash")), "{:?}", notice.lines);
         assert!(is_shown(&app, "brushes"));
     }

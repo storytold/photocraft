@@ -66,7 +66,7 @@ fn sample(id: &str) -> AbrSample {
 }
 
 #[test]
-fn bristle_erodible_and_airbrush_presets_are_skipped_with_named_warnings() {
+fn bristle_and_airbrush_presets_are_skipped_with_named_warnings_and_erodible_ones_import() {
     let presets = vec![
         preset_with_tip("Basic Round", computed_tip(19.0)),
         preset_with_tip("Round Point Stiff", bristle_tip(25.0)),
@@ -79,15 +79,19 @@ fn bristle_erodible_and_airbrush_presets_are_skipped_with_named_warnings() {
     let imported = read_abr(&bytes, "Legacy").unwrap();
 
     let names: Vec<&str> = imported.presets.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["Basic Round", "Leaf Stamp"], "only supported tips import");
+    assert_eq!(names, ["Basic Round", "Square Charcoal", "Leaf Stamp"], "only supported tips import");
 
     let bristle = imported.warnings.iter().find(|w| w.contains("bristle")).expect("bristle warning");
     assert!(
         bristle.contains("2") && bristle.contains("Round Point Stiff") && bristle.contains("Flat Blunt Short Stiff") && bristle.contains("not supported"),
         "{bristle}"
     );
-    let erodible = imported.warnings.iter().find(|w| w.contains("erodible")).expect("erodible warning");
-    assert!(erodible.contains("1") && erodible.contains("Square Charcoal") && erodible.contains("not supported"), "{erodible}");
+    // #28360: the erodible tip keeps its values, without a warning.
+    assert!(!imported.warnings.iter().any(|w| w.contains("Square Charcoal")), "{:?}", imported.warnings);
+    let charcoal = &imported.presets[1].brush;
+    let tip = charcoal.tip.erodible().expect("an erodible tip");
+    assert_eq!((tip.shape, charcoal.size), (ErodibleShape::Square, 25.0));
+    assert!((tip.softness - 0.52).abs() < 1e-3 && (charcoal.spacing - 0.02).abs() < 1e-3, "{tip:?} {}", charcoal.spacing);
     let airbrush = imported.warnings.iter().find(|w| w.contains("airbrush")).expect("airbrush warning");
     assert!(airbrush.contains("1") && airbrush.contains("Watercolor Wash") && airbrush.contains("not supported"), "{airbrush}");
 }
@@ -112,8 +116,8 @@ fn dtips_without_dtips_type_infers_erodible_or_airbrush_from_keys() {
     let file = AbrFile { version: 6, presets: vec![preset_with_tip("Worn Pencil", erodible), preset_with_tip("Soft Spray", airbrush)], ..Default::default() };
     let imported = map_file(&file, "Inferred");
 
-    assert!(imported.presets.is_empty(), "neither unsupported tip falls back to round");
-    assert!(imported.warnings.iter().any(|w| w.contains("erodible") && w.contains("Worn Pencil")), "{:?}", imported.warnings);
+    assert_eq!(imported.presets.len(), 1, "the airbrush tip does not fall back to round");
+    assert!(imported.presets[0].brush.tip.erodible().is_some());
     assert!(imported.warnings.iter().any(|w| w.contains("airbrush") && w.contains("Soft Spray")), "{:?}", imported.warnings);
 }
 

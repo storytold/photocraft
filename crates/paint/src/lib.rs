@@ -22,6 +22,7 @@ pub mod bg_erase;
 pub mod brush;
 pub mod curve;
 pub mod dynamics;
+pub mod erodible_tip;
 mod mip_cache;
 pub mod mixer;
 pub mod outline;
@@ -41,6 +42,7 @@ pub use brush::{
     Scattering, SectionLocks, ShapeDynamics, Smoothing, TargetColor, Texture, TipShape, Transfer,
 };
 pub use curve::ResponseCurve;
+pub use erodible_tip::{ErodibleShape, ErodibleTip, MAX_ERODIBLE_SIZE};
 pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
 pub use mixer::MixerSettings;
 pub use render::{
@@ -565,6 +567,8 @@ mod mixer_wet_mix_tests;
 #[cfg(test)]
 mod smoothing_catch_up_default_tests;
 
+#[cfg(test)]
+mod brush_erodible_tip_tests;
 #[cfg(test)]
 mod brush_texture_hard_mix_tests;
 

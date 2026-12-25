@@ -171,6 +171,8 @@ pub struct Stylus {
     pub(crate) barrel: crate::pen_barrel::BarrelRightClick,
     /// Tilt X, tilt Y, rotation of each point of the current drag (parallel to its points).
     pub(crate) stroke: Vec<[f32; 3]>,
+    /// The drag's pressure is a mouse's stand-in reading, which its brush must not take for a pen at full pressure.
+    pub(crate) no_pen: bool,
     /// Whether each drag point carried pen pressure, independent of its numeric value.
     pressure_present: Vec<bool>,
     /// Rotation availability is independent of pressure, including ambiguous API zeros.
@@ -202,6 +204,7 @@ impl Stylus {
             pen_contacts: PenContacts::default(),
             barrel: Default::default(),
             stroke: Vec::new(),
+            no_pen: false,
             pressure_present: Vec::new(),
             rotation_available: Vec::new(),
             times: Vec::new(),
@@ -352,7 +355,7 @@ impl Stylus {
     /// Record the tilt/rotation and time of a point just added to the drag.
     pub(crate) fn record_point(&mut self) {
         let sample = self.sample();
-        self.pressure_present.push(sample.is_some());
+        self.pressure_present.push(sample.is_some() && !self.no_pen);
         self.rotation_available.push(sample.map_or(Some(false), |sample| sample.rotation_available));
         let s = sample.unwrap_or_default();
         self.stroke.push([s.tilt_x, s.tilt_y, s.rotation]);
