@@ -118,6 +118,31 @@ impl RasterSource for SharedPicture {
     }
 }
 
+/// A clear picture as large as the paste: the workspace places and drags the paste by it while the preview shows the
+/// paste itself, cut to the selection.
+struct ClearPicture {
+    size: PixelSize,
+    revision: u64,
+}
+
+impl RasterSource for ClearPicture {
+    fn size(&self) -> PixelSize {
+        self.size
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(self.revision)
+    }
+
+    fn damage(&self, _: Revision) -> Option<PixelRect> {
+        None
+    }
+
+    fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+        out.pixels.fill(Color32::TRANSPARENT);
+    }
+}
+
 /// The workspace as the dialog host keeps it.
 type Hosted = HostedWorkspace<VanishingPointWorkspace>;
 
@@ -236,6 +261,14 @@ impl Preview {
         state.take().is_some()
     }
 
+    /// Drops the picture of a paste without strokes while the paste or a plane is dragged: the workspace's own overlay
+    /// follows the pointer, and the paste is cut to the selection again when the drag ends.
+    fn hide_dragged_paste(&self, session: &VanishingPointSession) {
+        if session.strokes.is_empty() {
+            self.hide(&mut locked(&self.state));
+        }
+    }
+
     /// Paints `session`'s strokes with the context the app last saw.
     fn paint_latest(&self, session: &VanishingPointSession) -> bool {
         let context = *locked(&self.latest);
@@ -246,7 +279,9 @@ impl Preview {
     /// the paste or New Layer changed or the strokes are not a continuation. True when the picture changed.
     fn paint(&self, session: &VanishingPointSession, context: PaintContext) -> bool {
         let mut guard = locked(&self.state);
-        if session.strokes.is_empty() {
+        // A paste alone is the workspace's own overlay, except with a selection, which cuts it.
+        let cut_paste = self.inputs.base.selection.is_some() && self.inputs.clip.is_some() && context.paste.is_some();
+        if session.strokes.is_empty() && !cut_paste {
             return self.hide(&mut guard);
         }
         let Some(sc) = self.scene.algo(&session.planes) else { return self.hide(&mut guard) };
@@ -352,6 +387,7 @@ pub(crate) struct PcVanishingSource {
     scene: PcVanishingScene,
     image: SharedPicture,
     paste: Option<SharedPicture>,
+    clear_paste: Option<ClearPicture>,
     preview: Arc<Preview>,
 }
 
@@ -359,6 +395,7 @@ impl PcVanishingSource {
     fn new(base: Arc<Document>, layer: LayerId, surface: &Surface, canvas: Rect, clip: Option<Clip>) -> Self {
         let scene = PcVanishingScene::new(canvas);
         let paste = clip.as_ref().map(|c| SharedPicture::new(surface_image(&c.surface, c.rect, 1024)));
+        let clear_paste = paste.as_ref().map(|p| ClearPicture { size: p.size(), revision: fresh_revision() });
         let preview = Arc::new(Preview {
             inputs: Inputs { base, layer, canvas, clip },
             scene,
@@ -367,7 +404,7 @@ impl PcVanishingSource {
             picture: OnceLock::new(),
             shown: AtomicBool::new(false),
         });
-        PcVanishingSource { scene, image: SharedPicture::new(surface_image(surface, canvas, usize::MAX)), paste, preview }
+        PcVanishingSource { scene, image: SharedPicture::new(surface_image(surface, canvas, usize::MAX)), paste, clear_paste, preview }
     }
 
     /// Whether the clipboard holds an image the paste can use.
@@ -381,8 +418,9 @@ impl VanishingPointSource for PcVanishingSource {
         &self.scene
     }
 
+    /// The layer, or the painted preview while it shows: without strokes the workspace asks only for this picture.
     fn image(&self) -> &dyn RasterSource {
-        &self.image
+        self.stamp_preview().unwrap_or(&self.image)
     }
 
     fn stamp_preview(&self) -> Option<&dyn RasterSource> {
@@ -393,6 +431,9 @@ impl VanishingPointSource for PcVanishingSource {
     }
 
     fn paste(&self) -> Option<&dyn RasterSource> {
+        if self.preview.shown.load(Ordering::Acquire) {
+            return self.clear_paste.as_ref().map(|p| p as &dyn RasterSource);
+        }
         self.paste.as_ref().map(|p| p as &dyn RasterSource)
     }
 
@@ -653,7 +694,13 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let events = hosted.take_events();
     let ok = hosted.take_ok();
     let (mut paint, mut refresh, mut refused) = (false, false, Vec::new());
+    let mut dragging = false;
     for event in events {
+        match &event {
+            VanishingPointEvent::Planes(e) => dragging = in_flight(e),
+            VanishingPointEvent::Paste(e) => dragging = in_flight(e),
+            _ => {}
+        }
         match event {
             VanishingPointEvent::Refused(message) => refused.push(message),
             VanishingPointEvent::Settings(_) => (paint, refresh) = (true, true),
@@ -668,6 +715,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             *locked(&source.preview.latest) = PaintContext::of(hosted.workspace(), source.has_paste());
         }
         source.preview.paint_latest(hosted.workspace().session());
+    }
+    if dragging {
+        source.preview.hide_dragged_paste(hosted.workspace().session());
     }
     for message in refused {
         app.ui.status = message.text.as_str().to_string();

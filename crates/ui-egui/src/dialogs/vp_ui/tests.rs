@@ -258,6 +258,45 @@ fn the_preview_and_ok_stop_at_the_selection() {
     }
 }
 
+// #32370: a paste without strokes is cut to the selection before OK too, and follows a drag as the workspace's overlay.
+#[test]
+fn a_paste_alone_shows_cut_to_the_selection_like_ok() {
+    let read = |picture: &dyn RasterSource, x: i32, y: i32| {
+        let mut out = ColorImage::new([1, 1], vec![Color32::TRANSPARENT]);
+        picture.read(PixelRect::new(x, y, x + 1, y + 1), 1, &mut out);
+        out.pixels[0].to_array()
+    };
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 130, "height": 160})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let mut h = open(app);
+    // The paste covers x 65..175 from y 45 down.
+    set(&mut h, json!({"planes": [full_plane()]}));
+    let at: Vec<(i32, i32)> = (50..200).step_by(10).map(|x| (x, 70)).collect();
+    let src = source(&h);
+    let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| read(src.image(), x, y)).collect();
+    assert_eq!(read(src.paste().unwrap(), 5, 5)[3], 0, "the overlay does not cover the cut paste");
+
+    let canvas = h.get_by_role(egui::accesskit::Role::Canvas).rect().center();
+    h.drag_at(canvas);
+    h.run_steps(2);
+    h.hover_at(canvas + egui::vec2(30.0, 0.0));
+    h.run_steps(2);
+    assert!(read(src.paste().unwrap(), 5, 5)[0] > 230, "a dragged paste shows under the pointer");
+    h.drop_at(canvas);
+    h.run_steps(4);
+    assert_eq!(read(src.paste().unwrap(), 5, 5)[3], 0, "and is cut again after the drag");
+
+    set(&mut h, json!({"pasteAt": [0.25, 0.25]}));
+    ok(&mut h);
+    let done = committed(h.state(), layer, false);
+    for (&(x, y), p) in at.iter().zip(&preview) {
+        assert!(close(*p, done.rgba(x, y)), "({x}, {y}): {p:?} vs {:?}", done.rgba(x, y));
+    }
+    assert!(done.rgba(100, 70)[0] > 0.9 && done.rgba(150, 70)[0] < 0.5, "OK pastes only inside the selection");
+}
+
 #[test]
 fn stamp_preview_paints_over_the_paste_like_ok() {
     for new_layer in [false, true] {
