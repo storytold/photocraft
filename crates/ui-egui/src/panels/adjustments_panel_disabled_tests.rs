@@ -134,3 +134,28 @@ fn an_open_transform_box_greys_every_kind_and_says_why() {
     assert_ne!(super::region_versions::panel(h.state(), "adjustments"), shut, "the dock draws the panel again");
     assert_ne!(live, shut);
 }
+
+/// The reason names the running job, so the panel is drawn again when another job takes its place without a command
+/// or a document edit, as when a queued place fails and the next one starts.
+#[test]
+fn the_reason_follows_the_job_that_runs_now() {
+    let mut h = panel(photocraft_engine::Session::new());
+    run(&mut h, &[(NEW, json!({"width": 16, "height": 16}))]);
+    // A stepped job stays running until it is polled, which the panel alone does not do.
+    h.state_mut().session.set_cooperative_jobs(true);
+    let mut shown = Vec::new();
+    for name in ["first.png", "second.png"] {
+        let session = &mut h.state_mut().session;
+        if let Some(job) = session.active_job() {
+            assert!(session.cancel_job(job.id), "the job before is cancelled");
+        }
+        session.start_place_bytes(name, Vec::new(), None, json!({})).unwrap();
+        h.run_steps(4);
+        let why = h.state().session.disabled_reason("layer.newAdjustmentLayer.levels").expect("a running job refuses Levels");
+        assert!(why.contains(name), "{why}");
+        let levels = h.get_by_role_and_label(Role::Button, "Levels");
+        assert_eq!(levels.accesskit_node().description(), Some(why));
+        shown.push(super::region_versions::panel(h.state(), "adjustments"));
+    }
+    assert_ne!(shown[0], shown[1], "the dock draws the panel again");
+}
