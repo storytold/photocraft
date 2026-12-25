@@ -762,6 +762,21 @@ fn outside_click_stays_at_the_nearest_point_on_a_bowed_edge() {
 }
 
 #[test]
+fn interior_split_survives_a_newton_step_past_a_curved_edge() {
+    let mut mesh = BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 1, 1);
+    // The coarse sample is on the right edge. A full step along the edge
+    // overshoots, even though the clicked point is inside the mesh.
+    for (row, offset) in mesh.points.as_chunks_mut::<4>().0.iter_mut().zip([7200.0, -2400.0, -2400.0, 7200.0]) {
+        for point in row {
+            point[0] += offset;
+        }
+    }
+    let (s, t) = mesh.param_at(mesh.eval(0.982, 0.49));
+    assert!((s - 0.982).abs() < 1e-7 && (t - 0.49).abs() < 1e-7, "got ({s}, {t})");
+    assert!(mesh.split_u(s));
+}
+
+#[test]
 fn clicked_split_near_edge_does_not_snap_to_boundary() {
     let mut mesh = BezierMesh::identity(B, 2, 2);
     let (u, v) = mesh.param_at(mesh.eval(0.99, 0.99));

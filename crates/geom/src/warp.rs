@@ -886,7 +886,7 @@ impl BezierMesh {
             }
         }
         let (mut s, mut t) = (best.0, best.1);
-        for _ in 0..12 {
+        'refine: for _ in 0..12 {
             let h = 1e-5;
             let q = self.eval(s, t);
             // eval clamps parameters to the box. Step inward near the upper edges;
@@ -907,19 +907,26 @@ impl BezierMesh {
             t = v.clamp(0.0, 1.0);
             if s != u || t != v {
                 // Project the overshoot onto the edge tangent in document space.
-                // On a curved edge this linear approximation can overshoot, so
-                // only use it if it beats both the current point and the clamp.
                 let dot = a * b + c * d;
-                let ps = (u + (v - t) * (dot / (a * a + c * c))).clamp(0.0, 1.0);
-                let pt = (v + (u - s) * (dot / (b * b + d * d))).clamp(0.0, 1.0);
-                let projected = distance2(ps, pt);
-                let clamped = distance2(s, t);
-                if projected < clamped {
-                    (s, t) = (ps, pt);
+                let mut ps = (u + (v - t) * (dot / (a * a + c * c))).clamp(0.0, 1.0);
+                let mut pt = (v + (u - s) * (dot / (b * b + d * d))).clamp(0.0, 1.0);
+                // On a curved edge both full steps can overshoot an interior click.
+                // Try shorter steps, accepting only one that moves closer.
+                for _ in 0..8 {
+                    let projected = distance2(ps, pt);
+                    let clamped = distance2(s, t);
+                    if projected.min(clamped) < ex * ex + ey * ey {
+                        if projected < clamped {
+                            (s, t) = (ps, pt);
+                        }
+                        continue 'refine;
+                    }
+                    ps = previous.0.midpoint(ps);
+                    pt = previous.1.midpoint(pt);
+                    s = previous.0.midpoint(s);
+                    t = previous.1.midpoint(t);
                 }
-                if projected.min(clamped) >= ex * ex + ey * ey {
-                    return previous;
-                }
+                return previous;
             }
         }
         (s, t)
