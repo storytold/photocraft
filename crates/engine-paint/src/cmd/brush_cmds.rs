@@ -843,7 +843,7 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 ///
 /// The Eraser (it paints the background colour), smart filter masks, group masks, 32-bit
 /// documents and CMYK/Lab modes (not measured) keep the colour.
-fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
+pub(super) fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
     use crate::channel_cmds::{Target, target_of};
     use photocraft_color::{ColorMode, SampleType};
 
