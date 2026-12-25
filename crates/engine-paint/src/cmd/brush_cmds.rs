@@ -382,13 +382,13 @@ fn is_measured_mask_target(s: &Session, p: &Value) -> bool {
 }
 
 /// Whether `target` on `id` is a measured RGB 8- or 16-bit mask/channel target for the Eraser
-/// (#17704): a non-group layer mask (pixel or adjustment layer), a Masked Areas alpha channel, or
-/// Quick Mask. Smart filter masks, group masks, Selected Areas alpha channels, non-RGB or 32-bit
-/// documents, and a stroke a selection limits (not measured) keep their existing conversion.
+/// (#17704, #28511): a layer or group mask, a smart filter mask, a Masked Areas alpha channel, or
+/// Quick Mask. Selected Areas alpha channels, non-RGB or 32-bit documents, and a stroke a selection
+/// limits (not measured) keep their existing conversion.
 fn is_measured_rgb_mask_erase_target(s: &Session, target: crate::channel_cmds::Target, id: Option<photocraft_doc::LayerId>) -> bool {
     use crate::channel_cmds::Target;
     use photocraft_color::{ColorMode, SampleType};
-    use photocraft_doc::{ColorIndicates, LayerContent};
+    use photocraft_doc::ColorIndicates;
     let Some(st) = s.active() else { return false };
     if st.doc.mode != ColorMode::Rgb || !matches!(st.doc.depth, SampleType::U8 | SampleType::U16) || st.doc.selection.is_some() {
         return false;
@@ -396,24 +396,27 @@ fn is_measured_rgb_mask_erase_target(s: &Session, target: crate::channel_cmds::T
     match target {
         Target::QuickMask => true,
         Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|c| c.spot.is_none() && c.indicates != ColorIndicates::SelectedAreas),
-        Target::Mask => id.and_then(|lid| st.doc.layer(lid)).is_some_and(|l| !matches!(l.content, LayerContent::Group(_))),
-        Target::Pixels | Target::FilterMask => false,
+        Target::Mask | Target::FilterMask => id.is_some_and(|lid| st.doc.layer(lid).is_some()),
+        Target::Pixels => false,
     }
 }
 
-/// The level the Eraser writes on a layer mask of an 8-bit Grayscale, Duotone, CMYK or Lab document (#28505): the
-/// background colour's gray in the working gray space (RGB 0,200,0 writes 153 with Dot Gain 20 %, 171 with Gray Gamma
-/// 2.2), not its luma. `None` for every other target and mode, which keep their conversion, as do the cases that were
-/// not measured: other depths, group masks, and Grayscale documents in Dot Gain 20 % or in another profile than the
-/// working gray. Also `None` in an automation session whose working space is a profile file, which it may not read.
+/// The level the Eraser writes on a layer, group or smart filter mask of an 8-bit Grayscale, Duotone, CMYK or Lab
+/// document (#28505, #28511): the background colour's gray in the working gray space (RGB 0,200,0 writes 153 with Dot
+/// Gain 20 %, 171 with Gray Gamma 2.2), not its luma. `None` for every other target and mode, which keep their
+/// conversion, as do the cases that were not measured: other depths, Grayscale documents in Dot Gain 20 % or in another
+/// profile than the working gray, and group and filter masks in a Duotone document or under a selection. Also `None` in
+/// an automation session whose working space is a profile file, which it may not read.
 fn non_rgb_mask_erase_gray(s: &Session, target: crate::channel_cmds::Target, id: Option<photocraft_doc::LayerId>) -> Option<[f32; 4]> {
+    use crate::channel_cmds::Target;
     use crate::color_cmds::ColorExt;
     use photocraft_color::{ColorMode, SampleType};
     let doc = &s.active()?.doc;
-    if target != crate::channel_cmds::Target::Mask
+    let group_or_filter = target == Target::FilterMask || matches!(doc.layer(id?)?.content, photocraft_doc::LayerContent::Group(_));
+    if !matches!(target, Target::Mask | Target::FilterMask)
         || doc.depth != SampleType::U8
         || !matches!(doc.mode, ColorMode::Grayscale | ColorMode::Duotone | ColorMode::Cmyk | ColorMode::Lab)
-        || matches!(doc.layer(id?)?.content, photocraft_doc::LayerContent::Group(_))
+        || (group_or_filter && (doc.mode == ColorMode::Duotone || doc.selection.is_some()))
         || (s.authorize.is_some() && [ColorMode::Rgb, ColorMode::Grayscale].into_iter().any(|mode| s.color().working_reads_file(None, mode)))
     {
         return None;
@@ -3017,6 +3020,10 @@ mod eraser_mask_gray_level_tests;
 #[cfg(test)]
 #[path = "../eraser_mask_level_non_rgb_tests.rs"]
 mod eraser_mask_level_non_rgb_tests;
+
+#[cfg(test)]
+#[path = "../eraser_group_filter_mask_level_tests.rs"]
+mod eraser_group_filter_mask_level_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]

@@ -77,9 +77,6 @@ fn unmeasured_cases_keep_their_level() {
         let mut s = with_mask(document(mode, 16, gamma), "layer.new.layer");
         assert_level(erase(&mut s, json!("mask")).0, 118.0, &format!("{mode}, 16 bit"));
 
-        let mut s = with_mask(document(mode, 8, gamma), "layer.new.group");
-        assert_level(erase(&mut s, json!("mask")).0, 118.0, &format!("{mode}, group mask"));
-
         let mut s = document(mode, 8, gamma);
         s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
         assert_level(erase(&mut s, json!({"channel": 0})).0, 118.0, &format!("{mode}, alpha channel"));
