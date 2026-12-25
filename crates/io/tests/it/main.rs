@@ -69,6 +69,7 @@ mod psd_flat_spot_channels;
 mod psd_font_identity;
 mod psd_fractional_widths;
 mod psd_frame_stroke;
+mod psd_hyphenation_limits;
 mod psd_import_file;
 mod psd_kept_merged;
 mod psd_kerning;
