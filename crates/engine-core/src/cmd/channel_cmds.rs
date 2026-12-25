@@ -33,6 +33,11 @@ mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod calculations_new_document_tests;
+#[cfg(test)]
+mod duplicate_new_unsaved_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
@@ -41,7 +46,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
     let active = s.active().ok_or("no document open")?;
-    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { Ok(()) }
+    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { limit::active_has_room(s) }
 }
 fn has_channels(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -125,6 +130,7 @@ macro_rules! spec {
 }
 
 mod calc;
+mod limit;
 mod manage;
 mod planes;
 mod refs;
@@ -135,9 +141,14 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod channel_limit_tests;
+#[cfg(test)]
+mod mode_change_view_tests;
+#[cfg(test)]
 mod undo_channel_target_tests;
 
 use calc::{apply_image, calculations};
+pub(crate) use limit::{admit_command, admit_mode, admit_profile_mode, ink_count};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
 pub(crate) use planes::tone;
 pub use planes::{
@@ -154,20 +165,24 @@ pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
+pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::restrict_to_color;
 pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
+pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
-    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, filters_target_a_channel, invert_region, is_spot_target,
-    mask_target_enabled, routed, targeted_channel,
+    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, filters_target_a_channel, mask_target_enabled, routed, targeted_channel,
 };
+pub use targeting::{invert_region, is_spot_target};
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
-pub(crate) use view::{fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step};
+pub(crate) use view::{
+    RedoView, fix_view, keep_step_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step,
+};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -223,7 +238,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             r##"{"name":str?,"color":"#rrggbb"="#ff0000","solidity":0..100=0,"fromSelection":bool=true}"##,
-            has_doc,
+            limit::active_has_room,
             new_spot
         ),
         spec!(
@@ -286,7 +301,7 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, _| Ok(list(s)),
             journal: false,
         },
-        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", has_doc, |s, _| target_slot(s, 2)),
+        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", slot_ok::<2>, |s, _| target_slot(s, 2)),
         // ⌘\ targets the active layer's mask, as clicking its thumbnail does.
         spec!("channel.target.layerMask", "Target Layer Mask", [], Some("Cmd+\\"), "{}", has_layer_mask, |s, _| target_cmd(
             s,

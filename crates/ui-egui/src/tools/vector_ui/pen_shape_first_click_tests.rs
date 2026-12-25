@@ -11,6 +11,8 @@ fn app() -> Box<PhotocraftApp> {
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
     app.run("layer.new.layer", json!({})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     app
@@ -110,6 +112,8 @@ fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
     let color = |c| json!(Color { mode: ColorMode::Cmyk, c, alpha: 1.0 });
     assert_eq!(fill, color(cyan));
     assert_eq!(stroke["color"], color(magenta));
+    assert_eq!(fill_param(&app), color(yellow));
+    assert_eq!(stroke_param(&app)["color"], color(black));
     assert_eq!(app.session.tools.picked_role_cmyk(0), Some(yellow));
     assert_eq!(app.session.tools.picked_role_cmyk(1), Some(black));
 

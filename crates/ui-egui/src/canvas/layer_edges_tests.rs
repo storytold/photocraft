@@ -80,6 +80,8 @@ fn layer_edges_follow_the_displayed_document_in_secondary_views() {
     app.run("edit.fill", json!({"color": "#3060e0"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     app.sync_views();
+    // Layer Edges starts off in every new document (#18534); turn it on for the second document too.
+    app.ui.view.show.layer_edges = true;
     tool_event(&mut app, ToolEvent::Down { x: 180.0, y: 180.0, pressure: 1.0 }, egui::Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Move { x: 260.0, y: 220.0, pressure: 1.0 }, egui::Modifiers::NONE);
     assert_edges(&mut app, &ctx, 1, false, ORIGINAL.translate(80, 40));

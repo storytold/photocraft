@@ -6,15 +6,24 @@
 //!
 //! The active document's linked files are compared by size and modification time with what they
 //! were when last seen; the layers of a file whose stamp moved are re-rendered from it, one
-//! Update Modified Content undo step per file. The desktop app takes the stamps every two seconds
-//! and when its window comes back to the front, on a worker thread so a file on a slow network
-//! share never holds up the interface ([`LinkWatchExt::start_link_scan`], [`LinkWatchExt::poll_link_scan`]);
+//! [`UPDATE_SMART_OBJECTS`] undo step per file for every layer that shows it, as the reference
+//! app names it (Update Modified Content run from the menu keeps its own state name, Update
+//! Modified Smart Object). The desktop app
+//! takes the stamps every two seconds and when its window comes back to the front, on a worker
+//! thread so a file on a slow network share never holds up the interface
+//! ([`LinkWatchExt::start_link_scan`], [`LinkWatchExt::poll_link_scan`]);
 //! `layer.smartObjects.updateChanged` takes them on the spot (CLI, agents).
 //!
 //! Stamps are kept per document: one in the background is looked at when it comes to the front.
-//! A file seen for the first time is only remembered (one changed while its document was closed
-//! keeps waiting for Update Modified Content, as in Photoshop); one that can't be read (another app
-//! is still writing it) is tried again once it changes again, not on every look. Only smart objects
+//! A file seen for the first time is only remembered; one that can't be read (another app is still
+//! writing it) is tried again once it changes again, not on every look.
+//!
+//! The document itself records the stamp of each file as its layers last read it
+//! ([`photocraft_doc::Metadata::linked_stamps`], saved with it). A file whose stamp differs from that
+//! record when the document is opened changed while it was closed: its layers keep the pixels the
+//! document stored and are out of date ([`LinkWatchExt::out_of_date_links`], the Layers panel's
+//! out-of-date filter) until Update Modified Content or Update All Modified Content reads the file
+//! again, as in the reference application (#18180). Only smart objects
 //! of the document itself follow their files, not ones nested in another smart object's contents.
 //! While a background job runs on the document, its files aren't looked at: an update would replace
 //! the snapshot the job works on and its result would be thrown away. The first look after the job
@@ -27,6 +36,10 @@ use photocraft_doc::{Document, LayerContent, LayerId, SmartSource};
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
+
+/// History label of the update a changed linked file makes by itself (the menu's Update Modified
+/// Content adds "Update Modified Smart Object").
+pub const UPDATE_SMART_OBJECTS: &str = "Update Smart Objects";
 
 pub use crate::state::{LinkScan, Stamp};
 
@@ -42,6 +55,65 @@ fn stamp(file: Option<&std::path::Path>) -> Option<Stamp> {
 #[cfg(target_arch = "wasm32")]
 fn stamp(_: Option<&std::path::Path>) -> Option<Stamp> {
     None
+}
+
+/// Records in `doc` the stamp of the file smart object `id` has just read, so a save keeps it
+/// ([`photocraft_doc::Metadata::linked_stamps`]). Nothing for an embedded smart object or a file that
+/// can't be stamped (missing, not followed, the web app).
+pub(crate) fn record_read(doc: &mut Document, id: LayerId) {
+    let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { return };
+    let SmartSource::Linked { path } = &sm.source else { return };
+    let Some(now) = stamp(crate::doc_path::resolve(path).ok().as_deref()) else { return };
+    if doc.metadata.linked_stamps.get(path) != Some(&now) {
+        let path = path.clone();
+        doc.metadata.linked_stamps.insert(path, now);
+    }
+}
+
+/// Document `index` was just added: stamp each linked file it recorded a stamp for, as the first
+/// look would, so the ones that changed since show as out of date from the start (#18180).
+pub(crate) fn note_opened(s: &mut Session, index: usize) {
+    let Some(st) = s.docs.get(index) else { return };
+    if st.doc.metadata.linked_stamps.is_empty() {
+        return;
+    }
+    let doc = st.doc.id.0;
+    let seen: Vec<(String, Stamp)> = resolved_files(st)
+        .into_iter()
+        .filter(|(p, _, _)| st.doc.metadata.linked_stamps.contains_key(p))
+        .filter_map(|(p, file, _)| Some((p, stamp(file.as_deref())?)))
+        .collect();
+    for (path, now) in seen {
+        s.link_stamps.insert((doc, path), now);
+    }
+    note_out_of_date(s, index);
+}
+
+/// The linked files of document `st` that are out of date: the stamp the document recorded
+/// differs from the one last seen on disk.
+fn out_of_date(s: &Session, st: &crate::DocState) -> HashSet<String> {
+    let doc = st.doc.id.0;
+    linked_files(&st.doc)
+        .into_iter()
+        .filter_map(|(path, _)| {
+            let recorded = st.doc.metadata.linked_stamps.get(&path)?;
+            let seen = s.link_stamps.get(&(doc, path.clone()))?;
+            (recorded != seen).then_some(path)
+        })
+        .collect()
+}
+
+/// Keep [`Session::link_out_of_date`] in step with document `index` after a look or an open.
+fn note_out_of_date(s: &mut Session, index: usize) {
+    let Some(st) = s.docs.get(index) else { return };
+    let doc = st.doc.id.0;
+    let now: HashSet<(u64, String)> = out_of_date(s, st).into_iter().map(|p| (doc, p)).collect();
+    let open: HashSet<u64> = s.documents().iter().map(|d| d.doc.id.0).collect();
+    let mut next: HashSet<(u64, String)> = s.link_out_of_date.iter().filter(|(d, _)| *d != doc && open.contains(d)).cloned().collect();
+    next.extend(now);
+    if *s.link_out_of_date != next {
+        *s.link_out_of_date = next;
+    }
 }
 
 /// The files of `d`'s linked smart objects, with the layers showing each. A file embedded in an
@@ -98,6 +170,13 @@ pub trait LinkWatchExt {
     fn missing_links_revision(&self) -> craft_tracked::Revision;
     /// Apply a finished look (`None` while there is none, or it is still running).
     fn poll_link_scan(&mut self) -> Option<Result<Value>>;
+    /// The active document's linked files that changed since its layers last read them, seen when
+    /// the document was opened or at a look that could not update them (the Layers panel's Out of
+    /// Date filter, #18180). A file updated by Update Modified Content leaves the list at once.
+    fn out_of_date_links(&self) -> HashSet<String>;
+    /// Moves when a look or an open changes [`Self::out_of_date_links`]; an update of the layers
+    /// changes the document instead.
+    fn out_of_date_links_revision(&self) -> craft_tracked::Revision;
 }
 
 impl LinkWatchExt for Session {
@@ -141,6 +220,14 @@ impl LinkWatchExt for Session {
         self.link_missing.revision()
     }
 
+    fn out_of_date_links(&self) -> HashSet<String> {
+        self.active().map(|st| out_of_date(self, st)).unwrap_or_default()
+    }
+
+    fn out_of_date_links_revision(&self) -> craft_tracked::Revision {
+        self.link_out_of_date.revision()
+    }
+
     fn poll_link_scan(&mut self) -> Option<Result<Value>> {
         let (doc, stamps) = self.link_scan.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner).take()?;
         self.link_scan = None;
@@ -175,7 +262,8 @@ fn note_missing_links(s: &mut Session, doc: u64, now: &[(String, Vec<u64>, Optio
 }
 
 /// Compare the stamps of document `doc`'s linked files with the ones last seen and update the
-/// layers of the changed ones. Returns `{updated: [layer ids]}`.
+/// layers of the changed ones. Returns `{updated: [layer ids]}`, plus `warnings` for copies drawn
+/// without a PSD warp that could not be read.
 fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Option<Stamp>)>) -> Result<Value> {
     // The document went to the back meanwhile: it's looked at when it's in front again.
     if s.active().map(|d| d.doc.id.0) != Some(doc) {
@@ -216,23 +304,50 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
         }
     }
     let mut updated = Vec::new();
+    let mut warnings = Vec::new();
     for (path, ids) in changed {
-        let r = s.edit("Update Modified Content", |d, _| {
+        // A preserved id can repeat in a file: only a layer the changed file is the source
+        // of follows it, never another layer that borrowed the id.
+        let Some(doc) = s.active().map(|d| d.doc.clone()) else { break };
+        let ids: Vec<u64> = ids
+            .into_iter()
+            .filter(|id| {
+                doc.layer(LayerId(*id))
+                    .is_some_and(|l| matches!(&l.content, LayerContent::Smart(sm) if matches!(&sm.source, SmartSource::Linked { path: p } if *p == path)))
+            })
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let r = s.edit(UPDATE_SMART_OBJECTS, |d, _| {
+            let mut notes = Vec::new();
             for id in &ids {
-                if !crate::smart_cmds::refresh(d, LayerId(*id))? {
+                // Read before the re-render, which draws a copy with an unreadable PSD warp flat (#10518).
+                let note = crate::smart_cmds::unreadable_warp_note(d, LayerId(*id))?;
+                if !crate::smart_cmds::refresh_modified(d, LayerId(*id))? {
                     return Err(EngineError::Other(format!("{path} can't be read")));
                 }
+                notes.extend(note);
             }
-            Ok(())
+            Ok(notes)
         });
         // Not readable (still being written, or not a format smart objects read): the edit left
         // nothing behind, and the file is tried again once it changes again, not on every look.
-        if r.is_ok() {
+        if let Ok(notes) = r {
             updated.extend(ids);
+            warnings.extend(notes);
         }
     }
-    Ok(json!({"updated": updated}))
+    if let Some(index) = s.active_index() {
+        note_out_of_date(s, index);
+    }
+    // `warnings` is only there when a copy was drawn without its warp.
+    if warnings.is_empty() { Ok(json!({"updated": updated})) } else { Ok(json!({"updated": updated, "warnings": warnings})) }
 }
+
+#[cfg(test)]
+#[path = "link_watch_out_of_date_tests.rs"]
+mod out_of_date_tests;
 
 #[cfg(test)]
 mod tests {
@@ -301,11 +416,35 @@ mod tests {
         save(&path, &png(10, 10, "#0000ff"));
         assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": [id]}));
         assert!(is(centre(&s), BLUE), "{:?}", centre(&s));
-        // An Update Modified Content step: undoing it is respected until the file changes again.
+        // An Update Smart Objects step: undoing it is respected until the file changes again.
         assert!(s.undo());
         assert!(is(centre(&s), RED));
         assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": []}));
         assert!(is(centre(&s), RED));
+    }
+
+    #[test]
+    fn a_layer_that_borrowed_a_changed_files_layer_id_is_not_refreshed() {
+        let d = dir("borrowed-id");
+        let (red, other) = (d.join("red.png"), d.join("other.png"));
+        std::fs::write(&red, png(10, 10, "#ff0000")).unwrap();
+        std::fs::write(&other, png(10, 10, "#00ff00")).unwrap();
+        let (mut s, id) = placed(&red);
+        s.execute("file.placeLinked", json!({"path": other.to_string_lossy()})).unwrap();
+        // A file can preserve one layer id on two layers: the layer of the other file takes the
+        // red layer's id and ends up first in the walk.
+        let borrowed = s.active().unwrap().active_layer.unwrap();
+        s.edit("borrow id", |doc, _| {
+            let mut l = doc.remove(borrowed).ok_or(EngineError::Other("no layer".into()))?;
+            l.id = super::LayerId(id);
+            doc.layers.insert(0, l);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
+        save(&red, &png(10, 10, "#0000ff"));
+        // The change to red.png reaches no layer: the only layer with its id is sourced elsewhere.
+        assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": []}));
     }
 
     #[test]

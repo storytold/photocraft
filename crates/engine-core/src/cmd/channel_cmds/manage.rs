@@ -1,9 +1,10 @@
+use super::limit::admit_channel;
 use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, plane_surface, read_plane};
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
 use super::targeting::{invert_region, target};
 use super::view::{
-    ChannelTarget, QuickMaskOptions, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
+    ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
 };
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
@@ -146,6 +147,11 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             // Photoshop makes a multichannel document; ours is grayscale with the channel as pixels.
             let doc = gray_document(&ch.name, &src.doc, &read_plane(&ch.surface, area));
             let i = s.add_document(doc, None);
+            if let Some(st) = s.active_mut() {
+                st.history.set_current_label("Duplicate Channel");
+                // The copy has never been saved; closing it must ask before discarding it.
+                st.saved_revision = 0;
+            }
             Ok(json!({ "document": i }))
         }
         _ => {
@@ -156,6 +162,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
             let prev = s.active_index();
             s.set_active(di);
             let r = s.edit("Duplicate Channel", |doc, _| {
+                admit_channel(doc)?;
                 let fmt = channel_format(doc);
                 if ch.surface.format() != fmt {
                     ch.surface = ch.surface.convert(fmt);
@@ -189,46 +196,49 @@ pub(super) fn gray_document(name: &str, like: &Document, plane: &[f32]) -> Docum
     d
 }
 
+/// The document Calculations with Result New Document makes, as the reference application does
+/// (#14515): Multichannel, with no layers and one channel "Alpha 1" holding `plane`, at the size,
+/// resolution and depth of `like`. Like the channels Image › Mode › Multichannel makes from a Lab
+/// image, it prints in black and stores ink (`1 - value`), so it shows and reads back as `plane`.
+pub(super) fn multichannel_document(name: &str, like: &Document, plane: &[f32]) -> Document {
+    let mut d = Document::new(name, like.size, ColorMode::Multichannel, like.depth);
+    d.resolution_dpi = like.resolution_dpi;
+    let mut surface = Surface::new(PixelFormat::new(ColorMode::Grayscale, like.depth, false));
+    let ink: Vec<f32> = plane.iter().map(|v| 1.0 - v.clamp(0.0, 1.0)).collect();
+    surface.write_region(like.bounds(), &ink);
+    surface.prune();
+    d.channels.push(AlphaChannel { spot: Some((Color::BLACK, 0.0)), ..AlphaChannel::new("Alpha 1", surface) });
+    d
+}
+
 pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "channel.delete";
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let i = match p.get("channel") {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
-        None => match s.active().ok_or(EngineError::NoDocument)?.channel_view.target {
-            ChannelTarget::Alpha(i) => i,
-            _ => return Err(bad(cmd, "missing `channel`")),
-        },
+        None => {
+            let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
+            view.refuse_all_inks(cmd)?;
+            match view.target {
+                ChannelTarget::Alpha(i) => i,
+                _ => return Err(bad(cmd, "missing `channel`")),
+            }
+        }
     };
     // `edit` validates the view against the shorter channel list before we can remap it.
     // Keep the original indices and eyes so a surviving final channel is not discarded.
-    let view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
+    let mut view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
     let before = view_before_step(s);
     s.edit("Delete Channel", |doc, _| {
         doc.channels.remove(i);
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
+        view.remove_alpha(i, &st.doc);
         st.channel_view = view;
-        let v = &mut st.channel_view;
-        if i < v.alpha_visible.len() {
-            v.alpha_visible.remove(i);
-        }
-        v.target = match v.target {
-            ChannelTarget::Alpha(t) if t == i => {
-                v.color_hidden.clear();
-                ChannelTarget::Composite
-            }
-            ChannelTarget::Alpha(t) if t > i => ChannelTarget::Alpha(t - 1),
-            t => t,
-        };
-        v.before_quick_mask = match v.before_quick_mask {
-            Some(ChannelTarget::Alpha(t)) if t == i => None,
-            Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
-            t => t,
-        };
         fix_view_now(st);
     }
-    keep_view_for_undo_and_redo(s, before);
+    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
     Ok(Value::Null)
 }
 
@@ -265,30 +275,10 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
-        let v = &mut st.channel_view;
-        v.alpha_visible.resize(n, false);
-        let vis = v.alpha_visible.remove(i);
-        v.alpha_visible.insert(to, vis);
-        let remap = |t: usize| {
-            if t == i {
-                to
-            } else if i < t && t <= to {
-                t - 1
-            } else if to <= t && t < i {
-                t + 1
-            } else {
-                t
-            }
-        };
-        if let ChannelTarget::Alpha(t) = v.target {
-            v.target = ChannelTarget::Alpha(remap(t));
-        }
-        if let Some(ChannelTarget::Alpha(t)) = v.before_quick_mask {
-            v.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
-        }
+        st.channel_view.move_alpha(i, to, n);
         touch(st);
     }
-    keep_view_for_undo_and_redo(s, before);
+    keep_view_for_undo_and_redo(s, before, RedoView::MoveAlpha { from: i, to, n });
     Ok(json!({ "channel": to }))
 }
 
@@ -298,6 +288,9 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
     let r = p.get("channel").and_then(|v| parse_ref(v, doc)).ok_or_else(|| bad(cmd, "missing or unknown `channel`"))?;
     let colors = color_count(doc);
     let n = doc.channels.len();
+    // A Multichannel document always shows its only channel; in Quick Mask the mask is there to show
+    // instead, so the eye can go off (#28414).
+    let only_channel = doc.mode == ColorMode::Multichannel && n == 1 && doc.quick_mask.is_none();
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let v = &mut st.channel_view;
     let visible = |cur: bool| p.get("visible").and_then(Value::as_bool).unwrap_or(!cur);
@@ -312,7 +305,7 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
             v.set_color_visible(k, on);
         }
         ChanRef::Alpha(i) if i < n => {
-            let on = visible(v.alpha_shown(i));
+            let on = only_channel || visible(v.alpha_shown(i));
             v.set_alpha_visible(i, on);
         }
         ChanRef::QuickMask => v.quick_mask_hidden = !visible(!v.quick_mask_hidden),
@@ -369,7 +362,11 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                 apply(ch)?;
                 // The plane stores the gray it shows, so switching which areas it marks inverts
                 // it and the saved selection stays (#17641).
-                if before.0 && ch.spot.is_none() && ch.indicates != before.1 {
+                // A spot channel stores ink density and its thumbnail and ink read it the other way
+                // round, so turning a channel into one (or back) inverts the plane to keep the gray
+                // it shows, and the ink lands on the black pixels (#23040).
+                let spot_switched = before.0 != ch.spot.is_none();
+                if spot_switched || (before.0 && ch.spot.is_none() && ch.indicates != before.1) {
                     invert_region(&mut ch.surface, area)?;
                 }
                 Ok(())

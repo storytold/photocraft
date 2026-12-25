@@ -241,3 +241,38 @@ fn a_smoothed_history_eraser_uses_pressure_changes_while_stationary() {
     app.run("paint.historyBrush", params).unwrap();
     assert!(*app.session.active().unwrap().doc == *committed, "direct replay preserves pressure changes");
 }
+
+#[test]
+fn only_the_primary_canvas_repeats_a_held_history_eraser() {
+    use crate::canvas::{document_display::CanvasHost, tools::after_run};
+
+    let mut app = setup(true, 1.0, 1.0);
+    press(&mut app, COLOUR, Modifiers::NONE);
+    let mut tools = std::mem::take(&mut app.canvas_tools);
+    let count = |tools: &crate::canvas::tools::CanvasTools| tools.paint.stroke.as_ref().unwrap().points.len();
+    let pressed = count(&tools);
+    app.ctx().input_mut(|i| i.time += 0.1);
+    let response = Default::default();
+    after_run(&mut app, &mut tools, CanvasHost { idx: 0, window: Some(1), view: 0 }, &response);
+    assert_eq!(count(&tools), pressed);
+    after_run(&mut app, &mut tools, CanvasHost::main(0), &response);
+    assert!(count(&tools) > pressed);
+    app.canvas_tools = tools;
+    release(&mut app, COLOUR, Modifiers::NONE);
+}
+
+#[test]
+fn untimed_history_eraser_tips_record_only_position_and_pressure() {
+    for mode in ["pencil", "block"] {
+        let mut app = setup(true, 1.0, 1.0);
+        app.ui.tool_options.eraser_mode = mode.into();
+        press(&mut app, COLOUR, Modifiers::NONE);
+        move_in_next_frame(&mut app, [50, 35], 0.1);
+        release(&mut app, [50, 35], Modifiers::NONE);
+        let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.historyBrush").unwrap();
+        assert_eq!(params[mode], true);
+        assert_eq!(params["brush"]["buildUp"], true);
+        let points = params["points"].as_array().unwrap();
+        assert!(points.len() > 1 && points.iter().all(|p| p.as_array().unwrap().len() == 3), "{mode}: {points:?}");
+    }
+}

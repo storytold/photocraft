@@ -121,21 +121,21 @@ fn inks_of(doc: &Document) -> Vec<(String, Color, Vec<f32>)> {
 }
 
 fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
+    // The conversion changes the Channels view (every ink's eye comes on, every ink is targeted); undo brings back the view it started from.
+    let view_before = crate::channel_cmds::view_before_step(s);
     let Some((old, view)) = s.active().map(|st| (st.doc.channels.len(), (st.channel_view.target, st.channel_view.alpha_visible.clone()))) else {
         return Err(EngineError::NoDocument);
     };
+    let target_before = view.0;
     let names = s.edit("Multichannel", |doc, active| {
         // Every ink is built as dense planes over the whole canvas (the flattened image, its
         // colour planes, the inverted densities and each clamped channel), however few tiles
         // the document stores: refuse a canvas past the working budget before allocating.
         // Per pixel: the flattened image (16 B), its colour planes (4 B each), and per ink an f32
-        // density and the stored plane (up to 4 B at F32). A Duotone has one colour channel but
-        // as many inks as it lists.
+        // density and the stored plane (up to 4 B at F32).
         let cc = doc.pixel_format().mode.color_channels() as u64;
-        let inks = match (&doc.duotone, doc.mode) {
-            (Some(d), ColorMode::Duotone) if !d.inks.is_empty() => d.inks.len() as u64,
-            _ => cc,
-        };
+        let inks = crate::channel_cmds::ink_count(doc) as u64;
+        crate::channel_cmds::admit_mode(doc, ColorMode::Multichannel)?;
         let per_px = cc.saturating_mul(4).saturating_add(inks.saturating_mul(8)).saturating_add(16);
         crate::allocation::check_dense(doc.bounds(), per_px, "converting to Multichannel")?;
         let inks = inks_of(doc);
@@ -169,6 +169,33 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
     // The alpha channels moved behind the inks.
     let map: Vec<Option<usize>> = (0..old).map(|i| Some(i + names.len())).collect();
     remap_view(s, view, &map);
+    // The inks are the image now: as the reference leaves it after Image › Mode › Multichannel,
+    // every ink has its eye on (#19850). A targeted alpha channel stays targeted (#7002); when the
+    // composite was the target, which has no row there, every ink is the target instead.
+    // The alpha channels behind the inks keep the eyes `remap_view` gave them.
+    if let Some(st) = s.active_mut() {
+        for i in 0..names.len() {
+            st.channel_view.set_alpha_visible(i, true);
+        }
+        // The composite was the target: every ink is, as every colour channel is in RGB.
+        // `remap_view` already folded a colour-channel target into the composite, so this reads
+        // the target from before the conversion: a colour channel stays one ink, the one at its
+        // index, and only the composite fans out to every ink.
+        match (target_before, st.channel_view.target) {
+            (ChannelTarget::Color(k), ChannelTarget::Composite) if k < names.len() => st.channel_view.target = ChannelTarget::Alpha(k),
+            (_, ChannelTarget::Composite) => {
+                st.channel_view.target = ChannelTarget::Alpha(0);
+                st.channel_view.all_inks = true;
+            }
+            _ => {}
+        }
+        crate::channel_cmds::fix_view(st);
+    }
+    // The eyes, target and `all_inks` above are set after the edit, so redo needs them kept too.
+    let after = s.active().map(|st| Box::new(st.channel_view.clone()));
+    if let Some(after) = after {
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::Whole(after));
+    }
     Ok(json!({ "mode": "multichannel", "channels": names }))
 }
 
@@ -205,7 +232,8 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         return Err(EngineError::NoDocument);
     };
     let map: Vec<Option<usize>> = spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect();
-    let how = s.edit("Mode Change", |doc, active| {
+    let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
+        crate::channel_cmds::admit_mode(doc, mode)?;
         let (inks, others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
         let canvas = doc.bounds();
         // The interleaved output, the rendered look (straight RGBA f32) and one ink plane at a
@@ -295,6 +323,7 @@ pub fn active_inks(st: &crate::DocState, besides: Option<photocraft_doc::LayerId
     let inks: Vec<usize> = doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
     match st.channel_view.target {
         ChannelTarget::Composite if !inks.is_empty() => Some(inks),
+        ChannelTarget::Alpha(i) if inks.contains(&i) && st.channel_view.all_inks => Some(inks),
         ChannelTarget::Alpha(i) if inks.contains(&i) => Some(vec![i]),
         _ => None,
     }

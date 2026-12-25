@@ -210,3 +210,20 @@ fn dragging_from_an_add_moves_the_new_anchor_in_one_step() {
         assert_eq!(work(&app), before, "{tool:?}: one undo takes back the add and the move");
     }
 }
+
+/// An empty overlay pass over another document's canvas (a tiled pane with Target Path hidden) leaves
+/// a gesture begun on the active document alone; an empty pass over its own canvas ends it.
+#[test]
+fn an_empty_pass_on_another_document_keeps_the_active_edit() {
+    let mut app = app(Tool::DirectSelection);
+    let other = app.session.active().unwrap().doc.id;
+    app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    app.sync_views();
+    let own = app.session.active().unwrap().doc.id;
+    assert_ne!(own, other);
+    app.ui.direct_selection.editing = crate::direct_select::Owner::current(&app);
+    super::not_shown(&mut app, other);
+    assert!(app.ui.direct_selection.editing.is_some(), "another canvas's empty pass ended the edit");
+    super::not_shown(&mut app, own);
+    assert!(app.ui.direct_selection.editing.is_none(), "the edit's own canvas ends it");
+}

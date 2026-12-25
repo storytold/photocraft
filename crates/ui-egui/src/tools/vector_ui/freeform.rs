@@ -269,7 +269,8 @@ impl CanvasTool for FreeformPenTool {
     /// Right after a stroke into the Work Path, Enter is the tool's too (#12833).
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
         if !self.draft.takes_retract() {
-            if matches!(key, ToolKey::Submit) && self.enter_armed {
+            // Not while a trace is still held (its release commits it into the selected Work Path).
+            if matches!(key, ToolKey::Submit) && self.enter_armed && !self.draft.is_open() {
                 self.enter_armed = false;
                 self.entered = true;
                 return true;

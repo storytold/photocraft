@@ -16,6 +16,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
+use craft_cms::convert::CmykConverter;
+
 use craft_cms::{Builtin, ColorSpace, GamutCheck, Intent, Lut3d, Profile, SampleKind, Transform};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{DocId, Document, Duotone, Effect, Fill, FxPaint, Layer, LayerContent, TextStyles};
@@ -148,6 +150,13 @@ pub struct ColorSettings {
     /// channels add (Photoshop's default Dot Gain 20 %; its menu offers 10–30 % and custom
     /// values). Lives in the compositor too (`photocraft_compose::multichannel::set_spot_dot_gain`).
     pub spot_dot_gain: f32,
+    /// Advanced › "Desaturate Monitor Colors By": the field's value, a whole percent 0 to 100
+    /// (default 20). While [`desaturate_monitor_colors_on`](Self::desaturate_monitor_colors_on)
+    /// is set, the canvas display is desaturated by it ([`monitor_desaturation`](Self::monitor_desaturation),
+    /// `display_color`); document pixels and exports are not. The field keeps it while the box is off.
+    pub desaturate_monitor_colors: u32,
+    /// Advanced › the "Desaturate Monitor Colors By" checkbox (off by default).
+    pub desaturate_monitor_colors_on: bool,
     /// Monitor profile the canvas is displayed in: `auto` (the main display's profile when the
     /// platform supplies it, else sRGB), a built-in RGB profile id or an `.icc` path.
     pub monitor_profile: String,
@@ -175,12 +184,18 @@ impl Default for ColorSettings {
             blend_text_gamma: photocraft_compose::psblend::TEXT_GAMMA,
             blend_text_gamma_on: true,
             spot_dot_gain: photocraft_compose::multichannel::SPOT_DOT_GAIN,
+            desaturate_monitor_colors: DEFAULT_MONITOR_DESATURATION,
+            desaturate_monitor_colors_on: false,
             monitor_profile: "auto".into(),
             // PhotoCraft's defaults match none of the named setups.
             preset: CUSTOM_SETTINGS.into(),
         }
     }
 }
+
+/// Desaturate Monitor Colors By's default and largest value, in percent.
+pub const DEFAULT_MONITOR_DESATURATION: u32 = 20;
+pub const MAX_MONITOR_DESATURATION: u32 = 100;
 
 /// The Settings menu's entry for values that match no named setup.
 pub const CUSTOM_SETTINGS: &str = "Custom";
@@ -291,6 +306,9 @@ pub fn preset_setup(from: &ColorSettings, name: &str, monitor_rgb: &str) -> Opti
         blend_text_gamma: photocraft_compose::psblend::TEXT_GAMMA,
         blend_text_gamma_on: true,
         spot_dot_gain: p.spot,
+        // A setup turns Desaturate Monitor Colors off at 20 % (#14244).
+        desaturate_monitor_colors: DEFAULT_MONITOR_DESATURATION,
+        desaturate_monitor_colors_on: false,
         preset: p.name.into(),
         // The rest (the monitor profile) is not part of a setup. A setting a setup does
         // set belongs above, and in `same_setup`.
@@ -311,6 +329,7 @@ fn same_setup(a: &ColorSettings, b: &ColorSettings) -> bool {
         && (a.policy_rgb, a.policy_cmyk, a.policy_gray) == (b.policy_rgb, b.policy_cmyk, b.policy_gray)
         && (a.ask_on_mismatch, a.ask_on_paste, a.ask_on_missing) == (b.ask_on_mismatch, b.ask_on_paste, b.ask_on_missing)
         && (&a.intent, a.bpc, a.dither) == (&b.intent, b.bpc, b.dither)
+        && (a.desaturate_monitor_colors, a.desaturate_monitor_colors_on) == (b.desaturate_monitor_colors, b.desaturate_monitor_colors_on)
 }
 
 /// The lowest text blending gamma the field takes; 1 also mixes the encoded values, as the box off does.
@@ -344,6 +363,12 @@ impl ColorSettings {
     /// (a mix of the encoded values).
     pub fn text_gamma(&self) -> f32 {
         if self.blend_text_gamma_on { self.blend_text_gamma } else { 1.0 }
+    }
+
+    /// How much the canvas display is desaturated, 0 (not at all) to 1 (gray): Desaturate Monitor
+    /// Colors By's percent while its box is on, else 0.
+    pub fn monitor_desaturation(&self) -> f32 {
+        if self.desaturate_monitor_colors_on { self.desaturate_monitor_colors.min(MAX_MONITOR_DESATURATION) as f32 / 100.0 } else { 0.0 }
     }
 
     pub fn intent(&self) -> Intent {
@@ -395,6 +420,9 @@ pub fn validate_settings(c: &ColorSettings) -> std::result::Result<(), String> {
     if Intent::parse(&c.intent).is_none() {
         return Err(format!("unknown intent `{}` (perceptual|relative|saturation|absolute)", c.intent));
     }
+    if c.desaturate_monitor_colors > MAX_MONITOR_DESATURATION {
+        return Err(format!("`desaturateMonitorColors` {} is not in 0..{MAX_MONITOR_DESATURATION} %", c.desaturate_monitor_colors));
+    }
     if !(c.spot_dot_gain.is_finite() && (0.0..=photocraft_compose::multichannel::MAX_SPOT_DOT_GAIN).contains(&c.spot_dot_gain)) {
         return Err(format!("spot dot gain must be 0..{} %", photocraft_compose::multichannel::MAX_SPOT_DOT_GAIN));
     }
@@ -419,6 +447,7 @@ pub struct ColorState {
     /// primary display). Other windows pass their own display to the `*_for` methods.
     pub main_display: Option<u32>,
     display_cache: Mutex<HashMap<DisplayKey, Arc<Transform>>>,
+    working_cmyk: Mutex<Option<WorkingCmyk>>,
     pub(crate) display: crate::display_color::DisplayCaches,
     /// View › 32-bit Preview Options per document.
     pub hdr: HashMap<DocId, crate::proof_sim::HdrPreview>,
@@ -438,19 +467,63 @@ fn file_stamp(spec: &str) -> Option<FileStamp> {
     Some((m.modified().ok()?, m.len()))
 }
 
+struct WorkingCmyk {
+    spec: Option<String>,
+    stamp: Option<FileStamp>,
+    converter: CmykConverter,
+}
+
 impl ColorState {
+    /// The working CMYK converter, refreshed when the selected profile or its file changes.
+    pub fn working_cmyk_converter(&self) -> CmykConverter {
+        let spec = self.working_space_spec(ColorMode::Cmyk);
+        let stamp = spec.and_then(file_stamp);
+        let mut cached = self.working_cmyk.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cached.as_ref().filter(|entry| entry.spec.as_deref() == spec && entry.stamp == stamp) {
+            return entry.converter.clone();
+        }
+        *cached = None;
+        let mode = ColorMode::Cmyk;
+        let profile = match spec {
+            Some(spec) => self.configured_working_profile(mode, spec),
+            None => Some(working_profile(mode)),
+        };
+        let Some(converter) = profile.and_then(|profile| CmykConverter::new(profile).ok()) else {
+            return CmykConverter::coated().clone();
+        };
+        *cached = Some(WorkingCmyk { spec: spec.map(str::to_owned), stamp, converter: converter.clone() });
+        converter
+    }
+
     /// The working profile of a mode from Color Settings (the built-in default when the
     /// setting does not resolve or cannot be both an RGB source and editing destination).
     pub fn working(&self, mode: ColorMode) -> Arc<Profile> {
+        self.working_space_spec(mode).and_then(|spec| self.configured_working_profile(mode, spec)).unwrap_or_else(|| working_profile(mode))
+    }
+
+    fn configured_working_profile(&self, mode: ColorMode, spec: &str) -> Option<Arc<Profile>> {
         let space = mode_space(mode);
-        self.settings
-            .working_spec(space)
-            .and_then(|spec| resolve_profile(spec, None, Some(mode)).ok())
-            .filter(|p| {
-                p.color_space == space
-                    && (space != ColorSpace::Rgb || (p.pcs_to_device(self.settings.intent()).is_ok() && p.device_to_pcs(self.settings.intent()).is_ok()))
-            })
-            .unwrap_or_else(|| working_profile(mode))
+        resolve_profile(spec, None, Some(mode)).ok().filter(|p| {
+            p.color_space == space
+                && (space != ColorSpace::Rgb || (p.pcs_to_device(self.settings.intent()).is_ok() && p.device_to_pcs(self.settings.intent()).is_ok()))
+        })
+    }
+
+    /// Whether resolving `spec` (as [`Self::resolve`] does with `mode`; `None` is the mode's
+    /// working space, as for an Image › Mode conversion without a `profile`) would read a
+    /// working space from Color Settings that is not a built-in profile, i.e. a file. Automation
+    /// sessions refuse that: it is a path the caller's directory capabilities do not cover.
+    pub fn working_reads_file(&self, spec: Option<&str>, mode: ColorMode) -> bool {
+        let space = match spec {
+            None | Some("working" | "default") => mode_space(mode),
+            Some("working-rgb" | "workingRgb") => ColorSpace::Rgb,
+            Some("working-cmyk" | "workingCmyk") => ColorSpace::Cmyk,
+            Some("working-gray" | "workingGray") => ColorSpace::Gray,
+            Some(_) => return false,
+        };
+        // As `resolve_profile` reads it: a stale id that is neither built in nor a path reads
+        // nothing (`working` falls back to the built-in default).
+        self.settings.working_spec(space).is_some_and(|working| Builtin::from_id(working).is_none() && spec_is_path(working))
     }
 
     /// The working RGB "Monitor Color" sets, with Monitor Profile at `monitor_profile`: that
@@ -517,6 +590,14 @@ impl ColorState {
             }
             _ => Arc::new(Builtin::Srgb.profile().clone()),
         }
+    }
+
+    /// Whether this session takes `doc` in a working space that is a profile file: the document
+    /// has no usable embedded profile, so [`Self::untagged_profile`] falls back to Color Settings'
+    /// working space of its mode, and that setting is not built in (see
+    /// [`Self::working_reads_file`]). Automation sessions refuse to read it.
+    pub fn untagged_reads_file(&self, doc: &Document) -> bool {
+        matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && embedded_profile(doc).is_none() && self.working_reads_file(None, doc.mode)
     }
 
     /// The working-space spec Color Settings holds for `mode`, with the intent that spec is
@@ -773,8 +854,8 @@ impl ColorState {
     }
 
     /// What the canvas should do for `doc`: `None` when the canvas values go to the screen
-    /// unchanged (the document's display profile matches the monitor and neither Proof Colors,
-    /// Gamut Warning nor a 32-bit preview is on), else an RGBA8 display LUT (`size`³, red fastest)
+    /// unchanged (the document's display profile matches the monitor and none of Proof Colors,
+    /// Gamut Warning, a 32-bit preview and Desaturate Monitor Colors By is on), else an RGBA8 display LUT (`size`³, red fastest)
     /// mapping canvas texture values to the monitor, whose alpha is 255 where the colour is out
     /// of the proof gamut (only with Gamut Warning on).
     pub fn canvas_lut(&self, doc: &Document, size: usize) -> Result<Option<Vec<u8>>> {
@@ -794,12 +875,16 @@ impl ColorState {
     }
 
     /// Accurate GPU representation of RGB matrix/TRC display transforms. Gamut warnings,
-    /// proof simulations beyond profile conversion, and transforms containing a CLUT retain
-    /// the existing 3D LUT path. The shader applies the 32-bit preview before this transform,
+    /// proof simulations beyond profile conversion, Desaturate Monitor Colors By, and transforms
+    /// containing a CLUT retain the existing 3D LUT path. The shader applies the 32-bit preview before this transform,
     /// just as it does before the display LUT.
     pub fn gpu_canvas_matrix_shaper_for(&self, doc: &Document, display: Option<u32>) -> Result<Option<craft_cms::GpuMatrixShaper>> {
         let proof = self.proof(doc.id);
         if proof.gamut_warning || (proof.enabled && proof.setup.kind != crate::proof_sim::ProofKind::Profile) {
+            return Ok(None);
+        }
+        // Desaturate Monitor Colors (#14244) is baked into the display LUT.
+        if self.settings.monitor_desaturation() > 0.0 {
             return Ok(None);
         }
         if !proof.enabled && self.canvas_display_for(doc, display)?.transform.is_none() {
@@ -813,7 +898,19 @@ impl ColorState {
         let pv = self.proof(doc.id);
         let display = self.canvas_display_for(doc, on)?;
         if !(pv.enabled || pv.gamut_warning || hdr && crate::proof_sim::hdr_active(self, doc)) {
-            return display.transform.as_ref().map(|t| Lut3d::from_transform(t, size).map(|l| l.to_rgba8()).map_err(cms_err)).transpose();
+            if display.desaturate <= 0.0 {
+                return display.transform.as_ref().map(|t| Lut3d::from_transform(t, size).map(|l| l.to_rgba8()).map_err(cms_err)).transpose();
+            }
+            // Desaturate Monitor Colors (#14244): the monitor values, desaturated, even where the
+            // transform is the identity.
+            let lut = match &display.transform {
+                Some(t) => Lut3d::from_transform(t, size),
+                None => Lut3d::from_fn(size, |rgb| rgb),
+            }
+            .map_err(cms_err)?;
+            let mut bytes = lut.to_rgba8();
+            crate::display_color::desaturate_rgba8(&mut bytes, display.desaturate);
+            return Ok(Some(bytes));
         }
         let lut = self.display_lut_with(doc, size, hdr, on)?;
         let mut bytes = lut.to_rgba8();
@@ -823,6 +920,9 @@ impl ColorState {
             let rgb = [(i % size) as f32 / s, ((i / size) % size) as f32 / s, (i / (size * size)) as f32 / s];
             px[3] = if check.as_ref().is_some_and(|c| c.out_of_gamut(&rgb).unwrap_or(false)) { 255 } else { 0 };
         }
+        // Desaturate Monitor Colors (#14244) after Proof Colors, on the monitor values; the gamut
+        // warning's alpha stays.
+        crate::display_color::desaturate_rgba8(&mut bytes, display.desaturate);
         Ok(Some(bytes))
     }
 }
@@ -1030,6 +1130,12 @@ pub fn composite_profile(doc: &Document) -> Arc<Profile> {
     }
 }
 
+/// Whether [`resolve_profile`] reads a spec that is not a built-in profile from the filesystem.
+fn spec_is_path(spec: &str) -> bool {
+    let lower = spec.to_ascii_lowercase();
+    lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\')
+}
+
 /// Resolves a profile parameter: a built-in id/alias/description, `"working"` (with `mode`),
 /// `"document"`, or a path to an `.icc`/`.icm` file.
 pub fn resolve_profile(spec: &str, doc: Option<&Document>, mode: Option<ColorMode>) -> Result<Arc<Profile>> {
@@ -1047,8 +1153,7 @@ pub fn resolve_profile(spec: &str, doc: Option<&Document>, mode: Option<ColorMod
     if let Some(b) = Builtin::from_id(spec) {
         return Ok(Arc::new(b.profile().clone()));
     }
-    let lower = spec.to_ascii_lowercase();
-    if lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\') {
+    if spec_is_path(spec) {
         // Regular files only: a device or FIFO path would be read until it ends, which it never does.
         let bytes = crate::file_cmds::read_file(spec).map_err(|e| EngineError::Other(format!("cannot read profile `{spec}`: {e}")))?;
         return Profile::parse(&bytes).map(Arc::new).map_err(cms_err);
@@ -1145,6 +1250,16 @@ pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transf
     out
 }
 
+/// Converts every colour the model holds (fill, text, shape and effect colours, type styles) of
+/// `doc` from `from` to `to` through `t`, so those colours follow the pixels when `doc` is
+/// retagged. Preserved PSD blocks describing colours in the old mode no longer apply.
+pub(crate) fn convert_model_colors(doc: &mut Document, from: ColorMode, to: ColorMode, t: &Transform) {
+    for l in &mut doc.layers {
+        convert_layer_colors(l, from, &mut |c| convert_color(c, from, to, t));
+    }
+    convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from, to, t));
+}
+
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
     photocraft_color::convert::convert_color_with_transform(c, from, to, t);
@@ -1210,7 +1325,11 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, cc: &mut dyn FnMut(&mut 
         match e {
             Effect::DropShadow(s) | Effect::InnerShadow(s) => cc(&mut s.color),
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => paint_colors(&mut g.paint, cc),
-            Effect::Stroke(s) => paint_colors(&mut s.paint, cc),
+            Effect::Stroke(s) => match &mut s.paint {
+                // A recorded Method keeps the gradient's editable stops too (#16766), as an overlay's.
+                FxPaint::Gradient(g) => convert_gradient(&mut g.stops, &g.opacity_stops, s.fill.interpolation.as_mut(), from, cc),
+                paint => paint_colors(paint, cc),
+            },
             Effect::ColorOverlay { color, .. } => cc(color),
             Effect::GradientOverlay { gradient, interpolation, .. } => {
                 convert_gradient(&mut gradient.stops, &gradient.opacity_stops, interpolation.as_mut(), from, cc);
@@ -1305,11 +1424,7 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
         let f = PixelFormat { alpha: surf.format().alpha, ..fmt };
         *surf = convert_surface(surf, from_mode, f, &t);
     });
-    for l in &mut doc.layers {
-        convert_layer_colors(l, from_mode, &mut |c| convert_color(c, from_mode, to_mode, &t));
-        // Preserved PSD blocks describing colours in the old mode no longer apply.
-    }
-    convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from_mode, to_mode, &t));
+    convert_model_colors(doc, from_mode, to_mode, &t);
     doc.mode = to_mode;
     doc.icc_profile = Some(dst.to_bytes());
     // Leaving Indexed / Duotone: the palette and inks no longer apply.
@@ -1394,6 +1509,19 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
     out
 }
 
+/// The transparent Exact Index's locks belong only to Indexed mode: leaving it frees them.
+fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
+    if doc.mode == ColorMode::Indexed
+        && mode != ColorMode::Indexed
+        && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+        && let Some(layer) = doc.background_mut()
+    {
+        layer.locks.transparency = false;
+        layer.locks.position = false;
+        layer.locks.artboard = false;
+    }
+}
+
 /// Image › Mode › RGB/Grayscale/CMYK/Lab through the CMS. Params: `profile` (destination,
 /// default the mode's working profile; Indexed→RGB without an explicit profile instead expands
 /// the already-RGB storage without changing its encoded samples or ICC bytes), `intent`
@@ -1407,15 +1535,41 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         // An already Grayscale document still flattens when the step asks for it; without
         // Flatten the same-mode step stays a no-op (#23494).
         if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
-            s.edit("Mode Change", |doc, active| flatten_for_conversion(doc, active, "image.mode.grayscale"))?;
+            s.edit(mode_step_label(mode), |doc, active| flatten_for_conversion(doc, active, "image.mode.grayscale"))?;
         }
         return Ok(Value::Null);
     }
-    let preserve_indexed_rgb = p.get("profile").and_then(Value::as_str).is_none()
+    crate::channel_cmds::admit_mode(doc, mode)?;
+    let spec = p.get("profile").and_then(Value::as_str);
+    let preserve_indexed_rgb = spec.is_none()
         && doc.mode == ColorMode::Indexed
         && mode == ColorMode::Rgb
         && doc.icc_profile.as_ref().is_none_or(|bytes| profile_from_bytes(bytes).ok().is_some_and(|p| p.color_space == ColorSpace::Rgb));
-    let dst = match p.get("profile").and_then(Value::as_str) {
+    // An automation gate means the caller only holds directory capabilities: a desktop working
+    // space stored as an .icc path is outside them (a fresh headless session's never is).
+    // Indexed → RGB without a profile keeps the document's own profile and reads no working space.
+    if s.authorize.is_some() && !preserve_indexed_rgb && s.color().working_reads_file(spec, mode) {
+        let example = match mode_space(mode) {
+            ColorSpace::Cmyk => Builtin::CoatedCmyk,
+            ColorSpace::Gray => Builtin::DotGain20Compat,
+            ColorSpace::Lab => Builtin::LabD50,
+            _ => Builtin::Srgb,
+        };
+        return Err(EngineError::Other(format!(
+            "the working {mode:?} space in Color Settings is a profile file, which automation can't read; pass a built-in `profile` (for example `{}`)",
+            example.id()
+        )));
+    }
+    // The conversion also starts from the document's profile, which for an untagged RGB or
+    // Grayscale document is Color Settings' working space (`untagged_profile` below).
+    let untagged_indexed_rgb = preserve_indexed_rgb && embedded_profile(doc).is_none() && s.color().working_reads_file(None, ColorMode::Rgb);
+    if s.authorize.is_some() && (s.color().untagged_reads_file(doc) || untagged_indexed_rgb) {
+        return Err(EngineError::Other(format!(
+            "the document has no profile, so it is taken in the working {:?} space in Color Settings, which is a profile file that automation can't read; assign a built-in profile first (`edit.assignProfile`)",
+            if untagged_indexed_rgb { ColorMode::Rgb } else { doc.mode }
+        )));
+    }
+    let dst = match spec {
         Some(spec) => s.color().resolve(spec, Some(doc), Some(mode))?,
         // Indexed → RGB keeps its samples and its ICC bytes, so the space of the document that
         // results is its embedded profile, or the working space of Color Settings when it carries
@@ -1435,10 +1589,13 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
     // An untagged document starts in Color Settings' working space, the space the canvas shows it
-    // in, not in the mode's built-in default (#14224).
-    let untagged = s.color().untagged_profile(doc);
+    // in, not in the mode's built-in default (#14224). A tagged one converts from its embedded
+    // profile, so no working space is read for it.
+    let untagged = s.color().document_profile(doc);
+    let label = mode_step_label(mode);
     if preserve_indexed_rgb {
-        s.edit("Mode Change", |doc, _| {
+        s.edit(label, |doc, _| {
+            clear_indexed_only_locks(doc, mode);
             doc.mode = ColorMode::Rgb;
             doc.color_table = None;
             doc.duotone = None;
@@ -1447,7 +1604,8 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     } else {
         // Grayscale flattens first when asked, as the menu's Flatten answer does for a layered document (#23482).
         let flatten = mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
-        s.edit("Mode Change", |doc, active| {
+        s.edit(label, |doc, active| {
+            clear_indexed_only_locks(doc, mode);
             if flatten {
                 flatten_for_conversion(doc, active, "image.mode.grayscale")?;
             } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
@@ -1457,6 +1615,21 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         })?;
     }
     Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc }))
+}
+
+/// History name of a conversion to `mode`: its Image › Mode menu item, as the reference
+/// application names the step (#15176).
+pub(crate) fn mode_step_label(mode: ColorMode) -> &'static str {
+    match mode {
+        ColorMode::Bitmap => "Bitmap",
+        ColorMode::Grayscale => "Grayscale",
+        ColorMode::Duotone => "Duotone",
+        ColorMode::Indexed => "Indexed Color",
+        ColorMode::Rgb => "RGB Color",
+        ColorMode::Cmyk => "CMYK Color",
+        ColorMode::Lab => "Lab Color",
+        ColorMode::Multichannel => "Multichannel",
+    }
 }
 
 // ------------------------------------------------------------------ gamut
@@ -1731,6 +1904,23 @@ fn profile_discarded_adjustments(doc: &Document) -> Result<Vec<photocraft_doc::L
     Ok(ids)
 }
 
+/// Refuses a conversion of `doc` to `dst` whose mode has no room for the document's channels (#29077).
+fn admit_profile(doc: &Document, dst: &Profile) -> Result<()> {
+    space_mode(dst.color_space).map_or(Ok(()), |mode| crate::channel_cmds::admit_profile_mode(doc, mode))
+}
+
+/// [`admit_profile`] for a profile conversion command, before a floating selection drops. A
+/// profile that can't be resolved is left to the command.
+pub(crate) fn admit_profile_command(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let Some(doc) = s.active().map(|st| &st.doc) else { return Ok(()) };
+    if id == "color.profileMismatch" {
+        let converts = matches!(p.get("action").and_then(Value::as_str), Some("convert" | "convertToWorking"));
+        return if converts { admit_profile(doc, &s.color().working(doc.mode)) } else { Ok(()) };
+    }
+    let Some(spec) = p.get("profile").and_then(Value::as_str) else { return Ok(()) };
+    s.color().resolve(spec, Some(doc), None).map_or(Ok(()), |dst| admit_profile(doc, &dst))
+}
+
 /// Optionally discard measured adjustment layers, freeze placed pixels or flatten, in one edit.
 fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = p
@@ -1743,6 +1933,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("Convert to Profile is not available for Bitmap documents".into()));
     }
     let dst = s.color().resolve(spec, Some(doc), None)?;
+    admit_profile(doc, &dst)?;
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
     let flatten = profile_option(p, "flatten")?;
@@ -1776,6 +1967,8 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     // even with `discard`.
     let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
     s.edit("Convert to Profile", |doc, active| {
+        // The destination is never Indexed: a transparent Exact Index layer is freed of its Indexed-only locks.
+        clear_indexed_only_locks(doc, ColorMode::Rgb);
         if flatten {
             // Flatten consumes the displayed image; discarded hidden objects need no source read.
             flatten_for_conversion(doc, active, "edit.convertToProfile")?;
@@ -1979,6 +2172,27 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("`spotDotGain` must be a dot gain of 0..{max} %") })?;
         next.spot_dot_gain = g as f32;
     }
+    // Desaturate Monitor Colors By, as Blend Text Colors Using Gamma: a bool is the checkbox alone,
+    // a whole percent 0 to 100 is the field's value and checks the box (a fraction rounds, as the
+    // field rounds it); `desaturateMonitorColorsOn` then sets the box (#14244).
+    match p.get("desaturateMonitorColors") {
+        Some(Value::Bool(on)) => next.desaturate_monitor_colors_on = *on,
+        Some(v) => {
+            let max = f64::from(MAX_MONITOR_DESATURATION);
+            let n = v.as_f64().filter(|n| (0.0..=max).contains(n)).ok_or_else(|| EngineError::BadParams {
+                cmd: cmd.into(),
+                msg: format!("`desaturateMonitorColors` must be a percent 0..{MAX_MONITOR_DESATURATION} or a bool"),
+            })?;
+            next.desaturate_monitor_colors = n.round() as u32;
+            next.desaturate_monitor_colors_on = true;
+        }
+        None => {}
+    }
+    match p.get("desaturateMonitorColorsOn") {
+        Some(Value::Bool(on)) => next.desaturate_monitor_colors_on = *on,
+        Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`desaturateMonitorColorsOn` must be a bool".into() }),
+        None => {}
+    }
     next.preset = match (preset, &setup) {
         (_, Some(setup)) if same_setup(&next, setup) => setup.preset.clone(),
         (Some(_), _) => CUSTOM_SETTINGS.into(),
@@ -2022,6 +2236,7 @@ fn profile_mismatch(s: &mut Session, p: &Value) -> Result<Value> {
         "preserve" | "useEmbedded" => Ok(json!({"action": "kept"})),
         "convert" | "convertToWorking" => {
             let dst = s.color().working(mode);
+            admit_profile(&s.active().ok_or(EngineError::NoDocument)?.doc, &dst)?;
             let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
             // An untagged document answers this dialog in its working space, not in the built-in
             // default (#14224); a tagged one keeps its embedded profile.
@@ -2115,7 +2330,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.colorSettings",
             "Color Settings…",
             ["Edit"],
-            r##"{"preset":"Custom|Europe General Purpose 3|Europe Prepress 3|Europe Web/Internet 2|Monitor Color|Japan Color for Newspaper|Japan General Purpose 2|Japan Magazine Advertisement Color|Japan Prepress 2|Japan Web/Internet|North America General Purpose 2|North America Newspaper|North America Prepress 2|North America Web/Internet","workingRgb":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020","workingCmyk":"coated-cmyk|coated-fogra39","workingGray":"dot-gain-20-compat|sgray|gray-gamma-2.2","policyRgb":"preserve|convert|off","policyCmyk":"preserve|convert|off","policyGray":"preserve|convert|off","askOnMismatch":bool=true,"askOnPaste":bool=true,"askOnMissing":bool=false,"intent":"relative|perceptual|saturation|absolute","blendTextGamma":1.0..3.0|bool=1.45,"blendTextGammaOn":bool=true,"spotDotGain":0..49=20,"bpc":bool=true,"dither":bool=true,"monitorProfile":"auto|srgb|display-p3|adobe-rgb-compat|prophoto-compat|rec2020","reset":bool=false} (preset = the Settings menu: a named setup sets the working spaces, policies, Ask boxes and intent, Black Point Compensation and Dither on and Blend Text Colors Using Gamma 1.45, then the other params change those values; the reply's `preset` is that name while the values still match it, else Custom, as after any change made without `preset`; spotDotGain = the Spot working space: the dot gain, in % at a 50 % dot, that spot channel previews add, as Photoshop's Spot menu (Dot Gain 10–30 %, or a custom value); working spaces and the monitor profile also accept .icc paths, including profiles copied into the app's Profiles folder by edit.importProfile; monitor `auto` = the main display's profile when the platform provides it, else sRGB; the reply's `monitorStatus` says which profile is in use and why: source auto|manual|fallback, reason)"##,
+            r##"{"preset":"Custom|Europe General Purpose 3|Europe Prepress 3|Europe Web/Internet 2|Monitor Color|Japan Color for Newspaper|Japan General Purpose 2|Japan Magazine Advertisement Color|Japan Prepress 2|Japan Web/Internet|North America General Purpose 2|North America Newspaper|North America Prepress 2|North America Web/Internet","workingRgb":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020","workingCmyk":"coated-cmyk|coated-fogra39","workingGray":"dot-gain-20-compat|sgray|gray-gamma-2.2","policyRgb":"preserve|convert|off","policyCmyk":"preserve|convert|off","policyGray":"preserve|convert|off","askOnMismatch":bool=true,"askOnPaste":bool=true,"askOnMissing":bool=false,"intent":"relative|perceptual|saturation|absolute","blendTextGamma":1.0..3.0|bool=1.45,"blendTextGammaOn":bool=true,"spotDotGain":0..49=20,"desaturateMonitorColors":0..100|bool=20,"desaturateMonitorColorsOn":bool=false,"bpc":bool=true,"dither":bool=true,"monitorProfile":"auto|srgb|display-p3|adobe-rgb-compat|prophoto-compat|rec2020","reset":bool=false} (preset = the Settings menu: a named setup sets the working spaces, policies, Ask boxes and intent, Black Point Compensation and Dither on and Blend Text Colors Using Gamma 1.45, then the other params change those values; the reply's `preset` is that name while the values still match it, else Custom, as after any change made without `preset`; desaturateMonitorColors = Desaturate Monitor Colors By: a whole percent the canvas display is desaturated by while desaturateMonitorColorsOn is set (a number also sets it), document pixels and exports unchanged; spotDotGain = the Spot working space: the dot gain, in % at a 50 % dot, that spot channel previews add, as Photoshop's Spot menu (Dot Gain 10–30 %, or a custom value); working spaces and the monitor profile also accept .icc paths, including profiles copied into the app's Profiles folder by edit.importProfile; monitor `auto` = the main display's profile when the platform provides it, else sRGB; the reply's `monitorStatus` says which profile is in use and why: source auto|manual|fallback, reason)"##,
             always,
             color_settings,
             true,
@@ -2422,6 +2637,10 @@ mod assign_profile_enabled_modes_tests;
 #[cfg(test)]
 #[path = "../color_settings_presets_tests.rs"]
 mod color_settings_presets_tests;
+
+#[cfg(test)]
+#[path = "../color_settings_desaturate_tests.rs"]
+mod color_settings_desaturate_tests;
 
 #[cfg(test)]
 #[path = "../color_settings_untagged_display_tests.rs"]

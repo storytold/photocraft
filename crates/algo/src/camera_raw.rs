@@ -174,6 +174,49 @@ pub fn region_needs_frame(p: &CameraRaw) -> bool {
     [p.dehaze, p.shadows, p.highlights, p.whites, p.blacks].iter().any(|v| *v != 0.0)
 }
 
+/// The controls a part of a frame can't be developed with from its own pixels alone, as (settings key, panel name):
+/// those that measure the whole frame first (Dehaze, Shadows and Highlights, Whites and Blacks) and those that read
+/// neighbouring pixels (Texture, Clarity, Sharpening, Noise Reduction).
+pub const FRAME_CONTROLS: [(&str, &str); 10] = [
+    ("dehaze", "Dehaze"),
+    ("shadows", "Shadows"),
+    ("highlights", "Highlights"),
+    ("whites", "Whites"),
+    ("blacks", "Blacks"),
+    ("texture", "Texture"),
+    ("clarity", "Clarity"),
+    ("sharpenAmount", "Sharpening"),
+    ("noiseLuminance", "Luminance Noise Reduction"),
+    ("noiseColor", "Color Noise Reduction"),
+];
+
+/// The values of the [`FRAME_CONTROLS`] in `p`, in that order.
+fn frame_control_values(p: &CameraRaw) -> [f32; 10] {
+    [p.dehaze, p.shadows, p.highlights, p.whites, p.blacks, p.texture, p.clarity, p.sharpen_amount, p.noise_luminance, p.noise_color]
+}
+
+/// The panel names of the [`FRAME_CONTROLS`] `p` sets (not neutral).
+pub fn frame_controls_set(p: &CameraRaw) -> Vec<&'static str> {
+    FRAME_CONTROLS.iter().zip(frame_control_values(p)).filter(|(_, v)| *v != 0.0).map(|((_, name), _)| *name).collect()
+}
+
+/// `p` with every one of the [`FRAME_CONTROLS`] neutral: the settings any part of a frame develops with from its own
+/// pixels ([`develop_region_until`] with the part as both input and output), as the whole develop would.
+pub fn region_local(p: &CameraRaw) -> CameraRaw {
+    let mut local = p.clone();
+    local.dehaze = 0.0;
+    local.shadows = 0.0;
+    local.highlights = 0.0;
+    local.whites = 0.0;
+    local.blacks = 0.0;
+    local.texture = 0.0;
+    local.clarity = 0.0;
+    local.sharpen_amount = 0.0;
+    local.noise_luminance = 0.0;
+    local.noise_color = 0.0;
+    local
+}
+
 /// The frame's measurements a part of it is developed with, as the whole develop measures them.
 pub struct PreparedRegion(craft_develop::camera_raw::PreparedRegionDevelop);
 

@@ -339,3 +339,18 @@ fn help_search_lists_each_open_document_once() {
     ids.dedup();
     assert_eq!(ids.len(), 2);
 }
+
+/// #9950: View › Pixel Aspect Ratio lists the saved ratios, so adding or deleting one, even one
+/// not in use, rebuilds the menus.
+#[test]
+fn saving_or_deleting_a_pixel_aspect_ratio_rebuilds_the_menus() {
+    let mut app = app(true);
+    let ctx = egui::Context::default();
+    let before = crate::menus::facts::key(&app);
+    crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"name": "Cinema", "ratio": 1.25})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.square", json!({})).unwrap();
+    let saved = crate::menus::facts::key(&app);
+    assert_ne!(saved, before, "a saved ratio is a new menu item");
+    crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({"delete": "Cinema"})).unwrap();
+    assert_ne!(crate::menus::facts::key(&app), saved, "deleting a ratio not in use removes its item");
+}

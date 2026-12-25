@@ -34,12 +34,18 @@ mod cutout;
 mod denoise;
 pub mod dff;
 pub mod direct;
+#[cfg(test)]
+mod displace_wrap_seam_tests;
 mod distort;
 mod distort2;
+#[cfg(test)]
+mod dust_and_scratches_window_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
 pub mod features;
+#[cfg(test)]
+mod filter_gallery_ocean_ripple_magnitude_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
@@ -77,6 +83,7 @@ mod render;
 pub mod render2;
 pub mod resample;
 pub mod retouch;
+pub mod scale_axes;
 pub mod scancrop;
 pub mod seam;
 pub mod segment;
@@ -856,7 +863,8 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::FieldBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
         FilterParams::PathBlur { paths } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
         FilterParams::Custom { .. } => r(2.0),
-        FilterParams::DeInterlace { .. } => r(1.0),
+        // The farthest row Interpolation reads is three away; `r` adds one.
+        FilterParams::DeInterlace { .. } => r(2.0),
         FilterParams::FilterGallery { effects } if artistic_fx::is_global(effects) => Halo::Bounds,
         FilterParams::FilterGallery { effects } => Halo::Radius(artistic_fx::reach(effects)),
         _ => Halo::Radius(0),
@@ -970,8 +978,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         }
         FilterParams::TraceContour { level, upper } => stylize2::trace_contour(src, out, ctx, *level, *upper),
         FilterParams::Wind { method, from_right, seed } => stylize2::wind(src, out, ctx, *method, *from_right, *seed),
-        FilterParams::Displace { horizontal, vertical, stretch, map, map_8bit, .. } => {
-            distort2::displace(src, out, ctx, (*horizontal, *vertical), *stretch, map.as_deref(), *map_8bit)
+        FilterParams::Displace { horizontal, vertical, stretch, undefined, map, map_8bit } => {
+            distort2::displace(src, out, ctx, (*horizontal, *vertical), *stretch, *undefined, map.as_deref().map(|m| (m, *map_8bit)))
         }
         FilterParams::Shear { points, undefined } => distort2::shear(src, out, ctx, points, *undefined),
         FilterParams::ZigZag { amount, ridges, style } => distort2::zigzag(src, out, ctx, *amount, *ridges, *style),
@@ -1643,6 +1651,7 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
@@ -1940,6 +1949,15 @@ mod selected_alpha_tests {
 }
 
 #[cfg(test)]
+mod custom_zero_matrix_tests;
+#[cfg(test)]
+mod filter_gallery_graphic_pen_tests;
+#[cfg(test)]
+mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
+
+#[cfg(test)]
+mod deinterlace_interpolation_tests;

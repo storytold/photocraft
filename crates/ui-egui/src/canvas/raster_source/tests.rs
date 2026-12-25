@@ -295,6 +295,50 @@ fn read_reduces_from_the_region_origin() {
     assert_eq!(read(&source, PixelRect::new(2, 0, 6, 1), 1).pixels, vec![red, blue, Color32::TRANSPARENT, Color32::TRANSPARENT]);
 }
 
+/// #9831: with View › Pixel Art Preview on, a reduced texture (a document past the texture side) holds one of the
+/// document's pixels per texel, so black and white stripes stay black and white instead of averaging to grey.
+#[test]
+fn pixel_art_preview_reads_one_document_pixel_per_texel() {
+    let mut app = app_with(8, 2, "#ffffff");
+    for x in [0, 2, 4, 6] {
+        app.run("select.rect", json!({"x": x, "y": 0, "width": 1, "height": 2})).unwrap();
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    }
+    app.run("select.deselect", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    let pure = |c: &Color32| c.r() == c.g() && c.g() == c.b() && (c.r() == 0 || c.r() == 255);
+    let averaged = read(&CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app), PixelRect::new(0, 0, 8, 2), 2).pixels;
+    assert!(averaged.iter().all(|c| !pure(c)), "the default view averages the stripes: {averaged:?}");
+    crate::menus::invoke(&mut app, &ctx, "view.pixelArtPreview", json!({"on": true})).unwrap();
+    let source = CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app);
+    // Cells from the region's origin: column 0 of each cell is black, from column 1 it is white.
+    assert_eq!(read(&source, PixelRect::new(0, 0, 8, 2), 2).pixels, vec![Color32::BLACK; 4]);
+    assert_eq!(read(&source, PixelRect::new(1, 0, 7, 2), 2).pixels, vec![Color32::WHITE; 3]);
+}
+
+/// #9831: switching View › Pixel Art Preview changes what a reduced read returns, so the composite source takes another
+/// revision and cannot tell the damage since the one before: a display re-reads every texel it holds (a detail kept for
+/// the next pan included) instead of keeping ones read the other way. Switching back does the same.
+#[test]
+fn pixel_art_preview_gives_the_composite_another_revision() {
+    let mut app = app_with(8, 2, "#ffffff");
+    let ctx = app.ctx().clone();
+    let revision = |app: &mut PhotocraftApp| CompositePrep::new(app, &ctx, 0, None, None).unwrap().source(app).revision();
+    let averaged = revision(&mut app);
+    assert_eq!(revision(&mut app), averaged, "an unchanged view keeps its revision");
+    crate::menus::invoke(&mut app, &ctx, "view.pixelArtPreview", json!({"on": true})).unwrap();
+    let prep = CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap();
+    let source = prep.source(&app);
+    assert_ne!(source.revision(), averaged, "sampled texels are not the averaged ones");
+    assert_eq!(source.damage(averaged), None, "every texel read averaged is read again");
+    let sampled = source.revision();
+    crate::menus::invoke(&mut app, &ctx, "view.pixelArtPreview", json!({"on": false})).unwrap();
+    let prep = CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap();
+    let source = prep.source(&app);
+    assert_ne!(source.revision(), sampled, "switching back leaves the sampled texels too");
+    assert_eq!(source.damage(sampled), None, "every texel read sampled is read again");
+}
+
 #[test]
 fn a_channel_view_draws_its_own_picture() {
     let mut app = app_with(8, 4, "#ffffff");
@@ -482,4 +526,41 @@ mod gpu_tests {
         assert_ne!(overlay, overlay_before, "the overlay shows the live preview");
         assert_eq!(composite, composite_before, "the composite shows the document");
     }
+}
+
+/// Other baked cells (another zoom) mix into the composite the source kept instead of compositing again, and what they
+/// mix into follows the edits, whether or not a read saw them.
+#[test]
+fn other_cells_mix_into_the_kept_composite_and_follow_edits() {
+    let mut app = app_with(16, 8, "transparent");
+    let ctx = app.ctx().clone();
+    let whole = PixelRect::new(0, 0, 16, 8);
+    let cells = |zoom: f64| {
+        let view = craft::behavior::CanvasView::new(egui::Rect::ZERO, Default::default(), zoom);
+        BakedChecker::of(&view, 1.0, 8.0, [[255; 3], [204; 3]])
+    };
+    let prep = |app: &mut PhotocraftApp, zoom: f64, keep: bool| CompositePrep::over_checker(app, &ctx, 0, None, None, cells(zoom), keep).unwrap();
+    let kept = |app: &mut PhotocraftApp, zoom: f64| read(&prep(app, zoom, true).source(app), whole, 1).pixels;
+    let fresh = |app: &mut PhotocraftApp, zoom: f64| read(&prep(app, zoom, false).source(app), whole, 1).pixels;
+    let fill = |app: &mut PhotocraftApp, x: i32, color: &str| {
+        app.run("select.rect", json!({"x": x, "y": 1, "width": 3, "height": 3})).unwrap();
+        app.run("edit.fill", json!({"color": color, "opacity": 50})).unwrap();
+    };
+
+    kept(&mut app, 1.0);
+    let other = prep(&mut app, 2.0, true);
+    let source = other.source(&app);
+    let area = photocraft_geom::Rect::new(0, 0, 16, 8);
+    assert!(source.unmixed.unwrap().lock().unwrap().copy(area, 1).is_some(), "the other cells need no new composite");
+
+    fill(&mut app, 2, "#ff0000");
+    assert_eq!(kept(&mut app, 2.0), fresh(&mut app, 2.0), "an edit no read followed");
+
+    let before = prep(&mut app, 2.0, true).source(&app).revision();
+    fill(&mut app, 9, "#0000ff");
+    let next = prep(&mut app, 2.0, true);
+    let source = next.source(&app);
+    let damage = source.damage(before).expect("the edit's damage is known");
+    read(&source, damage, 1);
+    assert_eq!(kept(&mut app, 4.0), fresh(&mut app, 4.0), "an edit read as damage");
 }

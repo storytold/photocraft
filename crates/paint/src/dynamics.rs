@@ -8,7 +8,7 @@ use photocraft_geom::Point;
 
 use crate::brush::{BrushSettings, Control, Dynamic, Smoothing};
 use crate::rng::{rand_signed, rand01, stream};
-use crate::{Dab, StrokePoint};
+use crate::{Dab, FineDab, StrokePoint};
 
 /// Maximum pulled-string length at 100 % smoothing, in screen pixels: 150 px at 50 %, as measured
 /// in the reference application (#11888).
@@ -97,6 +97,9 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
         rotation: a.rotation + (b.rotation - a.rotation) * ff,
+        // Resolve legacy presence from the original endpoint, before numeric interpolation
+        // can turn an unknown zero into a nonzero residue.
+        rotation_present: Some(if f <= 0.0 { a.rotation_present.unwrap_or(a.rotation != 0.0) } else { b.rotation_present.unwrap_or(b.rotation != 0.0) }),
         wheel: a.wheel + (b.wheel - a.wheel) * ff,
         time: a.time + (b.time - a.time) * f,
     }
@@ -123,6 +126,8 @@ fn pull(brush: &StrokePoint, p: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: brush.tilt_x + (p.tilt_x - brush.tilt_x) * ff,
         tilt_y: brush.tilt_y + (p.tilt_y - brush.tilt_y) * ff,
         rotation: (brush.rotation + dr * ff).rem_euclid(360.0),
+        // Availability belongs to this pointer, not the smoother's retained brush state.
+        rotation_present: Some(p.rotation_present.unwrap_or(p.rotation != 0.0)),
         wheel: brush.wheel + (p.wheel - brush.wheel) * ff,
         time: p.time,
     }
@@ -619,7 +624,16 @@ pub struct PathWalker {
     /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
     /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
     stepped: Option<(f64, f64)>,
+    /// Hold back a distance step that falls on the last point so far until the path runs past it
+    /// (see [`DabGenerator::for_color_replacement`]).
+    open_end: bool,
+    /// The step [`PathWalker::open_end`] holds back, with the direction of travel it was due with.
+    held: Option<(StrokePoint, f32)>,
 }
+
+/// How close to the path's end, in pixels, a step counts as on it ([`PathWalker::open_end`]): the
+/// summed `f32` spacing drifts, and a screen round trip moves the end by a fraction of a pixel.
+const OPEN_END_SLACK: f64 = 1.0 / 256.0;
 
 impl PathWalker {
     pub fn new(build_up_interval_ms: Option<f64>) -> Self {
@@ -639,6 +653,8 @@ impl PathWalker {
             cell: None,
             end_step_tolerance: None,
             stepped: None,
+            open_end: false,
+            held: None,
         }
     }
 
@@ -776,6 +792,9 @@ impl PathWalker {
             }
             self.emit_first(f, out);
         }
+        if self.held.is_some_and(|(at, _)| (p.x - at.x).hypot(p.y - at.y) > OPEN_END_SLACK) {
+            self.release_held(out);
+        }
         if len > 1e-9 {
             // Speed spacing needs the segment's duration; without timestamps (a straight ⇧-click
             // line, or input that carries no times) the segment is spaced by distance instead.
@@ -786,6 +805,13 @@ impl PathWalker {
                         let mut emitted = 0usize;
                         while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
                             let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                            // A pointer trembling around the held step can travel a whole spacing.
+                            self.release_held(out);
+                            if self.open_end && self.next_at > len - OPEN_END_SLACK {
+                                self.held = Some((q, self.dir));
+                                self.next_at += step_len(&q, self.step).max(self.min_distance_step);
+                                break;
+                            }
                             self.emit(q, out);
                             self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
@@ -841,6 +867,15 @@ impl PathWalker {
             }
         }
         self.last = Some(p);
+    }
+
+    /// Lays the step [`PathWalker::open_end`] held back, where and in the direction it was due.
+    fn release_held(&mut self, out: &mut impl FnMut(StepInput)) {
+        if let Some((at, dir)) = self.held.take() {
+            let travel = std::mem::replace(&mut self.dir, dir);
+            self.emit(at, out);
+            self.dir = travel;
+        }
     }
 
     fn note_direction(&mut self, dx: f64, dy: f64) {
@@ -924,6 +959,16 @@ fn scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
     v.max(min)
 }
 
+/// Mixer Wetness and Mix keep the configured amount when no rotation sample exists. Keep this
+/// fallback at those two controls: opacity, flow and other dynamics have independent rules.
+fn mixer_scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
+    if d.control == Control::Rotation && !s.point.rotation_present.unwrap_or(s.point.rotation != 0.0) {
+        scalar(&Dynamic { control: Control::Off, ..*d }, s, r)
+    } else {
+        scalar(d, s, r)
+    }
+}
+
 fn rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
@@ -970,7 +1015,7 @@ pub fn dynamic_color(b: &BrushSettings, s: &StepInput, seed: u64, index: u64) ->
     sat = if pu >= 0.0 { sat + (1.0 - sat) * pu } else { sat * (1.0 + pu) };
     v = (v + rand_signed(seed, index, stream::BRIGHT) * cd.brightness_jitter.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     let o = hsv_to_rgb(h, sat, v);
-    [o[0], o[1], o[2], fg[3] + (bg[3] - fg[3]) * t]
+    b.on_target([o[0], o[1], o[2], fg[3] + (bg[3] - fg[3]) * t])
 }
 
 /// Base (pre-jitter) diameter at a step: size × size control (pressure etc.). Drives spacing.
@@ -1130,7 +1175,14 @@ impl DabBuilder {
                     }
                 }
             }
-            let radius = (diameter / 2.0).max(0.5);
+            // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab. The
+            // settings decide, so a stroke does not switch shape where a jittered dab lands on full size.
+            let tilt_scaled = sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0;
+            let round_varied = sd.roundness.jitter > 0.0 || sd.roundness.control != Control::Off || sd.brush_projection || tilt_scaled;
+            let varied = sd.enabled && (sd.size.jitter > 0.0 || round_varied);
+            let plain_circle = !varied && roundness >= 1.0;
+            let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
+            let radius = fine.map_or((diameter / 2.0).max(0.5), |(shape, _)| shape.core + shape.shoulder);
             // Scatter.
             let mut c = Point::new(s.point.x, s.point.y);
             if sc.enabled && sc.scatter.jitter > 0.0 {
@@ -1160,13 +1212,13 @@ impl DabBuilder {
                 };
                 flow *= scalar(&tr.flow, s, r(stream::FLOW));
             }
-            let (wet, mix) = if tr.enabled { (scalar(&tr.wetness, s, r(stream::WET)), scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
+            let (wet, mix) = if tr.enabled { (mixer_scalar(&tr.wetness, s, r(stream::WET)), mixer_scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
             if b.pressure_opacity {
                 opacity *= s.point.pressure.clamp(0.0, 1.0);
             }
             if self.eraser {
                 // Pressure sets this ceiling; random size jitter does not indicate lighter pressure.
-                opacity *= eraser_small_dab_ceiling(b, s, base_d);
+                opacity *= fine.map_or_else(|| eraser_small_dab_ceiling(b, s, base_d), |(_, strength)| strength);
             }
             if self.history_brush {
                 opacity *= history_brush_small_dab_ceiling(b, s, diameter);
@@ -1209,6 +1261,7 @@ impl DabBuilder {
                 mix,
                 pressure: s.point.pressure.clamp(0.0, 1.0),
                 timed: s.timed,
+                fine: fine.map(|(shape, _)| shape),
             });
         }
     }
@@ -1266,24 +1319,60 @@ impl DualBuilder {
                 mix: 1.0,
                 pressure: 1.0,
                 timed: s.timed,
+                fine: None,
             });
         }
     }
 }
 
-/// Tiny hard Eraser dabs retain their unfloored area as an accumulation ceiling: the radius
-/// and spacing floors must not make repeated light-pressure dabs erase a whole pixel.
-/// This measured area model reaches the legacy ceiling at diameter sqrt(2), before the
-/// already-matching 41 px / 0.05 and 101 px / 0.02 strokes. Unmeasured paths keep their ceiling,
-/// as do tips whose set size is itself below sqrt(2): pressure did not shrink those below the floor.
+/// Tiny hard Eraser dabs that keep the plain round shape (see [`eraser_fine_dab`] for the measured one)
+/// retain their unfloored area as an accumulation ceiling: the radius and spacing floors must not make
+/// repeated light-pressure dabs erase a whole pixel. Unmeasured paths keep their ceiling, as do tips whose
+/// set size is itself below sqrt(2): pressure did not shrink those below the floor.
 fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, pressure_diameter: f32) -> f32 {
+    if eraser_light_pressure(b, s) && b.size >= std::f32::consts::SQRT_2 && pressure_diameter < std::f32::consts::SQRT_2 {
+        pressure_diameter.max(0.0).powi(2) * 0.5
+    } else {
+        1.0
+    }
+}
+
+/// Shape and strength of the hard Eraser dab that pressure shrank to `diameter`, below 3.3 px. The
+/// reference spreads such a dab over about three rows, clears none of them fully below 3 px, and
+/// lets neither overlapping dabs nor the Spacing build it up (#19086). The rows are (diameter,
+/// strength, core, shoulder), fitted to taps and strokes measured at sub-pixel positions; the last
+/// one meets a stroke of plain dabs, whose edge builds up to that width. A tip set below that size keeps its plain dab.
+fn eraser_fine_dab(b: &BrushSettings, s: &StepInput, diameter: f32) -> Option<(FineDab, f32)> {
+    const FINE: [[f32; 4]; 8] = [
+        [0.0, 0.0, 0.0, 0.95],
+        [0.13, 0.022, 0.0, 0.95],
+        [0.4, 0.072, 0.0, 1.37],
+        [0.67, 0.183, 0.0, 1.52],
+        [0.93, 0.375, 0.0, 1.7],
+        [1.33, 0.67, 0.0, 1.72],
+        [2.1, 0.91, 0.3, 1.7],
+        [3.3, 1.0, 1.136, 1.185],
+    ];
+    let measured = eraser_light_pressure(b, s) && !(b.scattering.enabled || b.texture.enabled || b.dual_brush.enabled || b.noise || b.wet_edges);
+    if !measured || b.size < FINE[FINE.len() - 1][0] {
+        return None;
+    }
+    FINE.windows(2).find_map(|pair| {
+        let &[from, to] = pair else { return None };
+        let t = (diameter - from[0]) / (to[0] - from[0]);
+        let at = |i: usize| from[i] + (to[i] - from[i]) * t;
+        (0.0..1.0).contains(&t).then(|| (FineDab { core: at(2), shoulder: at(3) }, at(1)))
+    })
+}
+
+/// The Eraser strokes whose light-pressure dabs were measured (#17701, #19086): a hard round tip
+/// sized by pressure, at full Flow and Opacity, without smoothing, Transfer or Airbrush.
+fn eraser_light_pressure(b: &BrushSettings, s: &StepInput) -> bool {
     let sd = &b.shape_dynamics;
     // Match base_diameter: the toolbar's Pressure for Size overrides a preset's control.
     let pressure_size = b.pressure_size || (sd.enabled && sd.size.control == Control::PenPressure);
-    if pressure_size
+    pressure_size
         && s.point.pressure < 1.0
-        && b.size >= std::f32::consts::SQRT_2
-        && pressure_diameter < std::f32::consts::SQRT_2
         && b.hardness >= 1.0
         && b.flow >= 1.0
         && b.opacity >= 1.0
@@ -1293,11 +1382,6 @@ fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, pressure_diameter:
         && !b.pressure_opacity
         && !(b.smoothing.enabled && b.smoothing.amount > 0.0)
         && matches!(&*b.tip, crate::brush::TipShape::Round)
-    {
-        pressure_diameter.max(0.0).powi(2) * 0.5
-    } else {
-        1.0
-    }
 }
 
 /// A tiny hard History Brush dab cannot restore a whole pixel even after overlapping dabs.
@@ -1338,6 +1422,7 @@ pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
         }
         if pose.override_rotation || (no_pen && p.rotation == 0.0) {
             p.rotation = pose.rotation;
+            p.rotation_present = Some(true);
         }
         if pose.override_pressure || no_pen {
             p.pressure = pose.pressure;
@@ -1357,6 +1442,8 @@ pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
         tilt_x: posed.tilt_x,
         tilt_y: posed.tilt_y,
         rotation: posed.rotation,
+        // The pose's rotation stands in for the pen's: Mix and Wetness read it (#17755).
+        rotation_present: posed.rotation_present,
         ..p
     }
 }
@@ -1379,8 +1466,8 @@ pub struct DabGenerator {
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
-    background_spacing: Option<BackgroundEraserSpacing>,
     stationary_airbrush: Option<StationaryAirbrush>,
+    background_spacing: Option<BackgroundEraserSpacing>,
 }
 
 /// The airbrush's elapsed time while the input rests. Smoothing keeps its untimed input path.
@@ -1554,6 +1641,17 @@ impl DabGenerator {
         self
     }
 
+    /// Color Replacement lays no dab on the stroke's very end: one that spacing puts there waits
+    /// until the pointer moves past it, so the end is covered by fewer dabs than the middle, as
+    /// the reference application measures (#12524). A click still lays its one dab. A small aliased
+    /// tip, which the tool doesn't offer, still draws its line pixel by pixel to the end.
+    #[must_use]
+    pub fn for_color_replacement(mut self) -> Self {
+        self.walker.open_end = true;
+        self.walker.end_step_tolerance = None;
+        self
+    }
+
     pub(crate) fn for_history_brush(mut self) -> Self {
         self.builder.history_brush = true;
         self
@@ -1617,8 +1715,8 @@ impl DabGenerator {
             dual: dual_on.then(|| DualBuilder::new(&brush)),
             scratch: Vec::new(),
             step_brush: std::sync::Arc::new(brush),
-            background_spacing: None,
             stationary_airbrush: None,
+            background_spacing: None,
         }
     }
 
@@ -2089,6 +2187,28 @@ mod smoothing_long_stroke_lag_tests;
 #[cfg(test)]
 #[path = "pen_tilt_angle_tests.rs"]
 mod pen_tilt_angle_tests;
+
+#[cfg(test)]
+mod rotation_presence_interpolation_tests {
+    use super::*;
+
+    #[test]
+    fn incoming_rotation_presence_is_resolved_before_interpolation() {
+        let previous = StrokePoint { rotation: 90.0, rotation_present: Some(true), ..Default::default() };
+        for (rotation, rotation_present, expected) in [(0.0, None, false), (90.0, None, true), (90.0, Some(false), false), (0.0, Some(true), true)] {
+            let input = StrokePoint { rotation, rotation_present, ..Default::default() };
+            for point in [pull(&previous, &input, 0.5), lerp_pt(&previous, &input, 0.5)] {
+                assert_eq!(point.rotation, (90.0 + rotation) * 0.5, "numeric rotation is unchanged for other controls");
+                assert_eq!(point.rotation_present.unwrap_or(point.rotation != 0.0), expected, "presence belongs to the original input");
+            }
+        }
+        let unknown_zero = StrokePoint { rotation: 0.0, rotation_present: None, ..Default::default() };
+        for (f, expected) in [(0.0, false), (1.0, true)] {
+            let point = lerp_pt(&unknown_zero, &previous, f);
+            assert_eq!(point.rotation_present.unwrap_or(point.rotation != 0.0), expected, "interpolation endpoints keep their own presence");
+        }
+    }
+}
 
 #[cfg(test)]
 mod corner_curve_tests {

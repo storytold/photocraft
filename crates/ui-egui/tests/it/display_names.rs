@@ -162,7 +162,8 @@ fn check_tree(path: &Path, failures: &mut Vec<String>) {
 
 #[test]
 fn production_display_names_stay_neutral() {
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let base = PathBuf::from(manifest_dir);
     let mut failures = Vec::new();
     for root in ROOTS {
         let root = base.join(root);

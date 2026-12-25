@@ -124,9 +124,7 @@ fn cache_level_follows_size_and_the_preference_cap() {
     assert!(auto > 1, "a large document counts a proxy, level {auto}");
     assert_eq!(tone::cache_level(doc, 2), 2, "capped by Cache Levels");
     assert_eq!(tone::cache_level(doc, 0), 1, "out-of-range caps clamp");
-    let exact = tone::compute_histograms_at(doc, tone::IMAGE, ToneSpace::Rgb, HistScope::Selection, 1);
-    assert_eq!(exact.level, 1);
-    assert_eq!(exact[0][255], 6000 * 3000, "level 1 counts every pixel");
+    assert_eq!(tone::cache_level(doc, 1), 1, "a level-1 cap requests an exact count");
     let small = app_with(json!({"width": 64, "height": 64}));
     assert_eq!(tone::cache_level(&small.session.active().unwrap().doc, 8), 1, "small documents are exact");
 }
@@ -173,6 +171,8 @@ fn uncached_refresh_counts_every_pixel_for_the_current_state() {
     settle(&mut app);
     assert_eq!(inspect(&app)["cacheLevel"], 1);
     assert_eq!(inspect_stats(&app)["pixels"], 6000u64 * 3000);
+    let exact = shown(&mut app).expect("uncached histogram");
+    assert_eq!(exact.hist[0][255], 6000 * 3000, "level 1 counts every white pixel");
     // Cache Levels caps what the panel counts at.
     app.run("prefs.set", json!({"path": "performance.cacheLevels", "value": 2})).unwrap();
     app.run("edit.fill", json!({"color": "#000000"})).unwrap();

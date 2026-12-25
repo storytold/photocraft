@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use super::PhotocraftApp;
 use crate::app::framework::{SourceStates, StatesOf, derived_states, no_states};
+use crate::tools::analysis::NOTES;
 
 /// One registered panel.
 pub(crate) struct PanelEntry {
@@ -43,6 +44,9 @@ pub(crate) struct PanelEntry {
     pub states: StatesOf,
     /// Runs a fired command of the panel's command set; `false` when the command is not the panel's.
     pub run: fn(&mut PhotocraftApp, &egui::Context, &CommandRef) -> bool,
+    /// The dock adds only Close and Close Tab Group after the panel's own rows, none of its other rows (Float, Move
+    /// Panel To, Float Tab Group, Maximize Frame …), as the reference's Character panel menu ends (#20414).
+    pub closing_rows_only: bool,
 }
 
 /// The toolbar: a column of tool buttons that docks, floats and resizes in whole tool columns like a panel of its own.
@@ -74,7 +78,19 @@ fn runs_nothing(_: &mut PhotocraftApp, _: &egui::Context, _: &CommandRef) -> boo
 
 /// A panel with no menu rows, a 220-point least width and `least` points of body height, docked by default.
 const fn panel(id: &'static str, label: fn() -> String, icon: &'static str, least: f32, body: fn(&mut PhotocraftApp, &mut egui::Ui)) -> PanelEntry {
-    PanelEntry { id, label, icon, heights: None, min: [MIN_WIDTH, least], float_size: None, body, rows: no_rows, states: no_states, run: runs_nothing }
+    PanelEntry {
+        id,
+        label,
+        icon,
+        heights: None,
+        min: [MIN_WIDTH, least],
+        float_size: None,
+        body,
+        rows: no_rows,
+        states: no_states,
+        run: runs_nothing,
+        closing_rows_only: false,
+    }
 }
 
 /// A panel that floats by default at `size`.
@@ -119,7 +135,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::swatches_ui::run_fired,
         ..panel("swatches", || tl!("Swatches").to_string(), "swatch_book", LEAST, super::swatches_ui::panel)
     },
-    panel("gradients", || tl!("Gradients").to_string(), "blend", LEAST, super::preset_panels::gradients_panel),
+    PanelEntry {
+        rows: super::preset_browser::gradient_export::panel_rows,
+        states: super::preset_browser::gradient_export::source_states,
+        run: super::preset_browser::gradient_export::run_fired,
+        ..panel("gradients", || tl!("Gradients").to_string(), "blend", LEAST, super::preset_panels::gradients_panel)
+    },
     panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
     PanelEntry {
         heights: Some(PROPERTIES_HEIGHTS),
@@ -134,6 +155,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         rows: crate::type_tool::character_menu_ui::panel_rows,
         states: crate::type_tool::character_menu_ui::source_states,
         run: crate::type_tool::character_menu_ui::run_fired,
+        closing_rows_only: true,
         ..panel(
             "character",
             || tl!("Character").to_string(),
@@ -181,6 +203,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::comps_ui::run_fired,
         ..panel("layerComps", || tl!("Layer Comps").to_string(), "copy", LEAST, super::comps_ui::panel)
     },
+    panel(NOTES, || tl!("Notes").to_string(), "square_plus", LEAST, |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
     PanelEntry {
         heights: Some(LAYERS_HEIGHTS),
         rows: super::layers_panel_ui::panel_rows,
@@ -195,7 +218,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("channels", || tl!("Channels").to_string(), "squares_subtract", 110.0, super::channels_panel::show)
     },
     panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel),
-    PanelEntry { heights: Some(BRUSHES_HEIGHTS), ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel) },
+    PanelEntry {
+        heights: Some(BRUSHES_HEIGHTS),
+        states: super::brush_panel::export::source_states,
+        run: super::brush_panel::export::run_fired,
+        ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel)
+    },
     PanelEntry {
         rows: super::brush_panel::panel_rows,
         states: super::brush_panel::source_states,
@@ -217,7 +245,8 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     },
     floating("cloneSource", || tl!("Clone Source").to_string(), "stamp", [300.0, 360.0], |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel)),
     PanelEntry {
-        rows: super::type_panels_ui::styles::panel_rows,
+        rows: super::type_panels_ui::character_styles_load::panel_rows,
+        states: super::type_panels_ui::character_styles_load::source_states,
         run: super::type_panels_ui::styles::run_fired,
         ..floating(
             "characterStyles",
@@ -244,8 +273,10 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body),
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
     floating("gradientEditor", || tl!("Gradient Editor").to_string(), "blend", [520.0, 440.0], |app, ui| scrolled(app, ui, crate::gradient_ui::editor::show)),
+    // Window › Agent docks at the foot of the expanded column (`full_layout`); it lays out and scrolls its own
+    // conversation.
+    panel(crate::agent_panel::PANEL, || tl!("Agent").to_string(), "robot", 160.0, crate::agent_panel::body),
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
-    floating("notes", || tl!("Notes").to_string(), "square_plus", [260.0, 300.0], |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
@@ -371,16 +402,13 @@ pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
 /// The height of the Timeline's frame below the canvas.
 const TIMELINE_HEIGHT: f32 = 220.0;
 
-/// The window width the floating panels' default places are laid out for: the Measurement Log and Notes keep their
-/// distance from the window's end edge in a window this wide.
+/// The window width the Measurement Log's default floating position is laid out for.
 const REFERENCE_WIDTH: f32 = 1440.0;
 
-/// Where a panel that floats by default opens: the Measurement Log and Notes at their places near the end edge,
-/// the others at (400, 140).
+/// Where a panel that floats by default opens: the Measurement Log near the end edge, the others at (400, 140).
 fn float_rect(id: &str, size: [f32; 2]) -> Rect {
     let min = match id {
         "measurementLog" => pos2(REFERENCE_WIDTH - 300.0 - size[0], 470.0),
-        "notes" => pos2(REFERENCE_WIDTH - 40.0 - size[0], 300.0),
         _ => pos2(400.0, 140.0),
     };
     Rect::from_min_size(min, vec2(size[0], size[1]))
@@ -392,10 +420,11 @@ const EXPANDED_GROUPS: [&str; 4] = ["color", "properties", "character", "layers"
 /// The width of the Start dock's split: the toolbar's dock takes its column's own width.
 const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 
-/// The old group `key` as a dock group of its panels in the one tab order.
-fn legacy_group(key: &str) -> Group<String> {
+/// A built-in workspace group. Notes shares the Layer Comps group without joining the legacy visibility settings.
+fn workspace_group(key: &str) -> Group<String> {
     let panels: &[&str] = LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels);
-    Group::new(panels.iter().map(|panel| (*panel).to_owned()).collect(), 0)
+    let notes = (key == "history").then_some(NOTES);
+    Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
 }
 
 /// Every panel laid out: the toolbar's column in a dock at the start edge, the canvas with the Timeline below it, an
@@ -404,9 +433,11 @@ fn legacy_group(key: &str) -> Group<String> {
 /// so every closed panel keeps the place it comes back to.
 fn full_layout() -> Layout<String> {
     let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(1);
-    let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| legacy_group(key)).collect());
+    // Window › Agent's place, at the foot of the expanded column; no built-in workspace shows it.
+    let agent = Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0);
+    let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).chain(std::iter::once(agent)).collect());
     let icons =
-        Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(legacy_group).collect()).with_iconic(true);
+        Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group).collect()).with_iconic(true);
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
@@ -449,11 +480,13 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
 /// closed, so each of them reopens at its place.
 pub(crate) fn preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
-    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !shown.contains(id)).map(|id| Action::close(id.to_owned()));
+    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| *id != NOTES && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
     let mut workspace = Workspace::new(full_layout());
+    // Close Notes separately so restoring a preset's History group leaves Notes closed until requested.
+    let notes = workspace.apply(Action::close(NOTES.to_owned()), false, |panel: &String| permissions(panel));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
-    if workspace.apply_all(closes, false, |panel: &String| permissions(panel)).is_err() {
+    if notes.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
         workspace = Workspace::new(full_layout());
     }
     workspace

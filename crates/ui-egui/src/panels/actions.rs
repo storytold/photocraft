@@ -38,7 +38,7 @@ pub(crate) mod runner;
 pub(crate) use runner::play_targets;
 pub(crate) use runner::{
     Gate, PausedPlaybacks, abandoned, authorize_owned, authorize_panel_preview, check_editor, is_editor, journal_view, open_recorded_editor, play, report_play,
-    resume, resume_spelling, run_step_dialog, spelling_change, stopped, suspended_guard, token_of,
+    resume, resume_spelling, run_paused, run_step_dialog, spelling_change, stopped, suspended_guard, token_of,
 };
 
 #[cfg(test)]
@@ -305,6 +305,9 @@ pub(crate) fn playback_params(app: &PhotocraftApp, command: &str, fields: &Dialo
         Some(action) => drop(map.insert("action".into(), action)),
         None => drop(map.remove("action")),
     }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_playback_params(app, fields, map);
+    }
     params
 }
 
@@ -351,16 +354,19 @@ pub fn action_steps(action: &Action) -> Vec<Value> {
 }
 
 /// Named action bindings use the existing persisted shortcut overrides. Keeping the
-/// name in the key means selecting or deleting another row cannot retarget F6.
+/// name in the key means selecting or deleting another row cannot retarget F6; where names repeat,
+/// each action has its own id ([`actions_cmds::play_shortcut_id`]), which the engine moves when
+/// the list changes.
 pub(crate) const SHORTCUT_PREFIX: &str = actions_cmds::PLAY_SHORTCUT_PREFIX;
 
-pub(crate) fn shortcut_id(name: &str) -> String {
-    format!("{SHORTCUT_PREFIX}{name}")
+/// The function-key id of the action at `index` (`None` past the list).
+pub(crate) fn shortcut_id(list: &[Action], index: usize) -> Option<String> {
+    actions_cmds::play_shortcut_id(list, index)
 }
 
-pub(crate) fn assign_shortcut(app: &mut PhotocraftApp, name: &str, shortcut: &str) -> Result<Value, String> {
+pub(crate) fn assign_shortcut(app: &mut PhotocraftApp, action: usize, shortcut: &str) -> Result<Value, String> {
     use photocraft_engine::prefs::normalize_shortcut;
-    let id = shortcut_id(name);
+    let id = shortcut_id(app.session.actions().list.actions(), action).ok_or("no such action")?;
     let mut set = serde_json::Map::new();
     let mut alternates = serde_json::Map::new();
     // A function key belongs to only one action, as its main key or an alternate, however the
@@ -414,10 +420,10 @@ pub(crate) fn begin_recording(app: &mut PhotocraftApp, into: Option<usize>) {
     let Ok(v) = app.run("actions.record", params) else { return };
     let Some(i) = v.get("index").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()) else { return };
     let Some(action) = app.session.actions().list.action(i) else { return };
-    let (name, set) = (action.name.clone(), action.set.clone());
+    let set = action.set.clone();
     let panel = &mut app.ui.actions.panel;
     panel.selected = Some(ActionSelection::Action(i));
-    panel.expanded.insert(name);
+    panel.set_expanded(&app.session.actions().list, i, true);
     // Its set too, in case its folder is collapsed.
     if let Some(set) = set {
         panel.settings.collapsed_sets.retain(|c| *c != set);
@@ -427,20 +433,17 @@ pub(crate) fn begin_recording(app: &mut PhotocraftApp, into: Option<usize>) {
 /// Duplicate one action or step and select the copy. A copied action is open when its source is;
 /// the action of a copied step opens.
 fn duplicate_row(app: &mut PhotocraftApp, action: usize, step: Option<usize>) -> Result<Value, String> {
-    let source_open = app.session.actions().list.action(action).is_some_and(|a| app.ui.actions.panel.expanded.contains(&a.name));
+    let source_open = app.ui.actions.panel.is_expanded(&app.session.actions().list, action);
     let result = app.run("actions.duplicate", json!({"action": action, "step": step}))?;
     let index = result["index"].as_u64().and_then(|i| usize::try_from(i).ok()).ok_or("the copy has no action index")?;
     let copied_step = result.get("step").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
-    let name = app.session.actions().list.action(index).map(|a| a.name.clone());
     let panel = &mut app.ui.actions.panel;
     panel.selected = Some(match copied_step {
         Some(s) => ActionSelection::Step(index, s),
         None => ActionSelection::Action(index),
     });
-    if let Some(name) = name
-        && (step.is_some() || source_open)
-    {
-        panel.expanded.insert(name);
+    if step.is_some() || source_open {
+        panel.set_expanded(&app.session.actions().list, index, true);
     }
     Ok(result)
 }
@@ -451,14 +454,29 @@ fn delete_row(app: &mut PhotocraftApp, action: usize, step: Option<usize>) -> bo
     if let Some(step) = step {
         params["step"] = json!(step);
     }
-    app.run("actions.delete", params).is_ok()
+    // Expansion is keyed by name and count among namesakes, so a delete moves later namesakes' keys.
+    let before = step.is_none().then(|| app.session.actions().list.clone());
+    let deleted = app.run("actions.delete", params).is_ok();
+    if let Some(before) = before.filter(|before| app.session.actions().list.actions().len() < before.actions().len()) {
+        app.ui.actions.panel.remove_expanded(&before, action);
+    }
+    deleted
 }
 
 fn rename_action(app: &mut PhotocraftApp, index: usize, name: String) {
-    if let Err(e) = app.run("actions.rename", json!({"action": index, "name": name})) {
-        let template = "Could not rename the action: {error}";
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &e)]);
-        app.ui.status_error = true;
+    let before = app.session.actions().list.clone();
+    match app.run("actions.rename", json!({"action": index, "name": name})) {
+        Ok(_) => {
+            // Expansion is keyed by name and count among namesakes, so a rename moves namesakes' keys.
+            if let Some(renamed) = app.session.actions().list.action(index).map(|action| action.name.clone()) {
+                app.ui.actions.panel.rename_expanded(&before, index, &renamed);
+            }
+        }
+        Err(e) => {
+            let template = "Could not rename the action: {error}";
+            app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &e)]);
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -560,9 +578,8 @@ fn apply_event(app: &mut PhotocraftApp, event: ActionsEvent) -> Result<(), Strin
             app.run("actions.setColor", json!({"action": action, "color": color.name()}))?;
         }
         ActionsEvent::AssignShortcut { action, choice, .. } => {
-            let name = app.session.actions().list.action(action).map(|a| a.name.clone()).ok_or("no such action")?;
             let key = choice.map_or_else(String::new, |c| photocraft_engine::atn_cmds::function_key_name(u16::from(c.key), c.shift, c.command));
-            assign_shortcut(app, &name, &key)?;
+            assign_shortcut(app, action, &key)?;
         }
         ActionsEvent::Reorder(ActionMove { row, place, .. }) => reorder(app, row, place)?,
         ActionsEvent::Toggle(SweepStep::Flip(edit) | SweepStep::Restore(edit)) => toggle_cell(app, &edit)?,

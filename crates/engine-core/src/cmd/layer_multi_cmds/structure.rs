@@ -62,7 +62,9 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Lock Layers", |doc, _| {
         // No explicit locks: toggle "lock all" (on unless every selected layer is already locked).
         let all_locked = sel.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
-        let given: Vec<(&str, bool)> = if given.is_empty() { vec![("all", !all_locked)] } else { given.clone() };
+        let mut given: Vec<(&str, bool)> = if given.is_empty() { vec![("all", !all_locked)] } else { given.clone() };
+        // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
+        given.sort_by_key(|(_, on)| *on);
         for id in &sel {
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
             for (k, v) in &given {
@@ -307,7 +309,9 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
                 }
             }
         }
-        let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
+        // Group from Layers counts up from the highest "Group N" like New Group (#25801); Group
+        // Layers keeps the first free number (not measured).
+        let name = opts.name.clone().unwrap_or_else(|| if from_layers { doc.next_numbered_layer_name("Group") } else { doc.next_layer_name("Group") });
         let mut group = Layer::group(name, vec![]);
         if let LayerContent::Group(g) = &mut group.content {
             g.expanded = expanded;
@@ -374,6 +378,8 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
             ctx.progress(0.0, label);
             let mut solo = (*doc).clone();
             solo.layers = merged_ids.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned().collect();
+            let kept: Vec<_> = solo.layers.iter().map(|l| l.id).collect();
+            solo.mark_from_artboard(&doc, kept);
             let fmt = doc.pixel_format();
             if is_background {
                 crate::pixels::composite_layers(&solo, fmt, None)
@@ -531,6 +537,7 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
         let ids = top_level(doc, &sel);
         let neighbours = active.map(|id| deletion_neighbours(doc, id)).unwrap_or_default();
         let before = crate::clip_group::Before::read(doc, &ids);
+        let bound = crate::variables_cmds::bound_layers(doc);
         for id in &ids {
             doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
         }
@@ -538,6 +545,7 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
         if doc.layers.is_empty() {
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
+        crate::variables_cmds::drop_unbound(doc, &bound);
         *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
         Ok(())
     })?;
@@ -702,3 +710,7 @@ mod group_from_layers_lock_carry_tests;
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
 mod group_from_layers_artboard_tests;
+
+#[cfg(test)]
+#[path = "../lock_layers_replace_order_tests.rs"]
+mod lock_layers_replace_order_tests;

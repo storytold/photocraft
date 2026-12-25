@@ -1,6 +1,6 @@
 //! Click-local red-eye correction: replace a red pupil around a click with a dark neutral grey.
 //!
-//! The kernel never scans a full document. Callers pass the search window ([`SEARCH_RADIUS`]
+//! The kernel never scans a full document. Callers pass the search window ([`search_radius`]
 //! around the click) plus a [`halo_radius`] margin. Pupil Size sets how wide the dark core is and
 //! Darken Amount how dark it gets; neither changes how far the click searches. The pupil edge is
 //! soft because the darkening fades out towards it, not because the mask is blurred: a blurred
@@ -10,11 +10,10 @@
 pub const MAX_WINDOW: u32 = 512;
 /// Clicks one command may apply in a single history step.
 pub const MAX_POINTS: usize = 64;
-/// How far from the click the pupil is searched, in document pixels (any Pupil Size).
+/// Default half-width for callers without document dimensions. Also provides context for measuring small pupils.
 pub const SEARCH_RADIUS: f32 = 64.0;
 
-/// How far outside the search window the engine reads: a 1 px margin. Nothing in the kernel
-/// filters the mask, so no pixel outside the search circle affects the result.
+/// Margin beyond the pupil measurement area, in pixels.
 pub fn halo_radius() -> i32 {
     1
 }
@@ -72,8 +71,7 @@ fn idx(x: usize, y: usize, w: usize) -> Option<usize> {
 }
 
 fn within_search(dx: i32, dy: i32, radius: f32) -> bool {
-    let d = (dx as f32).hypot(dy as f32);
-    d.is_finite() && d <= radius
+    dx.unsigned_abs().max(dy.unsigned_abs()) as f32 <= radius
 }
 
 fn nearest_seed(mask: &[bool], w: usize, h: usize, origin: (i32, i32), click: (i32, i32), radius: f32) -> Option<usize> {
@@ -139,14 +137,7 @@ fn flood_keep(mask: &mut [bool], w: usize, h: usize, seed: usize) {
     }
 }
 
-/// Whether the flood-filled red region `mask` is shaped like a pupil: a compact blob that stays
-/// inside the search circle (no pixel within 1 px of its edge), with a bounding box at most 3:1 and
-/// at least a quarter filled. The skin around an eye is red too, but it always runs out to the
-/// search circle, so a click whose nearest red is the skin (a repeat click on a corrected pupil, or
-/// a click on the iris) changes nothing. A pupil reaching past the circle is not corrected either.
-/// A region touching the edge of the window is rejected too: the window reaches past the search
-/// circle unless the engine clipped it to the canvas, so such a region runs on past the canvas edge
-/// and is not known to be a whole pupil (skin filling a small canvas, #16148 review).
+/// Reject an incomplete region at the measurement or canvas edge, a thin streak or a sparse mask.
 fn is_pupil_shaped(mask: &[bool], w: usize, h: usize, origin: (i32, i32), click: (i32, i32), radius: f32) -> bool {
     let (mut n, mut x0, mut y0, mut x1, mut y1) = (0usize, usize::MAX, usize::MAX, 0usize, 0usize);
     for (i, on) in mask.iter().enumerate() {
@@ -168,6 +159,99 @@ fn is_pupil_shaped(mask: &[bool], w: usize, h: usize, origin: (i32, i32), click:
     let (bw, bh) = (x1.saturating_sub(x0).saturating_add(1), y1.saturating_sub(y0).saturating_add(1));
     let (long, short) = (bw.max(bh) as f64, bw.min(bh) as f64);
     long <= 3.0 * short && n as f64 >= 0.25 * long * short
+}
+
+/// How red a pixel is: `(R − max(G, B)) / R`, 0..=1.
+fn redness(p: [f32; 4]) -> f32 {
+    let (r, g, b) = (p[0], p[1], p[2]);
+    if r > 1.0e-6 { ((r - g.max(b)) / r).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// Redness bars tried after the plain red mask, from the weakest. Pinkish skin under a flash
+/// (225,160,150) is about 0.29.
+const REDNESS_BARS: [f32; 11] = [0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80];
+
+/// The pupil region the click finds in the red mask `red`: the red pixels flood-filled from the
+/// one nearest the click, if shaped like a pupil. Flash-lit skin passes the red test too, and a
+/// pupil that touches it (an eyelid over the pupil, no white around the iris) floods into the skin
+/// and runs out of the search box (#25049). The reference still corrects that pupil, so the red
+/// mask is narrowed to ever redder pixels until the region is shaped like a pupil, less the skin
+/// it still holds ([`peel_skin`]).
+fn find_pupil(
+    px: &[[f32; 4]],
+    red: &[bool],
+    (w, h): (usize, usize),
+    origin: (i32, i32),
+    click: (i32, i32),
+    (radius, context): (f32, f32),
+) -> Option<Vec<bool>> {
+    let mut plain = red.to_vec();
+    let seed = nearest_seed(&plain, w, h, origin, click, radius)?;
+    flood_keep(&mut plain, w, h, seed);
+    if is_pupil_shaped(&plain, w, h, origin, click, context) {
+        return Some(plain);
+    }
+    for bar in REDNESS_BARS {
+        let mut mask: Vec<bool> = red.iter().zip(px).map(|(&on, &p)| on && redness(p) >= bar).collect();
+        let seed = nearest_seed(&mask, w, h, origin, click, radius)?;
+        flood_keep(&mut mask, w, h, seed);
+        if !is_pupil_shaped(&mask, w, h, origin, click, context) {
+            continue;
+        }
+        let leaked: Vec<bool> = plain.iter().zip(&mask).map(|(&p, &m)| p && !m).collect();
+        if !peel_skin(px, &mut mask, &leaked, w) {
+            continue;
+        }
+        // Peeling can split the region; keep only the part nearest the click.
+        let Some(seed) = nearest_seed(&mask, w, h, origin, click, radius) else { continue };
+        flood_keep(&mut mask, w, h, seed);
+        if is_pupil_shaped(&mask, w, h, origin, click, context) {
+            return Some(mask);
+        }
+    }
+    None
+}
+
+/// How much redder (median) than the left-out skin a narrowed region must be to be a pupil. A pale
+/// pink pupil (235,150,160 to 190,100,110) on flash-lit skin beats it by about 0.08; a redder patch
+/// of that skin (225,150,140) by 0.044.
+const PUPIL_OVER_SKIN: f32 = 0.05;
+
+fn median_redness(px: &[[f32; 4]], mask: &[bool]) -> Option<f32> {
+    let mut v: Vec<f32> = px.iter().zip(mask).filter(|(_, on)| **on).map(|(p, _)| redness(*p)).collect();
+    v.sort_by(f32::total_cmp);
+    v.get(v.len() / 2).copied()
+}
+
+/// Drops the skin the narrowed `region` still holds next to the skin it left out (`leaked`), such
+/// as a redder patch of lid against the pupil (#25049): from the region's pixels that touch the
+/// left-out skin, it removes those whose redness is nearer the skin's than the pupil's, and goes
+/// on inward through such pixels. The reference leaves such skin about as it was.
+///
+/// False when the region is no pupil: its median redness does not beat the skin's by
+/// [`PUPIL_OVER_SKIN`], as for that patch of lid alone on a second click.
+fn peel_skin(px: &[[f32; 4]], region: &mut [bool], leaked: &[bool], w: usize) -> bool {
+    let (Some(skin), Some(core)) = (median_redness(px, leaked), median_redness(px, region)) else { return false };
+    let n = region.len();
+    if w == 0 || core - skin < PUPIL_OVER_SKIN {
+        return false;
+    }
+    let near_skin = |i: usize| px.get(i).is_some_and(|p| (redness(*p) - skin).abs() < (redness(*p) - core).abs());
+    let neighbours = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), i.checked_add(w).filter(|&d| d < n)]
+    };
+    let on = |m: &[bool], i: usize| m.get(i).copied().unwrap_or(false);
+    let mut stack: Vec<usize> = (0..n).filter(|&i| on(region, i) && near_skin(i) && neighbours(i).into_iter().flatten().any(|j| on(leaked, j))).collect();
+    while let Some(i) = stack.pop() {
+        let Some(slot) = region.get_mut(i) else { continue };
+        if !*slot {
+            continue;
+        }
+        *slot = false;
+        stack.extend(neighbours(i).into_iter().flatten().filter(|&j| on(region, j) && near_skin(j)));
+    }
+    true
 }
 
 /// Darkening at the core for a Darken Amount fraction `t` in 0..=1 (before the redness weight).
@@ -196,10 +280,7 @@ fn measure(px: &[[f32; 4]], mask: &[bool], w: usize) -> Option<Pupil> {
         n += 1.0;
         sx += (i % w) as f64 + 0.5;
         sy += (i / w) as f64 + 0.5;
-        let (r, g, b) = (p[0], p[1], p[2]);
-        if r > 1.0e-6 {
-            red += f64::from(((r - g.max(b)) / r).clamp(0.0, 1.0));
-        }
+        red += f64::from(redness(*p));
     }
     if n < 1.0 {
         return None;
@@ -210,22 +291,59 @@ fn measure(px: &[[f32; 4]], mask: &[bool], w: usize) -> Option<Pupil> {
     [centre.0, centre.1, radius, redness].iter().all(|v| v.is_finite()).then_some(Pupil { centre, radius, redness })
 }
 
-/// Correct red-eye in `px` (row-major RGBA, including the [`halo_radius`] border).
-///
-/// `origin` is the document coordinate of `px[0]`. Returns how many pixels changed. The pupil is
-/// the red region connected to the red pixel nearest the click within [`SEARCH_RADIUS`]; pixels
-/// farther than that from `click` are left untouched. Each pupil pixel becomes a neutral grey at
-/// its own luminance (`0.2126 R + 0.7874 (G+B)/2`), darkened by a radial profile around the pupil's
-/// centroid whose core width follows `pupil_size` (1..=100) and depth `darken` (0..=100). When that
-/// red region is not shaped like a pupil (see [`is_pupil_shaped`]), nothing changes: on a corrected
-/// eye the nearest red is the skin around it, so a second click is a no-op wherever it lands. A
-/// click on a fully transparent pixel changes nothing.
-pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, click: (i32, i32), origin: (i32, i32), pupil_size: f32, darken: f32) -> u32 {
-    let n = w.saturating_mul(h);
-    if w == 0 || h == 0 || px.len() < n {
+/// Half-width of the click square (#12568). Leave space for both halo pixels and the centre.
+pub fn search_radius(width: u32, height: u32) -> f32 {
+    let limit = (MAX_WINDOW - 1) / 2 - halo_radius() as u32;
+    (width.min(height) / 8).min(limit) as f32
+}
+
+// A warm, weak red can be nearer than the pupil. A dim pupil can have a small absolute
+// gap too, but red at least twice as strong as green still belongs in the pupil mask.
+fn skin_tone(p: [f32; 4]) -> bool {
+    p[1] > p[2] && p[0] - p[1] <= 0.25 && p[1] > 0.5 * p[0]
+}
+
+/// On plain skin the reference gently removes chroma around the click, regardless of the sliders.
+/// Leave tiny windows alone: there is too little room to fade to the edge without a visible step.
+fn soften_skin(px: &mut [[f32; 4]], w: usize, origin: (i32, i32), click: (i32, i32), radius: f32) -> u32 {
+    if radius < 12.0 {
         return 0;
     }
-    let radius = SEARCH_RADIUS;
+    let mut changed = 0u32;
+    for (i, p) in px.iter_mut().enumerate() {
+        let dx = origin.0.saturating_add((i % w) as i32).saturating_sub(click.0);
+        let dy = origin.1.saturating_add((i / w) as i32).saturating_sub(click.1);
+        let t = (dx as f32).hypot(dy as f32) / radius;
+        if t >= 1.0 {
+            continue;
+        }
+        // The measured row still changes by about three levels near the edge, even at 8 bits.
+        let weight = (-2.5 * t * t).exp();
+        // Blend towards Rec. 601 luma to match the measured skin centre (#12568).
+        let grey = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+        for c in p.iter_mut().take(3) {
+            *c += ((grey - *c) * 0.78).clamp(-40.0 / 255.0, 40.0 / 255.0) * weight;
+        }
+        changed = changed.saturating_add(1);
+    }
+    changed
+}
+
+/// Correct a fixed-size window for callers without document dimensions.
+pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, click: (i32, i32), origin: (i32, i32), pupil_size: f32, darken: f32) -> u32 {
+    apply_in_window(px, (w, h), click, origin, SEARCH_RADIUS, pupil_size, darken)
+}
+
+/// Search a square around the click in document coordinates. Only the nearest pupil is corrected.
+/// A buffer wider than the search area lets us measure a pupil spanning a small box without
+/// writing outside it. Return the number of changed pixels.
+pub fn apply_in_window(px: &mut [[f32; 4]], (w, h): (usize, usize), click: (i32, i32), origin: (i32, i32), radius: f32, pupil_size: f32, darken: f32) -> u32 {
+    let n = w.saturating_mul(h);
+    let Some(px) = px.get_mut(..n) else { return 0 };
+    if w == 0 || h == 0 || !radius.is_finite() || radius < 0.0 {
+        return 0;
+    }
+    let context = radius.max(SEARCH_RADIUS);
     let t_amt = if darken.is_finite() { (darken.clamp(0.0, 100.0) / 100.0).clamp(0.0, 1.0) } else { 0.5 };
     // Darken Amount 0 changes no pixel, as in the reference (#12573).
     if t_amt <= 0.0 {
@@ -244,27 +362,38 @@ pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, click: (i32, i32), origin:
     }
     let s_pupil = if pupil_size.is_finite() { pupil_size.clamp(1.0, 100.0) / 100.0 } else { 0.5 };
     let mut hard = vec![false; n];
+    // A canvas-clipped patch does not establish that the full search box is skin.
+    let fits = |pos: i32, start: i32, len: usize| {
+        let offset = pos.saturating_sub(start) as f32;
+        offset >= radius && offset + radius < len as f32
+    };
+    let mut plain_skin = fits(click.0, origin.0, w) && fits(click.1, origin.1, h);
     for y in 0..h {
         for x in 0..w {
             let Some(i) = idx(x, y, w) else { continue };
             let Some(p) = px.get(i).copied() else { continue };
             let dx = origin.0.saturating_add(x as i32).saturating_sub(click.0);
             let dy = origin.1.saturating_add(y as i32).saturating_sub(click.1);
-            if within_search(dx, dy, radius)
-                && is_red_eye(p)
+            let red = is_red_eye(p);
+            let skin = red && skin_tone(p);
+            if within_search(dx, dy, radius) && !skin {
+                plain_skin = false;
+            }
+            if within_search(dx, dy, context)
+                && red
+                && !skin
                 && let Some(slot) = hard.get_mut(i)
             {
                 *slot = true;
             }
         }
     }
-    let Some(seed) = nearest_seed(&hard, w, h, origin, click, radius) else {
+    if plain_skin {
+        return soften_skin(px, w, origin, click, radius);
+    }
+    let Some(hard) = find_pupil(px, &hard, (w, h), origin, click, (radius, context)) else {
         return 0;
     };
-    flood_keep(&mut hard, w, h, seed);
-    if !is_pupil_shaped(&hard, w, h, origin, click, radius) {
-        return 0;
-    }
     let Some(pupil) = measure(px, &hard, w) else {
         return 0;
     };
@@ -275,8 +404,11 @@ pub fn apply(px: &mut [[f32; 4]], w: usize, h: usize, click: (i32, i32), origin:
     for y in 0..h {
         for x in 0..w {
             let Some(i) = idx(x, y, w) else { continue };
-            // The mask holds only red pixels inside the search circle, so the highlight (luma ≥ 0.92),
-            // sclera and skin around the pupil are never touched.
+            let dx = origin.0.saturating_add(x as i32).saturating_sub(click.0);
+            let dy = origin.1.saturating_add(y as i32).saturating_sub(click.1);
+            if !within_search(dx, dy, radius) {
+                continue;
+            }
             if !hard.get(i).copied().unwrap_or(false) {
                 continue;
             }
@@ -452,3 +584,11 @@ mod tests {
 #[cfg(test)]
 #[path = "redeye_neutral_result_tests.rs"]
 mod neutral_result_tests;
+
+#[cfg(test)]
+#[path = "redeye_search_area_tests.rs"]
+mod search_area_tests;
+
+#[cfg(test)]
+#[path = "redeye_flash_skin_tests.rs"]
+mod flash_skin_tests;

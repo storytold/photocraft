@@ -80,7 +80,8 @@ pub(super) fn prepare<'a>(layer: &'a TextLayer, mode: ColorMode, dpi: f32) -> Op
     if !straight_horizontal(layer, dpi) || channels(mode).is_none() {
         return None;
     }
-    if layer.text.is_empty() {
+    // Empty text draws nothing, unless it is a list item: its marker is drawn.
+    if layer.text.is_empty() && layer.paragraphs.iter().all(|p| p.style.list.is_none()) {
         return Some(PreparedText { layer, layout: photocraft_text::TextLayout::default() });
     }
     let mut engine = photocraft_text::TextEngine::new();
@@ -353,6 +354,14 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_list_item_keeps_its_marker() {
+        let style = photocraft_doc::text::ParagraphStyle { list: Some(photocraft_doc::text::ListStyle::default()), ..Default::default() };
+        let layer = TextLayer { paragraphs: vec![photocraft_doc::text::ParagraphRun { len: 0, style }], ..Default::default() };
+        let prepared = prepare(&layer, ColorMode::Rgb, 72.0).expect("prepare accepts the layer");
+        assert!(!prepared.layout.glyphs.is_empty(), "the marker is drawn");
+    }
+
+    #[test]
     fn rejects_warp_and_invalid_alpha() {
         let warped = TextLayer { text: "Warped".into(), warp: Some(photocraft_doc::text::TextWarp::default()), ..Default::default() };
         assert!(text_ops(&warped, ColorMode::Rgb, 72.0).is_none());
@@ -370,7 +379,7 @@ mod tests {
     fn rejects_path_text_and_synthetic_bold() {
         let on_path = TextLayer {
             text: "Path".into(),
-            shape: photocraft_doc::text::TextShape::Path { path: Default::default(), start: 0.0, end: None, flip: false },
+            shape: photocraft_doc::text::TextShape::Path { path: Default::default(), start: 0.0, end: None, flip: false, lower_half: false },
             ..Default::default()
         };
         assert!(text_ops(&on_path, ColorMode::Rgb, 72.0).is_none());

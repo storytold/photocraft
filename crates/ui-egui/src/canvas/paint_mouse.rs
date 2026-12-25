@@ -24,8 +24,8 @@ use crate::state::Tool;
 /// The brush is a tool option, kept per tool like Photoshop's options bar: switching from the
 /// Brush to the Eraser saves the session brush for the old tool and loads the new tool's, so each
 /// keeps its own size, hardness, mode, opacity, dynamics and smoothing. A tool seen for the
-/// first time takes what the brush already has, at Photoshop's 10 % smoothing. Other tools leave
-/// the brush alone.
+/// first time takes what the brush already has, at Photoshop's 10 % smoothing, unless it has its
+/// own starting tip in [`fresh_brush`]. Other tools leave the brush alone.
 ///
 /// The foreground and background colours, the erase flag and the stroke seed belong to the
 /// session rather than to the tool, so a swap never carries them between tools: picking a colour
@@ -33,11 +33,27 @@ use crate::state::Tool;
 pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     let tool = app.ui.tool;
     initialize_new_brush(app);
-    if !has_brush_picker(tool) || app.ui.brush_tool == tool {
-        return;
+    if let Some((brush, outgoing)) = brush_for_tool(app, tool) {
+        *app.session.tools.brush = brush;
+        finish_brush_switch(app, tool, outgoing);
     }
-    // The live brush is the outgoing tool's, so save it there before the new one takes over: any
-    // edit it made since it was last active is in it, so its copy never goes stale.
+}
+
+/// The brush `tool` paints with now: the live brush when it is `tool`'s or `tool` has no brush of its
+/// own, else the one `tool` takes over (the one it had when it was last active, or the one it starts
+/// with). Stroke Path paints with it (#16182).
+pub(crate) fn tool_brush(app: &PhotocraftApp, tool: Tool) -> BrushSettings {
+    brush_for_tool(app, tool).map_or_else(|| (*app.session.tools.brush).clone(), |(brush, _)| brush)
+}
+
+/// Prepare the brush for a different painting tool before changing who owns the session brush:
+/// the brush `tool` takes over and the outgoing tool's brush to save (a new Brush seeded with its
+/// pressure defaults).
+pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSettings, BrushSettings)> {
+    if !has_brush_picker(tool) || app.ui.brush_tool == tool {
+        return None;
+    }
+    // The live outgoing brush supplies the session fields and defaults for a first use.
     let current = (*app.session.tools.brush).clone();
     let outgoing_tool = app.ui.brush_tool;
     let mut outgoing = current.clone();
@@ -46,8 +62,7 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
         // slot, leaving the current brush that other tools inherit exactly as it was.
         brush_pressure_defaults(&mut outgoing);
     }
-    save_brush(app, outgoing_tool, outgoing);
-    *app.session.tools.brush = match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
+    let incoming = match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
         Some((_, b)) => {
             // A brush remembered from the previous run holds its stored tips as references:
             // load their full bitmaps (a missing one keeps painting with its preview).
@@ -59,6 +74,10 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
         // in Normal mode: each tool's Mode starts at Normal, so a Multiply Brush doesn't make the
         // first Pattern Stamp stroke multiply (or give Healing a mode its menu doesn't have).
         // The Pattern Stamp also starts at full opacity and flow (#12616): those fields are its own.
+        // History Brush keeps opacity and flow, but starts with its own tip and bar controls (#12847, #12848).
+        None if tool == Tool::HistoryBrush => {
+            BrushSettings { opacity: current.opacity, flow: current.flow, build_up_rate: current.build_up_rate, ..fresh_brush(tool, &current) }
+        }
         // The Brush, the Background Eraser, the Healing Brush, the Burn, Dodge and Sponge tools, the Clone
         // Stamp, the Smudge tool, the Adjustment Brush and the Art History Brush start with their own measured tips
         // instead, as the whole brush Reset Tool gives them (#11911, #12099, #12671, #12684,
@@ -98,43 +117,43 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             };
             // The Remove tool starts at its measured 19 px; the rest is the current brush (#12548).
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
-            // Blur's and Sharpen's (#12947) Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
-            // (CodeRabbit on #16117).
-            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen | Tool::HistoryBrush) { false } else { current.pressure_size };
-            // The History Brush's Angle, Airbrush and pressure toggles are its own bar controls, so they start
-            // at 0° and off too, whatever the outgoing brush has (#12848).
-            let (pressure_opacity, build_up, angle) =
-                if tool == Tool::HistoryBrush { (false, false, 0.0) } else { (current.pressure_opacity, current.build_up, current.angle) };
+            // Blur, Sharpen and Remove have their own Pressure for Size control; they do not
+            // inherit the outgoing brush's choice on first use.
+            let pressure_size = !matches!(tool, Tool::Blur | Tool::Sharpen | Tool::Remove) && current.pressure_size;
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
-            let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
-                BrushSettings::default().shape_dynamics
-            } else {
-                current.shape_dynamics.clone()
+            // The Healing Brush's Pen Pressure size is likewise its own (#23765).
+            let untouched_preset = match outgoing_tool {
+                Tool::Brush => current.shape_dynamics == brush_preset_dynamics(),
+                Tool::Healing => current.shape_dynamics == healing_preset_dynamics(),
+                _ => false,
             };
+            let shape_dynamics = if untouched_preset { BrushSettings::default().shape_dynamics } else { current.shape_dynamics.clone() };
             let mut b = BrushSettings {
                 smoothing: first_smoothing(),
                 mode: photocraft_color::BlendMode::Normal,
                 // Behind is a Mode too: a Behind Brush doesn't make the first History Brush or
                 // Pattern Stamp paint behind (CodeRabbit on #22020).
                 behind: false,
+                // Build-up starts off per tool, even when the tip comes from an airbrush.
+                build_up: fresh.build_up,
                 opacity,
                 flow,
                 size,
                 pressure_size,
-                pressure_opacity,
-                build_up,
-                angle,
                 shape_dynamics,
                 ..current
             };
-            // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785),
-            // and so does the History Brush's (#17824).
-            if matches!(tool, Tool::ColorReplacement | Tool::HistoryBrush) {
-                // Switching the History Brush's dynamics on must not bring back the jitter the outgoing
-                // brush keeps while its dynamics are off: start from Reset Tool's dynamics instead.
-                if tool == Tool::HistoryBrush && !b.shape_dynamics.enabled {
-                    b.shape_dynamics = BrushSettings::default().shape_dynamics;
+            // The Remove tool's Pressure for size toggle is its only size control: a pen-pressure or stylus size
+            // control carried over from the outgoing brush would still size the dabs while the toggle reads off.
+            if tool == Tool::Remove {
+                crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::OFF);
+            }
+            // Color Replacement's size follows pen pressure from first use (#17785).
+            if tool == Tool::ColorReplacement {
+                // Enabling pressure must not wake dynamics that the outgoing tool had turned off.
+                if !b.shape_dynamics.enabled {
+                    b.shape_dynamics = Default::default();
                 }
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
             }
@@ -151,20 +170,26 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             b
         }
     };
+    Some((incoming, outgoing))
+}
+
+/// Save the outgoing tool's brush and give ownership of the session brush to the selected tool.
+pub(crate) fn finish_brush_switch(app: &mut PhotocraftApp, tool: Tool, outgoing: BrushSettings) {
+    save_brush(app, app.ui.brush_tool, outgoing);
     // The picked preset belongs to the outgoing tool's brush: keep it with that tool, and take the
     // incoming tool's own (none for a brush not picked from a preset), so Update Brush can't
     // overwrite one tool's preset with another tool's brush. The engine keeps the set-aside
     // presets, so renaming or deleting a preset updates them too.
     let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
     let tools = &mut app.session.tools;
-    tools.tool_presets.retain(|(t, _)| *t != outgoing);
+    tools.tool_presets.retain(|(t, ..)| *t != outgoing);
     if let Some(name) = tools.current_preset.take() {
-        tools.tool_presets.push((outgoing, name));
+        tools.tool_presets.push((outgoing, name, tools.current_preset_occurrence));
     }
-    tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
-    // The set-aside presets are names: the incoming one is that name's first entry, as for the
-    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
-    tools.current_preset_occurrence = 0;
+    let own = tools.tool_presets.iter().position(|(t, ..)| *t == incoming).map(|i| tools.tool_presets.remove(i));
+    // The incoming tool's own preset of a shared name, not the outgoing tool's duplicate or its entry still loading.
+    tools.current_preset_occurrence = own.as_ref().map_or(0, |(_, _, nth)| *nth);
+    tools.current_preset = own.map(|(_, name, _)| name);
     tools.pending_preset_entry = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
@@ -216,8 +241,18 @@ fn brush_preset_dynamics() -> photocraft_engine::paint::ShapeDynamics {
     brush.shape_dynamics
 }
 
+/// The Shape Dynamics the Healing Brush starts with (#23765), to tell an untouched one.
+fn healing_preset_dynamics() -> photocraft_engine::paint::ShapeDynamics {
+    let mut brush = BrushSettings::default();
+    crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+    brush.shape_dynamics
+}
+
+/// The outgoing brush, its preset's name and which of the presets of that name it is.
+pub(crate) type BrushBeforeDefine = (BrushSettings, Option<String>, usize);
+
 /// Keep the outgoing brush and its preset when Define Brush Preset will switch to Brush.
-pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings, Option<String>)> {
+pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<BrushBeforeDefine> {
     if !matches!(app.ui.tool, Tool::Move | Tool::ColorReplacement | Tool::BackgroundEraser | Tool::SpotHealing | Tool::Healing | Tool::QuickSelection) {
         return None;
     }
@@ -232,22 +267,39 @@ pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings,
     {
         return None;
     }
-    Some(((*app.session.tools.brush).clone(), app.session.tools.current_preset.clone()))
+    let tools = &app.session.tools;
+    Some(((*tools.brush).clone(), tools.current_preset.clone(), tools.current_preset_occurrence))
 }
 
 /// Move a successfully defined preset to Brush, saving the old tool's brush before the switch.
-pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSettings, Option<String>)) {
-    let (previous_brush, previous_preset) = previous;
+pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: BrushBeforeDefine) {
+    let (previous_brush, previous_preset, previous_occurrence) = previous;
     let brush = std::mem::replace(&mut *app.session.tools.brush, previous_brush);
     let preset = std::mem::replace(&mut app.session.tools.current_preset, previous_preset);
     // Which same-named entry was defined: the tool switch resets it.
-    let occurrence = app.session.tools.current_preset_occurrence;
+    let occurrence = std::mem::replace(&mut app.session.tools.current_preset_occurrence, previous_occurrence);
     crate::tool_memory::select(app, Tool::Brush);
     sync_tool_brush(app);
     *app.session.tools.brush = brush;
     app.session.tools.current_preset = preset;
     app.session.tools.current_preset_occurrence = occurrence;
     app.session.tools.brush_changed();
+}
+
+/// The commands that flip a Mixer Brush switch (#11959).
+pub(crate) fn is_mixer_toggle(id: &str) -> bool {
+    matches!(id, "brush.mixer.autoLoad" | "brush.mixer.autoClean" | "brush.mixer.sampleAllLayers")
+}
+
+/// Run a Mixer Brush switch command: only while the Mixer Brush is selected, as the reference application does.
+/// With another tool its key changes neither tool's settings there (#13056); here the refusal says why.
+pub(crate) fn run_mixer_toggle(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
+    if app.ui.tool != Tool::MixerBrush {
+        return Err(photocraft_engine::EngineError::Other(tl!("Select the Mixer Brush to change its settings.").into()));
+    }
+    // An action or automation can pick the tool and run the switch before the next frame loads the tool's brush.
+    sync_tool_brush(app);
+    crate::jobs_ui::run_typed(app, id, params)
 }
 
 /// The brush `tool` had when it was last active.
@@ -283,8 +335,8 @@ const PENCIL_TOOL_TIP: (f32, f32, f32) = (1.0, 1.0, 0.25);
 /// The Burn, Dodge and Sponge tools' tip after Reset Tool (#12671, #12684, #13029): a 65 px soft
 /// round at 25 % spacing.
 const TONING_TOOL_TIP: (f32, f32, f32) = (65.0, 0.0, 0.25);
-/// The Clone Stamp's tip after Reset Tool (#12601): a 21 px soft round at 25 % spacing.
-const CLONE_STAMP_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
+/// Clone Stamp and History Brush reset to a 21 px soft round at 25 % spacing (#12601, #12847).
+const CLONE_STAMP_AND_HISTORY_BRUSH_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
 /// The Art History Brush's tip after Reset Tool (#12631): a 21 px soft round at 25 % spacing.
 const ART_HISTORY_BRUSH_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
 /// The Remove tool's size after Reset Tool (#12548): 19 px. Its hardness and spacing are not
@@ -317,8 +369,8 @@ pub(crate) fn first_quick_selection_brush(current: &BrushSettings) -> BrushSetti
 /// smoothing, with the session's own fields of `current`. The Brush tool's tip is
 /// [`BRUSH_TOOL_TIP`], the Mixer Brush's [`MIXER_BRUSH_TIP`] and measured mixer settings, the
 /// Eraser's [`ERASER_TOOL_TIP`] with no smoothing, the Background Eraser's [`BACKGROUND_ERASER_TIP`], the Healing and Spot Healing
-/// Brushes' [`HEALING_BRUSH_TIP`], the Burn, Dodge and Sponge tools' [`TONING_TOOL_TIP`], the Clone Stamp's
-/// [`CLONE_STAMP_TIP`] and the Art History Brush's [`ART_HISTORY_BRUSH_TIP`], both with no
+/// Brushes' [`HEALING_BRUSH_TIP`], the Burn, Dodge and Sponge tools' [`TONING_TOOL_TIP`], Clone Stamp and History Brush's
+/// [`CLONE_STAMP_AND_HISTORY_BRUSH_TIP`] and the Art History Brush's [`ART_HISTORY_BRUSH_TIP`], both with no
 /// smoothing, the Remove tool's size [`REMOVE_TOOL_SIZE`], the Smudge tool's [`SMUDGE_TOOL_TIP`],
 /// the Color Replacement tool's [`COLOR_REPLACEMENT_TIP`] and the Pencil's [`PENCIL_TOOL_TIP`].
 /// The Pattern Stamp's [`PATTERN_STAMP_TIP`] comes back on Reset Tool only (#12868). Quick
@@ -351,7 +403,12 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
         Tool::BackgroundEraser => (brush.size, brush.hardness, brush.spacing) = BACKGROUND_ERASER_TIP,
-        Tool::Healing | Tool::SpotHealing => (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP,
+        Tool::Healing => {
+            (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP;
+            // Its compact popup's "Size:" starts at Pen Pressure (#23765).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
+        Tool::SpotHealing => (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP,
         Tool::Pencil => {
             (brush.size, brush.hardness, brush.spacing) = PENCIL_TOOL_TIP;
             // Its preset follows pen pressure even with both options-bar overrides off (#17764).
@@ -369,8 +426,8 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             // Its popup's "Size:" starts at Pen Pressure, so strokes thin with lighter pressure (#11931, #17785).
             crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
-        Tool::CloneStamp => {
-            (brush.size, brush.hardness, brush.spacing) = CLONE_STAMP_TIP;
+        Tool::CloneStamp | Tool::HistoryBrush => {
+            (brush.size, brush.hardness, brush.spacing) = CLONE_STAMP_AND_HISTORY_BRUSH_TIP;
             brush.smoothing.amount = 0.0;
         }
         Tool::ArtHistoryBrush => {
@@ -406,6 +463,10 @@ fn first_smoothing() -> photocraft_engine::paint::brush::Smoothing {
     photocraft_engine::paint::brush::Smoothing { amount: 0.1, ..Default::default() }
 }
 
+#[cfg(test)]
+#[path = "../history_brush_reset_tip_tests.rs"]
+mod history_brush_reset_tip_tests;
+
 /// Does a stroke with `tool` starting now paint in Photoshop's Clear mode, erasing with its own
 /// brush (#3439)? Clear chosen in its Mode dropdown, or `~` held (`hold_keys::erase_key`).
 pub fn clears(app: &PhotocraftApp, tool: Tool) -> bool {
@@ -424,9 +485,11 @@ pub fn has_brush_picker(tool: Tool) -> bool {
 
 /// Tools whose canvas right-click opens the Brush Preset picker: the painting tools. The Quick
 /// Selection tool has the picker too, but its right-click opens the selection menu (#7268); the
-/// Selection Brush's right-click opens nothing (#20339).
+/// Selection Brush's right-click opens nothing (#20339), nor does the Remove tool's: its bar has
+/// no preset picker, and a preset could bring back a pen-pressure size its Pressure for size
+/// toggle would read as off (#12547).
 pub fn right_click_picker(tool: Tool) -> bool {
-    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool) && tool != Tool::SelectionBrush
+    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool) && !matches!(tool, Tool::SelectionBrush | Tool::Remove)
 }
 
 #[derive(Clone, Copy)]
@@ -500,6 +563,8 @@ pub(crate) enum ContextPopup {
     Menu(MenuKind),
     /// The Brush Preset picker.
     BrushPicker,
+    /// The gradient preset picker of the Gradient tool (#12013).
+    GradientPicker,
 }
 
 fn type_background_click_id(app: &PhotocraftApp) -> Option<(egui::Id, egui::Id)> {
@@ -546,6 +611,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     use crate::canvas_tool_menu as menu;
     // Puppet Warp's pin menu, opened earlier in the pass, takes the right-click (#16734).
     if crate::puppet_ui::menu_open(app) {
+        return None;
+    }
+    // Over the warp grid the transform menu in its Warp form opens instead (#12493).
+    if crate::transform_tool::warp_grid_menu(app) {
         return None;
     }
     if crate::brush_mode_menu::opens_on(app, tool, mods, Some(doc)) {
@@ -600,6 +669,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     if menu::pasteboard_at(app, tool, doc) {
         return Some(ContextPopup::Menu(MenuKind::Pasteboard));
     }
+    // A pending Perspective Crop quad: Crop / Cancel (#11805).
+    if tool == Tool::PerspectiveCrop && crate::perspective_crop_ui::quad(app).is_some() {
+        return Some(ContextPopup::Menu(MenuKind::PerspectiveCrop));
+    }
     // #19567: Alt alone over the image does not open the marquee or lasso selection menu.
     if source == ContextSource::Pointer
         && mods == Mods::ALT
@@ -623,6 +696,11 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     // A waiting Remove stroke takes no right-click: nothing opens over its tint (#12551).
     if right_click_picker(tool) && !crate::retouch_ui::remove_pending_live(app) {
         return Some(ContextPopup::BrushPicker);
+    }
+    // The Gradient tool opens its preset picker, in both modes, whatever the layer but a live gradient fill, also on
+    // the pasteboard (#12013, #17508).
+    if tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app) {
+        return Some(ContextPopup::GradientPicker);
     }
     if menu::editing_text(app, tool) {
         if source == ContextSource::Pointer && mods == Mods::NONE && take_type_background_release(app, doc) {
@@ -673,3 +751,11 @@ mod eraser_default_pressure_size_tests;
 #[cfg(test)]
 #[path = "history_brush_default_pressure_size_tests.rs"]
 mod history_brush_default_pressure_size_tests;
+
+#[cfg(test)]
+#[path = "../mixer_toggle_other_tool_tests.rs"]
+mod mixer_toggle_other_tool_tests;
+
+#[cfg(test)]
+#[path = "build_up_first_use_tests.rs"]
+mod build_up_first_use_tests;

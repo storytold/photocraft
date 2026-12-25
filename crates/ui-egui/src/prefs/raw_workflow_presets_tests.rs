@@ -5,7 +5,7 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use photocraft_engine::prefs::{RawColorSpace, RawDefaults, RawDepth, RawSharpen, RawSharpenAmount, SavedPrefsExt};
+use photocraft_engine::prefs::{RawColorSpace, RawDefaults, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount, SavedPrefsExt};
 use serde_json::json;
 
 use super::super::{apply_window, save_preferences, window_open};
@@ -44,7 +44,9 @@ fn raw(h: &H) -> RawDefaults {
 fn new_workflow_preset_names_the_settings_and_chooses_them_across_a_restart() {
     let (_, files) = super::super::tests::app_with_store();
     let mut h = window(&files, |app| {
-        app.session.execute("prefs.set", json!({"values": {"rawDefaults.resolution": 240, "rawDefaults.sharpenFor": "glossy"}})).unwrap();
+        app.session
+            .execute("prefs.set", json!({"values": {"rawDefaults.resolution": 240, "rawDefaults.resolutionUnit": "cm", "rawDefaults.sharpenFor": "glossy"}}))
+            .unwrap();
     });
     assert_eq!(preset_shown(&h), "Custom");
     let preset = h.get_by_role_and_label(Role::ComboBox, "Preset").rect();
@@ -69,6 +71,7 @@ fn new_workflow_preset_names_the_settings_and_chooses_them_across_a_restart() {
     assert_eq!(saved.workflow_preset, "Print");
     assert_eq!(saved.workflow_presets.len(), 1);
     assert_eq!((saved.workflow_presets[0].resolution, saved.workflow_presets[0].sharpen_for), (240, RawSharpen::Glossy));
+    assert_eq!(saved.workflow_presets[0].resolution_unit, RawResolutionUnit::PixelsPerCentimeter);
     save_preferences(h.state_mut()).unwrap();
 
     let restarted = window(&files, |_| {});
@@ -118,16 +121,31 @@ fn choosing_a_preset_fills_the_settings() {
     assert_eq!(raw.workflow_preset, "Web");
 }
 
+#[test]
+fn choosing_a_workflow_preset_restores_its_resolution_unit_through_the_draft() {
+    let (_, files) = super::super::tests::app_with_store();
+    let mut h = window(&files, |app| {
+        let presets = json!([{"name":"Metric","colorSpace":"srgb","bitDepth":"8","resolution":100,"resolutionUnit":"cm"}]);
+        app.session.execute("prefs.set", json!({"path":"rawDefaults.workflowPresets","value":presets})).unwrap();
+    });
+    pick(&mut h, "Metric");
+    apply_window(h.state_mut()).unwrap();
+    let selected = raw(&h);
+    assert_eq!((selected.resolution, selected.resolution_unit), (100, RawResolutionUnit::PixelsPerCentimeter));
+    assert_eq!(selected.workflow_presets[0].resolution_unit, RawResolutionUnit::PixelsPerCentimeter);
+}
+
 /// Each workflow setting, changed away from a chosen preset, shows Custom; settings outside the workflow do not.
 #[test]
 fn changing_any_workflow_setting_shows_custom() {
     let mut chosen = RawDefaults::default();
     save(&mut chosen, "Mine");
     assert_eq!(shown(&chosen).map(|p| p.name.as_str()), Some("Mine"));
-    let edits: [fn(&mut RawDefaults); 6] = [
+    let edits: [fn(&mut RawDefaults); 7] = [
         |r| r.color_space = RawColorSpace::ProPhoto,
         |r| r.bit_depth = RawDepth::Eight,
         |r| r.resolution += 1,
+        |r| r.resolution_unit = RawResolutionUnit::PixelsPerCentimeter,
         |r| r.sharpen_for = RawSharpen::Matte,
         |r| r.sharpen_amount = RawSharpenAmount::High,
         |r| r.open_as_smart_object = !r.open_as_smart_object,

@@ -114,7 +114,12 @@ async fn lists_expected_tools() {
     }
     let info = client.peer_info().expect("server info");
     assert_eq!(info.server_info.as_ref().unwrap().name, "photocraft");
-    assert!(info.instructions.as_ref().is_some_and(|i| i.contains("command_list")));
+    let instructions = info.instructions.as_deref().expect("initialization instructions");
+    assert!(instructions.contains("command_list"));
+    assert!(!instructions.contains("one history step per command"));
+    assert!(instructions.contains("Inspect the actual history with doc_inspect before undoing edits or recovering from a failed batch"));
+    assert!(instructions.contains("edit.undo once per undoable history entry added, not once per command"));
+    assert!(instructions.contains("Undo does not roll back files written to disk"));
     client.cancel().await.unwrap();
 }
 
@@ -291,6 +296,20 @@ async fn tool_schemas_pass_strict_validators() {
     assert!(event["properties"]["kind"].to_string().contains("\"wait\""), "ui_pointer kind lists wait: {event}");
     let step = &schema("command_batch")["properties"]["steps"]["items"];
     assert!(step["properties"]["id"]["description"].as_str().is_some_and(|d| d.contains("layer.new.layer")), "{step}");
+    let export = schema("doc_export");
+    let save = schema("doc_save");
+    assert_eq!(export["required"], json!(["path"]));
+    assert!(!save["required"].as_array().into_iter().flatten().any(|field| field == "path"));
+    assert_eq!(export["properties"]["path"]["type"], "string");
+    assert!(export["properties"]["path"]["description"].as_str().is_some_and(|d| d.contains("automation write root")));
+    assert_eq!(export["additionalProperties"], false);
+    assert_eq!(save["additionalProperties"], false);
+    let options = |schema: &Value| {
+        let mut properties = schema["properties"].as_object().unwrap().clone();
+        properties.remove("path");
+        properties
+    };
+    assert_eq!(options(&export), options(&save));
     client.cancel().await.unwrap();
 }
 
@@ -332,8 +351,8 @@ async fn command_ids_in_tool_schemas_exist() {
 /// Anchored on the declaration, not on the doc comment that mentions it first, and checked against
 /// the declared array length so a mis-parse fails loudly instead of testing the wrong names.
 fn ui_set_fields() -> Vec<String> {
-    let src =
-        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui-egui/src/control/params.rs")).expect("ui-egui control/params.rs");
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let src = std::fs::read_to_string(std::path::Path::new(&manifest_dir).join("../ui-egui/src/control/params.rs")).expect("ui-egui control/params.rs");
     let (_, rest) = src.split_once("UI_SET_FIELDS: [&str; ").expect("UI_SET_FIELDS is declared");
     let declared: usize = rest.split_once(']').expect("declared length").0.parse().expect("declared length");
     let body = rest.split_once('[').expect("field array").1.split_once("];").expect("terminated array").0;
@@ -552,7 +571,17 @@ async fn bridge_doc_save_forwards_tiff_options() {
     let (addr, app) = fake_app().await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
     let saved = json_of(&call(&client, "doc_save", json!({"path": "out.tif", "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true})).await);
-    assert_eq!(saved, json!({"saved": {"path": "out.tif", "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true}}));
+    assert_eq!(saved, json!({"saved": {"path": "out.tif", "tiffLayers": false, "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true}}));
+
+    let flat = json_of(&call(&client, "doc_export", json!({"path": "flat.tiff", "tiffLayers": false})).await);
+    assert_eq!(flat, json!({"saved": {"path": "flat.tiff", "tiffLayers": false}}));
+
+    let layered = json_of(&call(&client, "doc_save", json!({"path": "layered.tif", "tiffLayers": true})).await);
+    assert_eq!(layered, json!({"saved": {"path": "layered.tif", "tiffLayers": true}}));
+
+    let other_format = json_of(&call(&client, "doc_export", json!({"path": "out.png"})).await);
+    assert_eq!(other_format, json!({"saved": {"path": "out.png"}}));
+
     for bad in [json!({"path": "out.tif", "tiffCompression": "jpeg"}), json!({"path": "out.tif", "tiffPyramid": "yes"})] {
         let r = call(&client, "doc_save", bad.clone()).await;
         assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
@@ -1028,6 +1057,12 @@ async fn doc_replace_smart_object_is_capability_scoped() {
     let layer = placed["layer"].clone();
     let replaced = call(&client, "doc_replace_smart_object", json!({"path": "inside.png", "layer": layer})).await;
     assert_ne!(replaced.is_error, Some(true), "{}", text(&replaced));
+    // #8065: `fit` reaches the command: a known value is taken, another one is refused by it.
+    let fitted = call(&client, "doc_replace_smart_object", json!({"path": "inside.png", "layer": layer, "fit": "contain"})).await;
+    assert_ne!(fitted.is_error, Some(true), "{}", text(&fitted));
+    let bad_fit = call(&client, "doc_replace_smart_object", json!({"path": "inside.png", "layer": layer, "fit": "stretch"})).await;
+    assert_eq!(bad_fit.is_error, Some(true));
+    assert!(text(&bad_fit).contains("`fit` is"), "{}", text(&bad_fit));
     let refused = call(&client, "doc_replace_smart_object", json!({"path": outside.join("outside.png").to_string_lossy(), "layer": layer})).await;
     assert_eq!(refused.is_error, Some(true));
     assert!(text(&refused).contains("must be inside an automation read root"), "{}", text(&refused));

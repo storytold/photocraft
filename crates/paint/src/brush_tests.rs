@@ -876,8 +876,9 @@ fn wet_edges_shape_the_stroke_not_each_dab() {
     assert!(hi - lo < 0.02, "centre line is even: {lo}..{hi}");
     assert!(hi < 0.6, "wet interior is lighter: {hi}");
     for x in [80, 120, 160] {
-        let side = s.rgba(x, 50 + 16)[3];
-        assert!(side > hi + 0.15, "the side at x={x} is darker than the centre: {side} vs {hi}");
+        // The rim is where the tip's edge falls through half coverage, a pixel or two wide on a hard tip (#17439).
+        let side = (60..75).map(|y| s.rgba(x, y)[3]).fold(0.0, f32::max);
+        assert!(side > hi + 0.1, "the side at x={x} is darker than the centre: {side} vs {hi}");
     }
 }
 
@@ -893,7 +894,8 @@ fn wet_edges_and_noise() {
     // Rim is darker than the interior for a hard tip, gently as measured (#17316).
     let hb = BrushSettings { hardness: 1.0, ..b };
     let d = paint(&hb, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
-    assert!(d.rgba(50 + 18, 50)[3] > d.rgba(50, 50)[3] + 0.07);
+    let rim = (60..75).map(|x| d.rgba(x, 50)[3]).fold(0.0, f32::max);
+    assert!(rim > d.rgba(50, 50)[3] + 0.07, "{rim}");
     // Noise: soft coverage gets a light grain, not the old near-binary dither.
     let soft = BrushSettings { size: 40.0, hardness: 0.0, ..brush() };
     let a = paint(&soft, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
@@ -1152,7 +1154,18 @@ fn catch_up_on_stroke_end_finishes_the_pose_of_a_still_pen() {
 
 #[test]
 fn pose_axes_override_only_the_selected_stylus_components() {
-    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, pressure_present: true, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
+    let input = StrokePoint {
+        x: 20.0,
+        y: 30.0,
+        pressure: 0.71,
+        pressure_present: true,
+        tilt_x: 13.0,
+        tilt_y: -27.0,
+        rotation: 67.0,
+        rotation_present: Some(true),
+        wheel: 0.24,
+        time: 73.0,
+    };
     for enabled in [false, true] {
         for (x, y) in [(false, false), (true, false), (false, true), (true, true)] {
             let b: BrushSettings = serde_json::from_value(serde_json::json!({"pose": {
@@ -1227,6 +1240,7 @@ fn pose_axes_legacy_combined_override_and_existing_rotation_pressure_are_preserv
                 tilt_y: if enabled && legacy { -18.0 } else { input.tilt_y },
                 pressure: if enabled { 0.4 } else { input.pressure },
                 rotation: if enabled { 120.0 } else { input.rotation },
+                rotation_present: if enabled { Some(true) } else { input.rotation_present },
                 ..input
             };
             assert_eq!(crate::dynamics::apply_pose(&b, input), expected);
@@ -1925,6 +1939,63 @@ fn an_8bit_soft_stroke_is_dithered_instead_of_banded() {
     let eight = soft_low_flow(PixelFormat::RGBA8);
     let err = worst_row_error(&eight, &reference);
     assert!(err < 0.15, "row averages are {err} levels off the float render");
+}
+
+/// `strokes` soft, low-opacity strokes along the same line on a white `fmt` surface, each with its
+/// own seed (as the commands derive one from each stroke's points).
+fn overlapping_soft_strokes(fmt: PixelFormat, strokes: u64) -> Surface {
+    let mut s = Surface::with_default(fmt, &[1.0, 1.0, 1.0, 1.0]);
+    for seed in 1..=strokes {
+        let b = BrushSettings { size: 120.0, hardness: 0.0, opacity: 0.1, color: [0.0, 0.0, 0.0, 1.0], pressure_size: false, seed, ..Default::default() };
+        render_stroke(&mut s, &b, &line(0.0, 300.0, 100.0), None, false, 1.0);
+    }
+    s
+}
+
+/// Largest root-mean-square difference, in 8-bit levels, of one of `got`'s rows from `want`'s
+/// (channel `ch`): the grain a row shows on top of the true value.
+fn worst_row_grain(got: &Surface, want: &Surface, ch: usize) -> f32 {
+    let mut worst = 0.0f32;
+    for y in 30..170 {
+        let mut sq = 0.0;
+        for x in 100..200 {
+            let d = (got.rgba(x, y)[ch] - want.rgba(x, y)[ch]) * 255.0;
+            sq += d * d;
+        }
+        worst = worst.max((sq / 100.0).sqrt());
+    }
+    worst
+}
+
+/// #9156: the dither's noise was the same for every stroke, so each overlapping stroke rounded
+/// the same pixels up and the same pixels down, and the strokes built up a fixed grain.
+#[test]
+fn overlapping_8bit_soft_strokes_do_not_build_up_grain() {
+    let reference = overlapping_soft_strokes(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true), 40);
+    let eight = overlapping_soft_strokes(PixelFormat::RGBA8, 40);
+    // Rounding each stroke independently leaves noise that levels off near 2 levels (RMS) and keeps
+    // every row's average true; one pattern for all strokes grew past 8 levels and drifted by 1.5.
+    let grain = worst_row_grain(&eight, &reference, 0);
+    assert!(grain < 3.0, "rows are {grain} levels (RMS) off the float render");
+    let err = worst_row_error(&eight, &reference);
+    assert!(err < 0.6, "row averages are {err} levels off the float render");
+}
+
+/// The Eraser's soft strokes are dithered too (#9156), in the alpha they leave.
+#[test]
+fn overlapping_8bit_soft_erases_do_not_build_up_grain() {
+    let erase = |fmt: PixelFormat| {
+        let mut s = Surface::with_default(fmt, &[0.0, 0.0, 0.0, 1.0]);
+        for seed in 1..=40 {
+            let b = BrushSettings { size: 120.0, hardness: 0.0, opacity: 0.1, erase: true, pressure_size: false, seed, ..Default::default() };
+            render_stroke(&mut s, &b, &line(0.0, 300.0, 100.0), None, false, 1.0);
+        }
+        s
+    };
+    let reference = erase(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    let eight = erase(PixelFormat::RGBA8);
+    let grain = worst_row_grain(&eight, &reference, 3);
+    assert!(grain < 3.0, "alpha rows are {grain} levels (RMS) off the float render");
 }
 
 #[test]

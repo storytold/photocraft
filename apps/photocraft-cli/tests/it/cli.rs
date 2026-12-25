@@ -90,6 +90,45 @@ fn every_subcommand_answers_help() {
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "help wrote nothing");
 }
 
+/// #27733: a script learns from `run --help` that `serve` keeps one session open.
+#[test]
+fn help_points_a_series_of_pictures_at_serve() {
+    for args in [&["run", "--help"][..], &["--help"]] {
+        let out = ok(bin().args(args)).stdout;
+        let last = out.trim_end().lines().last().unwrap();
+        assert!(last.contains("serve") && last.contains("keeps one session open"), "{args:?}: {out}");
+    }
+}
+
+#[test]
+fn scratch_directory_is_a_local_headless_startup_option() {
+    for name in ["info", "convert", "run", "batch", "serve", "mcp"] {
+        let help = ok(bin().args([name, "--help"])).stdout;
+        assert!(help.contains("--scratch-dir <DIR>"), "{name} offers the local scratch option");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let bad = root.path().join("ordinary-file");
+    std::fs::write(&bad, b"unchanged").unwrap();
+    let live = bin().args(["mcp", "--scratch-dir"]).arg(&bad).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(live.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&live.stderr).contains("--headless"));
+
+    let headless = ["mcp", "--headless", "--automation-read-root", ".", "--automation-write-root", "."];
+    for args in [&["serve"][..], &headless[..]] {
+        let failed = bin().args(args).arg("--scratch-dir").arg(&bad).env_remove("PHOTOCRAFT_TILE_BUDGET_MB").stdin(Stdio::null()).output().unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&failed.stderr));
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("--scratch-dir"));
+        assert!(failed.stdout.is_empty(), "startup failed before joining the protocol");
+    }
+    assert_eq!(std::fs::read(bad).unwrap(), b"unchanged");
+
+    let disabled = bin().args(["serve", "--scratch-dir"]).arg(root.path()).env("PHOTOCRAFT_TILE_BUDGET_MB", "0").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(disabled.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&disabled.stderr).contains("PHOTOCRAFT_TILE_BUDGET_MB=0 disables scratch storage"));
+    assert!(disabled.stdout.is_empty(), "a disabled scratch configuration must fail before serving");
+}
+
 /// #423: a flag the subcommand doesn't take is a usage error naming it, before any work.
 #[test]
 fn unknown_flags_are_usage_errors() {
@@ -575,6 +614,35 @@ fn run_errors() {
     assert_eq!(o.status.code(), Some(1));
     let e = String::from_utf8_lossy(&o.stderr);
     assert!(e.contains("layer.new.layer") && e.contains("must be a JSON object"), "{e}");
+}
+
+/// Parameters written inside `--cmd` point to `--params` instead of reporting an unknown command,
+/// and nothing runs or is exported (#8673).
+#[test]
+fn run_points_inline_params_to_the_params_flag() {
+    let d = tmp("inline-params");
+    let out = d.join("result.png");
+    for cmd in [r#"layer.new.layer {"name":"x"}"#, r#"layer.new.layer{"name":"x"}"#, "  layer.new.layer   {}  "] {
+        let o = bin().args(["run", "--new", "{}", "--cmd", cmd, "--out"]).arg(&out).output().unwrap();
+        assert_eq!(o.status.code(), Some(1), "{cmd}");
+        assert!(o.stdout.is_empty(), "{cmd}");
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(!e.contains("unknown command"), "{e}");
+        assert!(e.contains("--cmd layer.new.layer --params '{"), "{e}");
+        assert!(!out.exists());
+    }
+    // The hint names the value once, and a long one is cut short.
+    let long = format!(r#"layer.new.layer {{"name":"{}"}}"#, "x".repeat(5000));
+    let o = bin().args(["run", "--new", "{}", "--cmd", &long]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(e.matches("--params '").count(), 1, "{e}");
+    assert!(e.len() < 400, "{} bytes: {e}", e.len());
+    // A plain id with surrounding text that is not JSON stays an unknown command.
+    let o = bin().args(["run", "--new", "{}", "--cmd", "layer.new.layer extra"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("unknown command"));
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
@@ -1418,6 +1486,53 @@ fn commands_listing() {
     );
 }
 
+/// #27730: without arguments, an overview short enough to read whole; `--all` lists every command.
+#[test]
+fn commands_start_short_and_explain_ids_and_groups() {
+    let overview = ok(bin().arg("commands")).stdout;
+    assert!(overview.chars().count() < 8000, "{} characters:\n{overview}", overview.chars().count());
+    let list: Vec<Value> = serde_json::from_str(&ok(bin().args(["commands", "--json"])).stdout).unwrap();
+    for c in &list {
+        let group = c["id"].as_str().unwrap().split('.').next().unwrap();
+        assert!(overview.lines().any(|l| l.starts_with(&format!("{group} ("))), "no line for {group}:\n{overview}");
+    }
+    // Every id the overview names exists.
+    for line in overview.lines().filter(|l| l.contains("): ")) {
+        for id in line.split_once("): ").unwrap().1.split(", ").filter(|id| *id != "…") {
+            assert!(list.iter().any(|c| c["id"] == id), "{id} is not a command");
+        }
+    }
+    for id in ["file.new", "layer.new.layer", "type.create", "select.rect"] {
+        assert!(overview.contains(id), "{id} missing:\n{overview}");
+    }
+
+    let all = ok(bin().args(["commands", "--all"])).stdout;
+    assert_eq!(all.lines().count(), list.len());
+
+    let group = ok(bin().args(["commands", "select"])).stdout;
+    assert_eq!(group.lines().count(), list.iter().filter(|c| c["id"].as_str().unwrap().starts_with("select.")).count(), "{group}");
+    assert!(group.lines().all(|l| l.starts_with("select.")), "{group}");
+
+    let both = ok(bin().args(["commands", "type.create", "type.info"])).stdout;
+    assert!(both.starts_with("type.create  ") && both.contains("\ntype.info  "), "{both}");
+    let entries: Vec<Value> = serde_json::from_str(&ok(bin().args(["commands", "type.create", "type.info", "--json"])).stdout).unwrap();
+    assert_eq!(entries.iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["type.create", "type.info"]);
+
+    for (args, needle) in [
+        (&["commands", "select.ellipse"][..], "`select.rect`"),
+        (&["commands", "type.create", "type.nope"][..], "unknown command `type.nope`"),
+        (&["commands", "nope"][..], "unknown command or group `nope`; `photocraft-cli commands`"),
+        (&["commands", "editundo"][..], "did you mean `edit.undo`?"),
+        (&["commands", "selct"][..], "did you mean `select`?"),
+    ] {
+        let Invoke { code, stdout, stderr } = invoke(args);
+        assert_eq!(code, 1, "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(stderr.contains(needle), "{args:?}: {stderr}");
+    }
+    assert_eq!(invoke(&["commands", "select", "--all"]).code, 2);
+}
+
 #[test]
 fn commands_describes_one_exact_command_id() {
     let id = "file.automate.mergeToHdrPro";
@@ -1455,7 +1570,18 @@ fn in_process_run_matches_binary() {
 
 #[test]
 fn mcp_stdio_handshake_and_tool_call() {
-    let mut child = bin().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let d = tmp("mcp-handshake");
+    let mut child = bin()
+        .arg("mcp")
+        .arg("--automation-read-root")
+        .arg(&d)
+        .arg("--automation-write-root")
+        .arg(&d)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut send = |v: Value| mcp_send(&mut stdin, v);
@@ -1559,6 +1685,32 @@ fn batch_later_input_replaces_a_same_named_output() {
     let out_dir = d.join("same");
     let out = ok(bin().args(["batch", "--actions"]).arg(&actions).arg("--in").arg(&input).arg("--out").arg(&out_dir)).stdout;
     assert!(out.contains("3 succeeded, 0 failed"), "{out}");
+}
+
+#[test]
+fn droplet_reports_a_refused_error_log_even_when_the_image_succeeded() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.png");
+    write_png(&input, 8, 4, 3);
+    let original = std::fs::read(&input).unwrap();
+    let droplet = dir.path().join("copy.pcdroplet");
+    let output = dir.path().join("copies");
+    let options = json!({"destination": "folder", "errorLog": input});
+    std::fs::write(&droplet, json!({"photocraftDroplet": 1, "action": {"steps": []}, "options": options}).to_string()).unwrap();
+    let run = || bin().arg("droplet").arg(&droplet).arg(&input).arg("--out").arg(&output).output().unwrap();
+    let result = run();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(output.join("source.png").is_file(), "{stderr}");
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("errorLog") && stderr.contains("must not replace"), "{stderr}");
+
+    // A file failure and a log refusal must both reach stderr.
+    std::fs::write(&input, b"broken image").unwrap();
+    let result = run();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("FAIL") && stderr.contains("source.png") && stderr.contains("must not replace"), "{stderr}");
 }
 
 #[test]
@@ -2023,15 +2175,45 @@ fn run_rejects_repeated_params_before_creating_the_document() {
     assert!(stdout.is_empty(), "{stdout}");
 }
 
+fn tiny_dng() -> Vec<u8> {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (24, 16);
+    DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()
+}
+
+#[test]
+fn batch_discovers_supported_raw_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let input = root.join("in");
+    let nested = input.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let dng = tiny_dng();
+    std::fs::write(input.join("root.dng"), &dng).unwrap();
+    std::fs::write(nested.join("child.dng"), &dng).unwrap();
+    std::fs::write(input.join("unsupported.CR3"), b"").unwrap();
+    std::fs::write(root.join("actions.json"), b"[]").unwrap();
+
+    for (out, extra, expected) in [("flat", &[][..], &["root.png"][..]), ("recursive", &["--recursive"][..], &["child.png", "root.png"][..])] {
+        let result = ok(bin().current_dir(root).args(["batch", "--actions", "actions.json", "--in", "in", "--out", out, "--format", "png"]).args(extra));
+        let stdout = result.stdout;
+        let summary = format!("{} succeeded, 0 failed", expected.len());
+        assert!(stdout.lines().any(|line| line == summary), "{stdout}");
+        let output = root.join(out);
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), expected.len());
+        for name in expected {
+            assert!(std::fs::read(output.join(name)).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "{out}/{name}");
+        }
+    }
+}
+
 /// #7789: `convert` opens a developed raw at Raw Defaults › Resolution (default 300 ppi), as
 /// `run`, `info` and the app do; it wrote 72.
 #[test]
 fn convert_opens_a_raw_at_the_raw_defaults_resolution() {
-    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
     let d = tmp("convert-raw");
-    let (w, h) = (24, 16);
     let (raw, psd) = (d.join("IMG_0001.dng"), d.join("IMG_0001.psd"));
-    std::fs::write(&raw, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    std::fs::write(&raw, tiny_dng()).unwrap();
     ok(bin().args(["convert"]).arg(&raw).arg(&psd));
     let doc = photocraft_io::import("IMG_0001.psd", &std::fs::read(&psd).unwrap()).unwrap().document;
     assert_eq!(doc.resolution_dpi, 300.0);
@@ -2162,8 +2344,8 @@ fn control_port_env_switches_modes_with_a_notice_and_flags_win() {
     for empty in ["", "  "] {
         let Exited { code, stderr: err } = with_var(&["serve"], "PHOTOCRAFT_CONTROL_PORT", empty);
         assert!(code == Some(0) && !err.contains("PHOTOCRAFT_CONTROL_PORT"), "{empty:?}: {err}");
-        let err = with_var(&["mcp"], "PHOTOCRAFT_CONTROL_PORT", empty).stderr;
-        assert!(!err.contains("bridging"), "{empty:?}: {err}");
+        let Exited { code, stderr: err } = with_var(&["mcp", "--automation-read-root", ".", "--automation-write-root", "."], "PHOTOCRAFT_CONTROL_PORT", empty);
+        assert!(code != Some(2) && !err.contains("bridging"), "{empty:?}: {err}");
     }
 
     for (sub, bad) in [
@@ -2198,7 +2380,14 @@ fn control_token_env_vars_are_the_flags_fallbacks() {
         assert!(err.contains("PHOTOCRAFT_CONTROL_TOKEN") && err.contains("cannot be used with") && !err.contains(&token), "{mode:?}: {err}");
     }
     for sub in ["mcp", "serve"] {
-        let o = bin().arg(sub).env("PHOTOCRAFT_CONTROL_TOKEN", &token).env("PHOTOCRAFT_CONTROL_TOKEN_FILE", "token").stdin(Stdio::null()).output().unwrap();
+        let o = bin()
+            .arg(sub)
+            .args(["--automation-read-root", ".", "--automation-write-root", "."])
+            .env("PHOTOCRAFT_CONTROL_TOKEN", &token)
+            .env("PHOTOCRAFT_CONTROL_TOKEN_FILE", "token")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!err.contains("cannot be used with"), "{sub}: {err}");
         // stdio `serve` exits 0 at the end of its input; how headless `mcp` ends there isn't
@@ -2310,6 +2499,8 @@ fn every_configured_read_root_must_be_a_valid_directory() {
                     .arg("--automation-read-root")
                     .arg(roots[0])
                     .arg(format!("--automation-read-root={}", roots[1].display()))
+                    .arg("--automation-write-root")
+                    .arg(&good)
                     .stdin(Stdio::null())
                     .output()
                     .unwrap();
@@ -2373,6 +2564,8 @@ fn mcp_reads_roots_in_order_with_fallback() {
         .arg(format!("--automation-read-root={}", first.display()))
         .arg("--automation-read-root")
         .arg(&second)
+        .arg("--automation-write-root")
+        .arg(&d)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2490,6 +2683,44 @@ fn mcp_rejects_mismatched_flags() {
     }
 }
 
+/// #26173, AGENTS.md rule 18: `mcp` (plain or `--headless`) refuses to start without both
+/// automation roots, whatever the open window's agent settings are: a usage error that names both
+/// flags, before the server answers anything. `--bridge` needs none, since the app it reaches keeps
+/// agents to its own folders (`mcp_bridge_takes_a_port_or_an_address` starts one without roots).
+#[test]
+fn mcp_refuses_to_start_without_both_roots() {
+    let dir = tmp("mcp-no-roots");
+    let root = dir.to_str().unwrap();
+    // Agents allowed in every way the CLI reads: the AI-MCP flag, the launcher's switch, the
+    // app's own consent.
+    std::fs::write(dir.join("preferences.json"), r#"{"integrations": {"connectAgents": true, "whenAppClosed": "headless"}}"#).unwrap();
+    std::fs::write(dir.join("flags.toml"), "[flags]\nAI-MCP = true\n").unwrap();
+    for args in [
+        &["mcp"][..],
+        &["mcp", "--headless"],
+        &["mcp", "--when-closed", "headless"],
+        &["mcp", "--automation-read-root", root],
+        &["mcp", "--automation-write-root", root],
+        &["mcp", "--headless", "--automation-read-root", root],
+        &["mcp", "--headless", "--automation-write-root", root],
+    ] {
+        let o = bin().args(args).env("PHOTOCRAFT_CONFIG_DIR", &dir).env("CRAFT_FLAGS_FILE", dir.join("flags.toml")).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+        assert!(o.stdout.is_empty(), "{args:?}: nothing is served");
+        assert!(err.contains("give both --automation-read-root DIR and --automation-write-root DIR"), "{args:?}: {err}");
+        // Plain `mcp` names the bridge too; a headless session can't use one.
+        assert_eq!(err.contains("--bridge PORT"), !args.contains(&"--headless"), "{args:?}: {err}");
+    }
+    // With both roots each starts and serves.
+    for args in [&["mcp"][..], &["mcp", "--headless"]] {
+        let args = [args, &["--automation-read-root", root, "--automation-write-root", root][..]].concat();
+        let r = mcp_session(&args, &[("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str())], &[("command_list", json!({}))]);
+        assert_ne!(r[0]["isError"], true, "{args:?}: {}", r[0]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// One MCP exchange with `photocraft-cli mcp <args>`: initialize, then each tool call; returns the
 /// tool results.
 fn mcp_session(args: &[&str], env: &[(&str, &std::ffi::OsStr)], calls: &[(&str, Value)]) -> Vec<Value> {
@@ -2542,19 +2773,22 @@ fn mcp_without_consent_works_headless() {
     // own settings and an empty launcher folder as well, to say what it relies on.
     let env = [("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str()), ("CRAFT_MCP_DIR", empty.as_os_str())];
     let calls = [("command_list", json!({})), ("ui_inspect", json!({}))];
-    let r = mcp_session(&["mcp", "--when-closed", "error"], &env, &calls);
+    let root = dir.to_str().unwrap();
+    let roots = ["--automation-read-root", root, "--automation-write-root", root];
+    let plain = [&["mcp", "--when-closed", "error"][..], &roots[..]].concat();
+    let r = mcp_session(&plain, &env, &calls);
     assert_ne!(r[0]["isError"], true, "headless commands run: {}", r[0]);
     // An unknown tool is a protocol error, so the reply has no `result`.
     assert!(r[1].is_null(), "headless mcp offers no ui_* tools: {}", r[1]);
     let mut env = env.to_vec();
     env.push(("PHOTOCRAFT_CONTROL_PORT", std::ffi::OsStr::new("not-a-port")));
-    let r = mcp_session(&["mcp", "--headless"], &env, &calls[..1]);
+    let r = mcp_session(&[&["mcp", "--headless"][..], &roots[..]].concat(), &env, &calls[..1]);
     assert_ne!(r[0]["isError"], true, "{}", r[0]);
     // Without the `AI-MCP` flag a Control Port saved before the agents switch (which the app
     // reads as "agents may connect") still leaves plain `mcp` headless: it neither looks for
     // the app nor applies When PhotoCraft Is Closed ("error" would fail this call).
     std::fs::write(dir.join("preferences.json"), r#"{"integrations": {"controlPort": 7878}}"#).unwrap();
-    let r = mcp_session(&["mcp", "--when-closed", "error"], &env[..2], &calls[..1]);
+    let r = mcp_session(&plain, &env[..2], &calls[..1]);
     assert_ne!(r[0]["isError"], true, "without the flag plain mcp stays headless: {}", r[0]);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&empty);

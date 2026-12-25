@@ -4,6 +4,181 @@ fn document(width: u32, height: u32) -> Document {
     Document::new("size estimate", photocraft_geom::Size::new(width, height), ColorMode::Rgb, SampleType::U8)
 }
 
+fn color_overlay_document() -> Document {
+    let mut doc = document(8, 8);
+    let mut layer = Layer::raster("Paint", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(1, 1, 5, 5), &[0.0, 0.0, 0.0, 1.0]);
+    layer.effects.enabled = true;
+    layer.effects.items.push(photocraft_doc::Effect::ColorOverlay {
+        common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        color: photocraft_color::Color::rgb(1.0, 0.0, 0.0),
+    });
+    doc.layers.push(layer);
+    doc
+}
+
+fn written_psd(doc: &Document) -> PsdFile {
+    let out = crate::export(doc, "effects.psd", &crate::ExportOptions::default()).unwrap();
+    PsdFile::from_bytes(&out.bytes).unwrap()
+}
+
+#[test]
+fn effects_export_aligns_layer_blocks() {
+    let mut doc = color_overlay_document();
+    let format = doc.pixel_format();
+    doc.layers.push(Layer::group("Group", vec![Layer::raster("Child", format)]));
+    let file = written_psd(&doc);
+    assert!(file.layers().iter().any(|layer| layer.block(b"lfx2").is_some()));
+    for layer in file.layers() {
+        for block in &layer.blocks {
+            assert!(block.data.len().is_multiple_of(4), "{}: {:?} has {} bytes", layer.name(), block.key, block.data.len());
+            assert!(block.padding.is_none());
+        }
+    }
+}
+
+#[test]
+fn effects_export_flags_layers_and_groups_with_disabled_styles() {
+    let mut doc = color_overlay_document();
+    let mut group = Layer::group("Group", vec![Layer::raster("Child", doc.pixel_format())]);
+    group.effects = doc.layers[0].effects.clone();
+    group.effects.enabled = false;
+    doc.layers.push(group);
+    let file = written_psd(&doc);
+    let layers = file.layers();
+    assert!(layers.iter().any(|layer| layer.block(b"lfxs").is_some()));
+    for layer in layers {
+        assert_eq!(layer.flags.0 & 0x20 != 0, layer.block(b"lfx2").is_some() || layer.block(b"lfxs").is_some(), "{}", layer.name());
+    }
+}
+
+#[test]
+fn effects_export_drops_a_legacy_block_when_writing_modern_effects() {
+    let mut doc = color_overlay_document();
+    let mut group = Layer::group("Group", vec![Layer::raster("Child", doc.pixel_format())]);
+    group.effects = doc.layers[0].effects.clone();
+    doc.layers.push(group);
+    let mut file = written_psd(&doc);
+    let legacy = vec![0; 4];
+    for layer in &mut file.layer_info.as_mut().unwrap().layers {
+        if layer.block(b"lfx2").is_some() || layer.block(b"lfxs").is_some() {
+            layer.blocks.push(TaggedBlock::new(*b"lrFX", legacy.clone()));
+        }
+    }
+    let mut opened = crate::import("effects.psd", &file.to_bytes().unwrap()).unwrap().document;
+    // Native documents saved before the import fix can still carry both blocks.
+    for layer in &mut doc.layers {
+        layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(legacy.clone())));
+    }
+    let file = written_psd(&doc);
+    for name in ["Paint", "Group"] {
+        let layer = file.layers().iter().find(|l| l.name() == name).unwrap();
+        assert!(layer.block(b"lfx2").is_some() || layer.block(b"lfxs").is_some());
+        assert!(layer.block(b"lrFX").is_none(), "{name}");
+    }
+    for layer in &mut opened.layers {
+        layer.effects = Default::default();
+    }
+    assert!(written_psd(&opened).layers().iter().all(|l| l.block(b"lrFX").is_none()));
+}
+
+fn legacy_bevel_and_shadow() -> Vec<u8> {
+    // Version 0, two records: a bevel the importer skips, then a drop shadow.
+    let mut legacy = vec![0, 0, 0, 2];
+    legacy.extend_from_slice(b"8BIMbevl");
+    legacy.extend_from_slice(&6u32.to_be_bytes());
+    legacy.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+    legacy.extend_from_slice(b"8BIMdsdw");
+    let mut rec = Vec::new();
+    rec.extend_from_slice(&2u32.to_be_bytes());
+    rec.extend_from_slice(&(7u32 << 16).to_be_bytes());
+    rec.extend_from_slice(&0u32.to_be_bytes());
+    rec.extend_from_slice(&(90u32 << 16).to_be_bytes());
+    rec.extend_from_slice(&(4u32 << 16).to_be_bytes());
+    rec.extend_from_slice(&[0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0]);
+    rec.extend_from_slice(b"8BIMmul ");
+    rec.extend_from_slice(&[1, 1, 128]);
+    rec.extend_from_slice(&[0; 10]);
+    legacy.extend_from_slice(&(rec.len() as u32).to_be_bytes());
+    legacy.extend(rec);
+    legacy
+}
+
+#[test]
+fn effects_export_writes_a_copied_shadow_even_if_the_group_has_the_same_legacy_block() {
+    let mut doc = document(8, 8);
+    let legacy = legacy_bevel_and_shadow();
+    let mut group = Layer::group("Group", vec![Layer::raster("Child", doc.pixel_format())]);
+    group.psd_blocks.push((*b"lrFX", std::sync::Arc::new(legacy.clone())));
+    let (enabled, items) = crate::effects_map::parse_lrfx(&legacy).unwrap();
+    // Copying the style copies the parsed effects and leaves the group's own blocks.
+    group.effects.enabled = enabled;
+    group.effects.items = items;
+    doc.layers.push(group);
+    let file = written_psd(&doc);
+    let reopened = crate::import("effects.psd", &file.to_bytes().unwrap()).unwrap().document;
+    let group = reopened.layers.iter().find(|layer| layer.is_group()).unwrap();
+    assert_eq!(group.effects.items.len(), 1, "group styles must survive reopening");
+    assert!(file.layers().iter().any(|layer| layer.block(b"lfxs").is_some()));
+    assert!(file.layers().iter().all(|layer| layer.block(b"lrFX").is_none()));
+}
+
+#[test]
+fn effects_export_keeps_an_unedited_legacy_block_with_unreadable_effects() {
+    let legacy = legacy_bevel_and_shadow();
+    let (enabled, items) = crate::effects_map::parse_lrfx(&legacy).unwrap();
+    assert_eq!(items.len(), 1);
+
+    let mut doc = document(8, 8);
+    let mut layer = Layer::raster("Paint", doc.pixel_format());
+    layer.effects.enabled = enabled;
+    layer.effects.items = items;
+    layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(legacy.clone())));
+    doc.layers.push(layer);
+    let file = written_psd(&doc);
+    let paint = file.layers().iter().find(|l| l.name() == "Paint").unwrap();
+    let kept = paint.block(b"lrFX").expect("legacy block kept");
+    assert_eq!(&kept.data[..legacy.len()], legacy.as_slice());
+
+    // Reopening an unchanged file must not lose the unsupported bevel to a generated modern style.
+    let mut reopened = crate::import("effects.psd", &file.to_bytes().unwrap()).unwrap().document;
+    let again = written_psd(&reopened);
+    let paint = again.layers().iter().find(|l| l.name() == "Paint").unwrap();
+    assert_eq!(&paint.block(b"lrFX").unwrap().data[..legacy.len()], legacy.as_slice());
+
+    // Clearing a legacy-only style must not bring back its shadow on the next import.
+    doc.layers[0].effects = Default::default();
+    let cleared = written_psd(&doc);
+    assert!(cleared.layers().iter().all(|l| l.block(b"lrFX").is_none()));
+    let cleared = crate::import("effects.psd", &cleared.to_bytes().unwrap()).unwrap().document;
+    assert!(cleared.layers[0].effects.items.is_empty());
+
+    // Editing the style replaces the legacy block.
+    reopened.layers[0].effects.items.clear();
+    reopened.layers[0].effects.items.push(photocraft_doc::Effect::ColorOverlay {
+        common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        color: photocraft_color::Color::rgb(1.0, 0.0, 0.0),
+    });
+    let file = written_psd(&reopened);
+    let paint = file.layers().iter().find(|l| l.name() == "Paint").unwrap();
+    assert!(paint.block(b"lrFX").is_none());
+    assert!(paint.block(b"lfx2").is_some());
+}
+
+#[test]
+fn effects_export_drops_a_stale_legacy_block_after_clearing_a_modern_style() {
+    let mut doc = color_overlay_document();
+    let raw = crate::effects_map::write_lfx2(true, &doc.layers[0].effects.items);
+    let layer = &mut doc.layers[0];
+    layer.effects.psd_raw = Some(std::sync::Arc::new(raw));
+    layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0; 4])));
+    layer.effects.items.clear();
+    let file = written_psd(&doc);
+    let paint = file.layers().iter().find(|l| l.name() == "Paint").unwrap();
+    assert!(paint.block(b"lrFX").is_none());
+    assert!(paint.block(b"lfx2").is_none());
+}
+
 /// Photoshop opens a PSD's bottom layer as its Background only when that layer has no
 /// transparency channel (measured on Photoshop 27.11: with the channel written, re-exported
 /// files reopened with the Background as an ordinary layer).
@@ -329,7 +504,7 @@ fn light_adjustment_is_kept_verbatim_and_warned() {
         .with("Exps", Value::Double(-2.3))
         .with("Hghl", Value::Integer(-64))
         .with("useLegacy", Value::Boolean(false));
-    let cged = VersionedDescriptor::new(d).to_bytes();
+    let mut cged = VersionedDescriptor::new(d).to_bytes();
     let adjustment = crate::adjust_map::parse(b"brit", &brit, Some(&cged), crate::adjust_map::Channels::Rgb);
     assert_eq!(adjustment, photocraft_doc::Adjustment::Unsupported { psd_key: "brit".into(), raw: brit.clone().into() });
     let mut doc = Document::with_background("Light", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8, photocraft_doc::Color::WHITE);
@@ -343,8 +518,9 @@ fn light_adjustment_is_kept_verbatim_and_warned() {
     let file = PsdFile::from_bytes(&document_to_psd(&doc).unwrap().to_bytes().unwrap()).unwrap();
     let (restored, warnings) = crate::psd_import::psd_to_document(&file);
     assert!(warnings.iter().any(|w| w.contains("\"Light 1\"") && w.contains("Light settings")), "{warnings:?}");
-    // Saved again unchanged, both blocks are written back byte for byte.
+    // Saving again preserves both payloads and includes zero padding in the CgEd length.
     let again = PsdFile::from_bytes(&document_to_psd(&restored).unwrap().to_bytes().unwrap()).unwrap();
+    cged.resize(cged.len().next_multiple_of(4), 0);
     assert_eq!(block(&again, b"brit").as_deref(), Some(&brit[..]));
     assert_eq!(block(&again, b"CgEd").as_deref(), Some(&cged[..]));
     // A plain Brightness/Contrast descriptor still reads as Brightness/Contrast.
@@ -416,11 +592,12 @@ fn a_file_over_the_limit_after_compression_is_psb() {
         let forced = document_to_psd_with(&doc, &PsdExportOptions { force_psb: true, ..Default::default() }).unwrap().0;
         let forced = forced.to_bytes().unwrap();
         assert!(bytes == forced, "{depth:?}: the promoted PSB differs from a PSB written directly");
-        assert_eq!(PsdFile::from_bytes(&bytes).unwrap(), PsdFile::from_bytes(&forced).unwrap(), "{depth:?}");
+        let back_file = PsdFile::from_bytes(&bytes).unwrap();
+        assert_eq!(back_file.header.version, Version::Psb, "{depth:?}");
         // The promoted model itself stays a consistent PSD for every reader.
         assert_eq!(file.header.version, Version::Psd);
         assert_eq!(crate::psd_to_document(&file).0.layers[0].surface().unwrap().pixel(511, 777), doc.layers[0].surface().unwrap().pixel(511, 777));
-        let (back, _) = crate::psd_to_document(&PsdFile::from_bytes(&bytes).unwrap());
+        let (back, _) = crate::psd_to_document(&back_file);
         for (x, y) in [(0, 0), (1023, 0), (511, 777), (1023, 1023)] {
             assert_eq!(back.layers[0].surface().unwrap().pixel(x, y), doc.layers[0].surface().unwrap().pixel(x, y), "{depth:?} ({x}, {y})");
         }
@@ -553,6 +730,31 @@ fn psb_writes_long_length_blocks_as_8b64() {
     assert_eq!(blocks, vec![(*b"8BIM", *b"cinf", 8), (*b"8BIM", *b"pths", 8), (*b"8BIM", *b"Patt", 0)], "a PSD keeps 8BIM");
 }
 
+/// A document with every channel it can have keeps them all in a PSD, with or without
+/// transparency in the merged image, which takes no channel's room (#29077).
+#[test]
+fn a_full_document_keeps_every_alpha_channel() {
+    for transparent in [false, true] {
+        let mut doc = document(4, 4);
+        let mut layer = Layer::raster("Layer 1", doc.pixel_format());
+        let area = if transparent { photocraft_geom::Rect::new(1, 1, 2, 2) } else { doc.bounds() };
+        layer.surface_mut().unwrap().fill_rect(area, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        let names: Vec<String> = (1..=photocraft_doc::MAX_CHANNELS - 3).map(|n| format!("Alpha {n}")).collect();
+        for (i, name) in names.iter().enumerate() {
+            let mut surface = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+            surface.write_pixel(i as i32 % 4, 0, &[1.0]);
+            doc.channels.push(photocraft_doc::AlphaChannel::new(name.clone(), surface));
+        }
+        let (file, warnings) = document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap();
+        assert_eq!((file.merged_has_alpha(), warnings), (transparent, Vec::new()));
+        let back = crate::import("full.psd", &file.to_bytes().unwrap()).unwrap().document;
+        assert_eq!(back.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), names, "transparent: {transparent}");
+        let last = names.len() - 1;
+        assert_eq!(back.channels[last].surface.pixel(last as i32 % 4, 0), vec![1.0], "transparent: {transparent}");
+    }
+}
+
 /// A layered document with transparency in the merged image and an alpha channel: the name
 /// and DisplayInfo resources hold one entry per extra channel, the merged transparency first,
 /// as in every file Photoshop opens (one short, Photoshop 27.11 refused the file with "Could
@@ -584,6 +786,176 @@ fn alpha_names_count_the_merged_transparency() {
     assert!((back.channels[0].opacity - 0.5).abs() < 1e-6);
 }
 
+/// A writer for `doc` with nothing else set, for testing its channel encoding on its own.
+fn writer(doc: &Document) -> Ex<'static> {
+    Ex {
+        ctl: photocraft_raster::Interrupt::NONE,
+        stage: None,
+        fmt: doc.pixel_format(),
+        dpi: 72.0,
+        document: None,
+        read_linked_files: false,
+        text_styles: Default::default(),
+        text_index: Default::default(),
+        mask_fmt: PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false),
+        cc: 3,
+        cmyk: false,
+        version: Version::Psd,
+        next_id: 0,
+        used_ids: Default::default(),
+        layer_ids: Default::default(),
+        canvas: doc.bounds(),
+        records: Vec::new(),
+        warnings: Vec::new(),
+        guides: Default::default(),
+        comps: None,
+        timeline_deleted: false,
+        smart: SmartOut::new(doc, 8),
+        patterns: Vec::new(),
+        pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
+        background: None,
+    }
+}
+
+/// #8612: a channel that can't be encoded, even raw, is an error, not a raw plane of the wrong
+/// size that this reader rejects (the layer would reopen empty without a word). A zero-sized
+/// channel and a channel of the right size still encode.
+#[test]
+fn a_channel_that_cannot_be_encoded_is_an_error_not_a_wrong_raw_plane() {
+    let doc = document(4, 4);
+    let ex = writer(&doc);
+    assert!(ex.encode(0, &[1, 2, 3], 10, 10).is_err(), "3 bytes are not a 10×10 plane");
+    assert!(ex.encode(0, &[7; 16], 4, 4).is_ok());
+    assert_eq!(ex.empty_channels().len(), 4, "transparency and three colours, each empty");
+}
+
+/// #8612: a layer wider than a PSD layer may be (the reader's 300000 px) is saved without its
+/// pixels and says so, instead of a rect the reader refuses. One within the limit keeps them.
+#[test]
+fn a_layer_past_the_psd_size_limit_is_saved_without_its_pixels() {
+    use photocraft_geom::Rect;
+    let doc = document(4, 4);
+    let ex = writer(&doc);
+    let fmt = doc.pixel_format();
+    let one = vec![1.0; fmt.channels()];
+    let mut wide = Surface::new(fmt);
+    wide.write_region(Rect::new(0, 0, 1, 1), &one);
+    wide.write_region(Rect::new(300_000, 0, 300_001, 1), &one);
+    let (rect, _, warnings) = ex.pixel_channels(&wide, None, "Wide");
+    assert_eq!(rect, PsdRect::default());
+    assert!(warnings.iter().any(|w| w.contains("\"Wide\"") && w.contains("saved without its pixels")), "{warnings:?}");
+    let mut small = Surface::new(fmt);
+    small.write_region(Rect::new(0, 0, 2, 1), &[one.clone(), one].concat());
+    let (rect, channels, warnings) = ex.pixel_channels(&small, None, "Small");
+    assert_eq!((rect.width(), rect.height(), channels.len(), warnings.len()), (2, 1, 4, 0));
+    assert!(within_psd_limit(Rect::new(0, 0, 300_000, 300_000)) && !within_psd_limit(Rect::new(0, 0, 1, 300_001)));
+}
+
+/// #8612 review: a value PSD stores as a byte survives the extremes. A broken opacity counts as
+/// full, since `as u8` turns NaN into 0, which would save the layer invisible, and the limit rect
+/// is checked at exactly 300000 px and one past it.
+#[test]
+fn a_byte_value_and_the_layer_limit_hold_at_their_extremes() {
+    use photocraft_geom::Rect;
+    assert_eq!((q255(0.0), q255(0.5), q255(1.0)), (0, 128, 255));
+    assert_eq!(q255(f32::NAN), 255, "not a number is full, never invisible");
+    assert_eq!((q255(f32::INFINITY), q255(f32::NEG_INFINITY)), (255, 0));
+    assert_eq!((q255(-1.0), q255(2.0)), (0, 255), "out of range clamps");
+    // A layer this wide or tall is still a PSD layer; one pixel more is not.
+    assert!(within_psd_limit(Rect::new(0, 0, 300_000, 1)) && within_psd_limit(Rect::new(0, 0, 1, 300_000)));
+    assert!(!within_psd_limit(Rect::new(0, 0, 300_001, 1)) && !within_psd_limit(Rect::new(0, 0, 1, 300_001)));
+    // The limit is the span, not the coordinates: a layer far from the origin fits too.
+    assert!(within_psd_limit(Rect::new(1_000_000, 0, 1_300_000, 1)));
+}
+
+/// A mask is held to the PSD size limit: one past 300000 px is an error (the caller saves the
+/// layer without the mask). A small mask still writes its channel.
+#[test]
+fn a_mask_past_the_size_limits_is_an_error() {
+    use photocraft_geom::Rect;
+    let doc = document(4, 4);
+    let ex = writer(&doc);
+    let mask = |points: &[(i32, i32)]| {
+        let mut m = photocraft_doc::LayerMask::hide_all();
+        for &(x, y) in points {
+            m.surface.write_region(Rect::new(x, y, x + 1, y + 1), &[1.0]);
+        }
+        m
+    };
+    assert!(ex.mask(&mask(&[(0, 0), (300_000, 0)]), None).is_err(), "past 300000 px");
+    let (_, channel) = ex.mask(&mask(&[(0, 0), (1, 1)]), None).unwrap();
+    assert!(channel.is_some());
+}
+
+/// autocraft-bot on #10262: a dense mask past the gather size is written band by band, as a layer
+/// is, to the bytes of one written whole. A sparse or edge-only mask (a vignette, a frame) past
+/// that size is written the same way, not refused.
+#[test]
+fn a_dense_mask_past_the_gather_size_is_written_band_by_band() {
+    use photocraft_geom::Rect;
+    let doc = document(203, 157);
+    let ex = writer(&doc);
+    let mut m = photocraft_doc::LayerMask::hide_all();
+    let r = Rect::new(0, 0, 203, 157);
+    let values: Vec<f32> = (0..203 * 157).map(|i| if (i / 40) % 3 == 0 { 0.5 } else { (i % 251) as f32 / 250.0 }).collect();
+    m.surface.write_region(r, &values);
+    let (_, whole) = ex.mask(&m, None).unwrap();
+    let whole = whole.expect("a mask channel");
+    for rows in [1usize, 7, 1000] {
+        banded::BANDS_DONE.set(0);
+        banded::BANDS_FOR_TESTS.set(Some((0, rows * 203 + 3)));
+        let banded_mask = ex.mask(&m, None);
+        banded::BANDS_FOR_TESTS.set(None);
+        let (_, channel) = banded_mask.unwrap_or_else(|e| panic!("{rows} rows a band: {e}"));
+        assert!(banded::BANDS_DONE.get() > 0, "{rows} rows a band: written in bands");
+        assert_eq!(channel.expect("a mask channel"), whole, "{rows} rows a band: the bytes of one written whole");
+    }
+}
+
+#[test]
+fn an_edge_only_mask_past_the_gather_size_is_written_band_by_band() {
+    use photocraft_geom::Rect;
+    let doc = document(600, 600);
+    let ex = writer(&doc);
+    // A frame: a reveal-all mask with only a border painted, so its tiles cover little of the box.
+    let mut m = photocraft_doc::LayerMask::reveal_all();
+    let (w, b) = (600, 8);
+    for r in [Rect::new(0, 0, w, b), Rect::new(0, w - b, w, w), Rect::new(0, b, b, w - b), Rect::new(w - b, b, w, w - b)] {
+        let n = (r.width() * r.height()) as usize;
+        m.surface.write_region(r, &vec![0.25; n]);
+    }
+    let (_, whole) = ex.mask(&m, None).unwrap();
+    banded::BANDS_DONE.set(0);
+    banded::BANDS_FOR_TESTS.set(Some((0, 50 * 600 + 3)));
+    let banded_mask = ex.mask(&m, None);
+    banded::BANDS_FOR_TESTS.set(None);
+    let (_, channel) = banded_mask.expect("a sparse mask is written, not refused");
+    assert!(banded::BANDS_DONE.get() > 0, "written in bands");
+    assert_eq!(channel, whole, "the bytes of one written whole");
+}
+
+/// The layer record of a layer whose user mask is past the limits: the mask is left out (no
+/// `-2` channel) with a warning, and the vector mask's density and feather are still written,
+/// as the parameters-only mask record.
+#[test]
+fn a_layer_whose_mask_is_left_out_keeps_its_vector_mask_parameters() {
+    use photocraft_geom::Rect;
+    let doc = document(4, 4);
+    let mut ex = writer(&doc);
+    let mut l = Layer::raster("Masked", doc.pixel_format());
+    let mut m = photocraft_doc::LayerMask::hide_all();
+    m.surface.write_region(Rect::new(0, 0, 1, 1), &[1.0]);
+    m.surface.write_region(Rect::new(300_000, 0, 300_001, 1), &[1.0]);
+    l.mask = Some(m);
+    l.vector_mask = Some(photocraft_doc::VectorMask { path: Default::default(), enabled: true, linked: true, density: 0.5, feather: 3.0 });
+    let rec = ex.record(&l, Vec::new(), None);
+    assert!(ex.warnings.iter().any(|w| w.contains("\"Masked\"") && w.contains("layer mask could not be encoded")), "{:?}", ex.warnings);
+    assert!(rec.channels.iter().all(|c| c.id != -2), "no user mask channel");
+    let MaskData::Mask(written) = &rec.mask else { panic!("a parameters-only mask record: {:?}", rec.mask) };
+    let p = written.parameters.as_ref().expect("mask parameters");
+    assert!(p.vector_density.is_some() && p.vector_feather.is_some(), "{p:?}");
+}
+
 /// A linked smart object whose path names a FIFO is not read (#8601): opening a FIFO for
 /// reading blocks until a writer appears, and a device such as `/dev/zero` never ends, so the
 /// export would hang or run out of memory. The export finishes and writes the layer as pixels,
@@ -601,6 +973,7 @@ fn a_linked_fifo_is_not_read() {
     let smart = photocraft_doc::SmartObject {
         contents_id: SmartContentsId::fresh(),
         source: photocraft_doc::SmartSource::Linked { path: fifo.to_string_lossy().into_owned() },
+        source_size: None,
         transform: photocraft_geom::Affine::IDENTITY,
         smart_filters: vec![],
         cache: Some(Surface::new(doc.pixel_format())),

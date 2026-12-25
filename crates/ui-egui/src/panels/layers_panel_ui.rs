@@ -123,13 +123,42 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 }
 
 /// The rows of the Layers panel menu, above the framework's own rows (Filter Options, Panel Options…, Collapse All Groups,
-/// Clip Thumbnails to Layer Bounds). Animation Options is not offered: PhotoCraft has no frame-unification buttons.
+/// Clip Thumbnails to Layer Bounds; the short menu keeps only the first two). Animation Options is not offered:
+/// PhotoCraft has no frame-unification buttons.
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    rows_for(app, false)
+}
+
+/// All layer commands offered across document and selection states.
+pub(crate) fn shortcut_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    rows_for(app, true)
+}
+
+fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
     // A pending crop's panel menu has nothing for its rows, only Tab Group (#17661).
-    if crate::layer_row_ui::CropRows::of(app).is_some() {
+    if !all && crate::layer_row_ui::CropRows::of(app).is_some() {
         return crop_rows();
     }
     let command = |id: &str| PanelRow::Command(CommandRef::new(id));
+    // Transparent Indexed documents have an Index layer rather than an opaque Background.
+    if !all
+        && app.session.active().is_some_and(|st| {
+            st.doc.mode == photocraft_doc::ColorMode::Indexed
+                && st.active_layer.is_some_and(|id| !crate::layer_menu_ui::menu_background(&st.doc, id) && st.doc.layer(id).is_some_and(|l| !l.is_group()))
+                && st.selected_layers().len() == 1
+        })
+    {
+        let mut rows = vec![
+            command("layer.quickExportAsPng"),
+            command("layer.exportAs"),
+            PanelRow::Separator,
+            command("layer.new.artboardFromLayers"),
+            PanelRow::Separator,
+        ];
+        let words = Env::of_root(app.ctx()).words::<LayersPanelWords>();
+        rows.extend(craft::layers::ui::panel::panel_rows(&words));
+        return rows;
+    }
     let any_hidden = app.session.active().is_some_and(|st| st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| !l.visible)));
     // With the Background active the menu starts with Layer from Background…, the Layer › New entry (#16765).
     let background_active = app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.is_background(id)));
@@ -146,7 +175,32 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         Some(key) => PanelRow::Shortcut(row, key.into()),
         None => PanelRow::Command(row),
     };
-    let mut rows = if background_active { vec![command("layer.new.layerFromBackground"), PanelRow::Separator] } else { Vec::new() };
+    if !all
+        && let Some(st) = st
+        && st.selected_layers().len() == 1
+        && let Some(entries) =
+            st.active_layer.and_then(|id| crate::layer_menu_ui::simplified_entries(app.session.prefs().interface.simplified_layer_menus, &st.doc, id))
+    {
+        let mut rows: Vec<PanelRow> = entries
+            .into_iter()
+            .map(|entry| match entry {
+                None => PanelRow::Separator,
+                Some((_, LOCK_LAYERS)) => keyed(CommandRef::from(LayersMenuCommand::LockLayersDialog), LOCK_LAYERS),
+                Some((_, id @ "layer.showLayers")) => keyed(CommandRef::new(id), "layer.hideLayers"),
+                Some((_, id @ "layer.releaseClippingMask")) if clip_releases => keyed(CommandRef::new(id), "layer.createClippingMask"),
+                // Merge Layers merges a single layer down and is the command the menus' states know.
+                Some((label, "layer.mergeDown")) => PanelRow::Labelled(label.into(), CommandRef::new(merge_id)),
+                Some((label, crate::panels::layers_tree::RENAME)) => PanelRow::Labelled(label.into(), CommandRef::new("layer.renameLayer")),
+                Some((label, id)) => PanelRow::Labelled(label.into(), CommandRef::new(id)),
+            })
+            .collect();
+        rows.push(PanelRow::Separator);
+        // Filter Options and Panel Options…: the short menu leaves out the framework's rows below them.
+        let words = Env::of_root(app.ctx()).words::<LayersPanelWords>();
+        rows.extend(craft::layers::ui::panel::panel_rows(&words).into_iter().take_while(|row| !matches!(row, PanelRow::Separator)));
+        return rows;
+    }
+    let mut rows = if all || background_active { vec![command("layer.new.layerFromBackground"), PanelRow::Separator] } else { Vec::new() };
     rows.extend([
         command("layer.new.layer"),
         command("layer.new.group"),
@@ -155,31 +209,59 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         command("layer.new.groupFromLayers"),
     ]);
     // Ungroup Layers, exports, Merge, Merge Visible and Create/Release Clipping Mask (#18480).
-    if group_active {
+    if all || group_active {
         rows.push(command("layer.ungroupLayers"));
     }
-    if !adjustment {
+    if all || !adjustment {
         rows.push(command("layer.quickExportAsPng"));
         rows.push(command("layer.exportAs"));
     }
     rows.push(PanelRow::Separator);
-    if merge_live {
+    if all || merge_live {
         rows.push(command(merge_id));
+    }
+    if all {
+        rows.push(command("layer.releaseClippingMask"));
+        rows.push(command("layer.new.artboardFromLayers"));
     }
     rows.extend([
         command("layer.mergeVisible"),
         command("layer.flattenImage"),
         PanelRow::Separator,
         // One Create / Release entry, as the Layer menu's: it reads Release while Create's key would release.
-        if clip_releases { keyed(CommandRef::new("layer.releaseClippingMask"), "layer.createClippingMask") } else { command("layer.createClippingMask") },
+        if !all && clip_releases {
+            keyed(CommandRef::new("layer.releaseClippingMask"), "layer.createClippingMask")
+        } else {
+            command("layer.createClippingMask")
+        },
         PanelRow::Separator,
         keyed(CommandRef::from(LayersMenuCommand::LockLayersDialog), LOCK_LAYERS),
         command("layer.renameLayer"),
-        if any_hidden { keyed(CommandRef::new("layer.showLayers"), "layer.hideLayers") } else { command("layer.hideLayers") },
-        PanelRow::Separator,
-        command("layer.new.artboard"),
+        if !all && any_hidden { keyed(CommandRef::new("layer.showLayers"), "layer.hideLayers") } else { command("layer.hideLayers") },
         PanelRow::Separator,
     ]);
+    if all {
+        rows.push(command("layer.showLayers"));
+        // The rows only the short menu has.
+        rows.extend(
+            [
+                "layer.delete",
+                "layer.layerStyle.blendingOptions",
+                "layer.new.frameFromLayers",
+                "layer.smartObjects.convertToSmartObject",
+                "layer.maskAllObjects",
+                photocraft_engine::layer_css_cmds::ID,
+                photocraft_engine::layer_svg_cmds::ID,
+            ]
+            .map(command),
+        );
+    }
+    // The reference's Harmonize (#19634) follows the Hide block on one pixel layer or smart object (not the Background).
+    let single = st.is_some_and(|st| st.selected_layers().len() == 1);
+    if all || (!background_active && active.is_some_and(|l| crate::layer_menu_ui::offers_blend_into_scene(l, !single))) {
+        rows.extend([command(photocraft_engine::layer_menu_cmds::blend_into_scene::ID), PanelRow::Separator]);
+    }
+    rows.extend([command("layer.new.artboard"), PanelRow::Separator]);
     let words = Env::of_root(app.ctx()).words::<LayersPanelWords>();
     rows.extend(craft::layers::ui::panel::panel_rows(&words));
     rows
@@ -225,6 +307,16 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
             states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
         }
     }
+    // The other Layer menu rows grey as they do there (#24209): New Layer… in Indexed Color would only show an error.
+    for row in panel_rows(app) {
+        if let Some(c) = crate::panels::panel_docking::panel_row_command(&row).cloned()
+            && crate::menu_catalog::CATALOG.iter().any(|m| m.3 == c.id)
+            && !states.iter().any(|(set, _)| *set == c)
+        {
+            let enabled = crate::menus::is_enabled(app, &c.id);
+            states.push((c, CommandState::new().enabled(enabled)));
+        }
+    }
     states
 }
 
@@ -236,6 +328,7 @@ struct StatesFacts<'a> {
     language: &'static str,
     show_filters: bool,
     clip: bool,
+    simplified: bool,
 }
 
 /// [`command_states`], derived from [`StatesFacts`].
@@ -245,6 +338,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
         language: crate::i18n::current().code(),
         show_filters: app.ui.layers_settings.show_filters,
         clip: app.session.prefs().interface.clip_thumbnails_to_layer_bounds,
+        simplified: app.session.prefs().interface.simplified_layer_menus,
     };
     crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
@@ -557,7 +651,8 @@ mod tests {
     /// one New Group dialog.
     #[test]
     fn the_new_group_rows_open_the_one_new_group_dialog() {
-        let app = PhotocraftApp::new(nested(), crate::Services::default());
+        let mut app = PhotocraftApp::new(nested(), crate::Services::default());
+        crate::layers_panel_nodes::full_layer_menus(&mut app);
         let rows = panel_rows(&app);
         let at = |id: &str| rows.iter().position(|r| matches!(r, PanelRow::Command(c) if c.id == id)).unwrap_or_else(|| panic!("no row {id}"));
         let collapse = at(fired(LayersPanelCommands::CollapseAll).id.as_str());

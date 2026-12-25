@@ -257,6 +257,9 @@ fn stand_in_layer(l: &mut Layer, planes: Planes, depth: SampleType, canvas: Rect
         }
         LayerContent::Adjustment(a) => stand_in_adjustment(a, planes),
         LayerContent::Group(g) => g.children.iter_mut().for_each(|c| stand_in_layer(c, planes, depth, canvas)),
+        // A filter has no colours of its own. Only a hidden one gets here: a visible filter layer
+        // leaves this route (`layer_supported`).
+        LayerContent::Filter(_) => {}
     }
     l.effects.items.iter_mut().for_each(|e| stand_in_effect(e, planes));
 }

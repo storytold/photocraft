@@ -94,10 +94,10 @@ const GUIDE: egui::CursorIcon = egui::CursorIcon::ResizeHorizontal;
 
 /// (tool, guides locked, ⌘ latched instead of held) → whether ⌘ takes the guide: the guide cursor
 /// over it, and the guide after a drag from 200 to 240. ⌘ is the Move tool on the painting, selection,
-/// Frame, Artboard and Zoom tools (#9931). The tools that keep ⌘ for themselves (Photoshop: the Pen's Direct
-/// Selection, the Hand, Crop, type, shapes, slices) neither show the guide cursor nor drag
-/// the guide, and a locked guide never moves. A latched ⌘ takes the guide and shows its cursor as a
-/// held one does (the press took the guide but the cursor stayed the brush's).
+/// Frame, Artboard, Zoom (#9931), and Type (once the text is committed, #9994) tools. The tools
+/// that keep ⌘ for themselves (Photoshop: the Pen's Direct Selection, the Hand, Crop, shapes,
+/// slices) neither show the guide cursor nor drag the guide, and a locked guide never moves. A
+/// latched ⌘ takes the guide and shows its cursor as a held one does (the press took the guide but the cursor stayed the brush's).
 #[test]
 fn command_over_a_guide_takes_it_where_command_is_the_move_tool() {
     let takes = |tool, latched| (tool, false, latched, true);
@@ -119,6 +119,7 @@ fn command_over_a_guide_takes_it_where_command_is_the_move_tool() {
         // is the Move tool on them, so the guide cursor promised a drag that never moved the guide.
         takes(Tool::Frame, false),
         takes(Tool::Artboard, false),
+        takes(Tool::Type, false),
         takes(Tool::Zoom, false),
         takes(Tool::Brush, true),
         takes(Tool::RectMarquee, true),
@@ -127,7 +128,6 @@ fn command_over_a_guide_takes_it_where_command_is_the_move_tool() {
         (Tool::Pen, false, false, false),
         (Tool::Hand, false, false, false),
         (Tool::Crop, false, false, false),
-        (Tool::Type, false, false, false),
         (Tool::Rectangle, false, false, false),
         (Tool::Slice, false, false, false),
     ];
@@ -154,20 +154,15 @@ fn command_over_a_guide_takes_it_where_command_is_the_move_tool() {
             ran += 1;
         }
     }
-    // The tools that keep ⌘ for themselves share an app too. The Type tool goes last: its ⌘-drag leaves an open
-    // text edit, and `moves_with_command` refuses the guides while one is open, so a later row would be decided by
-    // that instead of by its tool. The Crop tool keeps an app of its own for the same reason: its drag leaves a
-    // pending crop frame holding the canvas.
+    // The tools that keep ⌘ for themselves share an app too. The Crop tool keeps an app of its own: its drag leaves a
+    // pending crop frame holding the canvas, which would decide a later row instead of its tool.
     let mut keeps = harness(Tool::Pen);
-    for tool in [Tool::Pen, Tool::Hand, Tool::Rectangle, Tool::Slice, Tool::Type] {
-        // Cheap guard on the reason this app is ordered: no row so far left an open text edit that would decide
-        // this one instead of its tool.
-        assert!(keeps.state().ui.text_edit.is_none(), "no text edit open before {tool:?} in the keeps app");
+    for tool in [Tool::Pen, Tool::Hand, Tool::Rectangle, Tool::Slice] {
         check(&mut keeps, tool, false, false, false);
         ran += 1;
     }
     let mut crop = harness(Tool::Crop);
     check(&mut crop, Tool::Crop, false, false, false);
     ran += 1;
-    assert_eq!(ran, rows.len(), "every row ran once: {} shared, 5 keeps, 1 crop", ran - 6);
+    assert_eq!(ran, rows.len(), "every row ran once: {} shared, 4 keeps, 1 crop", ran - 5);
 }

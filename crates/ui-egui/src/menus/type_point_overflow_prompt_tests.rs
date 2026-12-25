@@ -135,6 +135,29 @@ fn the_warning_follows_the_layer_param_not_the_active_layer() {
     assert!(asking(&h), "the targeted layer overflows, so the warning opens");
 }
 
+/// #27881: every selected paragraph layer converts, so one that is not the active layer is warned about too.
+#[test]
+fn the_warning_covers_every_selected_layer() {
+    let mut h = harness();
+    let overflowing = h.state().session.active().unwrap().active_layer.unwrap();
+    let fitting = h
+        .state_mut()
+        .run("type.create", json!({"x": 100.0, "y": 100.0, "text": "Hi", "font": "Arial", "size": 24, "box": [100.0, 100.0, 300.0, 200.0]}))
+        .unwrap()["layer"]
+        .clone();
+    h.state_mut().run("layer.select", json!({"layers": [overflowing.0, fitting]})).unwrap();
+    assert_ne!(h.state().session.active().unwrap().active_layer, Some(overflowing), "the fitting layer is active");
+    let before = steps(&h);
+    convert(&mut h).unwrap();
+    assert!(asking(&h), "the other selected layer would lose text");
+    assert_eq!(steps(&h), before, "nothing converts before the answer");
+    answer(&mut h, false, true);
+    assert_eq!(steps(&h), before + 1, "both convert in one step");
+    let doc = &h.state().session.active().unwrap().doc;
+    let point = |id| matches!(&doc.layer(id).unwrap().content, LayerContent::Text(t) if t.shape == TextShape::Point);
+    assert!(point(overflowing) && text(&h).1);
+}
+
 /// The warning is about the document as it was when it opened: after an edit made while it is open, OK converts
 /// nothing (the edit could have changed what the box hides, or which layer is meant).
 #[test]
@@ -200,4 +223,29 @@ fn another_open_question_fails_the_call() {
     assert!(error.contains("another question"), "{error}");
     assert_eq!(h.state().framework.dialogs.get::<StandardPrompt>().map(|p| p.id()), Some(other), "the other question stays");
     assert_eq!((text(&h), steps(&h)), before);
+}
+
+/// The toggle's paragraph branch drops the same hidden text, so it asks the same question first (#11645).
+#[test]
+fn the_toggle_on_an_overflowing_box_asks_first_and_cancel_changes_nothing() {
+    let mut h = harness();
+    let before = (text(&h), steps(&h));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.togglePointParagraph", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(asking(&h), "the overflow warning opens");
+    assert_eq!((text(&h), steps(&h)), before, "nothing changes before the answer");
+    answer(&mut h, false, true);
+    let (kept, point) = text(&h);
+    assert!(point && kept.chars().count() < TEXT.chars().count(), "OK converts: {kept:?}");
+    assert_eq!(steps(&h), before.1 + 1, "one history step");
+}
+
+#[test]
+fn the_toggle_on_a_fitting_box_converts_without_asking() {
+    let mut h = harness_with(json!({"x": 100.0, "y": 280.0, "text": "Hi", "font": "Arial", "size": 24, "box": [100.0, 280.0, 300.0, 200.0]}));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.togglePointParagraph", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(!asking(&h) && text(&h).1, "a fitting box converts at once");
 }

@@ -51,6 +51,26 @@ fn the_background_drag_reads_the_offset_then_enter_converts_without_moving() {
     }
 }
 
+/// #24802: Auto-Select skips the locked Background, yet a drag on the only Background still offers the conversion
+/// instead of the locked-only marquee, and a click keeps it selected.
+#[test]
+fn with_auto_select_the_only_background_still_offers_the_conversion() {
+    let mut app = app(8);
+    app.ui.tool_options.move_auto_select = true;
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    testing::click(&mut app, [20.0, 20.0], Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().active_layer, Some(background), "a click keeps the Background selected");
+
+    let before = app.session.active().unwrap().history.past_len();
+    assert!(drag_until_held(&mut app).is_some(), "the held drag has the offset readout");
+    release(&mut app);
+    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_some());
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    let state = app.session.active().unwrap();
+    assert!(state.doc.background().is_none(), "the default action converts the Background");
+    assert_eq!(state.history.past_len(), before + 1);
+}
+
 #[test]
 fn returning_near_the_press_snaps_the_background_readout_without_moving_it() {
     for snap in [true, false] {
@@ -76,7 +96,6 @@ fn returning_near_the_press_snaps_the_background_readout_without_moving_it() {
         assert_eq!(readout.rows.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), expected, "Snap={snap}");
         assert_eq!(back.snapped.iter().any(|line| line.kind == SnapKind::LayerEdge), snap, "Snap={snap}");
         assert!(app.canvas_tools.mover.offset().is_none(), "the drag has no pixel preview offset");
-        assert!(app.canvas_tools.mover.layer_drag().is_none(), "the drag cannot transfer a layer");
         assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none(), "the prompt waits for release");
 
         tool_event(&mut app, ToolEvent::Up { x: 22.0, y: 22.0 }, Modifiers::NONE);

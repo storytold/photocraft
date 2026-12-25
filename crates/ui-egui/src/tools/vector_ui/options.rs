@@ -3,10 +3,10 @@ use craft::behavior::kurbo::Rect;
 use craft::behavior::{EditEvent, IconId};
 use craft::color_ui::ui::Paint;
 use craft::draw::ui::pen::PathOptionsPopover;
-use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, StrokeCells, VectorMode, VectorModeSelect};
+use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, VectorMode, VectorModeSelect};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked, clicked};
 use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -190,13 +190,22 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
 fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     // Photoshop's Pen lists Shape, Path and a greyed Pixels; the other pens keep theirs.
     let offered: &[(VectorMode, bool)] = if tool == Tool::Pen { &PEN_MODES } else { &OTHER_PEN_MODES };
+    // Photoshop's Freeform Pen stays in Path mode in an Indexed Color document (#12840). The
+    // mode is shared with the other pens, so one set to Shape elsewhere is reset here too. Only a
+    // change is written: every write moves the tool options' revision.
+    let path_only = tool == Tool::FreeformPen && indexed_document(app);
+    if path_only && app.ui.tool_options.vector_mode != VectorMode::Path {
+        app.ui.tool_options.vector_mode = VectorMode::Path;
+    }
     let mode_before = app.ui.tool_options.vector_mode;
     VectorModeSelect::new(bind_tracked!(app.ui.tool_options => vector_mode), offered).show(ui);
     // #12910 measured: in an Indexed Color document the Pen lists Shape and keeps the entry enabled,
     // but picking it leaves the tool in Path mode. Only a pick through this dropdown counts: a Shape
     // mode that arrived another way (a tool preset, `penMode`) is not measured and keeps today's
-    // behaviour, and the other pens keep theirs.
-    if tool == Tool::Pen && mode_before == VectorMode::Path && app.ui.tool_options.vector_mode == VectorMode::Shape && indexed_document(app) {
+    // behaviour, and the Curvature Pen keeps its.
+    if (path_only && app.ui.tool_options.vector_mode != VectorMode::Path)
+        || (tool == Tool::Pen && mode_before == VectorMode::Path && app.ui.tool_options.vector_mode == VectorMode::Shape && indexed_document(app))
+    {
         app.ui.tool_options.vector_mode = VectorMode::Path;
     }
     Divider::vertical().show(ui);
@@ -205,24 +214,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
         // their popups; a pick sets the tool defaults the next Pen shape is painted with.
         crate::shape_options::pen_paint_swatches(app, ui);
         let ppi = document_ppi(app);
-        let o = &app.ui.tool_options;
-        let look = fw::ShapeAppearance::new(Paint::None, Paint::None, f64::from(o.stroke_width)).stroke_style((&o.shape_stroke).into());
-        let out = StrokeCells::new(&look, ppi).corners(true).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
-        for event in &out.events {
-            match event.value() {
-                Some(fw::ShapeChange::StrokeWidth(w)) => app.ui.tool_options.stroke_width = *w as f32,
-                Some(fw::ShapeChange::StrokeStyle { style, width, .. }) => {
-                    app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from_style(style);
-                    if let Some(w) = width {
-                        app.ui.tool_options.stroke_width = *w as f32;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(alert) = out.out_of_range {
-            crate::option_cells::range_alert(app, ui, &alert);
-        }
+        crate::shape_options::pen_stroke_cells(app, ui, ppi);
         // W and H (#12907): 0 px with no shape and the live size of the shape being drawn. What
         // typing into them does was not measured, so it keeps today's behaviour — there was no
         // field and no effect: these fields apply no edit (the Shape tools have no size fields
@@ -251,9 +243,21 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     if tool == Tool::Pen {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
-        // PLAN: `PathOptionsOutput::pick_color` (key PATH_OPTIONS_COLOR_KEY) is answered by the owner of the colour picker dialog.
-        let _ = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
+        let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
             .show(ui, &mut open.path_options);
+        // The popover's opener is manual and the host owns `open`: the gear's click toggles it (#25230).
+        if clicked(&out.response) {
+            open.path_options = !open.path_options;
+            // The popover was drawn this frame with the old flag: draw it again with the new one.
+            ui.ctx().request_repaint();
+        }
+        // The colour swatch asks the host for its picker; OK stores the colour in the options the pen host reads.
+        if out.pick_color.is_some() {
+            let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
+            if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
+                crate::notices::error(app, message);
+            }
+        }
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");
@@ -295,22 +299,24 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     }
 }
 
-/// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, 0 px when
-/// there is none. The Pen and the Curvature Pen draw into `app.ui.pen`, measured with the crate's
-/// one finite-guarded path bounds helper (`photocraft_text::area::path_bounds`, anchors and
-/// handles): the measured shapes are straight (200 × 200 px), and what a handle beyond the anchors
-/// or a typed size does was not measured and changes nothing today. A Freeform Pen trace is not a
-/// path while the pointer is down: the tool keeps its live points in its own outline draft and fits
-/// them into a path only when the pass ends, so that tool's row measures the draft's points and
-/// falls back to `app.ui.pen` (the fitted path of a trace whose commit failed) once no trace is in
-/// progress.
+/// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, else the
+/// selected shape layer's (#26846), 0 px when there is neither. The Pen and the Curvature Pen draw
+/// into `app.ui.pen`, measured with the crate's one finite-guarded path bounds helper
+/// (`photocraft_text::area::path_bounds`, anchors and handles): the measured shapes are straight
+/// (200 × 200 px), and what a handle beyond the anchors or a typed size does was not measured and
+/// changes nothing today. A Freeform Pen trace is not a path while the pointer is down: the tool
+/// keeps its live points in its own outline draft and fits them into a path only when the pass
+/// ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
+/// path of a trace whose commit failed) once no trace is in progress.
 fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     if tool == Tool::FreeformPen
         && let Some(size) = freeform_trace_size(&app.canvas_tools.vector.freeform.draft)
     {
         return size;
     }
-    let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else { return (0.0, 0.0) };
+    let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else {
+        return crate::shape_options::selected_shape_size(&app.session).unwrap_or((0.0, 0.0));
+    };
     photocraft_text::area::path_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
 }
 

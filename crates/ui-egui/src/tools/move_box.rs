@@ -1,8 +1,8 @@
 //! Move tool marquee (#2844), as in Photoshop: with Auto-Select on (or ⌘ held with it off), a drag
 //! that starts where no layer would be picked (an empty, transparent spot, or the pasteboard
-//! outside the canvas) draws a box instead of moving anything. Releasing selects every layer whose
-//! content touches the box (`layer.selectInRect`; Auto-Select: Group selects their outermost
-//! groups), ⇧ adds them to the layers already selected. A click there selects nothing.
+//! outside the canvas) draws a box instead of moving anything. While it is dragged, every layer whose
+//! content touches the box now is selected (`layer.selectInRect`; Auto-Select: Group selects their
+//! outermost groups), ⇧ adds them to the layers already selected (#28543). A click there selects nothing.
 
 use serde_json::json;
 
@@ -11,11 +11,12 @@ use craft::imaging::ui::select::SelectWords;
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::Marquee;
 use craft::ui::contract::Show as _;
+use photocraft_doc::{DocId, LayerId};
 
 use crate::PhotocraftApp;
 
 /// The marquee being dragged, in document pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct LayerBox {
     start: [f64; 2],
     end: [f64; 2],
@@ -25,6 +26,17 @@ pub(crate) struct LayerBox {
     move_auto_select: bool,
     /// An empty plain marquee from a locked-only hit clears the selection.
     clear_on_empty: bool,
+    /// The layer selection the drag began with: what ⇧ adds to, and what a box that touches nothing leaves.
+    before: Option<LayersBefore>,
+}
+
+/// A document's layer selection at the press.
+#[derive(Clone, Debug)]
+struct LayersBefore {
+    doc: DocId,
+    selected: Vec<LayerId>,
+    active: Option<LayerId>,
+    anchor: Option<LayerId>,
 }
 
 /// Start the marquee at `p` after an empty or locked-only hit. With `move_auto_select`, the
@@ -32,7 +44,9 @@ pub(crate) struct LayerBox {
 /// locked-only press so an empty replacement marquee clears the selection.
 /// Temporary Move keeps ordinary lock filtering.
 pub(crate) fn begin(app: &mut PhotocraftApp, p: [f64; 2], add: bool, move_auto_select: bool, clear_on_empty: bool) {
-    app.layer_box = Some(LayerBox { start: p, end: p, add, move_auto_select, clear_on_empty });
+    let before =
+        app.session.active().map(|st| LayersBefore { doc: st.doc.id, selected: st.selection().to_vec(), active: st.active_layer, anchor: st.layer_anchor });
+    app.layer_box = Some(LayerBox { start: p, end: p, add, move_auto_select, clear_on_empty, before });
 }
 
 /// No visible layer has pixels at document point `p` (locked ones included).
@@ -40,12 +54,68 @@ pub(crate) fn empty_at(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "list": true})).is_ok_and(|v| v["layers"].as_array().is_some_and(Vec::is_empty))
 }
 
+/// [`empty_at`], or an empty spot of an artboard: the topmost layer with pixels at document point `p` (locked ones
+/// included) is a board, which is hit anywhere on it but never picked (#18150) and covers the layers below it.
+pub(crate) fn empty_or_board_at(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
+    let Ok(hits) = app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "list": true})) else { return false };
+    let Some(st) = app.session.active() else { return false };
+    let Some(hits) = hits["layers"].as_array() else { return false };
+    hits.first().is_none_or(|top| top["layer"].as_u64().and_then(|id| st.doc.layer(photocraft_doc::LayerId(id))).is_some_and(|l| l.artboard().is_some()))
+}
+
 /// The pointer moved to document point `p` while a marquee is dragged (unsnapped, unconstrained):
-/// true when a marquee is running.
+/// selects the layers the box touches now. True when a marquee is running.
 pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     let Some(b) = app.layer_box.as_mut() else { return false };
+    if b.end == p {
+        return true;
+    }
     b.end = p;
+    let b = b.clone();
+    // Only the box the drag ends with is a step of an action being recorded.
+    let steps = app.session.journal.len();
+    let _ = select(app, &b);
+    app.session.journal.truncate(steps);
     true
+}
+
+/// Selects the layers the box `b` touches, starting over from the layer selection at the press, so a box that
+/// shrank drops layers again. A box without an area touches none, and neither does one drawn in a document that is
+/// no longer the active one.
+fn select(app: &mut PhotocraftApp, b: &LayerBox) -> Result<(), String> {
+    let Some(before) = b.before.as_ref().filter(|before| app.session.active().is_some_and(|st| st.doc.id == before.doc)) else { return Ok(()) };
+    restore(app, before)?;
+    let (w, h) = (b.end[0] - b.start[0], b.end[1] - b.start[1]);
+    if w == 0.0 || h == 0.0 {
+        return Ok(());
+    }
+    let params = json!({
+        "x": b.start[0], "y": b.start[1], "width": w, "height": h,
+        "target": app.ui.tool_options.move_target, "mode": if b.add { "add" } else { "replace" },
+        "moveAutoSelect": b.move_auto_select, "clearOnEmpty": b.clear_on_empty,
+    });
+    app.run("layer.selectInRect", params).map(|_| ())
+}
+
+/// Puts the active document's layer selection back to `before`.
+fn restore(app: &mut PhotocraftApp, before: &LayersBefore) -> Result<(), String> {
+    let Some(st) = app.session.active() else { return Ok(()) };
+    if st.selection() == before.selected && st.active_layer == before.active && st.layer_anchor == before.anchor {
+        return Ok(());
+    }
+    // A layer deleted during the drag (an automation client can) is not selected again.
+    let live = |id: &LayerId| st.doc.layer(*id).is_some();
+    let selected: Vec<_> = before.selected.iter().copied().filter(live).collect();
+    let (active, anchor) = (before.active.filter(live), before.anchor.filter(live));
+    photocraft_engine::layer_multi_cmds::set_selection(&mut app.session, selected, active, anchor).map_err(|e| e.to_string())
+}
+
+/// Shows why the layers of the box could not be selected.
+fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
+    if let Err(e) = result {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
 }
 
 /// The button came up at document point `p`: selects the layers the box touches. True when a
@@ -53,44 +123,42 @@ pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
 pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2]) -> bool {
     let Some(b) = app.layer_box.take() else { return false };
     let b = LayerBox { end: p, ..b };
-    let (w, h) = (b.end[0] - b.start[0], b.end[1] - b.start[1]);
-    if w == 0.0 && h == 0.0 && !b.add {
-        // A click on the pasteboard clears the layer target; a drag from there still
-        // uses the marquee, and a click on transparent pixels inside the canvas does not.
+    let selected = select(app, &b);
+    report(app, selected);
+    if b.start == b.end && !b.add {
+        // A pasteboard click clears the layer target. With Auto-Select the same goes for
+        // empty canvas between artboards. Wait for release so a drag still uses the marquee.
         if let Some(st) = app.session.active() {
-            let rect = st.doc.bounds();
-            let outside =
-                b.start[0] < f64::from(rect.x0) || b.start[1] < f64::from(rect.y0) || b.start[0] >= f64::from(rect.x1) || b.start[1] >= f64::from(rect.y1);
-            if outside {
+            let outside = |rect: photocraft_geom::Rect| {
+                b.start[0] < f64::from(rect.x0) || b.start[1] < f64::from(rect.y0) || b.start[0] >= f64::from(rect.x1) || b.start[1] >= f64::from(rect.y1)
+            };
+            let between_boards = b.move_auto_select
+                && app.ui.tool_options.move_auto_select
+                && !b.clear_on_empty
+                && st.doc.has_artboards()
+                && st.doc.layers.iter().filter_map(|layer| layer.artboard()).all(|board| outside(board.rect));
+            if outside(st.doc.bounds()) || between_boards {
                 let _ = app.run("select.deselectLayers", json!({}));
             }
         }
     }
-    if w == 0.0 || h == 0.0 {
-        return true;
-    }
-    let target = app.ui.tool_options.move_target.clone();
-    let mode = if b.add { "add" } else { "replace" };
-    let p = json!({
-        "x": b.start[0], "y": b.start[1], "width": w, "height": h, "target": target, "mode": mode,
-        "moveAutoSelect": b.move_auto_select, "clearOnEmpty": b.clear_on_empty,
-    });
-    if let Err(e) = app.run("layer.selectInRect", p) {
-        app.ui.status = e;
-        app.ui.status_error = true;
-    }
     true
 }
 
-/// The drag ends without selecting anything.
+/// The drag ends (Escape): the layers the box touched last stay selected, as measured in the reference
+/// application (#28543).
 pub(crate) fn cancel(app: &mut PhotocraftApp) {
-    app.layer_box = None;
+    let Some(b) = app.layer_box.take() else { return };
+    if b.start != b.end {
+        let selected = select(app, &b);
+        report(app, selected);
+    }
 }
 
 /// The marquee's W and H beside the pointer while it is dragged, in the selection marquee's words and units
 /// (Show Transformation Values hides it, as it hides the drag readout).
 pub(crate) fn readout(app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
-    let Some(b) = app.layer_box else { return };
+    let Some(b) = app.layer_box.as_ref() else { return };
     let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
     let (words, units) = (cx.words::<SelectWords>(), cx.units());
     cx.readout(vec![(words.width.clone(), units.pixels(rect.width())), (words.height.clone(), units.pixels(rect.height()))]);
@@ -98,7 +166,7 @@ pub(crate) fn readout(app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
 
 /// The marquee being dragged, over the canvas `canvas`.
 pub(crate) fn show(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
-    let Some(b) = app.layer_box else { return };
+    let Some(b) = app.layer_box.as_ref() else { return };
     let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
     Marquee::rect(tl!("Layer marquee"), rect).show_at(ui, canvas);
 }
@@ -227,3 +295,7 @@ mod tests {
 #[cfg(test)]
 #[path = "move_marquee_readout_tests.rs"]
 mod move_marquee_readout_tests;
+
+#[cfg(test)]
+#[path = "move_marquee_live_tests.rs"]
+mod move_marquee_live_tests;

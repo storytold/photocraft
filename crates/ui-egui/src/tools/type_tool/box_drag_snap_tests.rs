@@ -269,24 +269,60 @@ fn assert_fractional_box_drags(h: &mut Harness<'static, Box<PhotocraftApp>>, hos
 }
 
 #[test]
-fn ctrl_is_latched_at_press_and_vertical_type_and_snap_off_keep_their_raw_box() {
-    let ctrl = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
-    for (tool, enabled, press, later, expected) in [
-        (Tool::Type, true, ctrl, Modifiers::NONE, [22.0, 30.0, 123.0, 110.0]),
-        (Tool::Type, true, Modifiers::NONE, ctrl, [22.0, 30.0, 128.0, 114.0]),
-        (Tool::Type, false, Modifiers::NONE, Modifiers::NONE, [22.0, 30.0, 123.0, 110.0]),
-        (Tool::VerticalType, true, Modifiers::NONE, Modifiers::NONE, [22.0, 30.0, 123.0, 110.0]),
-    ] {
-        let mut app = app(tool);
+fn ctrl_during_drag_and_vertical_type_and_snap_off_keep_their_raw_box() {
+    use craft::host::target::Os;
+    use craft::ui::testing::windows::set_os;
+
+    // Control suspends snapping live while dragging on every platform (on macOS a Control press is
+    // a secondary click, and on Windows/Linux Ctrl at press is the Move stand-in once no text
+    // session is open).
+    for (os, ctrl) in [(Os::Mac, Modifiers::CTRL), (Os::Linux, Modifiers::COMMAND), (Os::Windows, Modifiers::COMMAND)] {
+        let mut app = app(Tool::Type);
+        set_os(app.ctx(), os);
         guide(&mut app, "vertical", 150.0);
         guide(&mut app, "horizontal", 144.0);
-        app.ui.extras.snap = enabled;
-        down(&mut app, [22.0, 30.0], press);
-        let lines = moved(&mut app, [145.0, 140.0], later);
-        assert_eq!(has_line(&lines, Axis::Y, 150.0), enabled && tool == Tool::Type && press != ctrl, "{tool:?}, {press:?}: {lines:?}");
-        up(&mut app, [145.0, 140.0], later);
-        assert_eq!(box_geometry(&app), expected, "{tool:?}, {press:?}");
+        down(&mut app, [22.0, 30.0], Modifiers::NONE);
+        let lines = moved(&mut app, [145.0, 140.0], ctrl);
+        assert!(lines.is_empty(), "{os:?}: holding Control during the drag suspends snapping: {lines:?}");
+        assert_preview(&mut app, [22.0, 30.0], [145.0, 140.0]);
+        up(&mut app, [145.0, 140.0], ctrl);
+        assert_eq!(box_geometry(&app), [22.0, 30.0, 123.0, 110.0], "{os:?}: raw box while Control is held");
+
+        // Releasing Control before mouse-up resumes snapping live.
+        let mut resume = app_with_guides(Tool::Type, true);
+        set_os(resume.ctx(), os);
+        down(&mut resume, [22.0, 30.0], Modifiers::NONE);
+        assert!(moved(&mut resume, [145.0, 140.0], ctrl).is_empty(), "{os:?}: Control suppresses guides");
+        let lines = moved(&mut resume, [145.0, 140.0], Modifiers::NONE);
+        assert!(has_line(&lines, Axis::Y, 150.0) && has_line(&lines, Axis::X, 144.0), "{os:?}: releasing Control restores guides: {lines:?}");
+        up(&mut resume, [145.0, 140.0], Modifiers::NONE);
+        assert_eq!(box_geometry(&resume), [22.0, 30.0, 128.0, 114.0], "{os:?}: snapped box after releasing Control");
+
+        // Holding Cmd/Ctrl at press with no text edit open hands off to the Move stand-in, not a new text box.
+        let mut stand_in = app_with_guides(Tool::Type, true);
+        set_os(stand_in.ctx(), os);
+        down(&mut stand_in, [22.0, 30.0], Modifiers::COMMAND);
+        let _ = moved(&mut stand_in, [145.0, 140.0], Modifiers::COMMAND);
+        up(&mut stand_in, [145.0, 140.0], Modifiers::COMMAND);
+        assert!(stand_in.ui.text_edit.is_none(), "{os:?}: Cmd/Ctrl press does not open a new text box");
     }
+
+    for (tool, enabled) in [(Tool::Type, false), (Tool::VerticalType, true)] {
+        let mut app = app_with_guides(tool, enabled);
+        down(&mut app, [22.0, 30.0], Modifiers::NONE);
+        let lines = moved(&mut app, [145.0, 140.0], Modifiers::NONE);
+        assert!(lines.is_empty(), "{tool:?}, snap={enabled}: {lines:?}");
+        up(&mut app, [145.0, 140.0], Modifiers::NONE);
+        assert_eq!(box_geometry(&app), [22.0, 30.0, 123.0, 110.0], "{tool:?}, snap={enabled}");
+    }
+}
+
+fn app_with_guides(tool: Tool, enabled: bool) -> Box<PhotocraftApp> {
+    let mut app = app(tool);
+    guide(&mut app, "vertical", 150.0);
+    guide(&mut app, "horizontal", 144.0);
+    app.ui.extras.snap = enabled;
+    app
 }
 
 #[test]

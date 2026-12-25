@@ -52,10 +52,14 @@ fn set_mode(h: &mut AppHarness, mode: ScreenMode) {
     h.run_steps(3);
 }
 
-/// The titles of the floating windows drawn this pass: each window, a group on the fallback layer, is named
-/// "<document> — window <id>".
+/// The titles of the floating windows drawn this pass: each window, a group on the fallback layer, is named after
+/// its title bar, "<document> @ <zoom>% (<mode>)". A canvas holds a group of the same name, which is no window.
 fn windows_shown(h: &AppHarness) -> Vec<String> {
-    h.query_all_by_role(egui::accesskit::Role::Group).filter_map(|n| n.accesskit_node().label()).filter(|label| label.contains("— window")).collect()
+    h.query_all_by_role(egui::accesskit::Role::Group)
+        .filter(|n| n.parent().is_none_or(|parent| parent.accesskit_node().role() != egui::accesskit::Role::Canvas))
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|label| label.contains(" @ "))
+        .collect()
 }
 
 fn index_of(app: &PhotocraftApp, name: &str) -> usize {

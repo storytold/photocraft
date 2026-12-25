@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -150,6 +151,18 @@ class TestLinuxSkip(unittest.TestCase):
 
     def test_documentation_only_skips_everything_but_gpu(self):
         self.assertEqual(self.skipped('docs/a.md'), ['photocraft', 'photocraft-compose', 'photocraft-raster', 'photocraft-ui-egui'])
+
+
+class WindowsWorkflowSelection(unittest.TestCase):
+    def test_windows_xwin_gate_only_change_selects_full_windows_gate(self):
+        legs_spec = importlib.util.spec_from_file_location('pr_legs', Path(__file__).with_name('ci-select-pr-legs.py'))
+        pr_legs = importlib.util.module_from_spec(legs_spec)
+        legs_spec.loader.exec_module(pr_legs)
+        changed = ['.github/workflows/windows-xwin-gate.yml']
+        self.assertRegex(changed[0], pr_legs.WINDOWS)
+        self.assertTrue(pr_legs.select_legs(changed, [])['windows'])
+        self.assertTrue(needs(*changed))
+        self.assertEqual(select.neutral_to_skip(changed, NeutralSelection.PACKAGES, ROOT), [])
 
 
 class RuntimeReads(unittest.TestCase):

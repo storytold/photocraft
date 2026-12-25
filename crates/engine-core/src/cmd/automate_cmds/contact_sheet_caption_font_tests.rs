@@ -6,7 +6,7 @@ use photocraft_doc::TextLayer;
 
 /// Runs Contact Sheet II on `dir` (one 300 x 200 px, 72 ppi, 2 x 2 sheet, layers kept) with `extra`.
 fn sheet(dir: &str, extra: Value) -> Result<Vec<TextLayer>> {
-    let mut p = json!({"input": dir, "units": "pixels", "width": 300, "height": 200, "resolution": 72, "columns": 2, "rows": 2});
+    let mut p = json!({"input": dir, "units": "pixels", "width": 300, "height": 200, "resolution": 72, "columns": 2, "rows": 2, "flatten": false});
     if let (Some(p), Value::Object(extra)) = (p.as_object_mut(), extra) {
         p.extend(extra);
     }

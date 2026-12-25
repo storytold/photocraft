@@ -1,11 +1,15 @@
 //! Layer › Smart Objects › Convert to Layers: unpacks a smart object's contents back into layers
-//! at its placement, as Photoshop does. Several layers land in a group named after the smart
-//! object, which carries its opacity, blend mode, masks and style; a single layer replaces the
+//! at its placement, as Photoshop does. Several layers land in a group named "<name> - Smart Object
+//! Group", which carries its opacity, blend mode, masks and style; a single layer replaces the
 //! smart object directly when those fold into it without changing the look. Smart filters are
 //! discarded (the result reports how many) unless `retainFilters` asks to keep them, as the
 //! reference application's Yes does (#18469): then the one unpacked layer takes the filtered
 //! pixels, as Rasterize makes them, so the composite stays the same. Contents of several layers
 //! drop the filters even then, as the reference does.
+//!
+//! On a scaled, rotated, skewed or distorted smart object the desktop app first asks whether to
+//! retain the transforms (#18468); `retainTransforms: false` unpacks the contents at their own
+//! size, unrotated, centred where the object sits. Without the parameter the transform is kept.
 
 use crate::color_cmds::ColorExt;
 use std::sync::Arc;
@@ -17,7 +21,7 @@ use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Me
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, other, placement, shift_layer, smart};
+use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, lock_all, other, placement, shift_layer, smart};
 use crate::commands::layer_param;
 use crate::{EngineError, Result, Session};
 
@@ -69,6 +73,7 @@ fn embed_nested(meta: &Metadata, l: &mut Layer) {
     if let Some(f) = found {
         if let LayerContent::Smart(sm) = &mut l.content {
             sm.source = SmartSource::Embedded { file_name: f.file_name, bytes: Arc::new(f.bytes) };
+            sm.source_size = None;
         }
         detach_psd(l);
     }
@@ -77,13 +82,54 @@ fn embed_nested(meta: &Metadata, l: &mut Layer) {
     }
 }
 
+fn warped(sm: &SmartObject) -> bool {
+    sm.warp.as_ref().is_some_and(|w| !w.is_identity())
+}
+
+/// Whether the placement does more than move the contents: scaled, rotated, skewed, Distort or
+/// Perspective.
+fn transformed(sm: &SmartObject) -> bool {
+    let [a, b, c, d, ..] = sm.transform.m;
+    sm.perspective.is_some() || [a - 1.0, b, c, d - 1.0].iter().any(|v| v.abs() >= 1e-9)
+}
+
+/// Whether Convert to Layers on `layer` asks to retain the transforms: a smart object that is
+/// scaled, rotated, skewed or distorted. One that is only moved converts without asking; a warped
+/// one, or one whose contents can't be read (a missing linked file), is refused before any question.
+pub fn asks_to_retain_transforms(doc: &Document, layer: &Layer) -> bool {
+    matches!(&layer.content, LayerContent::Smart(sm)
+        if !warped(sm) && transformed(sm) && super::source_bytes(&doc.metadata, &sm.source).is_some())
+}
+
 /// Moves unpacked layers from source pixels to where the smart object placed them: an exact
 /// shift for whole-pixel moves, else its transform (type, shapes and nested smart objects stay
 /// live; Distort and Perspective need them rasterized, as Free Transform does). Pixels repeat the
-/// contents' `canvas` edge when shrunk, as the smart object's own render does (#16932).
-fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], canvas: Rect) -> Result<()> {
-    if sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
+/// contents' `canvas` edge when shrunk, as the smart object's own render does (#16932). Without
+/// `retain`, a transformed object's contents keep their own size and only move, by whole pixels, so
+/// the centre of their `canvas` lands on the average of the placement's four corners, as Reset
+/// Transform centres it.
+fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], canvas: Rect, retain: bool) -> Result<()> {
+    if warped(sm) {
         return Err(other("a warped smart object can't be converted to layers; rasterize it instead (Layer › Smart Objects › Rasterize)"));
+    }
+    if !retain && transformed(sm) {
+        // The canvas of the contents just loaded, not a fresh read of the source: a linked file
+        // replaced meanwhile can't centre these layers by another file's size.
+        let [x0, y0, x1, y1] = [f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1)];
+        let h = placement(sm);
+        let (mut sx, mut sy) = (0.0, 0.0);
+        for (u, v) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+            let (px, py) = h.apply(u, v);
+            sx += px;
+            sy += py;
+        }
+        let (dx, dy) = ((sx / 4.0 - (x0 + x1) / 2.0).round(), (sy / 4.0 - (y0 + y1) / 2.0).round());
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(other("the smart object's placement is not a usable transform"));
+        }
+        // Saturating casts: a placement that far out moves the layers off any canvas either way.
+        layers.iter_mut().for_each(|l| shift_layer(l, dx as i32, dy as i32));
+        return Ok(());
     }
     let [a, b, c, d, e, f] = sm.transform.m;
     let whole = |v: f64| (v - v.round()).abs() < 1e-9;
@@ -145,26 +191,59 @@ fn released(l: &mut Layer, f: impl FnOnce(&mut Layer) -> Result<()>) -> Result<(
 }
 
 /// Whether the smart layer's own properties fold into its one unpacked layer `c` without
-/// changing the look: nothing on the smart layer acts on `c`'s composite (masks, style, fill
-/// opacity, Blend If, channel exclusions), and `c` blends normally and doesn't look at what's
-/// beneath it (alone in the smart object, it lands on transparency; a knockout there stops at
-/// the smart object's bottom instead of punching through to the Background, #9753).
+/// changing the look: `c` blends normally and doesn't look at what's beneath it (alone in the
+/// smart object, it lands on transparency; a knockout there stops at the smart object's bottom
+/// instead of punching through to the Background, #9753), and nothing on the smart layer acts on
+/// `c`'s composite in a way `c` can't carry (Blend If, channel exclusions). The smart layer's
+/// masks, style and fill opacity move onto `c` when `c` is a pixel layer with none of its own
+/// (#18467, measured in the reference application); other contents keep their group.
 fn foldable(so: &Layer, c: &Layer) -> bool {
-    so.mask.is_none()
-        && so.vector_mask.is_none()
-        && (!so.effects.enabled || so.effects.items.is_empty())
-        && so.fill_opacity >= 1.0
-        && so.blend_if.is_default()
+    let carries = so.mask.is_some() || so.vector_mask.is_some() || has_style(so) || so.fill_opacity < 1.0;
+    so.blend_if.is_default()
         && so.excluded_channels == 0
         && !c.clipped
-        && matches!(c.blend, BlendMode::Normal | BlendMode::PassThrough)
+        // Normal/PassThrough fold under the smart layer's blend; matching blend (#18463 keeps the
+        // source blend on the contents) folds the same way since assigning `so.blend` is a no-op.
+        && (matches!(c.blend, BlendMode::Normal | BlendMode::PassThrough) || folds_matching_blend(so, c))
         && c.blend_if.is_default()
         && c.excluded_channels == 0
         && c.advanced.knockout == Knockout::None
+        && (!carries || takes_smart_properties(so, c))
+}
+
+fn has_style(l: &Layer) -> bool {
+    l.effects.enabled && !l.effects.items.is_empty()
+}
+
+/// `c` can hold the smart layer's masks, style and fill opacity with the same look: a pixel layer
+/// without masks or a style of its own. A style reads the smart object's composite, so `c` must
+/// then be at full opacity and fill, as that composite is `c` itself.
+fn takes_smart_properties(so: &Layer, c: &Layer) -> bool {
+    matches!(c.content, LayerContent::Raster(_))
+        && c.mask.is_none()
+        && c.vector_mask.is_none()
+        && c.effects.items.is_empty()
+        && (!has_style(so) || (c.opacity >= 1.0 && c.fill_opacity >= 1.0))
+}
+
+/// A contents layer `c` whose blend matches smart layer `so`'s folds only where one blend of the
+/// two is the same as both: not with effects (inside the smart object they land on transparency,
+/// folded they would blend with the layers beneath under their own modes), not below 100 % fill
+/// (a special fill blend then mixes inside the contents only), not with either layer's advanced
+/// blending (the folded layer keeps `c`'s, so `so`'s knockout or clipped-layer blending would be
+/// lost), and not for Dissolve, whose two coverage tests are not one at the product opacity.
+fn folds_matching_blend(so: &Layer, c: &Layer) -> bool {
+    c.blend == so.blend
+        && c.blend != BlendMode::Dissolve
+        && (!c.effects.enabled || c.effects.items.is_empty())
+        && c.fill_opacity >= 1.0
+        && c.advanced.is_default()
+        && so.advanced.is_default()
 }
 
 /// What replaces smart layer `so`: its one unpacked layer with `so`'s properties folded in, or a
-/// group named after it that carries them (isolated like the smart object, never pass-through).
+/// group named "<name> - Smart Object Group" that carries them (isolated like the smart object,
+/// never pass-through), as the reference application names it (#18467).
 fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
     let blend = if so.blend == BlendMode::PassThrough { BlendMode::Normal } else { so.blend };
     if let [c] = layers.as_slice()
@@ -174,16 +253,27 @@ fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
         l.name = so.name.clone();
         l.visible &= so.visible;
         l.opacity *= so.opacity;
+        l.fill_opacity *= so.fill_opacity;
         l.blend = blend;
         l.clipped = so.clipped;
         l.locks = so.locks;
         l.label = so.label;
         l.link_group = so.link_group;
+        if so.mask.is_some() {
+            l.mask = so.mask.clone();
+        }
+        if so.vector_mask.is_some() {
+            l.vector_mask = so.vector_mask.clone();
+        }
+        if !so.effects.items.is_empty() && l.effects.items.is_empty() {
+            l.effects = so.effects.clone();
+        }
         return l;
     }
     let mut g = so.clone();
     g.id = LayerId::fresh();
     g.psd_id = None;
+    g.name = format!("{} - Smart Object Group", so.name);
     g.blend = blend;
     g.content = LayerContent::Group(Group { children: layers, expanded: true, artboard: None, frame_stroke: None });
     detach_psd(&mut g);
@@ -243,24 +333,30 @@ fn retain_filters(p: &Value) -> Result<bool> {
     }
 }
 
+/// The smart objects Convert to Layers unpacks: `layer`, else every selected smart object, else
+/// the active layer.
+pub(super) fn convert_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    if p.get("layer").is_some_and(|v| !v.is_null()) {
+        return Ok(vec![layer_param(s, p)?]);
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let selected = st.selected_layers();
+    let smart_ids: Vec<LayerId> =
+        st.doc.walk().into_iter().filter(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).collect();
+    if smart_ids.is_empty() { Ok(vec![layer_param(s, p)?]) } else { Ok(smart_ids) }
+}
+
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
-    let explicit = p.get("layer").is_some_and(|v| !v.is_null());
     let retain = retain_filters(p)?;
-    let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
-    let ids = if explicit {
-        vec![layer_param(s, p)?]
-    } else {
-        let st = s.active().ok_or(EngineError::NoDocument)?;
-        let selected = st.selected_layers();
-        let smart_ids: Vec<LayerId> = st
-            .doc
-            .walk()
-            .into_iter()
-            .filter(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_)))
-            .map(|(_, _, l)| l.id)
-            .collect();
-        if smart_ids.is_empty() { vec![layer_param(s, p)?] } else { smart_ids }
+    let retain_transforms = match p.get("retainTransforms") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| bad("layer.smartObjects.convertToLayers", "`retainTransforms` must be true or false"))?,
     };
+    let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
+    let ids = convert_targets(s, p)?;
+    // Refused before anything changes: a smart object under Lock All keeps its contents
+    // and its smart filters, as in the reference application (#18460).
+    lock_all(s, &ids)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
     let mut unpacked_layers = Vec::with_capacity(ids.len());
@@ -294,7 +390,7 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
                         patterns.push(pattern);
                     }
                 }
-                place(s, doc, sm, &mut layers, canvas)?;
+                place(s, doc, sm, &mut layers, canvas, retain_transforms)?;
                 discarded += sm.smart_filters.len();
                 remap_link_groups(&mut layers, &mut used_groups)?;
                 unpacked(so, layers)
@@ -364,3 +460,11 @@ mod convert_to_layers_multi_tests;
 #[cfg(test)]
 #[path = "convert_to_layers_filters_tests.rs"]
 mod convert_to_layers_filters_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_transforms_tests.rs"]
+mod convert_to_layers_transforms_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_group_name_tests.rs"]
+mod convert_to_layers_group_name_tests;

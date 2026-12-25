@@ -27,12 +27,14 @@ impl Session {
         &self.docs
     }
 
-    /// IDs of the documents still open, in the order they opened. Moving tabs does not change this order.
+    /// IDs of the documents still open, in the order they opened. A member of a set opened together, or a
+    /// replacement for another document, takes its place through [`Self::move_in_opening_order`]. Moving tabs does
+    /// not change this order.
     pub fn document_opening_order(&self) -> &[photocraft_doc::DocId] {
         &self.open_document_order
     }
 
-    /// Changes whenever a document is opened, closed, renamed or moved to another position.
+    /// Changes whenever a document is opened, closed, renamed or moved to another position, in the tabs or in the opening order.
     pub fn documents_generation(&self) -> u64 {
         self.documents_generation
     }
@@ -59,6 +61,12 @@ impl Session {
     /// The open document with this id as the session tracks it, active or not.
     pub fn tracked(&self, id: photocraft_doc::DocId) -> Option<&craft_tracked::Tracked<DocState>> {
         self.docs.iter().find(|d| d.doc.id == id)
+    }
+
+    /// The admission serial of the open document `id`: differs between two documents that had the
+    /// same ID one after the other. `None` when no open document has it.
+    pub fn document_serial(&self, id: photocraft_doc::DocId) -> Option<u64> {
+        self.open_serials.get(&id).copied()
     }
 
     /// The native save cache of the open document `id`, which its save workers share.
@@ -201,6 +209,17 @@ impl Session {
         Some(to)
     }
 
+    /// Move the open document `id` to position `to` (clamped to the last) of the opening order, for a document whose
+    /// place is known better than by when its load finished: a file of a set opened together, or a replacement for
+    /// another document. Tabs stay where they are, as [`Self::move_document`] leaves this order alone.
+    pub fn move_in_opening_order(&mut self, id: photocraft_doc::DocId, to: usize) {
+        let Some(from) = self.open_document_order.iter().position(|&open| open == id) else { return };
+        // The Window menu numbers the documents in this order.
+        if move_item(&mut self.open_document_order, from, to).is_some_and(|to| to != from) {
+            self.documents_generation = self.documents_generation.wrapping_add(1);
+        }
+    }
+
     /// Resolve a Photoshop action's offset in opening order, returning its current tab index.
     /// Tab dragging changes `docs`, but must not change which document an imported action edits.
     /// Offsets wrap at either end; native zero keeps the active document.
@@ -258,10 +277,14 @@ impl Session {
             st.open_snapshot = None;
         }
         self.pcraft_caches.insert(st.doc.id, Default::default());
+        self.last_open_serial += 1;
+        self.open_serials.insert(st.doc.id, self.last_open_serial);
         self.docs.push(craft_tracked::Tracked::new(st));
         self.documents_generation = self.documents_generation.wrapping_add(1);
         let i = self.docs.len() - 1;
         self.active = Some(i);
+        // Its linked files that changed while it was closed make their layers out of date (#18180).
+        crate::link_watch::note_opened(self, i);
         self.note_active_change();
         // A new document opens outside Quick Mask (#17490).
         self.sync_tools_quick_mask();
@@ -341,10 +364,14 @@ impl Session {
             if self.link_missing.iter().any(|(d, _)| *d == id.0) {
                 self.link_missing.retain(|(d, _)| *d != id.0);
             }
+            if self.link_out_of_date.iter().any(|(d, _)| *d == id.0) {
+                self.link_out_of_date.retain(|(d, _)| *d != id.0);
+            }
             self.link_scan = None;
         }
         let d = self.docs.remove(index).into_inner();
         self.pcraft_caches.remove(&d.doc.id);
+        self.open_serials.remove(&d.doc.id);
         self.documents_generation = self.documents_generation.wrapping_add(1);
         self.open_document_order.retain(|&id| id != d.doc.id);
         self.active = if self.docs.is_empty() {

@@ -45,7 +45,7 @@ fn choose(h: &mut Harness<'_, Box<PhotocraftApp>>, key: &str) {
 
 /// The Shortcuts For dropdown's entries, in the order it lists them.
 fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
-    if let Some(node) = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")) {
+    if let Some(node) = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Shortcuts For")) {
         node.click();
     } else {
         panic!("the dialog shows the Shortcuts For dropdown");
@@ -55,20 +55,18 @@ fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
 }
 
 /// The categories in the order the dialog lists them, and the dropdown's own AccessKit value reads
-/// the category in use. Panel Menus and Taskspaces are declared, but the dialog leaves an empty
-/// category out of the dropdown, and PhotoCraft has no rows for them yet (#14447 and the taskspace
-/// rows of #14315), so today's list is the two that hold rows.
+/// the category in use. Panel Menus has no rows yet (#25169) and stays in the dropdown all the same, so it does not
+/// change shape as they arrive.
 #[test]
 fn the_shortcuts_for_dropdown_lists_the_categories_in_order() {
     let mut h = harness();
     open(&mut h);
-    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")).expect("the Shortcuts For dropdown");
+    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Shortcuts For")).expect("the Shortcuts For dropdown");
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("Application Menus"), "the combo box names the category in use");
-    assert_eq!(dropdown(&mut h), ["Application Menus", "Tools"]);
+    assert_eq!(dropdown(&mut h), ["Application Menus", "Panel Menus", "Tools", "Taskspaces"]);
     choose(&mut h, TOOL_AREA);
-    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")).expect("the Shortcuts For dropdown");
+    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Shortcuts For")).expect("the Shortcuts For dropdown");
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("Tools"), "the combo box follows the choice");
-    // The four categories the app declares, in the order they are listed once they hold rows.
     assert_eq!(shortcuts_for().iter().map(|area| area.label).collect::<Vec<_>>(), ["Application Menus", "Panel Menus", "Tools", "Taskspaces"]);
 }
 
@@ -78,6 +76,9 @@ fn the_dialog_opens_on_application_menus() {
     let mut h = harness();
     open(&mut h);
     assert_eq!(area(h.state()), MENU_AREA);
+    // The menus open closed (#25167): File shows its commands once opened.
+    h.query_all(by().role(Role::Heading)).find(|n| label(n) == "File").expect("the File menu row").click();
+    h.run_steps(3);
     let shown = rows(&mut h);
     assert!(shown.iter().any(|row| row == "Close"), "the menu commands are listed: {shown:?}");
     assert!(!shown.iter().any(|row| row.starts_with("Move Tool")), "the tool rows wait for their own category: {shown:?}");
@@ -147,7 +148,7 @@ fn every_row_of_the_catalog_has_exactly_one_category() {
 
 /// A panel toggle and a workspace-opening command stay under Application Menus, where their menus
 /// list them. Panel Menus holds the panels' own flyout commands and Taskspaces the keys used inside
-/// a workspace; PhotoCraft has neither yet, so only the tool rail leaves Application Menus.
+/// a workspace (#25170), not the commands that open one.
 #[test]
 fn panel_toggles_and_workspace_openers_stay_under_application_menus() {
     let mut h = harness();
@@ -158,15 +159,15 @@ fn panel_toggles_and_workspace_openers_stay_under_application_menus() {
     assert_eq!(of("type.panels.character"), MENU_AREA, "Type > Panels > Character Panel keeps its menu place");
     assert_eq!(of("select.selectAndMask"), MENU_AREA, "Select > Select and Mask… keeps its menu place");
     assert_eq!(of("edit.contentAwareFill"), MENU_AREA, "Edit > Content-Aware Fill… keeps its menu place");
-    // Only the tool rail leaves Application Menus for now.
+    // The tool rail leaves Application Menus.
     assert_eq!(of("tools.select.pencil"), TOOL_AREA);
     let areas = shortcuts_for();
     let holds = |id: &str, command: &str| {
         let row = rows.iter().find(|row| row.command.id == command).expect(command);
         areas.iter().find(|area| area.id == id).is_some_and(|area| (area.rows)(row))
     };
-    assert!(!holds(PANEL_AREA, "window.panel.actions"), "Panel Menus waits for the flyout rows (#14447)");
-    assert!(!holds(TASKSPACES_AREA, "select.selectAndMask"), "Taskspaces waits for the keys used inside a workspace");
+    assert!(!holds(PANEL_AREA, "window.panel.actions"), "Panel Menus waits for the flyout rows (#25169)");
+    assert!(!holds(TASKSPACES_AREA, "select.selectAndMask"), "the command that opens a workspace is not one of its keys");
 }
 
 /// The category the dialog last showed is the one it opens on, including after Cancel.
@@ -211,4 +212,35 @@ fn a_key_assigned_in_the_tools_category_lands_on_that_command() {
     assert_eq!(h.state().session.prefs().shortcuts.get("tools.select.pencil").map(String::as_str), Some("F8"), "the key reached the tool");
     open(&mut h);
     assert_eq!(area(h.state()), TOOL_AREA, "the category stays after OK");
+}
+
+/// The command column's header and the search field's placeholder name the category in use, and
+/// change with it: "Application Menu Command" and "Search in Application Menus" on opening, "Tool
+/// Panel Command" and "Search in Tools" once Tools is chosen.
+#[test]
+fn the_column_header_and_search_placeholder_follow_the_category() {
+    let mut h = harness();
+    open(&mut h);
+    let headers = |h: &mut Harness<'_, Box<PhotocraftApp>>| -> Vec<String> {
+        h.run_steps(2);
+        h.query_all_by_role(Role::ColumnHeader).map(|n| label(&n)).collect()
+    };
+    let placeholders = |h: &mut Harness<'_, Box<PhotocraftApp>>| -> Vec<String> {
+        h.query_all(by().role(Role::SearchInput))
+            .chain(h.query_all(by().role(Role::TextInput)))
+            .filter_map(|n| n.accesskit_node().placeholder().map(str::to_owned))
+            .collect()
+    };
+    let shown = headers(&mut h);
+    assert!(shown.iter().any(|c| c == "Application Menu Command"), "the menu category names the column: {shown:?}");
+    assert!(!shown.iter().any(|c| c == "Command"), "in place of the framework's word: {shown:?}");
+    assert!(placeholders(&mut h).iter().any(|p| p == "Search in Application Menus"), "the search says where it looks");
+
+    choose(&mut h, TOOL_AREA);
+    let shown = headers(&mut h);
+    assert!(shown.iter().any(|c| c == "Tool Panel Command"), "the column follows the category: {shown:?}");
+    assert!(!shown.iter().any(|c| c == "Application Menu Command"), "the old header is gone: {shown:?}");
+    let hints = placeholders(&mut h);
+    assert!(hints.iter().any(|p| p == "Search in Tools"), "and so does the search: {hints:?}");
+    assert!(!hints.iter().any(|p| p == "Search in Application Menus"), "the old placeholder is gone: {hints:?}");
 }

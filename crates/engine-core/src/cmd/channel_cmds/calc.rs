@@ -1,10 +1,10 @@
 use photocraft_color::SampleType;
 
-use super::manage::gray_document;
+use super::manage::multichannel_document;
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane, tone};
 use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source, source_spec};
-use super::targeting::{Target, is_channel_target, is_spot_target, target_of, target_surface};
-use super::view::{keep_view_for_undo, view_before_step};
+use super::targeting::{Target, is_channel_target, is_spot_target, target, target_of, target_surface};
+use super::view::{ChannelTarget, keep_view_for_undo, view_before_step};
 use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
 use photocraft_color::blend::blend_rgb;
 
@@ -211,6 +211,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
         "newChannel" => {
             let before = view_before_step(s);
             let i = s.edit("Calculations", |doc, _| {
+                super::limit::admit_channel(doc)?;
                 let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
                 let area = doc.bounds();
                 let fmt = channel_format(doc);
@@ -219,12 +220,25 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
             })?;
             // Undo targets and shows what was before, as after New Channel (#14683).
             keep_view_for_undo(s, before);
+            // The new channel is targeted like New Channel does, and shown on its own: unlike New
+            // Channel, a layer mask shown on the canvas goes away too.
+            target(s, ChannelTarget::Alpha(i));
+            if let Some(st) = s.active_mut() {
+                st.channel_view.layer_mask = None;
+            }
             Ok(json!({ "channel": i }))
         }
         "newDocument" => {
+            // As the reference application (#14515): a Multichannel "Untitled-N" holding the
+            // result as "Alpha 1", whose first history state is "Calculations".
             let like = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-            let d = gray_document(name.as_deref().unwrap_or("Untitled"), &like, &out);
+            let name =
+                name.unwrap_or_else(|| crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n)));
+            let d = multichannel_document(&name, &like, &out);
             let i = s.add_document(d, None);
+            if let Some(st) = s.active_mut() {
+                st.history.set_current_label("Calculations");
+            }
             Ok(json!({ "document": i }))
         }
         "selection" => {
