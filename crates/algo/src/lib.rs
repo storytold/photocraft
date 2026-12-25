@@ -1996,6 +1996,8 @@ mod filter_gallery_grain_sprinkles_tests;
 #[cfg(test)]
 mod dust_and_scratches_feather_tests;
 #[cfg(test)]
+mod extrude_grid_tests;
+#[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
