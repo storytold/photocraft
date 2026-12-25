@@ -466,10 +466,10 @@ impl Pane<'_> {
             self.out.note(&edit);
         });
         let percent = |(min, max): (f32, f32)| Shown::percent(f64::from(min) * 100.0, f64::from(max) * 100.0);
-        self.bristle_field(ui, tl!("Bristles"), &mut tip.density, d.density, percent((0.01, 1.0)));
-        self.bristle_field(ui, tl!("Length"), &mut tip.length, d.length, percent((0.25, 5.0)));
-        self.bristle_field(ui, tl!("Thickness"), &mut tip.thickness, d.thickness, percent((0.01, 2.0)));
-        self.bristle_field(ui, tl!("Stiffness"), &mut tip.stiffness, d.stiffness, percent((0.01, 1.0)));
+        self.bristle_field(ui, tl!("Bristles"), &mut tip.density, d.density, percent(BristleTip::DENSITY));
+        self.bristle_field(ui, tl!("Length"), &mut tip.length, d.length, percent(BristleTip::LENGTH));
+        self.bristle_field(ui, tl!("Thickness"), &mut tip.thickness, d.thickness, percent(BristleTip::THICKNESS));
+        self.bristle_field(ui, tl!("Stiffness"), &mut tip.stiffness, d.stiffness, percent(BristleTip::STIFFNESS));
         self.bristle_field(ui, tl!("Angle:"), &mut b.angle, 0.0, Shown::whole(-180.0, 180.0, Some(UnitKind::Degrees)));
         // Written only on an edit: the tip's revision tells its readers that it changed.
         if tip != held {
