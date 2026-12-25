@@ -160,7 +160,7 @@ pub(crate) fn grid_edit(app: &mut PhotocraftApp, events: &EditEvents<WarpMesh>, 
     let Some((b, corners)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.bounds, w.warp.corners.clone())) else { return };
     let mut applied = false;
     for event in events.iter() {
-        // PLAN: the sheet says a `Cancel` keeps the session's warp, but `TransformSession::apply(Warp(..))` stores each Update, so the drag's start is restored from the event's `before` (as a Custom warp over the same mesh).
+        // PLAN: the sheet says a `Cancel` keeps the session's warp, but `TransformSession::apply(Warp(..))` stores each Update, so the drag's start is restored from the event's `before`: as a Custom warp over the same mesh, or, when that mesh is a uniform move of the preset's own, with the preset style kept and the move stored as the arrow keys' is.
         let Some(mesh) = event.landed() else { continue };
         let preset = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone());
         if let Some((warp, by)) = preset.and_then(|warp| preset_move(&warp, mesh).map(|by| (warp, by))) {
