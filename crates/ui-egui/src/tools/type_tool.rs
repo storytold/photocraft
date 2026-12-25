@@ -96,8 +96,13 @@ fn byte_of(text: &str, ci: usize) -> usize {
     photocraft_text::byte_index(text, ci)
 }
 
+/// A new session key. It also remembers which History row is current now, before any command of the session, so an
+/// emptied text can be taken back to exactly that state (`editing::emptied_steps`).
 fn session_key(app: &mut PhotocraftApp) -> String {
-    format!("type-{}", app.ui.alloc_id())
+    let key = format!("type-{}", app.ui.alloc_id());
+    let origin = app.session.active().and_then(|st| st.history.row_id(st.history.past_len()));
+    app.type_edit_origin = origin.map(|row| (key.clone(), row));
+    key
 }
 
 fn active_doc_id(app: &PhotocraftApp) -> Option<u64> {
