@@ -356,8 +356,8 @@ fn unrepresented_units_and_mode_choices_stay_verbatim() {
     let mode = || Descriptor::new("null").with("T   ", D::Class(class("Grys")));
     let canvas = || Descriptor::new("null").with("Wdth", D::UnitFloat { unit: *b"#Prc", value: 200.0 });
     for (event, d) in [
-        // Grayscale's Flatten maps since #23494; no other mode command flattens.
-        (*b"CnvM", Descriptor::new("null").with("T   ", D::Class(class("CMYM"))).with("Fltt", D::Boolean(true))),
+        // Flatten maps for Grayscale (#23494), CMYK and Lab (#28453); no other mode command flattens.
+        (*b"CnvM", Descriptor::new("null").with("T   ", D::Class(class("RGBM"))).with("Fltt", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Integer(0))),
         (*b"CnvS", canvas().with("Hght", D::UnitFloat { unit: *b"#Pxl", value: 40.0 })),
