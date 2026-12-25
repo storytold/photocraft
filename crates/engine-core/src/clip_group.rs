@@ -74,7 +74,8 @@ pub(crate) fn release_above_copy(doc: &mut Document, copy: LayerId) {
 }
 
 /// [`release_above_copy`] for several copies at once, leaving the layers in `keep` clipped: the originals and copies of
-/// one Duplicate Layer, which keep their own clipping while other copies sit below them. Each sibling list holding a copy
+/// one Duplicate Layer, which keep their own clipping while other copies sit below them. Once a layer of a run is released,
+/// the layers above it in that run are released too, kept or not, as they would clip to the released layer. Each sibling list holding a copy
 /// is passed over once, so a long clipped run is not scanned again for every copy in it.
 pub(crate) fn release_above_copies(doc: &mut Document, copies: &[LayerId], keep: &[LayerId]) {
     // Every path is read before the first change, so the layer index is built once.
@@ -99,10 +100,17 @@ pub(crate) fn release_above_copies(doc: &mut Document, copies: &[LayerId], keep:
         };
         // Whether only clipped layers lie between this one and a copy below it.
         let mut above_copy = false;
+        // Whether this run already lost a layer: the kept layers above it would clip to a released
+        // layer instead of to their own base, so they are released too.
+        let mut released = false;
         for l in list.iter_mut() {
             let in_run = above_copy && l.clipped;
-            if in_run && !keep.contains(&l.id) {
+            if in_run && (released || !keep.contains(&l.id)) {
                 l.clipped = false;
+                released = true;
+            }
+            if !in_run {
+                released = false;
             }
             above_copy = in_run || (copies.contains(&l.id) && l.artboard().is_none());
         }
@@ -349,7 +357,12 @@ mod tests {
         }
         // An artboard in the selection puts each copy right above its original; the ordinary copies still release the
         // unselected clipped layers above them, and the selected originals keep their clipping.
-        for (selected, want) in [(vec!["B"], "B B copy C1 C2 Board Board copy"), (vec!["B", "C1"], "B B copy C1* C1 copy* C2 Board Board copy")] {
+        // Once the run lost a layer, the kept layers above it are released too: they would clip to the released one.
+        for (selected, want) in [
+            (vec!["B"], "B B copy C1 C2 Board Board copy"),
+            (vec!["B", "C1"], "B B copy C1* C1 copy* C2 Board Board copy"),
+            (vec!["B", "C2"], "B B copy C1 C2 C2 copy Board Board copy"),
+        ] {
             let mut s = stack("B C1* C2*");
             run(&mut s, "layer.new.artboard", json!({"name": "Board", "rect": [0, 0, 8, 8], "takeBackground": false}));
             let before = shown(&s);
