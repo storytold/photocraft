@@ -365,8 +365,12 @@ pub fn replayable(id: &str) -> bool {
 
 /// A call that keeps nothing: the Customize Toolbar dialog's preset previews (`edit.toolbar` with
 /// `apply: false`) are not steps of the action being recorded (#23793). Saving to a path still
-/// writes a file, so that call is recorded.
+/// writes a file, so that call is recorded. Neither is a Filter Gallery catalogue query, which would
+/// also become the filter Last Filter repeats (#30204).
 pub fn keeps_nothing(id: &str, params: &Value) -> bool {
+    if crate::gallery_cmds::is_catalogue_query(id, params) {
+        return true;
+    }
     id == "edit.toolbar"
         && params.get("apply").and_then(Value::as_bool) == Some(false)
         && params.get("savePreset").and_then(|save| save.get("path")).and_then(Value::as_str).is_none()
