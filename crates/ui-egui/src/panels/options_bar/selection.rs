@@ -218,7 +218,38 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // An emptied field commits no number; the reference application reads it as 0. A value outside 0 to 1000 is
     // clamped without an alert, as in the reference application (#19768).
     if let Some(next) = shown.value().copied() {
-        app.ui.tool_options.feather = next.unwrap_or(0.0) as f32;
+        let next = next.unwrap_or(0.0);
+        app.ui.tool_options.feather = next as f32;
+    }
+    // A press that began outside the field's own area is a drag on the label, which focuses the field on its way
+    // (#27194). While it runs, and on the pass that ends it, the value it leaves, not one from the middle of the drag,
+    // is what a refused letter gives back and what an operator starts from. A press inside the field (a text selection)
+    // and values typed or stepped there keep the value from before the edit.
+    let drag_id = field_id.with("label-drag");
+    let (pressed, down, released, at) = ui.input(|input| {
+        // The press event's own position: `interact_pos()` follows a move that arrives in the same pass.
+        let at = input.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+            _ => None,
+        });
+        (input.pointer.primary_pressed(), input.pointer.primary_down(), input.pointer.primary_released(), at)
+    });
+    if pressed {
+        let outside = area.zip(at).is_some_and(|(area, at)| !area.contains(at));
+        ui.data_mut(|data| data.insert_temp(drag_id, outside));
+    }
+    if (down || released) && ui.data(|data| data.get_temp::<bool>(drag_id)).unwrap_or(false) {
+        let stored = app.ui.tool_options.feather;
+        let tenth = (f64::from(stored) * 10.0).round() / 10.0;
+        let current = if tenth as f32 == stored { tenth } else { f64::from(stored) };
+        ui.data_mut(|data| {
+            data.insert_temp(start_id, stored);
+            if editing {
+                data.insert_temp(edit_start_id, current);
+            }
+        });
+    } else if !down {
+        ui.data_mut(|data| data.remove::<bool>(drag_id));
     }
     let was_unparsed = ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false);
     ui.data_mut(|data| data.insert_temp(invalid_id, shown.edit.unparsed));

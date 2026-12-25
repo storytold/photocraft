@@ -1516,6 +1516,8 @@ mod options_bar_field_wheel_focus_tests;
 #[cfg(test)]
 mod options_bar_field_wheel_modifiers_tests;
 #[cfg(test)]
+mod options_bar_label_drag_focus_tests;
+#[cfg(test)]
 mod options_bar_scrub_modifier_mid_drag_tests;
 #[cfg(test)]
 mod options_bar_strict_field_invalid_entry_tests;
