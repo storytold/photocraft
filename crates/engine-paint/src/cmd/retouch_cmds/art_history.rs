@@ -73,11 +73,16 @@ fn points(p: &Value) -> Result<Vec<[f32; 3]>> {
 }
 
 /// The stroke's random series (#31194). The tool sends a new one with every press, so the recorded
-/// params repeat their strokes; without it a command keeps one fixed series.
+/// params repeat their strokes; without it a command keeps one fixed series per `state` row.
 fn stroke_seed(p: &Value) -> Result<u32> {
     match p.get("seed") {
         None | Some(Value::Null) => Ok(0),
-        Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| err("`seed` must be a whole number 0..4294967295")),
+        // A client may write every number as a float: 7.0 is a whole number too.
+        Some(v) => v
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))
+            .map(|n| n as u32)
+            .ok_or_else(|| err("`seed` must be a whole number 0..4294967295")),
     }
 }
 

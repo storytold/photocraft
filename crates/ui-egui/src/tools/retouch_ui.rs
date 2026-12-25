@@ -647,7 +647,7 @@ const ART_HISTORY_FAST_MAX: usize = 2500;
 /// `ART_HISTORY_FAST_MS` of the press's time from then on, around wherever the pointer is, moving
 /// or still, until release (#18332): how many depends on the time, not on how many moves arrive.
 /// The R2 low-discrepancy sequence, one for the whole press, spreads them evenly over the circle
-/// at any hold length, and the same press replays the same.
+/// at any hold length, and the same press gives the same points (its strokes follow its `seed`).
 ///
 /// The engine refuses a stroke of more than `MAX_DABS` points (its `MAX_POINTS` is the same) or
 /// dabs, one per `spacing_px` of the path, or whose dabs cover more than `MAX_COVERAGE`, so the

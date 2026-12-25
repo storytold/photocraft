@@ -71,7 +71,12 @@ fn the_recorded_stroke_paints_the_same_again() {
 #[test]
 fn a_seed_that_is_not_a_32_bit_whole_number_is_refused() {
     let mut app = app();
+    let mut paint = |seed: &Value| app.run("paint.artHistoryBrush", json!({"points": [[250, 125]], "size": 20, "seed": seed}));
     for seed in [json!(-1), json!(1.5), json!(u64::from(u32::MAX) + 1), json!("7")] {
-        assert!(app.run("paint.artHistoryBrush", json!({"points": [[250, 125]], "size": 20, "seed": seed})).is_err(), "{seed}");
+        let refusal = paint(&seed).unwrap_err().to_string();
+        assert!(refusal.contains("`seed`"), "{seed}: {refusal}");
+    }
+    for seed in [json!(u32::MAX), json!(7.0)] {
+        paint(&seed).unwrap_or_else(|e| panic!("{seed}: {e}"));
     }
 }
