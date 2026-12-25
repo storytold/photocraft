@@ -331,7 +331,7 @@ fn texture(kind: &str, x: f32, y: f32, s: f32) -> f32 {
             let (u, v) = (x.rem_euclid(b) / b, y.rem_euclid(b) / b);
             (u.min(1.0 - u).min(v.min(1.0 - v)) * 4.0).min(1.0)
         }
-        "frosted" => fbm(x / 2.5, y / 2.5, 95),
+        "frosted" => vnoise(x, y, 95),
         "tinyLens" => {
             let p = 12.0;
             let (u, v) = ((x.rem_euclid(p) / p - 0.5) * 2.0, (y.rem_euclid(p) / p - 0.5) * 2.0);
@@ -455,7 +455,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Spatter => (g("sprayRadius") * 1.5).ceil() as i32 + 2,
         F::SprayedStrokes => g("sprayRadius").ceil() as i32 + (g("strokeLength") / 2.0) as i32 + 3,
         F::SumiE => gs(g("strokeWidth") * 0.2) + (g("strokeWidth") / 2.0) as i32 + 2,
-        F::Glass => (g("distortion") * 2.0).ceil() as i32 + 2,
+        F::Glass => glass_limit(e).ceil() as i32 + 2,
         F::OceanRipple => {
             let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
             (amplitude + drift).ceil() as i32 + 2
@@ -962,6 +962,47 @@ fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
     (0.9 * magnitude + magnitude.powi(4) / 3200.0, magnitude * magnitude / 32.0)
 }
 
+/// The furthest Glass moves a pixel along each axis.
+fn glass_limit(e: &GalleryEffect) -> f32 {
+    e.get("distortion") * if e.choice("texture") == "frosted" { 8.6 } else { 2.0 }
+}
+
+/// How far Glass moves every pixel of `r` along x and y: the slope of its texture times a gain. The numbers for Frosted fit the
+/// measurements in #28680 (Distortion, Scaling) and #28688 (Smoothness). The other textures were measured at the default
+/// Smoothness of 3 only and are there as before.
+fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
+    let (distortion, smoothness, scale) = (e.get("distortion"), e.get("smoothness"), (e.get("scaling") / 100.0).clamp(0.5, 2.0));
+    let kind = e.choice("texture");
+    // The distance to either side that a slope is taken over, the gain, and the blur of the texture.
+    let (step, gain, blur, scale) = if kind == "frosted" {
+        // Frost is no finer than a pixel, so below 100 % only the shift shrinks.
+        let strength = 0.84 * distortion + 0.0017 * distortion.powi(3);
+        (1, 11.3 * strength * scale.sqrt().min(1.0), 0.3 * smoothness.max(3.0), scale.max(1.0))
+    } else {
+        (2, 3.0 * distortion, 0.3 * (smoothness - 3.0), scale)
+    };
+    let gain = if e.flag("invert") { -gain } else { gain };
+    let limit = glass_limit(e);
+    // Below Smoothness 3 the finest detail comes back, and at 1 neighbouring pixels move independently.
+    let fine = ((3.0 - smoothness) / 2.0).max(0.0);
+
+    let margin = gs(blur) + step as i32;
+    let grid = r.inflate(margin);
+    let (w, h) = (grid.width() as usize, grid.height() as usize);
+    let raw: Vec<f32> = (0..w * h).map(|i| texture(kind, (grid.x0 + (i % w) as i32) as f32, (grid.y0 + (i / w) as i32) as f32, scale)).collect();
+    let mut soft = raw.clone();
+    if blur >= 0.3 {
+        blur1(&mut soft, w, h, blur);
+    }
+    let shift = |i: usize, stride: usize| {
+        let far = soft[i + step * stride] - soft[i - step * stride];
+        let near = (raw[i + stride] - raw[i - stride]) * step as f32;
+        ((far + (near - far) * fine) * gain).clamp(-limit, limit)
+    };
+    let at = |x: i32, y: i32| (y - grid.y0) as usize * w + (x - grid.x0) as usize;
+    (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))).map(|(x, y)| (shift(at(x, y), 1), shift(at(x, y), w))).collect()
+}
+
 /// Distort filters.
 fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
     let g = |k: &str| e.get(k);
@@ -982,21 +1023,10 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Glass => {
-            let dist = g("distortion");
-            let step = 0.5 + g("smoothness") * 0.5;
-            let kind = e.choice("texture");
-            let s = (g("scaling") / 100.0).clamp(0.5, 2.0);
-            let sign = if e.flag("invert") { -1.0 } else { 1.0 };
-            let max = dist * 2.0;
             let src = Win { r: win.r, w, h, c: win.c.clone() };
-            for i in 0..win.c.len() {
+            for (i, (dx, dy)) in glass_shifts(e, win.r).into_iter().enumerate() {
                 let (x, y) = win.xy(i);
-                let (fx, fy) = (x as f32, y as f32);
-                let gx = texture(kind, fx + step, fy, s) - texture(kind, fx - step, fy, s);
-                let gy = texture(kind, fx, fy + step, s) - texture(kind, fx, fy - step, s);
-                let dx = (gx * sign * dist * 3.0).clamp(-max, max);
-                let dy = (gy * sign * dist * 3.0).clamp(-max, max);
-                win.c[i] = src.sample(fx + 0.5 + dx, fy + 0.5 + dy);
+                win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
         }
         F::OceanRipple => {

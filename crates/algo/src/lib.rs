@@ -45,6 +45,8 @@ pub mod exif;
 pub mod faces;
 pub mod features;
 #[cfg(test)]
+mod filter_gallery_glass_tests;
+#[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
 mod fxutil;
 mod gallery;
