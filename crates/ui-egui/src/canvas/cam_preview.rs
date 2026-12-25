@@ -7,7 +7,7 @@
 //! UI never waits for the blend (not available on wasm: no threads).
 //!
 //! During a drag the canvas keeps the source and shows a copy of the selected pixels at the
-//! pointer's offset ([`drag_doc`], #12195); the outline follows and the tool's readout shows the
+//! drag's offset ([`drag_doc`], #12195), held to an axis with ⇧; the outline follows and the tool's readout shows the
 //! offset (`tools::retouch`). Enter, or a release with Transform On Drop off, runs the exact
 //! `paint.contentAwareMove`. The document is untouched until then.
 

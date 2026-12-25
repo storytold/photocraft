@@ -85,6 +85,7 @@ fn shift_holds_a_content_aware_move_to_the_dominant_axis() {
         mv(&mut app, 150.0, 145.0, Modifiers::NONE);
         mv(&mut app, to[0], to[1], Modifiers::SHIFT);
         assert_eq!(crate::cam_preview::drag_offset(&mut app), Some(offset), "live copy");
+        assert_eq!(app.canvas_tools.retouch.drag_offset(), Some((offset[0], offset[1])), "outline and readout");
         tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
         assert_eq!(app.ui.cam_transform.as_ref().map(|t| t.offset), Some(offset), "drop");
     }
