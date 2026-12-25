@@ -21,7 +21,7 @@ use craft::ui::patterns::presets::{PresetEvent, PresetSource};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
-use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
+use photocraft_engine::paint::{BrushPreset, TipShape};
 use photocraft_engine::{BrushSettings, FollowedPreset, RoleModel};
 use serde_json::{Value, json};
 
@@ -60,8 +60,8 @@ impl BrushFace {
 impl<'a> PickerInput<'a> {
     /// The presets of `presets` with the card `parts`, `current` picked, and the brush's `tip` and `face`.
     fn new(presets: &'a Tracked<Arc<Vec<BrushPreset>>>, tip: &'a TipShape, face: BrushFace, current: Option<BrushKey>, parts: BrushCardParts) -> Self {
-        let round = *tip == TipShape::Round;
-        let mut values = BrushPickerValues::new(f64::from(face.size), round.then_some(f64::from(face.hardness)))
+        let hardness = tip.has_hardness();
+        let mut values = BrushPickerValues::new(f64::from(face.size), hardness.then_some(f64::from(face.hardness)))
             .with_tip(TipAngle::new(f64::from(face.angle), f64::from(face.roundness)));
         // A sampled tip greys Hardness and offers its own size back (#25078): the larger side of its bitmap, as Brush
         // Tip Shape's Size row restores.
@@ -86,7 +86,7 @@ impl<'a> PickerInput<'a> {
     /// The framework picker over this input and the picker's view `state`.
     pub(crate) fn picker<'p>(&'p mut self, state: Bind<'p, BrushPickerState<BrushKey>>) -> BrushPresetPicker<'p, BrushKey> {
         BrushPresetPicker::new(tl!("Brush Preset"), Bind::bound(&mut self.current), &self.source, state, self.values)
-            .max_diameter(f64::from(MAX_BRUSH_SIZE))
+            .max_diameter(f64::from(self.tip.max_size()))
             // The Brushes panel's measured track (#17651), so the picker's Size slider reaches 100 px at its middle
             // too (#25069).
             .size_scale(SliderScale::custom(size_track_position, size_at_track))
@@ -176,7 +176,7 @@ fn run_recent(app: &mut PhotocraftApp, ctx: &egui::Context, entry: RecentBrush<B
     if let Some(size) = entry.size.filter(|size| size.is_finite()) {
         let before = (*app.session.tools.brush).clone();
         let mut after = before.clone();
-        after.size = (size as f32).clamp(1.0, MAX_BRUSH_SIZE);
+        after.size = (size as f32).clamp(1.0, after.tip.max_size());
         commit_keyed(app, &before, &after, None);
     }
 }

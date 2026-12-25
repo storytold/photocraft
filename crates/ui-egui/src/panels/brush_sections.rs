@@ -15,16 +15,16 @@ use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, Show
 use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, PresetView};
+use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::UnitKind;
-use craft::ui::text::NumberField;
+use craft::ui::runtime::env::{Env, UnitKind};
+use craft::ui::text::{NumberField, RangeAlert};
 use egui::Ui;
 use photocraft_engine::BrushSettings;
-use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
+use photocraft_engine::paint::{self, AirbrushTip, BristleShape, BristleTip, BrushPreset, Control, Dynamic, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brush_panel::brushes::{BrushKey, brush_source, current_key};
+use super::brush_panel::brushes::{BrushKey, brush_source, current_key, preset_rows};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
 use crate::eraser_ui;
@@ -81,6 +81,8 @@ pub(crate) struct SectionOut {
     pub picked: Option<BrushKey>,
     /// The history key of the last edit of the pass (`history_keys::coalesce`), for `commit_keyed`.
     pub key: Option<String>,
+    /// A bristle or airbrush tip's value typed past its range, for the range alert.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 impl SectionOut {
@@ -89,6 +91,7 @@ impl SectionOut {
     pub(crate) fn merge(&mut self, later: SectionOut) {
         self.picked = later.picked.or(self.picked.take());
         self.key = later.key.or(self.key.take());
+        self.out_of_range = later.out_of_range.or(self.out_of_range.take());
     }
 
     /// Takes the edit events of `edit` into the pass's key; whether it held any.
@@ -167,6 +170,24 @@ fn number_field<'a>(label: &str, shown: &'a mut f64, reset: f64, s: Shown, enabl
     }
 }
 
+/// Whether the preset's tip can be a Dual Brush tip.
+fn dual_tip(p: &BrushPreset) -> bool {
+    p.brush.tip.fits_dual_brush()
+}
+
+/// The Dual Brush grid's rows: [`brush_source`]'s, with the tips it can't take faded and named so.
+fn dual_rows(input: &(&craft::ui::contract::Tracked<std::sync::Arc<Vec<BrushPreset>>>, BrushCardParts), env: &Env) -> Vec<PresetRow<BrushKey>> {
+    let mut rows = preset_rows(input.0.as_slice(), env, input.1);
+    for row in &mut rows {
+        if row.key.preset_in(input.0.as_slice()).is_some_and(|p| !dual_tip(p)) {
+            row.dimmed = true;
+            let name = row.accessible_name.take().unwrap_or_else(|| row.label.clone());
+            row.accessible_name = Some(format!("{name}, {}", tl!("not available for Dual Brush")));
+        }
+    }
+    rows
+}
+
 /// One pane's drawing state: the app (tip grids, pattern library, open curves) and the pass's report.
 struct Pane<'a> {
     app: &'a mut PhotocraftApp,
@@ -204,11 +225,7 @@ impl Pane<'_> {
     /// disabled, its field is empty and its slider has no thumb, and the stored hardness is kept for a round tip picked
     /// later.
     fn hardness(&mut self, ui: &mut Ui, hardness: &mut f32, reset: f32, tip: &TipShape) {
-        // Exhaustive, so a new tip kind must say whether Hardness applies to it rather than being blanked by default.
-        let sampled = match tip {
-            TipShape::Round => false,
-            TipShape::Sampled(_) | TipShape::Stored(_) => true,
-        };
+        let sampled = !tip.has_hardness();
         let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
         let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
         if self.out.note(&edit) {
@@ -242,10 +259,11 @@ impl Pane<'_> {
     }
 
     /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. Returns the clicked preset's
-    /// key.
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<BrushKey> {
+    /// key. For the Dual Brush (`dual`) bristle and airbrush tips are listed faded and a click on one does nothing.
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>, dual: bool) -> Option<BrushKey> {
         let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
-        let source = brush_source(&self.app.session.tools.presets, parts);
+        let presets = &self.app.session.tools.presets;
+        let source = if dual { PresetSource::new((presets, parts), PresetFns::new(dual_rows)) } else { brush_source(presets, parts) };
         let mut state = PresetState::<BrushKey>::new();
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
@@ -256,7 +274,7 @@ impl Pane<'_> {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
-            PresetEvent::Select { key, .. } => key.preset_name().is_some().then_some(key),
+            PresetEvent::Select { key, .. } => key.preset_in(&self.app.session.tools.presets).is_some_and(|p| !dual || dual_tip(p)).then_some(key),
             _ => None,
         })
     }
@@ -283,6 +301,9 @@ impl Pane<'_> {
             row = row.restore(w.max(h) as f64);
         }
         let out = row.show(ui);
+        if !tip.fits_dual_brush() {
+            self.out.out_of_range = out.out_of_range.or(self.out.out_of_range.take());
+        }
         if self.out.note(&out.edit) {
             *size = (diameter as f32).clamp(1.0, max as f32);
         }
@@ -401,8 +422,9 @@ impl Pane<'_> {
         self.check(ui, tl!("Both Axes"), both_axes);
     }
 
-    /// The Spacing switch with its percent field (1 to 1000 %) beside it, enabled with the switch.
-    fn spacing(&mut self, ui: &mut Ui, b: &mut BrushSettings, reset: f32) {
+    /// The Spacing switch with its percent field (1 to 1000 %) beside it, enabled with the switch. `alert`: a value typed
+    /// past the range takes the closest one and asks for the range alert, as the bristle and airbrush pages' rows do.
+    fn spacing(&mut self, ui: &mut Ui, b: &mut BrushSettings, reset: f32, alert: bool) {
         Row::new().show(ui, |ui, _| {
             self.check(ui, tl!("Spacing"), &mut b.spacing_enabled);
             let s = Shown::percent(1.0, 1000.0);
@@ -414,10 +436,60 @@ impl Pane<'_> {
                 .unit_kind(UnitKind::Percent)
                 .enabled(b.spacing_enabled);
             let edit = self.tip_field(field).show(ui);
+            if alert {
+                self.out.out_of_range = edit.out_of_range.clone().or(self.out.out_of_range.take());
+            }
             if self.out.note(&edit) {
                 b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
             }
         });
+    }
+
+    /// A bristle or airbrush tip's number row over the stored `v`, shown as `s` says; a value typed past the range takes the
+    /// closest one and asks for the range alert.
+    fn ranged_field(&mut self, ui: &mut Ui, label: &str, v: &mut f32, reset: f32, s: Shown) {
+        let (mut shown, reset) = (s.show(*v), s.show(reset));
+        let field = number_field(label, &mut shown, reset, s, true);
+        let out = if self.blank { field.blank_when_disabled() } else { field }.show(ui);
+        self.out.out_of_range = out.out_of_range.clone().or(self.out.out_of_range.take());
+        if self.out.note(&out) {
+            *v = s.store(shown);
+        }
+    }
+
+    /// The controls a bristle tip has instead of Flip, Roundness and Hardness.
+    fn bristles(&mut self, ui: &mut Ui, b: &mut BrushSettings, held: BristleTip) {
+        let (mut tip, d) = (held, BristleTip::default());
+        let shapes = BristleShape::ALL.map(|shape| Entry::new(shape, tl!(shape.label()).to_string()));
+        Field::new(tl!("Shape")).show(ui, |ui, _| {
+            let edit = Select::new(tl!("Shape"), Bind::bound(&mut tip.shape), &shapes).show(ui);
+            self.out.note(&edit);
+        });
+        let percent = |(min, max): (f32, f32)| Shown::percent(f64::from(min) * 100.0, f64::from(max) * 100.0);
+        self.ranged_field(ui, tl!("Bristles"), &mut tip.density, d.density, percent(BristleTip::DENSITY));
+        self.ranged_field(ui, tl!("Length"), &mut tip.length, d.length, percent(BristleTip::LENGTH));
+        self.ranged_field(ui, tl!("Thickness"), &mut tip.thickness, d.thickness, percent(BristleTip::THICKNESS));
+        self.ranged_field(ui, tl!("Stiffness"), &mut tip.stiffness, d.stiffness, percent(BristleTip::STIFFNESS));
+        self.ranged_field(ui, tl!("Angle:"), &mut b.angle, 0.0, Shown::whole(-180.0, 180.0, Some(UnitKind::Degrees)));
+        // Written only on an edit: the tip's revision tells its readers that it changed.
+        if tip != held {
+            *b.tip = TipShape::Bristle(tip);
+        }
+    }
+
+    /// The controls an airbrush tip has instead of Flip, Angle and Roundness.
+    fn airbrush(&mut self, ui: &mut Ui, b: &mut BrushSettings, held: AirbrushTip) {
+        let (mut tip, d) = (held, AirbrushTip::default());
+        let percent = |(min, max): (f32, f32)| Shown::percent(f64::from(min) * 100.0, f64::from(max) * 100.0);
+        self.ranged_field(ui, tl!("Hardness"), &mut b.hardness, 1.0, percent(AirbrushTip::HARDNESS));
+        self.ranged_field(ui, tl!("Distortion"), &mut tip.distortion, d.distortion, percent(AirbrushTip::DISTORTION));
+        self.ranged_field(ui, tl!("Granularity"), &mut tip.granularity, d.granularity, percent(AirbrushTip::GRANULARITY));
+        self.ranged_field(ui, tl!("Spatter Size"), &mut tip.spatter_size, d.spatter_size, percent(AirbrushTip::SPATTER_SIZE));
+        self.ranged_field(ui, tl!("Spatter Amount"), &mut tip.spatter_amount, d.spatter_amount, Shown::whole(1.0, 200.0, None));
+        // Written only on an edit: the tip's revision tells its readers that it changed.
+        if tip != held {
+            *b.tip = TipShape::Airbrush(tip);
+        }
     }
 
     /// Brush Tip Shape: the tip grid and the tip's own controls. Picking a tip copies the tip fields only (the
@@ -425,7 +497,7 @@ impl Pane<'_> {
     /// current; the fields are also copied into the working brush so this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
         let selected = current_key(&self.app.session.tools);
-        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected)
+        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, false)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             let tip_name = key.preset_in(&self.app.session.tools.presets).and_then(|p| p.brush.tip_name.clone());
@@ -433,7 +505,17 @@ impl Pane<'_> {
             self.out.picked = Some(key);
             return;
         }
-        self.size(ui, &mut b.size, f64::from(MAX_BRUSH_SIZE), &b.tip.clone());
+        self.size(ui, &mut b.size, f64::from(b.tip.max_size()), &b.tip.clone());
+        if let Some(bristles) = b.tip.bristles().copied() {
+            self.bristles(ui, b, bristles);
+            self.spacing(ui, b, d.spacing, true);
+            return;
+        }
+        if let Some(spray) = b.tip.airbrush().copied() {
+            self.airbrush(ui, b, spray);
+            self.spacing(ui, b, d.spacing, true);
+            return;
+        }
         Row::new().show(ui, |ui, _| {
             self.check(ui, tl!("Flip X"), &mut b.flip_x);
             self.check(ui, tl!("Flip Y"), &mut b.flip_y);
@@ -448,7 +530,7 @@ impl Pane<'_> {
             b.roundness = tip.roundness as f32;
         }
         self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
-        self.spacing(ui, b, d.spacing);
+        self.spacing(ui, b, d.spacing, false);
     }
 
     fn shape_dynamics(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
@@ -550,7 +632,7 @@ impl Pane<'_> {
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None)
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None, true)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
@@ -691,3 +773,7 @@ mod brush_pressure_toggles_brush_tests;
 #[cfg(test)]
 #[path = "brush_sections_sampled_hardness_tests.rs"]
 mod brush_sections_sampled_hardness_tests;
+
+#[cfg(test)]
+#[path = "brush_bristle_page_tests.rs"]
+mod brush_bristle_page_tests;

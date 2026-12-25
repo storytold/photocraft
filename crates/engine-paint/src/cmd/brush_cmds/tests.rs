@@ -2277,3 +2277,41 @@ fn other_tips_keep_the_stored_transfer_check_with_pressure_for_opacity() {
     let painted = click_alphas(&mut s, "paint.stroke", &json!({"brush": {"aliased": true, "hardness": 1.0}}));
     assert!(alpha_spread(&painted) < 1e-4, "an aliased Brush preset: every click paints alike: {painted:?}");
 }
+
+/// #28359: a bristle tip is set by command, takes the closest value of one out of range, and is no dual tip.
+#[test]
+fn bristle_and_airbrush_tips_are_set_by_command_within_their_ranges() {
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"size": 1000, "tip": {"bristle": {"shape": "flatFan", "density": 0.2, "length": 9}}})).unwrap();
+    s.execute("tools.setBrush", json!({"tip": {"bristle": {"density": -1}}})).unwrap();
+    let tip = *s.tools.brush.tip.bristles().expect("a bristle tip");
+    assert_eq!((tip.shape, tip.density, tip.length, s.tools.brush.size), (photocraft_paint::BristleShape::FlatFan, 0.01, 5.0, 300.0));
+    s.execute("tools.increaseBrushSize", json!({})).unwrap();
+    assert_eq!(s.tools.brush.size, 300.0, "the size key stops at the tip's largest size");
+    assert!(s.execute("tools.setBrush", json!({"dualBrush": {"tip": {"bristle": {}}}})).is_err());
+    // #28361: an airbrush tip too. It has a hardness, so the hardness key changes it, but not below 1 %.
+    s.execute("tools.setBrush", json!({"size": 1000, "hardness": 0.1, "tip": {"airbrush": {"distortion": 0.4, "spatterAmount": 900}}})).unwrap();
+    s.execute("tools.setBrush", json!({"tip": {"airbrush": {"granularity": -1}}})).unwrap();
+    let tip = *s.tools.brush.tip.airbrush().expect("an airbrush tip");
+    assert_eq!((tip.distortion, tip.granularity, tip.spatter_amount, s.tools.brush.size), (0.4, 0.0, 200.0, 300.0));
+    s.execute("tools.decreaseBrushHardness", json!({})).unwrap();
+    assert_eq!(s.tools.brush.hardness, 0.01);
+    assert!(s.execute("tools.setBrush", json!({"dualBrush": {"tip": {"airbrush": {}}}})).is_err());
+}
+
+/// #28361: capping or raising the size to what an airbrush tip takes keeps a Dual Brush size the call sets, and a nested
+/// `brush` that caps the size does not cap one a later patch of the same call keeps.
+#[test]
+fn an_airbrush_tip_takes_sizes_from_one_to_three_hundred_and_keeps_an_explicit_dual_size() {
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"size": 1000, "tip": {"airbrush": {}}, "dualBrush": {"enabled": true, "size": 9}})).unwrap();
+    assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (300.0, 9.0));
+    // A call without a dual size keeps the Dual Brush at its relative size.
+    s.execute("tools.setBrush", json!({"size": 100, "dualBrush": {"size": 50}})).unwrap();
+    s.execute("tools.setBrush", json!({"size": 0.5})).unwrap();
+    assert_eq!(s.tools.brush.size, 1.0, "an airbrush tip is at least 1 px");
+    assert!(s.tools.brush.dual_brush.size > 0.0 && s.tools.brush.dual_brush.size < 50.0);
+    // The final tip decides the size: a round tip keeps the 1000 px the nested patch set.
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000, "tip": {"airbrush": {}}}, "tip": "round"})).unwrap();
+    assert_eq!(s.tools.brush.size, 1000.0);
+}

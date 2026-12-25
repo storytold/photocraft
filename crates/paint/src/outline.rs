@@ -26,11 +26,13 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
     if !b.size.is_finite() || b.size <= 0.0 || !b.angle.is_finite() || !b.roundness.is_finite() {
         return None;
     }
-    let ro = effective_roundness(b);
-    let (sn, cs) = b.angle.to_radians().sin_cos();
+    // An airbrush tip paints round and upright whatever the brush stores ([`BrushSettings::bounded_for_render`]).
+    let airbrush = b.tip.airbrush().is_some();
+    let ro = if airbrush { 1.0 } else { effective_roundness(b) };
+    let (sn, cs) = if airbrush { (0.0, 1.0) } else { b.angle.to_radians().sin_cos() };
     let (fx, fy) = (if b.flip_x { -1.0 } else { 1.0 }, if b.flip_y { -1.0 } else { 1.0 });
     match &*b.tip {
-        TipShape::Round => {
+        TipShape::Round | TipShape::Airbrush(_) => {
             // The normal cursor is the 50 % contour, matching the plain-circle path (#2744):
             // the soft tip falls off as (1 - t²)⁴, not the old smoothstep midpoint.
             let f = if full { 1.0 } else { crate::half_coverage_radius(1.0, b.hardness) };
@@ -39,6 +41,18 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
                     let t = std::f32::consts::TAU * i as f32 / ELLIPSE_SEGMENTS as f32;
                     // Tip-local (y up), rotated CCW by the angle, then flipped to screen y down.
                     let (lx, ly) = (t.cos() * f, t.sin() * f * ro);
+                    [lx * cs - ly * sn, -(lx * sn + ly * cs)]
+                })
+                .collect();
+            Some(vec![ring])
+        }
+        TipShape::Bristle(t) => {
+            // The brush head: as wide as the Size across the stroke at Angle 0, thinner along it for a flat one.
+            let depth = t.shape.depth();
+            let ring = (0..ELLIPSE_SEGMENTS)
+                .map(|i| {
+                    let t = std::f32::consts::TAU * i as f32 / ELLIPSE_SEGMENTS as f32;
+                    let (lx, ly) = (t.cos() * depth, t.sin());
                     [lx * cs - ly * sn, -(lx * sn + ly * cs)]
                 })
                 .collect();
@@ -438,6 +452,16 @@ mod tests {
             let full = tip_outline(&b, true).expect("a rotated round tip traces");
             assert!((max_radius(&normal) - crate::half_coverage_radius(1.0, hardness)).abs() < 1e-4, "hardness {hardness}");
             assert!((max_radius(&full) - 1.0).abs() < 1e-4, "hardness {hardness}");
+        }
+    }
+
+    /// An airbrush tip paints round and upright, so its cursor ignores a stored Angle and Roundness.
+    #[test]
+    fn airbrush_outline_ignores_stored_angle_and_roundness() {
+        let neutral = BrushSettings { size: 40.0, tip: TipShape::Airbrush(Default::default()).into(), ..Default::default() };
+        let odd = BrushSettings { angle: 45.0, roundness: 0.2, flip_x: true, ..neutral.clone() };
+        for full in [false, true] {
+            assert_eq!(tip_outline(&odd, full), tip_outline(&neutral, full), "full {full}");
         }
     }
 

@@ -4,6 +4,8 @@
 //! Media Brushes, Wet Media Brushes and Special Effects Brushes. Every preset is plain
 //! [`BrushSettings`] data, so it serialises, journals and can be edited like any user preset.
 
+use crate::airbrush::AirbrushTip;
+use crate::bristle::{BristleShape, BristleTip};
 use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
     Smoothing, Texture, TipShape, Transfer,
@@ -27,7 +29,7 @@ pub fn current_group(group: &str) -> &str {
 }
 
 fn preset(group: &str, name: &str, mut brush: BrushSettings) -> BrushPreset {
-    if !matches!(*brush.tip, TipShape::Round) && brush.tip_name.is_none() {
+    if brush.tip.bitmap().is_some() && brush.tip_name.is_none() {
         brush.tip_name = Some(name.to_string());
     }
     BrushPreset {
@@ -333,6 +335,16 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
                 ..base.clone()
             },
         ),
+        // A worn flat brush whose bristles split into streaks.
+        g(
+            "Split Bristles",
+            BrushSettings {
+                size: 60.0,
+                tip: TipShape::Bristle(BristleTip { shape: BristleShape::FlatCurve, density: 0.24, length: 1.6, thickness: 0.3, stiffness: 0.6 }).into(),
+                spacing: 0.03,
+                ..base.clone()
+            },
+        ),
         g(
             "Gouache Flat",
             BrushSettings {
@@ -378,6 +390,17 @@ fn special_effects(base: &BrushSettings) -> Vec<BrushPreset> {
                     ..Default::default()
                 },
                 scattering: Scattering { enabled: true, scatter: Dynamic::jitter(1.5), both_axes: true, count: 2, count_jitter: Dynamic::jitter(0.5) },
+                ..base.clone()
+            },
+        ),
+        // A can held a little away, coarse enough for the paper to show through.
+        g(
+            "Spray Can",
+            BrushSettings {
+                size: 90.0,
+                hardness: 0.4,
+                tip: TipShape::Airbrush(AirbrushTip { distortion: 0.35, granularity: 0.6, ..Default::default() }).into(),
+                spacing: 0.03,
                 ..base.clone()
             },
         ),
@@ -586,7 +609,7 @@ mod tests {
     #[test]
     fn builtins_are_grouped_and_unique() {
         let v = builtin();
-        assert!((30..=40).contains(&v.len()), "{}", v.len());
+        assert!((30..=45).contains(&v.len()), "{}", v.len());
         let mut names: Vec<&str> = v.iter().map(|p| p.name.as_str()).collect();
         names.sort_unstable();
         names.dedup();

@@ -160,8 +160,31 @@ fn merge(base: &mut Value, patch: &Value) {
     }
 }
 
+/// Whether `patch` sets the Dual Brush's size itself, so a cap on the main tip must not rescale it.
+fn sets_dual_size(patch: &Value) -> bool {
+    patch.get("dualBrush").and_then(|d| d.get("size")).is_some()
+}
+
+/// Brings a bristle or airbrush tip to the values it takes ([`BrushSettings::fit_to_tip`]); an explicit Dual Brush
+/// size (`keep_dual`) is kept when that caps the main size, as the patch asked for exactly that diameter.
+fn fit_keeping_dual(b: &mut BrushSettings, keep_dual: bool) {
+    let dual = b.dual_brush.size;
+    b.fit_to_tip();
+    if keep_dual {
+        b.dual_brush.size = dual;
+    }
+}
+
 /// Apply a JSON brush patch onto a brush.
 pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<BrushSettings> {
+    let mut out = merge_patch(base, patch, cmd)?;
+    fit_keeping_dual(&mut out, sets_dual_size(patch));
+    Ok(out)
+}
+
+/// [`merge_brush`] without the final fit to the tip: for a call that merges more than one patch and fits once, after
+/// the last, so an earlier tip does not cap a size a later patch keeps.
+fn merge_patch(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<BrushSettings> {
     // Bitmaps the patch doesn't touch (sampled tips, pattern tiles: up to megabytes of base64) skip
     // the JSON round trip, so a Brush Settings slider on an imported tip stays cheap.
     let touches = |path: &[&str]| {
@@ -236,9 +259,11 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
     if let Some(v) = num(p, "size") {
         b.resize_with_dual_brush(v.max(0.5));
+        b.fit_to_tip();
     }
     if let Some(v) = num(p, "hardness") {
         b.hardness = v.clamp(0.0, 1.0);
+        b.fit_to_tip();
     }
     if let Some(v) = num(p, "opacity") {
         b.opacity = v.clamp(0.0, 1.0);
@@ -1759,7 +1784,7 @@ fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
                 "builtin": pr.builtin,
                 "size": pr.brush.size,
                 "hardness": pr.brush.hardness,
-                "tip": match &*pr.brush.tip { TipShape::Round => "round", TipShape::Sampled(_) | TipShape::Stored(_) => "sampled" },
+                "tip": match &*pr.brush.tip { TipShape::Round => "round", TipShape::Sampled(_) | TipShape::Stored(_) => "sampled", TipShape::Bristle(_) => "bristle", TipShape::Airbrush(_) => "airbrush" },
             });
             if full {
                 // Full settings embed the bitmaps: load stored tips (a tip that can't be loaded
@@ -2351,14 +2376,17 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
             o.remove(k);
         }
         if let Some(inner) = o.remove("brush") {
-            let tmp = merge_brush(&b, &inner, cmd)?;
+            let tmp = merge_patch(&b, &inner, cmd)?;
             // Before the second merge: a non-finite value would serialise as `null` there and be
             // reported as a type error instead of naming the value (#977).
             validate_brush(&tmp, cmd)?;
             b = tmp;
         }
     }
-    b = merge_brush(&b, &patch, cmd)?;
+    b = merge_patch(&b, &patch, cmd)?;
+    // Once, for the final tip: the nested `brush` merge above must not cap a size the top-level patch keeps (a later
+    // round tip takes up to 5000 px), nor rescale a Dual Brush size either patch sets.
+    fit_keeping_dual(&mut b, sets_dual_size(&patch) || p.get("brush").is_some_and(sets_dual_size));
     validate_brush(&b, cmd)?;
     // The painting tools' Opacity takes 1-100 %, as in Photoshop: a 0 % brush paints nothing (#11812).
     // The on-canvas HUD opacity drag is allowed to reach 0 % (#17618).
@@ -2743,7 +2771,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "tools.setBrush",
             "Set Brush",
-            r##"{"preset":name?,"presetOccurrence":n?=0 (which of the presets named `preset`, 0 the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
+            r##"{"preset":name?,"presetOccurrence":n?=0 (which of the presets named `preset`, 0 the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; tip:"round" or {"sampled":{…}} or {"bristle":{"shape":roundPoint|roundBlunt|roundCurve|roundAngle|roundFan|flatPoint|flatBlunt|flatCurve|flatAngle|flatFan,"density":0.01..1,"length":0.25..5,"thickness":0.01..2,"stiffness":0.01..1}} or {"airbrush":{"distortion":0..1,"granularity":0..1,"spatterSize":0.01..1,"spatterAmount":1..200}} (values out of range take the closest one, size at most 300 px; not for dualBrush.tip); pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
             always,
             set_brush,
             true

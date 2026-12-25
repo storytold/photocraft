@@ -11,6 +11,8 @@ use craft_tracked::Tracked;
 use photocraft_color::BlendMode;
 use serde::{Deserialize, Serialize};
 
+use crate::airbrush::{AirbrushTip, MAX_AIRBRUSH_SIZE, MIN_AIRBRUSH_SIZE};
+use crate::bristle::{BristleTip, MAX_BRISTLE_SIZE};
 use crate::curve::ResponseCurve;
 use crate::mixer::MixerSettings;
 use crate::tile::{GrayTile, StoredTile};
@@ -91,6 +93,10 @@ pub enum TipShape {
     Sampled(GrayTile),
     /// A sampled tip its owner (the preset store) keeps outside the settings and loads on demand.
     Stored(StoredTile),
+    /// Computed tip made of single bristles (#28359). It has no hardness, roundness or flips.
+    Bristle(BristleTip),
+    /// Computed spray-can tip (#28361). It has a hardness, but no angle, roundness or flips.
+    Airbrush(AirbrushTip),
 }
 
 #[derive(Serialize)]
@@ -99,6 +105,8 @@ enum TipShapeOut<'a> {
     Round,
     Sampled(&'a GrayTile),
     Stored(&'a StoredTile),
+    Bristle(&'a BristleTip),
+    Airbrush(&'a AirbrushTip),
 }
 
 impl Serialize for TipShape {
@@ -110,6 +118,8 @@ impl Serialize for TipShape {
                 Some(g) => TipShapeOut::Sampled(g),
                 None => TipShapeOut::Stored(r),
             },
+            TipShape::Bristle(t) => TipShapeOut::Bristle(t),
+            TipShape::Airbrush(t) => TipShapeOut::Airbrush(t),
         }
         .serialize(s)
     }
@@ -120,7 +130,7 @@ impl TipShape {
     /// isn't loaded); `None` for a computed tip.
     pub fn bitmap(&self) -> Option<&GrayTile> {
         match self {
-            TipShape::Round => None,
+            TipShape::Round | TipShape::Bristle(_) | TipShape::Airbrush(_) => None,
             TipShape::Sampled(g) => Some(g),
             TipShape::Stored(r) => Some(r.bitmap()),
         }
@@ -129,15 +139,58 @@ impl TipShape {
     pub fn is_loaded(&self) -> bool {
         match self {
             TipShape::Stored(r) => r.is_loaded(),
-            TipShape::Round | TipShape::Sampled(_) => true,
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Bristle(_) | TipShape::Airbrush(_) => true,
         }
     }
     /// The tip's real pixel size (a stored tip's, not its preview's); `None` for a computed tip.
     pub fn bitmap_size(&self) -> Option<(u32, u32)> {
         match self {
-            TipShape::Round => None,
+            TipShape::Round | TipShape::Bristle(_) | TipShape::Airbrush(_) => None,
             TipShape::Sampled(g) => Some((g.width, g.height)),
             TipShape::Stored(r) => Some((r.width, r.height)),
+        }
+    }
+    /// The bristles of a bristle tip.
+    pub fn bristles(&self) -> Option<&BristleTip> {
+        match self {
+            TipShape::Bristle(t) => Some(t),
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) | TipShape::Airbrush(_) => None,
+        }
+    }
+    /// The spray settings of an airbrush tip.
+    pub fn airbrush(&self) -> Option<&AirbrushTip> {
+        match self {
+            TipShape::Airbrush(t) => Some(t),
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) | TipShape::Bristle(_) => None,
+        }
+    }
+    /// Whether the brush's Hardness applies to the tip.
+    pub fn has_hardness(&self) -> bool {
+        match self {
+            TipShape::Round | TipShape::Airbrush(_) => true,
+            TipShape::Sampled(_) | TipShape::Stored(_) | TipShape::Bristle(_) => false,
+        }
+    }
+    /// Whether the tip can be the Dual Brush's: a bristle or airbrush tip can't.
+    pub fn fits_dual_brush(&self) -> bool {
+        match self {
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) => true,
+            TipShape::Bristle(_) | TipShape::Airbrush(_) => false,
+        }
+    }
+    /// The smallest diameter the tip takes, in pixels: 1 for an airbrush tip, the brush's own 0.5 for the others.
+    pub fn min_size(&self) -> f32 {
+        match self {
+            TipShape::Airbrush(_) => MIN_AIRBRUSH_SIZE,
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) | TipShape::Bristle(_) => 0.5,
+        }
+    }
+    /// The largest diameter the tip takes, in pixels.
+    pub fn max_size(&self) -> f32 {
+        match self {
+            TipShape::Bristle(_) => MAX_BRISTLE_SIZE,
+            TipShape::Airbrush(_) => MAX_AIRBRUSH_SIZE,
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) => MAX_BRUSH_SIZE,
         }
     }
 }
@@ -792,6 +845,8 @@ impl BrushSettings {
                 (false, false) => "Soft Round",
                 (false, true) => "Soft Elliptical",
             },
+            TipShape::Bristle(t) => t.shape.label(),
+            TipShape::Airbrush(_) => "Airbrush",
             TipShape::Sampled(_) | TipShape::Stored(_) => self.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Sampled Brush"),
         }
     }
@@ -799,7 +854,7 @@ impl BrushSettings {
     /// Forget the tip's name once a patch gave the brush another tip without one (`replaced`). A
     /// computed tip never keeps a name: it goes by its settings.
     pub fn drop_stale_tip_name(&mut self, replaced: bool) {
-        if replaced || matches!(*self.tip, TipShape::Round) {
+        if replaced || self.tip.bitmap().is_none() {
             self.tip_name = None;
         }
     }
@@ -823,6 +878,33 @@ impl BrushSettings {
         self.size = new_size;
     }
 
+    /// Brings a bristle or airbrush tip's size and settings to the closest values it takes (an airbrush tip's size is 1 to 300 px). A size no brush takes is left for the
+    /// caller to refuse; other tips are unchanged.
+    pub fn fit_to_tip(&mut self) {
+        let fitted = match &*self.tip {
+            TipShape::Bristle(tip) => TipShape::Bristle(tip.clamped()),
+            TipShape::Airbrush(tip) => {
+                let (min, max) = AirbrushTip::HARDNESS;
+                self.hardness = self.hardness.clamp(min, max);
+                TipShape::Airbrush(tip.clamped())
+            }
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) => return,
+        };
+        // Written only when it changes: the tip's revision tells its readers so.
+        if *self.tip != fitted {
+            *self.tip = fitted;
+        }
+        let max = self.tip.max_size();
+        if self.size > max && self.size <= MAX_BRUSH_SIZE {
+            self.resize_with_dual_brush(max);
+        }
+        // A size no brush takes (under 0.5 px, not a number) stays for the caller to refuse.
+        let min = self.tip.min_size();
+        if self.size.is_finite() && self.size >= 0.5 && self.size < min {
+            self.resize_with_dual_brush(min);
+        }
+    }
+
     /// Copy the settings with the primary and dual diameters and Scatter amounts constrained for
     /// rasterization.
     ///
@@ -838,6 +920,13 @@ impl BrushSettings {
         let mut brush = self.clone();
         brush.size = safe_size(brush.size);
         brush.dual_brush.size = safe_size(brush.dual_brush.size);
+        brush.fit_to_tip();
+        if brush.tip.bristles().is_some() || brush.tip.airbrush().is_some() {
+            (brush.roundness, brush.flip_x, brush.flip_y) = (1.0, false, false);
+        }
+        if brush.tip.airbrush().is_some() {
+            brush.angle = 0.0;
+        }
         brush.scattering.scatter.jitter = safe_scatter(brush.scattering.scatter.jitter);
         brush.dual_brush.scatter = safe_scatter(brush.dual_brush.scatter);
         // A NaN here would paint fully opaque (`f32::min` returns the other operand) or not at all;
@@ -989,8 +1078,9 @@ impl BrushPreset {
     /// capture left as they were.
     pub fn picked_over(&self, current: &BrushSettings) -> BrushSettings {
         let mut b = self.brush.clone();
-        if !self.captures.size {
-            b.resize_with_dual_brush(current.size);
+        // A bristle or airbrush preset keeps the tool's size, as far as its tip goes (measured, #28359, #28361).
+        if !self.captures.size || b.tip.bristles().is_some() || b.tip.airbrush().is_some() {
+            b.resize_with_dual_brush(current.size.min(b.tip.max_size()));
         }
         // Copy the locked Dual Brush after scaling the preset's own tip.
         let mut b = b.picked_over(current);
@@ -1016,3 +1106,11 @@ impl BrushSettings {
 #[cfg(test)]
 #[path = "brush_preset_keeps_tool_options_tests.rs"]
 mod brush_preset_keeps_tool_options_tests;
+
+#[cfg(test)]
+#[path = "brush_bristle_tip_tests.rs"]
+mod brush_bristle_tip_tests;
+
+#[cfg(test)]
+#[path = "brush_airbrush_tip_tests.rs"]
+mod brush_airbrush_tip_tests;

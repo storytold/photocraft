@@ -16,7 +16,6 @@ use craft::ui::canvas_controls::brush::{BrushDimensions, BrushLevel, BrushResize
 use craft::ui::contract::Show as _;
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
-use photocraft_engine::paint::MAX_BRUSH_SIZE;
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -88,9 +87,9 @@ fn preview_hardness(hardness_at_press: bool, sampled: bool, hardness: f32) -> f3
     if hardness_at_press || sampled { hardness } else { 1.0 }
 }
 
-/// Whether the live tip is a sampled (image) tip.
+/// Whether the live tip is a sampled (image) or bristle tip: one without a hardness.
 fn sampled_tip(app: &PhotocraftApp) -> bool {
-    app.session.tools.brush.tip.bitmap().is_some()
+    !app.session.tools.brush.tip.has_hardness()
 }
 
 /// Mixer Brush with a sampled tip: vertical HUD drag changes nothing (#17737); the readout still names Opacity.
@@ -107,7 +106,7 @@ fn applies(app: &PhotocraftApp) -> bool {
 /// the tip is round. The Brush's sampled tip has no hardness to vary, so it takes the opacity either way (#17617).
 /// A Mixer sampled tip never varies hardness (#17737).
 fn varies_hardness(app: &PhotocraftApp) -> bool {
-    let sampled_brush = app.ui.tool == Tool::Brush && app.session.tools.brush.tip.bitmap().is_some();
+    let sampled_brush = app.ui.tool == Tool::Brush && sampled_tip(app);
     app.session.prefs().tools.vary_round_brush_hardness_on_hud && !sampled_brush && !mixer_sampled(app)
 }
 
@@ -119,7 +118,7 @@ fn levels_tolerance(app: &PhotocraftApp) -> bool {
 
 /// How a resize behaves for the current preferences.
 fn options(app: &PhotocraftApp) -> BrushResizeOptions {
-    let options = BrushResizeOptions::new(f64::from(MAX_BRUSH_SIZE));
+    let options = BrushResizeOptions::new(f64::from(app.session.tools.brush.tip.max_size()));
     // Mixer+sampled: Opacity row for the readout; zero travel keeps the level fixed (#17737).
     let options = if mixer_sampled(app) {
         options.level(BrushLevel::Opacity).travel(0.0)
@@ -284,7 +283,7 @@ impl PaintResize {
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
     /// The Background Eraser shows its Tolerance on the third row labeled Opacity (#18053).
-    /// The round-tip Brush (#16792), the Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their
+    /// The Brush with a round or airbrush tip (#16792), the Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their
     /// opacity.
     /// Color Replacement shows its tolerance (#17760).
     pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
@@ -304,8 +303,8 @@ impl PaintResize {
                 // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
                 Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
                 Tool::ArtHistoryBrush => Some(stored_opacity),
-                // A sampled tip's readout is #17617's, so only the round tip gets the row (#16792, #17736).
-                Tool::Brush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                // A sampled tip's readout is #17617's, so only a tip with a hardness (round, airbrush) gets the row (#16792, #17736).
+                Tool::Brush => brush.tip.has_hardness().then_some(stored_opacity),
                 // The Mixer Brush decides at the press (`hardness_at_press` is false for a sampled tip), so a swap either way keeps its rows.
                 Tool::MixerBrush => Some(stored_opacity),
                 _ => None,

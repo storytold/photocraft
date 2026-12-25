@@ -6,6 +6,7 @@
 
 use photocraft_geom::Point;
 
+use crate::airbrush::Spray;
 use crate::brush::{BrushSettings, Control, Dynamic, Smoothing};
 use crate::rng::{rand_signed, rand01, stream};
 use crate::{Dab, FineDab, StrokePoint};
@@ -1072,7 +1073,11 @@ fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, timed: false };
     let d = base_diameter(brush, &s).max(1.0);
     let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
-    f64::from(short_axis * brush.spacing.max(0.01))
+    let len = f64::from(short_axis * brush.spacing.max(0.01));
+    match brush.tip.bristles() {
+        Some(tip) if brush.spacing_enabled => tip.line_step(len, d, brush.spacing),
+        _ => len,
+    }
 }
 
 /// Builds the primary dabs of a step (Shape Dynamics, Scattering, Transfer, Color, Texture depth).
@@ -1087,11 +1092,13 @@ pub struct DabBuilder {
     history_brush: bool,
     // Brush Clear erases too, but keeps the ordinary Brush response.
     eraser: bool,
+    /// Where a bristle tip touches: soft bristles trail behind the pointer.
+    contact: Option<Point>,
 }
 
 impl DabBuilder {
     pub fn new(brush: &BrushSettings) -> Self {
-        Self { brush: brush.clone(), seed: brush.seed, stroke_color: None, next_index: 0, history_brush: false, eraser: brush.erase }
+        Self { brush: brush.clone(), seed: brush.seed, stroke_color: None, next_index: 0, history_brush: false, eraser: brush.erase, contact: None }
     }
 
     pub fn step_len(&self, p: &StrokePoint) -> f64 {
@@ -1100,6 +1107,18 @@ impl DabBuilder {
 
     pub fn build(&mut self, s: &StepInput, out: &mut Vec<Dab>) {
         self.build_step(*s, out);
+    }
+
+    /// Where the tip touches for the step `s`, with the factors of its size and strength. `None` while soft bristles
+    /// stay where they are; other tips touch at the pointer.
+    fn touch_down(brush: &BrushSettings, contact: &mut Option<Point>, s: &StepInput, diameter: f32) -> Option<(Point, f32, f32)> {
+        let pointer = Point::new(s.point.x, s.point.y);
+        let Some(tip) = brush.tip.bristles() else { return Some((pointer, 1.0, 1.0)) };
+        // The airbrush keeps painting where the bristles are.
+        let at = tip.drag(*contact, pointer, diameter / 2.0).or(contact.filter(|_| s.timed))?;
+        let (size, paint) = tip.touch(&s.point);
+        *contact = Some(at);
+        Some((at, tip.reach() * size, paint))
     }
 
     fn build_step(&mut self, mut s: StepInput, out: &mut Vec<Dab>) {
@@ -1125,6 +1144,7 @@ impl DabBuilder {
         if sd.enabled && sd.size.control == Control::Fade && sd.size.minimum <= 0.0 && base_d <= 0.0 {
             return;
         }
+        let Some((at, reach, strength)) = Self::touch_down(b, &mut self.contact, s, base_d) else { return };
         for _ in 0..count {
             let i = self.next_index;
             self.next_index += 1;
@@ -1183,8 +1203,10 @@ impl DabBuilder {
             let plain_circle = !varied && roundness >= 1.0;
             let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };
             let radius = fine.map_or((diameter / 2.0).max(0.5), |(shape, _)| shape.core + shape.shoulder);
+            let spray = b.tip.airbrush().map(|tip| Spray::new(*tip, diameter, &s.point, seed));
+            let radius = spray.map_or(radius, |spray| spray.radius);
             // Scatter.
-            let mut c = Point::new(s.point.x, s.point.y);
+            let mut c = at;
             if sc.enabled && sc.scatter.jitter > 0.0 {
                 let cv = dynamic_value(&sc.scatter, s);
                 let amt = f64::from(sc.scatter.jitter * cv * radius);
@@ -1245,8 +1267,8 @@ impl DabBuilder {
             };
             out.push(Dab {
                 center: c,
-                radius,
-                alpha: flow.clamp(0.0, 1.0),
+                radius: radius * reach,
+                alpha: flow.clamp(0.0, 1.0) * strength,
                 angle: angle.to_radians(),
                 roundness,
                 flip_x: fx,
@@ -1262,6 +1284,7 @@ impl DabBuilder {
                 pressure: s.point.pressure.clamp(0.0, 1.0),
                 timed: s.timed,
                 fine: fine.map(|(shape, _)| shape),
+                spray,
             });
         }
     }
@@ -1320,6 +1343,7 @@ impl DualBuilder {
                 pressure: 1.0,
                 timed: s.timed,
                 fine: None,
+                spray: None,
             });
         }
     }
