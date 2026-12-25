@@ -19,7 +19,9 @@ fn delete_while_drawing_removes_the_clicked_anchor() {
     for at in drawn {
         testing::click(&mut app, at, Modifiers::NONE);
     }
+    let canvas = crate::panels::region_versions::canvas(&app);
     testing::click(&mut app, drawn[2], Modifiers::NONE);
+    assert_ne!(crate::panels::region_versions::canvas(&app), canvas, "the canvas is drawn again with the clicked anchor selected");
     testing::key(&mut app, egui::Key::Delete, Modifiers::NONE);
     assert!(app.ui.pen.is_some(), "the path is still being drawn");
     testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);

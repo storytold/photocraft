@@ -687,6 +687,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let editing = (
         text_target(app),
         ui.pen.as_ref().map(|p| p.draft.knots.len()),
+        // A click on an anchor of the draft only selects it (#12696).
+        app.canvas_tools.vector.pen.selected(),
         crate::canvas::tools::in_gesture(app),
         crop,
         task_bars,
