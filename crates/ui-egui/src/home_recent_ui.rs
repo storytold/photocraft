@@ -88,28 +88,26 @@ impl Stamp {
         revision
     }
 
-    /// The revision of the file on disk, statted again only when the window gained focus since the last stat or the
-    /// last stat is older than the budget's `recheck`, and only while the pass's `budget` has stats left. A file due
-    /// on a focus gain that the budget cannot reach stays due in the passes that follow. Past the budget the last stat stands,
-    /// a file never statted has no picture yet and sets `new_waiting`, and a repaint picks the path up in the next
-    /// pass. While such a file waits, the next pass spends its stats on the files never statted, not on statting again
-    /// the ones that have a picture: a pass slower than the recheck interval cannot keep the first cards due for ever.
+    /// The revision of the file on disk, statted while the pass's `budget` has stats left. A file never statted, or not
+    /// since the window last gained focus, must be statted: past the budget it sets `must_stat_waiting`, and a repaint
+    /// picks it up in the next pass. A stat that is only older than the budget's `recheck` is made again in a pass that
+    /// runs anyway and has stats to spare. It never asks for a pass: where one takes long (no GPU), the first files
+    /// would be old again before the last ones are through, and Home would never rest.
     #[cfg(not(target_arch = "wasm32"))]
-    fn disk_revision(&mut self, path: &str, budget: &StatBudget, new_waiting: &mut bool, ctx: &egui::Context) -> Revision {
-        let due = self.disk.as_ref().is_none_or(|d| d.focus < budget.focus || d.checked.elapsed() >= budget.recheck);
-        let fresh = self.disk.is_none();
-        let deferred = budget.prefer_new && !fresh;
-        if due && (deferred || budget.left.get() == 0) {
-            // The start screen replays its last run while nothing it shows changed: this asks for a run of its own.
-            craft::ui::runtime::frame::request_repaint(ctx);
-            if fresh {
-                *new_waiting = true;
-                return Revision::of(&(self.generation, "not statted"));
-            }
-        } else if due {
+    fn disk_revision(&mut self, path: &str, budget: &StatBudget, must_stat_waiting: &mut bool, ctx: &egui::Context) -> Revision {
+        let must = self.disk.as_ref().is_none_or(|d| d.focus < budget.focus);
+        let old = self.disk.as_ref().is_some_and(|d| d.checked.elapsed() >= budget.recheck);
+        if budget.left.get() > 0 && (must || (old && !budget.only_must)) {
             budget.left.set(budget.left.get().saturating_sub(1));
             let seen = std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()));
             self.disk = Some(DiskStamp { seen, checked: std::time::Instant::now(), focus: budget.focus });
+        } else if must {
+            // The start screen replays its last run while nothing it shows changed: this asks for a run of its own.
+            craft::ui::runtime::frame::request_repaint(ctx);
+            *must_stat_waiting = true;
+            if self.disk.is_none() {
+                return Revision::of(&(self.generation, "not statted"));
+            }
         }
         match self.disk.as_ref().and_then(|d| d.seen) {
             Some((modified, len)) => Revision::of(&(self.generation, modified, len)),
@@ -119,7 +117,7 @@ impl Stamp {
 
     /// The web has no files to stat: the picture only follows its generation.
     #[cfg(target_arch = "wasm32")]
-    fn disk_revision(&mut self, _path: &str, _budget: &StatBudget, _new_waiting: &mut bool, _ctx: &egui::Context) -> Revision {
+    fn disk_revision(&mut self, _path: &str, _budget: &StatBudget, _must_stat_waiting: &mut bool, _ctx: &egui::Context) -> Revision {
         Revision::of(&(self.generation, "web"))
     }
 }
@@ -128,8 +126,8 @@ impl Stamp {
 /// invalidates a path when its file is saved, removed from the list or pushed out of it.
 pub(crate) struct ThumbnailCache {
     stamps: HashMap<String, Stamp>,
-    /// A pass left a file never statted waiting for lack of stats ([`STATS_PER_PASS`]).
-    new_waiting: bool,
+    /// A pass left a file waiting that must be statted, for lack of stats ([`STATS_PER_PASS`]).
+    must_stat_waiting: bool,
     /// How long a stat of a file on disk stays valid (`RECHECK_INTERVAL`; a test sets its own).
     recheck: std::time::Duration,
     /// How many times the window has gained focus: every file is due a new stat after each.
@@ -138,7 +136,7 @@ pub(crate) struct ThumbnailCache {
 
 impl Default for ThumbnailCache {
     fn default() -> Self {
-        Self { stamps: HashMap::new(), new_waiting: false, recheck: RECHECK_INTERVAL, focus: 0 }
+        Self { stamps: HashMap::new(), must_stat_waiting: false, recheck: RECHECK_INTERVAL, focus: 0 }
     }
 }
 
@@ -208,8 +206,8 @@ pub(crate) struct RecentThumbs<'a> {
 pub(crate) struct StatBudget {
     /// How many more files this pass may stat ([`STATS_PER_PASS`]).
     left: Cell<usize>,
-    /// The last pass left a file never statted waiting: this one stats only such files.
-    prefer_new: bool,
+    /// The last pass left a file waiting that must be statted: this one stats only such files.
+    only_must: bool,
     /// How long a stat of a file on disk stays valid ([`ThumbnailCache`]'s `recheck`).
     recheck: std::time::Duration,
     /// The cache's focus count: a file statted at an earlier count is due.
@@ -222,14 +220,14 @@ pub(crate) struct StatBudget {
 /// once per `RECHECK_INTERVAL`, or once per focus gain).
 pub(crate) fn source<'a>(app: &'a PhotocraftApp, ctx: &egui::Context) -> RecentThumbs<'a> {
     let focus_gained = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))));
-    let (prefer_new, recheck, focus) = {
+    let (only_must, recheck, focus) = {
         let mut cache = lock(&app.thumbnail_cache);
         if focus_gained {
             cache.focus += 1;
         }
-        (std::mem::take(&mut cache.new_waiting), cache.recheck, cache.focus)
+        (std::mem::take(&mut cache.must_stat_waiting), cache.recheck, cache.focus)
     };
-    let budget = StatBudget { left: Cell::new(STATS_PER_PASS), prefer_new, recheck, focus };
+    let budget = StatBudget { left: Cell::new(STATS_PER_PASS), only_must, recheck, focus };
     RecentThumbs { docs: app.session.documents(), cache: &app.thumbnail_cache, ctx: ctx.clone(), budget }
 }
 
@@ -251,14 +249,14 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
         let ThumbKey::Recent(path) = key else { return Revision::new(0) };
         let path = path.to_string_lossy();
         let mut guard = lock(self.cache);
-        let ThumbnailCache { stamps, new_waiting, .. } = &mut *guard;
+        let ThumbnailCache { stamps, must_stat_waiting, .. } = &mut *guard;
         let stamp = stamps.entry(path.to_string()).or_default();
         // An open document's live picture wins over the file on disk.
         if let Some(st) = self.open_doc(&path) {
             let held = stamp.held_revision(st.revision, &self.ctx);
             return Revision::of(&(stamp.generation, held));
         }
-        stamp.disk_revision(&path, &self.budget, new_waiting, &self.ctx)
+        stamp.disk_revision(&path, &self.budget, must_stat_waiting, &self.ctx)
     }
 
     fn render(&self, key: &ThumbKey, request: &ThumbRequest) -> ThumbRender {

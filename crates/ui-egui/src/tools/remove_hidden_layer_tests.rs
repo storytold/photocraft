@@ -52,14 +52,13 @@ fn the_other_tools_keep_their_message() {
     refused(&mut hidden(Tool::Healing), "Could not use the healing brush because the target layer is hidden.");
     refused(&mut hidden(Tool::CloneStamp), "Could not use the clone stamp tool because the target layer is hidden.");
     // The Spot Healing Brush has its own alert since #12581.
-    for tool in [Tool::Pencil, Tool::Eraser] {
-        let mut app = hidden(tool);
-        let before = steps(&app);
-        stroke(&mut app);
-        assert_eq!((app.ui.status.as_str(), app.ui.status_error), (ERROR, true), "{tool:?}");
-        assert!(alerts(&app).is_empty(), "{tool:?}: {:?}", alerts(&app));
-        assert_eq!(steps(&app), before, "{tool:?}");
-    }
+    refused(&mut hidden(Tool::Eraser), "Could not use the eraser because the target layer is hidden.");
+    let mut app = hidden(Tool::Pencil);
+    let before = steps(&app);
+    stroke(&mut app);
+    assert_eq!((app.ui.status.as_str(), app.ui.status_error), (ERROR, true));
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!(steps(&app), before);
 }
 
 /// Not measured: a hidden layer inside a hidden group, a hidden layer with its mask targeted,
