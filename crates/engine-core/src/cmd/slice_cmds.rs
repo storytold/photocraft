@@ -377,8 +377,36 @@ fn set_slice(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Bring to Front, Bring Forward, Send Backward and Send to Back with Slice Select (#26575): moves the user slice
 /// addressed by `p` in the stacking order of the user slices (the later slice wins where slices overlap), by
-/// `"direction"`. Slice numbers follow the canvas, so they stay. A slice already at that end changes nothing.
+/// `"direction"`. Slice numbers follow the canvas, not the order: they stay while the slices are apart, but where two
+/// slices overlap, a change of which is on top changes the pieces that are numbered, so a number from before may then
+/// address the other slice (address the slice by `"slice"`, or read the numbers again, after arranging overlapping
+/// ones). A slice already at that end changes nothing.
 fn arrange(s: &mut Session, p: &Value) -> Result<Value> {
+    let Arrangement { label, id, moves } = arrangement(s, p)?;
+    let Some((from, into)) = moves else {
+        return Ok(json!({"slice": id, "moved": false}));
+    };
+    s.edit(label, |doc, _| {
+        // Taken out and put back at the other slice's place: above it going up, below it going down.
+        let slice = doc.slices.list.remove(from);
+        doc.slices.list.insert(into, slice);
+        Ok(())
+    })?;
+    Ok(json!({"slice": id, "moved": true}))
+}
+
+/// What Arrange Slice does for a call: its history name, the slice, and the positions of the stored list it moves the
+/// slice from and into (`None` when the slice is already at that end).
+struct Arrangement {
+    label: &'static str,
+    id: u32,
+    moves: Option<(usize, usize)>,
+}
+
+/// Judges an Arrange Slice call on the active document without changing anything: an unknown direction, a missing,
+/// auto or layer-based slice is an error. [`arrange`], its enabled check and the floating-selection check before
+/// dispatch share it, so each sees a refusal and an endpoint no-op alike.
+fn arrangement(s: &Session, p: &Value) -> Result<Arrangement> {
     let cmd = "slice.arrange";
     let direction = p.get("direction").and_then(Value::as_str).ok_or_else(|| bad(cmd, "give \"direction\": front|forward|backward|back"))?;
     let label = match direction {
@@ -400,17 +428,28 @@ fn arrange(s: &mut Session, p: &Value) -> Result<Value> {
         "backward" => at.saturating_sub(1),
         _ => 0,
     };
-    if to == at {
-        return Ok(json!({"slice": id, "moved": false}));
+    Ok(Arrangement { label, id, moves: (to != at).then(|| (users[at], users[to])) })
+}
+
+/// Arrange Slice asked about the call it would run (`p` an object): greyed with the reason when the call is refused,
+/// so the check before dispatch drops a floating selection refuses it first and leaves the piece floating. `None`
+/// for other commands and for the menu-wide query (no params), which `has_slices` judges.
+pub(crate) fn arrange_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "slice.arrange" || !p.is_object() {
+        return None;
     }
-    let (from, into) = (users[at], users[to]);
-    s.edit(label, |doc, _| {
-        // Taken out and put back at the other slice's place: above it going up, below it going down.
-        let slice = doc.slices.list.remove(from);
-        doc.slices.list.insert(into, slice);
-        Ok(())
-    })?;
-    Ok(json!({"slice": id, "moved": true}))
+    Some(unlocked(s).and_then(|()| {
+        arrangement(s, p).map(|_| ()).map_err(|e| match e {
+            EngineError::BadParams { msg, .. } => msg,
+            other => other.to_string(),
+        })
+    }))
+}
+
+/// Whether a valid Arrange Slice call changes nothing (the slice is already at that end): dispatch keeps a floating
+/// selection floating for it, as the call neither edits the document nor adds a History step.
+pub(crate) fn arrange_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
+    id == "slice.arrange" && !s.file_menu.slices_locked && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
 }
 
 fn promote(s: &mut Session, p: &Value) -> Result<Value> {
@@ -785,7 +824,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.arrange",
             "Arrange Slice",
             &[],
-            r##"{"slice":id? or "number":n? (positive resolved slice number),"direction":"front|forward|backward|back"} (moves a user slice in the stacking order of the user slices; the slice on top wins where slices overlap; numbers stay) → {slice, moved}"##,
+            r##"{"slice":id? or "number":n? (positive resolved slice number),"direction":"front|forward|backward|back"} (moves a user slice in the stacking order of the user slices; the slice on top wins where slices overlap; numbers follow the canvas, so they stay for slices that don't overlap, and for overlapping ones address the slice by id or read the numbers again after arranging) → {slice, moved}"##,
             has_slices,
             arrange
         ),
