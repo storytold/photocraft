@@ -10,6 +10,10 @@ use crate::canvas::{ToolEvent, testing, tool_event};
 use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
+/// The marquee's live selection while it is dragged, declared here so both marquee test files are compiled for tests.
+#[path = "move_marquee_live_tests.rs"]
+mod move_marquee_live_tests;
+
 /// The Move tool with Auto-Select over a locked Background, with layer A at 10..30 x 10..20 and B at 40..60 x 10..20.
 fn app() -> (Box<PhotocraftApp>, [photocraft_doc::LayerId; 2]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
@@ -66,7 +70,7 @@ fn space_moves_the_box_and_letting_go_sizes_it_again() {
     mv(&mut app, 39.0, 15.0);
     space(&mut app, false);
     mv(&mut app, 25.0, 18.0);
-    let sized = app.layer_box.expect("the marquee is still dragged");
+    let sized = app.layer_box.clone().expect("the marquee is still dragged");
     let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).abs() < 0.01 && (p[1] - q[1]).abs() < 0.01;
     assert!(near(sized.start, [35.0, 12.0]) && near(sized.end, [25.0, 18.0]), "{sized:?}");
     tool_event(&mut app, ToolEvent::Up { x: 25.0, y: 18.0 }, Modifiers::NONE);

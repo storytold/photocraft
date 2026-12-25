@@ -485,11 +485,11 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
                 PageInfo::new("integrations", crate::i18n::tr_id(app_lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…'))
                     .search_words([Word::plain("AI Integrations")])
             }
-            // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             // Search also finds Units & Rulers by its groups and by the names its rows had before (#26003).
             StandardPage::UnitsAndRulers => page.info().search_words(
                 ["Column Size", "New Document Preset Resolutions", "Point/Pica Size", "Type units", "Column width", "Point size"].map(Word::plain),
             ),
+            // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
