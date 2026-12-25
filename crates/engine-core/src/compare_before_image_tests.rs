@@ -374,6 +374,23 @@ fn a_small_perspective_crop_of_a_huge_canvas_has_a_before() {
     aligned(&s, "perspective crop");
 }
 
+/// Past the render limit a fill too large to draw as pixels refuses "before": left to lay itself out, its gradient would
+/// move with the canvas.
+#[test]
+fn a_gradient_too_large_to_draw_refuses_before() {
+    let mut doc = Document::new("huge", Size::new(60_000, 60_000), ColorMode::Rgb, SampleType::U8);
+    let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Linear, false);
+    if let Fill::Gradient { align, .. } = &mut fill {
+        *align = false;
+    }
+    doc.layers.push(Layer::new("Gradient", LayerContent::Fill(fill)));
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.canvasSize", json!({"width": 60_100, "height": 60_000, "anchor": "topLeft"}));
+    let refused = s.execute("document.before", json!({})).unwrap_err().to_string();
+    assert!(refused.contains("too large to draw"), "{refused}");
+}
+
 /// A crop that only hid pixels leaves them in the opened image; a Perspective Crop whose corners reach back over them
 /// shows them again, in "before" too.
 #[test]
@@ -574,7 +591,7 @@ fn added_area_stays_transparent(what: &str, doc: Document, inset: usize) {
             assert_eq!(pixel[3], 0.0, "{what}: {x},{y} was added");
         } else if x < 80 - inset {
             let from = opened.px[y * 80 + x];
-            assert!((pixel[3] - from[3]).abs() < 0.01 && (pixel[1] - from[1]).abs() < 0.01, "{what}: {x},{y} is {pixel:?}, opened as {from:?}");
+            assert!(pixel.iter().zip(&from).all(|(a, b)| (a - b).abs() < 0.01), "{what}: {x},{y} is {pixel:?}, opened as {from:?}");
         }
     }
 }

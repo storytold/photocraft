@@ -153,7 +153,8 @@ impl BeforeImage {
     }
 
     /// The opened document with the canvas changes that lead to `at`. Refused, and not kept, when a spilled tile of what it
-    /// is made of cannot be read: the pixels would be zeros.
+    /// is made of cannot be read: the pixels would be zeros. A tile that had failed before this call is looked for in the
+    /// document it starts from, as what is drawn from it has none.
     fn at(&self, at: CanvasState) -> Result<Arc<Document>> {
         let generation = photocraft_raster::spill::read_error_generation();
         if self.node(at).is_none() {
@@ -172,16 +173,17 @@ impl BeforeImage {
         }
         let (mut doc, background) = match held {
             Some(p) if p.at.0 == from.0 => {
+                if let Err(error) = p.doc.scratch_health() {
+                    self.release();
+                    return Err(EngineError::Other(error));
+                }
                 if steps.is_empty() {
-                    if let Err(error) = p.doc.scratch_health() {
-                        self.release();
-                        return Err(EngineError::Other(error));
-                    }
                     return Ok(p.doc);
                 }
                 ((*p.doc).clone(), p.background)
             }
             _ => {
+                self.opened.scratch_health().map_err(EngineError::Other)?;
                 let mut doc = (*self.opened).clone();
                 // View and tool state of the opened file, not its picture.
                 doc.selection = None;
@@ -322,15 +324,17 @@ impl FillPaint {
 
 /// Replaces the fill by its pixels inside the canvas, drawn and laid out as the compositor does it for the layer with its
 /// masks, which the layer keeps. It is drawn in bands, after the memory check for the pixels it makes. Past the render
-/// limit it stays a fill.
+/// limit it is drawn only up to the bytes Image Size resamples to; a larger one is refused, as a fill left to lay itself
+/// out would move with the canvas.
 fn rasterize_fill(l: &mut Layer, paint: &FillPaint, patterns: &[photocraft_doc::Pattern]) -> Result<()> {
     let &FillPaint { canvas, fmt, mode, depth, space, ref cmyk } = paint;
     let pixels = u64::from(canvas.width()) * u64::from(canvas.height());
-    if pixels == 0 || pixels > photocraft_compose::MAX_RENDER_PIXELS {
+    if pixels == 0 || !matches!(l.content, LayerContent::Fill(_)) {
         return Ok(());
     }
-    if !matches!(l.content, LayerContent::Fill(_)) {
-        return Ok(());
+    if pixels > photocraft_compose::MAX_RENDER_PIXELS && pixels.saturating_mul(fmt.bytes_per_pixel() as u64) > image_cmds::MAX_RESAMPLE_BYTES {
+        let msg = format!("the {} x {} px canvas is too large to draw its fill layers as pixels", canvas.width(), canvas.height());
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg });
     }
     let channels = fmt.channels().max(1) as u64;
     let band = pixels.min(photocraft_compose::BAND_PIXELS);
