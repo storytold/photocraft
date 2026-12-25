@@ -425,6 +425,8 @@ struct Parsed {
     /// Resolution may safely omit hostile/unreadable data URLs; disclose those omissions
     /// after conversion, including when editable nodes collapse to one raster layer.
     image_usage: craft_svg::tree::ImageUsage,
+    /// Pixels of an opened document for one unit of the drawing (#31734).
+    page_scale: f32,
 }
 
 /// Parses a drawing, `.svgz` included. The XML is inflated and checked here, before the parser
@@ -466,10 +468,14 @@ fn parse_with(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Database>) -> Resul
 
 fn parse_with_image_limit(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Database>, max_image_pixels: u64) -> Result<Parsed, IoError> {
     let xml = inflate(bytes)?;
-    let depth = nesting_depth(&xml, MAX_XML_DEPTH)?;
+    let (depth, root) = scan(&xml, MAX_XML_DEPTH)?;
     if depth > MAX_XML_DEPTH {
         return Err(IoError::Svg(format!("elements are nested more than {MAX_XML_DEPTH} levels deep")));
     }
+    // The parser counts 96 units to the inch and a new document has 72 pixels, so a page sized in inches or another
+    // physical unit keeps its size at three quarters.
+    let physical = root.and_then(|tag| std::str::from_utf8(xml.get(tag)?).ok()).is_some_and(has_physical_size);
+    let page_scale = if physical { 0.75 } else { 1.0 };
     // Convert the already-bounded-and-decoded text through checked XML, never from_data:
     // re-checks the gzip magic and would decompress a second time without our size limit if
     // the inflated content happened to start with a nested gzip stream.
@@ -480,7 +486,7 @@ fn parse_with_image_limit(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Databas
         let (tree, fontless_text) = guarded_parse(|| parse_checked_svg(text, &image_resolver, fonts))??;
         // Ordinary Open retains usable artwork and discloses optional omissions.
         // Strict stored previews enforce completeness in their separate path.
-        Ok(Parsed { tree, fontless_text, image_usage: image_resolver.usage() })
+        Ok(Parsed { tree, fontless_text, image_usage: image_resolver.usage(), page_scale })
     })
     .map_err(IoError::from)
 }
@@ -722,7 +728,8 @@ fn parse_bounded_work_with_source_limit(
     let counter = budget.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let decoded = max_pixels.min(MAX_RASTER_PIXELS).saturating_sub(counter.pixels);
     Ok(ParsedWork {
-        parsed: Parsed { tree, fontless_text: counter.fontless_text, image_usage: counter.resolver.usage() },
+        // Placed and pasted drawings keep a pixel for each unit.
+        parsed: Parsed { tree, fontless_text: counter.fontless_text, image_usage: counter.resolver.usage(), page_scale: 1.0 },
         svg_images: counter.svg_images,
         svg_chain: counter.svg_chain,
         decoded,
@@ -757,6 +764,11 @@ fn inflate_with_limit(bytes: &[u8], limit: u64) -> Result<std::borrow::Cow<'_, [
 /// count, so an entity holding markup (a `<`) is an error: it could nest deeper than anything
 /// counted here. A `&#60;` there stays text.
 pub(crate) fn nesting_depth(xml: &[u8], limit: usize) -> Result<usize, IoError> {
+    scan(xml, limit).map(|(depth, _)| depth)
+}
+
+/// [`nesting_depth`], and where the start tag of the root element is.
+fn scan(xml: &[u8], limit: usize) -> Result<(usize, Option<std::ops::Range<usize>>), IoError> {
     let after = |from: usize, pat: &[u8]| -> usize {
         xml.get(from..).and_then(|s| s.windows(pat.len()).position(|w| w == pat)).map_or(xml.len(), |p| from.saturating_add(p).saturating_add(pat.len()))
     };
@@ -817,6 +829,7 @@ pub(crate) fn nesting_depth(xml: &[u8], limit: usize) -> Result<usize, IoError> 
         Ok(xml.len())
     };
     let (mut depth, mut deepest, mut i) = (0usize, 0usize, 0usize);
+    let mut root = None;
     while let Some(p) = xml.get(i..).and_then(|s| s.iter().position(|&b| b == b'<')) {
         let at = i.saturating_add(p);
         let rest = xml.get(at..).unwrap_or_default();
@@ -835,35 +848,67 @@ pub(crate) fn nesting_depth(xml: &[u8], limit: usize) -> Result<usize, IoError> 
             tag_end(at.saturating_add(2)).0
         } else {
             let (end, self_closing) = tag_end(at.saturating_add(1));
+            root.get_or_insert(at..end);
             if !self_closing {
                 depth = depth.saturating_add(1);
                 deepest = deepest.max(depth);
                 if deepest > limit {
-                    return Ok(deepest);
+                    return Ok((deepest, root));
                 }
             }
             end
         };
     }
-    Ok(deepest)
+    Ok((deepest, root))
+}
+
+/// Whether the root `tag` gives the page a size in inches, centimetres, millimetres, points or picas: both sides, or the
+/// only one that has a length.
+fn has_physical_size(tag: &str) -> bool {
+    let physical = |side: &str| {
+        let length = attribute(tag, side)?.trim();
+        (!length.ends_with('%')).then(|| ["in", "cm", "mm", "pt", "pc"].iter().any(|unit| length.ends_with(unit)))
+    };
+    let sides = [physical("width"), physical("height")];
+    sides.contains(&Some(true)) && !sides.contains(&Some(false))
+}
+
+/// The value of the attribute `name` in a start tag.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag.split_once(char::is_whitespace)?.1;
+    while let Some((key, value)) = rest.split_once('=') {
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, next) = value.get(1..)?.split_once(quote)?;
+        if key.trim() == name {
+            return Some(value);
+        }
+        rest = next;
+    }
+    None
 }
 
 /// The document canvas for a drawing: its size in px, scaled down to [`MAX_SIDE`] when needed.
 struct Canvas {
     size: Size,
-    /// Drawing units → canvas pixels (1 unless the drawing had to shrink).
+    /// Drawing units → canvas pixels (1 unless the page has a physical size or the drawing had to shrink).
     scale: f32,
 }
 
 fn canvas(tree: &usvg::Tree, warnings: &mut Vec<String>) -> Canvas {
-    let (w, h) = (tree.size().width().max(1.0), tree.size().height().max(1.0));
+    page(tree, 1.0, warnings)
+}
+
+/// [`canvas`] with `unit` pixels for each unit of the drawing.
+fn page(tree: &usvg::Tree, unit: f32, warnings: &mut Vec<String>) -> Canvas {
+    let (w, h) = ((tree.size().width() * unit).max(1.0), (tree.size().height() * unit).max(1.0));
     let limit = MAX_SIDE as f32;
     let scale = (limit / w).min(limit / h).min(1.0);
     if scale < 1.0 {
         warnings.push(format!("SVG: the {w:.0} × {h:.0} px drawing was scaled down to fit {MAX_SIDE} px"));
     }
     let side = |v: f32| ((v * scale).round() as u32).clamp(1, MAX_SIDE);
-    Canvas { size: Size::new(side(w), side(h)), scale }
+    Canvas { size: Size::new(side(w), side(h)), scale: scale * unit }
 }
 
 /// Opens an SVG as a document of shape layers (see the module docs for what is rasterised).
@@ -1045,7 +1090,7 @@ fn import_parsed_with_limits(
     pixel_budget: u64,
     omission_policy: OmissionPolicy,
 ) -> Result<ImportResult, IoError> {
-    let Parsed { tree, fontless_text, image_usage } = parsed;
+    let Parsed { tree, fontless_text, image_usage, page_scale } = parsed;
     let mut warnings = Vec::new();
     if let Some(warning) = omitted_image_warning(image_usage) {
         warnings.push(warning);
@@ -1053,7 +1098,7 @@ fn import_parsed_with_limits(
     if fontless_text {
         warnings.push("SVG: the text needs a font and none is installed, so it was dropped".to_string());
     }
-    let cv = canvas(&tree, &mut warnings);
+    let cv = page(&tree, page_scale, &mut warnings);
     check_filter_cost(&tree, cv.scale)?;
     let nodes = count_nodes(tree.root(), max_cached_pixels.is_some());
     let over_cache_budget = if let Some(budget) = max_cached_pixels {
@@ -1871,3 +1916,5 @@ mod tests;
 
 #[cfg(test)]
 mod optional_image_review_tests;
+#[cfg(test)]
+mod physical_units_tests;
