@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use photocraft_color::ColorMode;
-use photocraft_doc::{ColorTable, Document, Layer, LayerId};
+use photocraft_doc::{ColorTable, Document, Layer, LayerContent, LayerId};
 use photocraft_raster::Surface;
 use serde_json::Value;
 
@@ -63,6 +63,58 @@ pub fn canvas_size_mismatch(st: &DocState) -> bool {
 /// layer restores into any layer (#12620), and a source in another colour mode keeps its own refusal.
 pub fn eraser_source_lacks_layer(st: &DocState, id: LayerId) -> bool {
     matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Ok(source)) if source.mode == st.doc.mode && source.layers.len() >= 2 && source.layer(id).is_none())
+}
+
+/// What a history source lacks of the mask the Eraser targets ([`eraser_source_lacks_mask`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingMask {
+    /// The group itself is not in the source.
+    Layer,
+    /// The mask is not in the source.
+    Mask,
+}
+
+/// The Eraser's availability rule on a group's mask, or with `filter` on a smart object's filter mask (#28514): what a
+/// source of this canvas size and colour mode lacks of layer `id`'s mask. A smart object that is not in the source
+/// reads as a missing mask, as measured. `None` when the source has the mask, for the mask of any other layer, and for
+/// a source whose filter mask was never painted ([`filter_mask_deleted`]): those keep the command's own handling.
+pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Option<MissingMask> {
+    if !filter && !matches!(st.doc.layer(id)?.content, LayerContent::Group(_)) {
+        return None;
+    }
+    let source = checked_source(st, &Value::Null, "paint.historyBrush").ok()?.ok()?;
+    if source.mode != st.doc.mode {
+        return None;
+    }
+    let layer = source.layer(id);
+    if !filter {
+        return match layer {
+            None => Some(MissingMask::Layer),
+            Some(layer) => layer.mask.is_none().then_some(MissingMask::Mask),
+        };
+    }
+    let missing = match layer.map(|layer| &layer.content) {
+        Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => false,
+        Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => filter_mask_deleted(st, &source, id),
+        _ => true,
+    };
+    missing.then_some(MissingMask::Mask)
+}
+
+/// Whether the filter mask that smart object `id` lacks in `source` was deleted. A filter mask is stored only once it
+/// is painted, so a deleted one and one never painted look the same in `source` itself: the states before it tell them
+/// apart. Unknown (`false`) once those states are gone.
+fn filter_mask_deleted(st: &DocState, source: &Arc<Document>, id: LayerId) -> bool {
+    let rows = st.history.row_ids().count();
+    let Some(row) = (0..rows).find(|row| st.history.row_doc(*row, &st.doc).is_some_and(|doc| Arc::ptr_eq(&doc, source))) else { return false };
+    for doc in (0..row).rev().filter_map(|row| st.history.row_doc(row, &st.doc)) {
+        match doc.layer(id).map(|layer| &layer.content) {
+            Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => return true,
+            Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
