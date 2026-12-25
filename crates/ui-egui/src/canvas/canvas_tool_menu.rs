@@ -1505,9 +1505,9 @@ fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, doc: [f64; 2], ta
 /// The Add Anchor Point menu's Fill, Stroke and transform rows, labelled as measured (#12710): with
 /// anchors of the targeted path selected they read **Fill Subpath…** / **Stroke Subpath…** for one
 /// subpath, **Fill Subpaths…** / **Stroke Subpaths…** for several, and **Free Transform Points**.
-/// With no path targeted the transform row reads **Free Transform**. Only the labels follow the
-/// selection: `path.fill`, `path.stroke` and `path.transform` take no subpath or anchor selection
-/// yet, so the rows still act on the whole path.
+/// With no path targeted the transform row reads **Free Transform**. The transform row opens the box
+/// over the selected anchors (#33087). Fill and Stroke only change their labels: they still act on the
+/// whole path.
 fn add_anchor_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'static str, command: &str) -> &'static str {
     if !menu.has_path {
         return if command == "path.transform" { "Free Transform" } else { label };
@@ -1527,7 +1527,7 @@ fn add_anchor_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
         "path.fill" => "Fill Subpath…",
         "path.stroke" if several => "Stroke Subpaths…",
         "path.stroke" => "Stroke Subpath…",
-        "path.transform" => "Free Transform Points",
+        "path.transform" if crate::vector_ui::free_transform_points(app) => "Free Transform Points",
         _ => label,
     }
 }
@@ -3072,7 +3072,8 @@ fn listed(menu: &CanvasToolMenu, command: &str) -> bool {
 const NO_PATH: &str = "No path is available for this action";
 
 fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
-    if command == "path.transform" && direct_menu_subpath(menu).is_some() {
+    let added_points = menu.tool == Tool::AddAnchorPoint && crate::vector_ui::free_transform_points(app);
+    if command == "path.transform" && (added_points || direct_menu_subpath(menu).is_some()) {
         // Use the same selected-anchor box and commit as Ctrl+T (#13209), not the Pen's
         // whole-path numeric transform dialog.
         return crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})).map(|_| ());
