@@ -463,6 +463,8 @@ mod blur_filter_kernel_tests;
 #[cfg(test)]
 mod box_blur_empty_layer_tests;
 #[cfg(test)]
+mod clear_guides_greyed_tests;
+#[cfg(test)]
 mod clone_source_closed_document_tests;
 #[cfg(test)]
 mod diffuse_lock_transparency_tests;
