@@ -991,16 +991,14 @@ pub const EYEDROPPER_MENU: &[Row] = &[
     Some(("Copy Color's Hex Code", EYEDROPPER_COPY_HEX)),
 ];
 
-/// The Slice and Slice Select tools' menu over a user slice, in the measured order (#26582). It
-/// opens only on user slices (auto and layer-based ones were not measured), so Promote is greyed,
-/// as measured on a user slice. Combine Slices and the four stacking rows have no engine command yet (#26579, #26575):
-/// they stay greyed ([`SLICE_PENDING_ROWS`]) instead of showing as working rows.
+/// The Slice and Slice Select tools' menu over a user or an auto slice, in the measured order (#26582, #26583).
+/// [`crate::slice_ui::row_enabled`] greys the rows as measured on each.
 pub const SLICE_MENU: &[Row] = &[
     Some(("Delete Slice", "slice.delete")),
     Some(("Edit Slice Options…", "slice.set")),
     None,
     Some(("Promote to User Slice", "slice.promote")),
-    Some(("Combine Slices", SLICE_COMBINE)),
+    Some(("Combine Slices", "slice.combine")),
     Some(("Divide Slice…", "slice.divide")),
     None,
     Some(("Bring to Front", SLICE_BRING_TO_FRONT)),
@@ -1009,21 +1007,21 @@ pub const SLICE_MENU: &[Row] = &[
     Some(("Send to Back", SLICE_SEND_TO_BACK)),
 ];
 
-/// The slice menu's Combine Slices row, greyed until the Combine Slices command exists (#26579).
-pub const SLICE_COMBINE: &str = "canvasMenu.slice.combine";
-/// The slice menu's stacking rows, greyed until the stacking order command exists (#26575).
+/// The slice menu's stacking rows. They run `slice.arrange` with the row's direction ([`slice_direction`]).
 pub const SLICE_BRING_TO_FRONT: &str = "canvasMenu.slice.bringToFront";
 pub const SLICE_BRING_FORWARD: &str = "canvasMenu.slice.bringForward";
 pub const SLICE_SEND_BACKWARD: &str = "canvasMenu.slice.sendBackward";
 pub const SLICE_SEND_TO_BACK: &str = "canvasMenu.slice.sendToBack";
-/// The slice menu rows that wait for an engine command: always greyed, and a pick is refused as
-/// not available yet ([`pending_slice_row`]).
-pub const SLICE_PENDING_ROWS: [&str; 5] = [SLICE_COMBINE, SLICE_BRING_TO_FRONT, SLICE_BRING_FORWARD, SLICE_SEND_BACKWARD, SLICE_SEND_TO_BACK];
 
-/// The refusal for a pick of a [`SLICE_PENDING_ROWS`] row on the open slice menu, `None` for any
-/// other row or menu. Checked before availability, so the picker learns why the row does nothing.
-pub(crate) fn pending_slice_row(menu: &CanvasToolMenu, command: &str) -> Option<String> {
-    (slice_tool_menu(menu) && SLICE_PENDING_ROWS.contains(&command)).then(|| tl!("Combining and reordering slices is not available yet").to_string())
+/// The `slice.arrange` direction of a stacking row, `None` for any other row.
+pub(crate) fn slice_direction(command: &str) -> Option<&'static str> {
+    match command {
+        SLICE_BRING_TO_FRONT => Some("front"),
+        SLICE_BRING_FORWARD => Some("forward"),
+        SLICE_SEND_BACKWARD => Some("backward"),
+        SLICE_SEND_TO_BACK => Some("back"),
+        _ => None,
+    }
 }
 
 /// Is the slice menu's display number still read from the document as it is? `true` for a menu
@@ -2157,9 +2155,10 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
         return (command.into(), menu.sampler.map_or(json!({}), |i| json!({"index": i})));
     }
     // The slice the menu opened on, so the policy sees the same target the row runs.
-    if slice_tool_menu(menu) && matches!(command, "slice.set" | "slice.promote" | "slice.divide" | "slice.delete") {
-        let params = menu.in_slice.map_or(json!({}), |n| crate::slice_ui::menu_params(app, n));
-        return (command.into(), params);
+    if slice_tool_menu(menu)
+        && let Some(n) = menu.in_slice
+    {
+        return crate::slice_ui::menu_call(app, n, command);
     }
     let typing = matches!(menu.kind, MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. });
     match pasteboard_choice(command) {
@@ -2754,11 +2753,6 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
         _ => {}
     }
     let Some(menu) = app.ui.canvas_tool_menu.take() else { return };
-    if let Some(refusal) = pending_slice_row(&menu, command) {
-        app.ui.status = refusal;
-        app.ui.status_error = true;
-        return;
-    }
     if !available(app, &menu, command) {
         return;
     }
@@ -2837,10 +2831,10 @@ fn choose_wand(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<
     Ok(())
 }
 
-/// Selects the user slice under `doc` onto a Slice tool menu. `false` for a slice tool with no
-/// slice there, on an auto or layer-based slice, or with View › Lock Slices on (all not measured:
-/// no menu opens and the selection stays, as before the menu existed), so the caller opens
-/// nothing; `true` for every other tool.
+/// Selects the user or auto slice under `doc` onto a Slice tool menu. `false` for a slice tool with
+/// no slice there, on a layer-based slice, or with View › Lock Slices on (both not measured: no
+/// menu opens and the selection stays, as before the menu existed), so the caller opens nothing;
+/// `true` for every other tool.
 fn take_slice(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, tool: Tool, doc: [f64; 2]) -> bool {
     if !matches!(tool, Tool::Slice | Tool::SliceSelect) {
         return true;
@@ -2849,7 +2843,7 @@ fn take_slice(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, tool: Tool, do
         return false;
     }
     let Some(number) = crate::slice_ui::slice_at(app, doc) else { return false };
-    if !crate::slice_ui::is_user_slice(app, number) || !crate::slice_ui::select_for_menu(app, number) {
+    if crate::slice_ui::is_layer_slice(app, number) || !crate::slice_ui::select_for_menu(app, number) {
         return false;
     }
     menu.in_slice = Some(number);
@@ -2857,20 +2851,25 @@ fn take_slice(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, tool: Tool, do
     true
 }
 
-/// A tool menu's shared row. Slice Options and Divide Slice ask first. Promote and Delete run on
-/// the slice the menu opened on, not with an empty call (that would miss the slice, or, for
-/// `slice.set`, record a history step with no options).
+/// A tool menu's shared row. Slice Options and Divide Slice ask first. The other slice rows run on
+/// the slice the menu opened on ([`engine_call`]), selected again so a later change of the
+/// selection cannot retarget the row. Every other tool menu runs with `{}`.
 fn choose_tool_command(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
-    if slice_tool_menu(menu) && matches!(command, "slice.set" | "slice.divide") {
+    if !slice_tool_menu(menu) {
+        return crate::menus::invoke(app, ctx, command, json!({})).map(|_| ());
+    }
+    if matches!(command, "slice.set" | "slice.divide") {
         return choose_slice_dialog(app, menu, command);
     }
-    let params = slice_command_params(app, menu, command)?;
-    let result = crate::menus::invoke(app, ctx, command, params).map(|_| ());
-    if result.is_ok() && command == "slice.delete" && slice_tool_menu(menu) {
-        app.ui.slices.selected = None;
-        app.canvas_tools.slice.selected(None);
+    let number = menu.in_slice.ok_or_else(|| "no slice".to_string())?;
+    if !crate::slice_ui::select_for_menu(app, number) {
+        return Err("no such slice".into());
     }
-    result
+    let (id, params) = engine_call(app, menu, command);
+    let done = crate::menus::invoke(app, ctx, &id, params)?;
+    // The command's slice stays selected (none after a delete): a new stacking order can renumber overlapping slices.
+    crate::slice_ui::select_stored(app, done.get("slice").and_then(Value::as_u64));
+    Ok(())
 }
 
 /// Opens Slice Options or Divide Slice for the slice the menu opened on. The dialog's OK runs the
@@ -2885,19 +2884,6 @@ fn choose_slice_dialog(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: 
         "slice.divide" => crate::slice_ui::open_divide(app).map(|_| ()),
         _ => Err("not a slice dialog".into()),
     }
-}
-
-/// Params for a Slice menu command row: the slice the menu opened on, selected again so a later
-/// change of the selection cannot retarget the row. Every other tool menu runs with `{}`.
-fn slice_command_params(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Result<Value, String> {
-    if !slice_tool_menu(menu) || !matches!(command, "slice.promote" | "slice.delete") {
-        return Ok(json!({}));
-    }
-    let number = menu.in_slice.ok_or_else(|| "no slice".to_string())?;
-    if !crate::slice_ui::select_for_menu(app, number) {
-        return Err("no such slice".into());
-    }
-    Ok(crate::slice_ui::menu_params(app, number))
 }
 
 /// An Eyedropper row (#11747): a size sets the Sample Size (shared with the options bar); a Copy

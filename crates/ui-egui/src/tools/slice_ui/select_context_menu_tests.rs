@@ -1,5 +1,5 @@
 //! Slice and Slice Select: a right-click on a slice selects it and opens the slice menu, with the
-//! rows, order and enabled states measured in the reference application (#26582). Rectangles in
+//! rows, order and enabled states measured in the reference application (#26582, #26583). Rectangles in
 //! the comments are [left, top, right, bottom] in document pixels.
 
 use egui::Modifiers;
@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::{self, control};
-use crate::canvas_tool_menu::{MenuKind, SLICE_BRING_FORWARD, SLICE_BRING_TO_FRONT, SLICE_COMBINE, SLICE_SEND_BACKWARD, SLICE_SEND_TO_BACK};
+use crate::canvas_tool_menu::{MenuKind, SLICE_BRING_FORWARD, SLICE_BRING_TO_FRONT, SLICE_SEND_BACKWARD, SLICE_SEND_TO_BACK};
 use crate::state::Tool;
 
 /// The measured document: 600 x 400 with user slices A [100,100,250,200], B [300,50,450,150] and
@@ -24,6 +24,8 @@ fn measured(tool: Tool) -> (Box<PhotocraftApp>, [u32; 3]) {
 
 const IN_A: [f64; 2] = [150.0, 150.0];
 const IN_B: [f64; 2] = [400.0, 100.0];
+const IN_C: [f64; 2] = [420.0, 300.0];
+const ARRANGE: [&str; 4] = [SLICE_BRING_TO_FRONT, SLICE_BRING_FORWARD, SLICE_SEND_BACKWARD, SLICE_SEND_TO_BACK];
 
 fn steps(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.past_len()
@@ -91,10 +93,11 @@ fn a_right_click_on_a_slice_selects_it_and_lists_the_measured_rows() {
             assert!(enabled(&rows, id), "{tool:?}: {id} is live on a user slice");
         }
         assert!(!enabled(&rows, "slice.promote"), "{tool:?}: a user slice is already one");
-        // No engine command for these yet (#26579, #26575): greyed, never working rows.
-        for id in [SLICE_COMBINE, SLICE_BRING_TO_FRONT, SLICE_BRING_FORWARD, SLICE_SEND_BACKWARD, SLICE_SEND_TO_BACK] {
-            assert!(!enabled(&rows, id), "{tool:?}: {id} waits for its command");
-        }
+        // A is the bottommost of the three, so it only goes up. One slice alone combines with nothing.
+        assert!(!enabled(&rows, "slice.combine"), "{tool:?}: Combine needs two slices");
+        assert_eq!(ARRANGE.map(|id| enabled(&rows, id)), [true, true, false, false], "{tool:?}: the bottommost slice");
+        right_click(&mut app, IN_C);
+        assert_eq!(ARRANGE.map(|id| enabled(&self::rows(&mut app), id)), [false, false, true, true], "{tool:?}: the topmost slice");
     }
 }
 
@@ -129,30 +132,46 @@ fn the_dialog_rows_open_their_dialogs_for_the_slice_under_the_pointer() {
 }
 
 #[test]
-fn on_an_auto_slice_no_menu_opens_and_the_selection_stays() {
-    // Not measured: the menu's states on an auto slice, so the right-click keeps doing nothing.
+fn on_an_auto_slice_the_menu_offers_options_promote_and_divide() {
     let (mut app, stored) = measured(Tool::SliceSelect);
-    let before = (steps(&app), app.ui.slices.selected);
     // Top left of the canvas: no user slice there, only an auto slice.
     right_click(&mut app, [20.0, 20.0]);
-    assert!(app.ui.canvas_tool_menu.is_none(), "no menu opens on an auto slice");
-    assert_eq!((steps(&app), app.ui.slices.selected), before, "and nothing is selected or edited");
-    assert_eq!(ids(&app), stored.to_vec(), "the click stores no slice");
+    assert!(app.ui.slices.selected.is_some(), "the click selects the auto slice");
+    assert_eq!(ids(&app), stored, "and stores nothing");
+    let rows = rows(&mut app);
+    let live: Vec<&str> = rows.iter().filter(|r| r["enabled"] == true).filter_map(|r| r["id"].as_str()).collect();
+    assert_eq!(live, ["slice.set", "slice.promote", "slice.divide"]);
+    let before = steps(&app);
+    assert_eq!(choose(&mut app, "slice.promote")["ok"], true);
+    assert_eq!((steps(&app), ids(&app).len()), (before + 1, stored.len() + 1), "Promote stores it as one step");
 }
 
 #[test]
-fn a_pending_row_is_refused_as_not_available_yet_and_changes_nothing() {
+fn on_a_layer_based_slice_no_menu_opens_and_the_selection_stays() {
+    // Not measured, so the right-click keeps doing nothing.
     let (mut app, _) = measured(Tool::SliceSelect);
-    let before = (steps(&app), app.session.active().unwrap().doc.slices.clone());
-    for id in [SLICE_COMBINE, SLICE_BRING_TO_FRONT, SLICE_BRING_FORWARD, SLICE_SEND_BACKWARD, SLICE_SEND_TO_BACK] {
-        right_click(&mut app, IN_A);
-        assert!(app.ui.canvas_tool_menu.is_some(), "the slice menu is open");
-        let reply = choose(&mut app, id);
-        assert_ne!(reply["ok"], true, "{id} does not report success");
-        assert!(reply.to_string().contains("not available yet"), "{id} says why: {reply}");
-        assert_eq!((steps(&app), app.session.active().unwrap().doc.slices.clone()), before, "{id} changes nothing");
-        app.ui.canvas_tool_menu = None;
-    }
+    app.run("view.clearSlices", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
+    app.run("layer.newLayerBasedSlice", json!({})).unwrap();
+    right_click(&mut app, IN_A);
+    assert!(app.ui.canvas_tool_menu.is_none(), "no menu opens");
+    assert_eq!(app.ui.slices.selected, None);
+}
+
+#[test]
+fn a_stacking_row_moves_the_slice_in_one_step_and_keeps_it_selected() {
+    let (mut app, [a, b, c]) = measured(Tool::SliceSelect);
+    // D covers the left of A, so bringing A to the front changes what shows of D and the numbers.
+    let d = app.run("slice.new", json!({"rect": [80, 80, 60, 140]})).unwrap()["slice"].as_u64().unwrap() as u32;
+    let before = steps(&app);
+    right_click(&mut app, [200.0, 150.0]);
+    assert_eq!(choose(&mut app, SLICE_BRING_TO_FRONT)["ok"], true);
+    assert_eq!(ids(&app), [b, c, d, a]);
+    assert_eq!(steps(&app), before + 1);
+    let doc = &app.session.active().unwrap().doc;
+    let selected = photocraft_doc::slices::resolve(doc).into_iter().find(|r| Some(r.number) == app.ui.slices.selected);
+    assert_eq!(selected.and_then(|r| r.id), Some(a), "A stays selected under its new number");
 }
 
 #[test]

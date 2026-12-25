@@ -345,10 +345,10 @@ pub(crate) fn selected_center(app: &PhotocraftApp) -> Option<[f64; 2]> {
     Some([(f64::from(rect.x0) + f64::from(rect.x1)) / 2.0, (f64::from(rect.y0) + f64::from(rect.y1)) / 2.0])
 }
 
-/// Is display number `number` a user slice (not an auto or layer-based one)? The slice menu opens
-/// only on those: the reference application's states on the others were not measured (#26582).
-pub(crate) fn is_user_slice(app: &PhotocraftApp, number: u32) -> bool {
-    usize::try_from(number).ok().and_then(|n| resolved(app, n)).is_some_and(|r| r.origin == SliceOrigin::User)
+/// Is display number `number` a layer-based slice? The slice menu does not open on those: the reference application's
+/// states there were not measured (#26582).
+pub(crate) fn is_layer_slice(app: &PhotocraftApp, number: u32) -> bool {
+    usize::try_from(number).ok().and_then(|n| resolved(app, n)).is_some_and(|r| r.origin == SliceOrigin::Layer)
 }
 
 /// Selects display number `number` for the Slice tools: the options bar's selection and the framework `SliceTool`.
@@ -363,25 +363,55 @@ pub(crate) fn select_for_menu(app: &mut PhotocraftApp, number: u32) -> bool {
     true
 }
 
-/// The engine params that address display number `number`: its stored id, or `{"number": n}` for an auto slice.
-/// `{}` when the number does not resolve.
-pub(crate) fn menu_params(app: &PhotocraftApp, number: u32) -> Value {
-    usize::try_from(number).ok().and_then(|n| target_of(app, n)).map_or_else(|| json!({}), SliceTarget::params)
+/// Selects the stored slice `id` by the first number it resolves to now; nothing for `None` or a slice that shows nowhere.
+pub(crate) fn select_stored(app: &mut PhotocraftApp, id: Option<u64>) {
+    let number =
+        app.session.active().and_then(|st| slices::resolve(&st.doc).into_iter().find(|r| r.id.is_some() && r.id.map(u64::from) == id)).map(|r| r.number);
+    app.ui.slices.selected = number;
+    app.canvas_tools.slice.selected(number);
+}
+
+/// The engine command and params a slice-menu row runs on display number `number`, which goes by its stored id, or as
+/// `{"number": n}` for an auto slice.
+pub(crate) fn menu_call(app: &PhotocraftApp, number: u32, row: &str) -> (String, Value) {
+    let target = usize::try_from(number).ok().and_then(|n| target_of(app, n));
+    if row == "slice.combine" {
+        // The slice tools select one slice at a time, so the engine's check greys the row.
+        let ids: Vec<u32> = target.into_iter().filter_map(|t| if let SliceTarget::Stored(id) = t { Some(id) } else { None }).collect();
+        return (row.into(), json!({"slices": ids}));
+    }
+    let mut params = target.map_or_else(|| json!({}), SliceTarget::params);
+    let Some(direction) = crate::canvas_tool_menu::slice_direction(row) else { return (row.into(), params) };
+    params["direction"] = json!(direction);
+    ("slice.arrange".into(), params)
 }
 
 /// Whether a slice-menu row is live for display number `number`, by the options bar's predicate: Promote for an auto
-/// or layer-based slice, Delete for a stored slice, Options and Divide whenever one is selected. Lock Slices greys
-/// every row. A number that does not resolve, or a command this menu does not offer, is off.
-pub(crate) fn row_enabled(app: &PhotocraftApp, number: Option<u32>, command: &str) -> bool {
-    let command = match command {
+/// or layer-based slice, Delete for a stored slice, Options and Divide whenever one is selected. Combine Slices asks the
+/// engine about the selected slice, and a stacking row is live for a user slice with another one on that side. Lock Slices
+/// greys every row. A number that does not resolve, or a command this menu does not offer, is off.
+pub(crate) fn row_enabled(app: &PhotocraftApp, number: Option<u32>, row: &str) -> bool {
+    let Some(number) = number else { return false };
+    let Some(slice) = usize::try_from(number).ok().and_then(|n| resolved(app, n)) else { return false };
+    let locked = app.session.file_menu.slices_locked;
+    if let Some(direction) = crate::canvas_tool_menu::slice_direction(row) {
+        let up = matches!(direction, "front" | "forward");
+        let users = app.session.active().into_iter().flat_map(|st| &st.doc.slices.list).filter(|sl| sl.origin == SliceOrigin::User);
+        let end = if up { users.last() } else { users.into_iter().next() };
+        return !locked && slice.origin == SliceOrigin::User && end.is_some_and(|sl| Some(sl.id) != slice.id);
+    }
+    let command = match row {
+        "slice.combine" => {
+            let (id, params) = menu_call(app, number, row);
+            return app.session.is_enabled_with(&id, &params);
+        }
         "slice.promote" => SliceCommand::Promote,
         "slice.divide" => SliceCommand::Divide,
         "slice.set" => SliceCommand::Options,
         "slice.delete" => SliceCommand::Delete,
         _ => return false,
     };
-    let origin = number.and_then(|n| usize::try_from(n).ok()).and_then(|n| resolved(app, n)).map(|r| origin_of(r.origin));
-    command.enabled(origin, app.session.file_menu.slices_locked, app.session.active().is_some())
+    command.enabled(Some(origin_of(slice.origin)), locked, app.session.active().is_some())
 }
 
 /// Runs a slice command of the bar, the keyboard or a double click.
