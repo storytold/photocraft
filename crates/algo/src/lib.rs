@@ -921,7 +921,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
-        FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some(*threshold)),
+        FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some((*threshold, ctx))),
         FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve),
         FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
@@ -1510,6 +1510,8 @@ fn apply_tiled_with_impl(
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
+    // Read here, on the calling thread: the tiles below may run on other threads.
+    let rgb_document = paint::in_rgb_document();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1662,6 +1664,11 @@ fn apply_tiled_with_impl(
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
+                // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
+                // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
+                FilterParams::Custom { kernel: ref weights, scale, offset } if rgb_document && fmt.sample == photocraft_color::SampleType::U8 => {
+                    Some(other2::custom_8bit(src, *t, &ctx, weights, scale, offset))
+                }
                 FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
                     let fast = preview_scale
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
@@ -1986,23 +1993,31 @@ mod selected_alpha_tests {
 }
 
 #[cfg(test)]
+mod custom_rounding_tests;
+#[cfg(test)]
 mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
 #[cfg(test)]
-mod filter_gallery_grain_stippled_tests;
+mod dust_and_scratches_feather_tests;
+#[cfg(test)]
+mod dust_and_scratches_threshold_tests;
+#[cfg(test)]
+mod dust_and_scratches_whole_pixel_tests;
+#[cfg(test)]
+mod extrude_grid_tests;
+#[cfg(test)]
+mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
 mod filter_gallery_grain_sprinkles_tests;
 #[cfg(test)]
-mod dust_and_scratches_feather_tests;
+mod filter_gallery_grain_stippled_tests;
 #[cfg(test)]
-mod extrude_grid_tests;
+mod filter_gallery_grain_strength_tests;
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
-#[cfg(test)]
-mod filter_gallery_grain_strength_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]

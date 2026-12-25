@@ -678,6 +678,67 @@ pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option
     }
 }
 
+/// Image › Adjustments › Posterize's id.
+pub(crate) const POSTERIZE_ID: &str = "image.adjustments.posterize";
+/// The alert for Posterize in a 32-bit document or on a hidden pixel layer.
+pub const POSTERIZE_UNAVAILABLE: &str = "The command \"Posterize\" is not currently available.";
+/// The alert for Posterize on an empty pixel layer.
+pub const POSTERIZE_EMPTY: &str = "Could not complete the Posterize command because the active layer is empty.";
+
+/// Posterize's precondition with no params: the Channels panel's target, as
+/// [`posterize_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn posterize_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, POSTERIZE_ID, Value::Null);
+    posterize_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Posterize's precondition for a call with `p` (#25893): [`has_adjustable`]'s, and a 32-bit
+/// document or a hidden pixel layer (the active one or the one `"layer"` names) greys the item (a
+/// Bitmap document is refused earlier, by `Session::precondition`).
+/// `None` for a layer mask or a filter mask, which keep their own checks. A layer inside a hidden
+/// group and a hidden smart object keep today's behaviour.
+pub(crate) fn posterize_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::SampleType;
+    let target = crate::channel_cmds::target_of(p);
+    if matches!(target, Target::Mask | Target::FilterMask) {
+        return None;
+    }
+    let d = s.active()?;
+    if d.doc.depth == SampleType::F32 {
+        return Some(Err(POSTERIZE_UNAVAILABLE.into()));
+    }
+    if target == Target::Pixels {
+        let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+        if layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_))) {
+            return Some(Err(POSTERIZE_UNAVAILABLE.into()));
+        }
+    }
+    Some(has_adjustable(s))
+}
+
+/// Posterize with `p` (its target filled in) stops on an empty pixel layer before it edits
+/// anything (#25893). Its other refusals are the precondition's, which `execute` checks first. Also
+/// run before a floating selection is dropped (`Session::admit`), so a refusal leaves it floating.
+pub(crate) fn posterize_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        // A locked layer keeps its lock message.
+        crate::commands::check_pixels_unlocked(&d.doc, id)?;
+        return Err(EngineError::Other(POSTERIZE_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Channel Mixer's id.
 pub(crate) const CHANNEL_MIXER_ID: &str = "image.adjustments.channelMixer";
 /// The reference application's alert for Channel Mixer on a document or target it refuses.
@@ -890,6 +951,70 @@ pub(crate) fn selective_color_refusal(s: &Session, p: &Value) -> Result<()> {
         && !has_visible_pixels(surface, d.doc.bounds())?
     {
         return Err(EngineError::Other(SELECTIVE_COLOR_EMPTY.into()));
+    }
+    Ok(())
+}
+
+/// Image › Adjustments › Threshold's id.
+pub(crate) const THRESHOLD_ID: &str = "image.adjustments.threshold";
+/// The reference application's alert for Threshold on a document or target it refuses.
+pub(crate) const THRESHOLD_UNAVAILABLE: &str = "The command \"Threshold\" is not currently available.";
+/// The reference application's alert for Threshold on an empty pixel layer.
+pub(crate) const THRESHOLD_EMPTY: &str = "Could not complete the Threshold command because the active layer is empty.";
+
+/// Threshold's precondition with no params: the Channels panel's target, as
+/// [`threshold_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn threshold_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, THRESHOLD_ID, Value::Null);
+    threshold_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Threshold's precondition for a call with `p`, its target filled in from the Channels panel, as
+/// the reference application has it (#26665): greyed in a 32-bit document and on a hidden pixel
+/// layer (the active one or the one `"layer"` names); otherwise [`has_adjustable`]'s. An alpha
+/// channel, the Quick Mask and single colour channels were not measured and keep
+/// [`has_adjustable`], as do a layer inside a hidden group and a hidden smart object; `None` for a
+/// layer mask or a filter mask, which keep their own checks.
+pub(crate) fn threshold_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    if matches!(crate::channel_cmds::target_of(p), Target::Mask | Target::FilterMask) {
+        return None;
+    }
+    if !threshold_edits_whole_pixels(s, p) {
+        return Some(has_adjustable(s));
+    }
+    let d = s.active()?;
+    let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+    let hidden = layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+    let refused = hidden || d.doc.depth == photocraft_color::SampleType::F32;
+    Some(if refused { Err(THRESHOLD_UNAVAILABLE.into()) } else { has_adjustable(s) })
+}
+
+/// Whether Threshold with `p` works on a layer's own pixels in every colour channel, the target
+/// its refusals were measured on.
+fn threshold_edits_whole_pixels(s: &Session, p: &Value) -> bool {
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None))
+}
+
+/// Why Threshold with `p` (its target filled in) must stop before it edits anything (#26665):
+/// [`threshold_enabled_with`]'s refusals, or an empty pixel layer. `Ok` for every target Threshold
+/// works on.
+pub(crate) fn threshold_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = threshold_enabled_with(s, p) {
+        return Err(EngineError::Disabled(THRESHOLD_ID.into(), why));
+    }
+    if !threshold_edits_whole_pixels(s, p) {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(THRESHOLD_EMPTY.into()));
     }
     Ok(())
 }
@@ -1640,6 +1765,9 @@ mod color_lookup_layer_order_tests;
 mod hdr_toning_curve_validation_tests;
 
 #[cfg(test)]
+mod posterize_refusals_tests;
+
+#[cfg(test)]
 mod replace_color_localized_no_points_tests;
 
 #[cfg(test)]
@@ -1651,3 +1779,7 @@ mod adjust_match_color_hidden_source_tests;
 #[cfg(test)]
 #[path = "adjust_match_color_ignore_selection_tests.rs"]
 mod adjust_match_color_ignore_selection_tests;
+
+#[cfg(test)]
+#[path = "threshold_refusals_tests.rs"]
+mod threshold_refusals_tests;

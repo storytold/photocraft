@@ -43,6 +43,9 @@ impl Session {
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
+        if id == "slice.combine" {
+            crate::slice_cmds::precheck_combine(params)?;
+        }
         // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
         // `precheck` both come through here.
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
@@ -136,9 +139,17 @@ impl Session {
         if id == "image.adjustments.levels" && crate::float_cmds::drops_for(self, id) {
             crate::adjust_params::levels_pick_refusal(self, &run_params)?;
         }
+        // Posterize on an empty layer likewise (#25893).
+        if id == crate::adjust_cmds::POSTERIZE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::posterize_empty_refusal(self, &run_params)?;
+        }
         // Selective Color on an empty pixel layer likewise (#26545).
         if id == crate::adjust_cmds::SELECTIVE_COLOR_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::selective_color_refusal(self, &run_params)?;
+        }
+        // Threshold on an empty pixel layer likewise (#26665).
+        if id == crate::adjust_cmds::THRESHOLD_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::threshold_refusal(self, &run_params)?;
         }
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
@@ -351,6 +362,8 @@ impl Session {
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
+            .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))
     }
 

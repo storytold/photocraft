@@ -69,6 +69,10 @@ where
             .scratch_directory()
             .map(|dir| photocraft_engine::CliScratch::start(dir).map_err(|error| CliError::Other(format!("--scratch-dir {}: {error}", dir.display()))))
             .transpose()?;
+        // Once the command is certain to start: a refusal before it leaves the process's font policy alone.
+        if cli.command.no_system_fonts() {
+            photocraft_text::turn_system_fonts_off();
+        }
         match &cli.command {
             Command::Convert(a) => convert(a, out, err),
             Command::Info(a) => info(a, out),

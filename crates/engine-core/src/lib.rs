@@ -450,6 +450,10 @@ mod blur_filter_kernel_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
 #[cfg(test)]
+mod displace_map_modes_tests;
+#[cfg(test)]
+mod displace_map_transparency_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;

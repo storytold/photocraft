@@ -264,17 +264,21 @@ pub fn specs() -> Vec<CommandSpec> {
             // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
             // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup some
             // modes, a hidden pixel layer and a layer mask (#14429); Hue/Saturation some modes,
-            // a hidden layer and a layer mask (#14749).
+            // a hidden layer and a layer mask (#14749); Posterize a 32-bit document and a hidden
+            // pixel layer (#25893).
             // Black & White also checks its resolved pixel target's mode and visibility (#14401).
             enabled: match kind {
                 "blackWhite" => crate::adjust_cmds::black_white_enabled,
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "exposure" => crate::adjust_cmds::exposure_enabled,
+                "posterize" => crate::adjust_cmds::posterize_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
                 "selectiveColor" => crate::adjust_cmds::selective_color_enabled,
+                // Threshold is refused in 32-bit documents and on a hidden pixel layer (#26665).
+                "threshold" => crate::adjust_cmds::threshold_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
@@ -285,6 +289,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
                 }
+                if kind == "posterize" {
+                    crate::adjust_cmds::posterize_empty_refusal(s, p)?;
+                }
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
                 }
@@ -293,6 +300,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "selectiveColor" {
                     crate::adjust_cmds::selective_color_refusal(s, p)?;
+                }
+                if kind == "threshold" {
+                    crate::adjust_cmds::threshold_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {

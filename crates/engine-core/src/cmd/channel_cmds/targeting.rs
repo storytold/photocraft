@@ -203,6 +203,12 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Posterize greys a 32-bit document and a hidden pixel layer, a named one included (#25893).
+    if id == crate::adjust_cmds::POSTERIZE_ID
+        && let Some(r) = crate::adjust_cmds::posterize_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Color Lookup greys some modes, a layer mask and a hidden pixel layer, a named one included
     // (#14429).
     if id == crate::adjust_cmds::COLOR_LOOKUP_ID
@@ -219,6 +225,13 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     }
     // Auto Tone and Auto Contrast take any mask or channel, Auto Color none (#30420).
     if let Some(r) = crate::edit_cmds::auto_target_enabled(s, id, p) {
+        return Some(r);
+    }
+    // Threshold greys a 32-bit document and a hidden pixel layer; masks and channels keep their
+    // own checks (#26665).
+    if id == crate::adjust_cmds::THRESHOLD_ID
+        && let Some(r) = crate::adjust_cmds::threshold_enabled_with(s, p)
+    {
         return Some(r);
     }
     match target_of(p) {
@@ -247,6 +260,19 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 return Some(Err("the targeted channel doesn't exist".into()));
             }
             Some(if id == crate::lens_cmds::RAW { crate::lens_cmds::raw_mode(s) } else { Ok(()) })
+        }
+        // Cut takes the area out of the channel itself, so it needs no pixel layer. In Quick Mask it
+        // is greyed until something is selected there (#31169).
+        Target::Alpha(i) if id == "edit.cut" => {
+            Some(if i < s.active()?.doc.channels.len() { Ok(()) } else { Err("the targeted channel doesn't exist".into()) })
+        }
+        Target::QuickMask if id == "edit.cut" => {
+            let doc = &s.active()?.doc;
+            Some(match (&doc.quick_mask, &doc.selection) {
+                (None, _) => Err("not in Quick Mask mode".into()),
+                (_, None) => Err("nothing is selected in the Quick Mask".into()),
+                _ => Ok(()),
+            })
         }
         // The plain filters (`has_filterable_layer`) judge the target the call runs with, not
         // only the Channels panel's (#17243): an alpha channel or the Quick Mask the call names is
@@ -629,10 +655,13 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {
         let colors = color_count(&st.doc);
         let n = st.doc.channels.len();
+        let quick = st.doc.quick_mask.is_some();
+        // A Multichannel document's only channel stands in for the composite it doesn't have (#28411). In Quick
+        // Mask the composite target is the Quick Mask row.
+        let lone = is_lone_channel(&st.doc);
+        let t = if lone && !quick && t == ChannelTarget::Composite { ChannelTarget::Alpha(0) } else { t };
         let show_inks = t == ChannelTarget::Composite && st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_none();
-        // The single-channel document keeps its original Composite target and bindings.
-        let first_ink =
-            (show_inks && uses_multichannel_shortcuts(&st.doc)).then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some())).flatten();
+        let first_ink = show_inks.then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some())).flatten();
         let keep_ink_visibility = st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_some();
         let ink_visibility = if show_inks { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
         let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
@@ -657,10 +686,10 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
                 v.color_hidden = (0..colors).map(|c| c != k).collect();
                 v.alpha_visible.clear();
             }
-            ChannelTarget::Alpha(i) => {
-                v.color_hidden = vec![true; colors];
-                v.alpha_visible = (0..n).map(|c| c == i).collect();
-            }
+            // Picking the only channel in Quick Mask leaves both rows' eyes alone and keeps the ink in colour
+            // under the overlay: the colour planes have no rows here, so none stays hidden.
+            ChannelTarget::Alpha(_) if lone && quick => v.color_hidden.clear(),
+            ChannelTarget::Alpha(i) => v.target_alpha_alone(i, n, colors),
         }
         fix_view_now(st);
     }
@@ -756,10 +785,14 @@ pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     if count > 1 { count } else { 0 }
 }
 
-/// Multichannel documents with multiple channels number the displayed inks and alpha channels.
-/// A single-channel Multichannel document keeps the existing bindings.
+/// Multichannel documents number the displayed inks and alpha channels.
 pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
-    doc.mode == ColorMode::Multichannel && doc.channels.len() > 1
+    doc.mode == ColorMode::Multichannel
+}
+
+/// Whether `doc` is a Multichannel document with a single channel, an ink or an alpha channel.
+fn is_lone_channel(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.len() == 1
 }
 
 /// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
@@ -767,7 +800,8 @@ pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
 pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
     if uses_multichannel_shortcuts(doc) {
         if slot == 2 {
-            return Some(ChannelTarget::Composite);
+            // With one channel slot 2 is that channel, in Quick Mask too (#28411).
+            return Some(if is_lone_channel(doc) { ChannelTarget::Alpha(0) } else { ChannelTarget::Composite });
         }
         let index = slot.checked_sub(3)?;
         if index < doc.channels.len() {

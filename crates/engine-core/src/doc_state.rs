@@ -256,9 +256,11 @@ impl DocState {
         let mut history = History::default();
         let target = LayerTarget { active: active_layer, selected: active_layer.into_iter().collect() };
         history.set_current_layers(target.clone());
-        // Spot channels open visible, printing over the composite; alpha channels open hidden.
+        // Spot channels open visible, printing over the composite; alpha channels open hidden. The
+        // only ink of a Multichannel document is its picture, so it opens visible too.
+        let lone_ink = channel_cmds::is_lone_ink(&doc);
         let channel_view = channel_cmds::ChannelView {
-            alpha_visible: (0..doc.channels.len()).map(|i| photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
+            alpha_visible: (0..doc.channels.len()).map(|i| lone_ink || photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
             ..Default::default()
         };
         let mask_overlay = doc.mask_overlay.unwrap_or_default();

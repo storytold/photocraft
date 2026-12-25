@@ -1375,6 +1375,28 @@ fn last_transform(s: &Session) -> Result<&Value> {
         .ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))
 }
 
+/// How many transforms the journal holds. Undoing a typed edit takes that entry out of the journal,
+/// which moves the positions after it but not this count.
+fn journaled_transforms(s: &Session) -> usize {
+    s.journal.iter().filter(|(id, _)| id == "edit.transform").count()
+}
+
+/// Every `edit.transform` calls this just before it is journaled, with its matrix when it is a scale
+/// given in percent, for Transform Again (#28319).
+pub(crate) fn remember_percent_scale(s: &mut Session, matrix: Option<[f64; 6]>) {
+    let at = journaled_transforms(s);
+    // Entries from here on belong to transforms the journal has dropped since. Any transform clears
+    // them, or a rotation journaled in such a place would repeat the dropped scale.
+    s.edit_state.percent_scales.retain(|(i, _)| *i < at);
+    s.edit_state.percent_scales.extend(matrix.map(|matrix| (at, matrix)));
+}
+
+/// The matrix of the last transform when that was a scale given in percent.
+fn last_percent_scale(s: &Session) -> Option<[f64; 6]> {
+    let at = journaled_transforms(s).checked_sub(1)?;
+    s.edit_state.percent_scales.iter().find(|(i, _)| *i == at).map(|(_, matrix)| *matrix)
+}
+
 fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     let last = last_transform(s).map_err(|error| error.to_string())?;
@@ -1440,7 +1462,10 @@ fn transform_again_params(s: &Session, ids: &[LayerId], with_background: bool) -
             p["quad"] = json!(corners);
         }
         (_, _, Some(m)) => p["matrix"] = m,
-        _ => return Err(EngineError::Other("the last transform can't be repeated".into())),
+        _ => {
+            let matrix = last_percent_scale(s).ok_or_else(|| EngineError::Other("the last transform can't be repeated".into()))?;
+            p["matrix"] = json!(matrix);
+        }
     }
     Ok(p)
 }
@@ -1653,7 +1678,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Cut",
             &["Edit"],
             Some("Cmd+X"),
-            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask or colour channel cuts that channel only; a colour set cuts its selected components)"##,
+            r##"{"target":"mask|filterMask|quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, Quick Mask, colour or alpha channel cuts that channel only; a colour set cuts its selected components; the Quick Mask needs a selection)"##,
             has_pixels,
             |s, p| {
                 if crate::commands::is_mask_target(p) {
@@ -1663,6 +1688,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     let bg = s.tools.background;
                     s.edit("Cut Mask", |doc, _| clear_mask(doc, id, bg, p))?;
                     return Ok(result);
+                }
+                // An alpha channel or the Quick Mask is cut alone, whatever layer is active (#31169).
+                if crate::channel_cmds::is_channel_target(p) {
+                    return crate::channel_clip::cut_target(s, p);
                 }
                 // Refuse a locked layer before copying, so a refused Cut leaves the clipboard alone.
                 let colors = crate::color_channels::target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some());
@@ -1687,13 +1716,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let r = copy_now(s)?;
                 let bg = s.tools.background;
-                // A targeted alpha channel or the Quick Mask also ends up here, and keeps its selection.
-                let deselect = !crate::channel_cmds::is_channel_target(p);
                 s.edit("Cut Pixels", |doc, _| {
                     clear_selected(doc, id, bg)?;
-                    if deselect {
-                        doc.selection = None;
-                    }
+                    doc.selection = None;
                     Ok(())
                 })?;
                 Ok(r)
@@ -1821,6 +1846,10 @@ mod tests;
 mod edit_cut_selection_tests;
 
 #[cfg(test)]
+#[path = "edit_cut_channel_tests.rs"]
+mod edit_cut_channel_tests;
+
+#[cfg(test)]
 #[path = "flatten_history_match_tests.rs"]
 mod flatten_history_match_tests;
 
@@ -1839,6 +1868,10 @@ mod transform_again_needs_prior_tests;
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "transform_again_percent_tests.rs"]
+mod transform_again_percent_tests;
 
 #[cfg(test)]
 #[path = "layer_new_special_modes_tests.rs"]

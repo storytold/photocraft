@@ -1264,6 +1264,26 @@ fn window_range(c: &[Px], w: usize, h: usize, width: usize) -> Vec<Px> {
     out
 }
 
+/// Grain's Contrast, `co` in 0..=1. It moves the largest channel of the noisy pixel and scales the
+/// other two with it, so the hue stays. 0.5 is neutral, 0 squeezes everything into a narrow band
+/// near middle gray, and 1 is a hard split at middle gray; the line steepens steadily in between.
+fn grain_contrast(p: Px, co: f32) -> Px {
+    let p = map(p, clamp01);
+    let m = p[0].max(p[1]).max(p[2]);
+    let target = if co <= 0.5 {
+        let flat = (118.0 + 20.0 * m) / 255.0;
+        flat + (m - flat) * (co * 2.0)
+    } else if co < 1.0 {
+        clamp01(0.5 + (m - 0.5) / (2.0 - co * 2.0))
+    } else if m < 0.5 {
+        0.0
+    } else {
+        1.0
+    };
+    // Black has no hue to keep.
+    if m <= 0.0 { grey(target) } else { map(p, |v| v / m * target) }
+}
+
 /// Stylize and Texture filters.
 fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1347,7 +1367,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                     }
                     _ => [p[0] + hc(0) * it, p[1] + hc(1) * it, p[2] + hc(2) * it],
                 };
-                win.c[i] = map(q, |v| (v - 0.5) * (0.5 + co) + 0.5);
+                win.c[i] = grain_contrast(q, co);
             }
         }
         F::MosaicTiles => {

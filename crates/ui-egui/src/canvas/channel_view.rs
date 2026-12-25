@@ -9,8 +9,9 @@
 //! normal canvas shows. This is a screen approximation, not a press proof: each ink is its stored
 //! display colour blended by the Multichannel overprint formula (multiply at solidity 0, cover at
 //! solidity 1) over the sampled composite. A solo spot (all colour channels hidden) shows as its
-//! grayscale values instead. The canvas draws it as a raster source (`raster_source::ChannelOverlay`),
-//! which redraws only the damage of each change.
+//! grayscale values instead. The only ink of a Multichannel document, visible alone, is a grayscale
+//! picture too, dark where the ink is solid (`lone_ink_px`). The canvas draws the view as a raster
+//! source (`raster_source::ChannelOverlay`), which redraws only the damage of each change.
 
 use egui::Color32;
 use photocraft_color::PixelFormat;
@@ -283,6 +284,44 @@ pub(crate) fn proxy_matches(doc: &Document) -> bool {
     photocraft_compose::proxy::proxy_faithful(doc)
 }
 
+/// Whether `v` shows just the composite of `doc`. The only ink of a Multichannel document is the
+/// picture outside Quick Mask whatever its eye says, and one visible channel is grayscale.
+fn shows_composite(doc: &Document, v: &ChannelView) -> bool {
+    v.is_plain(doc) && (doc.quick_mask.is_some() || lone_ink(doc).is_none())
+}
+
+/// The ink of a Multichannel document that has no other channel.
+fn lone_ink(doc: &Document) -> Option<&AlphaChannel> {
+    match doc.channels.as_slice() {
+        [ink] if doc.mode == ColorMode::Multichannel && ink.spot.is_some() => Some(ink),
+        _ => None,
+    }
+}
+
+/// The view `v` of `doc` whose only channel is `ink` (#28410). One visible channel is a grayscale
+/// picture: the ink, dark where it is solid, or the Quick Mask with the ink's eye off. With both
+/// visible, only the Quick Mask tint is drawn: the composite below already prints the ink in its own
+/// colour. The colour channels have no rows here, so their eyes say nothing.
+fn lone_ink_px(doc: &Document, ink: &AlphaChannel, v: &ChannelView, r: Rect, factor: u32) -> Vec<Color32> {
+    let Some(quick) = doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) else {
+        return mask_px(&ink.surface, r, factor, |x| Color32::from_gray(q(1.0 - x)));
+    };
+    if !v.alpha_shown(0) {
+        return mask_px(&quick.surface, r, factor, |x| Color32::from_gray(q(x)));
+    }
+    let c = quick.color.to_rgb();
+    mask_px(&quick.surface, r, factor, |x| {
+        let a = (quick.overlay_coverage(x.clamp(0.0, 1.0)) * quick.opacity).clamp(0.0, 1.0);
+        Color32::from_rgba_premultiplied(q(c[0] * a), q(c[1] * a), q(c[2] * a), q(a))
+    })
+}
+
+/// Whether [`render`] of `v` is only the Quick Mask tint of the lone ink's view (#28410), to be drawn
+/// over the composite of `doc`, which prints the ink in its own colour, not a picture on its own.
+pub(crate) fn is_tint_over_composite(doc: &Document, v: &ChannelView) -> bool {
+    lone_ink(doc).is_some() && v.shown_layer_mask(doc).is_none() && doc.quick_mask.is_some() && !v.quick_mask_hidden && v.alpha_shown(0)
+}
+
 /// The channel view of `r` (document pixels, sampled every `factor` px) as premultiplied pixels,
 /// or `None` when the plain composite is all there is to show.
 pub fn render(doc: &Document, v: &ChannelView, r: Rect, factor: u32, look: Look, active: Option<photocraft_doc::LayerId>) -> Option<Vec<Color32>> {
@@ -298,8 +337,11 @@ fn render_with_source(
     active: Option<photocraft_doc::LayerId>,
     source: CompositeSource<'_>,
 ) -> Option<Vec<Color32>> {
-    if v.is_plain(doc) || r.is_empty() {
+    if shows_composite(doc, v) || r.is_empty() {
         return None;
+    }
+    if let Some(ink) = lone_ink(doc).filter(|_| v.shown_layer_mask(doc).is_none()) {
+        return Some(lone_ink_px(doc, ink, v, r, factor));
     }
     let in_color = look.in_color;
     let (mask_rgb, mask_opacity) = (look.mask_rgb, look.mask_opacity.clamp(0.0, 1.0));
@@ -592,13 +634,14 @@ impl Overlay {
     pub(crate) fn of(app: &PhotocraftApp, idx: usize, doc: &Document, display: Option<u32>) -> Option<Overlay> {
         let st = app.session.documents().get(idx)?;
         let view = st.channel_view.clone();
-        if view.is_plain(&st.doc) {
+        if shows_composite(&st.doc, &view) {
             return None;
         }
         let look = Look::of(&app.session, st);
         let inks = prints_inks(doc, &view);
         let (screen, screen_key) = if inks { (Screen::of(app, doc, display), Screen::key(app, doc, display)) } else { (Screen::default(), 0) };
-        let key = view_key(&view, look) ^ screen_key.rotate_left(17);
+        // The last ink left turns grayscale, whatever the view was before.
+        let key = view_key(&view, look) ^ screen_key.rotate_left(17) ^ u64::from(lone_ink(doc).is_some()).rotate_left(63);
         Some(Overlay { view, look, active: st.active_layer, screen, key })
     }
 
@@ -615,3 +658,7 @@ mod alpha_only_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "channel_view_lone_ink_tests.rs"]
+mod lone_ink_tests;

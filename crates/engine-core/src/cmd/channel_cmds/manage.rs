@@ -3,9 +3,7 @@ use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, pla
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
 use super::targeting::{invert_region, target};
-use super::view::{
-    ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
-};
+use super::view::{ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo_and_redo, touch, view_before_step};
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
 };
@@ -97,8 +95,9 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
         doc.channels.push(ch);
         Ok(doc.channels.len() - 1)
     })?;
-    // Photoshop targets and shows a new channel on its own; undo targets what was before.
-    keep_view_for_undo(s, before);
+    // The reference application targets and shows a new channel on its own; undo targets what was before,
+    // redo the new channel again.
+    keep_view_for_undo_and_redo(s, before, RedoView::TargetAlpha(i));
     target(s, ChannelTarget::Alpha(i));
     Ok(json!({ "channel": i }))
 }
@@ -278,6 +277,8 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(st) = s.active_mut() {
         view.remove_alpha(i, &st.doc);
         st.channel_view = view;
+        let doc = st.doc.clone();
+        st.channel_view.show_lone_ink(&doc, false);
         fix_view_now(st);
     }
     keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
@@ -348,7 +349,7 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ChanRef::Alpha(i) if i < n => {
             let on = only_channel || visible(v.alpha_shown(i));
-            v.set_alpha_visible(i, on);
+            v.set_alpha_visible_by_user(i, on);
             v.mark_alpha_eye_set(i);
         }
         ChanRef::QuickMask => v.quick_mask_hidden = !visible(!v.quick_mask_hidden),
