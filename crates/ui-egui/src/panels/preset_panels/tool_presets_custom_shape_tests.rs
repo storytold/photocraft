@@ -88,6 +88,8 @@ fn a_deleted_shape_is_reported() {
     app.run("shape.presets.edit", json!({"action": "delete", "preset": "Tent"})).unwrap();
     assert_eq!(add_triangle(&mut app, "Tent", 80.0), "Tent");
     app.ui.presets_ui.custom_shape = "Arrow Left".into();
+    // Saved now: saving runs a successful command, which would itself clear the message later.
+    let other = save(&mut app);
     app.ui.status.clear();
 
     let reply = app.run("tool.presets.select", json!({"preset": name})).unwrap();
@@ -97,7 +99,7 @@ fn a_deleted_shape_is_reported() {
     assert!(app.session.presets().tool_presets.iter().any(|preset| preset.name == name), "the preset stays");
 
     // The message is about that preset: it goes once another one is applied.
-    let name = save(&mut app);
-    assert!(select(&mut app, &name));
+    assert!(app.ui.status.contains("Tent"), "the message is still up before the next preset: {:?}", app.ui.status);
+    assert!(select(&mut app, &other));
     assert!(!app.ui.status.contains("Tent"), "an old message stays: {:?}", app.ui.status);
 }
