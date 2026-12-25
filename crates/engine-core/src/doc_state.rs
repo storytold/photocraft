@@ -167,6 +167,9 @@ pub struct DocState {
     /// [`Self::former_background`]: the Art History Brush (not measured) still finds that layer
     /// under its old id in a source from before the step, as before #12621. Kept for the session only.
     pub(crate) layer_from_background: Option<LayerId>,
+    /// The id each layer Layer > New > Layer from Background converted had as the Background, for every such
+    /// conversion of the session, not only the latest one ([`Self::id_as_background`]). Kept for the session only.
+    pub(crate) ids_as_background: std::collections::HashMap<LayerId, LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
@@ -202,9 +205,15 @@ impl std::ops::Deref for DocState {
 
 impl DocState {
     /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
-    /// id (#12621) and no layer holds the old id now.
+    /// id (#12621), whether or not another layer holds the old id now. It is kept for every such conversion,
+    /// so a layer converted earlier keeps it after a later Background from Layer and Layer from Background.
+    pub fn id_as_background(&self, id: LayerId) -> Option<LayerId> {
+        self.ids_as_background.get(&id).copied()
+    }
+
+    /// The old id of the layer the latest Layer from Background converted, while no layer holds that id.
     pub fn id_before_layer_from_background(&self, id: LayerId) -> Option<LayerId> {
-        self.former_background.filter(|old| self.layer_from_background == Some(id) && self.doc.layer(*old).is_none())
+        self.former_background.filter(|_| self.layer_from_background == Some(id)).filter(|old| self.doc.layer(*old).is_none())
     }
 
     /// The mode or selected-channel text a document tab shows, with the sample depth when applicable.
@@ -316,6 +325,7 @@ impl DocState {
             former_background: None,
             opening: Opening::next(),
             layer_from_background: None,
+            ids_as_background: Default::default(),
             pixel_revision: 0,
         }
     }

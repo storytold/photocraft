@@ -139,7 +139,7 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     }
     let Some((kind, layer)) = needed(app) else { return false };
     if paints_new_layer(app, tool, kind) {
-        return !brush_on_new_layer(app);
+        return !brush_on_new_layer(app, layer);
     }
     match (tool, kind) {
         // The reference's Remove tool ignores a type layer: no prompt and no stroke (#12553).
@@ -186,10 +186,13 @@ const BRUSH_STEP: &str = "Brush Tool";
 /// a pixel layer directly above it, which becomes the active layer, and the press paints there. The new layer opens a
 /// history step that the stroke joins ([`brush_new_layer_step`]). False when the layer could not be added: the press is
 /// then dropped, with the engine's reason in the status bar.
-fn brush_on_new_layer(app: &mut PhotocraftApp) -> bool {
+fn brush_on_new_layer(app: &mut PhotocraftApp, painted_for: photocraft_doc::LayerId) -> bool {
     let Some(revision) = app.session.active().map(|st| st.revision) else { return false };
     match app.run("layer.new.layer", json!({ "coalesce": format!("{NEW_LAYER_KEY}{revision}") })) {
-        Ok(_) => true,
+        Ok(_) => {
+            app.brush_added_layer = app.session.active().and_then(|st| st.active_layer).map(|added| (added, painted_for));
+            true
+        }
         Err(e) => {
             app.ui.status = e;
             app.ui.status_error = true;

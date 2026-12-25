@@ -104,6 +104,8 @@ impl PhotocraftApp {
             last_stroke_history: None,
             last_pencil_auto_erase: None,
             last_stroke_end: None,
+            layers_since_stroke: None,
+            brush_added_layer: None,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
             move_pick: None,

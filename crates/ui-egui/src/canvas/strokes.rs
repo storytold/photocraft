@@ -883,10 +883,25 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if crate::eraser_ui::block_mode(app, tool) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
         return None;
     }
+    if tool == Tool::Brush && on_layer_added_since_stroke(app) {
+        return None;
+    }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
     Some(point)
+}
+
+/// Whether the active layer was added after the last stroke: the Brush starts afresh there (#32202). A layer that a
+/// Brush press added itself (Create new layer when brushing) is judged by the Smart Object or type layer that was
+/// active at that press, as the line preview before the press judged it. Layer from Background gives a layer that was
+/// already there a new id, so that layer is judged by the id it had as the Background.
+fn on_layer_added_since_stroke(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(active) = st.active_layer else { return false };
+    let judged = app.brush_added_layer.filter(|(added, _)| *added == active).map_or(active, |(_, painted_for)| painted_for);
+    let judged = st.id_as_background(judged).unwrap_or(judged);
+    app.layers_since_stroke.is_some_and(|mark| judged > mark)
 }
 
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
@@ -974,6 +989,7 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     end[1] = sy;
     if let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, end));
+        app.layers_since_stroke = Some(photocraft_doc::LayerId::fresh());
     }
 }
 
@@ -1216,6 +1232,10 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
         app.last_stroke_end = None;
     }
 }
+
+#[cfg(test)]
+#[path = "brush_shift_click_new_layer_tests.rs"]
+mod brush_shift_click_new_layer_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]
