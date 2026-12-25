@@ -148,6 +148,13 @@ impl PaintStroke {
         if self.tool == Tool::BackgroundEraser && self.line { self.points.get(1).map_or(self.start, |p| [p[0], p[1]]) } else { self.start }
     }
 
+    /// Makes this Background Eraser stroke a confirmed ⇧-click: it starts at the previous stroke's end.
+    fn connect(&mut self, line: BackgroundConnection) {
+        self.points.insert(0, line.from);
+        self.line = true;
+        self.background_mouse_line = line.mouse;
+    }
+
     /// The tool whose ⇧ lock the stroke takes: Erase to History paints as the History Brush but locks as the Eraser (#28497).
     fn constraint_tool(&self) -> Tool {
         if self.tool == Tool::HistoryBrush && self.erase { Tool::Eraser } else { self.tool }
@@ -871,9 +878,7 @@ impl CanvasTool for PaintTool<'_> {
                 }
             }
             if let Some(line) = background_connection {
-                stroke.points.insert(0, line.from);
-                stroke.line = true;
-                stroke.background_mouse_line = line.mouse;
+                stroke.connect(line);
             }
             // Such a click beside the image only commits the value; the engine knows whether the stroke painted (#27170).
             if stroke.tool == Tool::ArtHistoryBrush && stroke.ended_edit && app.framework.dialogs.open_dialogs().is_empty() && stayed_beside_image(app, &stroke)
@@ -903,6 +908,7 @@ impl CanvasTool for PaintTool<'_> {
             // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
             // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
             // A mouse Color Replacement stroke is kept as the Brush's (#33310); that tool has no Airbrush either.
+            // A mouse Background Eraser stroke is kept the same way (#33096); it has no Airbrush.
             // For the Brush and History Brush, Build-up is the stroke's, latched at the press: a mid-stroke tool switch replaces
             // the session brush.
             let mouse = app.stylus.feed.get().is_none();
@@ -920,6 +926,7 @@ impl CanvasTool for PaintTool<'_> {
                 Tool::Blur => mouse && !stroke.pen && !stroke.modifiers.alt,
                 Tool::CloneStamp => mouse && !stroke.pen,
                 Tool::ColorReplacement => mouse && !stroke.pen,
+                Tool::BackgroundEraser => mouse && !stroke.pen,
                 _ => false,
             };
             match state.stroke.take() {
@@ -929,12 +936,14 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Clone Stamp or Color Replacement ⇧-click already holds its connecting point in the stroke's
-                // points (`background_connection` is only the Background Eraser's), and the live stroke stays
-                // for `finish`, whose commit reads its seed or takes its pixels.
+                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Clone Stamp or Color Replacement ⇧-click already holds its
+                // connecting point in the stroke's points, the Background Eraser's is still in `background_connection`.
+                // The live stroke stays for `finish`, whose commit reads its seed or takes its pixels.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
-                    state.background_connection = None;
-                    tap_at_peak_pressure(app, &mut stroke);
+                    let background_connection = state.background_connection.take();
+                    if background_connection.is_none() {
+                        tap_at_peak_pressure(app, &mut stroke);
+                    }
                     // The release adds the pointer's end point when the last move was too small for one.
                     if let Some([x, y]) = stroke.pointer_at {
                         let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
@@ -943,6 +952,9 @@ impl CanvasTool for PaintTool<'_> {
                             stroke.points.push([x, y, pressure]);
                             app.stylus.record_point();
                         }
+                    }
+                    if let Some(line) = background_connection {
+                        stroke.connect(line);
                     }
                     crate::panels::region_versions::finish_stroke(app, stroke);
                     app.trail = None;
