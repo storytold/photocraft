@@ -1564,7 +1564,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
             }
         ),
-        spec!("edit.copyMerged", "Copy Merged", &["Edit"], Some("Cmd+Shift+C"), "{}", has_doc, |s, _| copy(s, true, "Copy Merged")),
+        spec!("edit.copyMerged", "Copy Merged", &["Edit"], Some("Cmd+Shift+C"), "{}", super::enabled::has_selection, |s, _| copy(s, true, "Copy Merged")),
         spec!(
             "edit.paste",
             "Paste",
@@ -1659,6 +1659,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "edit_copy_merged_enabled_tests.rs"]
+mod edit_copy_merged_enabled_tests;
 
 #[cfg(test)]
 #[path = "flatten_history_match_tests.rs"]
