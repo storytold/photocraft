@@ -157,6 +157,8 @@ mod remove_background_locked_layer_tests;
 mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
+mod render_last_filter_tests;
+#[cfg(test)]
 mod rotate_canvas_bitmap_tests;
 #[cfg(test)]
 mod solid_fill_behind_tests;

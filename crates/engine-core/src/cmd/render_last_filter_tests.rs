@@ -1,0 +1,130 @@
+//! Last Filter repeats Flame (#30312), Picture Frame (#31609) and Tree (#32289).
+
+use std::sync::Arc;
+
+use photocraft_doc::LayerId;
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
+
+use crate::Session;
+use crate::actions_cmds::ActionsExt;
+
+const CANVAS: Rect = Rect { x0: 0, y0: 0, x1: 160, y1: 120 };
+const LAST: &str = "filter.lastFilter";
+
+fn filters() -> [(&'static str, Value); 3] {
+    [
+        ("filter.render.flame", json!({"width": 30, "length": 60, "seed": 4})),
+        ("filter.render.pictureFrame", json!({"frame": "roses", "margin": 10, "seed": 4})),
+        ("filter.render.tree", json!({"baseTreeType": 7, "leavesAmount": 80, "seed": 4})),
+    ]
+}
+
+/// A document with an empty layer above the Background, which is active.
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": CANVAS.x1, "height": CANVAS.y1})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s
+}
+
+/// Puts a red block on the active layer.
+fn paint(s: &mut Session) {
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(5, 5, 40, 30), &[0.9, 0.2, 0.1, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn active(s: &Session) -> LayerId {
+    s.active().unwrap().active_layer.unwrap()
+}
+
+fn pixels(s: &Session, layer: LayerId) -> Vec<f32> {
+    s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().read_region(CANVAS)
+}
+
+fn steps(s: &Session) -> Vec<String> {
+    s.active().unwrap().history.entries().iter().map(|name| name.to_string()).collect()
+}
+
+#[test]
+fn a_repeat_draws_the_same_again_in_one_step() {
+    for (id, params) in filters() {
+        let mut s = session();
+        paint(&mut s);
+        assert!(!s.is_enabled(LAST), "{id}: no filter has run");
+        s.execute("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+        s.execute(id, params).unwrap();
+        let (layer, drawn, after) = (active(&s), pixels(&s, active(&s)), steps(&s));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(pixels(&s, layer) != drawn);
+        assert!(s.is_enabled(LAST), "{id}");
+        s.execute(LAST, json!({})).unwrap();
+        assert!(pixels(&s, layer) == drawn, "{id}: the filter that ran last, with its values");
+        assert_eq!(steps(&s), after, "{id}: one step with the name of the filter");
+    }
+}
+
+#[test]
+fn another_layer_takes_the_repeat_and_the_first_one_stays() {
+    for (id, mut params) in filters() {
+        // Also when the first run made a layer of its own.
+        for new_layer in [false, true] {
+            let mut s = session();
+            params["newLayer"] = json!(new_layer);
+            s.execute(id, params.clone()).unwrap();
+            let first = active(&s);
+            let drawn = pixels(&s, first);
+            s.execute("layer.new.layer", json!({})).unwrap();
+            let (second, layers) = (active(&s), s.active().unwrap().doc.layer_count());
+            s.execute(LAST, json!({})).unwrap();
+            assert!(pixels(&s, second) == drawn && pixels(&s, first) == drawn, "{id}, new layer {new_layer}");
+            assert_eq!((active(&s), s.active().unwrap().doc.layer_count()), (second, layers), "{id}, new layer {new_layer}");
+        }
+    }
+}
+
+#[test]
+fn a_layer_without_pixels_and_a_locked_one_refuse_it() {
+    for (id, params) in filters() {
+        for kind in ["smart object", "group", "locked"] {
+            let mut s = session();
+            s.execute(id, params.clone()).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            match kind {
+                "smart object" => {
+                    // An empty layer cannot be converted.
+                    paint(&mut s);
+                    s.execute("layer.smartObjects.convertToSmartObject", json!({}))
+                }
+                "group" => s.execute("layer.groupLayers", json!({})),
+                _ => s.edit("lock", |doc, active| {
+                    doc.layer_mut(active.unwrap()).unwrap().locks.all = true;
+                    Ok(Value::Null)
+                }),
+            }
+            .unwrap();
+            let (doc, before) = (s.active().unwrap().doc.clone(), steps(&s));
+            assert!(s.execute(LAST, json!({})).is_err(), "{id} on a {kind}");
+            assert!(kind == "locked" || !s.is_enabled(LAST), "{id} on a {kind}");
+            assert!(Arc::ptr_eq(&s.active().unwrap().doc, &doc) && steps(&s) == before, "{id} on a {kind} changes nothing");
+        }
+    }
+}
+
+#[test]
+fn an_action_holds_the_filter_with_its_values_and_a_later_filter_takes_its_place() {
+    for (id, params) in filters() {
+        let mut s = session();
+        s.execute(id, params.clone()).unwrap();
+        s.execute("actions.record", json!({"name": "Again"})).unwrap();
+        s.execute(LAST, json!({})).unwrap();
+        s.execute("actions.stop", json!({})).unwrap();
+        let action = s.actions().list.actions().iter().find(|action| action.name == "Again").unwrap();
+        assert_eq!((action.steps[0].command.as_str(), &action.steps[0].params), (id, &params));
+        s.execute("filter.stylize.solarize", json!({})).unwrap();
+        assert_eq!(crate::filters::last_filter(&s).unwrap().0, "filter.stylize.solarize");
+    }
+}
