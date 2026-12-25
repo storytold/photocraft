@@ -310,8 +310,8 @@ impl Headless {
 
     /// `requested` was just written from document `saver`, a copy or not, and is the file `written`. Any other open
     /// document that was that file loses its path and reads as unsaved, as in the desktop app, so its next save
-    /// without a path is refused instead of writing over the new file (#27260).
-    fn detach_others_from_file(&mut self, requested: &str, written: Option<&Path>, saver: u64) {
+    /// without a path is refused instead of writing over the new file (#27260). Returns a warning naming each one.
+    fn detach_others_from_file(&mut self, requested: &str, written: Option<&Path>, saver: u64) -> Vec<String> {
         let on_disk = |path: &str| match &self.filesystem {
             Filesystem::Denied => None,
             Filesystem::TrustedLocal => Some(PathBuf::from(path)),
@@ -322,16 +322,18 @@ impl Headless {
             .session
             .documents()
             .iter()
-            .filter(|d| {
+            .enumerate()
+            .filter(|(_, d)| {
                 d.doc.id.0 != saver
                     && ((written.is_some() && self.sources.get(&d.doc.id.0).map(PathBuf::as_path) == written)
                         // The path as well: `file.open` records no source, and a link the write replaced names the new
                         // file, not the one the document was read from.
                         || d.path.as_deref().and_then(on_disk).zip(target.as_ref()).is_some_and(|(path, target)| file_cmds::same_file(path, target)))
             })
-            .map(|d| d.doc.id)
+            .map(|(index, d)| (index, d.doc.id))
             .collect();
-        for id in others {
+        let mut warnings = Vec::new();
+        for (index, id) in others {
             // A source that was not replaced (the file behind a replaced link) stays: a lossy export must not overwrite it.
             if self.sources.get(&id.0).map(PathBuf::as_path) == written {
                 self.sources.remove(&id.0);
@@ -341,8 +343,13 @@ impl Headless {
                 d.path = None;
                 // No revision ever equals this, so the document reads as unsaved until it is saved again.
                 d.saved_revision = u64::MAX;
+                warnings.push(format!(
+                    "document {index} ('{}') no longer has a file and is marked unsaved: this save replaced it; pass `path` to save that document",
+                    d.doc.name
+                ));
             }
         }
+        warnings
     }
 
     /// The index of the open document read from `source`, if one is open.
@@ -602,7 +609,7 @@ impl Headless {
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&doc));
         // Copy or not, another document that was that file no longer is: opening it reads what was written.
         let written = self.saved_source_of(target_text);
-        self.detach_others_from_file(target_text, written.as_deref(), doc.id.0);
+        warnings.extend(self.detach_others_from_file(target_text, written.as_deref(), doc.id.0));
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,

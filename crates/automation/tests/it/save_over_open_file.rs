@@ -17,7 +17,10 @@ fn two_documents(mut h: Headless, name: &str) -> Headless {
 
 /// Saves document 1 over document 0's file `name`: document 0 has no file then, and can't write over the new one.
 fn save_over(h: &mut Headless, file: &std::path::Path, name: &str) {
-    h.handle("doc.save", json!({"path": name})).unwrap();
+    let replaced = h.session.documents()[0].doc.name.clone();
+    let saved = h.handle("doc.save", json!({"path": name})).unwrap();
+    let warnings = saved["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains(&format!("document 0 ('{replaced}')"))), "{saved}");
     assert_eq!(h.session.active_index(), Some(1), "the saved document is still the active one");
     let written = std::fs::read(file).unwrap();
     let old = &h.session.documents()[0];
@@ -142,7 +145,8 @@ fn a_copy_over_the_savers_own_file_keeps_its_path() {
     h.handle("doc.save", json!({"path": name})).unwrap();
     h.handle("doc.close", json!({})).unwrap();
     h.handle("doc.open", json!({"path": name})).unwrap();
-    h.handle("doc.save", json!({"path": name, "format": "png"})).unwrap();
+    let saved = h.handle("doc.save", json!({"path": name, "format": "png"})).unwrap();
+    assert!(!saved["warnings"].to_string().contains("no longer has a file"), "{saved}");
     let saver = &h.session.documents()[0];
     assert!(saver.path.as_deref() == Some(name) && !saver.is_dirty(), "{:?}", saver.path);
 }
