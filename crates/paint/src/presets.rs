@@ -11,6 +11,7 @@ use crate::brush::{
 use crate::procedural::{
     bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, ragged_disc_tip, rake_tip, salt_tip, spatter_tip, sponge_tip, star_tip, wet_blot_tip,
 };
+use crate::tile::GrayTile;
 
 /// Preset groups, in panel order (#17654).
 pub const GROUPS: [&str; 4] = ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"];
@@ -77,10 +78,10 @@ fn wash_texture(scale: f32, brightness: f32) -> Texture {
 /// A watercolour stroke: dense dabs of a wet blot whose outer band dries into a pigment line
 /// under Wet Edges, pen pressure setting the pigment density, through the wash texture. The
 /// tool's opacity and flow are not part of the look (a built-in preset keeps the tool's).
-fn watercolor(size: f32, band: f32, spacing: f32, texture: Texture, base: &BrushSettings) -> BrushSettings {
+fn watercolor(size: f32, blot: &GrayTile, disc: &GrayTile, spacing: f32, texture: Texture, base: &BrushSettings) -> BrushSettings {
     BrushSettings {
         size,
-        tip: TipShape::Sampled(wet_blot_tip(256, 3, band)).into(),
+        tip: TipShape::Sampled(blot.clone()).into(),
         spacing,
         wet_edges: true,
         shape_dynamics: ShapeDynamics { enabled: true, angle: Dynamic::jitter(1.0), size: Dynamic::jitter(0.06), ..Default::default() },
@@ -92,7 +93,7 @@ fn watercolor(size: f32, band: f32, spacing: f32, texture: Texture, base: &Brush
         // A ragged disc with slow lobes, scattered a little, bites into the silhouette too.
         dual_brush: DualBrush {
             enabled: true,
-            tip: TipShape::Sampled(ragged_disc_tip(256, 7)),
+            tip: TipShape::Sampled(disc.clone()),
             size,
             // Sparser than the main tip: dense dual dabs cost several times the paint time.
             spacing: 0.2,
@@ -268,14 +269,16 @@ fn dry_media(base: &BrushSettings) -> Vec<BrushPreset> {
 
 fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
     let g = |n: &str, b: BrushSettings| preset("Wet Media Brushes", n, b);
+    // The watercolour presets share their tips' samples.
+    let (blot, thin_rim_blot, disc) = (wet_blot_tip(256, 3, 0.15), wet_blot_tip(256, 3, 0.08), ragged_disc_tip(256, 7));
     vec![
         // Watercolour, like a scanned stroke: a crisp, finely irregular silhouette with a thin
         // darker line dried along it, blooms and pools inside, paper tooth and granulation, and
         // pigment denser where the pen pressed. Wet Edges caps the stroke at half colour, so
         // overlaps build up.
-        g("Watercolor Wet Edges", watercolor(60.0, 0.15, 0.1, wash_texture(0.5, 0.0), base)),
+        g("Watercolor Wet Edges", watercolor(60.0, &blot, &disc, 0.1, wash_texture(0.5, 0.0), base)),
         // A wide, lighter wash with bigger blooms.
-        g("Watercolor Wash", watercolor(160.0, 0.08, 0.1, wash_texture(1.0, -0.3), base)),
+        g("Watercolor Wash", watercolor(160.0, &thin_rim_blot, &disc, 0.1, wash_texture(1.0, -0.3), base)),
         // A fine line that swells and thins with pen pressure, for detail over a wash.
         g(
             "Watercolor Detail",
@@ -283,7 +286,7 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
                 shape_dynamics: ShapeDynamics { enabled: true, size: pressure_min(0.08), angle: Dynamic::jitter(1.0), ..Default::default() },
                 transfer: transfer(pressure_min(0.5), Dynamic::default()),
                 dual_brush: DualBrush::default(),
-                ..watercolor(20.0, 0.15, 0.03, wash_texture(0.3, 0.0), base)
+                ..watercolor(20.0, &blot, &disc, 0.03, wash_texture(0.3, 0.0), base)
             },
         ),
         // Salt sprinkled over a wash: a sparse crystal tip, scattered wide with jittered strength.
