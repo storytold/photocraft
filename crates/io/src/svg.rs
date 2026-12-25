@@ -1724,14 +1724,14 @@ impl Conv {
         fill
     }
 
-    /// The node rendered by resvg into a pixel layer over its bounding box, clipped to the canvas.
+    /// The node rendered by resvg into a pixel layer over its box with strokes, clipped to the canvas.
     /// `parent` is the absolute transform of the node's parent group.
     fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform) -> Option<Layer> {
         // Where the node lands, from its box in its parent's space (as usvg computes its absolute
         // box, but through `parent`, which is right inside text too).
         let bb = match node {
             usvg::Node::Group(g) => g.layer_bounding_box().transform(parent.pre_concat(g.transform()))?,
-            _ => node.bounding_box().to_non_zero_rect()?.transform(parent)?,
+            _ => node.stroke_bounding_box().to_non_zero_rect()?.transform(parent)?,
         };
         // What resvg shifts the node by before drawing it.
         let shift = node.abs_layer_bounding_box()?;
@@ -1865,7 +1865,9 @@ impl LinearRamp {
     /// Whether `area` (`x0, y0, x1, y1`) lies between start and end, so that spreading past them
     /// never shows.
     fn spans(&self, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> bool {
-        [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().all(|&(x, y)| (-1e-3..=1.001).contains(&self.at(x, y)))
+        // A hundredth of a pixel for rounding: a share of the ramp would be whole pixels on a long one.
+        let slack = 0.01 / self.length();
+        [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().all(|&(x, y)| (-slack..=1.0 + slack).contains(&self.at(x, y)))
     }
 
     /// Whether the shape renderer draws this ramp where it belongs in `area`. It snaps the end

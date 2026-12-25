@@ -92,3 +92,21 @@ fn a_repeated_gradient_too_large_to_rasterise_keeps_its_shape() {
     assert!(is_shape(&opened));
     assert!(opened.warnings.iter().any(|w| w.contains("approximated")), "{:?}", opened.warnings);
 }
+
+#[test]
+fn a_rasterised_shape_keeps_the_whole_stroke() {
+    let shape = r##"<rect x="40" y="30" width="100" height="60" fill="url(#g)" stroke="#00ff00" stroke-width="20"/>"##;
+    // The stroke reaches ten pixels past the outline.
+    let opened = open_like_the_drawing(&drawing(r#"x2="0.25" spreadMethod="reflect""#, shape), Rect::new(31, 21, 149, 99), 0.02);
+    assert!(!is_shape(&opened));
+}
+
+#[test]
+fn a_repeated_gradient_that_ends_just_inside_a_long_shape_still_starts_over() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="8">
+      <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="3997" spreadMethod="repeat"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+      <rect width="4000" height="8" fill="url(#g)"/>
+    </svg>"##;
+    let opened = open_like_the_drawing(svg, Rect::new(3990, 1, 3999, 7), 0.02);
+    assert!(!is_shape(&opened));
+}
