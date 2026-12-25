@@ -63,6 +63,12 @@ impl Session {
         self.docs.iter().find(|d| d.doc.id == id)
     }
 
+    /// The admission serial of the open document `id`: differs between two documents that had the
+    /// same ID one after the other. `None` when no open document has it.
+    pub fn document_serial(&self, id: photocraft_doc::DocId) -> Option<u64> {
+        self.open_serials.get(&id).copied()
+    }
+
     /// The native save cache of the open document `id`, which its save workers share.
     pub fn pcraft_cache(&self, id: photocraft_doc::DocId) -> Option<&photocraft_io::PcraftExportCache> {
         self.pcraft_caches.get(&id)
@@ -271,6 +277,8 @@ impl Session {
             st.open_snapshot = None;
         }
         self.pcraft_caches.insert(st.doc.id, Default::default());
+        self.last_open_serial += 1;
+        self.open_serials.insert(st.doc.id, self.last_open_serial);
         self.docs.push(craft_tracked::Tracked::new(st));
         self.documents_generation = self.documents_generation.wrapping_add(1);
         let i = self.docs.len() - 1;
@@ -403,6 +411,7 @@ impl Session {
         }
         let d = self.docs.remove(index).into_inner();
         self.pcraft_caches.remove(&d.doc.id);
+        self.open_serials.remove(&d.doc.id);
         self.documents_generation = self.documents_generation.wrapping_add(1);
         self.open_document_order.retain(|&id| id != d.doc.id);
         self.active = if self.docs.is_empty() {

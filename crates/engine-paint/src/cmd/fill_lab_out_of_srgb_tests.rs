@@ -33,6 +33,15 @@ fn a_foreground_picked_as_lab_is_written_as_picked_at_8_and_16_bit() {
     }
 }
 
+/// A covered 8-bit pixel stores a picked Lab colour by the measured rule for painted levels (#28550), as it does any
+/// other colour: L 50, a 30.6, b -10.4 is 128, 30, -11, where the nearest levels are 128, 31, -10.
+#[test]
+fn a_foreground_picked_as_lab_takes_the_stored_8_bit_levels() {
+    let px = filled(8, json!({"foreground": "#985f89", "foregroundLab": [50.0, 30.6, -10.4]}));
+    let bytes: Vec<i32> = px.iter().take(3).map(|v| (v * 255.0).round() as i32).collect();
+    assert_eq!(bytes, [128, 30 + 128, -11 + 128]);
+}
+
 #[test]
 fn a_partly_opaque_fill_has_the_picked_lab_too() {
     let colors = json!({"foreground": "#c900ff", "foregroundLab": [50.0, 100.0, -100.0]});

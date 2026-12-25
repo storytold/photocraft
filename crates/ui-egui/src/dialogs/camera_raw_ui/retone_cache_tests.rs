@@ -87,7 +87,7 @@ fn scope_counts_are_made_only_when_a_scope_asks() {
     let st = app.session.active().unwrap();
     let layer = st.active_layer.unwrap();
     let surface = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-    super::convert::open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), super::open::Coverage::None, Target::NewFilter).unwrap();
+    super::convert::open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), super::open::Coverage::None, Target::NewFilter(json!("pixels"))).unwrap();
     let source = app.raw.as_ref().unwrap().source.clone();
     let visible = RasterRect::new(0, 0, 64, 48);
     let warm = settings(|s| s.exposure = 0.5);

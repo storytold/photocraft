@@ -377,7 +377,7 @@ fn clone_closed_source_cannot_be_revived_by_reopening_a_saved_copy() {
     let target = s.active().unwrap().active_layer.unwrap();
     s.close(0).unwrap();
     let reopened = s.add_document(saved_copy.clone(), None);
-    assert_ne!(s.documents()[reopened].doc.id, saved_copy.id, "a new tab must not revive a closed clone source's identity");
+    assert_eq!(s.presets().clone.active().document, None, "a new tab must not revive a closed clone source's identity");
     assert!(s.set_active(0));
     let before = s.active().unwrap().doc.clone();
     let p = params(false);
