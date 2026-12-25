@@ -981,7 +981,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 /// The colour pair an alpha channel takes while it is targeted together with colour channels (#28560):
 /// the one of several targeted inks or alpha channels, not the pair the swatches show. Nothing sets that
 /// pair yet (#28469), so it holds its defaults.
-const SEVERAL_CHANNELS_COLORS: [[f32; 4]; 2] = crate::ToolState::PIXEL_COLORS;
+const SEVERAL_CHANNELS_COLORS: [[f32; 4]; 2] = photocraft_engine_core::ToolState::PIXEL_COLORS;
 
 /// Run `paint` for the stroke `p`, then once more on the alpha channel targeted together with the colour
 /// channels, if there is one. Both are one history step; when the second fails the first is taken back.
