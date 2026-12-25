@@ -9,10 +9,10 @@ use egui_kittest::{
 };
 use photocraft_engine::paint::GrayTile;
 
-const TIP_SHAPE: usize = 0;
+pub(super) const TIP_SHAPE: usize = 0;
 const DUAL_BRUSH: usize = 4;
 
-fn preset(name: &str, size: f32, tip: &TipShape) -> BrushPreset {
+pub(super) fn preset(name: &str, size: f32, tip: &TipShape) -> BrushPreset {
     let mut p = paint::presets::builtin()[0].clone();
     (p.name, p.builtin, p.group) = (name.into(), false, "Set".into());
     p.brush = BrushSettings { size, tip: tip.clone().into(), ..BrushSettings::default() };
@@ -21,7 +21,7 @@ fn preset(name: &str, size: f32, tip: &TipShape) -> BrushPreset {
 
 /// Two presets share the round 30 px tip, a third has it at another spacing. The first one's Dual Brush has a bitmap no
 /// preset has as its main tip, the last one's is off.
-fn library() -> Vec<BrushPreset> {
+pub(super) fn library() -> Vec<BrushPreset> {
     let bitmap = |n: u32| TipShape::Sampled(GrayTile::from_fn(12, 10, move |x, y| ((x + y) % n) as f32 / n as f32));
     let mut library = vec![
         preset("First", 30.0, &TipShape::Round),
@@ -40,7 +40,7 @@ fn library() -> Vec<BrushPreset> {
 }
 
 /// The Brush Settings panel on `section`, with `library` as the presets.
-fn harness(library: Vec<BrushPreset>, section: usize) -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness(library: Vec<BrushPreset>, section: usize) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.ui.tool = Tool::Brush;
     app.ui.brush_section = section;

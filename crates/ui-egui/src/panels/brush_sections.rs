@@ -20,6 +20,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{FacePaint, IconSpec};
+use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::text::NumberField;
 use egui::Ui;
@@ -219,6 +220,19 @@ fn tip_entries(presets: &[BrushPreset]) -> Vec<TipKey> {
     entries
 }
 
+/// The entry of `keys` that is the tip of `brush` now, whichever preset it was picked from (#28354); `None` when the
+/// tip was changed into one no entry has. A resized bitmap tip without an entry of its own stays with the `current`
+/// preset's.
+fn brush_entry(keys: &[TipKey], presets: &[BrushPreset], brush: &BrushSettings, current: Option<&BrushPreset>) -> Option<TipKey> {
+    let entry = |tip: Tip<'_>| keys.iter().copied().find(|key| key.tip_in(presets).is_some_and(|other| same_entry(other, tip)));
+    let tip = main_tip(brush);
+    entry(tip).or_else(|| {
+        let picked = main_tip(&current?.brush);
+        let resized = (picked.0, tip.1, picked.2, picked.3, picked.4, picked.5);
+        (!matches!(tip.0, TipShape::Round) && same_entry(resized, tip)).then(|| entry(picked)).flatten()
+    })
+}
+
 /// The name of a sampled Dual Brush tip. The settings keep none, so it goes by a preset's tip with the same bitmap.
 fn sampled_name<'a>(presets: &'a [BrushPreset], shape: &TipShape) -> Option<&'a String> {
     presets.iter().filter(|p| p.brush.tip_name.is_some()).find(|p| same_tip(&p.brush.tip, shape))?.brush.tip_name.as_ref()
@@ -336,19 +350,20 @@ impl Pane<'_> {
         });
     }
 
-    /// The tip grid: every tip the presets use, once, as a locked grid. The entry of the brush in `highlight` shows as
-    /// picked. Returns the clicked entry.
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, highlight: Option<&BrushSettings>) -> Option<TipKey> {
+    /// The tip grid: every tip the presets use, once, as a locked grid. With `frame`, the brush's own entry shows as
+    /// picked ([`brush_entry`]). Returns the clicked entry.
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, frame: bool) -> Option<TipKey> {
         let tools = &self.app.session.tools;
         let source = PresetSource::new(&tools.presets, PresetFns::new(tip_rows));
-        let selected = highlight.and_then(|b| {
-            let rows = source.rows(ui.ctx(), &Env::of(ui));
-            let entry = |tip: Tip<'_>, dual: bool| {
-                let mut keys = rows.iter().map(|row| row.key).filter(|key| key.dual == dual);
-                keys.find(|key| key.tip_in(&tools.presets).is_some_and(|other| same_entry(other, tip)))
-            };
-            // A Dual Brush tip belongs to no preset that could be current, so it is found by the brush.
-            entry(main_tip(b), true).or_else(|| entry(main_tip(&current_key(tools)?.preset_in(&tools.presets)?.brush), false))
+        let selected = frame.then(|| {
+            // Kept while the brush and the presets are unchanged: comparing bitmap tips can mean hashing a large one.
+            let facts = (&tools.presets, &tools.brush, current_key(tools));
+            *derived(ui.ctx(), egui::Id::unique((id, "frame")), &facts, || {
+                let rows = source.rows(ui.ctx(), &Env::of(ui));
+                let keys: Vec<TipKey> = rows.iter().map(|row| row.key).collect();
+                let current = facts.2.as_ref().and_then(|key| key.preset_in(&tools.presets));
+                brush_entry(&keys, &tools.presets, &tools.brush, current)
+            })
         });
         let mut state = PresetState::<TipKey>::new();
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
@@ -356,7 +371,7 @@ impl Pane<'_> {
             .view_lock(PresetView::Grid)
             .toolbar(false)
             .room_height(GRID_HEIGHT);
-        if let Some(key) = selected {
+        if let Some(key) = selected.flatten() {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
@@ -522,7 +537,7 @@ impl Pane<'_> {
     /// mark it current, unless the current preset has the tip too; the fields are also copied into the working brush so
     /// this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
-        let clicked = self.tip_grid(ui, "brush-tip-grid", Some(b));
+        let clicked = self.tip_grid(ui, "brush-tip-grid", true);
         let tools = &self.app.session.tools;
         if let Some(key) = clicked
             && let Some(tip) = key.tip_in(&tools.presets)
@@ -656,7 +671,7 @@ impl Pane<'_> {
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None)
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", false)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = key.tip_in(&self.app.session.tools.presets)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip.clone(), size, hardness, angle, roundness, spacing);
@@ -801,3 +816,7 @@ mod brush_sections_sampled_hardness_tests;
 #[cfg(test)]
 #[path = "brush_settings_tip_grid_entries_tests.rs"]
 mod brush_settings_tip_grid_entries_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_tip_frame_tests.rs"]
+mod brush_settings_tip_frame_tests;
