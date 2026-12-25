@@ -95,6 +95,8 @@ mod timeline_map;
 pub mod vector_map;
 pub mod vector_preview;
 mod xcf;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod xmp_sidecar;
 
 use craft_psd::{PsdError, PsdFile};
 pub use export_estimate::{estimate_export_bytes, estimate_export_bytes_with};
