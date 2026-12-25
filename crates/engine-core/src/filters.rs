@@ -245,6 +245,11 @@ pub(crate) fn apply_filter_to_surface_in(
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
         return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None);
     }
+    // Levels saved with Auto (from a PSD): measured again on what the filter gets, with the clip of the Image menu's
+    // commands. A channel whose clipped range is empty stays as it is; those commands stretch at least one level.
+    if let Some(kind) = auto_levels_kind(id) {
+        return auto_levels(kind, surf, bounds, &ctl).map(Some);
+    }
     // WebAssembly plug-in smart filters (plugin_cmds).
     if id == crate::plugin_cmds::RUN {
         return Ok(crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas));
@@ -267,6 +272,32 @@ pub(crate) fn apply_filter_to_surface_in(
         distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
     };
     algo::try_apply_in_with(surf, &fp, area, frame, selection, canvas.union(&content), &ctl).map(Some).map_err(filter_error)
+}
+
+/// The analysis of an Image menu Auto command a Levels smart filter can hold (#28028).
+fn auto_levels_kind(id: &str) -> Option<algo::tone::auto_levels::Kind> {
+    use algo::tone::auto_levels::Kind;
+    match id {
+        "image.autoTone" => Some(Kind::Tone),
+        "image.autoContrast" => Some(Kind::Contrast),
+        _ => None,
+    }
+}
+
+/// `surf` with the Levels that `kind` finds for its pixels inside `bounds`.
+fn auto_levels(kind: algo::tone::auto_levels::Kind, surf: &Surface, bounds: Rect, ctl: &photocraft_raster::Interrupt<'_>) -> Result<Surface> {
+    use algo::tone::auto_levels::{Error, analyze};
+    use photocraft_doc::adjust::LevelsChannel;
+    let rows = analyze(surf, bounds, kind, ctl).map_err(|e| match e {
+        Error::Cancelled => EngineError::Cancelled,
+        e => EngineError::Other(e.to_string()),
+    })?;
+    let per_channel = rows.map(|[in_black, in_white, gamma]| LevelsChannel { in_black, in_white, gamma, ..LevelsChannel::default() });
+    let levels =
+        photocraft_doc::Adjustment::Levels { master: LevelsChannel::default(), per_channel, space: Default::default(), black: LevelsChannel::default() };
+    let mut out = surf.clone();
+    crate::pixels::adjust_surface(&mut out, &levels, None, surf.format().mode).map_err(EngineError::Other)?;
+    Ok(out)
 }
 
 /// Average uses the layer's pixel rectangle inside the canvas or selection. The implicit
