@@ -17,7 +17,7 @@ fn bar(tool: Tool) -> H {
     app.ui.tool = tool;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.ui.tool_options.feather = 10.0;
-    app.ui.tool_options.tolerance = 10.0;
+    app.ui.tool_options.bucket_tolerance = 10.0;
     app.ui.tool_options.fill_opacity = 50.0;
     app.session.tools.brush.opacity = 0.5;
     app.session.tools.brush.flow = 0.5;
@@ -118,5 +118,5 @@ fn pasted_opacity_arithmetic_and_relative_flow_keep_working() {
 fn bucket_tolerance_still_adds_to_the_previous_value() {
     let mut h = bar(Tool::PaintBucket);
     type_into(&mut h, "Tolerance", "+4");
-    assert_eq!(h.state().ui.tool_options.tolerance, 14.0);
+    assert_eq!(h.state().ui.tool_options.bucket_tolerance, 14.0);
 }
