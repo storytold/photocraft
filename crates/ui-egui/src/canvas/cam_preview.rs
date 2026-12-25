@@ -134,7 +134,8 @@ pub(crate) fn drag_offset(app: &mut PhotocraftApp) -> Option<[i32; 2]> {
     }
     let retouch = &app.canvas_tools.retouch;
     let press = retouch.press().filter(|p| p.tool == Tool::ContentAwareMove)?;
-    let (start, mods, end) = (press.start, press.modifiers, retouch.last_point());
+    let (start, mods) = (press.start, press.modifiers);
+    let end = crate::retouch_ui::patch_end(press, retouch.last_point(), retouch.shift());
     if !crate::retouch_ui::patch_drags_selection(app, start, mods) {
         return None;
     }
