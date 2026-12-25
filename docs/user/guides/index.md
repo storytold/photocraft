@@ -11,5 +11,6 @@ verified: 0.8.2
 - [Add and style text](add-and-style-text.md)
 - [Export an image](export-an-image.md)
 - [Paint on a Smart Object](paint-on-a-smart-object.md)
+- [Paint on a type layer](paint-on-a-type-layer.md)
 
 Menu paths are written like **File › Open…**. Where a shortcut is shown, `Cmd` is the Ctrl key on Windows and Linux.

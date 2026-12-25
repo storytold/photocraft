@@ -16,7 +16,8 @@
 //!
 //! The Classic gradient asks nothing on a type layer or a Smart Object: it shows the reference's
 //! alert and paints nothing (#12016). The Smart Object's alert also has Learn More, which opens the
-//! user guide's page about painting on a Smart Object (#12584).
+//! user guide's page about painting on a Smart Object (#12584). A painting tool's question about a type
+//! layer or a Smart Object has the same Learn More between OK and Cancel (#28508).
 
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use std::sync::Mutex;
@@ -68,6 +69,16 @@ impl Kind {
             Kind::Fill => "layer.rasterize.fillContent",
             // Rasterize › Layer keeps the pixels showing and drops the other variations.
             Kind::Generative => "layer.rasterize.layer",
+        }
+    }
+
+    /// The user guide's page that Learn More opens from a painting tool's question about this kind (#28508). `None`: the
+    /// question has no Learn More.
+    fn help(self) -> Option<&'static str> {
+        match self {
+            Kind::Type => Some(crate::links::TYPE_LAYER_HELP),
+            Kind::SmartObject => Some(crate::links::SMART_OBJECT_HELP),
+            Kind::Shape | Kind::Fill | Kind::Generative => None,
         }
     }
 
@@ -319,14 +330,23 @@ fn open_cam(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: photocraft_doc
 }
 
 /// Opens the prompt for `layer`; OK rasterizes it, and the id of the prompt already open comes back
-/// when there is one. `tool` and `at` (x, y, pressure) name the press that opened it; the press is
+/// when there is one. A type layer's and a Smart Object's prompt has Learn More between OK and Cancel
+/// (#28508). `tool` and `at` (x, y, pressure) name the press that opened it; the press is
 /// never replayed, so they change nothing.
 pub fn open(app: &mut PhotocraftApp, kind: Kind, layer: photocraft_doc::LayerId, _tool: Tool, _at: [f64; 3]) -> DialogId {
-    let prompt = StandardPrompt::custom(tl!(kind.message()).to_owned())
-        .title(tl!("PhotoCraft").to_owned())
-        .button(PromptChoice::Proceed, tl!("OK").to_owned())
-        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(Rasterize { kind, doc: active_doc(app), layer: layer.0, filter: None, patch: None, cam: None });
+    let mut prompt =
+        StandardPrompt::custom(tl!(kind.message()).to_owned()).title(tl!("PhotoCraft").to_owned()).button(PromptChoice::Proceed, tl!("OK").to_owned());
+    if kind.help().is_some() {
+        prompt = prompt.button(PromptChoice::Alternate, tl!("Learn More").to_owned());
+    }
+    let prompt = prompt.button(PromptChoice::Cancel, tl!("Cancel").to_owned()).tag(Rasterize {
+        kind,
+        doc: active_doc(app),
+        layer: layer.0,
+        filter: None,
+        patch: None,
+        cam: None,
+    });
     alerts::open_prompt(app, prompt).unwrap_or_else(|open| open)
 }
 
@@ -381,10 +401,10 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     Some(Ok(json!({"dialog": dialog.value()})))
 }
 
-/// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object (the filter prompt
-/// only), Cancel does nothing. The filter of a filter prompt runs at once, as the menu would, now
-/// that the layer can take it. A patch prompt's Proceed runs `paint.patch` on the layer it just
-/// rasterized (#12121). Every answer that writes first refuses when the active document is not the
+/// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object (the filter prompt)
+/// or opens the help page (a painting tool's Learn More, #28508), Cancel does nothing. The filter of
+/// a filter prompt runs at once, as the menu would, now that the layer can take it. A patch prompt's
+/// Proceed runs `paint.patch` on the layer it just rasterized (#12121). Every answer that writes first refuses when the active document is not the
 /// one the question was opened for ([`stale_document`]). The Classic gradient's Smart Object alert
 /// changes nothing on OK, and its Learn More only opens the help page (#12584). `false` for another
 /// family's answer.
@@ -405,6 +425,13 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
         (PromptChoice::Proceed, None, Some(params)) => rasterize_then_patch(app, kind, doc, layer, params),
         (PromptChoice::Proceed | PromptChoice::Alternate, Some((filter, params)), None) => {
             convert_for_filter(app, ctx, answer.choice == PromptChoice::Alternate, &filter, params, doc, layer)
+        }
+        // Learn More on a painting tool's prompt (#28508): the page opens, the document stays as it is.
+        (PromptChoice::Alternate, None, None) => {
+            if let Some(url) = kind.help() {
+                let _ = crate::links::open(app, ctx, url);
+            }
+            return true;
         }
         _ => return true,
     };
@@ -510,6 +537,8 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
 #[cfg(test)]
 #[path = "gradient_rasterize_alert_tests.rs"]
 mod gradient_rasterize_alert_tests;
+#[cfg(test)]
+mod learn_more_tests;
 #[cfg(test)]
 mod tests;
 
