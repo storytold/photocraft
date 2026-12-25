@@ -526,12 +526,19 @@ pub(crate) fn open_for_target(app: &mut PhotocraftApp, target: &str, label: &str
     Ok(open_for(app, label, Srgba::from_rgb_array(rgb), None, which))
 }
 
-/// `request` with its title in the app's form, "Color Picker (Vine Color)"; a request with no title keeps the dialog's own.
+/// `request` with its title in the app's form, "Color Picker (Vine Color)"; a request with no title keeps the dialog's own,
+/// and one that already carries a whole picker title keeps it, so it is not wrapped twice (#31237).
 fn titled(request: ColorRequest) -> ColorRequest {
-    match request.title.as_ref().map(|name| title_for(name.as_str())) {
+    match request.title.as_ref().map(|name| name.as_str()).filter(|name| !is_picker_title(name)).map(title_for) {
         Some(title) => request.title(title),
         None => request,
     }
+}
+
+/// Whether `title` is already a whole picker title, "Color Picker (…)" in the current language.
+pub(crate) fn is_picker_title(title: &str) -> bool {
+    let Some((before, after)) = tl!("Color Picker ({name})").split_once("{name}") else { return false };
+    title.len() > before.len() + after.len() && title.starts_with(before) && title.ends_with(after)
 }
 
 /// Ink metadata lives beside its swatch so Reset restores both as one selection.
