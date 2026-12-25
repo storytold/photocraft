@@ -1357,11 +1357,6 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 if size_pt == 12.0 {
                     let mut paragraph = text.clone();
                     paragraph["box"] = json!([x0, y0 + box_h, box_w, 16.0 * res / 72.0]);
-                    // Saved paragraph indents must not narrow or shift the measured centered caption.
-                    // These overrides stay on the paragraph candidate; point fallback keeps its defaults.
-                    paragraph["startIndent"] = json!(0);
-                    paragraph["endIndent"] = json!(0);
-                    paragraph["firstLineIndent"] = json!(0);
                     let layer = crate::type_cmds::new_text_layer(s, &paragraph, "type.create")?;
                     let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(&layer, res as f32);
                     if layout.lines.len() == 1 && !layout.overflows(&layer.text) && layout.bounds().is_some_and(|b| f64::from(b[2] - b[0]) <= box_w) {
@@ -1399,7 +1394,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face unless Save Default Type Styles saved another),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
             native,
             contact_sheet
         ),
