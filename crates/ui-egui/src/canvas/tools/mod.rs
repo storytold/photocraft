@@ -1304,6 +1304,14 @@ pub(crate) fn tool_changed(app: &mut PhotocraftApp, ctx: &egui::Context, host: C
 /// Cancels the gesture that belongs to `doc`, using its original canvas even if the document has closed.
 pub(crate) fn cancel_document_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId) {
     let Some((_, host)) = app.canvas_tools.gesture_on.filter(|(owner, _)| *owner == doc.0) else { return };
+    cancel_canvas_gesture(app, ctx, host);
+}
+
+/// Cancels the gesture that runs on the canvas `host`, for a view about to close.
+pub(crate) fn cancel_canvas_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, host: CanvasHost) {
+    if app.canvas_tools.gesture_on.is_none_or(|(_, on)| on != host) {
+        return;
+    }
     app.canvas_tools.gesture_on = None;
     app.canvas_tools.inactive_eyedropper_from = None;
     if ToolHost::in_gesture(ctx, host.canvas_id()) {

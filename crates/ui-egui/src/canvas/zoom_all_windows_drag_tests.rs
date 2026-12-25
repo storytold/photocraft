@@ -8,7 +8,8 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::canvas::document_display::CanvasHost;
-use crate::state::{Tool, ToolOptions};
+use crate::canvas::document_windows::{activate_view, close_view, host_of};
+use crate::state::{Tool, ToolOptions, ViewKey};
 use crate::{PhotocraftApp, Services};
 
 pub(super) type Window = Harness<'static, Box<PhotocraftApp>>;
@@ -51,7 +52,8 @@ pub(super) fn window(tool: Tool, tiled: bool, set: impl FnOnce(&mut ToolOptions)
     }
     window.run_steps(4);
     assert_eq!(window.state().session.active_index(), Some(0));
-    assert_eq!(ToolHost::shown_space(&window.ctx, CanvasHost::main(1).canvas_id()).is_some() && tiled, tiled, "the second document has a tile");
+    let other = ViewKey::first(window.state().session.documents()[1].doc.id);
+    assert_eq!(host_of(window.state(), other).is_some(), tiled, "the second document has a canvas only when tiled");
     window
 }
 
@@ -202,5 +204,21 @@ fn a_hand_drag_with_scroll_all_windows_leaves_a_hidden_tab_alone() {
     let mut window = window(Tool::Hand, false, |options| options.hand_scroll_all = true);
     drag(&mut window, Modifiers::NONE, vec2(-100.0, 0.0));
     assert_ne!(camera(&window, 0).1, CENTERS[0], "the pressed view pans");
+    assert_eq!(camera(&window, 1), (1.0, CENTERS[1]));
+}
+
+#[test]
+fn closing_the_view_with_the_scrub_puts_the_other_view_back() {
+    let mut window = window(Tool::Zoom, false, |_| {});
+    let ctx = window.ctx.clone();
+    crate::menus::invoke(window.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    window.run_steps(4);
+    let pressed = ViewKey::first(window.state().session.documents()[0].doc.id);
+    activate_view(window.state_mut(), pressed);
+    window.run_steps(4);
+    hold(&mut window, Modifiers::NONE, vec2(100.0, 0.0), |_| {});
+    assert!(camera(&window, 1).0 > 1.5, "the other view follows the scrub: {:?}", camera(&window, 1));
+    assert!(close_view(window.state_mut(), pressed), "the document has another view");
+    window.run_steps(3);
     assert_eq!(camera(&window, 1), (1.0, CENTERS[1]));
 }
