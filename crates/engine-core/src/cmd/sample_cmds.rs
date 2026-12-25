@@ -10,7 +10,7 @@
 //! straight-alpha RGBA the compositor and the tool colours use.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_doc::{Document, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -20,7 +20,7 @@ use crate::{EngineError, Result, Session};
 /// The Sample Size choices: 1 = Point Sample, otherwise the side of the averaged square.
 pub const SAMPLE_SIZES: [u32; 7] = [1, 3, 5, 11, 31, 51, 101];
 
-/// Which layers the Eyedropper samples (its options bar's Sample menu).
+/// Which layers the Eyedropper and retouching tools sample.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SampleLayers {
     /// The active layer alone.
@@ -51,7 +51,7 @@ impl SampleLayers {
         Self::ALL.iter().find(|(_, n)| *n == id).map(|(v, _)| *v)
     }
 
-    fn no_adjustments(self) -> bool {
+    pub(crate) fn no_adjustments(self) -> bool {
         matches!(self, SampleLayers::AllNoAdjustments | SampleLayers::CurrentAndBelowNoAdjustments)
     }
 }
@@ -162,7 +162,7 @@ pub fn average(px: &[[f32; 4]], mode: ColorMode, depth: SampleType) -> [f32; 4] 
 
 /// The document that renders what `which` samples: the whole document, or a copy with the layers
 /// it leaves out hidden. `active` is the active layer (`None`: Current Layer samples nothing).
-fn sampled_document(doc: &Document, active: Option<LayerId>, which: SampleLayers) -> Option<std::borrow::Cow<'_, Document>> {
+pub fn sampled_document(doc: &Document, active: Option<LayerId>, which: SampleLayers) -> Option<std::borrow::Cow<'_, Document>> {
     use std::borrow::Cow;
     match which {
         SampleLayers::All => return Some(Cow::Borrowed(doc)),
@@ -184,24 +184,20 @@ fn sampled_document(doc: &Document, active: Option<LayerId>, which: SampleLayers
         _ => {}
     }
     let mut copy = doc.clone();
-    let walk: Vec<(Vec<usize>, LayerId, bool)> = doc.walk().into_iter().map(|(p, _, l)| (p, l.id, matches!(l.content, LayerContent::Adjustment(_)))).collect();
     if matches!(which, SampleLayers::CurrentAndBelow | SampleLayers::CurrentAndBelowNoAdjustments) {
+        let walk: Vec<_> = doc.walk().into_iter().map(|(path, _, layer)| (path, layer.id)).collect();
         // Everything composited after (above) the active layer in the bottom-to-top walk, except
         // its own contents: the walk lists a group before its children.
-        let pos = walk.iter().position(|(_, id, _)| Some(*id) == active)?;
-        let own = walk.get(pos).map(|(p, _, _)| p.clone()).unwrap_or_default();
-        for (path, _, _) in walk.get(pos + 1..).unwrap_or_default().iter().filter(|(p, _, _)| !p.starts_with(&own)) {
+        let pos = walk.iter().position(|(_, id)| Some(*id) == active)?;
+        let own = &walk[pos].0;
+        for (path, _) in walk[pos + 1..].iter().filter(|(p, _)| !p.starts_with(own)) {
             if let Some(l) = copy.layer_at_mut(path) {
                 l.visible = false;
             }
         }
     }
     if which.no_adjustments() {
-        for (path, _, _) in walk.iter().filter(|(_, _, adj)| *adj) {
-            if let Some(l) = copy.layer_at_mut(path) {
-                l.visible = false;
-            }
-        }
+        crate::content_sampling::hide_adjustment_layers(&mut copy.layers);
     }
     Some(Cow::Owned(copy))
 }
@@ -413,7 +409,7 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use photocraft_doc::{Adjustment, Layer, Size};
+    use photocraft_doc::{Adjustment, Layer, LayerContent, Size};
 
     /// A `w`×`h` document of `mode`/`depth` whose background is `px(x, y)` (RGBA, converted to
     /// the document's channels).

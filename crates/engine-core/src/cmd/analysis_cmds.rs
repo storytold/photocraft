@@ -270,7 +270,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             return Err(e);
         }
     };
-    let Checkpoint { before, history, prior, symmetry, .. } = checkpoint;
+    let Checkpoint { before, history, prior, symmetry, samplers, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
@@ -281,7 +281,8 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     st.history.add_current_visibility(&changes);
     st.trim_history();
     st.coalesce = None;
-    // The inner steps' states are gone: the one step keeps the symmetry they left.
+    // The inner steps' states are gone: the one step keeps the samplers and the symmetry they left.
+    st.note_moved_samplers(&samplers);
     crate::symmetry_cmds::state_made(st, from, symmetry);
     Ok(v)
 }
@@ -883,9 +884,9 @@ fn gray_values(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<Ve
 type GrayImage = (Vec<f32>, Option<Vec<Vec<u8>>>);
 
 /// The luminosity of the composite over `r`, and its [`channel_levels`].
-fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<GrayImage> {
+fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState, histogram: bool) -> Result<GrayImage> {
     let gray = gray_values(d, r, n, color)?;
-    let levels = if matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
+    let levels = if histogram && matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
         let buf = photocraft_compose::render(d, r);
         channel_levels(d, r, &buf.px)
     } else {
@@ -970,7 +971,7 @@ fn append_gray(gray: &mut Vec<f32>, pixels: &[f32], stride: usize, transform: &T
     Ok(())
 }
 
-fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<Option<(Feature, Vec<Feature>)>> {
+fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram: bool) -> Result<Option<(Feature, Vec<Feature>)>> {
     let r = match &d.selection {
         Some(sel) => sel.content_bounds().intersect(&d.bounds()),
         None => d.bounds(),
@@ -991,7 +992,7 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<
     };
     let (w, h) = (r.width() as usize, r.height() as usize);
     let mask = selection_mask(d, r, n);
-    let (gray, levels) = if needs_gray { gray_image(d, r, n, color)? } else { (Vec::new(), None) };
+    let (gray, levels) = if needs_gray { gray_image(d, r, n, color, histogram)? } else { (Vec::new(), None) };
     let gray = needs_gray.then_some(gray);
     let range = gray_range(d.depth);
     let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), (w, h), (r.x0, r.y0), d.mode, range);
@@ -1010,26 +1011,30 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<
 
 // ------------------------------------------------------------------ ruler
 
+/// Unrounded pixel length and direction in radians, counter-clockwise with y up.
+fn ruler_leg(start: [f64; 2], end: [f64; 2]) -> (f64, f64) {
+    let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+    (dx.hypot(dy), (-dy).atan2(dx))
+}
+
+fn included_angle_degrees(first: f64, second: f64) -> f64 {
+    let angle = (first - second).to_degrees().abs();
+    if angle > 180.0 { 360.0 - angle } else { angle }
+}
+
 /// Ruler readout: X/Y (start), W/H, angle A and lengths L1/L2, as in the options bar.
 pub fn ruler_info(r: &Ruler, sc: &MeasurementScale) -> Value {
     let (dx, dy) = (r.end[0] - r.start[0], r.end[1] - r.start[1]);
-    let l1 = dx.hypot(dy);
+    let (l1, a1) = ruler_leg(r.start, r.end);
     let f = sc.factor();
     match r.protractor {
         None => {
-            // Counter-clockwise from the +x axis with y up, −180…180.
-            let a = (-dy).atan2(dx).to_degrees();
+            let a = a1.to_degrees();
             json!({"x": r.start[0], "y": r.start[1], "w": dx, "h": dy, "angle": round4(a), "l1": round4(l1), "l2": Value::Null, "length": round4(l1 * f), "units": sc.units, "protractor": false})
         }
         Some(q) => {
-            let (ex, ey) = (q[0] - r.start[0], q[1] - r.start[1]);
-            let l2 = ex.hypot(ey);
-            let a1 = (-dy).atan2(dx);
-            let a2 = (-ey).atan2(ex);
-            let mut a = (a1 - a2).to_degrees().abs();
-            if a > 180.0 {
-                a = 360.0 - a;
-            }
+            let (l2, a2) = ruler_leg(r.start, q);
+            let a = included_angle_degrees(a1, a2);
             json!({"x": r.start[0], "y": r.start[1], "w": dx, "h": dy, "angle": round4(a), "l1": round4(l1), "l2": round4(l2), "length": round4(l1 * f), "units": sc.units, "protractor": true})
         }
     }
@@ -1529,7 +1534,8 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
                 .selected
                 .iter()
                 .any(|key| matches!(key.as_str(), "grayMin" | "grayMax" | "grayMean" | "grayMedian" | "integratedDensity" | "histogram"));
-            match selection_rows(&d, s.color(), needs_gray)? {
+            let histogram = s.analysis.data_points.selected.iter().any(|key| key == "histogram");
+            match selection_rows(&d, s.color(), needs_gray, histogram)? {
                 Some((sum, feats)) => {
                     let mut m = base_row(s, &d, source, &label, &now);
                     feature_values(&mut m, &sum, Some(feats.len()), factor);
@@ -1554,15 +1560,27 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "ruler" => {
             let r = d.measurement.ruler.ok_or_else(|| EngineError::Other("no ruler line to measure".into()))?;
-            let info = ruler_info(&r, &d.measurement.scale);
-            let mut m = base_row(s, &d, source, &label, &now);
-            // The protractor needs its own summary and per-leg rows (#16511).
-            if r.protractor.is_none() {
-                m.insert("count".into(), json!(1));
+            let (l1, a1) = ruler_leg(r.start, r.end);
+            let mut row = |label: &str, count: Option<usize>, length: f64, angle: f64| {
+                let mut m = base_row(s, &d, source, label, &now);
+                if let Some(count) = count {
+                    m.insert("count".into(), json!(count));
+                }
+                m.insert("length".into(), json!(round4(length * factor)));
+                // Protractor rows report six decimal places (#16511). A single line keeps the readout's precision.
+                let angle = if r.protractor.is_some() { (angle * 1_000_000.0).round() / 1_000_000.0 } else { round4(angle) };
+                m.insert("angle".into(), json!(angle));
+                rows.push(m);
+            };
+            if let Some(end) = r.protractor {
+                let (l2, a2) = ruler_leg(r.start, end);
+                // Sum before scaling and rounding. Each leg keeps its signed direction (#16511).
+                row(&label, Some(2), l1 + l2, included_angle_degrees(a1, a2));
+                row(&format!("{label} - Feature 1"), None, l1, a1.to_degrees());
+                row(&format!("{label} - Feature 2"), None, l2, a2.to_degrees());
+            } else {
+                row(&label, Some(1), l1, a1.to_degrees());
             }
-            m.insert("length".into(), info["length"].clone());
-            m.insert("angle".into(), info["angle"].clone());
-            rows.push(m);
         }
         _ => {
             if d.measurement.count_total() == 0 {
@@ -1762,9 +1780,9 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     let bar_x = margin_x.min(w - px);
     let bar = Rect::new(bar_x.round() as i32, bar_y.round() as i32, (bar_x + px).round() as i32, (bar_y + bar_h).round() as i32);
     let label = format!("{} {}", trim_num(length), sc.units);
-    compound(s, "Place Scale Marker", |s| {
+    compound(s, "Place Measurement Scale Marker", |s| {
         let fmt = doc(s)?.pixel_format();
-        let (bar_id, removed) = s.edit("Place Scale Marker", |doc, active| {
+        let (bar_id, group_id, removed) = s.edit("Place Measurement Scale Marker", |doc, active| {
             // Outermost first: a marker nested in another goes with it, and is reported too.
             let removed: Vec<u64> = if remove_existing {
                 let markers = scale_marker_groups(doc);
@@ -1778,16 +1796,18 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 Vec::new()
             };
-            let mut l = Layer::raster("Scale Bar", fmt);
+            let mut l = Layer::raster("Marker Graphic", fmt);
             if let Some(surf) = l.surface_mut() {
                 surf.fill_rect(bar, &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
             }
             let id = l.id;
-            doc.layers.push(Layer::group(SCALE_MARKER_GROUP, vec![l]));
+            let group = Layer::group(SCALE_MARKER_GROUP, vec![l]);
+            let group_id = group.id;
+            doc.layers.push(group);
             *active = Some(id);
             // The reference drops the selection when the marker is placed, in the same step (#25873).
             doc.selection = None;
-            Ok((id, removed))
+            Ok((id, group_id, removed))
         })?;
         let mut text_layer = Value::Null;
         if show_text {
@@ -1804,7 +1824,10 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             }
             text_layer = s.execute("type.create", tp)?["layer"].clone();
         }
-        let group = doc(s)?.layers.last().map(|l| l.id.0);
+        // The group is the active layer once the marker is placed, with or without the text (the text layer
+        // `type.create` made active is inside it).
+        s.select_layer(group_id)?;
+        let group = Some(group_id.0);
         Ok(
             json!({"group": group, "bar": bar_id.0, "text": text_layer, "barRect": [bar.x0, bar.y0, bar.x1, bar.y1], "pixels": px, "label": label, "removed": removed}),
         )
@@ -1859,7 +1882,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.recordMeasurements",
             "Record Measurements",
             ["Image", "Analysis"],
-            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to current UTC time on desktop or an empty string on the web)} → appended Measurement Log rows (selection: summary + one row per feature)"##,
+            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to current UTC time on desktop or an empty string on the web)} → appended Measurement Log rows (protractor: summary and both legs, selection: summary + one row per feature)"##,
             has_doc,
             record,
             true
@@ -1977,6 +2000,8 @@ mod scale_history_names_tests;
 mod scale_marker_bar_tests;
 #[cfg(test)]
 mod scale_marker_existing_tests;
+#[cfg(test)]
+mod scale_marker_names_tests;
 #[cfg(test)]
 mod scale_marker_selection_tests;
 

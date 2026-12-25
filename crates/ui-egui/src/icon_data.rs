@@ -55,6 +55,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("square-dashed-mouse-pointer", include_bytes!("../../../assets/icons/square-dashed-mouse-pointer.svg")),
     ("triangle-alert", include_bytes!("../../../assets/icons/triangle-alert.svg")),
     ("type", include_bytes!("../../../assets/icons/type.svg")),
+    ("type-dynamic", include_bytes!("../../../assets/icons/type-dynamic.svg")),
     ("type-orientation-vertical", include_bytes!("../../../assets/icons/type-orientation-vertical.svg")),
     ("type-vertical", include_bytes!("../../../assets/icons/type-vertical.svg")),
     ("vector-shape", include_bytes!("../../../assets/icons/vector-shape.svg")),

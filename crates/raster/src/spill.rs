@@ -884,7 +884,10 @@ fn maybe_evict() {
     let worker = MAINTENANCE.load(Ordering::Acquire) > 0;
     // Far over budget (or no worker thread): this thread helps.
     if !worker || resident > budget.saturating_add(budget / 4) {
-        M.sweep(low_water(budget), 1 << 16);
+        // Beside the worker one pass is enough: when all that is left is in use, searching every
+        // tile again for each one read back only keeps the readers waiting for the registry.
+        // A buffer that needs the memory now searches longer ([`make_room_pass`]).
+        M.sweep(low_water(budget), if worker { 4096 } else { 1 << 16 });
     }
 }
 
@@ -913,12 +916,22 @@ impl Drop for Maintenance {
 /// One bounded clock pass, plus a due retry of a paused scratch disk. The caller owns
 /// scheduling and shutdown.
 pub fn maintain_budget() -> usize {
+    evict_over_budget(4096)
+}
+
+/// One pass of [`crate::memory::make_room`]: like [`maintain_budget`], but it searches up to
+/// 65,536 tiles, because the buffer is refused when the passes free too little.
+pub(crate) fn make_room_pass() -> usize {
+    evict_over_budget(1 << 16)
+}
+
+fn evict_over_budget(max_scan: usize) -> usize {
     M.retry();
     let budget = M.budget.load(Ordering::Relaxed);
     if budget == 0 || M.resident.load(Ordering::Relaxed) <= budget {
         return 0;
     }
-    M.sweep(low_water(budget), 4096)
+    M.sweep(low_water(budget), max_scan)
 }
 
 /// Change the memory budget of a configured scratch disk (the memory limit moved). A paused
@@ -1491,6 +1504,65 @@ pub(crate) mod tests {
         assert!(check_integrity().is_ok());
         assert!(check_since(dropped_generation).is_err(), "dropping the failed tile must also reject its placeholder result");
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    // #22295: a moved copy of a surface records which pixels it holds, moved, so the GPU
+    // compositor reuses effect maps without reading them. A source tile that read as placeholder
+    // zeros makes the copy something else, so it must claim nothing.
+    #[test]
+    fn a_shift_that_read_an_unreadable_tile_claims_no_move() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-shift-unreadable-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut s = crate::Surface::new(crate::PixelFormat::RGBA8);
+        s.fill_rect(photocraft_geom::Rect::new(10, 20, 90, 70), &[0.2, 0.4, 0.6, 1.0]);
+        let start = s.generation();
+        let content = s.content_bounds();
+        let tile = s.tiles.values().next().unwrap().clone();
+        assert!(tile.cell.evict(&file).unwrap() > 0);
+        let good = tile.cell.slot.lock().unwrap().as_ref().unwrap().1;
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1.crc32 ^= 1;
+
+        let moved = s.shifted(3, 2, |_| content);
+        assert_eq!(moved.shifted_from(), (moved.generation(), 0, 0), "a copy of placeholder pixels is not the original moved");
+        assert_ne!(moved.shifted_from().0, start);
+
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1 = good;
+        assert!(tile.try_bytes().is_ok(), "the scratch copy reads again");
+        let healthy = s.shifted(3, 2, |_| content);
+        assert_eq!(healthy.shifted_from(), (start, 3, 2), "readable again, the copy is the original moved");
+        drop((moved, healthy, tile, s, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // #22295: the content scan runs before the copy, and reads the tiles too. A tile that failed
+    // and recovered while it ran may have cropped the scan, so the copy must claim nothing,
+    // although the copy itself read healthy pixels.
+    #[test]
+    fn a_shift_whose_content_scan_saw_a_failure_claims_no_move() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-shift-scan-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut s = crate::Surface::new(crate::PixelFormat::RGBA8);
+        s.fill_rect(photocraft_geom::Rect::new(10, 20, 90, 70), &[0.2, 0.4, 0.6, 1.0]);
+        let start = s.generation();
+        let tile = s.tiles.values().next().unwrap().clone();
+        // The scan: the tile's scratch copy fails to read, then reads again.
+        let scan = |s: &crate::Surface| {
+            assert!(tile.cell.evict(&file).unwrap() > 0);
+            let good = tile.cell.slot.lock().unwrap().as_ref().unwrap().1;
+            tile.cell.slot.lock().unwrap().as_mut().unwrap().1.crc32 ^= 1;
+            assert!(tile.try_bytes().is_err());
+            tile.cell.slot.lock().unwrap().as_mut().unwrap().1 = good;
+            assert!(tile.try_bytes().is_ok());
+            s.content_bounds()
+        };
+        let moved = s.shifted(3, 2, scan);
+        assert!(check_integrity().is_ok(), "the copy read healthy pixels");
+        assert_eq!(moved.shifted_from(), (moved.generation(), 0, 0), "a scan that crossed a read failure proves nothing");
+        assert_eq!(s.shifted(3, 2, crate::Surface::content_bounds).shifted_from(), (start, 3, 2), "a healthy scan does");
+        drop((moved, tile, s, file));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // #22716: the reload got its buffer from the infallible `scratch::take_exact`, so an

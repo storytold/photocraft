@@ -49,16 +49,19 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let steps = imp.actions.iter().fold(0usize, |total, a| total.saturating_add(a.steps.len()));
     // The file names its set even when it holds no action (Photoshop saves an empty set): the list
     // keeps it as an empty folder, like one New Set made, and `replace` drops the set's actions.
+    // The function keys of the actions it replaces go with them, and the other actions keep theirs.
+    let before = s.actions().list.actions().to_vec();
     if replace {
-        // The function keys of the actions it replaces go with them.
-        let replaced: Vec<String> = s.actions().list.actions().iter().filter(|a| a.set.as_deref() == Some(imp.set.as_str())).map(|a| a.name.clone()).collect();
-        crate::actions_cmds::remove_shortcuts(s, replaced.iter().map(String::as_str));
         // So do the renames the set's earlier load recorded (#11523).
         s.actions_mut().load_renames.retain(|(set, _), _| set != &imp.set);
     }
+    // The file's own action names: a call by name alone to one of them means the file's action.
+    let own: std::collections::HashSet<String> = imp.actions.iter().map(|a| a.name.clone()).collect();
     let file = ActionsFile::new(imp.actions, vec![imp.set.clone()]);
-    // Play, Conditional, Batch and Create Droplet steps call actions by name: follow the renames in
-    // the actions just loaded, each target looked up once by the name the file gave it.
+    // Play, Conditional, Batch and Create Droplet steps call actions by name. Names are kept on a
+    // load and may repeat across sets (#26172), so a call to an action of the file names the set
+    // it is loaded as: it keeps reaching that action where another set has one of the same name.
+    let names_own = |params: &Value, key: &str| params.get(key).and_then(Value::as_str).is_some_and(|name| own.contains(name));
     let merged = s.actions_mut().list.merge_file(file, replace, |step, renames| {
         let (id, params) = (step.command.as_str(), &mut step.params);
         if id == "actions.conditional" {
@@ -68,6 +71,8 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
                     if scope.and_then(Value::as_str) != Some(original_set.as_str()) {
                         continue;
                     }
+                    params[field] = json!(imp.set);
+                } else if names_own(params, branch) {
                     params[field] = json!(imp.set);
                 }
                 if let Some(to) = params.get(branch).and_then(Value::as_str).and_then(|name| renamed_to(renames, name)) {
@@ -83,6 +88,8 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
             params["set"] = json!(imp.set);
         } else if by_set && params.get("set").is_some_and(|set| !set.is_null()) {
             return;
+        } else if by_set && params.get("steps").is_none() && names_own(params, "action") {
+            params["set"] = json!(imp.set);
         }
         if id == "actions.play" {
             // A qualifier the importer kept for a child its own set lacks names this import's
@@ -91,6 +98,9 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
                 params["set"] = json!(imp.set);
             }
             bind_play_target(params, renames);
+            if params.get("set").is_none_or(Value::is_null) && names_own(params, "action") {
+                params["set"] = json!(imp.set);
+            }
             return;
         }
         let keys: &[&str] = match id {
@@ -122,24 +132,39 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
             s.actions_mut().list.set_automation(index, true).map_err(|e| crate::actions_cmds::list_error(cmd, e))?;
         }
     }
+    if replace {
+        // `merge_file` dropped the set's actions and kept the others in order.
+        let dropped: Vec<bool> = before.iter().map(|a| a.set.as_deref() == Some(imp.set.as_str())).collect();
+        crate::actions_cmds::rekey_play_shortcuts(s, &before, |row| {
+            (!dropped.get(row).copied().unwrap_or(true)).then(|| row - dropped[..row].iter().filter(|&&gone| gone).count())
+        });
+    }
     let names: Vec<String> = merged.added.iter().map(|&index| s.actions().list.actions()[index].name.clone()).collect();
-    // Keys go by the file's action order, so two actions the file gives one name keep their own.
-    let keys: Vec<(String, String)> = function_keys.into_iter().filter_map(|(index, key)| Some((names.get(index)?.clone(), key))).collect();
+    // Keys go by the file's action order, each to its own action's id, so two actions of one name
+    // keep their own keys (#26172).
+    let keys: Vec<(String, String, String)> = function_keys
+        .into_iter()
+        .filter_map(|(index, key)| {
+            let row = *merged.added.get(index)?;
+            Some((names.get(index)?.clone(), crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), row)?, key))
+        })
+        .collect();
     if !keys.is_empty() {
         s.edit_prefs(|prefs| {
-            for (name, key) in &keys {
+            for (_, id, key) in &keys {
                 // A function key belongs to one action.
                 prefs.shortcuts.retain(|k, v| !(k.starts_with(crate::actions_cmds::PLAY_SHORTCUT_PREFIX) && v == key));
-                prefs.shortcuts.insert(format!("{}{name}", crate::actions_cmds::PLAY_SHORTCUT_PREFIX), key.clone());
+                prefs.shortcuts.insert(id.clone(), key.clone());
             }
         });
     }
     Ok(json!({
         "set": imp.set,
         "actions": names,
+        "indices": merged.added,
         "steps": steps,
         "unsupported": imp.unsupported,
-        "functionKeys": keys.iter().map(|(n, k)| json!({"action": n, "key": k})).collect::<Vec<_>>(),
+        "functionKeys": keys.iter().map(|(n, _, k)| json!({"action": n, "key": k})).collect::<Vec<_>>(),
         "warnings": imp.warnings,
         "encoding": imp.encoding.as_deref().unwrap_or("UTF-8"),
     }))
@@ -285,8 +310,17 @@ pub(super) fn save(s: &mut Session, p: &Value) -> Result<Value> {
         (DEFAULT_SET.to_string(), s.actions().list.actions().iter().collect())
     };
     let names: Vec<String> = actions.iter().map(|a| a.name.clone()).collect();
-    let keys: Vec<(String, String)> =
-        s.prefs().shortcuts.iter().filter_map(|(k, v)| k.strip_prefix(crate::actions_cmds::PLAY_SHORTCUT_PREFIX).map(|n| (n.to_string(), v.clone()))).collect();
+    // Each action's own function key, found by its row: two actions of one name have their own.
+    let library = s.actions().list.actions();
+    let keys: Vec<(usize, String)> = actions
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &action)| {
+            let row = library.iter().position(|each| std::ptr::eq(each, action))?;
+            let id = crate::actions_cmds::play_shortcut_id(library, row)?;
+            Some((at, s.prefs().shortcuts.get(&id)?.clone()))
+        })
+        .collect();
     let actions = qualify_external_calls(&actions, s.actions().list.actions());
     let actions: Vec<&Action> = actions.iter().collect();
     let (bytes, skipped) = export(&set, &actions, &keys, skip).map_err(|e| bad(cmd, e))?;

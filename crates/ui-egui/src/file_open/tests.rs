@@ -473,6 +473,22 @@ fn import_warnings_reach_status_notice_and_control_response() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An inline open shows the fonts it left out, not only returns them.
+#[test]
+fn skipped_document_fonts_reach_the_notice_of_an_inline_open() {
+    let (dir, paths) = files("skipped-fonts", &["flat.png"], b"x");
+    let folder = dir.join(photocraft_engine::document_fonts::FOLDER);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("broken.ttf"), b"not a font").unwrap();
+    let (mut app, _) = app_with(Vec::new());
+    app.background_jobs = false;
+    let warnings = app.open_path(&paths[0]).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let skipped = |w: &String| w.contains(photocraft_engine::document_fonts::FOLDER);
+    assert!(warnings.iter().any(skipped), "{warnings:?}");
+    assert!(app.ui.notices.iter().any(|n| n.lines.iter().any(skipped)), "{:?}", app.ui.notices);
+}
+
 #[test]
 fn export_warnings_reach_status_notice_and_control_response() {
     let (mut app, _) = app_with(Vec::new());
@@ -711,7 +727,7 @@ fn files_dropped_onto_the_canvas_are_placed_in_free_transform_one_by_one() {
     // ↩ without changes: the place stays as it is.
     crate::transform_tool::commit(&mut app);
     assert_eq!((layer_count(&app), history_steps(&app)), (layers + 1, steps + 1));
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
     // Next frame: the undecodable file is reported, the next one placed and transformed.
     app.place_next_dropped(&ctx);
     assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
@@ -1011,8 +1027,8 @@ fn skip_transform_when_placing_places_background_drops_without_free_transform() 
     assert!(app.ui.transform.is_none() && app.drop_places.is_empty());
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "second");
-    assert_eq!((layer_count(&app), history_steps(&app)), (layers + 2, steps + 2), "one Place Embedded step each");
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded"));
+    assert_eq!((layer_count(&app), history_steps(&app)), (layers + 2, steps + 2), "one Place Embedded Smart Object step each");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
 }
 
 /// #8492: inline (background jobs off, as on the web) the preference places every queued drop
@@ -1358,7 +1374,7 @@ fn switching_documents_after_a_canvas_drop_undoes_only_the_place() {
     assert!(!origin.history.can_redo());
 }
 
-/// Moving a placed file in its Free Transform and committing makes one Place Embedded step.
+/// Moving a placed file in its Free Transform and committing makes one Place Embedded Smart Object step.
 #[test]
 fn a_transformed_place_is_one_history_step() {
     let mut app = app_with_canvas();
@@ -1373,7 +1389,7 @@ fn a_transformed_place_is_one_history_step() {
     t.session.apply(craft::draw::ui::transform::TransformEdit::Box(event), 0.0);
     crate::transform_tool::commit(&mut app);
     assert_eq!((layer_count(&app), history_steps(&app)), (layers + 1, steps + 1));
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
     app.session.undo();
     assert_eq!(layer_count(&app), layers, "one undo removes the place and the move");
 }
@@ -1619,7 +1635,8 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
     app.jobs.opens.remove(1);
     let index = app.session.add_document(Document::new("f1.psd", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), None);
     assert_eq!(index, 1);
-    jobs_ui::opened_in_order(&mut app.jobs, OpenOrder { batch, seq: 1 });
+    let id = app.session.documents()[index].doc.id;
+    jobs_ui::opened_in_order(&mut app, OpenOrder { batch, seq: 1 }, id);
     jobs_ui::end_batch(&mut app);
     assert_eq!(app.jobs.batches.len(), 1, "kept while members are opening");
     // The rest finish out of order: last, first, third.

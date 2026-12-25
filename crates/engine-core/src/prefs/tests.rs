@@ -18,6 +18,20 @@ fn system_title_bar_defaults_to_integrated_and_preserves_saved_choices() {
     }
 }
 
+#[test]
+fn foreground_composite_caching_defaults_on_and_round_trips() {
+    let path = "performance.foregroundCompositeCaching";
+    let old: Preferences = serde_json::from_value(json!({"performance": {}})).unwrap();
+    assert!(old.performance.foreground_composite_caching);
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": path, "value": false})).unwrap();
+    assert_eq!(s.execute("prefs.get", json!({"path": path})).unwrap(), json!(false));
+    let restored: Preferences = serde_json::from_value(s.prefs().to_json()).unwrap();
+    assert!(!restored.performance.foreground_composite_caching);
+    s.execute("prefs.reset", json!({"path": path})).unwrap();
+    assert!(s.prefs().performance.foreground_composite_caching);
+}
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -324,15 +338,16 @@ fn get_set_reset_by_path() {
     assert_eq!(s.execute("prefs.get", json!({"path": "performance.historyStates"})).unwrap(), json!(50));
     s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 3})).unwrap();
     assert_eq!(s.prefs().performance.history_states, 3);
-    // Applied to open documents: only three undo steps remain.
+    // Applied to open documents: three states remain (two undo steps back from the current state).
     for i in 0..6 {
         s.execute("layer.new.layer", json!({"name": format!("L{i}")})).unwrap();
     }
+    assert_eq!(s.active().unwrap().history.entries().len(), 3);
     let mut n = 0;
     while s.undo() {
         n += 1;
     }
-    assert_eq!(n, 3);
+    assert_eq!(n, 2);
     // New documents too.
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     assert_eq!(s.active().unwrap().history.max_states, 3);
@@ -571,7 +586,7 @@ fn whole_section_set_merges_keys() {
     let t = &s.prefs().transparency_and_gamut;
     assert_eq!(t.square(), Some(16.0));
     assert_eq!(t.colors()[1], [0x33, 0x66, 0x99]);
-    assert_eq!(t.gamut_warning_color, "#808080", "untouched keys keep their values");
+    assert_eq!(t.gamut_warning_color, TransparencyAndGamut::default().gamut_warning_color, "untouched keys keep their values");
 }
 
 #[test]
@@ -889,6 +904,13 @@ fn linux_only_preferences_show_only_on_linux() {
     assert!(LINUX_ONLY.contains(&"performance.gpuAdapter"));
     let free_text = ["performance.gpuAdapter"];
     assert!(LINUX_ONLY.iter().all(|p| free_text.contains(p) || choices(p).is_some()), "every Linux-only preference is a real one");
+}
+
+/// #21967: the system Color Picker is the Windows colour dialog, so the choice shows only there.
+#[test]
+fn windows_only_preferences_show_only_on_windows() {
+    assert_eq!(is_hidden("general.colorPicker"), !cfg!(target_os = "windows"));
+    assert!(WINDOWS_ONLY.iter().all(|p| choices(p).is_some()), "every Windows-only preference is a real one");
 }
 
 #[test]

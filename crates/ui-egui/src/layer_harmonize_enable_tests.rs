@@ -181,14 +181,14 @@ fn row_menu_offers(app: &PhotocraftApp, multi: bool) -> bool {
 }
 
 fn panel_menu_offers(app: &PhotocraftApp) -> bool {
-    use craft::ui::menu::PanelRow;
-    crate::layers_panel_ui::panel_rows(app).iter().any(|row| matches!(row, PanelRow::Command(c) | PanelRow::Shortcut(c, _) if c.id == ID))
+    crate::layers_panel_ui::panel_rows(app).iter().any(|row| crate::panels::panel_docking::panel_row_command(row).is_some_and(|c| c.id == ID))
 }
 
 /// The reference lists Harmonize in the Layers panel menu and the row menu for one pixel layer or smart object only.
 #[test]
 fn the_panel_and_row_menus_offer_it_for_one_pixel_layer_or_smart_object_only() {
     let (mut app, top) = small("rgb", 8);
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     assert!(panel_menu_offers(&app) && row_menu_offers(&app, false), "a pixel layer");
     let other = pixel_layer(&mut app, 50, 10, 10, 10);
     app.run("layer.select", json!({"layers": [top, other]})).unwrap();
@@ -197,14 +197,17 @@ fn the_panel_and_row_menus_offer_it_for_one_pixel_layer_or_smart_object_only() {
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     assert!(panel_menu_offers(&app) && row_menu_offers(&app, false), "a smart object");
 
-    let app = doc("rgb", 8);
+    let mut app = doc("rgb", 8);
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     assert!(!panel_menu_offers(&app), "the Background");
 
     let (mut app, _) = small("rgb", 8);
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 12})).unwrap();
     assert!(!panel_menu_offers(&app) && !row_menu_offers(&app, false), "a type layer");
 
     let (mut app, _) = small("rgb", 8);
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     assert!(!panel_menu_offers(&app) && !row_menu_offers(&app, false), "an adjustment layer");
 }
@@ -230,4 +233,43 @@ fn with_no_ai_service_set_up_the_command_says_so_and_leaves_the_document_unchang
     // The automation path reports the same failure.
     let automation = app.session.execute(ID, json!({})).expect_err("the engine refuses too");
     assert!(automation.to_string().contains("no AI service"), "{automation}");
+}
+
+/// A layer whose pixels were all erased is empty even where the eraser kept their colour at zero
+/// alpha, and clear pixels around a small box do not make it span the canvas.
+#[test]
+fn clear_pixels_count_as_empty_whatever_colour_they_keep() {
+    let (mut app, layer) = small("rgb", 8);
+    app.run("paint.pencil", json!({"points": [[30.0, 30.0]], "size": 400, "erase": true})).unwrap();
+    let surface = app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+    assert!(surface.covered_bounds().is_empty(), "the Eraser cleared every pixel");
+    assert!(!live(&app), "a pixel layer erased to nothing");
+
+    let mut app = doc("rgb", 8);
+    pixel_layer(&mut app, 0, 0, 80, 60);
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 20, "height": 20})).unwrap();
+    app.run("select.inverse", json!({})).unwrap();
+    app.run("paint.pencil", json!({"points": [[0.0, 0.0], [79.0, 0.0], [79.0, 59.0], [0.0, 59.0], [0.0, 0.0]], "size": 30, "erase": true})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    assert!(live(&app), "a full layer erased down to a small box");
+}
+
+/// Refusing for want of an AI service leaves a floating selection floating, with no History step.
+#[test]
+fn with_no_ai_service_set_up_a_floating_selection_stays_floating() {
+    let (mut app, layer) = small("rgb", 8);
+    app.run("select.rect", json!({"x": 22, "y": 22, "width": 8, "height": 8})).unwrap();
+    app.run("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    let state = app.session.active().unwrap();
+    let (document, history) = (state.doc.clone(), state.history.past_len());
+    let piece = photocraft_engine::float_cmds::floating(state).expect("the piece floats").clone();
+    assert!(live(&app), "the command is offered over a floating piece");
+
+    app.session.execute(ID, json!({})).expect_err("no success without an AI service");
+
+    let state = app.session.active().unwrap();
+    let remaining = photocraft_engine::float_cmds::floating(state).expect("the piece still floats");
+    assert_eq!((remaining.layer, remaining.offset), (layer, piece.offset), "the same piece at the same place");
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &document), "the document is untouched");
+    assert_eq!(state.history.past_len(), history, "no History step");
 }

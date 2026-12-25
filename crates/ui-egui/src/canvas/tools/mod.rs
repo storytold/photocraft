@@ -17,19 +17,23 @@ mod scrollbar_hover;
 pub(crate) mod selection;
 
 #[cfg(test)]
+mod momentary_zoom_other_tile_tests;
+#[cfg(test)]
 mod momentary_zoom_scrubby_tests;
+#[cfg(test)]
+mod space_pan_floating_document_tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use craft::behavior::geometry::SnapLine;
-use craft::behavior::kurbo::Size;
+use craft::behavior::kurbo::{Size, Vec2};
 use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    CanvasTool, CoveredEdges, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess, ToolAction,
-    ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool, canvas_snap,
+    CanvasTool, ContextSource, CoveredEdges, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess,
+    ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool, canvas_snap,
 };
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::env::Env;
@@ -115,6 +119,10 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
+    /// The painting stroke being drawn, by where it began, and whether its press came from automation (injected
+    /// input) rather than the person's pointer; `None` while no stroke is drawn. While the person holds a stroke, the
+    /// control channel refuses what would change the document or drive the pointer (#17589).
+    stroke_origin: Option<([f64; 2], StrokeOrigin)>,
     /// The active document which an inactive Eyedropper gesture deliberately left active.
     inactive_eyedropper_from: Option<u64>,
     /// Secondary angles before their first shared update, keyed by document identity. Keep these through an option
@@ -154,6 +162,7 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
+            stroke_origin: None,
             inactive_eyedropper_from: None,
             rotation_before: HashMap::new(),
             #[cfg(test)]
@@ -161,6 +170,59 @@ impl Default for CanvasTools {
             #[cfg(test)]
             last_response: None,
         }
+    }
+}
+
+/// Who began the painting stroke being drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StrokeOrigin {
+    /// The person's pointer or pen.
+    Person,
+    /// Automation's injected input (`ui.pointer`, `ui.click`), which may drive its stroke over several requests.
+    Automation,
+}
+
+impl CanvasTools {
+    /// Whether the person holds a painting stroke now (not one automation drives).
+    pub(crate) fn person_stroking(&self) -> bool {
+        self.paint.stroke.is_some() && self.stroke_origin.is_some_and(|(_, origin)| origin == StrokeOrigin::Person)
+    }
+
+    /// Records who began the painting stroke, at the pass that runs its press: a press in the platform's own input is
+    /// the person's, also when an injected step shares the pass ([`PersonPress`]); otherwise a pass whose input carries
+    /// injected input acts for automation. A stroke that began at another point is a new one.
+    fn note_stroke_origin(&mut self, ctx: &egui::Context) {
+        let Some(start) = self.paint.stroke.as_ref().map(|stroke| stroke.start) else {
+            self.stroke_origin = None;
+            return;
+        };
+        if self.stroke_origin.is_some_and(|(at, _)| at == start) {
+            return;
+        }
+        // The runtime holds an injected step's events back from a frame with a real press, but still counts the step as
+        // that pass's: the press there is the person's.
+        let person = ctx.data(|data| data.get_temp::<bool>(person_press_key(ctx.viewport_id()))).unwrap_or(false);
+        let injected = !person && craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
+        self.stroke_origin = Some((start, if injected { StrokeOrigin::Automation } else { StrokeOrigin::Person }));
+    }
+}
+
+/// Notes, for each viewport's pass, whether the platform's own input carries a pointer press. It must be added ahead of
+/// the runtime's plugin (`app::framework::install`), whose input hook appends the injected steps.
+pub(crate) struct PersonPress;
+
+fn person_press_key(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("person press", viewport))
+}
+
+impl egui::Plugin for PersonPress {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.person_press"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let pressed = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        ctx.data_mut(|data| data.insert_temp(person_press_key(input.viewport_id), pressed));
     }
 }
 
@@ -434,6 +496,9 @@ struct Preflight<'a, 'x> {
     /// The selected tool's own family tool takes the press: no dialog pick, open Free Transform or symmetry session
     /// stands in for it, so a press is a stroke attempt of the selected tool.
     own_tool: bool,
+    /// Set while Warp mode is open: an arrow no control of the grid took moves the warp (#27831), never the layer or
+    /// selection behind it. The pass holds the session, so the move (document units) is left here and applied after it.
+    warp_nudge: Option<&'a Cell<Option<Vec2>>>,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -523,6 +588,10 @@ impl CanvasTool for Preflight<'_, '_> {
             return true;
         }
         let ToolKey::Nudge { direction, mods, .. } = key else { return false };
+        if let Some(warp_nudge) = self.warp_nudge {
+            warp_nudge.set(cx.space().and_then(|space| crate::transform_tool::nudge_step(space.view.unmap_vec(*direction), mods.shift)));
+            return true;
+        }
         if cx.gesture_id().is_some() {
             return false;
         }
@@ -564,10 +633,12 @@ impl CanvasTool for Preflight<'_, '_> {
     /// A quick-pick chord keeps the pointer: the press is the preflight's. Otherwise the Adjustment
     /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in while "Choose an
     /// object" is on, so ⌥ shows the eyedropper (#20043); a dialog's canvas pick keeps its own ⌥.
+    /// A shape tool lends the pointer where its ⌥-press samples (#28276).
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
         (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
             && (self.inner.lends(cx)
-                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
+                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods)))
+                || self.shape_lends(cx))
     }
 
     fn autoscrolls(&self) -> bool {
@@ -596,6 +667,16 @@ impl CanvasTool for Preflight<'_, '_> {
 }
 
 impl Preflight<'_, '_> {
+    /// Whether an ⌥-press of the selected shape tool at the pointer would go to the Eyedropper stand-in (`press`).
+    fn shape_lends(&self, cx: &ToolContext<'_>) -> bool {
+        if self.dialog || !self.own_tool || !self.alt_stand_in {
+            return false;
+        }
+        let (Some(space), Some(pointer)) = (cx.space(), cx.pointer.as_ref()) else { return false };
+        let at = space.view.to_doc(pointer.pos);
+        self.scope.with_app(|app| super::cursor_policy::shape_alt_hover_samples(app, cx.mods, [at.x, at.y]))
+    }
+
     /// The refusals of a painting press: a hidden or locked target, a layer that must be rasterized first, a group, a
     /// Clone Stamp with no source, the Spot Healing Brush's Alt-click, and the first Mixer Brush stroke under a symmetry
     /// (its one-time alert). Each says why itself; true when the press is refused.
@@ -688,6 +769,8 @@ fn with_rig<R>(
     // gesture another pick began leaves it in the app, where that tool edits it: the Frame tool's press on an image
     // handle opens the session and its drag moves the box.
     let transform_open = app.ui.transform.is_some();
+    let warping = app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some());
+    let warp_nudge = Cell::new(None);
     let lends_transform = stand_ins && !scale_ruler && (!in_gesture || tools.gesture_pick == GesturePick::Transform);
     let free_transform = if lends_transform { app.ui.transform.take() } else { None };
     let BodyShown { crop: crop_shown, move_snap, transform_snapped, type_snap, .. } = shown;
@@ -847,6 +930,7 @@ fn with_rig<R>(
             perspective_stand_in,
             analysis_stand_in,
             own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
+            warp_nudge: warping.then_some(&warp_nudge),
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
@@ -862,6 +946,10 @@ fn with_rig<R>(
     // A session a tool opened in the pass (no session was lent) stays.
     if free_transform.is_some() {
         app.ui.transform = free_transform;
+    }
+    // Before Enter and Escape: an arrow pressed in the same pass belongs to the warp Enter applies.
+    if let Some(by) = warp_nudge.take() {
+        crate::transform_tool::nudge_warp(app, by, ctx.input(|i| i.time));
     }
     if let Some(keys) = transform_keys {
         crate::transform_tool::tool_keys(app, keys);
@@ -925,9 +1013,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // A tool switch ends the other lassos' outlines between presses; a gesture keeps its tool (`ToolHost`).
     if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         tools.selection.end_outlines_but(tool);
+        // A canvas hidden by a tab switch or screen mode change can no longer finish its Lasso outline.
+        tools.selection.retain_lasso_canvas(|doc, window| crate::canvas::document_area::canvas_is_shown(app, doc, window));
         if tool != Tool::OutlineFill {
             tools.outline_fill.end_outline();
         }
+        tools.outline_fill.retain_canvas(|doc, window| crate::canvas::document_area::canvas_is_shown(app, doc, window));
     }
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
@@ -957,10 +1048,32 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let smart = super::snap_ui::smart_guide_color(app);
     // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
     let temporary = crate::spring_tools::holds(app, tool);
+    let dragging = tools.gradient.from.is_some();
+    // The reposition key as the live state holds it: `app.canvas_tools` was taken for this pass.
+    let reposition = app.ui.text_edit.is_none() && tools.momentary.held() == Some(MomentaryCommands::Hand);
+    // The drag belongs to the canvas whose host holds its gesture: another tile (drawn first, and also its document's
+    // own canvas) would read the press through its own view.
+    let in_gesture = primary && ToolHost::in_gesture(&ctx, host.canvas_id());
+    let mut consumed_secondary = in_gesture && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, false, reposition);
+    if !in_gesture {
+        // The left button may have come up first: the press that ended the drag is over once the right one is up too.
+        crate::gradient_ui::tool::forget_released_secondary(&mut tools.gradient, &ctx);
+    }
     let (mut response, hover_scrolls) = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
         let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
         (response, selected.autoscrolls_on_hover())
     });
+    // `out.space` is the view this pass started from, before the drag's turn.
+    if let (Some(angle), Some(space)) = (response.rotation, out.space.as_ref()) {
+        crate::haptics::on_rotation(app, pointer::mods(&ctx).shift, space.view.rotation, angle);
+    }
+    // A secondary press in the pass of the primary press that began the drag comes after the host started it.
+    if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {
+        consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true, reposition);
+    }
+    if consumed_secondary && response.context.is_some_and(|request| matches!(request.source, ContextSource::Pointer)) {
+        response.context = None;
+    }
     // #23923: the scroll bars take the hover, so over them the host scrolls nothing; the tool's outline still wants it.
     // An open popup or modal stops it, as it stops the host's own hover scroll.
     if hover_scrolls && response.scroll.is_none() && tools.momentary.held().is_none() && app.ui.transform.is_none() && !overlay_blocks_hover(&ctx) {
@@ -1059,6 +1172,7 @@ pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) ->
 /// Scroll All Windows or Zoom All Windows asks.
 pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
     super::paint_tool::drain(app, &mut tools.paint, host.is_primary(app));
+    tools.note_stroke_origin(&app.ctx().clone());
     selection::drain(app, &mut tools.selection, response);
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
     crate::vector_ui::host::drain(app, &mut tools.vector, response);
@@ -1068,7 +1182,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
             app.session.active().is_some_and(|state| state.doc.id.0 == document) && ToolHost::in_gesture(app.ctx(), owner.canvas_id())
         });
     crate::type_tool::drain(&mut tools.type_tool, type_gesture);
-    crate::gradient_ui::tool::drain(app, &mut tools.gradient, response);
+    crate::gradient_ui::tool::drain(&mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
     crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);
     crate::frame_tool::drain(app, &mut tools.frame, response);
