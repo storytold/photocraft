@@ -1426,7 +1426,8 @@ fn window_tabs(app: &PhotocraftApp, id: u64) -> Option<(Vec<DocumentTab<DocTab>>
             let i = super::tabs::document_index(app, key.doc)?;
             let st = docs.get(i)?;
             let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::View(key), super::tabs::tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
+            let title = super::tabs::tab_title_at(app, i, zoom);
+            Some(DocumentTab::new(DocTab::View(key), title.clone()).tooltip(title).modified(st.is_dirty()).spaced_mark(true))
         })
         .collect();
     let selected = DocTab::View(group.shown.or_else(|| group.documents.first().copied())?);
