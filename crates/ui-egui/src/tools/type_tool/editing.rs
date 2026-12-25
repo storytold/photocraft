@@ -255,14 +255,71 @@ fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut 
     }
 }
 
+/// The style name ⇧⌘B or ⇧⌘I switches a face named `style` to, as measured in the reference application (#28584): Italic
+/// comes and goes at the same weight; Regular and the light weights become Bold, Bold becomes Regular. `None` for the
+/// weights whose font stays, such as Medium, Semibold and Black under ⇧⌘B.
+fn toggled_style_name(which: CharToggle, style: &str) -> Option<String> {
+    let lower = style.trim().to_lowercase();
+    let (weight, italic) = match lower.strip_suffix("italic") {
+        Some("") => ("regular", true),
+        Some(rest) => (rest.strip_suffix(' ')?, true),
+        None => (lower.as_str(), false),
+    };
+    let (weight, italic) = match which {
+        CharToggle::FauxItalic => (weight, !italic),
+        CharToggle::FauxBold => (
+            match weight {
+                "bold" => "regular",
+                "regular" | "light" | "semilight" => "bold",
+                _ => return None,
+            },
+            italic,
+        ),
+        _ => return None,
+    };
+    Some(match (weight, italic) {
+        ("regular", true) => "italic".to_owned(),
+        (weight, true) => format!("{weight} italic"),
+        (weight, false) => weight.to_owned(),
+    })
+}
+
+/// The family's own style that ⇧⌘B or ⇧⌘I gives `styles` (#28584). `None` leaves the key to the faux style: the
+/// selection mixes fonts, the family has no such style, or a variable face is involved.
+fn real_style(which: CharToggle, styles: &[photocraft_doc::text::CharStyle]) -> Option<String> {
+    if !matches!(which, CharToggle::FauxBold | CharToggle::FauxItalic) {
+        return None;
+    }
+    let mut text = photocraft_text::shared().lock().unwrap_or_else(super::PoisonError::into_inner);
+    let mut current: Option<photocraft_text::FaceInfo> = None;
+    for st in styles {
+        let face = match &st.postscript_name {
+            Some(ps) => text.fonts.faces(&st.font_family).into_iter().find(|f| f.postscript_name.as_ref() == Some(ps)),
+            None => text.fonts.face_at_weight(&st.font_family, st.weight, st.italic, Some(&st.font_style)),
+        }?;
+        if current.as_ref().is_some_and(|c| c.family != face.family || c.style != face.style) {
+            return None;
+        }
+        current = Some(face);
+    }
+    let current = current.filter(|f| f.axes.is_empty())?;
+    let wanted = toggled_style_name(which, &current.style)?;
+    text.fonts.named_face(&current.family, &wanted).filter(|f| f.axes.is_empty()).map(|f| f.style)
+}
+
 /// ⇧⌘K/U/B/I/: flips a character style over the selection: off when every selected character
-/// already has it, else on.
+/// already has it, else on. ⇧⌘B and ⇧⌘I switch to the family's real style where it has one and
+/// then leave the faux flags alone ([`real_style`]).
 pub(crate) fn toggle_char_style(app: &mut PhotocraftApp, which: CharToggle) {
     let Some(ed) = app.ui.text_edit.clone() else { return };
     let Some(range) = format_range(app, &ed) else { return };
     let Some(styles) = app.session.active().and_then(|s| text_layer(&s.doc, LayerId(ed.layer))).map(|t| selected_styles(t, range.0, range.1)) else {
         return;
     };
+    if let Some(style) = real_style(which, &styles) {
+        set_style(app, &ed, range, json!({ "fontStyle": style }), true);
+        return;
+    }
     let on = !styles.iter().all(|st| char_on(which, st));
     let Some((key, value)) = char_param(which, on) else { return };
     set_style(app, &ed, range, json!({ key: value }), true);

@@ -138,6 +138,8 @@ mod ctrl_period_cancel_tests;
 mod saved_path_tests;
 
 #[cfg(test)]
+mod edit_bold_italic_real_style_tests;
+#[cfg(test)]
 mod font_commit_tests;
 #[cfg(test)]
 mod font_field_escape_tests;
