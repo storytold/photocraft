@@ -1874,6 +1874,9 @@ fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
                 "hardness": pr.brush.hardness,
                 "tip": match &*pr.brush.tip { TipShape::Round => "round", TipShape::Sampled(_) | TipShape::Stored(_) => "sampled" },
             });
+            if let Some(pattern) = &pr.captures.pattern {
+                v["pattern"] = json!(pattern);
+            }
             if full {
                 // Full settings embed the bitmaps: load stored tips (a tip that can't be loaded
                 // stays a reference to the store).
@@ -1899,6 +1902,15 @@ fn upsert(s: &mut Session, preset: BrushPreset) {
     s.brush_presets_changed();
 }
 
+/// The library pattern `pattern` names, by id or name, for a preset to keep. A document's own pattern is refused: the
+/// preset outlives the document.
+fn library_pattern_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<String>> {
+    let Some(value) = p.get("pattern").filter(|v| !v.is_null()) else { return Ok(None) };
+    let key = value.as_str().filter(|k| !k.is_empty()).ok_or_else(|| bad(cmd, "`pattern` must be the id or name of a library pattern"))?;
+    let found = photocraft_doc::pattern::find(&s.patterns.items, key, key);
+    found.map(|pattern| Some(pattern.id.clone())).ok_or_else(|| bad(cmd, format!("no pattern \"{key}\" in the library (see pattern.list)")))
+}
+
 fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.save";
     let name = name_param(p, cmd)?;
@@ -1909,7 +1921,12 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     // A preset is a brush that `tools.setBrush` will load later: refuse what it would refuse, before anything is stored.
     validate_brush(&brush, cmd)?;
     // The New Brush Preset dialog's boxes; without them the preset captures what it always did.
-    let captures = PresetCaptures { size: flag(p, "captureSize", true), tool_settings: flag(p, "toolSettings", true), color: flag(p, "color", false) };
+    let captures = PresetCaptures {
+        size: flag(p, "captureSize", true),
+        tool_settings: flag(p, "toolSettings", true),
+        color: flag(p, "color", false),
+        pattern: library_pattern_param(s, p, cmd)?,
+    };
     if captures.color {
         brush.color = s.tools.foreground;
     }
@@ -2438,6 +2455,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let mut b = (*s.tools.brush).clone();
     let mut picked = None;
     let mut picked_color = None;
+    let mut picked_pattern = None;
     // Which of the presets sharing `preset`'s name: 0 the first (#25070, the picker's Escape puts back the one it had).
     let occurrence = occurrence_param(p, "presetOccurrence", cmd)?;
     if let Some(name) = p.get("preset").and_then(Value::as_str) {
@@ -2450,6 +2468,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
         b = preset.picked_over(&s.tools.brush);
         picked_color = preset.captures.color.then_some(preset.brush.color);
+        picked_pattern = preset.captures.pattern.clone();
         picked = Some(name.to_string());
     }
     let reset = flag(p, "reset", false);
@@ -2509,6 +2528,11 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         // A preset saved with Include Color brings its colour as the foreground (Photoshop).
         if let Some(c) = picked_color {
             s.tools.foreground = c;
+        }
+        // A pick without a pattern leaves the pending one alone: a script picks several presets before the shell
+        // takes it, and the last one with a pattern wins, as separate commands would.
+        if picked_pattern.is_some() {
+            s.tools.picked_pattern = picked_pattern;
         }
     }
     let mut before = std::mem::replace(&mut *s.tools.brush, b);
@@ -2816,7 +2840,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.list",
             "List Brush Presets",
-            r##"{"full":bool=false} → {presets:[{name,occurrence (which of the presets of that name, 0 the first),group,builtin,size,hardness,tip}]}"##,
+            r##"{"full":bool=false} → {presets:[{name,occurrence (which of the presets of that name, 0 the first),group,builtin,size,hardness,tip,pattern (only with Include Pattern: its library id)}]}"##,
             always,
             presets_list,
             false
@@ -2824,7 +2848,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.save",
             "Save Brush Preset",
-            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground)}"##,
+            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"pattern":string? (id or name of a library pattern; picking it with the Pattern Stamp makes that the tool's pattern; default: the tool keeps its own)}"##,
             always,
             presets_save,
             true
@@ -3339,3 +3363,7 @@ mod preset_tool_options_tests {
 #[cfg(test)]
 #[path = "../eraser_bitmap_fallback_tests.rs"]
 mod eraser_bitmap_fallback_tests;
+
+#[cfg(test)]
+#[path = "brush_preset_include_pattern_tests.rs"]
+mod brush_preset_include_pattern_tests;
