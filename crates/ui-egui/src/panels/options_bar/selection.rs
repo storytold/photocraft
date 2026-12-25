@@ -113,8 +113,9 @@ fn check(ui: &mut egui::Ui, caption: Label, value: bool, enabled: bool) -> Optio
     Checkbox::new(Bind::given(value)).label(caption).enabled(enabled).show(ui).value().copied()
 }
 
-/// The Feather field, shared by the marquees and the lassos.
-fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+/// `tool`'s own Feather field, on the marquees' and the lassos' bars. Its ids are the tool's too, so an edit left
+/// open on one tool's bar never commits to the next tool's Feather.
+fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let caption = label("Feather");
     let env = Env::of(ui);
     let (decimal, group) = env.format().separators();
@@ -135,31 +136,31 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     {
         reader = reader.group(group);
     }
-    let stored = app.ui.tool_options.feather;
+    let stored = app.ui.tool_options.feather(tool);
     let value = f64::from(stored);
     // Recover an exact tenth after f32 storage so NumberField steps from the point on its grid.
     let tenth = (value * 10.0).round() / 10.0;
     let value = if tenth as f32 == stored { tenth } else { value };
     let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
     // The keys go to the field's text part, a widget over the field's area of the last pass (it widens as text is typed).
-    let field_id = egui::Id::unique("pc-feather-field");
+    let field_id = egui::Id::unique(("pc-feather-field", tool));
     let area = ui.data(|data| data.get_temp::<egui::Rect>(field_id));
     let focused =
         ui.memory(|memory| memory.focused()).filter(|id| area.zip(ui.ctx().read_response(*id)).is_some_and(|(area, text)| area.intersects(text.rect)));
     // The field applies what is typed as it goes: the value from before the edit is what a refused letter gives back.
     let start_id = field_id.with("start");
     let start = ui.data_mut(|data| match focused {
-        Some(_) => Some(*data.get_temp_mut_or_insert_with(start_id, || app.ui.tool_options.feather)),
+        Some(_) => Some(*data.get_temp_mut_or_insert_with(start_id, || app.ui.tool_options.feather(tool))),
         None => data.remove_temp::<f32>(start_id).and(None),
     });
     let refused = focused.is_some() && refuse_tool_letters(app, ui, &unit_letters(&units));
     // The value the running edit started from, for an operator before the other mark (`*1,000`): `other_mark_entry`
     // runs outside the codec, which keeps that operand to itself. A new edit starts from the stored value.
-    let edit_start_id = ui.scope_id().with("feather-edit-start");
+    let edit_start_id = ui.scope_id().with(("feather-edit-start", tool));
     let edit_start = ui.data(|data| data.get_temp::<f64>(edit_start_id)).unwrap_or(value);
     let shown = Field::new(caption.clone())
         .side(SideLabel::new().scrub(true))
-        .id_salt("feather")
+        .id_salt(("feather", tool))
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::new(caption.clone(), Bind::given(Some(value)))
@@ -192,20 +193,25 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ui.data_mut(|data| data.insert_temp(field_id, shown.edit.response.rect));
     }
     let invalid_id = shown.edit.response.id.with("invalid-feather-entry");
-    // A refused letter abandons the draft: the commit its focus loss brings, a value or an alert, is dropped.
+    // A refused letter abandons the draft: the commit its focus loss brings in the next pass, a value or an alert, is
+    // dropped. The flag holds the pass of the refusal.
     let abandoned_id = field_id.with("abandoned");
+    let pass = ui.ctx().cumulative_pass_nr();
     if let Some(text) = focused.filter(|_| refused) {
-        ui.data_mut(|data| data.insert_temp(abandoned_id, true));
+        ui.data_mut(|data| data.insert_temp(abandoned_id, pass));
         if let Some(start) = start {
-            app.ui.tool_options.feather = start;
+            app.ui.tool_options.set_feather(tool, start);
         }
         ui.memory_mut(|memory| memory.surrender_focus(text));
         return;
     }
-    if ui.data(|data| data.get_temp::<bool>(abandoned_id)).unwrap_or(false) {
-        let ended = shown.edit.text_lost_focus || shown.value().is_some() || shown.out_of_range.is_some();
-        if ended || focused.is_some() {
-            ui.data_mut(|data| data.remove_temp::<bool>(abandoned_id));
+    if let Some(refused_in) = ui.data(|data| data.get_temp::<u64>(abandoned_id)) {
+        // The letter's tool switch runs before the next pass. A field it takes off the bar gets no commit, and finds
+        // the flag stale when it comes back.
+        let fresh = pass.saturating_sub(refused_in) <= 1;
+        let ended = fresh && (shown.edit.text_lost_focus || shown.value().is_some() || shown.out_of_range.is_some());
+        if !fresh || ended || focused.is_some() {
+            ui.data_mut(|data| data.remove_temp::<u64>(abandoned_id));
         }
         if ended {
             ui.data_mut(|data| data.insert_temp(invalid_id, false));
@@ -215,7 +221,7 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // An emptied field commits no number; the reference application reads it as 0. A value outside 0 to 1000 is
     // clamped without an alert, as in the reference application (#19768).
     if let Some(next) = shown.value().copied() {
-        app.ui.tool_options.feather = next.unwrap_or(0.0) as f32;
+        app.ui.tool_options.set_feather(tool, next.unwrap_or(0.0) as f32);
     }
     let was_unparsed = ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false);
     ui.data_mut(|data| data.insert_temp(invalid_id, shown.edit.unparsed));
@@ -334,10 +340,10 @@ fn other_mark_entry(reader: Reader, other: char, start: Option<f64>) -> impl Fn(
     }
 }
 
-/// The Anti-alias checkbox over the shared tool option.
-fn anti_alias(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
-    if let Some(next) = check(ui, label("Anti-alias"), app.ui.tool_options.anti_alias, enabled) {
-        app.ui.tool_options.anti_alias = next;
+/// The Anti-alias checkbox over `tool`'s option.
+fn anti_alias(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, enabled: bool) {
+    if let Some(next) = check(ui, label("Anti-alias"), app.ui.tool_options.selection_anti_alias(tool), enabled) {
+        app.ui.tool_options.set_selection_anti_alias(tool, next);
     }
 }
 
@@ -475,11 +481,11 @@ fn unit_text(unit: Unit) -> &'static str {
 fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     operation_segments(app, ui, true);
     divider(ui);
-    feather(app, ui);
+    feather(app, ui, tool);
     let sized = matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee);
     if sized {
         // Photoshop greys Anti-alias for the Rectangular Marquee (its edges are always hard).
-        anti_alias(app, ui, tool == Tool::EllipseMarquee);
+        anti_alias(app, ui, tool, tool == Tool::EllipseMarquee);
     } else {
         let _ = check(ui, label("Anti-alias"), false, false);
     }
@@ -501,8 +507,8 @@ fn hint(ui: &mut egui::Ui, text: String) {
 fn lasso(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     operation_segments(app, ui, true);
     divider(ui);
-    feather(app, ui);
-    anti_alias(app, ui, true);
+    feather(app, ui, tool);
+    anti_alias(app, ui, tool, true);
     divider(ui);
     if tool == Tool::MagneticLasso {
         magnetic_settings(app, ui);
@@ -587,7 +593,7 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.tolerance), 0.0..=255.0, None, None) {
         app.ui.tool_options.tolerance = next as f32;
     }
-    anti_alias(app, ui, true);
+    anti_alias(app, ui, Tool::MagicWand, true);
     if let Some(next) = check(ui, label("Contiguous"), app.ui.tool_options.contiguous, true) {
         app.ui.tool_options.contiguous = next;
     }

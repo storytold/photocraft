@@ -30,12 +30,12 @@ fn the_setting_is_saved_inspected_and_reset() {
     };
     assert_eq!(inspect(&mut app), json!(false));
     app.ui.tool_options.path_options.rubber_band = true;
-    app.ui.tool_options.feather = 12.0;
+    app.ui.tool_options.set_feather(Tool::RectMarquee, 12.0);
     assert_eq!(inspect(&mut app), json!(true));
 
     // Reset Tool turns it off and leaves another tool's option alone.
     crate::menus::invoke(&mut app, &ctx, "tool.reset", json!({})).unwrap();
     assert!(!app.ui.tool_options.path_options.rubber_band);
-    assert_eq!(app.ui.tool_options.feather, 12.0);
+    assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0);
     assert_eq!(inspect(&mut app), json!(false));
 }

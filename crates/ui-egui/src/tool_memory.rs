@@ -657,6 +657,7 @@ pub fn restore(app: &mut PhotocraftApp) {
         upgrade(&mut saved);
         if let Some(saved) = saved.as_object_mut() {
             forget_reference_point(saved);
+            drop_unreadable_edges(saved);
             if !saved.is_empty()
                 && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
             {
@@ -695,6 +696,7 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_eyedropper(o);
     upgrade_magnetic(o);
     upgrade_transform(o);
+    upgrade_selection_edges(o);
     if let Some(v) = o.remove("pen_rubber_band").filter(Value::is_boolean) {
         put(o, &["path_options"], "rubberBand", v);
     }
@@ -837,6 +839,22 @@ fn upgrade_magnetic(o: &mut Map<String, Value>) {
     }
 }
 
+/// The marquees and lassos shared one Feather, and one Anti-alias with the Magic Wand and the fill tools: each tool
+/// starts from the value it showed. A tool preset then applies only its own tool's.
+fn upgrade_selection_edges(o: &mut Map<String, Value>) {
+    if let Some(v) = o.remove("feather").filter(Value::is_number) {
+        for tool in Tool::ALL.into_iter().filter(|tool| ToolOptions::has_feather(*tool)) {
+            put(o, &["selection_feather"], tool.id(), v.clone());
+        }
+    }
+    if let Some(v) = o.remove("anti_alias").filter(Value::is_boolean) {
+        for tool in Tool::ALL.into_iter().filter(|tool| ToolOptions::has_selection_anti_alias(*tool)) {
+            put(o, &["selection_anti_aliases"], tool.id(), v.clone());
+        }
+        put(o, &[], "shared_anti_alias", v);
+    }
+}
+
 fn upgrade_transform(o: &mut Map<String, Value>) {
     for (old, key) in [("transform_reference_point", "showReferencePoint"), ("transform_relative_position", "relativePosition")] {
         if let Some(v) = o.remove(old).filter(Value::is_boolean) {
@@ -858,6 +876,34 @@ fn upgrade_transform(o: &mut Map<String, Value>) {
     }
 }
 
+/// Drops the per-tool Feather and Anti-alias entries that don't read, in an object of tool options:
+/// one bad entry in a hand-edited or damaged file doesn't discard the other tools' values.
+pub(crate) fn drop_unreadable_edges(o: &mut Map<String, Value>) {
+    for (field, entries) in o {
+        let reads: fn(&Value) -> bool = match field.as_str() {
+            "selection_feather" => |v| v.as_f64().is_some_and(|v| v.abs() <= f64::from(f32::MAX)),
+            "selection_anti_aliases" => Value::is_boolean,
+            _ => continue,
+        };
+        if let Value::Object(entries) = entries {
+            entries.retain(|tool, v| {
+                let ok = reads(v);
+                if !ok {
+                    log::warn!("Ignoring the unreadable tool option `{field}.{tool}`: {v}");
+                }
+                ok
+            });
+        }
+    }
+}
+
+/// Keeps the per-tool Feather and Anti-alias to the entries that differ from the default, as their
+/// setters do: a tool that isn't listed has it.
+pub(crate) fn drop_default_edges(o: &mut ToolOptions) {
+    o.selection_feather.retain(|_, feather| *feather != 0.0);
+    o.selection_anti_aliases.retain(|_, on| !*on);
+}
+
 /// The values Width and Height take under a marquee or Slice tool Style: a size in px for Fixed
 /// Size, else a ratio.
 pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
@@ -871,13 +917,18 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
 /// takes the default.
 pub(crate) fn sanitize(o: &mut ToolOptions) {
     o.selection_modes.retain(|id, mode| Tool::from_id(id).is_some_and(ToolOptions::has_selection_mode) && (1..=3).contains(mode));
+    o.selection_feather.retain(|id, _| Tool::from_id(id).is_some_and(ToolOptions::has_feather));
+    o.selection_anti_aliases.retain(|id, _| Tool::from_id(id).is_some_and(ToolOptions::has_selection_anti_alias));
     let d = ToolOptions::default();
     if !photocraft_engine::retouch_cmds::spot_healing_mode_supported(&o.spot_mode) {
         o.spot_mode.clone_from(&d.spot_mode);
     }
     let fit = |v: &mut f32, lo: f32, hi: f32, def: f32| *v = if v.is_nan() { def } else { v.clamp(lo, hi) };
     fit(&mut o.tolerance, 0.0, 255.0, d.tolerance);
-    fit(&mut o.feather, 0.0, 1000.0, d.feather);
+    for feather in o.selection_feather.values_mut() {
+        fit(feather, 0.0, 1000.0, 0.0);
+    }
+    drop_default_edges(o);
     fit(&mut o.fill_opacity, 1.0, 100.0, d.fill_opacity);
     fit(&mut o.type_size, 0.1, 1296.0, d.type_size);
     fit(&mut o.pattern_stamp_scale, 1.0, 1000.0, d.pattern_stamp_scale);

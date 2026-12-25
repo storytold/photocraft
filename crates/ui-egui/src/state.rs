@@ -1005,8 +1005,8 @@ mod tests {
     #[test]
     fn sample_all_layers_is_per_tool_and_old_prefs_load() {
         // The single shared flag of older preferences is dropped: every tool starts off (#5524).
-        let o: ToolOptions = serde_json::from_str(r#"{"sample_all_layers": true, "feather": 3.0}"#).unwrap();
-        assert_eq!((o.sample_all, o.feather), (SampleAllLayers::default(), 3.0));
+        let o: ToolOptions = serde_json::from_str(r#"{"sample_all_layers": true, "tolerance": 3.0}"#).unwrap();
+        assert_eq!((o.sample_all, o.tolerance), (SampleAllLayers::default(), 3.0));
         let mut o = ToolOptions::default();
         o.sample_all.magic_wand = true;
         let back: ToolOptions = serde_json::from_value(serde_json::to_value(&o).unwrap()).unwrap();
