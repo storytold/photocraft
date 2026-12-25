@@ -4,6 +4,7 @@ use photocraft_doc::LayerId;
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::actions_cmds::{Action, ActionStep};
 
 /// "Source" (Background, "Ink", "Paper"; "Paper" active, a pixel selection) and "Target" (just a
 /// Background); "Source" is active.
@@ -138,8 +139,41 @@ fn a_recorded_duplicate_finds_its_document_by_name() {
     }
     let active = s.active().unwrap();
     assert_eq!(active.active_layer.and_then(|id| active.doc.layer(id)).map(|l| l.name.as_str()), Some("Paper"), "the recorded name");
-    // Outside playback a wrong name is an error, not a copy somewhere else.
-    assert!(s.execute("layer.copyToDocument", json!({"document": "Target"})).is_err());
+}
+
+/// #32900: which steps copy within the active document and which need their destination.
+#[test]
+fn a_played_duplicate_says_when_it_needs_its_document() {
+    let play = |s: &mut Session, step: Value| {
+        let name = step.to_string();
+        s.actions_mut().list.push(Action::new(name.as_str(), vec![ActionStep::new("layer.copyToDocument", step)])).unwrap();
+        s.execute("actions.play", json!({"action": name})).map_or_else(|e| e.to_string(), |v| v.to_string())
+    };
+    let counts = |s: &Session| s.documents().iter().map(|d| d.doc.layer_count()).collect::<Vec<_>>();
+    // A step from before names were recorded.
+    let mut s = two_docs();
+    let before = counts(&s);
+    play(&mut s, json!({"document": 1, "activate": false}));
+    assert_eq!(counts(&s), [before[0], before[1] + 1]);
+    // The active document is the one named, so its artboard counts too.
+    s.set_active(1);
+    let copy = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Board", "rect": [0, 0, 8, 8]})).unwrap();
+    s.execute("layer.select", json!({"layer": copy.0})).unwrap();
+    let before = counts(&s);
+    play(&mut s, json!({"document": "Target", "artboard": "Board", "activate": false}));
+    assert_eq!(counts(&s), [before[0], before[1] + 1]);
+    let target = s.active().unwrap();
+    let board = target.active_layer.and_then(|id| target.doc.artboard_of(id)).and_then(|id| target.doc.layer(id));
+    assert_eq!(board.map(|l| l.name.as_str()), Some("Board"));
+    // A drag without its destination, and a wrong name outside playback, copy nothing.
+    let before = counts(&s);
+    let missing = "no other open document is named `Gone`";
+    let dragged = play(&mut s, json!({"document": "Gone", "offset": [5, 5]}));
+    assert!(dragged.contains(missing), "{dragged}");
+    let direct = s.execute("layer.copyToDocument", json!({"document": "Gone"})).unwrap_err().to_string();
+    assert!(direct.contains(missing), "{direct}");
+    assert_eq!(counts(&s), before);
 }
 
 #[test]
