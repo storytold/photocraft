@@ -31,6 +31,13 @@ fn lasso_edges_reach_the_fill_plan_and_stay_out_of_the_sampling_area() {
     let (edge, hole, source) = at(&smooth, 28, 28);
     assert!((0.0..1.0).contains(&edge) && edge > 0.0 && hole && !source, "the antialiased edge is filled fractionally and cannot sample itself");
 
+    // An outline twice round fills its middle, hard or antialiased (#33243).
+    let twice = [[30, 20], [50, 20], [50, 40], [30, 40], [30, 20], [35, 25], [45, 25], [45, 35], [35, 35], [35, 25]];
+    for anti_alias in [false, true] {
+        let filled = plan(json!([{"op": "add", "points": twice, "antiAlias": anti_alias}])).unwrap();
+        assert_eq!(at(&filled, 40, 30), (1.0, true, false), "anti-alias {anti_alias}");
+    }
+
     let soft = plan(json!([edit("add", true, 3)])).unwrap();
     let (edge, hole, source) = at(&soft, 27, 28);
     assert!(edge > 0.0 && edge < 1.0 && hole && !source, "feather reaches beyond the hard polygon");
