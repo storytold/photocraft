@@ -99,11 +99,9 @@ fn a_view_that_would_pass_its_limit_stops_there() {
     assert_eq!(zooms(&zoomed_out)[0], least);
 }
 
-#[test]
-fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
-    use craft::behavior::CanvasView;
+/// One document docked at 66.67 %, and a New Window (3) of it, clicked, at 25 %.
+fn docked_and_new_window() -> (Box<PhotocraftApp>, egui::Rect) {
     use craft::behavior::dock::DocumentGroup;
-    // One document docked at 66.67 %, and a New Window (3) of it, clicked, at 25 %.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 2000, "height": 1500})).unwrap();
     app.sync_views();
@@ -124,7 +122,29 @@ fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
     clicked.zoom = 0.25;
     app.ui.extra_views.insert(own, clicked);
     app.last_canvas_rect = area;
-    let next = CanvasView::new(area, craft::behavior::kurbo::Point::new(1000.0, 750.0), CanvasView::points_per_unit(1.0 / 3.0, app.ctx().pixels_per_point()));
-    super::follow(&mut app, super::Source::Window(3), next);
+    (app, area)
+}
+
+fn view_at(app: &PhotocraftApp, area: egui::Rect, zoom: f64) -> craft::behavior::CanvasView {
+    use craft::behavior::CanvasView;
+    CanvasView::new(area, craft::behavior::kurbo::Point::new(1000.0, 750.0), CanvasView::points_per_unit(zoom, app.ctx().pixels_per_point()))
+}
+
+#[test]
+fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
+    let (mut app, area) = docked_and_new_window();
+    let next = view_at(&app, area, 1.0 / 3.0);
+    super::follow(&mut app, super::Source::Window(3), None, next);
     assert!((app.ui.views[0].zoom - 8.0 / 9.0).abs() < 1e-3, "x 4/3: {}", app.ui.views[0].zoom);
+}
+
+#[test]
+fn a_click_that_steps_from_an_eased_zoom_zooms_the_other_views_by_its_own_step() {
+    // Zoom In and the click share a pass with Animated Zoom on: the canvas has eased to the command's 33.3 % and the click
+    // steps on from there to 50 %, while the app still holds the clicked view at 25 %. The other views follow the click's
+    // step, x 3/2, not the 25 % to 50 % that the command and the click made together.
+    let (mut app, area) = docked_and_new_window();
+    let (from, next) = (view_at(&app, area, 1.0 / 3.0).zoom, view_at(&app, area, 0.5));
+    super::follow(&mut app, super::Source::Window(3), Some(from), next);
+    assert!((app.ui.views[0].zoom - 1.0).abs() < 1e-3, "x 3/2: {}", app.ui.views[0].zoom);
 }

@@ -28,15 +28,21 @@ mod zoom_all_windows_tests;
 mod zoom_all_windows_factor_tests;
 
 /// Zooms every shown view except `source` by the factor the click zooms `source` itself, about its own centre. `next`
-/// is the view the click gives `source`, which still has its zoom from before the click. Does nothing unless the Zoom
-/// tool's Zoom All Windows option is on.
-pub fn follow(app: &mut PhotocraftApp, source: Source, next: CanvasView) {
+/// is the view the click gives `source`. `eased_from` is the zoom the click stepped from when a zoom eased in the
+/// click's pass (the canvas's target, which holds a view command of that same pass); then the click steps from that
+/// target, and the factor is measured from it, so the command's zoom stays in its own view. Without an ease the click
+/// steps from the view the app still has, from before the pass. Does nothing unless the Zoom tool's Zoom All Windows
+/// option is on.
+pub fn follow(app: &mut PhotocraftApp, source: Source, eased_from: Option<f64>, next: CanvasView) {
     if !app.ui.tool_options.zoom_all_windows {
         return;
     }
     super::document_windows::keep_sizes_for_this_zoom(app);
     let Some(before) = source_key(app, source).and_then(|key| view_of(app, key)) else { return };
-    let factor = next.zoom * f64::from(app.ctx().pixels_per_point()) / f64::from(before.zoom);
+    let factor = match eased_from {
+        Some(from) if from.is_finite() && from > 0.0 => next.zoom / from,
+        _ => next.zoom * f64::from(app.ctx().pixels_per_point()) / f64::from(before.zoom),
+    };
     let animated_zoom = app.session.prefs().general.animated_zoom;
     // A view not drawn yet has no `doc_size`, so the size comes from the document.
     let sizes: Vec<[u32; 2]> = app.session.documents().iter().map(|d| [d.doc.size.width, d.doc.size.height]).collect();

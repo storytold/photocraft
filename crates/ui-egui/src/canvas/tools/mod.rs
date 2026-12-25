@@ -1117,7 +1117,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         }
         _ => {}
     }
-    after_run(app, &mut tools, host, &response);
+    // The Zoom click steps from the canvas's target while a zoom eases, which holds a view command run in this pass. The
+    // app's own view is still the one from before the pass.
+    let eased_from = out.space.as_ref().filter(|space| space.easing()).map(|space| space.target().zoom);
+    after_run(app, &mut tools, host, &response, eased_from);
     #[cfg(test)]
     if primary {
         tools.last_response = Some(response.clone());
@@ -1169,8 +1172,9 @@ pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) ->
 
 /// What the app does with a finished pass of the host: each family takes its gesture's events (the painting family
 /// first, so a fed stroke shows in the pass's picture), and a pan or a Zoom click follows into the other windows when
-/// Scroll All Windows or Zoom All Windows asks.
-pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
+/// Scroll All Windows or Zoom All Windows asks. `eased_from` is the zoom the pass's Zoom click stepped from when a zoom
+/// eased in that pass (`zoom_all_windows::follow`); `None` when no zoom eased or the pass is not a canvas pass.
+pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse, eased_from: Option<f64>) {
     super::paint_tool::drain(app, &mut tools.paint, host.is_primary(app));
     tools.note_stroke_origin(&app.ctx().clone());
     selection::drain(app, &mut tools.selection, response);
@@ -1198,7 +1202,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
         scroll_all_windows::follow(app, source, pan);
     }
     if let (Some(_), Some(next)) = (response.zoom_step, response.view) {
-        zoom_all_windows::follow(app, source, next);
+        zoom_all_windows::follow(app, source, eased_from, next);
     }
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
