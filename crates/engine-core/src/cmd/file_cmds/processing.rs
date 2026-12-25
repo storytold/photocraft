@@ -86,8 +86,13 @@ pub(super) fn conditional_mode_change(s: &mut Session, p: &Value) -> Result<Valu
     if cur == to || !(from.iter().any(|f| f == "any" || f == cur)) {
         return Ok(json!({"changed": false, "mode": cur}));
     }
-    s.execute(&format!("image.mode.{to}"), json!({}))?;
-    Ok(json!({"changed": true, "mode": to}))
+    let converted = s.execute(&format!("image.mode.{to}"), json!({}))?;
+    let mut reply = json!({"changed": true, "mode": to});
+    // To Grayscale with one channel active keeps only that channel (#29064): say so.
+    if let Some(name) = converted.get("extracted") {
+        reply["extracted"] = name.clone();
+    }
+    Ok(reply)
 }
 
 /// One `[id, params]` / `{command, params}` / `{id, params}` step of an action.

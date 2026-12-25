@@ -27,10 +27,13 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+pub use extract_channel::grayscale_keeps_one_channel;
+
 #[cfg(test)]
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
 mod convert_profile_same_tests;
+mod extract_channel;
 pub mod gradient_projection;
 mod profile_dither;
 #[cfg(test)]
@@ -1592,6 +1595,13 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     // in, not in the mode's built-in default (#14224). A tagged one converts from its embedded
     // profile, so no working space is read for it.
     let untagged = s.color().document_profile(doc);
+    // One active channel is kept as the grey picture (#29064).
+    if mode == ColorMode::Grayscale
+        && let Some(source) = s.active().and_then(extract_channel::source)
+    {
+        crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
+        return extract_channel::run(s, source, &untagged, &dst, intent, bpc);
+    }
     let label = mode_step_label(mode);
     if preserve_indexed_rgb {
         s.edit(label, |doc, _| {
@@ -2940,3 +2950,6 @@ mod convert_profile_bitmap_tests;
 
 #[cfg(test)]
 mod convert_profile_adjustment_tests;
+
+#[cfg(test)]
+mod extract_channel_tests;

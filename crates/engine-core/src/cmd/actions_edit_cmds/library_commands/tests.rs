@@ -100,6 +100,20 @@ fn reset_restores_the_default_library_in_both_modes() {
     assert_eq!(s.actions().list.sets()[0], "Mine");
 }
 
+/// Grayscale alone would keep just the active channel (#29064); the round trip converts the picture.
+#[test]
+fn the_grayscale_round_trip_converts_the_picture_with_a_channel_active() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8,"height":8,"mode":"rgb","background":"white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("channel.new", json!({"name":"Alpha 1"})).unwrap();
+    s.execute("channel.target", json!({"channel":"Alpha 1"})).unwrap();
+    s.execute("actions.reset", json!({"confirm":true,"mode":"replace"})).unwrap();
+    s.execute("actions.play", json!({"action":"Round Trip Through Grayscale"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!((doc.mode, doc.layer_count(), doc.channels.len()), (photocraft_color::ColorMode::Rgb, 2, 1));
+}
+
 #[test]
 fn reset_appends_a_numbered_set_and_persists_it() {
     let store = MemBackend::default();
