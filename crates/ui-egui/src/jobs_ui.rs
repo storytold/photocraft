@@ -627,8 +627,11 @@ fn start_save_typed(
     if let Some(index) = app.session.active_index() {
         app.session.own_mask_overlay(index);
     }
-    let st = app.session.active().ok_or_else(|| EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() })?;
-    let (snapshot, doc, revision, previous) = (Arc::clone(&st.doc), st.doc.id, st.revision, st.saved_revision);
+    let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
+    // With the History Log's saved line, when it goes to the metadata (#25931).
+    let snapshot = app.document_to_save(&path, location.as_deref(), copy, automation).ok_or_else(no_document)?;
+    let st = app.session.active().ok_or_else(no_document)?;
+    let (doc, revision, previous) = (st.doc.id, st.revision, st.saved_revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
     let result_path = path.clone();

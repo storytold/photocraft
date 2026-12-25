@@ -1,5 +1,6 @@
 use photocraft_engine::link_watch::LinkWatchExt;
 use photocraft_engine::prefs::SavedPrefsExt;
+use serde_json::Value;
 use web_time::Instant;
 
 use craft::platform::autosave::{AutosaveDoc, interval_for_minutes};
@@ -281,20 +282,29 @@ pub fn autosave_now(app: &mut PhotocraftApp) {
     app.autosave.autosave_now();
 }
 
-/// Consume each new journal batch once and append the configured text representation.
+/// Consume each new journal batch once and append the configured text representation, and each
+/// newly opened document once into the documents' XMP History (#25931).
 /// Disabled, filtered and failed batches stay consumed: a failed append may have written
 /// a prefix already. Report its path and I/O error without rolling back successful edits;
 /// successful or skipped writes leave unrelated status messages untouched.
 fn history_log(app: &mut PhotocraftApp) {
+    let opened = opened_documents(app);
     let n = app.session.journal.len();
-    if n <= app.prefs_rt.log_len {
-        app.prefs_rt.log_len = n;
+    let start = app.prefs_rt.log_len.min(n);
+    app.prefs_rt.log_len = n;
+    if n == start && opened.is_empty() {
         return;
     }
     let hl = app.session.prefs().history_log.clone();
-    let start = app.prefs_rt.log_len;
-    app.prefs_rt.log_len = n;
-    if !hl.enabled || hl.file_path.is_empty() || hl.destination == prefs::LogDestination::Metadata {
+    if !hl.enabled {
+        return;
+    }
+    // Metadata and Both append to the documents' XMP History, Both with an empty text file path
+    // too; Text File leaves an existing History unchanged (#25931).
+    if hl.destination != prefs::LogDestination::TextFile {
+        history_log_metadata(app, start, hl.detail, &opened);
+    }
+    if n == start || hl.file_path.is_empty() || hl.destination == prefs::LogDestination::Metadata {
         return;
     }
     let Some(append) = app.services.append_text.as_mut() else { return };
@@ -324,5 +334,166 @@ fn history_log(app: &mut PhotocraftApp) {
     }
 }
 
+/// A History Log session line: `<local time with offset><TAB>File <what>`, at Detailed followed by
+/// the event name and a tab.
+fn session_line(detail: prefs::LogDetail, what: &str, event: &str) -> String {
+    let stamp = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z");
+    if detail == prefs::LogDetail::Detailed { format!("{stamp}\t{what}\n{event}\t\n") } else { format!("{stamp}\t{what}\n") }
+}
+
+/// The active document as a save to `path` writes it when the History Log goes to the metadata:
+/// with the steps not logged yet and the saved line of this save in its XMP History, so the file
+/// holds its own saved line as the reference application's does (#25931). The open document gets
+/// that line when the save has finished ([`history_log_saved`]); a failed or cancelled save
+/// leaves none. `None`: the log writes no metadata, so the document is written as it is.
+pub(crate) fn history_log_for_save(app: &mut PhotocraftApp, path: &str) -> Option<std::sync::Arc<photocraft_engine::doc::Document>> {
+    history_log(app);
+    let hl = &app.session.prefs().history_log;
+    if !hl.enabled || hl.destination == prefs::LogDestination::TextFile {
+        return None;
+    }
+    let line = session_line(hl.detail, &format!("File {path} saved"), "Save");
+    let st = app.session.active()?;
+    let xmp = st.logged_history_with(&line)?;
+    let mut written = photocraft_engine::doc::Document::clone(&st.doc);
+    written.metadata.xmp = Some(xmp.into());
+    let doc = st.doc.id;
+    let open = app.session.document_opening_order();
+    app.prefs_rt.log_saving.retain(|(saving, _, _)| *saving != doc && open.contains(saving));
+    app.prefs_rt.log_saving.push((doc, path.to_string(), line));
+    Some(std::sync::Arc::new(written))
+}
+
+/// A finished save of the open document `doc` made `path` its file: the document gets the saved
+/// line the file was written with ([`history_log_for_save`]), or a new one for a save that was
+/// written without (#25931). Told by the save itself, when the bytes are written: the journal has
+/// the step from the save's start, when a Save As has not renamed the document yet.
+pub(crate) fn history_log_saved(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, path: &str) {
+    let written = app.prefs_rt.log_saving.iter().position(|(saving, to, _)| *saving == doc && to == path).map(|i| app.prefs_rt.log_saving.swap_remove(i).2);
+    app.prefs_rt.log_saving.retain(|(saving, _, _)| *saving != doc);
+    let hl = &app.session.prefs().history_log;
+    let line = match written {
+        Some(line) => line,
+        None if hl.enabled && hl.destination != prefs::LogDestination::TextFile => session_line(hl.detail, &format!("File {path} saved"), "Save"),
+        None => return,
+    };
+    if let Some(st) = app.session.document_mut(doc) {
+        st.append_logged_history(&line);
+    }
+}
+
+/// The documents that joined the open ones since the last pass, each with the name its opened
+/// line shows: the file name, or a new document's name. Read from the open documents and not from
+/// the journal, so every way of opening reaches the log. The view is kept whether or not the log
+/// writes: turning the log on writes no old event.
+fn opened_documents(app: &mut PhotocraftApp) -> Vec<(photocraft_doc::DocId, String)> {
+    let docs = app.session.documents();
+    let seen = &app.prefs_rt.log_docs;
+    // Every frame asks: nothing is built while the documents are the ones last seen.
+    if docs.len() == seen.len() && docs.iter().zip(seen).all(|(d, id)| d.doc.id == *id) {
+        return Vec::new();
+    }
+    let opened = docs
+        .iter()
+        .filter(|d| !seen.contains(&d.doc.id))
+        .map(|d| (d.doc.id, d.path.as_deref().map_or_else(|| d.doc.name.clone(), |path| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())))
+        .collect();
+    app.prefs_rt.log_docs = docs.iter().map(|d| d.doc.id).collect();
+    opened
+}
+
+/// Appends the History Log lines of the `opened` documents and the journal entries from `start`
+/// on to the documents' XMP `History` property, creating it on the first logged event (#25931). A
+/// step is its name (Detailed: the name, then the name, a tab and its parameters) in the active
+/// document; an opened document is `<local time with offset><TAB>File <name> opened` in its own
+/// document, at Detailed followed by `Open<TAB>`. Sessions Only keeps only that and the saved
+/// line, which the save writes ([`history_log_for_save`]). The commands behind the session lines,
+/// New, Close, Save a Copy and Export write no step. No document is edited: no History state,
+/// and none becomes dirty. A packet that cannot take the text is left as it is.
+fn history_log_metadata(app: &mut PhotocraftApp, start: usize, detail: prefs::LogDetail, opened: &[(photocraft_doc::DocId, String)]) {
+    for (doc, name) in opened {
+        if let Some(st) = app.session.document_mut(*doc) {
+            st.append_logged_history(&session_line(detail, &format!("File {name} opened"), "Open"));
+        }
+    }
+    if detail == prefs::LogDetail::SessionsOnly {
+        return;
+    }
+    let mut lines = String::new();
+    for (id, params) in &app.session.journal[start..] {
+        if matches!(id.as_str(), "file.new" | "file.open" | "file.openAs")
+            || id.starts_with("file.close")
+            || photocraft_engine::actions_cmds::shell_save_command(id)
+        {
+            continue;
+        }
+        let name = photocraft_engine::commands::find(id).map_or(id.as_str(), |c| c.label).trim_end_matches('…');
+        lines.push_str(&format!("{name}\n"));
+        if detail == prefs::LogDetail::Detailed {
+            lines.push_str(&format!("{name}\t{}\n", parameter_lines(id, params).join(", ")));
+        }
+    }
+    if let Some(st) = app.session.active_mut() {
+        st.append_logged_history(&lines);
+    }
+}
+
+/// A parameter key in words: `radius` gives "Radius", `useLegacy` "Use legacy".
+fn key_words(key: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in key.chars().enumerate() {
+        if i == 0 {
+            out.extend(c.to_uppercase());
+        } else if c.is_uppercase() {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else if c == '_' {
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A parameter value as text: whole numbers without a fraction, text without quotes, a switch as
+/// On or Off, a list as its items and nested settings as `Name: value`, each joined with ", ".
+fn readable(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(on) => if *on { "On" } else { "Off" }.to_string(),
+        Value::String(text) => text.clone(),
+        // A float's display drops a zero fraction: 1.0 reads "1".
+        Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |f| format!("{f}")),
+        Value::Array(items) => items.iter().map(readable).collect::<Vec<_>>().join(", "),
+        Value::Object(map) => map
+            .iter()
+            .filter(|(key, _)| !key.starts_with('_'))
+            .map(|(key, value)| format!("{}: {}", key_words(key), readable(value)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// Detailed's parameters of a step, each `Name: value unit`: the unit is the one the command's
+/// parameter doc names, `px` written as "pixels". Keys starting with `_` are bookkeeping and are
+/// left out.
+fn parameter_lines(id: &str, params: &Value) -> Vec<String> {
+    let Some(map) = params.as_object() else { return Vec::new() };
+    let schema = photocraft_engine::commands::find(id).and_then(photocraft_engine::param_schema::of);
+    map.iter()
+        .filter(|(key, _)| !key.starts_with('_'))
+        .map(|(key, value)| {
+            let unit = schema.and_then(|schema| schema.param(key)).and_then(|param| param.unit()).map(|unit| if unit == "px" { "pixels" } else { unit });
+            match unit {
+                Some(unit) => format!("{}: {} {unit}", key_words(key), readable(value)),
+                None => format!("{}: {}", key_words(key), readable(value)),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod history_log_metadata_tests;
 #[cfg(test)]
 mod history_log_tests;

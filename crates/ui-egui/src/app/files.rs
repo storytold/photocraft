@@ -730,14 +730,42 @@ impl PhotocraftApp {
         }
         let st = self.session.active().ok_or("no document")?;
         ensure_memory_to_save(&st.doc, &path, settings)?;
+        let snapshot = self.document_to_save(&path, None, copy, false).ok_or("no document")?;
+        let st = self.session.active().ok_or("no document")?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&st.doc, &path, settings)?;
+        let (bytes, warnings) = export(&snapshot, &path, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
         self.saved(doc, revision, &path, &warnings, copy);
         Ok(Some((path, warnings)))
+    }
+
+    /// The active document as a save to `path` encodes it: with the History Log's saved line in its
+    /// XMP when the save makes the file the document's own and the log goes to the metadata
+    /// ([`crate::prefs_ui::history_log_for_save`], #25931), else the document as it is. The file
+    /// is the one [`Self::saved`] or [`Self::saved_automation`] (with `location`) will record.
+    pub(crate) fn document_to_save(
+        &mut self,
+        path: &str,
+        location: Option<&str>,
+        copy: bool,
+        automation: bool,
+    ) -> Option<std::sync::Arc<photocraft_engine::doc::Document>> {
+        let doc = self.session.active()?.doc.clone();
+        let file = match location {
+            _ if copy => return Some(doc),
+            _ if !automation => path,
+            Some(location) => location,
+            None if self.services.automation_write_location.is_none() => path,
+            None => return Some(doc),
+        };
+        // An automation save becomes the document's file only when layered (`saved_inner`).
+        if automation && !photocraft_engine::file_cmds::holds_at(&doc, file) {
+            return Some(doc);
+        }
+        Some(crate::prefs_ui::history_log_for_save(self, file).unwrap_or(doc))
     }
 
     /// After `saver` was written to `path`, any other open document bound to that file no longer
@@ -853,6 +881,8 @@ impl PhotocraftApp {
                         st.saved_revision = revision;
                     }
                     app.remember_stamp(doc, path);
+                    // The History Log's saved line, with the path written (#25931).
+                    crate::prefs_ui::history_log_saved(app, doc, path);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
@@ -1067,9 +1097,11 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or_else(no_document)?;
         ensure_memory_to_save(&state.doc, &target, &settings)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
+        let snapshot = self.document_to_save(&target, location.as_deref(), copy, true).ok_or_else(no_document)?;
+        let state = self.session.active().ok_or_else(no_document)?;
         let (doc, revision) = (state.doc.id, state.revision);
         let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
-        let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
+        let (bytes, warnings) = export(&snapshot, &target, &settings).map_err(EngineError::Other)?;
         let write = self.services.automation_write.as_mut().ok_or_else(|| EngineError::Automation {
             code: AutomationErrorCode::PathNotAuthorized,
             message: "automation write authority is not configured".into(),

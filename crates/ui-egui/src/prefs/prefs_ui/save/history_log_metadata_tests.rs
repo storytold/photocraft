@@ -1,0 +1,391 @@
+//! History Log entries in the document's XMP `History` property (#25931).
+
+use super::*;
+use crate::Services;
+use photocraft_engine::Session;
+use photocraft_engine::file_cmds::file_history;
+use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+type Appends = Rc<RefCell<Vec<(String, String)>>>;
+
+const SAVED_PATH: &str = "/work/folder/con1.psd";
+
+/// An enabled History Log on a new, untitled document whose setup ran while logging was off, with
+/// in-memory open and save services and the text file appends captured.
+fn app(destination: prefs::LogDestination, detail: prefs::LogDetail) -> (Box<PhotocraftApp>, Appends) {
+    let calls = Appends::default();
+    let sink = calls.clone();
+    let services = Services {
+        import: Some(Box::new(|name, bytes, opts| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        })),
+        export: Some(Box::new(|doc, path, _| photocraft_io::export(doc, path, &Default::default()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))),
+        write: Some(Box::new(|_, _| Ok(()))),
+        append_text: Some(Box::new(move |path, text| {
+            sink.borrow_mut().push((path.into(), text.into()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 4, "height": 3})).unwrap();
+    history_log(&mut app); // Consume setup while the default preference is disabled.
+    app.session.edit_prefs(|p| {
+        p.history_log.enabled = true;
+        p.history_log.destination = destination;
+        p.history_log.file_path = "history.txt".into();
+        p.history_log.detail = detail;
+    });
+    (app, calls)
+}
+
+/// The History text in the active document's XMP, as File Info's History page reads it.
+fn history(app: &PhotocraftApp) -> String {
+    file_history(app.session.active().unwrap().doc.metadata.xmp.as_deref())
+}
+
+/// One logged step through the command registry, then one upkeep pass.
+fn step(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) {
+    app.run(id, params).unwrap();
+    history_log(app);
+}
+
+/// File > Save As to [`SAVED_PATH`] through the shell's save, then one upkeep pass.
+fn save(app: &mut PhotocraftApp) {
+    app.save_as_with(Some(SAVED_PATH.into()), Default::default()).unwrap();
+    history_log(app);
+}
+
+/// `<timestamp><TAB>File <what> <event>` with an XMP timestamp in local time with its offset.
+fn assert_session_line(line: &str, what: &str, event: &str) {
+    let (stamp, text) = line.split_once('\t').unwrap_or_else(|| panic!("no tab in {line:?}"));
+    assert!(chrono::DateTime::parse_from_rfc3339(stamp).is_ok(), "{stamp:?} is not an XMP date with an offset");
+    assert!(!stamp.ends_with('Z'), "local time with its offset: {stamp:?}");
+    assert_eq!(text, format!("File {what} {event}"));
+}
+
+#[test]
+fn concise_metadata_appends_each_step_and_the_saved_line_without_editing_the_document() {
+    let (mut app, calls) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    assert_eq!(history(&app), "", "no property before the first logged event");
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    assert_eq!(history(&app), "Fill\n", "the property is created on the first logged event");
+    step(&mut app, "layer.renameLayer", json!({"name": "Renamed"}));
+    app.save_as_with(Some(SAVED_PATH.into()), Default::default()).unwrap();
+    let before = {
+        let d = app.session.active().unwrap();
+        (d.revision, d.saved_revision, d.history.past_len())
+    };
+    history_log(&mut app);
+    let text = history(&app);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_eq!(&lines[..2], ["Fill", "Rename Layer"], "{text:?}");
+    assert_session_line(lines[2], SAVED_PATH, "saved");
+    assert_eq!(lines[3..], [""], "LF ends every line: {text:?}");
+    assert!(!text.contains('\r'));
+    let d = app.session.active().unwrap();
+    assert_eq!((d.revision, d.saved_revision, d.history.past_len()), before, "writing the log is no edit and no History state");
+    assert_eq!(d.revision, d.saved_revision, "the saved document stays saved");
+    assert!(calls.borrow().is_empty(), "Metadata writes no text file");
+    // File Info's History page shows it.
+    let info = app.session.execute("file.fileInfo", json!({})).unwrap();
+    assert_eq!(info["history"], text.as_str());
+}
+
+#[test]
+fn detailed_metadata_puts_the_event_and_its_parameters_after_each_step() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Detailed);
+    step(&mut app, "filter.blur.gaussianBlur", json!({"radius": 1.0}));
+    step(&mut app, "image.adjustments.invert", json!({}));
+    step(&mut app, "select.all", json!({}));
+    // Its parameter doc names the unit: `"tolerance":0.5..10 px`.
+    step(&mut app, "select.toWorkPath", json!({"tolerance": 2.0}));
+    save(&mut app);
+    let text = history(&app);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_eq!(lines[..4], ["Gaussian Blur", "Gaussian Blur\tRadius: 1 pixels", "Invert", "Invert\t"], "{text:?}");
+    assert_eq!(lines[6..8], ["Make Work Path", "Make Work Path\tTolerance: 2 pixels"], "{text:?}");
+    assert!(!text.contains(['{', '"']) && !text.contains("filter.blur"), "no raw JSON and no command id: {text:?}");
+    assert_session_line(lines[8], SAVED_PATH, "saved");
+    assert_eq!(lines[9..], ["Save\t", ""], "a tab follows the event name without parameters");
+}
+
+#[test]
+fn sessions_only_metadata_keeps_only_the_saved_line() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::SessionsOnly);
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    assert_eq!(history(&app), "", "a step alone writes nothing");
+    save(&mut app);
+    let text = history(&app);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_eq!(lines.len(), 2, "{text:?}");
+    assert_session_line(lines[0], SAVED_PATH, "saved");
+    // Undo puts back a document from before the save: the saved line stays.
+    step(&mut app, "edit.undo", json!({}));
+    assert_eq!(history(&app), text);
+}
+
+#[test]
+fn an_opened_file_names_only_the_file_and_the_earlier_history_is_extended() {
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:History="Earlier step&#xA;"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Kept</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let mut file = (*app.session.active().unwrap().doc).clone();
+    file.metadata.xmp = Some(packet.into());
+    let bytes = photocraft_io::export(&file, "psd", &Default::default()).unwrap().bytes;
+    let untitled = app.session.active().unwrap().doc.id;
+    app.open_bytes_from("con1.psd", &bytes, Some(SAVED_PATH)).unwrap();
+    assert_ne!(app.session.active().unwrap().doc.id, untitled, "the opened file is the active document");
+    history_log(&mut app);
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    let info = app.session.execute("file.fileInfo", json!({})).unwrap();
+    assert_eq!(info["title"], "Kept", "other properties stay");
+    let text = history(&app);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_eq!(lines[0], "Earlier step", "the earlier history is kept first: {text:?}");
+    assert_session_line(lines[1], "con1.psd", "opened");
+    assert_eq!(lines[2..], ["Fill", ""]);
+    let xmp = app.session.active().unwrap().doc.metadata.xmp.clone().unwrap();
+    assert_eq!(xmp.matches("History").count(), 2, "one History property (open and close tag): {xmp}");
+    let other = app.session.documents().iter().find(|d| d.doc.id == untitled).unwrap();
+    assert_eq!(file_history(other.doc.metadata.xmp.as_deref()), "", "only the opened document gets the line");
+}
+
+/// A save counts when it has finished, with the path it wrote, in the document it saved: the
+/// journal has the Save As step from its start, and a background save can end under another tab.
+#[test]
+fn a_save_is_logged_when_it_finishes_with_the_path_written_in_its_own_document() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let (saving, revision) = {
+        let d = app.session.active().unwrap();
+        (d.doc.id, d.revision)
+    };
+    app.session.journal.push(("file.saveAs".into(), json!({"path": "/work/folder"})));
+    history_log(&mut app);
+    assert_eq!(history(&app), "", "a save still running writes no line");
+    app.run("file.new", json!({"width": 2, "height": 2})).unwrap();
+    app.saved(saving, revision, SAVED_PATH, &[], false);
+    history_log(&mut app);
+    assert!(!history(&app).contains("saved"), "the active document was not saved");
+    let saved = app.session.documents().iter().find(|d| d.doc.id == saving).unwrap();
+    let text = file_history(saved.doc.metadata.xmp.as_deref());
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_session_line(lines[0], SAVED_PATH, "saved");
+    assert_eq!(lines[1..], [""]);
+}
+
+#[test]
+fn text_file_only_or_logging_off_leaves_the_history_property_unchanged() {
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><photoshop:History>Earlier step&#xA;</photoshop:History></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    for off in [false, true] {
+        let (mut app, calls) = app(prefs::LogDestination::TextFile, prefs::LogDetail::Concise);
+        if off {
+            app.session.edit_prefs(|p| p.history_log.enabled = false);
+        }
+        std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).metadata.xmp = Some(packet.into());
+        step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+        save(&mut app);
+        assert_eq!(app.session.active().unwrap().doc.metadata.xmp.as_deref(), Some(packet), "off: {off}");
+        assert_eq!(calls.borrow().is_empty(), off, "the text file still gets the entries when on");
+    }
+}
+
+#[test]
+fn both_with_no_text_file_path_still_writes_the_metadata() {
+    for with_path in [false, true] {
+        let (mut shell, calls) = app(prefs::LogDestination::Both, prefs::LogDetail::Concise);
+        if !with_path {
+            shell.session.edit_prefs(|p| p.history_log.file_path.clear());
+        }
+        step(&mut shell, "edit.fill", json!({"color": "#ff0000"}));
+        assert_eq!(history(&shell), "Fill\n", "with a text file path: {with_path}");
+        assert_eq!(calls.borrow().len(), usize::from(with_path), "only a set path gets the text file");
+    }
+}
+
+#[test]
+fn the_history_round_trips_through_psd_and_pcraft() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    save(&mut app);
+    let expected = history(&app);
+    assert!(expected.starts_with("Fill\n") && expected.ends_with("saved\n"), "{expected:?}");
+    let doc = app.session.active().unwrap().doc.clone();
+    for ext in ["psd", "pcraft"] {
+        let bytes = photocraft_io::export(&doc, ext, &Default::default()).unwrap().bytes;
+        let mut session = Session::new();
+        photocraft_engine::file_cmds::open_bytes_as(&mut session, &format!("con1.{ext}"), &bytes, None, None).unwrap();
+        let info = session.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(info["history"], expected.as_str(), "{ext}");
+    }
+}
+
+/// Saves a Copy, exports, New and Close are not measured: they keep today's behaviour and write
+/// nothing.
+#[test]
+fn unmeasured_saves_a_copy_and_exports_write_nothing() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let before = app.session.active().unwrap().doc.metadata.xmp.clone();
+    for id in ["file.saveACopy", "file.export.exportAs", "file.new", "file.close"] {
+        app.session.journal.push((id.into(), json!({"path": "/work/copy.png"})));
+        history_log(&mut app);
+    }
+    let (doc, revision) = {
+        let d = app.session.active().unwrap();
+        (d.doc.id, d.revision)
+    };
+    app.saved(doc, revision, "/work/copy.psd", &[], true);
+    history_log(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.metadata.xmp, before);
+}
+
+/// Undo and Redo put back an earlier document with the History text it had: the lines logged
+/// since then stay, and every append rewrites the one property instead of adding to the packet.
+#[test]
+fn undo_and_redo_keep_the_logged_lines_and_the_packet_holds_one_history() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    step(&mut app, "image.adjustments.invert", json!({}));
+    let logged = history(&app);
+    assert_eq!(logged, "Fill\nInvert\n");
+    let descriptions = |app: &PhotocraftApp| app.session.active().unwrap().doc.metadata.xmp.as_deref().unwrap().matches("<rdf:Description").count();
+    let before = descriptions(&app);
+    for id in ["edit.undo", "edit.redo"] {
+        step(&mut app, id, json!({}));
+        let text = history(&app);
+        assert!(text.starts_with(&logged) && text.len() > logged.len(), "{id} dropped logged lines: {text:?}");
+    }
+    assert_eq!(descriptions(&app), before, "appending rewrites the property where it is");
+}
+
+/// The bytes the next saves write, kept in order.
+fn written_files(app: &mut PhotocraftApp) -> Rc<RefCell<Vec<Vec<u8>>>> {
+    let files: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
+    let sink = files.clone();
+    app.services.write = Some(Box::new(move |_, bytes| {
+        sink.borrow_mut().push(bytes.to_vec());
+        Ok(())
+    }));
+    files
+}
+
+/// The History text of a written PSD, read by opening its bytes.
+fn history_of_file(bytes: &[u8]) -> String {
+    let mut session = Session::new();
+    photocraft_engine::file_cmds::open_bytes_as(&mut session, "con1.psd", bytes, None, None).unwrap();
+    file_history(session.active().unwrap().doc.metadata.xmp.as_deref())
+}
+
+/// The reference application's file holds its own saved line: closing after the save loses
+/// nothing, and Sessions Only still leaves a History in the file.
+#[test]
+fn the_written_file_holds_the_pending_steps_and_its_own_saved_line() {
+    for detail in [prefs::LogDetail::Concise, prefs::LogDetail::SessionsOnly] {
+        let (mut app, _) = app(prefs::LogDestination::Metadata, detail);
+        let files = written_files(&mut app);
+        // The step is not logged yet when the save starts.
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.save_as_with(Some(SAVED_PATH.into()), Default::default()).unwrap();
+        let in_file = history_of_file(&files.borrow()[0]);
+        let lines: Vec<&str> = in_file.split('\n').collect();
+        let saved = lines.len() - 2;
+        assert_session_line(lines[saved], SAVED_PATH, "saved");
+        assert_eq!(lines[..saved].contains(&"Fill"), detail == prefs::LogDetail::Concise, "{in_file:?}");
+        assert_eq!(history(&app), in_file, "the open document has the lines of its file");
+        let d = app.session.active().unwrap();
+        assert_eq!(d.revision, d.saved_revision, "the saved document stays saved");
+    }
+}
+
+#[test]
+fn a_failed_save_leaves_no_saved_line() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    app.services.write = Some(Box::new(|_, _| Err("disk full".into())));
+    assert!(app.save_as_with(Some(SAVED_PATH.into()), Default::default()).is_err());
+    history_log(&mut app);
+    assert_eq!(history(&app), "Fill\n");
+    let files = written_files(&mut app);
+    save(&mut app);
+    assert_eq!(history(&app).matches("saved").count(), 1);
+    assert_eq!(history_of_file(&files.borrow()[0]), history(&app));
+}
+
+#[test]
+fn a_new_document_gets_an_opened_line_with_its_name() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::SessionsOnly);
+    step(&mut app, "file.new", json!({"width": 2, "height": 2}));
+    let name = app.session.active().unwrap().doc.name.clone();
+    let text = history(&app);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_session_line(lines[0], &name, "opened");
+    assert_eq!(lines[1..], [""]);
+}
+
+/// A selection step keeps a clean document clean (#6865), and so does undoing it: the logged
+/// lines are no difference between the document and the History state Undo puts back.
+#[test]
+fn undoing_a_selection_step_leaves_a_saved_document_clean() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    save(&mut app);
+    step(&mut app, "select.all", json!({}));
+    assert!(!app.session.active().unwrap().is_dirty(), "a selection is no edit");
+    step(&mut app, "edit.undo", json!({}));
+    assert!(!app.session.active().unwrap().is_dirty(), "undoing the selection is no edit either");
+    assert!(history(&app).contains("All\n"), "{:?}", history(&app));
+}
+
+#[test]
+fn saving_an_unchanged_document_again_adds_no_second_snapshot() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::SessionsOnly);
+    app.session.edit_prefs(|p| p.history_options.automatically_create_new_snapshot_when_saving = true);
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    save(&mut app);
+    let snapshots = app.session.active().unwrap().snapshots().len();
+    save(&mut app);
+    assert_eq!(history(&app).matches("saved").count(), 2, "both saves are logged");
+    assert_eq!(app.session.active().unwrap().snapshots().len(), snapshots);
+}
+
+/// Only File Info's OK replaces a packet that cannot be edited: the log leaves it and its other
+/// properties as they are.
+#[test]
+fn a_packet_without_an_rdf_end_is_left_as_it_is() {
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Kept</rdf:li></rdf:Alt></dc:title>"#;
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).metadata.xmp = Some(packet.into());
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    save(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.metadata.xmp.as_deref(), Some(packet));
+}
+
+/// The History property is found by its namespace, whatever the prefix, and not inside a comment.
+#[test]
+fn a_history_under_another_prefix_is_extended_and_a_commented_one_is_not() {
+    let comment = "<!-- <photoshop:History>example</photoshop:History> -->";
+    let packet = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">{comment}<rdf:Description rdf:about="" xmlns:p="http://ns.adobe.com/photoshop/1.0/"><p:History>Earlier step&#xA;</p:History></rdf:Description></rdf:RDF></x:xmpmeta>"#
+    );
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).metadata.xmp = Some(packet.into());
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    step(&mut app, "image.adjustments.invert", json!({}));
+    assert_eq!(history(&app), "Earlier step\nFill\nInvert\n");
+    let xmp = app.session.active().unwrap().doc.metadata.xmp.clone().unwrap();
+    assert!(xmp.contains(comment), "{xmp}");
+    assert_eq!(xmp.matches("History>").count(), 4, "the comment's and the one property: {xmp}");
+}
+
+/// Detailed parameters are words also for switches, lists and nested settings, and a character
+/// XML cannot hold does not make the packet unreadable.
+#[test]
+fn nested_parameters_read_as_words_and_control_characters_are_left_out() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Detailed);
+    app.session.journal.push(("edit.fill".into(), json!({"name": "A\u{1}B", "preserve": true, "points": [[1, 2], [3, 4]], "shadow": {"blurRadius": 2.0}})));
+    history_log(&mut app);
+    let text = history(&app);
+    assert_eq!(text, "Fill\nFill\tName: AB, Points: 1, 2, 3, 4, Preserve: On, Shadow: Blur radius: 2\n");
+}

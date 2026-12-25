@@ -65,7 +65,15 @@ fn failed_append_reports_the_path_and_error_without_undoing_the_edit_or_replayin
             assert!(app.ui.status.contains(part), "{}", app.ui.status);
         }
         let edited = app.session.active().unwrap();
-        assert!(std::sync::Arc::ptr_eq(&edited.doc, &doc), "logging must not replace the successful edit");
+        if destination == prefs::LogDestination::TextFile {
+            assert!(std::sync::Arc::ptr_eq(&edited.doc, &doc), "logging must not replace the successful edit");
+        } else {
+            // Both also appends to the document's XMP History (#25931): only its metadata changes.
+            let mut pixel = [0.0; 4];
+            edited.doc.layers[0].surface().unwrap().read_pixel(1, 1, &mut pixel);
+            assert_eq!(pixel, [1.0, 0.0, 0.0, 1.0], "logging must not replace the successful edit");
+            assert_ne!(edited.doc.metadata.xmp, doc.metadata.xmp);
+        }
         assert_eq!((edited.revision, edited.history.past_len()), (revision, history_len));
         assert_eq!(app.session.journal, journal);
 
