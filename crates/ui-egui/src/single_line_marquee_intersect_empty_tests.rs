@@ -42,14 +42,13 @@ fn intersecting_without_a_selection_picks_the_row_or_column() {
 fn a_click_that_leaves_nothing_selected_warns() {
     // The line at 18 (column) or 24 (row) subtracted from itself, and intersected with the line before it.
     for (tool, mode, x, y) in [(Tool::SingleColumnMarquee, 2, 18, 0), (Tool::SingleRowMarquee, 3, 0, 23)] {
+        let (width, height, line) = if tool == Tool::SingleColumnMarquee { (1, 80, "column") } else { (120, 1, "row") };
         for dismissed in [false, true] {
             let mut app = app(tool, mode);
             if dismissed {
                 app.session.edit_prefs(|prefs| prefs.dialogs.insert(LINE_MARQUEE_NO_PIXELS_PREF.into(), json!({"skip": true})));
             }
-            let (width, height, line) = if tool == Tool::SingleColumnMarquee { (1, 80, "column") } else { (120, 1, "row") };
-            let only_line = json!({"x": x, "y": y, "width": width, "height": height, "line": line});
-            app.run("select.rect", only_line.clone()).unwrap();
+            app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height, "line": line})).unwrap();
             let before = app.session.active().unwrap().history.past_len();
             click_line(&mut app);
             let state = app.session.active().unwrap();
@@ -57,13 +56,16 @@ fn a_click_that_leaves_nothing_selected_warns() {
             assert_eq!(state.history.past_len(), before + 1, "{tool:?}: one step");
             let alerts = crate::dialogs::alerts::alerts(&app).len();
             assert_eq!(alerts, usize::from(!dismissed), "{tool:?}, dismissed {dismissed}");
-
-            app.run("select.rect", only_line.clone()).unwrap();
-            let mut subtract = only_line;
-            subtract["mode"] = json!("subtract");
-            assert_eq!(app.run("select.rect", subtract).unwrap()["noPixels"], true);
-            assert_eq!(crate::dialogs::alerts::alerts(&app).len(), alerts, "automation opens no alert");
         }
+
+        // A fresh app, with no prompt open and nothing dismissed, so an alert from `select.rect` could not be
+        // deduplicated or suppressed.
+        let mut app = app(tool, mode);
+        let mut subtract = json!({"x": x, "y": y, "width": width, "height": height, "line": line});
+        app.run("select.rect", subtract.clone()).unwrap();
+        subtract["mode"] = json!("subtract");
+        assert_eq!(app.run("select.rect", subtract).unwrap()["noPixels"], true);
+        assert!(crate::dialogs::alerts::alerts(&app).is_empty(), "{tool:?}: automation opens no alert");
     }
 }
 
