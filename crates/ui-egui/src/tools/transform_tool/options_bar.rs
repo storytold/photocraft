@@ -20,7 +20,7 @@ use photocraft_engine::prefs::Unit;
 use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, warp_refusal, warps_type};
 use super::commit::{apply_box, cancel};
 use super::warp::{change_grid, grid_refusal, set_reset_warp, set_warp};
-use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, escape, json};
+use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
 use crate::option_cells::number;
 use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
 
@@ -44,6 +44,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let t = t.clone();
     let ctx = ui.ctx().clone();
     let popup_picked = t.session.warp().is_some() && bar_popup_closed(ui);
+    let popup_open = !overlay::open_popups(&ctx).is_empty();
     let (x_text, y_text) = ruler_texts(app);
     let units = size_unit_entries();
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
@@ -64,8 +65,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
     // A 32-bit document lists Bicubic greyed; the session opened at Bilinear in its place (#17881).
     let unavailable = depth_unavailable_interpolations(app);
-    let popup_open = !overlay::open_popups(&ctx).is_empty();
-    let (out, bar_focus) = focus::focus_in_run(&ctx, || {
+    let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
             .size_units(&units)
@@ -104,8 +104,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 guide_gear(&mut guides, &mut guide_alert, ui);
             }));
         }
-        bar.show(ui)
-    });
+        focus::focus_in_run(&ctx, || bar.show(ui))
+    };
+    let (out, bar_focus) = out;
     // The framework returns the checkbox through a session edit as well as its settings.
     settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
     if settings != app.ui.tool_options.transform {
@@ -153,7 +154,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     } else if bar_focus.is_some() && !popup_open && crate::window_keys::take_escape(&ctx) {
         // A focused button or closed list has no use for Escape, so it is the session's, as on the canvas (#29240). A
         // text field keeps its own, and an open list or popup closes first.
-        escape(app);
+        super::escape(app);
     }
 }
 
