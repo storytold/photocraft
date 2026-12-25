@@ -413,7 +413,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if !offered {
         return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
     }
-    let subtract = subtract_param(p)?;
+    // Subtract acts on an existing layer's mask only: in a new layer's black mask it would show nothing.
+    let into_active = paints_active(s, kind);
+    let subtract = subtract_param(p)? && into_active;
     let mask_color = mask_color_param(p)?;
     // `"point"` / `"rect"`: the "Choose an object" click (#17619) and drag (#17620), the same
     // behaviour without the UI.
@@ -425,8 +427,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         (None, Some(r)) => return run_on_object(s, kind, subtract, Pick::Rect(r)),
         (None, None) => {}
     }
-    // A new layer's mask is always painted by Add or Subtract; only an existing one takes `color`.
-    let into_active = paints_active(s, kind);
+    // A new layer's mask is always painted white; only an existing one takes `color`.
     let mask_color = mask_color.filter(|_| into_active);
     let (fg, bg) = paint_colors(subtract);
     let paint = mask_color.unwrap_or(fg);
