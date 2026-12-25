@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
 use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
-use crate::brush_preset_cmds::{addressed, occurrence_param, preserve_selection};
+use crate::brush_preset_cmds::{addressed, occurrence_param, preserve_selection, stored_name};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
@@ -1667,8 +1667,9 @@ fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-fn name_param(p: &Value, cmd: &str) -> Result<String> {
-    p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, "missing `name`"))
+/// The `name` param as given, spaces around it included (#28232). A missing or blank one is refused.
+fn name_param<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
+    p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))
 }
 
 /// Replace the preset of that name, or append it at the end of the list.
@@ -1682,7 +1683,7 @@ fn upsert(s: &mut Session, preset: BrushPreset) {
 
 fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.save";
-    let name = name_param(p, cmd)?;
+    let name = name_param(p, cmd)?.to_string();
     let mut brush = match p.get("brush").filter(|v| v.is_object()) {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
@@ -1726,7 +1727,7 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "the selected brush preset has not finished loading"));
     }
     let name = match explicit_name {
-        true => name_param(p, cmd)?,
+        true => stored_name(&s.tools.presets, name_param(p, cmd)?).to_string(),
         false => s.tools.current_preset.clone().ok_or_else(|| bad(cmd, "the current brush was not picked from a preset"))?,
     };
     // Checked before the preset is touched, so a wrong type changes nothing.
@@ -1768,7 +1769,7 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
 /// brush: the UI names it. Selection is by identity, so look-alike duplicates stay distinct.
 fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.setCurrent";
-    let name = name_param(p, cmd)?;
+    let name = stored_name(&s.tools.presets, name_param(p, cmd)?).to_string();
     let i = addressed(s, p, "name", "occurrence", cmd)?;
     // The click's `tools.setBrush` refuses a tip that can't be loaded, so the current preset stays then too. Only the
     // tip counts: the preset's dual tip and texture are not copied.
@@ -1951,7 +1952,7 @@ fn define_from_selection_with_renderer_budget(
     preparation_bytes: u64,
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
-    let name = name_param(p, "brush.defineFromSelection")?;
+    let name = name_param(p, "brush.defineFromSelection")?.trim().to_string();
     let (mut brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
     brush.tip_name = Some(name.clone());
     // Defining a tip adds a preset, even when its name already exists.
