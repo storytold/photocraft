@@ -13,6 +13,7 @@
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use craft::behavior::OwnerClass;
 use craft::behavior::geometry::SnapLine;
 use craft::draw::ui::transform::{
     ApplyBy, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformPhase, TransformReach, TransformSession, TransformSettings,
@@ -26,6 +27,7 @@ use craft::ui::form::Field;
 use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, UnitKind};
+use craft::ui::runtime::overlay::{self, CloseReason, Rank};
 use craft::ui::text::NumberField;
 use egui::{ColorImage, Ui};
 use photocraft_engine::edit_menu_cmds::ContentAwareScalePreview;
@@ -177,6 +179,15 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
     out.apply = shown.apply;
     out.discard = shown.discard;
     out.snapped = shown.snapped;
+    // A menu takes the keys by its first enabled row, and this one has none: the box still gets Escape, which is then
+    // the open menu's (#30941). A panel's flyout is a popup too, with keys of its own.
+    if out.discard
+        && let Some(menu) = overlay::top(ui.ctx())
+        && overlay::entry(ui.ctx(), menu).is_some_and(|entry| entry.rank == Rank::Popup && entry.keys == OwnerClass::Menu)
+    {
+        overlay::request_close(ui.ctx(), menu, CloseReason::Escape);
+        out.discard = false;
+    }
     let words = Env::of(ui).words::<TransformMenuWords>();
     let entries = context_menu(session, &words);
     // Every row is greyed: a pick should not land, and if one did it would still be refused.
@@ -358,6 +369,10 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
 #[cfg(test)]
 #[path = "cas_context_menu_tests.rs"]
 mod cas_context_menu_tests;
+
+#[cfg(test)]
+#[path = "cas_menu_escape_tests.rs"]
+mod cas_menu_escape_tests;
 
 #[cfg(test)]
 mod tests {
