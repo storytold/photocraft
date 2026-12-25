@@ -1259,21 +1259,23 @@ fn reopen_without(app: &mut PhotocraftApp, shown: &RawOpen, settings: &CameraRaw
 ///
 /// A raw's own sidecar goes to the trash with it, as in Camera Raw, also when sidecars are ignored: `IMG.CR2.xmp`, and
 /// `IMG.xmp` unless another raw file of that name is in the folder, whose sidecar it may be. Which those are is looked
-/// up for every raw before anything moves, so a sidecar two marked raws share stays. A sidecar that does not follow
-/// its raw is in a notice. The names moved, the raws kept and the notices.
+/// up for every raw before anything moves, so a sidecar two marked raws share stays. Right before a sidecar follows its
+/// raw it is looked at again: one that is another file, holds something else or may be another photo's now stays. A
+/// sidecar that does not follow its raw is in a notice. The names moved, the raws kept and the notices.
 fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>, Vec<String>) {
     let (mut moved, mut kept, mut errors) = (Vec::new(), Vec::new(), Vec::new());
     let automation = app.automation_input || app.session.authorize.is_some();
-    let own: Vec<Result<Vec<String>, String>> =
+    // Not while an interrupted sidecar write is unresolved. Before the sidecars are looked at: it can put one back.
+    let settled: Vec<Result<(), String>> =
+        raws.iter().map(|raw| raw.path.as_deref().filter(|_| !automation).map_or(Ok(()), |path| super::sidecar::settle(app, path))).collect();
+    let own: Vec<Result<Vec<super::sidecar::OwnSidecar>, String>> =
         raws.iter().map(|raw| raw.path.as_deref().filter(|_| !automation).map_or(Ok(Vec::new()), super::sidecar::own_sidecars)).collect();
-    for (raw, own) in raws.iter().zip(own) {
+    for ((raw, own), settled) in raws.iter().zip(own).zip(settled) {
         if automation {
             log::info!("{}: not moved to the trash for an automation request", raw.name);
             kept.push(raw.clone());
             continue;
         }
-        // Not while an interrupted sidecar write is unresolved.
-        let settled = raw.path.as_deref().map_or(Ok(()), |path| super::sidecar::settle(app, path));
         let again = |other: Option<&str>| raw.path.as_deref().zip(other).is_some_and(|(path, other)| may_be_file(path, raw.file.as_ref(), other));
         // The same file opened again waits in RAW Develop under another document: it goes when that review says so.
         let reopened =
@@ -1303,10 +1305,9 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
             Ok(()) => {
                 moved.push(raw.name.clone());
                 for sidecar in own.unwrap_or_default() {
-                    let Some(trash) = app.services.trash.as_mut() else { break };
-                    let gone = if super::sidecar::is_plain_file(&sidecar) { trash(&sidecar) } else { Err(tl!("it is not a plain file").to_string()) };
-                    if let Err(error) = gone {
-                        let file = crate::file_open::display_name(&sidecar);
+                    let Some((path, trash)) = raw.path.as_deref().zip(app.services.trash.as_mut()) else { break };
+                    if let Err(error) = super::sidecar::follows(path, &sidecar).and_then(|()| trash(&sidecar.path)) {
+                        let file = crate::file_open::display_name(&sidecar.path);
                         let template = tl!("Moved {name} to the trash, but its sidecar {file} stayed ({error})");
                         let message = crate::i18n::fmt(template, &[("name", &raw.name), ("file", &file), ("error", &error)]);
                         crate::notices::error(app, message.clone());
@@ -1325,32 +1326,43 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
     (moved, kept, errors)
 }
 
-/// Whether the file at `raw`'s path is no longer the one it was opened from. One that could not be identified then is
-/// not known to be another.
+/// Whether the file at `raw`'s path is no longer the one it was opened from, or no longer holds what it held then. One
+/// that could not be identified then is not known to be another. Asked right before the move, which goes by the path:
+/// a file put there after this check would be moved.
 fn file_replaced(raw: &RawOpen) -> bool {
-    raw.file.is_some() && raw.path.as_deref().is_some_and(|path| super::sidecar::file_mark(path) != raw.file)
+    raw.file.is_some() && raw.path.as_deref().is_some_and(|path| super::sidecar::file_mark(path) != raw.file || another_file_there(raw))
 }
 
-/// Whether settings saved beside `raw`'s path would be written beside another photograph than the one it opened, marked
+/// Whether settings saved beside `raw`'s path could be written beside another photograph than the one it opened, marked
 /// for deletion or not. A link counts as the file it leads to. A file that got a second name or other permissions since
-/// is not moved to the trash unchecked, but it is still the photo its settings belong to while it holds the same. So is,
-/// for a photo not marked, a file that is not there now. Where it is not known which file was opened, the one there is
-/// not taken for it.
+/// is not moved to the trash unchecked, but it is still the photo its settings belong to while it holds the same. Only
+/// a file that is known to be that photo is taken for it: not one that can't be read, not a missing one, and none where
+/// it is not known which file was opened.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn another_file_there(raw: &RawOpen) -> bool {
     let Some(path) = raw.path.as_deref().map(std::path::Path::new) else { return false };
     let there = match raw.file.clone().zip(raw.content) {
         Some((identity, content)) => photocraft_io::OpenedFile { identity, content }.is_at(path),
-        None => std::fs::metadata(path).map(|_| false),
+        None => Ok(false),
     };
-    match there {
-        Ok(same) => !same,
-        Err(error) => raw.trash || error.kind() != std::io::ErrorKind::NotFound,
-    }
+    !there.unwrap_or(false)
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(super) fn another_file_there(_: &RawOpen) -> bool {
+    false
+}
+
+/// [`another_file_there`] by the file's identity alone, for right before a write that it was just asked for: a file put
+/// there since is told without reading it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn another_identity_there(raw: &RawOpen) -> bool {
+    let Some((path, opened)) = raw.path.as_deref().map(std::path::Path::new).zip(raw.file.as_ref()) else { return raw.path.is_some() };
+    !photocraft_io::FileIdentity::of_path(path).is_ok_and(|now| now == *opened || opened.only_change_time_differs(&now))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn another_identity_there(_: &RawOpen) -> bool {
     false
 }
 

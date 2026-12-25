@@ -1204,12 +1204,13 @@ pub(crate) fn after_open(
         crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
         notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
     } else {
-        app.session.take_opened_file(document);
         notices::io_warnings(app, &opened, warnings);
         // A raw that opened without the dialog is developed by its sidecar / Camera Raw Defaults.
         if let Some(index) = app.session.active_index() {
             crate::camera_raw_ui::opened_without_dialog(app, index, name, path, warnings);
         }
+        // Not kept for a document it was not asked for.
+        app.session.take_opened_file(document);
     }
     // Script events bound to "Open Document".
     photocraft_engine::automate_cmds::document_opened(&mut app.session);

@@ -191,10 +191,12 @@ fn open_joined(name: &str, path: &str, joined: Option<&FileMark>) -> Result<std:
 }
 
 /// The bytes of the file that joined the dialog under `name` at `path`, as `joined` identifies it: read from one
-/// handle that is that file before the read and still unchanged after it.
+/// handle that is that file before the read and still unchanged after it. They are what the open read (`content`): not
+/// every system tells a rewrite with the modification time put back.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn read_joined(name: &str, path: &str, joined: Option<&FileMark>) -> Result<Vec<u8>, String> {
-    read_as(name, path, &open_joined(name, path, joined)?, joined)
+pub(super) fn read_joined(name: &str, path: &str, joined: Option<&FileMark>, content: Option<photocraft_io::ContentDigest>) -> Result<Vec<u8>, String> {
+    let bytes = read_as(name, path, &open_joined(name, path, joined)?, joined)?;
+    if content == Some(photocraft_io::content_digest(&bytes)) { Ok(bytes) } else { Err(changed(name)) }
 }
 
 /// The bytes of `file`, unless it was rewritten while it was read and is no longer `mark`: what was read may then be
@@ -222,7 +224,7 @@ fn read_returned(
         let bytes = read_as(name, path, &file, Some(&now))?;
         return if content == Some(photocraft_io::content_digest(&bytes)) { Ok((bytes, Some(now))) } else { Err(changed(name)) };
     }
-    Ok((read_joined(name, path, joined)?, None))
+    Ok((read_joined(name, path, joined, content)?, None))
 }
 
 /// Refuses a raw whose file at `path` is no longer the one that joined the dialog (another file there, or the same one

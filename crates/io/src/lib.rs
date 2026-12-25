@@ -332,14 +332,24 @@ impl OpenedFile {
         (now == content).then_some(Self { identity, content })
     }
 
-    /// Whether the file `path` leads to now is this one with the same content. A change of its change time alone (Unix:
-    /// a second name, other permissions, or a rewrite with the modification time put back) is settled by reading it.
+    /// The file `path` leads to now and what it holds; `None` when that is not a regular file, can't be read or changes
+    /// while it is read.
+    pub fn at(path: &std::path::Path) -> Option<Self> {
+        let (identity, content) = Self::digest(path).ok()??;
+        Some(Self { identity, content })
+    }
+
+    /// Whether the file `path` leads to now is this one with the same content. Where its identity can't tell, the file is
+    /// read: after a change of its change time alone (Unix: a second name, other permissions, or a rewrite with the
+    /// modification time put back), and always on systems whose identity has no change time (Windows), where such a
+    /// rewrite leaves it as it was. The answer is for this moment: the file can change right after.
     pub fn is_at(&self, path: &std::path::Path) -> std::io::Result<bool> {
         let now = FileIdentity::of_path(path)?;
-        if now == self.identity {
+        if now == self.identity && cfg!(unix) {
             return Ok(true);
         }
-        Ok(self.identity.only_change_time_differs(&now) && Self::digest(path)?.is_some_and(|(read, content)| read == now && content == self.content))
+        let may_be = now == self.identity || self.identity.only_change_time_differs(&now);
+        Ok(may_be && Self::digest(path)?.is_some_and(|(read, content)| read == now && content == self.content))
     }
 
     /// The identity and content of the file `path` leads to, both from one handle; `None` when it changes meanwhile.
@@ -1041,11 +1051,11 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
-    import_verified_file(name, path, expected, None, opts, ctl, identity_out, &mut None)
+    import_verified_file(name, path, expected, None, opts, ctl, identity_out, None)
 }
 
-/// [`import_file_for_open_verified`] that also gives the digest of the bytes a raw was developed from, when
-/// [`ImportOptions::keep_raw`] asks for what its dialog needs.
+/// [`import_file_for_open_verified`] that also gives the digest of the bytes a raw was developed from, when `digest_out`
+/// is given.
 #[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)]
 pub fn import_file_for_open_digested(
@@ -1055,7 +1065,7 @@ pub fn import_file_for_open_digested(
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
-    digest_out: &mut Option<ContentDigest>,
+    digest_out: Option<&mut Option<ContentDigest>>,
 ) -> Result<(ImportResult, bool), IoError> {
     import_verified_file(name, path, expected, None, opts, ctl, identity_out, digest_out)
 }
@@ -1074,7 +1084,7 @@ pub fn import_claimed_native_document(
     if claim.windows_file_id.is_none() {
         return Err(IoError::SourceChanged);
     }
-    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None, &mut None)
+    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None, None)
 }
 
 #[cfg(any(unix, windows))]
@@ -1087,7 +1097,7 @@ fn import_verified_file(
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
-    raw_digest: &mut Option<ContentDigest>,
+    raw_digest: Option<&mut Option<ContentDigest>>,
 ) -> Result<(ImportResult, bool), IoError> {
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -1140,7 +1150,7 @@ fn import_verified_file(
             Some(result) => Ok((result, false)),
             None => {
                 let bytes = photocraft_format::read::read_all(&mut file, craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
-                if opts.keep_raw && raw::is_raw(&bytes) {
+                if let Some(raw_digest) = raw_digest.filter(|_| raw::is_raw(&bytes)) {
                     *raw_digest = Some(*blake3::hash(&bytes).as_bytes());
                 }
                 import_for_open_with(name, &bytes, opts, ctl)
@@ -1829,6 +1839,27 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
 mod tests {
     use super::{ImportOptions, ImportPreflight, import, import_for_open, import_preflight, is_psd_input, is_svg_input};
     use craft_psd::{Compression, Version, testgen};
+
+    /// The same file with other bytes of the same length and its modification time put back is not the one that was read;
+    /// one that only got its bytes again is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_rewritten_in_place_is_told_by_its_content() {
+        let path = std::env::temp_dir().join(format!("photocraft-opened-file-{}", std::process::id()));
+        std::fs::write(&path, b"the photograph").unwrap();
+        let opened = super::OpenedFile::holding(&path, b"the photograph").unwrap();
+        assert!(opened.is_at(&path).unwrap());
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        for (bytes, same) in [(b"another photo!", false), (b"the photograph", true)] {
+            // Change times are kept in steps of some milliseconds.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+            assert_eq!(opened.is_at(&path).unwrap(), same);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(opened.is_at(&path).is_err());
+    }
 
     /// The callers that fit several imports into one budget choose their option from this
     /// classification, so it has to follow the same dispatch as [`super::import`].

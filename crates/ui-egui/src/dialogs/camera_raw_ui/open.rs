@@ -337,7 +337,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
     super::resident::as_released(app, raw)?;
     // The develop reads it from a handle that is still that file, wherever it runs.
     #[cfg(not(target_arch = "wasm32"))]
-    let joined = released.then(|| raw.file.clone());
+    let joined = released.then(|| (raw.file.clone(), raw.content));
     let Some(source) = source.filter(|_| tuning != as_opened || released) else {
         let defaults = app.session.prefs().raw_defaults.clone();
         return finish_open_raw(app, index, params.clone(), None, raw, &defaults);
@@ -351,7 +351,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
             #[cfg(not(target_arch = "wasm32"))]
             photocraft_engine::jobs::OpenSource::Path(p) => {
                 let read = match &joined {
-                    Some(joined) => super::resident::read_joined(&name, &p, joined.as_ref()),
+                    Some((joined, content)) => super::resident::read_joined(&name, &p, joined.as_ref(), *content),
                     None => read_raw_file(&p).map_err(|e| format!("{p}: {e}")),
                 };
                 std::sync::Arc::new(read.map_err(photocraft_engine::EngineError::Other)?)
@@ -556,7 +556,8 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         return;
     }
     let Some(document) = app.session.documents().get(index).map(|st| st.doc.id) else { return };
-    super::filmstrip::tell_of_mark(app, document, name, path, None);
+    let (file, content) = app.session.take_opened_file(document).map(|opened| (opened.identity, opened.content)).unzip();
+    super::filmstrip::tell_of_mark(app, document, name, path, file.as_ref());
     let method = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| app.session.prefs().raw_defaults.demosaic.method());
     let mut raw = RawOpen {
         document,
@@ -574,8 +575,8 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         sidecar_seen: None,
         sidecar_unread: None,
         unconfirmed: None,
-        file: None,
-        content: None,
+        file,
+        content,
         trash: false,
         original_from_sidecar: false,
     };

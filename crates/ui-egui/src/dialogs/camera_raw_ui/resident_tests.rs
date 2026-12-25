@@ -480,7 +480,8 @@ fn a_raw_the_system_could_not_identify_keeps_its_develop() {
 
 #[test]
 fn a_raw_is_read_again_only_from_the_file_that_joined() {
-    use super::resident::read_joined;
+    let content = Some(photocraft_io::content_digest(b"the photograph that joined"));
+    let read_joined = |name: &str, path: &str, joined: Option<&super::sidecar::FileMark>| super::resident::read_joined(name, path, joined, content);
     let folder = Folder::new("read-joined");
     let path = folder.write("IMG_0000.nef", b"the photograph that joined");
     let joined = super::sidecar::file_mark(&path);
@@ -499,6 +500,15 @@ fn a_raw_is_read_again_only_from_the_file_that_joined() {
     std::fs::File::options().write(true).open(&other).unwrap().set_modified(modified).unwrap();
     std::fs::rename(&other, &path).unwrap();
     let refused = read_joined("IMG_0000.nef", &path, joined.as_ref()).unwrap_err();
+    assert!(refused.contains("changed"), "{refused}");
+    // Other bytes of the same length with the modification time put back: Windows does not tell that rewrite.
+    let path = folder.write("IMG_0001.nef", b"the photograph that joined");
+    let joined = super::sidecar::file_mark(&path);
+    assert!(read_joined("IMG_0001.nef", &path, joined.as_ref()).is_ok());
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, b"another photograph as long").unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+    let refused = read_joined("IMG_0001.nef", &path, joined.as_ref()).unwrap_err();
     assert!(refused.contains("changed"), "{refused}");
 }
 
@@ -760,6 +770,6 @@ fn only_a_plain_file_is_opened_as_the_one_that_joined() {
     let joined = super::sidecar::file_mark(&path);
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
-    let refused = super::resident::read_joined("IMG_0000.nef", &path, joined.as_ref()).unwrap_err();
+    let refused = super::resident::read_joined("IMG_0000.nef", &path, joined.as_ref(), None).unwrap_err();
     assert!(refused.contains("changed"), "{refused}");
 }
