@@ -197,12 +197,16 @@ fn last_used(slots: &[ToolSlot<Tool>], extras: &ToolSlot<Tool>, group_tools: &[T
 /// only while the toolbar's Show flags ask for it (#14622). The dock column's width in steps goes
 /// up to this many content columns.
 pub(crate) fn cells(app: &PhotocraftApp) -> usize {
-    visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + usize::from(app.session.prefs().toolbar.show_more)
+    visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + usize::from(shown(app).0)
 }
 
 /// The toolbar's five Show flags (#14622, #25470): its "…" slot, then the footer's colour chips, Quick Mask
-/// button, Screen Mode button and "Add or generate images" button.
-fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool, bool) {
+/// button, Screen Mode button and "Add or generate images" button. While Customize Toolbar is open its Show row
+/// decides them (#28257), else the stored preferences.
+pub(super) fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool, bool) {
+    if let Some(live) = crate::prefs_ui::customize_toolbar_live_show(app) {
+        return live.into();
+    }
     let toolbar = &app.session.prefs().toolbar;
     (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images)
 }
@@ -382,8 +386,7 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter, measurin
 }
 
 /// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, and the Add or generate images
-/// button (#16880), each drawn only while its Show flag is on (#14622, #25470). The flags live in the preferences, whose
-/// revision the footer's version holds.
+/// button (#16880), each drawn only while its Show flag is on (#14622, #25470). The footer's version holds the flags.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measuring: bool) {
     let (_, show_colors, show_quick_mask, show_screen_mode, show_add_images) = shown(app);
     // The Add or generate images flyout's open flag is kept under an id of the footer, not of the button, so a footer
@@ -436,7 +439,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
 }
 
 /// What the rail's measured height depends on: the width and room it is laid out in, the slots (the same `Arc` while
-/// the preferences are the same), where its flyouts open, and the scale, direction and resolved
+/// the preferences are the same), the Show flags, where its flyouts open, and the scale, direction and resolved
 /// tokens (theme, density, text size) it is drawn with. The current and remembered tools change which icon a button
 /// shows, not its size, and the footer's buttons keep their sizes whatever they show.
 #[derive(Clone)]
@@ -444,6 +447,8 @@ struct MeasureKey {
     width: u32,
     room: [u32; 2],
     slots: super::tool_commands::RailSlots,
+    /// The Show flags, which the open Customize Toolbar dialog changes without a new `slots` (#28257).
+    shown: (bool, bool, bool, bool, bool),
     opens: Side,
     pixels_per_point: u32,
     rtl: bool,
@@ -452,7 +457,8 @@ struct MeasureKey {
 
 impl PartialEq for MeasureKey {
     fn eq(&self, other: &Self) -> bool {
-        (self.width, self.room, self.opens, self.pixels_per_point, self.rtl) == (other.width, other.room, other.opens, other.pixels_per_point, other.rtl)
+        (self.width, self.room, self.shown, self.opens, self.pixels_per_point, self.rtl)
+            == (other.width, other.room, other.shown, other.opens, other.pixels_per_point, other.rtl)
             && std::sync::Arc::ptr_eq(&self.slots, &other.slots)
             && std::sync::Arc::ptr_eq(&self.tokens, &other.tokens)
     }
@@ -484,6 +490,7 @@ fn measure_key(app: &PhotocraftApp, ui: &egui::Ui, width: f32) -> MeasureKey {
         width: width.to_bits(),
         room: [room.x.to_bits(), room.y.to_bits()],
         slots: app.toolbar_slots.get(&app.session.prefs),
+        shown: shown(app),
         opens: FLYOUTS_OPEN,
         pixels_per_point: ui.ctx().pixels_per_point().to_bits(),
         rtl: env.direction.is_rtl(),
