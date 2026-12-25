@@ -1,5 +1,5 @@
 //! Dodge in a 32-bit document tones the linear values it holds, with the reference's curve
-//! (#12687); 8- and 16-bit documents keep their results.
+//! for each range (#12687, #33513); 8- and 16-bit documents keep their results.
 
 use crate::Session;
 use photocraft_color::convert::linear_to_srgb;
@@ -159,7 +159,7 @@ fn dodge_keeps_light_above_white_with_every_setting_in_32_bit() {
         let mut s = patches(32);
         above_white(&mut s);
         let c = dodge_each(&mut s, extra.clone())[0];
-        assert!(c[0] >= 4.0 && c[1] >= 1.5, "Dodge with {extra} clipped light above white: {c:?}");
+        assert_eq!([c[0], c[1]], [4.0, 1.5], "Dodge with {extra} moved light above white: {c:?}");
     }
     let mut s = crate::session();
     s.execute("file.new", json!({"width": SIDE, "height": SIDE, "depth": 32, "mode": "gray"})).unwrap();

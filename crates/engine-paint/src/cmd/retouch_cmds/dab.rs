@@ -366,8 +366,8 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
 /// - Midtones: [`linear_midtones`];
 /// - Highlights: `v·(1 + e/2·(1 − exp(−13·v^3.3)))`, which stops at white.
 ///
-/// Black and white stay put, values outside 0..1 (light above white) are kept as they are, and tones
-/// stay in order at every exposure.
+/// Other exposures scale these fits linearly and were not measured. Black and white stay put, values
+/// outside 0..1 (light above white) are kept as they are, and tones stay in order at every exposure.
 #[inline]
 fn linear_dodge(v: f32, e: f32, range: ToneRange) -> f32 {
     if !(v > 0.0 && v < 1.0) {
@@ -403,7 +403,8 @@ fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool) -> Tone
     }
 }
 
-/// Dodge or Burn of a 32-bit colour with the curve the other bit depths use, except that light above
+/// Burn of a 32-bit colour, or Dodge outside RGB (there it is [`linear_dodge`]), with the curve the
+/// other bit depths use, except that light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
 /// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't
 /// positive (a negative channel outweighs it) can't be scaled by luma, so it takes the per-channel
@@ -617,8 +618,9 @@ impl DabTool {
                 tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_midtones(v, burn)))
             }
             // A 32-bit RGB document holds linear values, which the reference's Dodge tones with its own
-            // curves, whatever Protect Tones says (#12687, #33513). 32-bit Grayscale wasn't measured
-            // and keeps the gamma curve.
+            // curves, whatever Protect Tones says (#12687, #33513). A stroke on some of the colour
+            // channels or swapped to with ⌥ wasn't measured and takes them too; 32-bit Grayscale
+            // wasn't either and keeps the gamma curve.
             Self::Tone { burn: false, range, exposure, .. } if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb => {
                 tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| linear_dodge(v, exposure, range)))
             }
