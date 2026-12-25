@@ -356,8 +356,8 @@ fn channels<const N: usize>(v: &Value) -> Option<[u8; N]> {
 }
 
 /// The Color Sampler points (#1046) as the panel shows them: each with its position in the current ruler
-/// unit and the same RGB/CMYK readout as the pointer (one composite pixel each). A point with no colour
-/// to read is left out.
+/// unit and its RGB/CMYK readout over the Sample Size box. A point whose box is fully transparent
+/// keeps its number and position and has no colour values (#33282).
 pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Label; 2])> {
     if app.ui.analysis.hide_color_samplers {
         return Vec::new();
@@ -368,16 +368,20 @@ pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Lab
     let units = &app.session.prefs().units_and_rulers;
     readouts
         .iter()
-        .filter_map(|s| {
+        .map(|s| {
             let at = s["position"]
                 .as_array()
                 .map_or((0.0, 0.0), |a| (a.first().and_then(Value::as_f64).unwrap_or(0.0), a.get(1).and_then(Value::as_f64).unwrap_or(0.0)));
-            let (rgb, cmyk) = (channels::<3>(&s["rgb"])?, channels::<4>(&s["cmyk"])?);
             let number = usize::try_from(s["number"].as_i64().unwrap_or(0)).unwrap_or(0);
             // The point sits on its pixel's centre (#11725); the row names the pixel, as the pointer row does.
             let (x, y) = (at.0.floor(), at.1.floor());
             let labels = [position_readout(units, x, dpi, f64::from(size.width)), position_readout(units, y, dpi, f64::from(size.height))];
-            Some((SamplerReadout::from_values(number, [x as i64, y as i64], rgb, cmyk), labels))
+            let pixel = [x as i64, y as i64];
+            let readout = match (channels::<3>(&s["rgb"]), channels::<4>(&s["cmyk"])) {
+                (Some(rgb), Some(cmyk)) => SamplerReadout::from_values(number, pixel, rgb, cmyk),
+                _ => SamplerReadout::transparent(number, pixel),
+            };
+            (readout, labels)
         })
         .collect()
 }
@@ -612,9 +616,12 @@ fn show_quick_mask_info(
             Divider::horizontal().show(ui);
             Text::new(Label::from(format!("#{}", readout.number))).show(ui);
             let place = [vec![(name(&words.x), Some(position[0].clone()))], vec![(name(&words.pos_y), Some(position[1].clone()))]];
+            info_block(ui, &place);
+            if readout.transparent {
+                continue;
+            }
             let rgb = rgb_names.iter().zip(readout.rgb).map(|(name, value)| (name.clone(), info_number(Some(value)))).collect();
             let cmyk = cmyk_names.iter().zip(readout.cmyk).map(|(name, value)| (name.clone(), info_percent(Some(value)))).collect();
-            info_block(ui, &place);
             info_block(ui, &[rgb, cmyk]);
         }
     });
@@ -934,6 +941,24 @@ mod gradient_info_drag_readout_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #33282: a sampler on a transparent pixel keeps its row, without a colour, until something
+    /// is painted there.
+    #[test]
+    fn a_sampler_on_a_transparent_pixel_keeps_its_row_without_a_colour() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+        app.run("view.colorSamplers.add", json!({"x": 4, "y": 5})).unwrap();
+        let row = |app: &mut PhotocraftApp| {
+            let rows = sampler_rows(app);
+            let [(readout, _)] = rows.as_slice() else { panic!("one row") };
+            *readout
+        };
+        assert_eq!(row(&mut app), SamplerReadout::transparent(1, [4, 5]));
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        let black = row(&mut app);
+        assert!(!black.transparent && black.rgb == [0; 3], "{black:?}");
+    }
 
     /// Composited once per revision: repeated frames share the readouts; adding a sampler or an
     /// edit recomputes them (#4528).

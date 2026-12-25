@@ -4,8 +4,8 @@
 //! Points are per-document view state ([`crate::DocState::color_samplers`]): they belong to their
 //! document and are discarded when it closes. Placing, moving and removing them records a
 //! pixel-neutral History step. Each
-//! point reads one composite pixel (no averaging); its values match the Info panel's pointer
-//! readout (RGB 0–255 and colour-managed CMYK percentages, as in the Color Picker).
+//! point reads the composite over the Sample Size box around it, as RGB 0–255 and colour-managed
+//! CMYK percentages (as in the Color Picker), or no colour where that box is fully transparent.
 
 use craft_cms::convert::CmykConverter;
 use photocraft_doc::Document;
@@ -64,18 +64,25 @@ pub fn device_cmyk_in(converter: &CmykConverter, rgb: [f32; 3]) -> [i32; 4] {
 /// the `size` × `size` box of document pixels centred on it (#11732: the Sample Size the Color
 /// Sampler shares with the Eyedropper; 1 is Point Sample). The box is in document pixels, so the
 /// zoom never changes it. Bitmap and Multichannel documents were not measured, so they keep the
-/// Point Sample reading at every size.
-pub fn readout(doc: &Document, pos: [f64; 2], size: u32) -> ([i32; 3], [i32; 4]) {
+/// Point Sample reading at every size. `None` when every pixel of the box is fully transparent:
+/// there is no colour to read, as opposed to black (#33282).
+pub fn readout(doc: &Document, pos: [f64; 2], size: u32) -> Option<([i32; 3], [i32; 4])> {
     readout_in(doc, pos, size, None)
 }
 
-fn readout_in(doc: &Document, pos: [f64; 2], size: u32, working: Option<&CmykConverter>) -> ([i32; 3], [i32; 4]) {
-    use crate::sample_cmds::{SampleLayers, sample_cmyk_at, sample_color};
+fn readout_in(doc: &Document, pos: [f64; 2], size: u32, working: Option<&CmykConverter>) -> Option<([i32; 3], [i32; 4])> {
+    use crate::sample_cmds::{SampleLayers, average_over, sample_cmyk_at, sample_color, sample_rect};
     use photocraft_color::ColorMode;
 
     let size = if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Multichannel) { 1 } else { size };
 
-    let rgba = sample_color(doc, None, pos[0], pos[1], size, SampleLayers::All);
+    // An average's own alpha is rounded to the document's depth, so a few opaque pixels in a large
+    // box can round to 0: `average_over` tests the box before that rounding.
+    let rgba = if size == 1 {
+        Some(sample_color(doc, None, pos[0], pos[1], size, SampleLayers::All)).filter(|c| c[3] > 0.0)
+    } else {
+        average_over(doc, None, SampleLayers::All, sample_rect(pos[0], pos[1], size, doc.bounds())?, |_, _| 1.0)
+    }?;
 
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
 
@@ -91,16 +98,17 @@ fn readout_in(doc: &Document, pos: [f64; 2], size: u32, working: Option<&CmykCon
         photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || device_cmyk(rgba[0], rgba[1], rgba[2]))
     };
 
-    ([q(rgba[0]), q(rgba[1]), q(rgba[2])], cmyk)
+    Some(([q(rgba[0]), q(rgba[1]), q(rgba[2])], cmyk))
 }
 
-/// One point as the list command reports it, read with Sample Size `size`.
+/// One point as the list command reports it, read with Sample Size `size`. `rgb` and `cmyk` are
+/// null over full transparency.
 pub fn point_json(doc: &Document, index: usize, pos: [f64; 2], size: u32) -> Value {
     point_json_in(doc, index, pos, size, None)
 }
 
 fn point_json_in(doc: &Document, index: usize, pos: [f64; 2], size: u32, working: Option<&CmykConverter>) -> Value {
-    let (rgb, cmyk) = readout_in(doc, pos, size, working);
+    let (rgb, cmyk) = readout_in(doc, pos, size, working).unzip();
     json!({"index": index, "number": index + 1, "position": [pos[0], pos[1]], "rgb": rgb, "cmyk": cmyk})
 }
 
@@ -220,7 +228,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Add Color Sampler",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":f64,"y":f64,"size":1|3|5|11|31|51|101|"point"=1 (the Sample Size the readout averages over, in document pixels)} → the new point {index, number, position, rgb, cmyk}; errors at the 10-point limit or off the canvas"##,
+            params: r##"{"x":f64,"y":f64,"size":1|3|5|11|31|51|101|"point"=1 (the Sample Size the readout averages over, in document pixels)} → the new point {index, number, position, rgb, cmyk} (rgb and cmyk are null where the sampled pixels are fully transparent); errors at the 10-point limit or off the canvas"##,
             enabled: has_doc,
             run: add,
             journal: false,
@@ -230,7 +238,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Move Color Sampler",
             menu: &[],
             shortcut: None,
-            params: r##"{"index":n,"x":f64,"y":f64,"size":1|3|5|11|31|51|101|"point"=1}"##,
+            params: r##"{"index":n,"x":f64,"y":f64,"size":1|3|5|11|31|51|101|"point"=1} → {index, point: as `view.colorSamplers.add` gives it}"##,
             enabled: has_doc,
             run: move_point,
             journal: false,
@@ -260,7 +268,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Color Samplers",
             menu: &[],
             shortcut: None,
-            params: r##"{"size":1|3|5|11|31|51|101|"point"=1 (Sample Size: each readout is the size × size average of document pixels around the point)} → {max, size, samplers:[{index, number, position, rgb, cmyk}]}"##,
+            params: r##"{"size":1|3|5|11|31|51|101|"point"=1 (Sample Size: each readout is the size × size average of document pixels around the point)} → {max, size, samplers:[{index, number, position, rgb, cmyk}]}; rgb and cmyk are null where the sampled pixels are fully transparent"##,
             enabled: has_doc,
             run: list,
             journal: false,
@@ -282,3 +290,6 @@ mod non_rgb_converter_tests;
 
 #[cfg(test)]
 mod history_tests;
+
+#[cfg(test)]
+mod transparent_pixel_tests;
