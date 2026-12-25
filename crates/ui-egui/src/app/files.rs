@@ -571,6 +571,10 @@ impl PhotocraftApp {
         // The file holds the path being drawn too, also where its own file is asked whether it can (#33131). An export
         // is no save and leaves the drawing alone.
         if id != crate::export_dialog::COMMAND {
+            // A Save with no file of its own is refused whatever the document holds: before the drawing goes in.
+            if id == "file.save" && self.session.active().is_some_and(|st| st.path.is_none()) {
+                return Err(REPLAY_SAVE_OWN_FILE.into());
+            }
             crate::vector_ui::save_draft(self)?;
         }
         if id == "file.save" {
@@ -589,9 +593,7 @@ impl PhotocraftApp {
                         photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available)
                     })
             };
-            let path = st.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p) || flat_own(p)).ok_or(
-                "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer and the file held only that image",
-            )?;
+            let path = st.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p) || flat_own(p)).ok_or(REPLAY_SAVE_OWN_FILE)?;
             return self.save_in_place(path, choices);
         }
         if id == crate::export_dialog::COMMAND {
@@ -1041,17 +1043,23 @@ impl PhotocraftApp {
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
         crate::type_tool::commit_before_reading(self);
+        let needs_path = || {
+            EngineError::Automation {
+            code: AutomationErrorCode::InvalidParameters,
+            message: "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)".into(),
+        }
+        };
+        // A document with no file of its own has nowhere to be written back to, whatever it holds: refuse
+        // before the path being drawn goes into it (#33131).
+        if path.is_none() && self.session.active().is_some_and(|state| state.path.is_none()) {
+            return Err(needs_path());
+        }
         // And the path being drawn, before asking whether its own file can hold the document (#33131).
         crate::vector_ui::save_draft(self).map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
-            path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or_else(|| {
-                EngineError::Automation {
-                    code: AutomationErrorCode::InvalidParameters,
-                    message: "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)".into(),
-                }
-            })?
+            path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or_else(needs_path)?
         };
         let state = self.session.active().ok_or_else(no_document)?;
         self.check_mockup_export(&state.doc, &target, true)
@@ -1097,6 +1105,9 @@ impl PhotocraftApp {
         Ok(reply(&target, &warnings))
     }
 }
+
+/// Why a replayed File › Save has no file to write back to.
+const REPLAY_SAVE_OWN_FILE: &str = "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer and the file held only that image";
 
 /// The name a new document starts with.
 const UNTITLED: &str = "Untitled-1";

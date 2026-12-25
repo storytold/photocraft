@@ -142,6 +142,49 @@ fn a_refused_path_stops_the_save_and_stays_with_the_pen() {
     assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3));
 }
 
+/// A save with no `path` of a document with no file is refused whatever the document holds: the drawing stays the Pen's.
+#[test]
+fn a_save_without_a_path_or_a_file_leaves_the_drawing_alone() {
+    for mode in [craft::draw::ui::VectorMode::Path, craft::draw::ui::VectorMode::Shape] {
+        let (mut app, file) = app(mode);
+        three_anchors(&mut app);
+        let (steps, layers) = (app.session.active().unwrap().history.past_len(), app.session.active().unwrap().doc.layers.len());
+        assert!(app.save_automation(None).is_err());
+        let st = app.session.active().unwrap();
+        assert_eq!((st.history.past_len(), st.doc.layers.len()), (steps, layers));
+        assert!(file.borrow().is_empty());
+        assert_eq!(app.ui.pen.as_ref().map(|p| (p.draft.knots.len(), p.saved)), Some((3, false)));
+    }
+}
+
+/// A draft another document's tab has open is not committed or cancelled by a save that refocused its own document.
+#[test]
+fn a_save_leaves_the_drawing_of_another_document_alone() {
+    let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
+    three_anchors(&mut app);
+    let drawn = app.session.active().unwrap().doc.id;
+    app.session.execute("file.new", json!({"width": 80, "height": 60})).unwrap();
+    assert_ne!(app.session.active().unwrap().doc.id, drawn);
+    let steps: Vec<usize> = app.session.documents().iter().map(|st| st.history.past_len()).collect();
+    crate::vector_ui::save_draft(&mut app).unwrap();
+    assert_eq!(app.ui.pen.as_ref().map(|p| (p.draft.knots.len(), p.saved)), Some((3, false)));
+    assert_eq!(app.session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>(), steps);
+}
+
+/// Anchors a live Work Path refused are in the draft only: the save stops with the refusal rather than write without them.
+#[test]
+fn a_refused_live_anchor_stops_the_save() {
+    let (mut app, file) = app(craft::draw::ui::VectorMode::Path);
+    app.ui.tool = Tool::Pen;
+    three_anchors(&mut app);
+    assert!(app.ui.pen.as_ref().is_some_and(|p| p.live_path), "the Pen draws the Work Path live");
+    app.ui.pen.as_mut().unwrap().draft.knots[1].anchor.x = 1e40;
+    let steps = app.session.active().unwrap().history.past_len();
+    assert!(app.save_automation(Some("x.psd".into())).is_err());
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+    assert!(file.borrow().is_empty());
+}
+
 /// In Shape mode the drawn path is a shape layer in the file, and closing it later changes that layer.
 #[test]
 fn a_shape_being_drawn_stays_one_layer_across_a_save() {

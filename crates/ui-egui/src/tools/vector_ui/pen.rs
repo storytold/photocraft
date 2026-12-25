@@ -501,20 +501,29 @@ pub(super) fn in_document(app: &PhotocraftApp, pen: &PenPath) -> bool {
 }
 
 /// Before a save: the path being drawn goes into the document as finishing it would put it there, one History step, so
-/// the file has it, and the Pen carries on drawing it from there (#33131). A live draft is in the document already
-/// (an anchor it refused was reported then), one anchor is no path yet, and a refused draft whose document moved on waits
-/// for the user as before. When the document refuses the path the draft stays as it was and the save must not go
-/// ahead without it: the refusal is returned.
+/// the file has it, and the Pen carries on drawing it from there (#33131). A live draft whose anchors are in the
+/// document already is skipped like any draft that is; one with anchors the document has not taken (a refused or unnamed
+/// edit) goes in like any other, and its refusal stops the save. One anchor is no path yet, and a refused draft whose
+/// document moved on waits for the user as before. When the document refuses the path the draft stays as it was and
+/// the save must not go ahead without it: the refusal is returned.
 pub(crate) fn save_draft(app: &mut PhotocraftApp) -> Result<(), String> {
+    // A deferred save (Save As) refocuses its own document while another tab's draft is open: that drawing is not the
+    // save's to commit or cancel.
+    let elsewhere = app.ui.pen.as_ref().and_then(|p| p.owner.as_ref()).is_some_and(|o| app.session.active().is_none_or(|st| st.doc.id != o.document));
+    if elsewhere {
+        return Ok(());
+    }
     cancel_stale_pen(app);
     let Some(pen) = app.ui.pen.clone() else { return Ok(()) };
     let here = pen.owner.as_ref().is_some_and(|o| o.valid(app));
     let too_short = pen.draft.knots.len() < if pen.saved { 1 } else { 2 };
-    if !here || pen.live_layer || pen.live_path || too_short || in_document(app, &pen) {
+    if !here || too_short || in_document(app, &pen) {
         return Ok(());
     }
     let before = super::pen_resume::current_doc(app);
+    let steps = app.session.active().map(|st| st.history.past_len());
     beside_draft(app, |app| commit_path(app, &pen, pen.draft.closed))?;
+    let stepped = app.session.active().map(|st| st.history.past_len()) != steps;
     super::pen_resume::remember_finish(app, super::pen_resume::draft_before_finish(&pen), &before);
     let ended = pen.freeform_origin || (pen.commit_failed && pen.draft.closed);
     let place = if ended { None } else { written_at(app, &pen) };
@@ -531,6 +540,10 @@ pub(crate) fn save_draft(app: &mut PhotocraftApp) -> Result<(), String> {
         owner.layer = Some(photocraft_doc::LayerId(id));
     }
     app.ui.pen = Some(pen);
+    if stepped && app.ui.pen.as_ref().is_some_and(|p| p.live_path) {
+        // The save's step is the live Work Path's own work too: Redo back to it must not read as another command's.
+        record_live_step(app);
+    }
     Ok(())
 }
 
@@ -552,7 +565,11 @@ fn written_at(app: &PhotocraftApp, pen: &PenPath) -> Option<Resumed> {
     let drawn = pen_path(pen);
     let mut place = Resumed { doc: st.doc.id.0, path, layer, index: 0, was: drawn.subpaths.first()?.clone() };
     let subpaths = &resumed_path(&st.doc, &place)?.subpaths;
-    place.index = subpaths.iter().rposition(|s| same_subpath(s, &place.was))?;
+    // A commit that carried a subpath on wrote it where it was; one that added a subpath wrote the last one.
+    let carried = pen.resumes.as_ref().filter(|r| r.doc == place.doc && r.path == place.path && r.layer == place.layer).map(|r| r.index);
+    place.index = carried
+        .filter(|&i| subpaths.get(i).is_some_and(|s| same_subpath(s, &place.was)))
+        .or_else(|| subpaths.iter().rposition(|s| same_subpath(s, &place.was)))?;
     place.was = subpaths.get(place.index)?.clone();
     Some(place)
 }

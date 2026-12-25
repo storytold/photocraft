@@ -622,7 +622,9 @@ impl ActionRunner for ShellRunner<'_> {
             // The Mixer Brush's switches need the Mixer Brush selected, as their keys do (#13056).
             _ if crate::paint_mouse::is_mixer_toggle(id) => crate::paint_mouse::run_mixer_toggle(app, id, p.clone()),
             _ if id == actions_cmds::SAVE_CONTENTS || actions_cmds::saves_smart_contents(&app.session, id) => {
-                crate::vector_ui::save_draft(app).map_err(EngineError::Other).and_then(|()| app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})))
+                // The step's own parameters (`coalesce`) go on to an explicit Save Contents; the `file.save` alias has none.
+                let params = if id == actions_cmds::SAVE_CONTENTS { p.clone() } else { json!({}) };
+                crate::vector_ui::save_draft(app).map_err(EngineError::Other).and_then(|()| app.session.execute(actions_cmds::SAVE_CONTENTS, params))
             }
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a

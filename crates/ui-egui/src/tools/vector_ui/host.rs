@@ -604,7 +604,9 @@ fn drop_removed(app: &mut PhotocraftApp) {
             Ok(true) => {}
             Ok(false) => break,
             Err(e) => {
-                app.ui.status = e;
+                // The draft is gone, but the finish it left is remembered: Undo once History is free takes the path back.
+                app.ui.status =
+                    crate::i18n::fmt(tl!("{error} The path a save wrote stays in the document: Edit › Undo, once it can, takes it back."), &[("error", &e)]);
                 app.ui.status_error = true;
                 break;
             }

@@ -33,6 +33,24 @@ fn is_current(app: &PhotocraftApp, doc: &Weak<Document>) -> bool {
     app.session.active().is_some_and(|st| std::ptr::eq(Arc::as_ptr(&st.doc), doc.as_ptr()))
 }
 
+/// Is the active document the one the finish `f` made: its allocation, or the same History state with only the file's
+/// identity (its name, the source images it was opened from) changed? Undo hands the state back as a copy carrying the
+/// name a later save gave the document, so a finish a save did not follow there (an earlier one) is found by its state
+/// (#33131).
+fn made_current_document(app: &PhotocraftApp, f: &FinishedPen) -> bool {
+    if is_current(app, &f.doc) {
+        return true;
+    }
+    let (Some(st), Some(made)) = (app.session.active(), f.doc.upgrade()) else { return false };
+    if f.document != st.doc.id || f.state.is_none() || f.state != history_state(app, false) {
+        return false;
+    }
+    let mut made = (*made).clone();
+    made.name.clone_from(&st.doc.name);
+    made.file_encoding.source_images = st.doc.file_encoding.source_images;
+    made == *st.doc
+}
+
 /// The id of the active document's current History state (`History::row_id`); `next` for the
 /// state Redo would bring back.
 fn history_state(app: &PhotocraftApp, next: bool) -> Option<u64> {
@@ -112,7 +130,7 @@ pub(crate) fn pen_resume_on_undo(app: &mut PhotocraftApp) -> Result<bool, String
     if app.ui.pen.is_some() || box_steps(app, "edit.undo") {
         return Ok(false);
     }
-    let Some(i) = app.finished_pens.iter().rposition(|f| !f.resumed && is_current(app, &f.doc)) else { return Ok(false) };
+    let Some(i) = app.finished_pens.iter().rposition(|f| !f.resumed && made_current_document(app, f)) else { return Ok(false) };
     let before = current_doc(app);
     app.run("edit.undo", json!({}))?;
     // The finish wasn't taken back: the path stays finished.
