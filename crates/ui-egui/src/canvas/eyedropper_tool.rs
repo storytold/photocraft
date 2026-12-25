@@ -64,6 +64,10 @@ mod ring_no_sample_tests;
 mod ring_look_tests;
 
 #[cfg(test)]
+#[path = "eyedropper_ring_clip_tests.rs"]
+mod ring_clip_tests;
+
+#[cfg(test)]
 #[path = "../eyedropper_ctrl_sampler_tests.rs"]
 mod eyedropper_ctrl_sampler_tests;
 
