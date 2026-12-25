@@ -739,6 +739,27 @@ fn lasso_polygon() {
     assert_eq!(coverage(&s, 2, 2), 1.0);
 }
 
+/// An outline that runs over itself selects all it winds round; an inner loop drawn the other way
+/// is a hole (#33243).
+#[test]
+fn lasso_twice_round_leaves_no_hole() {
+    let mut s = session();
+    let mut points = vec![[1, 1], [19, 1], [19, 19], [1, 19], [1, 1], [5, 5], [15, 5], [15, 15], [5, 15], [5, 5]];
+    for (inner, anti_alias) in [(1.0, true), (1.0, false), (0.0, true), (0.0, false)] {
+        if inner == 0.0 && anti_alias {
+            points[5..].reverse();
+        }
+        s.execute("select.lasso", json!({"points": points, "antiAlias": anti_alias})).unwrap();
+        assert_eq!((coverage(&s, 3, 10), coverage(&s, 10, 10)), (1.0, inner), "anti-alias {anti_alias}");
+    }
+    points[5..].reverse();
+    s.execute("select.lasso", json!({"points": points, "feather": 0.5})).unwrap();
+    assert!(coverage(&s, 10, 10) > 0.99, "feathered");
+    // A figure of eight winds round its halves in opposite directions.
+    s.execute("select.lasso", json!({"points": [[1, 1], [19, 19], [19, 1], [1, 19]]})).unwrap();
+    assert_eq!((coverage(&s, 4, 10), coverage(&s, 16, 10)), (1.0, 1.0));
+}
+
 /// A non-finite x takes the full-width rows; finite points keep the narrow band.
 #[test]
 fn lasso_band_is_full_width_for_a_non_finite_x() {
@@ -842,7 +863,7 @@ fn lasso_over_its_rows_matches_the_whole_canvas() {
         let m = ["replace", "add", "subtract", "intersect"][case % 4];
         let doc = s.active().unwrap().doc.clone();
         let area = doc.bounds();
-        let want = sel::combine(doc.selection.as_ref(), &sel::polygon(&pts, area, aa), area, SelectionMode::parse(m));
+        let want = sel::combine(doc.selection.as_ref(), &sel::lasso_window(&pts, area, area, aa), area, SelectionMode::parse(m));
         let points: Vec<[f32; 2]> = pts.iter().map(|p| [p.0, p.1]).collect();
         s.execute("select.lasso", json!({"points": points, "antiAlias": aa, "mode": m})).unwrap();
         let got = s.active().unwrap().doc.selection.clone();
