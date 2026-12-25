@@ -125,3 +125,33 @@ fn a_line_at_the_minimum_length_still_draws_after_a_concavity_edit() {
     let edited = LiveShape::ArrowLine { from, to, weight, start, end, width, length, concavity: 20.0 };
     assert!(!vector::shapes::live_path(&edited).subpaths.is_empty(), "{edited:?}");
 }
+
+/// #33235: an end handle's drag of the line 400,300 to 600,400. The start, Alt and arrowhead cases are the reference
+/// application's measured ones; the arrowhead's point includes the pixel between the press and the end.
+#[test]
+fn an_end_drag_only_changes_the_length() {
+    let plain = |from, to| LiveShape::Line { from, to, weight: 20.0 };
+    let arrow = |to, end, length| LiveShape::ArrowLine { from: [400.0, 300.0], to, weight: 20.0, start: false, end, width: 60.0, length, concavity: 0.0 };
+    let (from, to) = ([400.0, 300.0], [600.0, 400.0]);
+    let u = [2.0 / 5f64.sqrt(), 1.0 / 5f64.sqrt()];
+    for (live, moves_to, at, alt, want) in [
+        (plain(from, to), true, [698.0, 454.0], false, plain(from, [700.0, 450.0])),
+        (plain(from, to), false, [300.0, 300.0], false, plain([320.0, 260.0], to)),
+        (plain(from, to), true, [650.0, 250.0], true, plain([420.0, 310.0], [580.0, 390.0])),
+        (arrow(to, true, 40.0), true, [691.0, 461.0], false, arrow([697.2, 448.6], true, 59.44)),
+        // No arrowhead on: its length stays too.
+        (arrow(to, false, 10.0), true, [698.0, 454.0], false, arrow([700.0, 450.0], false, 10.0)),
+        // Past the other end the line stops at 1 px.
+        (plain(from, to), true, [0.0, 0.0], false, plain(from, [400.0 + u[0], 300.0 + u[1]])),
+    ] {
+        let (got, _) = line_end_dragged(&live, moves_to, at, alt).expect("the end moves");
+        let numbers = |l: &LiveShape| match l {
+            LiveShape::Line { from, to, weight } => vec![from[0], from[1], to[0], to[1], *weight],
+            LiveShape::ArrowLine { from, to, weight, width, length, .. } => vec![from[0], from[1], to[0], to[1], *weight, *width, *length],
+            _ => panic!("a line, not {l:?}"),
+        };
+        assert!(numbers(&got).iter().zip(numbers(&want)).all(|(g, w)| (g - w).abs() < 0.05), "{got:?} vs {want:?}");
+        assert_eq!(line_end_dragged(&live, true, to, false), None, "no movement is no edit");
+        assert_eq!(line_end_dragged(&live, true, [f64::NAN, 400.0], false), None);
+    }
+}
