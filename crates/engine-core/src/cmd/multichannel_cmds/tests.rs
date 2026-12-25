@@ -117,6 +117,27 @@ fn mismatched_channel_count_converts_the_printed_look() {
 }
 
 #[test]
+fn flatten_converts_the_printed_look_where_the_inks_would_be_reused() {
+    for (mode, command) in [("cmyk", "image.mode.cmyk"), ("lab", "image.mode.lab")] {
+        let mut s = session(mode, 8);
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        let before = s.active().unwrap().history.past_len();
+        // The inks fit the target, so the plain command reuses them as the channels.
+        let plain = s.execute(command, json!({"flatten": false})).unwrap();
+        assert_eq!(plain["converted"], "channels", "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+        // Flatten renders the document, layers and inks, into the new Background instead.
+        let r = s.execute(command, json!({"flatten": true})).unwrap();
+        assert_eq!(r["converted"], "appearance", "{command}");
+        assert_eq!(doc(&s).layers.len(), 1);
+        assert!(doc(&s).background().is_some());
+        assert_eq!(s.active().unwrap().history.past_len(), before + 1, "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(doc(&s).mode, ColorMode::Multichannel, "{command}");
+    }
+}
+
+#[test]
 fn duotone_inks_become_channels() {
     let mut s = session("grayscale", 8);
     s.execute("image.mode.duotone", json!({"type": "duotone"})).unwrap();

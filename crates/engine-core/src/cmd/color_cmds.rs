@@ -1542,7 +1542,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         _ => None,
     };
     if doc.mode == ColorMode::Multichannel && mode != ColorMode::Multichannel {
-        return crate::multichannel_cmds::convert_from(s, mode, p);
+        return crate::multichannel_cmds::convert_from(s, mode, flatten);
     }
     if doc.mode == mode && p.get("profile").is_none() {
         // A document already in the mode still flattens when the step asks for it; without
