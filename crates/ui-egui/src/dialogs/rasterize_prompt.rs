@@ -291,13 +291,14 @@ struct CamDrop {
 }
 
 /// A Content-Aware Move drag released with non-zero `offset`: when Sample All Layers is off and
-/// the active type layer must be rasterized first, open the prompt and return true (#12187). A
+/// the active type layer or Smart Object must be rasterized first, open the prompt and return true
+/// (#12187, #33348). Shape, fill and generative layers were not measured and keep the engine's refusal. A
 /// second drop while that prompt is open replaces its offset and selection.
 pub fn intercept_content_aware_move(app: &mut PhotocraftApp, offset: [i32; 2]) -> bool {
     if app.ui.tool_options.sample_all.content_aware_move {
         return false;
     }
-    let Some((kind @ Kind::Type, layer)) = needed(app) else { return false };
+    let Some((kind @ (Kind::Type | Kind::SmartObject), layer)) = needed(app) else { return false };
     let Some(selection) = app.session.active().and_then(super::equalize_ui::selection_fingerprint) else { return false };
     let drop = CamDrop { offset, selection };
     if let Some(open) = alerts::prompt_tag::<Rasterize>(app) {
@@ -468,7 +469,7 @@ fn rasterize_then_patch(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u6
 /// drag worked out (#12187). Whatever changed since the drop (the document, the active layer, the
 /// selection) refuses the answer before anything is rasterized and asks the question again with the
 /// reason. A move that fails afterwards, with Transform On Drop off, is undone with the rasterizing so
-/// the type layer stays as it was.
+/// the layer stays as it was.
 fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64, drop: CamDrop) -> Result<Value, String> {
     if let Some(why) = stale_document(app, doc) {
         return Err(why);
@@ -485,7 +486,7 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
         open_cam(app, kind, doc, layer_id, drop, Some(why));
         return Err(why.to_owned());
     }
-    let rasterized = app.run(kind.command(), json!({ "layer": layer }))?;
+    let rasterized = rasterize(app, kind, doc, layer)?;
     app.ui.tool = Tool::ContentAwareMove;
     let before = app.session.active().map(|st| st.history.past_len());
     crate::retouch_ui::apply_content_aware_move(app, drop.offset);

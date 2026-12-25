@@ -1149,7 +1149,7 @@ pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: 
         patch_hint(app);
         return;
     }
-    if crate::rasterize_prompt::intercept_content_aware_move(app, off) {
+    if crate::canvas::tools::group_alert(app, Tool::ContentAwareMove) || crate::rasterize_prompt::intercept_content_aware_move(app, off) {
         return;
     }
     apply_content_aware_move(app, off);

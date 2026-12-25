@@ -160,8 +160,8 @@ fn content_aware_move_second_drop_and_selection_change_preserve_dialog_offset() 
 }
 
 #[test]
-fn content_aware_move_on_shape_smart_object_and_fill_layers_keeps_refusal_path() {
-    for kind in [Kind::Shape, Kind::SmartObject, Kind::Fill] {
+fn content_aware_move_on_shape_and_fill_layers_keeps_refusal_path() {
+    for kind in [Kind::Shape, Kind::Fill] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.background_jobs = false;
         app.run("file.new", json!({"width": 120, "height": 80})).unwrap();
@@ -169,15 +169,10 @@ fn content_aware_move_on_shape_smart_object_and_fill_layers_keeps_refusal_path()
             Kind::Shape => {
                 app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 60, 40], "fill": "#ff0000"})).unwrap();
             }
-            Kind::SmartObject => {
-                app.run("layer.new.layer", json!({})).unwrap();
-                app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
-                app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-            }
             Kind::Fill => {
                 app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
             }
-            Kind::Type | Kind::Generative => continue,
+            Kind::Type | Kind::SmartObject | Kind::Generative => continue,
         }
         app.ui.mask_target = false;
         app.sync_mask_targets();
@@ -191,4 +186,44 @@ fn content_aware_move_on_shape_smart_object_and_fill_layers_keeps_refusal_path()
         assert!(prompt(&app).is_none(), "{kind:?} must not open the rasterize prompt for Content-Aware Move");
         assert!(app.ui.status_error, "{kind:?} must keep the refusal status error");
     }
+}
+
+/// #33348: a drop on a Smart Object asks to rasterize it before the Transform On Drop box opens.
+#[test]
+fn content_aware_move_on_a_smart_object_asks_to_rasterize_it() {
+    let mut app = type_app_with_selection();
+    app.ui.tool_options.cam_transform_on_drop = true;
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let before = (past(&app), app.session.active().unwrap().doc.clone());
+    let ctx = app.ctx().clone();
+
+    drag(&mut app, [20.0, 30.0], [45.0, 35.0]);
+    assert!(app.ui.cam_transform.is_none(), "the box waits for the answer");
+    let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    assert_eq!(*app.session.active().unwrap().doc, *before.1, "Cancel changes nothing");
+    assert!(app.ui.cam_transform.is_none());
+
+    drag(&mut app, [20.0, 30.0], [45.0, 35.0]);
+    let id = prompt(&app).expect("the next drop asks again");
+    confirm(&mut app, id);
+    assert_eq!(active_content(&app), "Pixel");
+    assert_eq!(past(&app), before.0 + 1);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Rasterize Layer"));
+    assert!(app.ui.cam_transform.is_some(), "the move goes on with the rasterized layer");
+}
+
+/// #33348: a drop on a group says why it can't be used, instead of opening a box that Enter drops.
+#[test]
+fn content_aware_move_on_a_group_shows_an_alert() {
+    let mut app = type_app_with_selection();
+    app.ui.tool_options.cam_transform_on_drop = true;
+    app.run("layer.new.group", json!({})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+
+    drag(&mut app, [20.0, 30.0], [45.0, 35.0]);
+    assert_eq!(alerts::alerts(&app).len(), 1, "the drop shows an alert");
+    assert!(prompt(&app).is_none(), "a group is not rasterized");
+    assert!(app.ui.cam_transform.is_none(), "no box opens");
+    assert_eq!(*app.session.active().unwrap().doc, *before);
 }
