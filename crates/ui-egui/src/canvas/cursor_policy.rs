@@ -523,7 +523,10 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         // #11957 checks the active layer's own Lock All for the Mixer Brush.
         return layer.locks.all;
     }
-    let blocked = matches!(layer.content, LayerContent::Text(_)) && matches!(tool, Tool::Brush | Tool::PaintBucket);
+    // The Brush keeps its tip where its press paints a new layer above the type layer (#31702).
+    let blocked = matches!(layer.content, LayerContent::Text(_))
+        && matches!(tool, Tool::Brush | Tool::PaintBucket)
+        && !crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool);
     blocked && state.doc.shown_at(path) && crate::brush_refusal::pixels_target(&super::paint_target(app))
 }
 
