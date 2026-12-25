@@ -68,6 +68,24 @@ fn alt_with_dodge_burns_at_the_measured_values_with_protect_tones_off() {
     }
 }
 
+/// The tool's own Midtones Burn is much weaker (#12659), so a swapped stroke must not fall back to it:
+/// more Exposure, or a held airbrush, burns further than one 50 % dab.
+#[test]
+fn a_swapped_midtones_burn_grows_with_exposure_and_with_a_hold() {
+    let at = |exposure| click(GREY, 8, "paint.burn", &swapped("midtones", exposure, false)).0[0];
+    let (half, full) = (at(50), at(100));
+    assert!(at(25) > half && half > full, "25/50/100 %: {} {half} {full}", at(25));
+    let mut s = doc(GREY, 8);
+    s.execute("tools.setBrush", json!({"buildUp": true})).unwrap();
+    let held: Vec<Value> = (0..20).map(|k| json!([SIDE / 2, SIDE / 2, 1.0, 0.0, 0.0, 0.0, k * 100])).collect();
+    let mut p = json!({"points": held, "size": 40, "hardness": 100});
+    p.as_object_mut().unwrap().extend(swapped("midtones", 50, false).as_object().unwrap().clone());
+    s.execute("paint.burn", p).unwrap();
+    let d = s.active().unwrap();
+    let got = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(SIDE / 2, SIDE / 2)[0] * 255.0;
+    assert!(got < half && got >= full, "held at 50 %: {got}, one dab {half}, one 100 % dab {full}");
+}
+
 /// With Protect Tones on, and where the reference wasn't measured (other exposures, Burn
 /// Highlights, 16-bit), the swapped stroke is the other tool's own click.
 #[test]
