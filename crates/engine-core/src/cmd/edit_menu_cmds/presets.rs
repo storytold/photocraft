@@ -1,5 +1,6 @@
 use super::{CustomShape, Deserialize, Document, EngineError, LayerContent, LayerId, Path, Result, Serialize, Session, Value, bad, json, str_or};
 use crate::preset_store::PresetStoreExt;
+use crate::presets::PresetsExt;
 use photocraft_doc::vector::{PathOp, Subpath};
 
 // ------------------------------------------------------------------ Define Brush / Custom Shape
@@ -532,14 +533,17 @@ mod outlines {
 
 // ------------------------------------------------------------------ presets
 
-/// Libraries the Preset Manager edits (patterns export as `.pat` with `pattern.export`).
-const PRESET_KINDS: [&str; 3] = ["brushes", "customShapes", "patterns"];
+/// Libraries the Preset Manager edits (patterns export as `.pat` with `pattern.export`). The dialog
+/// offers Contours and Tools; the other kinds stay for scripts.
+const PRESET_KINDS: [&str; 5] = ["contours", "tools", "brushes", "customShapes", "patterns"];
 
 fn preset_names(s: &Session, kind: &str) -> Option<Vec<String>> {
     Some(match kind {
         "brushes" => s.tools.presets.iter().map(|b| b.name.clone()).collect(),
         "customShapes" => s.edit_state.custom_shapes.iter().map(|c| c.name.clone()).collect(),
         "patterns" => s.patterns.items.iter().map(|p| p.name.clone()).collect(),
+        "contours" => crate::contour_lib_cmds::manager_names(s),
+        "tools" => s.presets().tool_presets.iter().map(|t| t.name.clone()).collect(),
         _ => return None,
     })
 }
@@ -578,6 +582,8 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
                 // preset follows, a renamed built-in is the user's preset now (and persists as one).
                 "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| crate::brush_preset_cmds::rename_at(s, i, &new, cmd))?,
                 "patterns" => s.patterns.items[i].name = new,
+                "contours" => crate::contour_lib_cmds::manager_rename(s, i, &new, cmd)?,
+                "tools" => crate::presets::tools::manager_rename(s, i, &new, cmd)?,
                 _ => s.edit_state.custom_shapes[i].name = new,
             }
         }
@@ -587,6 +593,8 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
                 crate::preset_store::forget_deleted_preset(s);
             }),
             "patterns" => drop(s.patterns.items.remove(i)),
+            "contours" => crate::contour_lib_cmds::manager_delete(s, i, cmd)?,
+            "tools" => crate::presets::tools::manager_delete(s, i, cmd)?,
             _ => drop(s.edit_state.custom_shapes.remove(i)),
         },
         "move" => {
@@ -594,6 +602,8 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
             match kind.as_str() {
                 "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| crate::move_item(std::sync::Arc::make_mut(&mut *s.tools.presets), i, to)),
                 "patterns" => crate::move_item(&mut s.patterns.items, i, to),
+                "contours" => crate::contour_lib_cmds::manager_move(s, i, to, cmd).map(|_| Some(to))?,
+                "tools" => crate::presets::tools::manager_move(s, i, to, cmd).map(|_| Some(to))?,
                 _ => crate::move_item(&mut s.edit_state.custom_shapes, i, to),
             };
         }
@@ -617,6 +627,10 @@ pub struct PresetFile {
 }
 
 pub const PRESET_FORMAT: &str = "photocraft-presets";
+
+#[cfg(test)]
+#[path = "preset_manager_types_tests.rs"]
+mod preset_manager_types_tests;
 
 #[cfg(test)]
 #[path = "define_custom_shape_name_tests.rs"]

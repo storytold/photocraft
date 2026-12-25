@@ -484,7 +484,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Preset Manager…",
             ["Edit", "Presets"],
             None,
-            r##"{"action":"list|rename|delete|move","kind":"brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
+            r##"{"action":"list|rename|delete|move","kind":"contours|tools|brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
             always,
             preset_manager
         ),
