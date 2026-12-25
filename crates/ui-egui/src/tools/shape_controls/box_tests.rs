@@ -68,6 +68,32 @@ const CORNER: [f64; 2] = [726.0, 454.0];
 const CORNER_TO: [f64; 2] = [626.0, 394.0];
 
 #[test]
+fn one_shapes_corner_follows_the_pointer_and_shift_keeps_its_proportions() {
+    // #33299: the measured drags of a 400,300-600,400 ellipse's bottom-right corner.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "ellipse", "rect": [400, 300, 200, 100]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("view.actualPixels", json!({})).unwrap();
+    // The last drag goes past the opposite corner.
+    for (tool, to, mods, want) in [
+        (Tool::EllipseShape, [700.0, 420.0], NONE, [400.0, 300.0, 700.0, 420.0]),
+        (Tool::PathSelection, [700.0, 420.0], Modifiers::SHIFT, [400.0, 300.0, 688.0, 444.0]),
+        (Tool::EllipseShape, [380.0, 280.0], NONE, [380.0, 280.0, 400.0, 300.0]),
+    ] {
+        app.ui.tool = tool;
+        testing::frame(&mut app);
+        testing::press(&mut app, [600.0, 400.0], mods);
+        testing::move_to(&mut app, [(600.0 + to[0]) / 2.0, (400.0 + to[1]) / 2.0], mods);
+        testing::move_to(&mut app, to, mods);
+        testing::release(&mut app, to, mods);
+        near(bounds(&app, id), want);
+        assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
+        app.run("edit.undo", json!({})).unwrap();
+    }
+}
+
+#[test]
 fn an_edge_handle_scales_one_way_and_undo_restores_both_shapes() {
     let (mut app, a, b) = app_with_two_shapes(Tool::PathSelection);
     // The right edge's middle, dragged 100 px left: x scales about the left edge (100), y not at all.
