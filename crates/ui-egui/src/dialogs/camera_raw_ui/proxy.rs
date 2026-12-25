@@ -22,9 +22,10 @@ pub(crate) struct ProxyBase {
     pub(crate) source_key: u64,
     /// The develop's inputs besides the settings (seed, pixel scale, encoding gamma).
     pub(crate) inputs: DevelopInputs,
-    /// The open-time dialog's last re-toned proxy, shared by every job of the dialog.
+    /// The open-time dialog's last re-toned proxy, shared by every job of the proxy's pixels; the develop at screen size
+    /// has its own base and its own slot (`PcRawSource::screen_pass`).
     pub(crate) retoned: Arc<Mutex<Option<Retoned>>>,
-    /// The CPU develop's last picture before its colour stages, shared the same way.
+    /// The CPU develop's last picture before its colour stages, shared and kept apart the same way.
     pub(crate) toned: Arc<Mutex<Option<Toned>>>,
 }
 
