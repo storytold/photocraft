@@ -153,7 +153,7 @@ fn a_layer_style_colour_returns_to_the_layer_style_dialog() {
     }
 }
 
-/// Character Style Options' colour: OK in the system dialog sets the style's colour.
+/// Character Style Options' colour: OK in the system dialog sets the pending colour, and OK in the options the style's.
 #[test]
 fn a_text_style_colour_opens_the_system_dialog() {
     let style = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -169,6 +169,8 @@ fn a_text_style_colour_opens_the_system_dialog() {
     h.run_steps(4);
     assert_eq!(asked(&h), vec![[255, 0, 0]], "the system dialog opens on the style's colour");
     answer(&mut h, Ok(Some([0, 0, 255])));
+    let options = h.state().framework.dialogs.stack().top().expect("the options dialog stays open");
+    crate::dialogs::testing::confirm(h.state_mut(), options).expect("OK in the options dialog");
     let st = h.state().session.active().unwrap();
     let attrs = &st.doc.text_styles.char_style(style.get()).expect("the style").attrs;
     let color: photocraft_doc::Color = serde_json::from_value(attrs["color"].clone()).expect("a colour");

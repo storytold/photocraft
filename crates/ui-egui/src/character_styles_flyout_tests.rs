@@ -14,6 +14,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::panels::type_panels_ui::options_dialog;
 
 pub(crate) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
@@ -158,5 +159,5 @@ fn every_enabled_entry_does_something() {
         assert!(state(&h) != before, "{entry}: {}", h.state().ui.status);
     }
     pick(&mut h, "Style Options…");
-    assert!(h.state().ui.type_panels.options.is_some());
+    assert!(options_dialog::current(h.state()).is_some());
 }

@@ -1988,6 +1988,12 @@ mod lens_blur_shape_menu_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod character_style_options_dialog_tests;
+
+#[cfg(test)]
+mod character_style_options_preview_tests;
+
+#[cfg(test)]
 mod polar_coordinates_radio_tests;
 
 #[cfg(test)]
