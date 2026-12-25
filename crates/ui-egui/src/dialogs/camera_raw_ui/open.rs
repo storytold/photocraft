@@ -516,9 +516,16 @@ fn finish_open_raw(
     // completes (a second Open would apply the step twice).
     if let Err(e) = apply_raw_conversions(app, index, d) {
         crate::notices::error(app, format!("{}: {e}", raw.name));
+        // The document is not what was asked for: its original is not to be moved.
+        result["conversionFailed"] = json!(true);
     }
     mark_unmodified(app, index);
     Ok(result)
+}
+
+/// Whether an open's `reply` says that one of the Camera Raw Defaults' conversions failed after its develop.
+pub(super) fn conversion_failed(reply: &Value) -> bool {
+    reply.get("conversionFailed").and_then(Value::as_bool) == Some(true)
 }
 
 /// A raw that opened without the dialog (Camera Raw Defaults › Open in Camera Raw off): its
@@ -628,12 +635,14 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     let Some(at) = app.raw_redevelop.iter().position(|r| r.job == e.id) else { return false };
     let pending = app.raw_redevelop.remove(at);
     if pending.filter_step {
+        let mut failed = !matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_));
         // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
         // the document still opens in the workflow's colour space and depth.
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
             if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
                 crate::notices::error(app, format!("{}: {err}", pending.raw.name));
+                failed = true;
             }
             if let Some(i) = active {
                 app.session.set_active(i);
@@ -643,7 +652,6 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             }
             app.sync_views();
         }
-        let failed = !matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_));
         super::filmstrip::settle_open(app, pending.of_open && failed);
         // The usual filter reporting still applies.
         return false;
@@ -653,13 +661,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     let running = app.raw_redevelop.len();
     let failed = match &e.outcome {
         photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
-            Ok(_) => {
+            Ok(reply) => {
                 if pending.remember {
                     craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
                 }
                 app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
                 app.ui.status_error = false;
-                false
+                conversion_failed(&reply)
             }
             Err(err) => {
                 crate::notices::error(app, format!("{}: {err}", e.label));

@@ -16,52 +16,9 @@ pub(super) fn is_dng(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("dng"))
 }
 
-/// The settings of the sidecar beside `path`, when there is one that parses: the settings, what
-/// the loader skipped, and the sidecar's file name. A sidecar that doesn't parse is ignored (the
-/// raw still opens) and reported in the log.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn read_sidecar(path: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
-    let sidecar = match photocraft_io::xmp_sidecar::find(path) {
-        Ok(found) => found?,
-        Err(e) => {
-            log::warn!("{path}: could not look for a sidecar: {e}");
-            return None;
-        }
-    };
-    let Some(bytes) = read_bounded(&sidecar) else {
-        log::warn!("{sidecar}: not a readable sidecar of at most {} bytes, ignored", photocraft_io::camera_raw_xmp::MAX_XMP_BYTES);
-        return None;
-    };
-    let mut params = CameraRaw::default();
-    match photocraft_io::camera_raw_xmp::load(&mut params, &bytes) {
-        Ok(report) => Some((params, report, crate::file_open::display_name(&sidecar))),
-        Err(e) => {
-            log::warn!("{sidecar}: sidecar ignored: {e}");
-            None
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
-    None
-}
-
-/// Read a sidecar for the app's automatic open and filmstrip paths, unless the user chose to
-/// ignore adjacent XMP files. Explicit Load Settings remains a separate file-picker action.
-/// An interrupted write is settled first; one that can't be is in the log here, and in a notice where the raw joined
-/// the dialog and where it is developed ([`sidecar_snapshot`], [`may_develop`]).
-pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
-    if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
-        return None;
-    }
-    if let Err(e) = settle(app, path) {
-        log::warn!("{path}: an interrupted sidecar write was not recovered: {e}");
-    }
-    read_sidecar(path)
-}
-
-/// [`read_sidecar`] of the bytes `raw` was read with, unless sidecars are ignored.
+/// The settings of the sidecar `raw` joined the dialog with: the settings, what the loader skipped, and the sidecar's
+/// file name. `None` for one that doesn't parse, and while the user has sidecars ignored; Load Settings is a separate
+/// file-picker action.
 pub(super) fn seen_sidecar(app: &PhotocraftApp, raw: &RawOpen) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
     if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
         return None;

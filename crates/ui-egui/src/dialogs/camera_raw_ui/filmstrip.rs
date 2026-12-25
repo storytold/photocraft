@@ -803,6 +803,7 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     let mut opened = Vec::new();
     let mut failed = Vec::new();
     let mut marked = Vec::new();
+    let mut unconverted = false;
     for entry in chosen {
         let (id, name) = (entry.raw.document, entry.raw.name.clone());
         match open_entry(app, &entry) {
@@ -811,6 +812,7 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
                 if id == raw.document {
                     super::open::remember_on_success(app, &entry.params, &v);
                 }
+                unconverted |= super::open::conversion_failed(&v);
                 opened.push(tag_document(app, v));
                 app.raw_shelf.retain(|h| h.raw.document != id);
                 if entry.raw.trash {
@@ -848,7 +850,7 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         crate::notices::error(app, failed.join("; "));
     }
     app.raw_after_open.marked.append(&mut marked);
-    settle_open(app, !failed.is_empty());
+    settle_open(app, !failed.is_empty() || unconverted);
     let mut opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
     match opened.pop() {
         Some(reply) if single => Ok(reply),

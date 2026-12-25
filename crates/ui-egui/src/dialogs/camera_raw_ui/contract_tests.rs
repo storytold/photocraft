@@ -2429,3 +2429,27 @@ fn defaults_chosen_over_auto_are_kept_in_a_sidecar_without_settings() {
     filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
     assert!(shown(&shoot.app).is_identity(), "Auto is not applied again");
 }
+
+/// The original of a photo whose conversion to the RAW Defaults failed is the only complete one: it stays.
+#[test]
+fn an_open_whose_conversion_failed_moves_nothing() {
+    for fails in [true, false] {
+        let mut shoot = Shoot::new(&format!("unconverted-{fails}"), "nef", &[Seed::Nothing]);
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        shoot.app.services.trash = Some(Box::new(move |path: &str| {
+            log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+            Ok(())
+        }));
+        shoot.app.run("prefs.set", json!({"values": {"rawDefaults.openAsSmartObject": true}})).unwrap();
+        shoot.ui(json!({"set": {"markedForDeletion": true}}));
+        if fails {
+            // No layer to make a Smart Object of.
+            let document = shoot.app.raw_shelf[0].raw.document;
+            shoot.app.session.document_mut(document).unwrap().set_active_layer(None);
+        }
+        let reply = open_now(&mut shoot).unwrap();
+        assert_eq!(reply["conversionFailed"] == json!(true), fails, "{reply}");
+        assert_eq!(calls(&asked).is_empty(), fails, "{:?}", calls(&asked));
+    }
+}
