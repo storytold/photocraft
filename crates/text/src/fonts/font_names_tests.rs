@@ -596,3 +596,123 @@ fn match_font_lists_every_instance_whose_name_derives_no_postscript_name() {
     let styles: Vec<&str> = rows.iter().map(|c| c.style.as_str()).collect();
     assert!(styles.contains(&"細字") && styles.contains(&"極太"), "every instance is listed: {styles:?}");
 }
+
+/// `source` with its `name` table replaced by `records`: (platform, encoding, language, name id, text).
+fn font_with_names(source: &[u8], records: &[(u16, u16, u16, u16, &str)]) -> Vec<u8> {
+    let mut bytes = source.to_vec();
+    let count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    let record = (0..count).map(|i| 12 + i * 16).find(|r| &bytes[*r..*r + 4] == b"name").unwrap();
+    let mut table: Vec<u8> = [0u16, records.len() as u16, (6 + records.len() * 12) as u16].iter().flat_map(|v| v.to_be_bytes()).collect();
+    let mut strings = Vec::new();
+    for &(platform, encoding, language, id, text) in records {
+        let encoded: Vec<u8> = if platform == 1 { text.bytes().collect() } else { text.encode_utf16().flat_map(u16::to_be_bytes).collect() };
+        for n in [platform, encoding, language, id, encoded.len() as u16, strings.len() as u16] {
+            table.extend(n.to_be_bytes());
+        }
+        strings.extend(encoded);
+    }
+    table.extend(strings);
+    let offset = bytes.len() as u32;
+    bytes[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
+    bytes[record + 12..record + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    bytes.extend(table);
+    bytes
+}
+
+/// Two fonts of one naming scheme, as `name` records in Windows English.
+fn windows_names<'a>(family: &'a str, full: &'a str, ps: &'a str) -> [(u16, u16, u16, u16, &'a str); 4] {
+    [(3, 1, 0x409, 1, family), (3, 1, 0x409, 2, "Regular"), (3, 1, 0x409, 4, full), (3, 1, 0x409, 6, ps)]
+}
+
+/// A PSD can spell a face's PostScript name with other spaces, punctuation or case than the
+/// installed file, use the name of its Mac record, or give its full name. The face is installed
+/// all the same, and it is the one drawn.
+#[test]
+fn a_postscript_name_spelled_differently_finds_the_installed_face() {
+    let mut db = FontDb::new();
+    db.register_font_data(font_with_names(&INTER_REGULAR, &windows_names("Zeta Karthika", "Zeta Karthika Full", "Zeta Karthika Normal")));
+    let mut mac = windows_names("Zeta Revathi", "Zeta Revathi Full", "WindowsRevathi").to_vec();
+    mac.insert(0, (1, 0, 0, 6, "MacRevathi"));
+    db.register_font_data(font_with_names(&INTER_SEMIBOLD, &mac));
+    for (ps, family) in [
+        ("ZetaKarthikaNormal", "Zeta Karthika"),
+        ("Zeta-KarthikaNormal", "Zeta Karthika"),
+        ("ZETAKARTHIKANORMAL", "Zeta Karthika"),
+        ("ZetaKarthikaFull", "Zeta Karthika"),
+        ("MacRevathi", "Zeta Revathi"),
+        ("WindowsRevathi", "Zeta Revathi"),
+    ] {
+        let r = db.resolve_postscript(ps);
+        assert_eq!((r.family.as_str(), r.exact), (family, true), "{ps}");
+    }
+    assert!(!db.resolve_postscript("ZetaKarthikaOther").exact, "another name is another font");
+}
+
+/// The exact spelling wins over a face that only differs in punctuation.
+#[test]
+fn an_exact_postscript_name_wins_over_a_similar_one() {
+    let mut db = FontDb::new();
+    db.register_font_data(font_with_names(&INTER_REGULAR, &windows_names("Aaa Similar", "Aaa", "Similar-Name")));
+    db.register_font_data(font_with_names(&INTER_SEMIBOLD, &windows_names("Zzz Exact", "Zzz", "SimilarName")));
+    assert_eq!(db.resolve_postscript("SimilarName").family, "Zzz Exact");
+    assert_eq!(db.resolve_postscript("Similar-Name").family, "Aaa Similar");
+}
+
+/// Faces of one family with the same weight: the loosely matched name still picks its own face.
+#[test]
+fn a_loosely_matched_name_selects_its_own_face() {
+    let mut db = FontDb::new();
+    db.register_font_data(numeric_font(&INTER_REGULAR, "20", "Loose PS 20"));
+    db.register_font_data(numeric_font(&INTER_SEMIBOLD, "30", "Loose PS 30"));
+    let mut s = CharStyle { font_family: "Numeric Test".into(), postscript_name: Some("LoosePS30".into()), ..Default::default() };
+    db.select_named_face(&mut s);
+    assert_eq!(db.faces(&s.font_family)[0].postscript_name.as_deref(), Some("Loose PS 30"));
+}
+
+/// The Indic "ML-TTKarthika" names: the part after the hyphen is the font, not a style.
+#[test]
+fn indic_tt_names_keep_their_font_name() {
+    for (ps, family, weight, italic) in [
+        ("ML-TTKarthika", "ML-TTKarthika", 400, false),
+        ("ML-TTRevathi", "ML-TTRevathi", 400, false),
+        ("ML-TTKarthikaBold", "ML-TTKarthika", 700, false),
+        ("ML-TTKarthika-BoldItalic", "ML-TTKarthika", 700, true),
+        ("DV-TTYogeshNormal", "DV-TTYogesh", 400, false),
+        // Not that scheme.
+        ("FOT-NewRodinPro-Regular", "FOT-New Rodin Pro", 400, false),
+        ("BM-Bold", "BM", 700, false),
+    ] {
+        let r = guess_from_postscript(ps);
+        assert_eq!((r.family.as_str(), r.weight, r.italic), (family, weight, italic), "{ps}");
+    }
+}
+
+/// An installed font whose names are in no language fontique reads (English of India, 0x4009, and
+/// not the first record) is still offered: the Catalog lists it.
+#[test]
+fn an_installed_font_named_only_in_another_english_is_registered() {
+    use craft_font_catalog::{FontEnv, Os};
+    let dir = std::env::temp_dir().join(format!("photocraft-names-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let records = [(3, 1, 0x4009, 0, "Copyright"), (3, 1, 0x4009, 1, "Zeta Indian"), (3, 1, 0x4009, 2, "Regular"), (3, 1, 0x4009, 6, "ZetaIndian")];
+    std::fs::write(dir.join("ZetaIndian.ttf"), font_with_names(&INTER_REGULAR, &records)).unwrap();
+    let catalog = Catalog::new(FontEnv { os: Os::None, font_store: Some(dir.clone()), ..FontEnv::default() }).with_font_service(false);
+    let mut db = FontDb::new();
+    db.load_installed(&catalog);
+    let listed = catalog.faces().iter().any(|f| f.family == "Zeta Indian");
+    let found = (db.has_family("Zeta Indian"), db.resolve_postscript("ZetaIndian").exact);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(listed, "the Catalog lists it");
+    assert_eq!(found, (true, true));
+}
+
+/// A loose match shared by unrelated faces is not a substitute for a real font identity.
+#[test]
+fn ambiguous_normalized_postscript_names_are_not_exact() {
+    let mut db = FontDb::new();
+    db.register_font_data(font_with_names(&INTER_REGULAR, &windows_names("First Alias Font", "First Alias Font Regular", "Shared-Name")));
+    db.register_font_data(font_with_names(&INTER_SEMIBOLD, &windows_names("Second Alias Font", "Second Alias Font Regular", "Shared Name")));
+    assert!(!db.resolve_postscript("SHAREDNAME").exact);
+    assert_eq!(db.resolve_postscript("Shared-Name").family, "First Alias Font");
+    assert_eq!(db.resolve_postscript("Shared Name").family, "Second Alias Font");
+}

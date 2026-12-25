@@ -202,13 +202,66 @@ pub struct FaceInfo {
     pub instance_postscript_names: Vec<Option<String>>,
 }
 
+/// Private alternate-name data, kept alongside the public face info so existing callers can
+/// continue constructing FaceInfo without changes.
+struct FaceNameKeys {
+    postscript_keys: Vec<String>,
+    full_name_keys: Vec<String>,
+}
+
+/// Name records read per name ID for [`FaceNameKeys`]'s keys: a font has a few, a hostile one thousands.
+const MAX_NAME_RECORDS: usize = 64;
+
+/// `name` without spaces, punctuation and case. Font files, font managers and Photoshop spell one
+/// face's name with different ones ("ML-TT Karthika" and "MLTTKarthika").
+fn name_key(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// How closely a face answers to a PostScript name.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LooseFaceMatch {
+    /// A PostScript name of the face, spelled with other spaces, punctuation or case, or given by
+    /// another of its name records (the Mac one).
+    PostScript,
+    /// The face's full name.
+    FullName,
+}
+
+impl FaceNameKeys {
+    /// How the face answers to the PostScript name with the key `key` when it isn't its exact name.
+    fn loose_match(&self, key: &str) -> Option<LooseFaceMatch> {
+        if key.is_empty() {
+            None
+        } else if self.postscript_keys.iter().any(|k| k == key) {
+            Some(LooseFaceMatch::PostScript)
+        } else {
+            self.full_name_keys.iter().any(|k| k == key).then_some(LooseFaceMatch::FullName)
+        }
+    }
+}
+
+/// Keep only a unique best alternate-name match. Normalizing punctuation can make different
+/// fonts share a key; that must not silently turn a missing face into the wrong installed face.
+fn consider_loose_match<T>(best: &mut Option<(LooseFaceMatch, T)>, ambiguous: &mut bool, rank: LooseFaceMatch, value: T) {
+    match best {
+        Some((old, _)) if *old < rank => {}
+        Some((old, _)) if *old == rank => *ambiguous = true,
+        _ => {
+            *best = Some((rank, value));
+            *ambiguous = false;
+        }
+    }
+}
+
 /// Result of a PostScript-name lookup.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedFont {
     pub family: String,
     pub weight: u16,
     pub italic: bool,
-    /// True when the exact face was found; false for a heuristic family guess.
+    /// True when the face itself was found, by its PostScript name in any spelling or by its full
+    /// name; false for a heuristic family guess.
     pub exact: bool,
 }
 
@@ -222,6 +275,7 @@ pub struct FontDb {
     /// [`Self::fallback_stack`] (#1909). Off, only the default family shapes the text.
     missing_glyph_protection: bool,
     face_cache: HashMap<String, Vec<FaceInfo>>,
+    face_name_cache: HashMap<String, Vec<FaceNameKeys>>,
     /// Answers of [`Self::family_draws_face`] by (family, PostScript name, weight, italic): the
     /// type controls ask on every frame. Cleared with `face_cache`.
     draws_cache: HashMap<(String, String, u16, bool), bool>,
@@ -299,6 +353,7 @@ impl FontDb {
             fallbacks: Vec::new(),
             missing_glyph_protection: true,
             face_cache: HashMap::new(),
+            face_name_cache: HashMap::new(),
             draws_cache: HashMap::new(),
             match_cache: None,
             traits_cache: HashMap::new(),
@@ -364,17 +419,40 @@ impl FontDb {
         self.catalog_seen = catalog.generation();
         let faces = catalog.faces();
         // One call per file: fontique's directory scan is much slower on large folders.
-        for path in new_font_files(faces.iter().filter(|f| is_installed_face(f)), &mut self.installed) {
+        let files = new_font_files(faces.iter().filter(|f| is_installed_face(f)), &mut self.installed);
+        for path in &files {
             self.fcx.collection.load_fonts_from_paths([path]);
         }
+        self.register_left_out(catalog, &files.into_iter().collect());
         // Faces without a file (a suitcase font, added bytes) load from the Catalog. The
         // Catalog is the source, so they register without the mirror back into it.
         self.register_unfiled(catalog, faces.iter().filter(|f| is_installed_face(f) && f.path.is_none()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.face_name_cache.clear();
         self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
+    }
+
+    /// Registers the fonts of `files` whose family the Catalog lists and fontique left out: it reads
+    /// a family name only in US English or from the first name record, so a font named only in
+    /// another English (India's, 0x4009) would count as not installed. Collections are left alone,
+    /// since the family is given for the whole file.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn register_left_out(&mut self, catalog: &Catalog, files: &HashSet<std::path::PathBuf>) {
+        let faces = catalog.faces();
+        let in_files = || faces.iter().filter(|f| is_installed_face(f)).filter_map(|f| f.path.as_ref().filter(|p| files.contains(*p)).map(|p| (p, f)));
+        let collections: HashSet<_> = in_files().filter(|(_, f)| f.index > 0).map(|(p, _)| p).collect();
+        let mut tried = HashSet::new();
+        for (path, face) in in_files() {
+            if collections.contains(path) || self.has_family(&face.family) || !tried.insert(path) {
+                continue;
+            }
+            if let Ok(data) = catalog.load(face) {
+                self.register_bytes(Blob::new(Arc::new(data.bytes.to_vec())), Some(&face.family));
+            }
+        }
     }
 
     /// Registers `faces` (faces without a file) from the bytes `catalog` loads, each blob once.
@@ -462,13 +540,17 @@ impl FontDb {
         if update.files.is_empty() && update.unfiled.is_empty() {
             return;
         }
+        let mut files = HashSet::new();
         for (key, path) in update.files {
-            self.fcx.collection.load_fonts_from_paths([path]);
+            self.fcx.collection.load_fonts_from_paths([&path]);
             self.installed.insert(key);
+            files.insert(path);
         }
+        self.register_left_out(catalog, &files);
         self.register_unfiled(catalog, update.unfiled.iter());
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.face_name_cache.clear();
         self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
@@ -529,6 +611,7 @@ impl FontDb {
         names.sort_by_key(|n| (is_hidden_family(n), n.to_lowercase()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.face_name_cache.clear();
         self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
@@ -780,6 +863,7 @@ impl FontDb {
         let Some(info) = self.fcx.collection.family_by_name(family) else {
             return Vec::new();
         };
+        let mut face_names = Vec::new();
         let faces: Vec<_> = info
             .fonts()
             .iter()
@@ -787,6 +871,17 @@ impl FontDb {
                 let blob = f.load(Some(&mut self.fcx.source_cache));
                 let font = blob.as_ref().and_then(|b| skrifa::FontRef::from_index(b.as_ref(), f.index()).ok());
                 let name = |id| font.as_ref().and_then(|f| f.localized_strings(id).english_or_first()).map(|s| s.to_string()).filter(|s| !s.is_empty());
+                let keys = |id| {
+                    let mut keys: Vec<String> = Vec::new();
+                    for s in font.iter().flat_map(|f| f.localized_strings(id).take(MAX_NAME_RECORDS)) {
+                        let key = name_key(&s.to_string());
+                        if !key.is_empty() && !keys.contains(&key) {
+                            keys.push(key);
+                        }
+                    }
+                    keys
+                };
+                face_names.push(FaceNameKeys { postscript_keys: keys(StringId::POSTSCRIPT_NAME), full_name_keys: keys(StringId::FULL_NAME) });
                 let italic = !matches!(f.style(), FontStyle::Normal);
                 FaceInfo {
                     family: info.name().to_string(),
@@ -803,6 +898,7 @@ impl FontDb {
                 }
             })
             .collect();
+        self.face_name_cache.insert(family.to_string(), face_names);
         self.face_cache.insert(family.to_string(), faces.clone());
         faces
     }
@@ -884,7 +980,8 @@ impl FontDb {
     /// A PostScript name that no face has may name an instance of a variable face
     /// ("Bahnschrift-LightCondensed"): that face is selected and the instance's axis values are
     /// added to the style's variations, keeping any axis the style sets itself (#8797). Faces are
-    /// tried in this order: exact PostScript name, named instance, then style, weight and italic.
+    /// tried in this order: exact PostScript name, named instance, the name in another spelling
+    /// ([`LooseFaceMatch`]), then style, weight and italic.
     pub(crate) fn select_named_face(&mut self, style: &mut photocraft_doc::text::CharStyle) {
         let family = style.font_family.clone();
         let faces = self.faces(&family);
@@ -902,7 +999,18 @@ impl FontDb {
                 }
             }
         }
-        let index = index.or(instance.map(|(i, _)| i)).or_else(|| {
+        let loose = || {
+            let key = name_key(style.postscript_name.as_deref()?);
+            let mut best = None;
+            let mut ambiguous = false;
+            for (i, names) in self.face_name_cache.get(&family)?.iter().enumerate() {
+                if let Some(rank) = names.loose_match(&key) {
+                    consider_loose_match(&mut best, &mut ambiguous, rank, i);
+                }
+            }
+            if ambiguous { None } else { best.map(|(_, index)| index) }
+        };
+        let index = index.or(instance.map(|(i, _)| i)).or_else(loose).or_else(|| {
             faces.iter().position(|f| {
                 !style.font_style.is_empty()
                     && f.style.eq_ignore_ascii_case(&style.font_style)
@@ -977,7 +1085,8 @@ impl FontDb {
     }
 
     /// Finds a face by PostScript name (as stored in PSD files): exact match by reading the
-    /// `name` table of candidate faces, else a heuristic split (`Arial-BoldMT` → Arial, 700).
+    /// `name` table of candidate faces, else the same name in another spelling or the face's full
+    /// name ([`LooseFaceMatch`]), else a heuristic split (`Arial-BoldMT` → Arial, 700).
     pub fn resolve_postscript(&mut self, ps: &str) -> ResolvedFont {
         if let Some(Some(r)) = self.ps_cache.get(ps) {
             return r.clone();
@@ -1007,8 +1116,18 @@ impl FontDb {
         let first_word = family_guess.split(' ').next().unwrap_or(family_guess).to_lowercase();
         let mut candidates = self.families();
         candidates.sort_by_key(|f| !f.to_lowercase().replace(' ', "").starts_with(&first_word));
+        // The closest face that spells the name differently, used when no face has it exactly.
+        let key = name_key(ps);
+        let mut closest: Option<(LooseFaceMatch, ResolvedFont)> = None;
+        let mut ambiguous = false;
         for fam in &candidates {
-            for face in self.faces(fam) {
+            let faces = self.faces(fam);
+            let names = self.face_name_cache.get(fam);
+            for (index, face) in faces.into_iter().enumerate() {
+                if let Some(found) = names.and_then(|names| names.get(index)).and_then(|names| names.loose_match(&key)) {
+                    let font = ResolvedFont { family: face.family.clone(), weight: face.weight.round() as u16, italic: face.italic, exact: true };
+                    consider_loose_match(&mut closest, &mut ambiguous, found, font);
+                }
                 let Some(name) = face.postscript_name else { continue };
                 let resolved = ResolvedFont { family: face.family, weight: face.weight.round() as u16, italic: face.italic, exact: true };
                 self.ps_cache.insert(name.clone(), Some(resolved.clone()));
@@ -1017,9 +1136,8 @@ impl FontDb {
                 }
             }
         }
-        // A static face named exactly wins over an instance, so instances are searched after. A
-        // name that matches literally in any family wins over one that matches only once
-        // punctuation is dropped, which another installed family can also satisfy.
+        // Preserve instance resolution before considering alternate static face names. A static
+        // face named exactly wins over an instance, and literal instance names win over loose ones.
         for mode in [NameMatch::Literal, NameMatch::Loose] {
             for fam in &candidates {
                 let faces = self.faces(fam);
@@ -1034,7 +1152,7 @@ impl FontDb {
                 return Some(ResolvedFont { family: face.family.clone(), weight, italic, exact: true });
             }
         }
-        None
+        if ambiguous { None } else { closest.map(|(_, font)| font) }
     }
 }
 
@@ -1221,8 +1339,28 @@ fn split_trailing_style(ps: &str) -> (&str, &str) {
     if family.len() < base.len() && !family.ends_with("MT") { (family, ps.get(family.len()..).unwrap_or("")) } else { (ps, "") }
 }
 
+/// Whether `ps` is named as the Indic "TT" fonts are: a script code of two to four capitals, a
+/// hyphen and "TT" with the font's own name (`ML-TTKarthika`, `DV-TTYogesh`).
+fn is_indic_tt_name(ps: &str) -> bool {
+    ps.split_once('-').is_some_and(|(script, name)| {
+        (2..=4).contains(&script.len())
+            && script.chars().all(|c| c.is_ascii_uppercase())
+            && name.strip_prefix("TT").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))
+    })
+}
+
 /// Heuristic PostScript-name split: `MyriadPro-BoldIt` → ("Myriad Pro", 700, italic).
 pub fn guess_from_postscript(ps: &str) -> ResolvedFont {
+    // The hyphen of these names doesn't start a style, and the family is spelled as the name is:
+    // split there, every such font of a document would be the one missing family "ML".
+    if is_indic_tt_name(ps) {
+        let (family, style) = match ps.rsplit_once('-') {
+            Some((family, style)) if family.contains('-') => (family, style),
+            _ => split_trailing_style(ps),
+        };
+        let guess = guess_from_postscript(&format!("X-{style}"));
+        return ResolvedFont { family: family.to_string(), ..guess };
+    }
     // A vendor or family name may contain hyphens; start with the final face suffix.
     let (mut pro, mut style) = ps.rsplit_once('-').unwrap_or_else(|| split_trailing_style(ps));
     // Keep compound style suffixes the old heuristic understood, such as Bold-It.
