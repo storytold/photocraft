@@ -643,10 +643,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(request) = picked {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
     }
+    // The messages below show over the window while it is open; one that closed in this pass leaves them to the main window.
+    let window = app.framework.dialogs.get::<PrefsDialog>().map(StackDialog::id);
     if let Some(notice) = range_alert {
         let alert =
             if notice.error_icon { Alert::new(notice.title, Label::Empty).tone(Tone::Bad, notice.message) } else { Alert::new(notice.title, notice.message) };
-        let _ = crate::dialogs::alerts::show(app, alert);
+        let _ = crate::dialogs::alerts::show_under(app, alert, window);
     }
     // Without " copy", Save a Copy proposes the original's own name, so ticking the box warns once over the window
     // (#25907). The box stays ticked whatever the answer.
@@ -658,10 +660,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // The reset button requests its own confirmation, even when Preferences closes in this pass.
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
-        crate::dialogs::alerts::ask_reset_warning_dialogs(app);
+        crate::dialogs::alerts::ask_reset_warning_dialogs(app, window);
     }
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_preferences_on_quit_id())).unwrap_or(false) {
-        crate::dialogs::alerts::ask_reset_preferences_on_quit(app);
+        crate::dialogs::alerts::ask_reset_preferences_on_quit(app, window);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
@@ -715,6 +717,10 @@ mod reset_warning_dialogs_tests;
 #[cfg(test)]
 #[path = "../reset_preferences_on_quit_tests.rs"]
 mod reset_preferences_on_quit_tests;
+
+#[cfg(test)]
+#[path = "messages_over_window_tests.rs"]
+mod messages_over_window_tests;
 
 #[cfg(test)]
 #[path = "no_copy_warning_tests.rs"]
