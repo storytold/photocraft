@@ -6,7 +6,7 @@
 //!    colour pair; no history step;
 //! 3. Mask properties: a popover with Density (0–100 %) and Feather (0–1000 px) through `layer.layerMask.edit`, one
 //!    step per gesture, then `Select and Mask…`;
-//! 4. Disable mask / Enable mask through `layer.layerMask.enabled`;
+//! 4. Disable mask (a crossed-out mask) / Enable mask (a plain one) through `layer.layerMask.enabled`;
 //! 5. Mask view: a menu of On Layers, Black and White and Overlay through `view.layerMask`, no history step;
 //! 6. the ••• menu: Reset layer mask, Invert Mask, Load as selection and More Properties, then a rule and the
 //!    bar's own Hide bar, Reset bar position and Pin bar position (#23457).
@@ -163,8 +163,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
             run.paint = Some(false);
         }
         mask_properties(ui, &t, &mut props_open, &mut run);
-        let toggle = if t.enabled { tl!("Disable mask") } else { tl!("Enable mask") };
-        if IconButton::new(IconId::new("layer_mask")).label(toggle).tooltip(toggle).show(ui).clicked() {
+        let (icon, toggle) = toggle_look(t.enabled);
+        if IconButton::new(icon).label(toggle).tooltip(toggle).show(ui).clicked() {
             run.toggle = true;
         }
         let current = view_mode(t.view);
@@ -204,6 +204,12 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
         report(app, result);
     }
     true
+}
+
+/// The mask switch's icon and name, both for what a click does: a crossed-out mask while the mask is on, a plain one
+/// while it is off, as in the reference application (#29092).
+fn toggle_look(enabled: bool) -> (IconId, &'static str) {
+    if enabled { (IconId::new("layer-mask-slash"), tl!("Disable mask")) } else { (IconId::new("layer_mask"), tl!("Enable mask")) }
 }
 
 /// The ••• menu's rows above the bar's own, in the reference's order: each one's label, command and params.
