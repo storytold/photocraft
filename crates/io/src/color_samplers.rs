@@ -1,6 +1,6 @@
 //! Color Sampler points in the image resources of PSD, TIFF and JPEG files (#11742): 1073 and the
 //! legacy 1038, which the reference application writes side by side. The record layouts are
-//! [`craft_psd::color_samplers`]'s; from storytold/photocraft#10449 by Finn Newick.
+//! [`craft_psd::color_samplers`]'s; from storytold/photocraft#10449 by @FinnNk.
 
 use craft_psd::ImageResource;
 use craft_psd::color_samplers::{COLOR_SAMPLERS, COLOR_SAMPLERS_OLD, parse, to_bytes, to_legacy_bytes};
