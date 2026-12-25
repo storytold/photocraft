@@ -12,7 +12,8 @@ use crate::state::Tool;
 
 // Click inside the named pixels, away from the even-sized Block tip's nearest-corner tie.
 const FIRST: [f64; 2] = [100.75, 300.75];
-const OTHER: [f64; 2] = [200.75, 200.75];
+// Between the two, so a line from it would show in the row the tests read.
+const OTHER: [f64; 2] = [200.75, 300.75];
 const SECOND: [f64; 2] = [300.75, 300.75];
 
 fn document(mode: &str) -> Box<PhotocraftApp> {
