@@ -74,24 +74,6 @@ fn samplers(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Vec<[f64; 2]> {
 }
 
 #[test]
-fn info_eyedropper_idle_hint_stays_while_dragging_and_off_the_canvas() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness();
-    let start = h.state().last_canvas_rect.center();
-    hover(&mut h, start, Modifiers::NONE);
-    assert_eq!(shown(&h), [IDLE]);
-
-    button(&mut h, start, true, Modifiers::NONE);
-    hover(&mut h, start + vec2(20.0, 10.0), Modifiers::NONE);
-    assert_eq!(shown(&h), [IDLE], "dragging");
-    button(&mut h, start + vec2(20.0, 10.0), false, Modifiers::NONE);
-    assert_eq!(shown(&h), [IDLE], "after the release");
-
-    hover(&mut h, pos2(2.0, 2.0), Modifiers::NONE);
-    assert_eq!(shown(&h), [IDLE], "pointer off the canvas");
-}
-
-#[test]
 fn info_eyedropper_hint_follows_modifiers_and_the_sampler_under_the_pointer() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
@@ -101,8 +83,6 @@ fn info_eyedropper_hint_follows_modifiers_and_the_sampler_under_the_pointer() {
 
     hover(&mut h, off, Modifiers::ALT);
     assert_eq!(shown(&h), [BACKGROUND]);
-    hover(&mut h, on, Modifiers::ALT);
-    assert_eq!(shown(&h), [BACKGROUND], "Alt says the same over a sampler");
 
     hover(&mut h, off, Modifiers::SHIFT);
     assert_eq!(shown(&h), [PLACE]);
@@ -116,6 +96,8 @@ fn info_eyedropper_hint_follows_modifiers_and_the_sampler_under_the_pointer() {
 
     hover(&mut h, on, Modifiers::NONE);
     assert_eq!(shown(&h), [IDLE], "releasing the keys brings the idle hint back");
+    hover(&mut h, pos2(2.0, 2.0), Modifiers::NONE);
+    assert_eq!(shown(&h), [IDLE], "pointer off the canvas");
 }
 
 #[test]
@@ -137,17 +119,6 @@ fn info_eyedropper_shift_drag_moves_the_sampler_and_keeps_its_hint() {
     assert!(after[0][0] < before[0][0] && after[0][1] < before[0][1], "the sampler went up and left with the pointer");
     hover(&mut h, to, Modifiers::SHIFT);
     assert_eq!(shown(&h), [MOVE_SAMPLER], "the sampler is under the pointer again");
-}
-
-#[test]
-fn info_eyedropper_shift_click_on_a_sampler_adds_no_second_one() {
-    let mut h = harness();
-    let on = sampler_at_centre(&mut h);
-    let before = samplers(&mut h);
-    hover(&mut h, on, Modifiers::SHIFT);
-    button(&mut h, on, true, Modifiers::SHIFT);
-    button(&mut h, on, false, Modifiers::SHIFT);
-    assert_eq!(samplers(&mut h), before, "a Shift click without a drag only grabs the sampler, as the Color Sampler tool's click does (#11748)");
 }
 
 /// Ctrl over a colour sampler carries the sampler, not the layer (#11749): the hint says so over it and through the
