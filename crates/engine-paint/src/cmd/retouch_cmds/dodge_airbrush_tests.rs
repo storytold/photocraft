@@ -2,12 +2,10 @@
 //! now offers - a pointer held still over one spot keeps laying dabs, and those dabs lighten past
 //! the stroke's one-pass limit. With it off, a repeat of the same dab adds nothing.
 //!
-//! The reference application's measured pixels (132 held off, 179 held for 3 s, and the 163
-//! per-stroke limit of #12681) are not pinned here: #12681 and the epic's tone-curve items are not
-//! in `main` yet, so the numbers this document would produce are not the reference's. What is
-//! pinned is the order the issue describes - more held time is strictly lighter, the build-up never
-//! lightens past white, and off stays a one-pass stroke - and that the other retouching tools,
-//! except Burn (#12665, `burn_airbrush_tests`), take none of it.
+//! The reference application's measured pixels (132 held off, 179 held for 3 s) are pinned in one
+//! test (#17182). The others pin the order the issue describes - more held time is strictly lighter,
+//! the build-up never lightens past white, and off stays a one-pass stroke - and that the other
+//! retouching tools, except Burn (#12665, `burn_airbrush_tests`), take none of it.
 
 use serde_json::{Value, json};
 
@@ -207,6 +205,15 @@ fn a_held_airbrush_dodge_keeps_lightening() {
         assert!(pair[1] >= pair[0], "never darker as the hold grows, step {pair:?}");
     }
     assert!(soft.last().unwrap() > soft.first().unwrap(), "{soft:?}");
+}
+
+#[test]
+fn a_three_second_hold_gives_the_measured_grey() {
+    // #17182: measured in the reference with this tip on grey 128 at Exposure 10 %.
+    let (off, on) = (grey_dodged(false, &held_points(30), 10.0), grey_dodged(true, &held_points(30), 10.0));
+    assert!((off - 132).abs() <= 1, "off: {off}, measured 132");
+    assert!((on - 179).abs() <= 2, "on: {on}, measured 179");
+    assert!(grey_dodged(true, &held_points(80), 10.0) > on, "a longer hold goes further");
 }
 
 #[test]

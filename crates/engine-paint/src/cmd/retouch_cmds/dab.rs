@@ -192,10 +192,10 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
 /// stroke: overlapping dabs and passes within one stroke don't compound the tone curve, and a
 /// new stroke builds on the last.
 ///
-/// `airbrush` is the brush's Airbrush build-up, which the Dodge and Burn bars offer (#12682,
-/// #12665). With it on a dab the airbrush's clock lays ([`photocraft_paint::Dab::timed`], a pointer
-/// held still) that finds the pixel already at the stroke's full coverage still deposits: it tones
-/// the pixel as it now stands, mixed by that dab's own coverage, so the toning keeps building while
+/// `airbrush` is given with the brush's Airbrush build-up on, which the Dodge and Burn bars offer
+/// (#12682, #12665): the share of a full dab that each held dab deposits (#17182). With it a dab
+/// the airbrush's clock lays ([`photocraft_paint::Dab::timed`], a pointer held still) that finds the pixel already at the stroke's full coverage still deposits: it tones
+/// the pixel as it now stands, mixed by that share of the dab's own coverage, so the toning keeps building while
 /// the pointer is held and stops at `limit` (or, without one, the tone curve's own), and a dab that
 /// only grazes the pixel - the edge of a soft tip over a spot another stroke filled - deposits only
 /// that much. The dabs spacing lays along a drag, and the doubled first dab of a click, stay under
@@ -210,7 +210,7 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
 /// the limit's curve doesn't have would stall the hold short of the limit there.
 fn tone_stroke(
     fmt: PixelFormat,
-    airbrush: bool,
+    airbrush: Option<f32>,
     limit: Option<ToneLimit>,
     held: Option<ToneLimit>,
     toned: impl Fn([f32; 3]) -> [f32; 3] + Send + Sync + 'static,
@@ -277,12 +277,11 @@ fn tone_stroke(
                             // The stroke already has this pixel at full coverage, so this dab adds
                             // nothing - unless the brush's Airbrush is on and its clock laid this
                             // dab, and then it still deposits: a fresh pass over the pixel as it now
-                            // stands, mixed by this dab's own coverage, which is the held build-up
+                            // stands, mixed by a share of this dab's coverage, which is the held build-up
                             // that goes past the stroke's limit (#12682). Otherwise this is the cap,
                             // exactly where it always stopped.
-                            if !(airbrush && fp.dab.timed) {
-                                continue;
-                            }
+                            let Some(share) = airbrush.filter(|_| fp.dab.timed) else { continue };
+                            let add = add * share;
                             // f32 can stall `k` just short of 1 (repeated 0.25 coverage stops at
                             // 0.99999988): mark the pixel full now, so a later dab with more
                             // coverage can't tone it again from the original and drop the build-up.
@@ -365,6 +364,11 @@ const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
+
+/// The share of a full dab that each dab of a held Airbrush Dodge deposits (#17182). Fitted to the
+/// one hold measured in the reference: 3 s at Exposure 10 % take grey 128 to 179, which full dabs at
+/// the brush's 10 a second pass within half that time.
+const HELD_DODGE_SHARE: f32 = 0.475;
 
 /// How far a held tone stroke may take a pixel, from its original colour ([`tone_stroke`]).
 type ToneLimit = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send + Sync>;
@@ -605,6 +609,7 @@ impl DabTool {
             }
             _ => None,
         };
+        let airbrush = airbrush.then_some(if matches!(self, Self::Tone { burn: false, .. }) { HELD_DODGE_SHARE } else { 1.0 });
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
             // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
