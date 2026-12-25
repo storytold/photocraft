@@ -248,3 +248,96 @@ fn next_preset_stops_at_the_last_preset_and_at_a_full_lock() {
     s.execute("gradient.fill.nextPreset", json!({})).unwrap();
     assert_eq!(past(&s), steps, "a full lock");
 }
+
+fn order(s: &Session) -> Vec<String> {
+    s.presets().gradients.iter().flat_map(|g| g.all_items()).map(|g| g.name.clone()).collect()
+}
+
+fn step(s: &mut Session) -> String {
+    s.execute("gradient.fill.nextPreset", json!({})).unwrap()["preset"].as_str().unwrap().to_string()
+}
+
+/// #32956: a copy of a layer has no note. Its preset is found by its stops in the forms a layer holds them: a drawn
+/// Smooth gradient of a CMYK document keeps its source stops in RGB, and a transparent preset dropped on the canvas
+/// merges its transparency into the colours' alpha.
+#[test]
+fn next_preset_finds_the_preset_of_a_copied_layer_in_a_cmyk_document() {
+    for mode in ["cmyk", "grayscale", "lab"] {
+        for (preset, drop) in [("Blue_01", false), ("Foreground to Transparent", true)] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 64, "height": 48, "mode": mode, "background": "white"})).unwrap();
+            let order = order(&s);
+            let at = order.iter().position(|n| n == preset).unwrap();
+            s.execute("gradient.presets.select", json!({"preset": preset, "applyToLayer": false})).unwrap();
+            if drop {
+                s.execute("gradient.presets.apply", json!({"preset": preset})).unwrap();
+            } else {
+                s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+            }
+            s.execute("gradient.presets.select", json!({"preset": "Green_01", "applyToLayer": false})).unwrap();
+            s.execute("layer.duplicate", json!({})).unwrap();
+            assert_eq!(step(&mut s), order[at + 1], "{mode}, {preset}: the copy steps from its own preset, not the tool's");
+        }
+    }
+}
+
+/// #32956: the Legacy Gradients group holds copies of three Basics presets. After a click on the copy the step goes on
+/// in its group, for a click, a drop on a layer and a drop on the canvas.
+#[test]
+fn next_preset_continues_from_the_copy_in_the_legacy_group() {
+    let path = json!(["Legacy Gradients", "Legacy Default Gradients", "Black, White"]);
+    let mut s = session();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    s.execute("gradient.presets.select", json!({"preset": "Black, White", "presetPath": path})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum", "a click");
+    s.execute("gradient.presets.apply", json!({"preset": "Black, White", "presetPath": path, "layer": active(&s).0})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum", "a drop on the layer");
+    s.execute("gradient.presets.apply", json!({"preset": "Black, White", "presetPath": path})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum", "a drop on the canvas");
+}
+
+/// #32956: a layer keeps its preset when History trims the state it got it in.
+#[test]
+fn next_preset_keeps_the_preset_of_a_layer_whose_history_state_is_trimmed() {
+    let mut s = session();
+    let order = order(&s);
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    let id = LayerId(s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("gradient.presets.select", json!({"preset": &order[twin], "applyToLayer": false})).unwrap();
+    s.active_mut().unwrap().history.max_states = 3;
+    for _ in 0..4 {
+        new_layer(&mut s);
+    }
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    assert_eq!(step(&mut s), order[1], "the layer still has the first preset");
+}
+
+/// #32956: a pending floating selection stays when the key changes nothing.
+#[test]
+fn next_preset_that_changes_nothing_leaves_a_floating_selection_floating() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    let steps = past(&s);
+    let r = s.execute("gradient.fill.nextPreset", json!({})).unwrap();
+    assert_eq!(r, json!({"unchanged": true}));
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    assert_eq!(past(&s), steps);
+}
+
+/// #32956: the step follows the panel's order, which sorts a group's presets by their folders.
+#[test]
+fn next_preset_follows_the_panels_folder_order() {
+    use crate::presets::{Group, gradients::GradientPreset};
+    let mut s = session();
+    let preset = |name: &str, folder: &[&str], color: &str| {
+        let mut g = GradientPreset::new(name, &[color, "#ffffff"]);
+        g.folder = folder.iter().map(|f| f.to_string()).collect();
+        g
+    };
+    s.presets_mut().gradients.push(Group::new("Sky", vec![preset("Dawn Glow", &["Dawn"], "#ff8800"), preset("Plain Sky", &[], "#0088ff")]));
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    s.execute("gradient.presets.select", json!({"preset": "Plain Sky"})).unwrap();
+    assert_eq!(step(&mut s), "Dawn Glow", "the panel shows the preset without a folder first");
+}
