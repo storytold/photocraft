@@ -131,7 +131,8 @@ fn another_zoom_a_mask_or_a_second_board_draws_none() {
         masked.run("layer.layerMask.revealAll", json!({})).unwrap();
         let mut two = document(snap);
         let first = two.session.active().unwrap().active_layer.unwrap();
-        two.run("layer.new.artboard", json!({"rect": [620, 430, 170, 190]})).unwrap();
+        // Together the boards stay clear of the canvas centre, which would pull them.
+        two.run("layer.new.artboard", json!({"rect": [620, 430, 170, 230]})).unwrap();
         two.run("layer.select", json!({"layer": first.0, "mode": "add"})).unwrap();
         assert_eq!(two.session.active().unwrap().selected_layers().len(), 2, "both boards are selected");
         for (case, mut app) in [("zoom", zoomed), ("mask", masked), ("two boards", two)] {
