@@ -85,3 +85,45 @@ fn a_grayscale_document_converted_to_multichannel_has_one_ink_on_the_single_chan
     run(&mut s, "tools.defaultColors", json!({}));
     assert_eq!(pair(&s), ToolState::MASK_COLORS);
 }
+
+#[test]
+fn each_pair_keeps_the_model_it_was_picked_in() {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    run(&mut s, "channel.newSpot", json!({"name": "Ink", "color": "#000000", "solidity": 0}));
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    run(&mut s, "image.mode.multichannel", json!({}));
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    // Black in every pair, so only the kept hue tells them apart.
+    let pick = |s: &mut Session, hue: f32| run(s, "tools.setColors", json!({"foreground": "#000000", "foregroundHsb": [hue, 100.0, 0.0]}));
+    let picked = |s: &Session| s.tools.picked_role_model(0).map(|(_, values)| values[0]);
+    let quick_mask = |s: &mut Session, on: bool| run(s, "select.editInQuickMaskMode", json!({"on": on}));
+
+    pick(&mut s, 10.0);
+    s.set_active(0);
+    run(&mut s, "channel.target", json!({"channel": "Ink"}));
+    assert_eq!(picked(&s), None, "the single-channel pair has no pick of its own yet");
+    pick(&mut s, 20.0);
+    run(&mut s, "channel.target", json!({"channel": "composite"}));
+    assert_eq!(picked(&s), Some(10.0), "the image's pick is back after one spot channel");
+
+    s.set_active(1);
+    assert_eq!(picked(&s), None);
+    pick(&mut s, 30.0);
+    quick_mask(&mut s, true);
+    assert_eq!(picked(&s), None);
+    pick(&mut s, 40.0);
+    quick_mask(&mut s, false);
+    assert_eq!(picked(&s), Some(30.0), "every ink");
+
+    // Target changes while Quick Mask holds the current pair move the pairs that are aside.
+    s.set_active(2);
+    quick_mask(&mut s, true);
+    assert_eq!(picked(&s), Some(40.0));
+    assert!(s.tools.target_mask(true));
+    assert_eq!(picked(&s), Some(40.0));
+    quick_mask(&mut s, false);
+    assert_eq!(picked(&s), Some(20.0), "the mask pair is the single-channel one");
+    assert!(s.tools.target_mask(false));
+    assert_eq!(picked(&s), Some(10.0));
+}

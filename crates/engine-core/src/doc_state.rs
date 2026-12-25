@@ -585,16 +585,22 @@ pub struct ToolState {
     /// hue and saturation across a reopen of the picker while its RGB is unchanged (#19690), and a colour picked in a
     /// Lab document keeps its L, a and b (#19720).
     pub model_roles: [Option<RoleValues>; 2],
+    /// The [`model_roles`](Self::model_roles) of [`other_colors`](Self::other_colors).
+    pub other_model_roles: [Option<RoleValues>; 2],
     /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
     pub quick_mask_on: bool,
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
     /// Mask, the pixel (or layer mask) pair inside it (#17490).
     pub quick_mask_aside: ([[f32; 4]; 2], CmykPair),
+    /// The [`model_roles`](Self::model_roles) of [`quick_mask_aside`](Self::quick_mask_aside).
+    pub quick_mask_aside_models: [Option<RoleValues>; 2],
     /// Every ink of the active document is targeted, and there are two or more ([`ToolState::several_channels`]).
     pub several_on: bool,
     /// The pair that isn't current of the two that switch with `several_on`, with its CMYK roles:
     /// the several-channels pair while it is off, the pixel pair while it is on (#28469).
     pub several_aside: ([[f32; 4]; 2], CmykPair),
+    /// The [`model_roles`](Self::model_roles) of [`several_aside`](Self::several_aside).
+    pub several_aside_models: [Option<RoleValues>; 2],
     /// How many "Sampled Brush N" defaults Define Brush Preset stored in this session, which gives the next N. Deleting
     /// or renaming those presets doesn't lower it, and is not saved to settings (#18228).
     pub sampled_brushes: u32,
@@ -750,15 +756,19 @@ impl ToolState {
         if self.mask_swatches_active() == was_mask_swatches {
             return;
         }
-        // With every ink targeted or in Quick Mask the pixel or mask pair is the one put aside; the current pair stays,
-        // with its values.
+        // With every ink targeted or in Quick Mask the pixel or mask pair is the one put aside; the current pair stays.
         if self.several_on || self.quick_mask_on {
-            let (pair, roles) = if self.several_on { &mut self.several_aside } else { &mut self.quick_mask_aside };
+            let ((pair, roles), models) = if self.several_on {
+                (&mut self.several_aside, &mut self.several_aside_models)
+            } else {
+                (&mut self.quick_mask_aside, &mut self.quick_mask_aside_models)
+            };
             std::mem::swap(&mut self.other_colors, pair);
             std::mem::swap(&mut self.cmyk_roles[1], roles);
+            std::mem::swap(&mut self.other_model_roles, models);
             return;
         }
-        self.model_roles = [None; 2];
+        std::mem::swap(&mut self.model_roles, &mut self.other_model_roles);
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
@@ -774,7 +784,7 @@ impl ToolState {
             return false;
         }
         self.quick_mask_on = on;
-        self.model_roles = [None; 2];
+        std::mem::swap(&mut self.model_roles, &mut self.quick_mask_aside_models);
         let (pair, roles) = &mut self.quick_mask_aside;
         std::mem::swap(&mut self.foreground, &mut pair[0]);
         std::mem::swap(&mut self.background, &mut pair[1]);
@@ -794,9 +804,10 @@ impl ToolState {
         // Quick Mask's pair stays the current one; the switch happens in the pair it put aside.
         if self.quick_mask_on {
             std::mem::swap(&mut self.several_aside, &mut self.quick_mask_aside);
+            std::mem::swap(&mut self.several_aside_models, &mut self.quick_mask_aside_models);
             return true;
         }
-        self.model_roles = [None; 2];
+        std::mem::swap(&mut self.model_roles, &mut self.several_aside_models);
         let (pair, roles) = &mut self.several_aside;
         std::mem::swap(&mut self.foreground, &mut pair[0]);
         std::mem::swap(&mut self.background, &mut pair[1]);
@@ -847,10 +858,13 @@ impl Default for ToolState {
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
             model_roles: [None; 2],
+            other_model_roles: [None; 2],
             quick_mask_on: false,
             quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
+            quick_mask_aside_models: [None; 2],
             several_on: false,
             several_aside: (Self::PIXEL_COLORS, [None; 2]),
+            several_aside_models: [None; 2],
             sampled_brushes: 0,
         }
     }
