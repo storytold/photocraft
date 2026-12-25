@@ -31,6 +31,32 @@ fn pixels(s: &Session) -> Vec<[i32; 4]> {
     (0..30).flat_map(|y| (0..60).map(move |x| (x, y))).map(|(x, y)| surface.rgba(x, y).map(|v| (v * 255.0).round() as i32)).collect()
 }
 
+/// Beside transparent pixels Maximum would leave nothing of an edge. Locked, it changes by half in a half selected area.
+#[test]
+fn a_soft_selection_mixes_the_edges_too() {
+    let mut s = session();
+    s.edit("selection", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(4, 4, 5, 20), &[0.2, 0.0, 0.0, 1.0]);
+        let mut half = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        half.fill_rect(Rect::new(0, 0, 60, 30), &[128.0 / 255.0]);
+        doc.selection = Some(half);
+        Ok(())
+    })
+    .unwrap();
+    let before = pixels(&s);
+    let at = |pixels: &[[i32; 4]], x: usize| pixels[10 * 60 + x];
+    s.execute("filter.other.maximum", json!({"radius": 1})).unwrap();
+    let after = pixels(&s);
+    assert_eq!((at(&before, 4), at(&after, 5), at(&after, 3)[3]), ([51, 0, 0, 255], [255, 0, 0, 255], 0));
+    let [red, green, blue, alpha] = at(&after, 4);
+    assert!((red - 153).abs() <= 2 && (green, blue, alpha) == (0, 0, 255), "{:?} is halfway from 51 to 255", at(&after, 4));
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    s.execute("filter.other.maximum", json!({"radius": 1})).unwrap();
+    assert_eq!(at(&pixels(&s), 4), at(&after, 4), "the red channel alone");
+}
+
 #[test]
 fn the_edges_keep_their_colour_and_the_opacity_stays() {
     // What the yellow pixel and its neighbours become.
