@@ -325,9 +325,9 @@ fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
             let params = json!({
                 "x": at[0].floor(),
                 "y": at[1].floor(),
-                "tolerance": o.tolerance,
-                "contiguous": o.contiguous,
-                "antiAlias": o.anti_alias,
+                "tolerance": o.bucket_tolerance,
+                "contiguous": o.bucket_contiguous,
+                "antiAlias": o.bucket_anti_alias,
                 "sampleAllLayers": o.sample_all.paint_bucket,
                 "opacity": o.fill_opacity,
                 "contents": contents,
