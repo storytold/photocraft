@@ -656,6 +656,12 @@ pub struct BrushSettings {
     #[serde(skip)]
     #[plain_data(assume = "a pure conversion that captures only immutable values, set once per stroke")]
     pub target_color: Option<TargetColor>,
+    /// Transient: the stored value a colour takes, as equal R, G and B, for a stroke on one component of a Lab
+    /// or CMYK layer: no RGB colour gives those levels (#28557). See [`Self::stored_level`].
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[plain_data(assume = "a pure conversion that captures only immutable values, set once per stroke")]
+    pub component_level: Option<TargetColor>,
     /// Erase instead of paint.
     pub erase: bool,
     /// Paint beneath existing pixels; opaque pixels and transparency-locked layers are unchanged.
@@ -694,6 +700,10 @@ pub struct BrushSettings {
     /// target (#28550). Set for the Pencil; the other tools were not measured.
     #[serde(skip)]
     pub lab8_levels: bool,
+    /// Multiply blends the stored values of a CMYK or Lab target instead of going through RGB (#28564). Set for the
+    /// Pencil in 8 and 16 bit, on the composite and on targeted colour channels (#32735); the rest was not measured.
+    #[serde(skip)]
+    pub native_multiply: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -739,6 +749,7 @@ impl Default for BrushSettings {
             color_cmyk: None,
             background: [1.0, 1.0, 1.0, 1.0],
             target_color: None,
+            component_level: None,
             erase: false,
             behind: false,
             mode: BlendMode::Normal,
@@ -752,6 +763,7 @@ impl Default for BrushSettings {
             square: false,
             threshold_opacity: false,
             lab8_levels: false,
+            native_multiply: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
@@ -777,6 +789,15 @@ impl BrushSettings {
     /// `c` as the stroke's target takes it: converted by `target_color`, or unchanged without one.
     pub fn on_target(&self, c: [f32; 4]) -> [f32; 4] {
         self.target_color.as_ref().map_or(c, |t| t.apply(c))
+    }
+
+    /// The value (0..1) every colour component stores for `c` instead of its own, with `component_level` set and
+    /// a mode that mixes stored values (Normal, Dissolve, Behind, and Multiply with `native_multiply`). The other
+    /// modes blend through RGB and take `c`.
+    pub fn stored_level(&self, c: [f32; 4]) -> Option<f32> {
+        let native = matches!(self.mode, BlendMode::Normal | BlendMode::Dissolve) || (self.native_multiply && self.mode == BlendMode::Multiply);
+        let level = self.component_level.as_ref().filter(|_| native)?;
+        Some(level.apply(c)[0])
     }
 
     /// The brush tip's own name, apart from any preset name (#20184).
