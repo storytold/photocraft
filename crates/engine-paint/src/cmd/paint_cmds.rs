@@ -8,7 +8,7 @@ use photocraft_algo::paint::{
 };
 use photocraft_algo::selection::Region;
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_geom::Rect;
+use photocraft_geom::{Rect, TILE_SIZE};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, parse_blend};
@@ -854,7 +854,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     }
     check_gradient_mode(s, mode)?;
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
-    s.edit(step_name(p), |doc, _| {
+    s.edit(step_name(s, p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
         // Dissolve's strength already counts in 8-bit levels: it keeps 50 %, so its pixels are the same at
         // every depth and a higher opacity never paints fewer (#18665).
@@ -887,6 +887,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             mode
         };
         let doc_mode = Some(doc.mode);
+        // An ink channel stores ink: the gradient goes over its tone, then back to ink (#27163), as a paste does.
+        let ink = crate::channel_cmds::is_spot_target(doc, p);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
         // Clear with Lock Transparent Pixels was not measured (#17532): refuse it rather than
         // erase nothing. The edit is dropped, so no History step is recorded.
@@ -896,12 +898,49 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 msg: "mode `clear` can't erase a layer with Lock Transparent Pixels on".into(),
             });
         }
-        photocraft_algo::paint::in_document_mode(doc_mode, || {
-            paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
-        });
+        let paint = |surf: &mut photocraft_raster::Surface, area: Rect| {
+            photocraft_algo::paint::in_document_mode(doc_mode, || {
+                paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+            });
+        };
+        if ink {
+            for piece in pieces(area) {
+                paint_over_tone(surf, piece, paint)?;
+            }
+        } else {
+            paint(surf, area);
+        }
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// `area` in pieces of up to 16 tiles side by side, for [`paint_over_tone`]: `paint` runs the tiles of a piece in
+/// parallel, and the copies of a piece stay small however wide the canvas is.
+fn pieces(area: Rect) -> impl Iterator<Item = Rect> {
+    const WIDTH: i32 = 16 * TILE_SIZE;
+    let steps = |from: i32, to: i32, size: i32| from.div_euclid(size)..=(to - 1).div_euclid(size);
+    let columns = steps(area.x0, area.x1, WIDTH);
+    steps(area.y0, area.y1, TILE_SIZE)
+        .flat_map(move |ty| columns.clone().map(move |tx| Rect::new(tx * WIDTH, ty * TILE_SIZE, (tx + 1) * WIDTH, (ty + 1) * TILE_SIZE).intersect(&area)))
+}
+
+/// Runs `paint` on `area`, one of the [`pieces`], of an ink channel over the tone of its ink (#27163). A sample that
+/// `paint` left alone (a selection hole, zero coverage) goes back as it was stored: turning it over twice can move a
+/// 32-bit value by a rounding step. A tile left without ink is not stored.
+fn paint_over_tone(surf: &mut photocraft_raster::Surface, area: Rect, paint: impl Fn(&mut photocraft_raster::Surface, Rect)) -> Result<()> {
+    let read = |surf: &photocraft_raster::Surface| crate::allocation::read_region(surf, area, "painting a gradient in an ink channel");
+    let ink = read(surf)?;
+    crate::channel_cmds::invert_region(surf, area)?;
+    let tone = read(surf)?;
+    paint(surf, area);
+    let mut painted = read(surf)?;
+    for ((now, ink), tone) in painted.iter_mut().zip(&ink).zip(&tone) {
+        *now = if *now == *tone { *ink } else { 1.0 - *now };
+    }
+    surf.try_write_region(area, &painted)?;
+    surf.prune_in(area);
+    Ok(())
 }
 
 /// How the gradient's colours reach an 8- or 16-bit layer mask of an RGB document (#17547, #17548).
@@ -1291,12 +1330,14 @@ fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [Option<(f32, ph
     }
 }
 
-/// The History step `p` makes: a classic drag names its target, pixels or layer mask (#12014); every
-/// other target (a channel, Quick Mask; not measured) keeps the command's own name.
-pub(crate) fn step_name(p: &Value) -> &'static str {
+/// The History step `p` makes: a classic drag names its target, pixels or layer mask (#12014), and an ink
+/// channel is named as pixels are (#27163); every other target (an alpha channel, Quick Mask; not measured)
+/// keeps the command's own name.
+pub(crate) fn step_name(s: &Session, p: &Value) -> &'static str {
     match crate::channel_cmds::target_of(p) {
         crate::channel_cmds::Target::Pixels => GRADIENT_PIXELS_STEP,
         crate::channel_cmds::Target::Mask => GRADIENT_MASK_STEP,
+        _ if s.active().is_some_and(|st| crate::channel_cmds::is_spot_target(&st.doc, p)) => GRADIENT_PIXELS_STEP,
         _ => GRADIENT_STEP,
     }
 }
@@ -1494,6 +1535,10 @@ mod gradient_mask_method_levels_tests;
 #[cfg(test)]
 #[path = "gradient_classic_mask_gray_tests.rs"]
 mod gradient_classic_mask_gray_tests;
+
+#[cfg(test)]
+#[path = "gradient_multichannel_ink_tests.rs"]
+mod gradient_multichannel_ink_tests;
 
 #[cfg(test)]
 #[path = "gradient_mode_gray_doc_mask_tests.rs"]
