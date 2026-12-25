@@ -53,25 +53,26 @@ fn an_image_larger_than_the_file_keeps_the_dialog_until_it_fits() {
 
 #[test]
 fn a_missing_width_or_height_keeps_the_dialog() {
-    // No size is proposed for 17 bytes.
-    let mut h = asked("no-size", b"hello world 12345");
-    refused(&mut h, "both a width and a height");
-    set(&mut h, "width", json!(17));
-    refused(&mut h, "both a width and a height");
-    set(&mut h, "width", json!(0));
-    set(&mut h, "height", json!(17));
-    refused(&mut h, "both a width and a height");
-    let id = dialog(&h).unwrap();
-    crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
-    h.run_steps(3);
-    assert!(dialog(&h).is_none(), "Cancel still closes it");
-    assert!(h.state().session.documents().is_empty());
+    // No size is proposed for 17 bytes, and a side once set takes no 0 again, so each side starts from a new dialog.
+    for only in ["width", "height"] {
+        let mut h = asked(&format!("no-size-{only}"), b"hello world 12345");
+        refused(&mut h, "both a width and a height");
+        set(&mut h, only, json!(17));
+        refused(&mut h, "both a width and a height");
+        let id = dialog(&h).unwrap();
+        crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
+        h.run_steps(3);
+        assert!(dialog(&h).is_none(), "Cancel still closes it");
+        assert!(h.state().session.documents().is_empty());
+    }
 }
 
 #[test]
 fn the_largest_values_are_refused_as_too_large() {
-    let mut h = asked("huge", NOTES);
-    for (key, value) in [("width", i64::from(MAX_SIDE)), ("height", i64::from(MAX_SIDE)), ("header", i64::MAX)] {
+    // Long enough for both sides to reach the pixel limit.
+    let bytes = vec![0; MAX_SIDE as usize + 1];
+    let mut h = asked("huge", &bytes);
+    for (key, value) in [("width", MAX_SIDE), ("height", MAX_SIDE), ("header", MAX_SIDE)] {
         set(&mut h, key, json!(value));
     }
     refused(&mut h, "larger than the file");
