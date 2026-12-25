@@ -841,6 +841,32 @@ fn a_disabled_shortcut_says_why() {
     assert!(!h.state().ui.status.is_empty() && h.state().ui.status_error, "the status bar says why");
 }
 
+/// #12427: with several layers selected and the Background active, Cmd+E merges the whole
+/// selection through the shortcut path, not just the active layer down.
+#[test]
+fn ctrl_e_merges_the_selection_with_the_background_active() {
+    let mut h = harness();
+    put_focus(&mut h, Place::Canvas);
+    let s = &mut h.state_mut().session;
+    let bg = s.active().unwrap().doc.layers[0].id;
+    s.execute("layer.new.layer", json!({"name": "R1"})).unwrap();
+    let r1 = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({"name": "R2"})).unwrap();
+    let r2 = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": r1.0})).unwrap();
+    s.execute("layer.select", json!({"layer": r2.0, "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": bg.0, "mode": "add"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(bg), "the Background is active");
+    let before = h.state().session.active().unwrap().doc.layers.len();
+
+    press(&mut h, "Cmd+E");
+    let log = take_log(&h.ctx);
+    assert!(matches!(log.as_slice(), [(id, Outcome::Ran)] if id == "layer.mergeLayers"), "{log:?}");
+    assert_eq!(h.state().session.active().unwrap().doc.layers.len(), before - 2, "the three selected layers merged into the Background");
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+}
+
 /// The catalog's chords reach PhotoCraft's commands through `run_fired`, whichever of a command's keys is pressed.
 /// A dry run logs the command a key fired; the second part runs the keys whose effect is the point.
 #[test]
