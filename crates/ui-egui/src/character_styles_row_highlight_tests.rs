@@ -216,10 +216,11 @@ fn several_type_layers_keep_the_row_clicked_last() {
 fn a_pixel_layer_joining_the_selection_leaves_the_row() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, layers) = harness("characterStyle");
-    let quiet = h.state().session.active().unwrap().doc.text_styles.character[1].id;
     select(&mut h, layers.loud);
-    // A row picked without applying it, as the arrow keys do.
-    h.state_mut().ui.type_panels.style_selection[0] = craft::behavior::Selection::single(u64::from(quiet));
+    // The arrow keys pick a row without applying it.
+    panel(&h).get_by_role_and_label(Role::ListItem, "Loud").focus();
+    h.run_steps(6);
+    h.key_press(egui::Key::ArrowDown);
     h.run_steps(6);
     assert_eq!(picked(&h), ["Quiet"]);
     h.state_mut().session.execute("layer.select", json!({"layer": layers.pixels, "mode": "add"})).unwrap();
