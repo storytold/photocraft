@@ -237,6 +237,11 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "file.export.artboardsToPdf", filter_dialog::run)
         },
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == crate::dialogs::calculations_ui::COMMAND, filter_dialog::run)
+        },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
