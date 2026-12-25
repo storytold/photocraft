@@ -162,7 +162,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Layer Style",
         menu: &["Layer", "Rasterize"],
         shortcut: None,
-        params: r##"{"layer":id?} (no layer: every selected layer with effects; bakes the effects, opacity, fill opacity and masks into the pixels and leaves a Normal layer at 100 %)"##,
+        params: r##"{"layer":id?} (no layer: every selected layer with effects; bakes the effects, fill opacity and masks into the pixels)"##,
         enabled,
         run: rasterize_layer_style,
         journal: true,
