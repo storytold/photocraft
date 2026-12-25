@@ -73,6 +73,8 @@ pub mod notices;
 pub mod os_window;
 pub mod panels;
 mod pattern_names;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod perf_report;
 pub mod preset_files_ui;
 pub mod proxy;
 pub mod render_path;
@@ -480,6 +482,9 @@ pub struct PhotocraftApp {
     control: Option<craft::automation::ControlChannel>,
     /// Window › Agent's conversation and agent thread (`agent_panel`).
     agent: agent_panel::Agent,
+    /// Help › Performance Report… (`perf_report`).
+    #[cfg(not(target_arch = "wasm32"))]
+    perf_report: perf_report::PerfReport,
     /// A waited automation request for View Full Screen, taken by its notice when that command opens it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) full_screen_wait_reply: Option<std::sync::mpsc::Sender<ControlResponse>>,

@@ -37,6 +37,7 @@ pub(crate) enum Command {
     Batch(BatchArgs),
     Droplet(DropletArgs),
     Commands(CommandsArgs),
+    PerfReport(PerfReportArgs),
     Mcp(McpArgs),
     Serve(ServeArgs),
 }
@@ -51,7 +52,7 @@ impl Command {
             Self::Batch(args) => args.scratch.directory.as_deref(),
             Self::Serve(args) => args.scratch.directory.as_deref(),
             Self::Mcp(args) => args.scratch_dir.as_deref(),
-            Self::Droplet(_) | Self::Commands(_) => None,
+            Self::Droplet(_) | Self::Commands(_) | Self::PerfReport(_) => None,
         }
     }
 
@@ -329,6 +330,21 @@ pub(crate) struct DropletArgs {
     pub(crate) out: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) fonts: FontArgs,
+}
+
+/// Time a fixed set of operations on this computer and write an anonymous performance report
+///
+/// The report is a JSON file with the times, the processor, memory and system, and the installed
+/// plug-ins. It holds no names and no paths, and nothing is sent anywhere. The desktop app's
+/// Help > Performance Report also times the window and lists your changed settings.
+#[derive(Args)]
+pub(crate) struct PerfReportArgs {
+    /// Write the report to this file; without it, it goes to standard output
+    #[arg(long, value_name = "FILE")]
+    pub(crate) out: Option<PathBuf>,
+    /// Small pictures and one run each: a check that everything works, not a measurement
+    #[arg(long)]
+    pub(crate) quick: bool,
 }
 
 /// Summarize the engine commands by group, list a group, or show the parameters of command IDs

@@ -114,6 +114,8 @@ impl PhotocraftApp {
             control: None,
             agent: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            perf_report: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             full_screen_wait_reply: None,
             live_adjust: None,
             #[cfg(test)]
@@ -330,6 +332,8 @@ impl PhotocraftApp {
 
 impl eframe::App for PhotocraftApp {
     fn on_exit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::perf_report::cancel(self);
         if let Err(err) = tool_memory::save_on_exit(self) {
             log::warn!("Preferences: could not save the final tool state: {err}");
         }
@@ -371,6 +375,9 @@ impl eframe::App for PhotocraftApp {
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
             tablet_poll(ctx, raw_input);
         }
+        // After the tablet reader, which adds the pen's moves and presses.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::perf_report::hold_input(self, raw_input);
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#2246).
         if let Some(window_frame) = self.services.window_frame.as_mut() {
@@ -392,7 +399,10 @@ impl eframe::App for PhotocraftApp {
         ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
         crate::canvas::paint_tool::note_editing(ctx);
         let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
-        shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        // A paste the performance report held back must not come back with its key's release.
+        if !shortcuts::measuring(self) {
+            shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        }
         // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
         crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         #[cfg(not(target_arch = "wasm32"))]

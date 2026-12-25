@@ -16,6 +16,7 @@ mod document;
 mod error;
 mod gpu;
 mod output;
+mod perf_report;
 
 pub use actions::{ActionsError, Steps, load_actions, load_actions_file, parse_actions};
 use args::{Command, parse};
@@ -79,6 +80,7 @@ where
             Command::Batch(a) => batch(a, out, err),
             Command::Droplet(a) => droplet(a, out, err),
             Command::Commands(a) => commands(a, out),
+            Command::PerfReport(a) => perf_report::perf_report(a, out, err),
             Command::Mcp(a) => mcp(a, err),
             Command::Serve(a) => serve(a, err),
         }

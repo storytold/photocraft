@@ -22,6 +22,21 @@ photocraft-engine-core = { workspace = true }
 photocraft-engine-paint = { workspace = true }
 photocraft-engine-vector = { workspace = true }
 
+# The performance report (`perf_report`): its picture, its files and the plug-ins it lists.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+photocraft-codecs = { workspace = true }
+photocraft-compose = { workspace = true }
+photocraft-doc = { workspace = true }
+photocraft-io = { workspace = true }
+photocraft-plugins = { workspace = true }
+photocraft-raster = { workspace = true }
+rayon = { workspace = true }
+serde_json = { workspace = true }
+
+# The processor's name and the Windows build, read from the registry. Pinned like the other crates' winsafe.
+[target.'cfg(target_os = "windows")'.dependencies]
+winsafe = { version = "=0.0.29", default-features = false, features = ["kernel", "advapi"] }
+
 # What tests/ and examples/ use.
 [dev-dependencies]
 craft-affinity = { workspace = true, features = ["synth"] }
