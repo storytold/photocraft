@@ -151,3 +151,21 @@ fn a_saved_workspace_named_core_tools_keeps_working_after_the_built_in_took_the_
     invoke(&mut app, "workspace.new", json!({"name": "Core Tools (2)"}));
     assert_eq!(app.workspaces.set.current, id, "and saved over under it");
 }
+
+#[test]
+fn the_earlier_format_keeps_workspaces_named_core_tools_and_core_tools_2() {
+    let mut app = app();
+    let entry = |shortcut: &str| json!({"shortcuts": {"probe": shortcut}});
+    app.session.prefs.edit(|p| {
+        p.workspaces.insert("Core Tools".to_owned(), entry("a"));
+        p.workspaces.insert("Core Tools (2)".to_owned(), entry("b"));
+        p.workspaces.insert("Core Tools (3)".to_owned(), entry("c"));
+        p.workspace_set = Value::Null;
+    });
+    workspace_ui::load(&mut app);
+    let mut names: Vec<_> = app.workspaces.set.saved.iter().map(|w| w.name.clone()).collect();
+    names.sort();
+    assert_eq!(names.len(), 3, "no workspace was saved over another: {names:?}");
+    assert!(names.contains(&"Core Tools (2)".to_owned()) && names.contains(&"Core Tools (3)".to_owned()), "{names:?}");
+    assert!(names.contains(&"Core Tools (4)".to_owned()), "the built-in's name moved past the taken ones: {names:?}");
+}

@@ -237,16 +237,19 @@ fn builtin_name(set: &WorkspaceSet<String>, name: &str) -> bool {
     set.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id))
 }
 
-/// Whether `name` is a built-in's, or a saved workspace other than `except` has it.
-fn name_taken(set: &WorkspaceSet<String>, name: &str, except: &str) -> bool {
-    builtin_name(set, name) || set.saved.iter().any(|w| w.id != except && w.name.to_lowercase() == name.to_lowercase())
+/// Whether `name` is a built-in's, a saved workspace other than `except` has it, or it is one of `reserved`, the names
+/// of workspaces not yet in the set.
+fn name_taken(set: &WorkspaceSet<String>, name: &str, except: &str, reserved: &[&str]) -> bool {
+    let same = |other: &str| other.trim().to_lowercase() == name.trim().to_lowercase();
+    builtin_name(set, name) || set.saved.iter().any(|w| w.id != except && same(&w.name)) || reserved.iter().any(|other| same(other))
 }
 
-/// `name` when it is free for a workspace saved under `except`, else `name (2)`, `name (3)`, and so on.
-fn free_saved_name(set: &WorkspaceSet<String>, name: &str, except: &str) -> String {
+/// `name` when it is free for a workspace saved under `except`, else `name (2)`, `name (3)`, and so on. `reserved`
+/// holds the names of workspaces still to be added to the set, which a new name must not take either.
+fn free_saved_name(set: &WorkspaceSet<String>, name: &str, except: &str, reserved: &[&str]) -> String {
     let mut candidate = name.to_owned();
     let mut n = 2_u32;
-    while name_taken(set, &candidate, except) {
+    while name_taken(set, &candidate, except, reserved) {
         candidate = format!("{name} ({n})");
         n += 1;
     }
@@ -262,7 +265,7 @@ fn rename_taken_saved(set: &mut WorkspaceSet<String>) -> bool {
         if !builtin_name(set, &name) {
             continue;
         }
-        let free = free_saved_name(set, name.trim(), &id);
+        let free = free_saved_name(set, name.trim(), &id, &[]);
         set.saved[i].name = free;
         renamed = true;
     }
@@ -408,7 +411,13 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
         let has = |key: &str| entry.get(key).is_some();
         let keeps = WorkspaceKeeps::new(has("shortcuts"), has("menus"), has("toolbar"));
         // A name a built-in has taken since is saved under a free one; the current workspace's name still finds it.
-        let saved_name = if builtin_name(set, name) { free_saved_name(set, name.trim(), "") } else { name.clone() };
+        // The names of the entries not yet moved, and of those already moved, are kept out of reach of the new name.
+        let saved_name = if builtin_name(set, name) {
+            let others: Vec<&str> = prefs.workspaces.keys().filter(|other| *other != name).map(String::as_str).collect();
+            free_saved_name(set, name.trim(), "", &others)
+        } else {
+            name.clone()
+        };
         let Ok(id) = set.save(&saved_name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
         if saved_name != *name {
             renamed.push((name.clone(), id.clone()));
