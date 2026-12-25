@@ -387,7 +387,6 @@ impl PhotocraftApp {
             )?;
             return Ok(Vec::new());
         }
-        crate::camera_raw_ui::note_file(self, path);
         let bytes = photocraft_format::read_file(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
         self.open_file_placed(path, &bytes, slot, order)
     }

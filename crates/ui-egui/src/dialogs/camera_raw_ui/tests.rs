@@ -934,6 +934,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         marks: Default::default(),
         read_marks: Default::default(),
         file: None,
+        content: None,
         trash: false,
         original_from_sidecar: false,
     };
@@ -984,6 +985,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 marks: Default::default(),
                 read_marks: Default::default(),
                 file: None,
+                content: None,
                 trash: false,
                 original_from_sidecar: false,
             }
@@ -1061,6 +1063,7 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     app.open_bytes("IMG_0008.cr2", &dng).unwrap();
     let mut raw = take_queued(&mut app).unwrap();
     raw.path = Some(raw_path.clone());
+    (raw.file, raw.content) = file_at(&raw_path, &dng);
     open_raw(&mut app, &ctx, raw).unwrap();
     let current = shown(&app);
     assert_eq!((current.exposure, current.shadow_tint), (1.5, 20.0), "the sidecar fills the dialog");
@@ -1082,6 +1085,7 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     std::fs::write(&dng_path, &dng).unwrap();
     app.open_bytes("IMG_0009.dng", &dng).unwrap();
     let mut raw = take_queued(&mut app).unwrap();
+    (raw.file, raw.content) = file_at(&dng_path, &dng);
     raw.path = Some(dng_path);
     open_raw(&mut app, &ctx, raw).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 15}, "commit": true}})).unwrap().unwrap();
@@ -1090,6 +1094,7 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     app.open_bytes("IMG_0008.cr2", &dng).unwrap();
     let mut raw = take_queued(&mut app).unwrap();
     raw.path = Some(raw_path.clone());
+    (raw.file, raw.content) = file_at(&raw_path, &dng);
     open_raw(&mut app, &ctx, raw).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
     assert!(written.lock().unwrap().is_empty(), "the preference stops the write");
@@ -1185,13 +1190,18 @@ fn raw_with_sidecar_and_files(
     (app, dng, dir, raw_path, written)
 }
 
+/// The file at `path`, which holds `bytes`, as an open that reads it notes it.
+fn file_at(path: &str, bytes: &[u8]) -> (Option<super::sidecar::FileMark>, Option<photocraft_io::ContentDigest>) {
+    photocraft_io::OpenedFile::holding(std::path::Path::new(path), bytes).map(|file| (file.identity, file.content)).unzip()
+}
+
 /// Opens the raw at `raw_path` in the open-time dialog, as File › Open does.
 fn open_dialog_at(app: &mut PhotocraftApp, ctx: &egui::Context, dng: &[u8], raw_path: &str) {
     app.open_bytes("IMG_0100.cr2", dng).unwrap();
     let mut raw = take_queued(app).unwrap();
     raw.path = Some(raw_path.to_string());
     // As the open reads it when it has the path from the start.
-    raw.file = super::sidecar::file_mark(raw_path);
+    (raw.file, raw.content) = file_at(raw_path, dng);
     open_raw(app, ctx, raw).unwrap();
 }
 

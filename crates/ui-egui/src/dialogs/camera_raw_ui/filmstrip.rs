@@ -599,9 +599,10 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog.
     let mut unsaved = false;
     for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
-        let raw = RawOpen { trash: false, ..raw.clone() };
         // What is at its path is another photograph now: this one's settings are not written beside it.
-        let result = if another_file_there(&raw) { Stored::Skipped } else { store_sidecar(app, &raw, p) };
+        let another = another_file_there(raw);
+        let raw = RawOpen { trash: false, ..raw.clone() };
+        let result = if another { Stored::Skipped } else { store_sidecar(app, &raw, p) };
         match &result {
             Stored::Written(name) => saved.push(name.clone()),
             Stored::Failed => unsaved = true,
@@ -707,11 +708,27 @@ fn file_replaced(raw: &RawOpen) -> bool {
     raw.file.is_some() && raw.path.as_deref().is_some_and(|path| super::sidecar::file_mark(path) != raw.file)
 }
 
-/// [`file_replaced`], for a save beside the file: one that was linked, or whose permissions were changed, since it was
-/// opened is not moved to the trash unchecked, but it is still the photo its settings belong to.
-fn another_file_there(raw: &RawOpen) -> bool {
-    let now = raw.path.as_deref().and_then(super::sidecar::file_mark);
-    file_replaced(raw) && !raw.file.as_ref().zip(now).is_some_and(|(opened, now)| opened.only_change_time_differs(&now))
+/// Whether settings saved beside `raw`'s path would be written beside another photograph than the one it opened, marked
+/// for deletion or not. A link counts as the file it leads to. A file that got a second name or other permissions since
+/// is not moved to the trash unchecked, but it is still the photo its settings belong to while it holds the same. So is,
+/// for a photo not marked, a file that is not there now. Where it is not known which file was opened, the one there is
+/// not taken for it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn another_file_there(raw: &RawOpen) -> bool {
+    let Some(path) = raw.path.as_deref().map(std::path::Path::new) else { return false };
+    let there = match raw.file.clone().zip(raw.content) {
+        Some((identity, content)) => photocraft_io::OpenedFile { identity, content }.is_at(path),
+        None => std::fs::metadata(path).map(|_| false),
+    };
+    match there {
+        Ok(same) => !same,
+        Err(error) => raw.trash || error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn another_file_there(_: &RawOpen) -> bool {
+    false
 }
 
 /// Whether the rating or label differs from what the raw opened with, clearing included. Labels are
