@@ -246,6 +246,23 @@ fn a_stale_ordinary_run_cannot_change_another_document() {
 }
 
 #[test]
+fn a_refused_relist_preserves_misspellings_when_the_original_document_returns() {
+    let (app, _, _) = two_layers("Teh dog");
+    let mut h = open(app);
+    let before = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap().items().to_vec();
+    assert!(!before.is_empty());
+    h.state_mut().session.execute("file.new", json!({"width": 80, "height": 60, "name": "Other"})).unwrap();
+    change(&mut h, "Change All", "The");
+    assert!(h.state().ui.status_error);
+    assert_eq!(h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap().items(), before.as_slice());
+    assert!(h.state_mut().session.set_active(0));
+    h.run_steps(3);
+    let dialog = h.state().framework.dialogs.get::<CheckSpellingDialog>().expect("the spelling run remains open");
+    assert!(dialog.current().is_some(), "remaining misspellings must not become a completed run");
+    assert_eq!(dialog.items(), before.as_slice());
+}
+
+#[test]
 fn a_stale_run_records_the_current_all_layers_checkbox_without_editing_either_document() {
     let (mut app, _, _) = two_layers("Teh dog");
     let duplicate = app.session.active().unwrap().doc.as_ref().clone();
