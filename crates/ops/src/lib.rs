@@ -142,6 +142,13 @@ pub struct History {
     /// Use Legacy Undo Shortcuts: the run of Step Backward / Step Forward moves ⌘Z treats as one
     /// state change ([`History::set_step_run`]). Any change to the list ends it.
     step_run: Option<StepRun>,
+    /// #31119: at History States = 1, the document before the current step, kept so Undo and Redo
+    /// still take that one step back and forth. It is not a listed row (the panel lists one state
+    /// and the undone step is not listed) and goes when the next step is recorded.
+    hidden_undo: Option<HistoryState>,
+    /// #31119: at History States = 1, the document the last Undo took back, kept so Redo brings
+    /// that step back. Not a listed row like [`History::hidden_undo`].
+    hidden_redo: Option<HistoryState>,
 }
 
 /// A run of Step Backward / Step Forward moves (Use Legacy Undo Shortcuts): one state change
@@ -225,6 +232,8 @@ impl EvictedState {
 struct Cleared {
     undo: VecDeque<HistoryState>,
     redo: Vec<HistoryState>,
+    hidden_undo: Option<HistoryState>,
+    hidden_redo: Option<HistoryState>,
     brush_source: Option<u64>,
     brush_source_snapshot: Option<u64>,
     /// The state kept as the source (#12844) travels with the rows the Clear took off the list, so
@@ -268,6 +277,18 @@ impl History {
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             held_undone: None,
             step_run: None,
+            hidden_undo: None,
+            hidden_redo: None,
+        }
+    }
+
+    /// Drop the hidden states of History States = 1, releasing their tiles (the next step or a list
+    /// change makes them unreachable).
+    fn drop_hidden(&mut self) {
+        for state in [self.hidden_undo.take(), self.hidden_redo.take()].into_iter().flatten() {
+            if let Some(tiles) = &mut self.tiles {
+                tiles.remove(&state.doc);
+            }
         }
     }
 
@@ -316,6 +337,7 @@ impl History {
     ) {
         self.changed();
         self.end_legacy();
+        self.drop_hidden();
         self.note_color_sampler_change(color_samplers.is_some());
         if self.max_bytes == 0 {
             self.tiles = None;
@@ -396,6 +418,19 @@ impl History {
             }
             evicted.push(EvictedState::new(at, state, following));
         }
+        // #31119: at History States = 1 the one earlier state is kept hidden so Undo still takes
+        // this step back (and Redo puts it back), while the panel still lists only the current
+        // state. A pinned History Brush source or non-linear history keeps the old eviction.
+        if max_past == 0
+            && self.brush_source.is_none()
+            && !self.non_linear
+            && let Some(state) = evicted.last().map(|held| held.state.clone())
+        {
+            if let Some(tiles) = &mut self.tiles {
+                tiles.add(&state.doc);
+            }
+            self.hidden_undo = Some(state);
+        }
         self.last_record = Some(LastRecord {
             before,
             color_samplers,
@@ -446,18 +481,20 @@ impl History {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty() || self.cleared.is_some()
+        !self.undo.is_empty() || self.cleared.is_some() || self.hidden_undo.is_some()
     }
     /// Whether the document can step forward to a later state. The source state a step kept
     /// ([`History::discard_later_states`], #12844) is listed in that place but is not such a state.
     pub fn can_redo(&self) -> bool {
-        self.redo.iter().any(|state| Some(state.id) != self.kept_source)
+        self.redo.iter().any(|state| Some(state.id) != self.kept_source) || self.hidden_redo.is_some()
     }
     pub fn undo_label(&self) -> Option<&str> {
         if self.cleared.is_some() {
             return Some(CLEAR_HISTORY_LABEL);
         }
-        self.can_undo().then_some(self.current_label.as_str())
+        // The label names a listed row: at History States = 1 the step before the current one is
+        // kept hidden for Undo but is not a row of the panel (#31119).
+        (!self.undo.is_empty()).then_some(self.current_label.as_str())
     }
     /// Label of the step that produced the current document, even when `max_states == 1` evicted
     /// the only past state and [`Self::undo_label`] is `None`.
@@ -465,7 +502,7 @@ impl History {
         &self.current_label
     }
     pub fn redo_label(&self) -> Option<&str> {
-        self.redo.last().map(|s| s.label.as_str())
+        self.redo.last().or(self.hidden_redo.as_ref()).map(|s| s.label.as_str())
     }
     /// Labels of the redo states, the next redo first (the History panel's greyed rows).
     pub fn redo_labels(&self) -> impl Iterator<Item = &str> {
@@ -631,9 +668,11 @@ impl History {
         self.changed();
         // Undo Clear History: the cleared states come back; the document doesn't change.
         if let Some(cleared) = self.cleared.take() {
-            let Cleared { undo, redo, brush_source, brush_source_snapshot, kept_source } = *cleared;
+            let Cleared { undo, redo, hidden_undo, hidden_redo, brush_source, brush_source_snapshot, kept_source } = *cleared;
             self.undo = undo;
             self.redo = redo;
+            self.hidden_undo = hidden_undo;
+            self.hidden_redo = hidden_redo;
             self.brush_source = brush_source;
             self.brush_source_snapshot = brush_source_snapshot;
             self.kept_source = kept_source;
@@ -641,18 +680,63 @@ impl History {
             self.tiles = None;
             return Some((current, self.current_layers.clone()));
         }
-        let (state, doc, layers) = self.step_back(current)?;
+        let (doc, layers) = match self.step_back(current.clone()) {
+            Some((state, doc, layers)) => {
+                self.redo.push(state);
+                (doc, layers)
+            }
+            None => {
+                // #31119: History States = 1 keeps the one earlier state hidden instead of as a
+                // listed row. Undo takes the current step back and keeps it for Redo.
+                let prev = self.hidden_undo.take()?;
+                if let Some(tiles) = &mut self.tiles {
+                    tiles.remove(&prev.doc);
+                    tiles.add(&current);
+                }
+                let label = std::mem::replace(&mut self.current_label, prev.label);
+                let layers = std::mem::replace(&mut self.current_layers, prev.layers.clone());
+                let visibility = std::mem::replace(&mut self.current_visibility, prev.visibility);
+                if let Some(capture) = &mut self.visibility_capture {
+                    merge_ids(Arc::make_mut(capture), &visibility);
+                }
+                let id = std::mem::replace(&mut self.current_id, prev.id);
+                let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
+                self.note_color_sampler_change(color_samplers.is_some());
+                self.last_record = None;
+                self.hidden_redo = Some(HistoryState { label, doc: current, layers, visibility, color_samplers, id });
+                (prev.doc, prev.layers)
+            }
+        };
         self.end_legacy();
-        self.redo.push(state);
         Some((doc, layers))
     }
 
     /// Redo: the mirror of [`Self::undo`].
     pub fn redo(&mut self, current: Arc<Document>) -> Option<(Arc<Document>, LayerTarget)> {
         self.changed();
-        let next = self.redo.pop()?;
+        if let Some(next) = self.redo.pop() {
+            self.end_legacy();
+            return Some(self.step_to(next, current));
+        }
+        self.hidden_redo.as_ref()?;
+        let next = self.hidden_redo.take()?;
         self.end_legacy();
-        Some(self.step_to(next, current))
+        self.last_record = None;
+        if let Some(tiles) = &mut self.tiles {
+            tiles.remove(&next.doc);
+            tiles.add(&current);
+        }
+        let label = std::mem::replace(&mut self.current_label, next.label);
+        let layers = std::mem::replace(&mut self.current_layers, next.layers.clone());
+        let visibility = std::mem::replace(&mut self.current_visibility, next.visibility);
+        if let Some(capture) = &mut self.visibility_capture {
+            merge_ids(Arc::make_mut(capture), &self.current_visibility);
+        }
+        let id = std::mem::replace(&mut self.current_id, next.id);
+        let color_samplers = std::mem::replace(&mut self.current_color_samplers, next.color_samplers);
+        self.note_color_sampler_change(self.current_color_samplers.is_some());
+        self.hidden_undo = Some(HistoryState { label, doc: current, layers, visibility, color_samplers, id });
+        Some((next.doc, next.layers))
     }
 
     /// The state before the current one becomes current: returns `current` as the state it
@@ -708,14 +792,40 @@ impl History {
     /// discards it. `None` (changing nothing) when there is no earlier state or Clear History can
     /// still be undone.
     pub fn hold_current(&mut self, current: Arc<Document>) -> Option<(Arc<Document>, LayerTarget)> {
-        if self.cleared.is_some() || self.undo.is_empty() {
+        if self.cleared.is_some() || (self.undo.is_empty() && self.hidden_undo.is_none()) {
             return None;
         }
         self.changed();
-        let (state, doc, layers) = self.step_back(current)?;
-        self.end_legacy();
-        // Its tiles stay counted: the held state is still held by history.
-        self.held_undone = Some(state);
+        let (doc, layers) = match self.step_back(current.clone()) {
+            Some((state, doc, layers)) => {
+                self.end_legacy();
+                // Its tiles stay counted: the held state is still held by history.
+                self.held_undone = Some(state);
+                (doc, layers)
+            }
+            None => {
+                // #31119: history limit 1 keeps the one earlier state hidden; hold the current
+                // step the same way, and bring the hidden earlier state back as current.
+                let prev = self.hidden_undo.take()?;
+                self.end_legacy();
+                self.last_record = None;
+                if let Some(tiles) = &mut self.tiles {
+                    tiles.remove(&prev.doc);
+                    tiles.add(&current);
+                }
+                let label = std::mem::replace(&mut self.current_label, prev.label);
+                let layers = std::mem::replace(&mut self.current_layers, prev.layers.clone());
+                let visibility = std::mem::replace(&mut self.current_visibility, prev.visibility);
+                if let Some(capture) = &mut self.visibility_capture {
+                    merge_ids(Arc::make_mut(capture), &visibility);
+                }
+                let id = std::mem::replace(&mut self.current_id, prev.id);
+                let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
+                self.note_color_sampler_change(color_samplers.is_some());
+                self.held_undone = Some(HistoryState { label, doc: current, layers, visibility, color_samplers, id });
+                (prev.doc, prev.layers)
+            }
+        };
         Some((doc, layers))
     }
 
@@ -725,6 +835,25 @@ impl History {
         let next = self.held_undone.take()?;
         self.changed();
         self.step_run = None;
+        // #31119: at History States = 1 the restored state is the one past step, kept hidden.
+        if self.max_states <= 1 && self.undo.is_empty() {
+            self.last_record = None;
+            if let Some(tiles) = &mut self.tiles {
+                tiles.remove(&next.doc);
+                tiles.add(&current);
+            }
+            let label = std::mem::replace(&mut self.current_label, next.label);
+            let layers = std::mem::replace(&mut self.current_layers, next.layers.clone());
+            let visibility = std::mem::replace(&mut self.current_visibility, next.visibility);
+            if let Some(capture) = &mut self.visibility_capture {
+                merge_ids(Arc::make_mut(capture), &self.current_visibility);
+            }
+            let id = std::mem::replace(&mut self.current_id, next.id);
+            let color_samplers = std::mem::replace(&mut self.current_color_samplers, next.color_samplers);
+            self.note_color_sampler_change(self.current_color_samplers.is_some());
+            self.hidden_undo = Some(HistoryState { label, doc: current, layers, visibility, color_samplers, id });
+            return Some((next.doc, next.layers));
+        }
         Some(self.step_to(next, current))
     }
 
@@ -769,7 +898,7 @@ impl History {
         }
         if self.can_redo() {
             LegacyToggle::Redo
-        } else if self.undo.is_empty() {
+        } else if self.undo.is_empty() && self.hidden_undo.is_none() {
             LegacyToggle::Nothing
         } else {
             LegacyToggle::Hold
@@ -807,9 +936,10 @@ impl History {
     /// off while it can be undone, the states the latest record evicted while a rollback can put
     /// them back, and the state legacy ⌘Z took off the list ([`Self::hold_current`]).
     pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
-        let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
+        let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()).chain(c.hidden_undo.iter()).chain(c.hidden_redo.iter()));
+        let hidden = self.hidden_undo.iter().chain(self.hidden_redo.iter());
         let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|held| &held.state));
-        self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id))
+        self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).chain(hidden).map(|state| state.id))
     }
 
     /// The History panel row of the state with id `id`, if it is still held.
@@ -895,7 +1025,18 @@ impl History {
             self.tiles = None;
             return true;
         }
-        let Some(state) = self.undo.pop_back() else { return false };
+        let Some(state) = self.undo.pop_back() else {
+            // #31119: History States = 1 keeps the step before the current one hidden, so purging
+            // the last undo forgets that state too.
+            self.hidden_redo = None;
+            let Some(state) = self.hidden_undo.take() else { return false };
+            if let Some(tiles) = &mut self.tiles {
+                tiles.remove(&state.doc);
+            }
+            merge_ids(&mut self.current_visibility, &state.visibility);
+            self.current_color_samplers = combine_sampler_changes(state.color_samplers, self.current_color_samplers.take());
+            return true;
+        };
         if let Some(tiles) = &mut self.tiles {
             tiles.remove(&state.doc);
         }
@@ -967,7 +1108,30 @@ impl History {
     /// list) stay. Returns the document to make current and the layers it targeted.
     pub fn drop_current(&mut self) -> Option<(Arc<Document>, LayerTarget)> {
         self.changed();
-        let prev = self.undo.pop_back()?;
+        let prev = match self.undo.pop_back() {
+            Some(prev) => prev,
+            None => {
+                // #31119: at History States = 1 the one earlier state is kept hidden.
+                self.hidden_redo = None;
+                let prev = self.hidden_undo.take()?;
+                self.end_legacy();
+                self.last_record = None;
+                if let Some(tiles) = &mut self.tiles {
+                    tiles.remove(&prev.doc);
+                }
+                self.current_label = prev.label;
+                self.current_layers = prev.layers.clone();
+                self.current_id = prev.id;
+                let dropped = std::mem::replace(&mut self.current_visibility, prev.visibility);
+                let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
+                self.note_color_sampler_change(color_samplers.is_some());
+                if let Some(next) = self.redo.last_mut() {
+                    merge_ids(&mut next.visibility, &dropped);
+                    next.color_samplers = combine_sampler_changes(color_samplers, next.color_samplers.take());
+                }
+                return Some((prev.doc, prev.layers));
+            }
+        };
         self.end_legacy();
         self.last_record = None;
         if let Some(tiles) = &mut self.tiles {
@@ -1003,6 +1167,13 @@ impl History {
         let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, .. } =
             self.last_record.take()?;
         self.end_legacy();
+        // #31119: the hidden earlier state a limit-one record kept goes with the record; the
+        // evicted state it was made from is put back below.
+        if let Some(state) = self.hidden_undo.take()
+            && let Some(tiles) = &mut self.tiles
+        {
+            tiles.remove(&state.doc);
+        }
         self.visibility_capture = visibility_capture_before;
         self.note_color_sampler_change(color_samplers.is_some());
         // The state a linear record kept as the source follows the state before the record again.
@@ -1068,15 +1239,16 @@ impl History {
     pub fn clear_redo(&mut self) {
         self.changed();
         self.end_legacy();
-        if !self.redo.is_empty() {
+        if !self.redo.is_empty() || self.hidden_redo.is_some() {
             self.last_record = None;
         }
         if let Some(tiles) = &mut self.tiles {
-            for state in &self.redo {
+            for state in self.redo.iter().chain(self.hidden_redo.iter()) {
                 tiles.remove(&state.doc);
             }
         }
         self.redo.clear();
+        self.hidden_redo = None;
         self.kept_source = None;
     }
 
@@ -1120,6 +1292,8 @@ impl History {
         self.cleared = None;
         self.held_undone = None;
         self.step_run = None;
+        self.hidden_undo = None;
+        self.hidden_redo = None;
         self.reset_brush_source();
     }
 
@@ -1139,7 +1313,7 @@ impl History {
     /// Returns false (and changes nothing) when the current state is the only one.
     pub fn clear_states(&mut self) -> bool {
         self.changed();
-        if self.undo.is_empty() && self.redo.is_empty() {
+        if self.undo.is_empty() && self.redo.is_empty() && self.hidden_undo.is_none() && self.hidden_redo.is_none() {
             return false;
         }
         self.clear_states_including_empty();
@@ -1160,10 +1334,12 @@ impl History {
         self.end_legacy();
         let undo = std::mem::take(&mut self.undo);
         let redo = std::mem::take(&mut self.redo);
+        let hidden_undo = self.hidden_undo.take();
+        let hidden_redo = self.hidden_redo.take();
         let brush_source = self.brush_source.take();
         let brush_source_snapshot = self.brush_source_snapshot.take();
         let kept_source = self.kept_source.take();
-        self.cleared = Some(Box::new(Cleared { undo, redo, brush_source, brush_source_snapshot, kept_source }));
+        self.cleared = Some(Box::new(Cleared { undo, redo, hidden_undo, hidden_redo, brush_source, brush_source_snapshot, kept_source }));
         self.last_record = None;
         self.tiles = None;
     }
@@ -1186,13 +1362,13 @@ impl History {
     /// included (see [`Self::held`]).
     fn held_states(&self) -> impl Iterator<Item = &HistoryState> {
         let (undo, redo) = self.held();
-        undo.iter().chain(redo.iter()).chain(self.held_undone.iter())
+        undo.iter().chain(redo.iter()).chain(self.held_undone.iter()).chain(self.hidden_undo.iter()).chain(self.hidden_redo.iter())
     }
 
     /// Every document history holds, what a rollback or a taken back Clear History needs included.
     pub fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
-        let listed = self.undo.iter().chain(&self.redo).chain(&self.held_undone);
-        let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(&c.redo));
+        let listed = self.undo.iter().chain(&self.redo).chain(&self.held_undone).chain(self.hidden_undo.iter()).chain(self.hidden_redo.iter());
+        let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(&c.redo).chain(c.hidden_undo.iter()).chain(c.hidden_redo.iter()));
         let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]));
         listed.chain(cleared).map(|s| &s.doc).chain(last)
     }
@@ -1201,8 +1377,10 @@ impl History {
     /// must be in every state a step can lead to. The replacements keep the documents' pixels and
     /// embedded contents: the memory figures don't change.
     pub fn replace_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
-        let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
-        let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
+        let listed =
+            self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone).chain(self.hidden_undo.iter_mut()).chain(self.hidden_redo.iter_mut());
+        let cleared =
+            self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo).chain(c.hidden_undo.iter_mut()).chain(c.hidden_redo.iter_mut()));
         let last = self.last_record.iter_mut().flat_map(|r| r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([&mut r.before]));
         for doc in listed.chain(cleared).map(|s| &mut s.doc).chain(last) {
             if let Some(new) = replacement(doc) {
@@ -1394,6 +1572,8 @@ fn tile_bytes(doc: &Document, seen: &mut HashSet<usize>) -> usize {
     n
 }
 
+#[cfg(test)]
+mod history_limit_one_tests;
 #[cfg(test)]
 mod history_states_limit_tests;
 #[cfg(test)]

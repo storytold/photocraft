@@ -728,18 +728,28 @@ fn grouping_preserves_nonlinear_history_and_a_one_state_limit() {
     }
 }
 
-/// With History States = 1 (#25967), grouped action playback keeps only the current action state
-/// and no past undo row.
+/// With History States = 1 (#25967), grouped action playback keeps only the current listed action
+/// state; that one state is still undoable (#31119).
 #[test]
 fn grouping_at_limit_one_keeps_only_the_action_state() {
     let mut s = session();
+    let before = s.active().unwrap().doc.clone();
+    // The document as the action starts (the action's "before" state).
     s.active_mut().unwrap().history.max_states = 1;
     s.actions_mut().list = only("Many", (0..5).map(|i| ("layer.renameLayer".into(), json!({"name": format!("Name{i}")}))).collect());
     let result = s.execute("actions.play", json!({"action": 0})).unwrap();
     assert!(result.get("failed").is_none(), "{result}");
     assert_eq!(s.active().unwrap().history.entries(), ["Action: Many"]);
     assert_eq!(s.active().unwrap().history.past_len(), 0);
-    assert!(!s.undo());
+    // #31119: the action's one state can be undone, and Redo puts the action result back.
+    let after = s.active().unwrap().doc.clone();
+    assert!(s.undo(), "the action's one state is undoable at limit 1");
+    assert_eq!(s.active().unwrap().doc.as_ref(), before.as_ref());
+    assert_eq!(s.active().unwrap().history.entries().len(), 1, "the listed row stays the one current state");
+    assert_eq!(s.active().unwrap().history.past_len(), 0, "the undone step is not listed");
+    assert!(s.redo());
+    assert_eq!(s.active().unwrap().doc.as_ref(), after.as_ref());
+    assert!(s.undo(), "the one state is undoable again after Redo");
 }
 
 /// Check both removed ids and the labels attached to every surviving older row.
