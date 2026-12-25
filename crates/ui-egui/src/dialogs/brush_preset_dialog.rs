@@ -249,6 +249,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         p["brush"] = brush;
     }
     let outcome = app.run("brush.presets.save", p);
+    if outcome.is_ok() {
+        crate::brush_picker::reveal_current(app);
+    }
     super::alerts::report(app, outcome);
 }
 
