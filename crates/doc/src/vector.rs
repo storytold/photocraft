@@ -176,7 +176,8 @@ impl Path {
         for sub in &self.subpaths {
             let n = sub.knots.len();
             sub.knots.iter().for_each(|k| add(of(k.anchor)));
-            for i in 0..if sub.closed { n } else { n.saturating_sub(1) } {
+            // A single knot has no segment, not even back to itself.
+            for i in 0..if sub.closed && n > 1 { n } else { n.saturating_sub(1) } {
                 let (a, b) = (&sub.knots[i], &sub.knots[(i + 1) % n]);
                 turning_values([of(a.anchor), of(a.out_ctrl), of(b.in_ctrl), of(b.anchor)]).for_each(&mut add);
             }
