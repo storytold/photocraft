@@ -102,10 +102,13 @@ fn shrink(px: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize) 
 /// The camera's name for the dialog's filter: the model alone where it already starts with the maker's brand
 /// ("NIKON CORPORATION" and "NIKON D850"), else maker and model.
 fn camera_name(make: Option<&str>, model: Option<&str>) -> String {
-    if let (Some(make), Some(model)) = (make, model)
-        // The brand is the maker's first word, but Kodak's cameras write "EASTMAN KODAK COMPANY".
-        && let Some(brand) = make.split_whitespace().find(|word| !word.eq_ignore_ascii_case("EASTMAN"))
-    {
+    let mut words = make.unwrap_or_default().split_whitespace();
+    // The brand is the maker's first word, but Kodak's cameras write "EASTMAN KODAK COMPANY".
+    let brand = match (words.next(), words.next()) {
+        (Some(first), Some(second)) if first.eq_ignore_ascii_case("EASTMAN") && second.eq_ignore_ascii_case("KODAK") => Some(second),
+        (first, _) => first,
+    };
+    if let (Some(brand), Some(model)) = (brand, model) {
         let mut rest = model.chars().flat_map(char::to_lowercase);
         let starts = brand.chars().flat_map(char::to_lowercase).all(|c| rest.next() == Some(c));
         // A whole word only: "Leica" is not the start of "LeicaFoo".

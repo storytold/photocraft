@@ -23,9 +23,9 @@ fn a_model_that_starts_with_its_maker_shows_the_maker_once() {
 
 #[test]
 fn a_model_without_its_maker_keeps_both() {
-    // The last ones only share letters with the maker: another word, a longer maker, and a character whose
-    // lower case is longer than itself.
-    for (make, model) in [("Acme", "One"), ("Leica", "LeicaFoo"), ("Acme", "Ac"), ("İ", "i1")] {
+    // "Eastman" is left out only before Kodak. The last ones only share letters with the maker: another word,
+    // a longer maker, and a character whose lower case is longer than itself.
+    for (make, model) in [("Acme", "One"), ("EASTMAN ACME", "ACME One"), ("Leica", "LeicaFoo"), ("Acme", "Ac"), ("İ", "i1")] {
         assert_eq!(camera_name(Some(make), Some(model)), format!("{make} {model}"));
     }
     assert_eq!(camera_name(Some("Acme"), None), "Acme");
