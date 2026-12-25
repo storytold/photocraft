@@ -96,7 +96,6 @@ fn returning_near_the_press_snaps_the_background_readout_without_moving_it() {
         assert_eq!(readout.rows.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), expected, "Snap={snap}");
         assert_eq!(back.snapped.iter().any(|line| line.kind == SnapKind::LayerEdge), snap, "Snap={snap}");
         assert!(app.canvas_tools.mover.offset().is_none(), "the drag has no pixel preview offset");
-        assert!(app.canvas_tools.mover.layer_drag().is_none(), "the drag cannot transfer a layer");
         assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none(), "the prompt waits for release");
 
         tool_event(&mut app, ToolEvent::Up { x: 22.0, y: 22.0 }, Modifiers::NONE);

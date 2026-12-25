@@ -1480,8 +1480,11 @@ fn new_floating_windows_follow_their_document_proportions() {
     menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_doc.0})).unwrap();
     assert_eq!(app.ui.document_windows.floating[0].0.documents, [square_id]);
     assert_eq!(app.ui.document_windows.floating[0].0.id, square_window);
-    // The portrait's front view floats, so New Window opens its second view in a floating window of its own (#16893).
+    // New Window adds the portrait's second view to its window as a tab (#28420); floated with the preference off's
+    // size, it gets a window of its own.
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let second = crate::canvas::document_windows::front_key(&app, 1).unwrap();
+    menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_doc.0, "view": second.view, "opening": true})).unwrap();
     let (_, portrait) = app.ui.document_windows.floating.last().unwrap();
     assert!((portrait.width() * 2.0 - portrait.height()).abs() < 1.0, "the portrait image opened in {portrait:?}");
     assert!(area.contains_rect(*portrait));
