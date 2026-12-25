@@ -241,9 +241,9 @@ impl Pane<'_> {
         });
     }
 
-    /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. Returns the clicked preset's
-    /// key.
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<BrushKey> {
+    /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows, scrolled to `reveal` when given.
+    /// Returns the clicked preset's key.
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>, reveal: Option<BrushKey>) -> Option<BrushKey> {
         let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
         let source = brush_source(&self.app.session.tools.presets, parts);
         let mut state = PresetState::<BrushKey>::new();
@@ -254,6 +254,9 @@ impl Pane<'_> {
             .room_height(GRID_HEIGHT);
         if let Some(key) = selected {
             browser = browser.selection(Bind::given(Selection::single(key)));
+        }
+        if let Some(key) = reveal {
+            browser = browser.reveal(key);
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
             PresetEvent::Select { key, .. } => key.preset_name().is_some().then_some(key),
@@ -425,7 +428,8 @@ impl Pane<'_> {
     /// current; the fields are also copied into the working brush so this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
         let selected = current_key(&self.app.session.tools);
-        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected)
+        let reveal = newly_picked(ui, selected.as_ref());
+        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, reveal)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             let tip_name = key.preset_in(&self.app.session.tools.presets).and_then(|p| p.brush.tip_name.clone());
@@ -550,7 +554,7 @@ impl Pane<'_> {
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None)
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None, None)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
@@ -639,6 +643,21 @@ fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
     })
 }
 
+/// The current preset when it is another one than the Brush Tip Shape grid last scrolled to (#28355): the grid shows it
+/// once, and scrolling by hand afterwards stays. A measuring run draws nothing, so it leaves the request to the real one.
+fn newly_picked(ui: &Ui, current: Option<&BrushKey>) -> Option<BrushKey> {
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
+        return None;
+    }
+    let shown = egui::Id::unique("brush-tip-grid-revealed");
+    let before = ui.data(|data| data.get_temp::<Option<BrushKey>>(shown)).flatten();
+    if before.as_ref() == current {
+        return None;
+    }
+    ui.data_mut(|data| data.insert_temp(shown, current.cloned()));
+    current.cloned()
+}
+
 /// Whether the options bar pressure toggles take over the Control rows of `tool` (#17767, #25342).
 pub(super) fn pressure_toggles_shown(tool: Tool) -> bool {
     matches!(tool, Tool::Pencil | Tool::Brush)
@@ -691,3 +710,7 @@ mod brush_pressure_toggles_brush_tests;
 #[cfg(test)]
 #[path = "brush_sections_sampled_hardness_tests.rs"]
 mod brush_sections_sampled_hardness_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_tip_grid_reveal_tests.rs"]
+mod brush_settings_tip_grid_reveal_tests;
