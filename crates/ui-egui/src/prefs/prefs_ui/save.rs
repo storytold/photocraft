@@ -33,6 +33,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     app.sync_recent();
     #[cfg(not(target_arch = "wasm32"))]
     super::agents::sync_agent_link(app, ctx);
+    crate::workspace_ui::sync_own_toolbar(app);
     let save_at = store_preferences(app, now);
     let style = canvas_style(app);
     if let Some(gpu) = app.gpu.as_ref() {

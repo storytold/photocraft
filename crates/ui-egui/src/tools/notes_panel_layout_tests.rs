@@ -28,7 +28,7 @@ fn assert_grouped(app: &PhotocraftApp) {
 
 #[test]
 fn window_notes_opens_in_the_layer_comps_group_in_every_builtin_workspace() {
-    for workspace in ["essentials", "photography", "painting", "pixelArt", "graphicAndWeb", "motion"] {
+    for workspace in ["coreTools", "essentials", "photography", "painting", "pixelArt", "graphicAndWeb", "motion"] {
         let mut app = app();
         invoke(&mut app, "window.workspace.select", json!({ "name": workspace }));
         let comps_was_open = is_shown(&app, "layerComps");

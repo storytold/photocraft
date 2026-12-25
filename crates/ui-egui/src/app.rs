@@ -335,6 +335,8 @@ impl eframe::App for PhotocraftApp {
         craft::ui::runtime::windows::finish_placement_writes(&self.ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        // The toolbar of a workspace with its own is kept before a reset on quit takes the live one away.
+        crate::workspace_ui::sync_own_toolbar(self);
         let reset = photocraft_engine::prefs::finish_preferences_on_quit(&mut self.session)
             .map_err(|error| error.to_string())
             .and_then(|reset| if reset { crate::prefs_ui::save_preferences(self) } else { Ok(()) });
