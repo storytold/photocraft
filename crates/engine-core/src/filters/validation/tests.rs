@@ -85,9 +85,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("blur.radialBlur", "centerY", 0.0, 1.0),
         ("blur.surfaceBlur", "radius", 1.0, 100.0),
         ("blur.surfaceBlur", "threshold", 2.0, 255.0),
-        ("sharpen.unsharpMask", "amount", 1.0, 500.0),
-        ("sharpen.unsharpMask", "radius", 0.1, 1000.0),
-        ("sharpen.unsharpMask", "threshold", 0.0, 255.0),
         ("sharpen.smartSharpen", "amount", 1.0, 500.0),
         ("sharpen.smartSharpen", "radius", 0.1, 64.0),
         ("sharpen.smartSharpen", "reduceNoise", 0.0, 100.0),
@@ -120,6 +117,11 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
             // Large limits are validated without allocating a large blur kernel.
             for value in [min, max] {
                 validate_params(&id, &json!({key:value})).unwrap();
+            }
+        }
+        for key in ["amount", "radius", "threshold"] {
+            for value in [json!("big"), json!(true), Value::Null, json!([]), json!({})] {
+                rejected(&mut s, "filter.sharpen.unsharpMask", key, value);
             }
         }
         for key in ["horizontal", "vertical"] {

@@ -16,6 +16,10 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Extrude past the dialog's range runs with the closest allowed value (#29820).
     ("filter.stylize.extrude", "size"),
     ("filter.stylize.extrude", "depth"),
+    // Scripted Unsharp Mask runs at the nearest dialog limit (#32368).
+    ("filter.sharpen.unsharpMask", "amount"),
+    ("filter.sharpen.unsharpMask", "radius"),
+    ("filter.sharpen.unsharpMask", "threshold"),
     ("filter.cameraRaw", "exposure"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),

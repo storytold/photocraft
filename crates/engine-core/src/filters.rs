@@ -503,6 +503,19 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
+        // A smart filter stores the request separately from the clamped rendering parameters.
+        if id == "filter.sharpen.unsharpMask"
+            && let Some(schema) = crate::commands::find(id).and_then(crate::param_schema::of)
+        {
+            for (key, value) in m.iter_mut() {
+                if let Some((min, max)) = schema.param(key).and_then(|param| param.range())
+                    && let Some(n) = value.as_f64()
+                    && !(min..=max).contains(&n)
+                {
+                    *value = json!(n.clamp(min, max));
+                }
+            }
+        }
     }
     let colors = crate::color_channels::target(s, p)?;
     if id == "filter.pixelate.crystallize" {
