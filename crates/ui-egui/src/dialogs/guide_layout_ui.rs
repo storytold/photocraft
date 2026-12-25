@@ -240,6 +240,8 @@ fn layout_requests(app: &mut PhotocraftApp, id: DialogId) -> Option<&mut HostReq
 /// key. `requests` finds the dialog's request queue.
 pub(crate) fn pump_colors(app: &mut PhotocraftApp, id: DialogId, requests: for<'a> fn(&'a mut PhotocraftApp, DialogId) -> Option<&'a mut HostRequests>) {
     if let Some(request) = requests(app, id).and_then(HostRequests::take_color) {
+        // The guides' colour names the picker once, "Color Picker (Guides Color)", as the reference does (#31237).
+        let request = if request.title.is_some() { request.title(tl!("Guides Color")) } else { request };
         crate::color_picker_ui::open_for_request(app, id, request);
     }
 
