@@ -358,11 +358,34 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
     if burn { v - d } else { v + d }
 }
 
+/// The Dodge curve for one linear value of a 32-bit RGB document at exposure `e` (0..1), each channel
+/// on its own: the reference greys Protect Tones out there. Our own fits to its results at 50 % and
+/// 100 % Exposure (#33513), each within 2 levels of the measured greys read as 8-bit RGB:
+///
+/// - Shadows: `v + 0.95·e·v^1.15·(1 − v)^3.5`;
+/// - Midtones: [`linear_midtones`];
+/// - Highlights: `v·(1 + e/2·(1 − exp(−13·v^3.3)))`, which stops at white.
+///
+/// Black and white stay put, values outside 0..1 (light above white) are kept as they are, and tones
+/// stay in order at every exposure.
+#[inline]
+fn linear_dodge(v: f32, e: f32, range: ToneRange) -> f32 {
+    if !(v > 0.0 && v < 1.0) {
+        return v;
+    }
+    let e = e.clamp(0.0, 1.0);
+    match range {
+        ToneRange::Shadows => v + 0.95 * e * v.powf(1.15) * (1.0 - v).powf(3.5),
+        ToneRange::Midtones => linear_midtones(v, e, false),
+        ToneRange::Highlights => (v * (1.0 + 0.5 * e * (1.0 - (-13.0 * v.powf(3.3)).exp()))).min(1.0),
+    }
+}
+
 /// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
 /// other exposures keep the RGB curve.
 const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 
-/// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
+/// The 32-bit Burn reference was measured at Exposure 50 % only (#12674); other exposures keep the
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
 
@@ -593,10 +616,15 @@ impl DabTool {
             {
                 tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_midtones(v, burn)))
             }
-            // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
-            // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
-            // exposures weren't measured there and keep the gamma curve, without clipping light
-            // above white.
+            // A 32-bit RGB document holds linear values, which the reference's Dodge tones with its own
+            // curves, whatever Protect Tones says (#12687, #33513). 32-bit Grayscale wasn't measured
+            // and keeps the gamma curve.
+            Self::Tone { burn: false, range, exposure, .. } if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb => {
+                tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| linear_dodge(v, exposure, range)))
+            }
+            // The reference's default Burn has a linear curve of its own there too. Grayscale, the
+            // other ranges, Protect Tones off and the other exposures weren't measured and keep the
+            // gamma curve, without clipping light above white.
             //
             // That curve leaves each channel at 0, at 1 and above white as it is, while Burn's held
             // limit, the 100 % Protect Tones curve, scales them by luma: a held Burn's timed dabs
@@ -604,11 +632,11 @@ impl DabTool {
             // (#12665). The first dab keeps the measured curve, and so does every dab that still
             // raises a pixel's coverage: a soft edge takes the held curve only once the stroke has
             // covered it fully, so it lags the centre during a hold.
-            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
+            Self::Tone { burn: true, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
-                let held = limit.is_some().then(|| Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, burn, true)) as ToneLimit);
-                tone_stroke(fmt, airbrush, limit, held, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
+                let held = limit.is_some().then(|| Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, true, true)) as ToneLimit);
+                tone_stroke(fmt, airbrush, limit, held, move |c| c.map(|v| linear_midtones(v, exposure, true)))
             }
             // A ⌥-swapped stroke with Protect Tones off tones much more strongly in the reference
             // (#12676). Measured in 8-bit RGB only, at the ranges and exposures
