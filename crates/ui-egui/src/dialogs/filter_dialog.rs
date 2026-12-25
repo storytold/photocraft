@@ -1032,6 +1032,10 @@ fn fade_reset(reset: &DialogFields, fields: &mut DialogFields, opening: &FadeKey
 #[path = "fade_reset_tests.rs"]
 mod fade_reset_tests;
 
+#[cfg(test)]
+#[path = "wind_reset_tests.rs"]
+mod wind_reset_tests;
+
 /// The dialog's title: the command's label without its ellipsis.
 pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
@@ -1069,10 +1073,16 @@ fn builder(
     let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
     let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
     move |fields: &mut DialogFields| {
-        let reset = match &fade_opened {
+        let mut reset = match &fade_opened {
             Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
             None => reset.clone(),
         };
+        if key == "filter.stylize.wind" {
+            // Leave these out of the overrides so Reset restores their opening values.
+            for name in ["method", "direction", "seed"] {
+                reset.remove(name);
+            }
+        }
         let params = {
             let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
             let changes = photocraft_engine::installed_profiles::changes();
