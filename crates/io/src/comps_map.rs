@@ -71,7 +71,10 @@ fn desc<'a>(d: &'a Descriptor, key: &str) -> Option<&'a Descriptor> {
 /// Decodes an `artb`/`artd`/`abdd` block.
 pub fn parse_artboard(data: &[u8]) -> Option<Artboard> {
     let (vd, _) = VersionedDescriptor::parse_prefix(data).ok()?;
-    let d = &vd.descriptor;
+    artboard_from_descriptor(&vd.descriptor)
+}
+
+fn artboard_from_descriptor(d: &Descriptor) -> Option<Artboard> {
     let r = desc(d, "artboardRect")?;
     let g = |k: &str| num(r.get(k)).map(|v| v.round() as i32);
     let rect = Rect::new(g("Left")?, g("Top ")?, g("Rght")?, g("Btom")?);
@@ -118,8 +121,25 @@ pub(crate) fn artboard_block(guides: &Guides, l: &Layer, raw: &mut Vec<([u8; 4],
     match (l.artboard(), pos) {
         (None, Some(_)) => raw.retain(|(k, _)| !ARTBOARD_KEYS.contains(&k)),
         (None, None) => {}
-        (Some(a), Some(i)) if parse_artboard(&raw[i].1).as_ref() == Some(a) => {}
         (Some(a), pos) => {
+            if let Some(i) = pos
+                && let Ok((mut vd, end)) = VersionedDescriptor::parse_prefix(&raw[i].1)
+                && artboard_from_descriptor(&vd.descriptor).as_ref() == Some(a)
+            {
+                // Resource 1032 is rebuilt even when the board itself did not change.
+                // A valid list can be a deliberate subset. Repair only dangling indices.
+                let count = guides.vertical.len() + guides.horizontal.len();
+                if let Some((_, Value::List(indices))) = vd.descriptor.items.iter_mut().find(|(key, _)| key.is("guideIndeces"))
+                    && indices.iter().all(|v| matches!(v, Value::Integer(n) if *n >= 0))
+                    && indices.iter().any(|v| matches!(v, Value::Integer(n) if *n as usize >= count))
+                {
+                    *indices = guides_in(guides, a.rect).into_iter().map(Value::Integer).collect();
+                    let mut data = vd.to_bytes();
+                    data.extend_from_slice(&raw[i].1[end..]);
+                    raw[i].1 = data;
+                }
+                return;
+            }
             let data = write_artboard(a, &guides_in(guides, a.rect));
             match pos {
                 Some(i) => raw[i] = (*b"artb", data),
@@ -374,6 +394,36 @@ mod tests {
             assert_eq!(parse_artboard(&write_artboard(&a, &[])), Some(a));
         }
         assert_eq!(parse_artboard(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn removing_guides_repairs_dangling_artboard_indices_only() {
+        let a = Artboard::new(Rect::new(10, 10, 30, 50));
+        let mut layer = Layer::group("Board", vec![]);
+        if let LayerContent::Group(group) = &mut layer.content {
+            group.artboard = Some(a.clone());
+        }
+        let saved = |indices: &[i32]| {
+            let (mut vd, _) = VersionedDescriptor::parse_prefix(&write_artboard(&a, indices)).unwrap();
+            vd.descriptor = vd.descriptor.with("extra", Value::Integer(42));
+            let mut data = vd.to_bytes();
+            data.extend_from_slice(&[7, 8]);
+            (*b"artd", data)
+        };
+
+        // Removing x=5 shifts the two interior guides. The four edge guides stay outside.
+        let mut guides = Guides { vertical: vec![5.0, 10.0, 20.0, 30.0], horizontal: vec![10.0, 50.0, 25.0], ..Default::default() };
+        let mut raw = vec![saved(&[2, 6])];
+        guides.vertical.remove(0);
+        artboard_block(&guides, &layer, &mut raw);
+        assert_eq!(raw, [saved(&[1, 5])]);
+        artboard_block(&Guides::default(), &layer, &mut raw);
+        assert_eq!(raw, [saved(&[])]);
+
+        // The file may deliberately associate only a subset of the interior guides.
+        let mut subset = vec![saved(&[5])];
+        artboard_block(&guides, &layer, &mut subset);
+        assert_eq!(subset, [saved(&[5])]);
     }
 
     #[test]
