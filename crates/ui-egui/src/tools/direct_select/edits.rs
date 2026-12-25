@@ -125,10 +125,31 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
         app.ui.direct_selection = DirectSelection { target: Some(path), ..Default::default() };
         return;
     }
-    // PLAN: the prompt's confirm runs one `path.deleteAnchor`, so a live shape with several anchors selected loses only the first one asked about (dialogs-w21)
     let first = anchor_params(app, path, segments, &order[0]);
     if crate::dialogs::live_shape_prompt::ask(app, path, &first) {
         return;
+    }
+    delete_in_order(app, path, order, segments);
+}
+
+/// The live-shape question's Yes for ⌫ / Delete (`first` is the deletion it asked about): every selected anchor of
+/// `path` goes, as on a path that needs no question. False when `first` is not one of several selected anchors.
+pub(crate) fn delete_selected_after_question(app: &mut PhotocraftApp, path: PathRef, first: &Value) -> bool {
+    let ds = &app.ui.direct_selection;
+    let mut order = ds.anchors.clone();
+    order.sort_unstable_by(|a, b| b.cmp(a));
+    let asked = order.first().is_some_and(|[s, k]| first.get("subpath") == Some(&json!(s)) && first.get("knot") == Some(&json!(k)));
+    if first.get("segments") != Some(&json!(true)) || order.len() < 2 || !asked || ds.target != Some(path) || !super::still_valid(app, ds) {
+        return false;
+    }
+    delete_in_order(app, path, order, true);
+    true
+}
+
+/// Deletes `order`, anchors of `path` sorted highest first, in one History step.
+fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize; 2]>, segments: bool) {
+    if segments {
+        follow_opened_subpaths(app, path, &mut order);
     }
     let key = (order.len() > 1).then(|| format!("delete-anchor-{}", app.ui.alloc_id()));
     // A Delete Anchor click on a saved path selects the anchor that followed the deleted one and shows only its
@@ -168,6 +189,21 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
             },
             None => DirectSelection { target: Some(path), ..Default::default() },
         };
+    }
+}
+
+/// A closed subpath that loses an anchor with its segments opens there and starts at the next anchor, which renumbers
+/// the others (#27026): the rest of `order` (highest first) in that subpath gets the indices they have by then. The
+/// subpath is open from then on, so the later deletions, still highest first, renumber nothing that is left.
+fn follow_opened_subpaths(app: &PhotocraftApp, path: PathRef, order: &mut [[usize; 2]]) {
+    let Some(before) = super::path_of(app, &path) else { return };
+    for anchors in order.chunk_by_mut(|a, b| a[0] == b[0]) {
+        let Some(([subpath, opened], rest)) = anchors.split_first_mut() else { continue };
+        let Some(sub) = before.subpaths.get(*subpath).filter(|sub| sub.closed) else { continue };
+        let moved_to_front = sub.knots.len().saturating_sub(opened.saturating_add(1));
+        for [_, knot] in rest {
+            *knot = knot.saturating_add(moved_to_front);
+        }
     }
 }
 
