@@ -35,6 +35,8 @@
 
 mod system;
 
+#[cfg(test)]
+pub(crate) use system::as_on_web;
 pub use system::{decimal_separator, system_lang};
 
 use std::cell::Cell;
@@ -89,7 +91,7 @@ pub struct LangInfo {
 pub use craft::i18n::Direction as Dir;
 
 /// How many languages [`LANGUAGES`] lists.
-const LANGUAGE_COUNT: usize = 35;
+const LANGUAGE_COUNT: usize = 39;
 
 /// The registry. English first: it is the fallback and the source language. Plural forms follow
 /// each language's CLDR rules (the craft-i18n crate).
@@ -134,6 +136,11 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     LangInfo { code: "th", complete_menus: true },
     // Hindi; `hi`, `hi-IN` locales resolve here.
     LangInfo { code: "hi", complete_menus: false },
+    // Gujarati, Kannada, Malayalam and Odia; their regional tags (`gu-IN`, `kn_IN.UTF-8`) resolve here.
+    LangInfo { code: "gu", complete_menus: false },
+    LangInfo { code: "kn", complete_menus: false },
+    LangInfo { code: "ml", complete_menus: false },
+    LangInfo { code: "or", complete_menus: false },
     // Arabic (Modern Standard); `ar-SA`, `ar-EG` and the other regional locales resolve here. The
     // chrome mirrors right to left (`Lang::dir`), and egui lays each label out right to left.
     LangInfo { code: "ar", complete_menus: true },
@@ -160,6 +167,17 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     // the same.
     LangInfo { code: "ka", complete_menus: true },
 ];
+
+/// Languages the web build offers only while the host serves a font for their script: the bundled
+/// fonts lack it and a browser offers no system fonts, so their labels would be boxes.
+const WEB_NEEDS_SERVED_FONT: [&str; 4] = ["gu", "kn", "ml", "or"];
+
+/// Whether the language `code` can be offered: always on the desktop; on the `web`, one of
+/// [`WEB_NEEDS_SERVED_FONT`] only if its script's font is `served`. The language is resolved every
+/// frame, so a saved or browser language takes over from English once the font manifest is read.
+fn offered(code: &str, web: bool, served: impl FnOnce(&str) -> bool) -> bool {
+    !web || !WEB_NEEDS_SERVED_FONT.contains(&code) || served(code)
+}
 
 /// Per language of [`LANGUAGES`], PhotoCraft's own catalog rows as written (escaped): (context,
 /// source) to translation, read on first use ([`Lang::owns`]).
@@ -204,9 +222,13 @@ impl Lang {
         self.i18n().code(self.lang)
     }
 
-    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded.
+    /// A language by its exact code (any case): one of [`LANGUAGES`] whose catalogs are embedded
+    /// and that this build can draw ([`offered`]).
     pub fn from_code(code: &str) -> Option<Lang> {
         let info = LANGUAGES.iter().find(|l| l.code.eq_ignore_ascii_case(code))?;
+        if !offered(info.code, system::on_web(), |code| photocraft_text::served::fallback_for_language(code).is_some()) {
+            return None;
+        }
         I18N.from_code(info.code).map(|lang| Lang { lang, catalogs: None })
     }
 
