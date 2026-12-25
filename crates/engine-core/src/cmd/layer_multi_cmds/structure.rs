@@ -612,6 +612,13 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
             }
             copies.push(nid);
         }
+        // The Move tool's ⌥-drag copy (`as_set`) was not measured and keeps the clipping above it (#32898).
+        if block
+            && !as_set
+            && let Some(top) = above
+        {
+            crate::clip_group::release_above_copy(doc, top);
+        }
         if let (Some(name), [only]) = (name.filter(|n| !n.is_empty()), copies.as_slice())
             && let Some(copy) = doc.layer_mut(*only)
             && copy.name != name

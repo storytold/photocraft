@@ -1058,7 +1058,15 @@ fn land_copies(
             place = crate::layer_place::Place::Above;
         }
         for l in layers {
+            let clipped = l.clipped;
             let id = crate::layer_place::insert_new(doc, above, l, place);
+            // Duplicate Layer releases the clip group above the copy instead of joining it (#32898); a drag joins it.
+            if duplicated && !crate::clip_group::clipped_above(doc, id).is_empty() {
+                if let Some(copy) = doc.layer_mut(id) {
+                    copy.clipped = clipped;
+                }
+                crate::clip_group::release_above_copy(doc, id);
+            }
             place = crate::layer_place::Place::AboveNew;
             above = Some(id);
             new.push(id);

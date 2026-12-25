@@ -148,6 +148,7 @@ fn duplication() -> Vec<CommandSpec> {
                     Some(board) => crate::layer_copy_cmds::insert_on_board(doc, id, dup, board)?,
                     None => doc.insert_above(Some(id), dup),
                 };
+                crate::clip_group::release_above_copy(doc, nid);
                 // A lone copy joins its original's link group, as in the reference application (#11217).
                 crate::layer_multi_cmds::relink_copies(doc, &[nid])?;
                 if !in_place {

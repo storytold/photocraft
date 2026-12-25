@@ -66,6 +66,18 @@ pub(crate) fn clipped_above(doc: &Document, id: LayerId) -> Vec<LayerId> {
     list.iter().skip(idx.saturating_add(1)).take_while(|l| l.clipped).map(|l| l.id).collect()
 }
 
+/// Release the clipped layers directly above the duplicate `copy`, as the reference application does when Duplicate Layer
+/// puts a copy inside a clip group (#32898): they would clip to the copy, or past it to its base. The copy keeps the
+/// clipping it has. An artboard's copy changes nothing (not measured).
+pub(crate) fn release_above_copy(doc: &mut Document, copy: LayerId) {
+    if doc.layer(copy).is_some_and(|l| l.artboard().is_some()) {
+        return;
+    }
+    for id in clipped_above(doc, copy) {
+        set_clipped(doc, id, false);
+    }
+}
+
 /// Whether the run of sibling layers `placed` sits inside a clip group: the layer right above the
 /// topmost one is clipped, so a layer added there joins that group (rule 1).
 pub(crate) fn lands_inside_group(doc: &Document, placed: &[LayerId]) -> bool {
@@ -283,6 +295,40 @@ mod tests {
             run(&mut s, "layer.new.layer", json!({"name": n}));
         }
         assert_eq!(shown(&s), "tpl L3* L2* L1* Cont*");
+    }
+
+    /// Duplicate Layer releases the clipped layers above the copies, which keep the clipping of their sources (#32898).
+    #[test]
+    fn duplicate_layer_releases_the_clipped_layers_above_the_copies() {
+        for (selected, want) in [
+            (vec!["B"], "B B copy C1 C2"),
+            (vec!["C1"], "B C1* C1 copy* C2"),
+            (vec!["B", "C1"], "B C1* B copy C1 copy* C2"),
+            (vec!["B", "C1", "C2"], "B C1* C2* B copy C1 copy* C2 copy*"),
+        ] {
+            let mut s = stack("B C1* C2*");
+            for (i, name) in selected.iter().enumerate() {
+                let l = id(&s, name);
+                run(&mut s, "layer.select", json!({"layer": l, "mode": if i == 0 { "replace" } else { "add" }}));
+            }
+            run(&mut s, "layer.duplicate", json!({}));
+            assert_eq!(shown(&s), want, "{selected:?}");
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(shown(&s), "B C1* C2*", "{selected:?}: undo");
+        }
+        // Into another document, as the dialog sends it. A drag (no `centerOutside`) still joins the clip group.
+        for (active, duplicate, want) in [("B", true, "B T U* C1 C2"), ("C1", true, "B C1* T U* C2"), ("B", false, "B T* U* C1* C2*")] {
+            let mut s = stack("B C1* C2*");
+            select(&mut s, active);
+            run(&mut s, "file.new", json!({"width": 16, "height": 16}));
+            let mut layers = Vec::new();
+            for name in ["T", "U"] {
+                layers.push(s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].clone());
+            }
+            run(&mut s, "layer.setProps", json!({"layer": layers[1], "clipped": true}));
+            run(&mut s, "layer.copyToDocument", json!({"document": 0, "layers": layers, "centerOutside": duplicate}));
+            assert_eq!(shown(&s), want, "{active} active, duplicate {duplicate}");
+        }
     }
 
     /// Bring Forward / Send Backward (rows 7–12).
