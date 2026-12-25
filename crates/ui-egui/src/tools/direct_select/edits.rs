@@ -77,6 +77,18 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         && let Some(r) = known(delete.path, refs)
     {
         let anchors: Vec<[usize; 2]> = delete.anchors.iter().map(|k| [k.subpath, k.knot]).collect();
+        // The press put the keyboard on the anchor that goes. The next Delete is the joined segment's, which the app
+        // removes, so the overlay must not keep the key (#33462). Before the live-shape question, which gives the
+        // keyboard back when it closes.
+        if let ([anchor], false) = (anchors.as_slice(), delete.segments)
+            && selection_after_click(app, r, *anchor).is_some_and(|after| after.segment.is_some())
+        {
+            output.edit.response.ctx.memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
+            });
+        }
         delete_anchors(app, r, &anchors, delete.segments);
     }
     if let Some((key, knot, t)) = output.insert
@@ -125,11 +137,66 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
         app.ui.direct_selection = DirectSelection { target: Some(path), ..Default::default() };
         return;
     }
+    // Only a saved path can be emptied. Anchor by anchor this would stop at the last one, with nothing selected, and the
+    // next Delete would take the shape layer (#33462).
+    if app.ui.tool == Tool::DeleteAnchorPoint
+        && segments
+        && matches!(path, PathRef::Layer(_))
+        && super::path_of(app, &path).is_some_and(|p| p.subpaths.iter().map(|sub| sub.knots.len()).fold(0, usize::saturating_add) <= order.len())
+    {
+        fail(app, tl!("Can't delete every anchor point of a layer's path; delete the layer instead.").into());
+        return;
+    }
     let first = anchor_params(app, path, segments, &order[0]);
     if crate::dialogs::live_shape_prompt::ask(app, path, &first) {
         return;
     }
     delete_in_order(app, path, order, segments);
+}
+
+/// The selection after a Delete Anchor Point click removes `[subpath, knot]` of `path`, read before it does: no anchor,
+/// but the segment that will join the deleted one's neighbours, so Delete then takes only that segment (#33462). On a
+/// saved path only the subpath's anchors show (#12769). `None` with another tool and when the subpath goes too.
+pub(crate) fn selection_after_click(app: &PhotocraftApp, path: PathRef, [subpath, knot]: [usize; 2]) -> Option<DirectSelection> {
+    if app.ui.tool != Tool::DeleteAnchorPoint {
+        return None;
+    }
+    let current = super::path_of(app, &path)?;
+    let sub = current.subpaths.get(subpath)?;
+    let last = sub.knots.len().checked_sub(1).filter(|last| *last > 0 && knot <= *last)?;
+    // The segment leaves the anchor before the deleted one: in a closed subpath's new numbering the last one for the
+    // first. An open subpath's end and one of a closed pair leave no segment in their place.
+    let before = match knot.checked_sub(1) {
+        Some(before) => (sub.closed || knot < last).then_some(before),
+        None => sub.closed.then(|| last.saturating_sub(1)),
+    };
+    let segment = before.filter(|_| last > 1).map(|before| [subpath, before]);
+    let shown = matches!(path, PathRef::Saved(_)).then(|| vec![subpath]);
+    Some(DirectSelection { target: Some(path), segment, shown, ..Default::default() })
+}
+
+/// ⌫ / Delete on a selected segment, `command` with `params` from `delete_key_edits_path`. With the Delete Anchor Point
+/// tool every anchor left in the subpath is selected then, in both halves of one that split, so the next Delete removes
+/// the rest of it and never the layer (#33462). Not on a work path with nothing else: the next Delete removes the path.
+pub(crate) fn run_delete_key(app: &mut PhotocraftApp, command: &str, params: Value) {
+    let ds = &app.ui.direct_selection;
+    let opened = (app.ui.tool == Tool::DeleteAnchorPoint && command == "path.deleteSegment")
+        .then(|| Some((ds.target?, ds.segment?[0], super::path_of(app, &ds.target?)?.subpaths.len())))
+        .flatten();
+    if let Err(e) = app.run(command, params) {
+        fail(app, e);
+        return;
+    }
+    let Some((path, subpath, before)) = opened else { return };
+    let Some(current) = super::path_of(app, &path) else { return };
+    let halves = current.subpaths.len().saturating_sub(before).saturating_add(1);
+    if path == PathRef::Work && halves == current.subpaths.len() {
+        return;
+    }
+    let rest: Vec<usize> = (subpath..current.subpaths.len()).take(halves).collect();
+    let anchors = rest.iter().flat_map(|s| photocraft_vector::edit::subpath_anchors(&current, *s)).collect();
+    let shown = matches!(path, PathRef::Saved(_)).then_some(rest);
+    app.ui.direct_selection = DirectSelection { target: Some(path), anchors, shown, owner: Owner::current(app), ..Default::default() };
 }
 
 /// The live-shape question's Yes for ⌫ / Delete (`first` is the deletion it asked about): every selected anchor of
@@ -152,11 +219,10 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
         follow_opened_subpaths(app, path, &mut order);
     }
     let key = (order.len() > 1).then(|| format!("delete-anchor-{}", app.ui.alloc_id()));
-    // A Delete Anchor click on a saved path selects the anchor that followed the deleted one and shows only its
-    // subpath's anchors (#12769).
-    let follower = (app.ui.tool == Tool::DeleteAnchorPoint && matches!(path, PathRef::Saved(_)) && order.len() == 1)
-        .then(|| super::path_of(app, &path).map(|before| before.subpaths.len()))
-        .flatten();
+    let clicked = match order.as_slice() {
+        [anchor] if !segments => selection_after_click(app, path, *anchor),
+        _ => None,
+    };
     let mut deleted = false;
     for anchor in &order {
         let mut params = anchor_params(app, path, segments, anchor);
@@ -173,22 +239,8 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
     }
     // The anchors shift: a selection on this path would point at the wrong ones.
     if deleted {
-        let after = follower.and_then(|before| {
-            let [subpath, knot] = order[0];
-            let current = super::path_of(app, &path)?;
-            let edit = crate::vector_ui::edit_path(&current, path.key());
-            Some(PathSelection::after_delete(&edit, KnotRef::new(subpath, knot), before))
-        });
-        app.ui.direct_selection = match after {
-            Some(selection) => DirectSelection {
-                target: Some(path),
-                anchors: selection.anchors.iter().map(|k| [k.subpath, k.knot]).collect(),
-                shown: selection.shown,
-                owner: Owner::current(app),
-                ..Default::default()
-            },
-            None => DirectSelection { target: Some(path), ..Default::default() },
-        };
+        app.ui.direct_selection = DirectSelection { owner: Owner::current(app), ..clicked.unwrap_or_default() };
+        app.ui.direct_selection.target = Some(path);
     }
 }
 

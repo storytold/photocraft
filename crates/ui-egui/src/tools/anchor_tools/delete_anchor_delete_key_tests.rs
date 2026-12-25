@@ -5,7 +5,7 @@
 use egui::Modifiers;
 use serde_json::json;
 
-use super::add_anchor_delete_key_tests::{app as add_app, ctrl_click, layers, path1, press, steps};
+use super::add_anchor_delete_key_tests::{anchors, app as add_app, ctrl_click, layers, path1, press, steps};
 use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
@@ -50,5 +50,44 @@ fn delete_and_backspace_on_a_subpaths_last_anchor_remove_the_subpath_not_the_lay
         assert_eq!((st.history.past_len(), st.history.undo_label()), (n + 1, Some("Delete Selection")), "{key:?}");
         assert!(app.session.undo());
         assert_eq!(path1(&app), before, "{key:?}: Undo brings B back");
+    }
+}
+
+/// #33462: a click that deletes an anchor selects no other one. Delete then removes only the segment that joined its
+/// neighbours, on a saved path and a shape layer; the next takes the rest of the subpath, and none takes the layer.
+#[test]
+fn delete_after_a_click_removes_the_joined_segment_then_the_subpath() {
+    for shape in [false, true] {
+        let mut app = app();
+        if shape {
+            app.ui.selected_path = None;
+            let square = json!({"subpaths": [{"closed": true, "knots": [[100, 100], [200, 100], [200, 200], [100, 200]]}]});
+            app.run("path.toShape", json!({"path": square, "fill": "#0000ff"})).unwrap();
+        }
+        let first = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+            let path = match &layer.content {
+                photocraft_doc::LayerContent::Shape(sh) if shape => sh.path.clone(),
+                _ => path1(app),
+            };
+            (path.subpaths[0].closed, anchors(&photocraft_doc::vector::Path::new(vec![path.subpaths[0].clone()])))
+        };
+        let count = layers(&app);
+        click(&mut app, [200.0, 100.0]);
+        assert_eq!(app.ui.direct_selection.anchors, Vec::<[usize; 2]>::new(), "shape {shape}: no anchor is selected");
+        press(&mut app, egui::Key::Delete);
+        let open = (false, vec![[200.0, 200.0], [100.0, 200.0], [100.0, 100.0]]);
+        assert_eq!(first(&app), open, "shape {shape}: only the joined segment goes");
+        press(&mut app, egui::Key::Delete);
+        if shape {
+            press(&mut app, egui::Key::Delete);
+            assert_eq!(first(&app), open, "a shape's path can't be emptied");
+            assert!(app.ui.status_error, "and the refusal is shown");
+        } else {
+            assert_eq!(path1(&app).subpaths.len(), 2, "the rest of the square goes, the other subpaths stay");
+            assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Delete Selection"));
+        }
+        assert_eq!(layers(&app), count, "shape {shape}: every layer is still there");
     }
 }

@@ -320,11 +320,11 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
 }
 
 /// The anchors ⌫ / Delete removes when the key reaches the app instead of the path overlay: Direct
-/// Selection's selected anchors and their path. A marquee leaves the keyboard on the canvas rather
+/// Selection's and Delete Anchor Point's selected anchors and their path. A marquee leaves the keyboard on the canvas rather
 /// than on an anchor, so the overlay never sees the key, which then deleted the active layer.
 pub(crate) fn delete_key_deletes_anchors(app: &PhotocraftApp) -> Option<(PathRef, Vec<[usize; 2]>)> {
     let ds = &app.ui.direct_selection;
-    let usable = app.ui.tool == Tool::DirectSelection
+    let usable = matches!(app.ui.tool, Tool::DirectSelection | Tool::DeleteAnchorPoint)
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && ds.editing.is_none()
