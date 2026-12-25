@@ -538,8 +538,8 @@ pub(crate) fn active_paths(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     out
 }
 
-/// The paths Direct Selection edits, front first: the Pen path being drawn, the active paths, every
-/// visible shape layer, then the work path.
+/// The paths Direct Selection edits, front first: the Pen path being drawn, the active paths (with the work path
+/// only while it is shown, #33499), then every other visible shape layer.
 pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
     let mut out: Vec<_> = pen.into_iter().chain(active_paths(app)).collect();
@@ -553,9 +553,6 @@ pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
             {
                 out.push((PathRef::Layer(l.id.0), sh.path.clone()));
             }
-        }
-        if !out.iter().any(|(r, _)| *r == PathRef::Work) {
-            out.extend(st.doc.work_path.clone().map(|p| (PathRef::Work, p)));
         }
     }
     out
