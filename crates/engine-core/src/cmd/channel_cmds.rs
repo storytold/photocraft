@@ -202,6 +202,9 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod alpha_names_tests;
+
+#[cfg(test)]
 mod channel_limit_tests;
 #[cfg(test)]
 mod mode_change_view_tests;
