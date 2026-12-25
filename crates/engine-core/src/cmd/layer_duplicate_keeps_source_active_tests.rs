@@ -99,12 +99,47 @@ fn a_recorded_duplicate_into_another_document_replays_keeping_the_source_active(
     s.execute("layer.copyToDocument", json!({"document": 1, "activate": false})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
     let steps = s.execute("actions.get", json!({"action": "Send"})).unwrap()["steps"].clone();
-    assert_eq!(steps, json!([["layer.copyToDocument", {"document": 1, "activate": false}]]));
+    assert_eq!(steps, json!([["layer.copyToDocument", {"document": "Target", "activate": false}]]));
     let target = history(&s, 1).len();
     let played = s.execute("actions.play", json!({"action": "Send"})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
     assert_eq!(s.active_index(), Some(0), "playback keeps the source active too");
     assert_eq!(history(&s, 1).len(), target + 1);
+}
+
+/// #32900: the step finds its document by name wherever its tab is, and copies in the active one when it is gone.
+#[test]
+fn a_recorded_duplicate_finds_its_document_by_name() {
+    let mut s = two_docs();
+    s.execute("actions.record", json!({"name": "Send"})).unwrap();
+    s.execute("layer.copyToDocument", json!({"document": 1, "name": "Paper", "activate": false})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 20, "height": 10, "name": "Other"})).unwrap();
+    s.set_active(0);
+    assert_eq!(s.move_document(2, 1), Some(1), "Other takes Target's place");
+    let counts = |s: &Session| s.documents().iter().map(|d| (d.doc.name.clone(), d.doc.layer_count())).collect::<Vec<_>>();
+    let grown = |mut before: Vec<(String, usize)>, name: &str| {
+        before.iter_mut().filter(|(n, _)| n == name).for_each(|(_, count)| *count += 1);
+        before
+    };
+    let play = |s: &mut Session| {
+        let played = s.execute("actions.play", json!({"action": "Send"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+    };
+    let before = counts(&s);
+    play(&mut s);
+    assert_eq!(counts(&s), grown(before, "Target"));
+    // Target gone, then no other document at all: the copy goes into the active document.
+    for left in [2, 1] {
+        s.close(left);
+        let before = counts(&s);
+        play(&mut s);
+        assert_eq!(counts(&s), grown(before, "Source"));
+    }
+    let active = s.active().unwrap();
+    assert_eq!(active.active_layer.and_then(|id| active.doc.layer(id)).map(|l| l.name.as_str()), Some("Paper"), "the recorded name");
+    // Outside playback a wrong name is an error, not a copy somewhere else.
+    assert!(s.execute("layer.copyToDocument", json!({"document": "Target"})).is_err());
 }
 
 #[test]
