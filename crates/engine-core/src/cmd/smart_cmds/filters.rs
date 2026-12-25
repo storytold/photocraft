@@ -106,8 +106,9 @@ pub(crate) fn add_smart_filter_in(
         map.insert(super::PIN_SPACE.into(), json!("canvas"));
     }
     // A Blur Gallery filter's pins are fractions of the canvas whatever the selection is, as recorded (the re-render and the dialog, which ignores the selection on a smart layer, read them so too).
-    let blur_gallery = super::is_blur_gallery(&sf.command);
-    let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !blur_gallery).unwrap_or(canvas);
+    // Offset and the filters that size their pattern by the canvas do so on a pixel layer as well.
+    let by_canvas = super::is_blur_gallery(&sf.command) || crate::filters::params_for(&sf.command, &sf.params).is_some_and(|filter| filter.sizes_by_canvas());
+    let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !by_canvas).unwrap_or(canvas);
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
     // Custom divides and rounds by the document's colour mode, which the cache's RGB format does not tell.
     let out = photocraft_algo::paint::in_document_mode(Some(doc_mode), || {
