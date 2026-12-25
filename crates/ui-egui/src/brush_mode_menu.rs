@@ -380,6 +380,74 @@ pub(crate) fn pencil_shows_normal(app: &PhotocraftApp) -> bool {
     !document_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
 }
 
+/// Leaving the Pencil on a target measured to refuse Behind and Clear commits the shown Normal (#28572): an Indexed
+/// or Bitmap document, Quick Mask or an alpha channel. The Background, a layer mask and locked transparency are not
+/// measured and keep the stored mode. `leaving` is the tool given up, whatever `ui.tool` is by now.
+pub(crate) fn commit_pencil_mode(app: &mut PhotocraftApp, leaving: Tool) {
+    if leaving_commits_normal(app, leaving) {
+        set_pencil_normal(app);
+    }
+}
+
+/// Whether giving up `leaving` on the current target commits Normal ([`commit_pencil_mode`]). A tool letter asks at its
+/// press and commits once its tap stands.
+pub(crate) fn leaving_commits_normal(app: &PhotocraftApp, leaving: Tool) -> bool {
+    leaving == Tool::Pencil
+        && app.session.active().is_some_and(|st| {
+            matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+                || st.doc.quick_mask.is_some()
+                || crate::panels::color::alpha_target(app)
+        })
+}
+
+/// The Pencil `leaving` for `entering` on a switch that stands. `recorded`: a held letter's press already found the
+/// Pencil given up on a target that refuses the mode ([`crate::spring_tools::Spring::commits_pencil_normal`]); that
+/// decision stands whatever the target is by now. Otherwise the current target decides ([`commit_pencil_mode`]).
+pub(crate) fn commit_pencil_switch(app: &mut PhotocraftApp, leaving: Tool, entering: Tool, recorded: bool) {
+    if entering == Tool::Pencil {
+        return;
+    }
+    if recorded {
+        set_pencil_normal(app);
+    } else if leaving != entering {
+        commit_pencil_mode(app, leaving);
+    }
+}
+
+/// Whether the Pencil has a Behind or Clear stored (the brush [`set_pencil_normal`] would turn to Normal).
+pub(crate) fn pencil_has_stored_mode(app: &PhotocraftApp) -> bool {
+    let brush = if app.ui.brush_tool == Tool::Pencil {
+        Some(&*app.session.tools.brush)
+    } else {
+        app.ui.tool_brushes.iter().find(|(tool, _)| *tool == Tool::Pencil).map(|(_, brush)| brush)
+    };
+    app.ui.tool_options.pencil_clear || brush.is_some_and(|brush| brush.behind)
+}
+
+/// Turns a stored Pencil Behind or Clear into Normal; any other mode stays. The Pencil's brush is the session brush
+/// or, once another brush tool took that over, its own saved one.
+pub(crate) fn set_pencil_normal(app: &mut PhotocraftApp) {
+    let clear = std::mem::take(&mut app.ui.tool_options.pencil_clear);
+    let session_brush = app.ui.brush_tool == Tool::Pencil;
+    let brush = if session_brush {
+        Some(&mut *app.session.tools.brush)
+    } else {
+        app.ui.tool_brushes.iter_mut().find(|(tool, _)| *tool == Tool::Pencil).map(|(_, brush)| brush)
+    };
+    let mut changed = false;
+    if let Some(brush) = brush
+        && (clear || brush.behind)
+    {
+        brush.behind = false;
+        brush.mode = BlendMode::Normal;
+        changed = true;
+    }
+    // The session brush is saved as the last brush by its revision; the Pencil's own copy is compared by value.
+    if changed && session_brush {
+        app.session.tools.brush_changed();
+    }
+}
+
 /// [`painting_enabled`] for an options-bar Mode choice: `(mode, behind)`, `(None, false)` Clear.
 pub(crate) fn choice_enabled(app: &PhotocraftApp, choice: (Option<BlendMode>, bool)) -> bool {
     painting_enabled(
@@ -614,6 +682,10 @@ pub(crate) fn entries(app: &PhotocraftApp, tool: Tool, plain: bool) -> Vec<Entry
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "pencil_stored_mode_tool_switch_tests.rs"]
+mod pencil_stored_mode_tool_switch_tests;
 
 #[cfg(test)]
 #[path = "eraser_block_right_click_tests.rs"]
