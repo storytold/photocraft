@@ -1283,10 +1283,10 @@ impl Clone for RegionPool {
     }
 }
 
-/// Multiply `src` into `px` on the stored values of a CMYK or Lab pixel (#28564) with coverage `k`. The source
-/// alpha comes from `src`, or is `opaque` (already times `k`) in a format without alpha (`a_idx` is `None`).
-fn multiply_native(fmt: &PixelFormat, px: &mut [f32], src: &[f32; 8], opaque: f32, a_idx: Option<usize>, k: f32, atop: bool) {
-    let (da, sa) = a_idx.map_or((1.0, opaque), |a| (px[a], src[a] * k));
+/// Multiply `src` into `px` on the stored values of a CMYK or Lab pixel (#28564) with coverage `k`. A format
+/// without alpha (`a_idx` is `None`) ignores the colour's alpha, as `over_native` does.
+fn multiply_native(fmt: &PixelFormat, px: &mut [f32], src: &[f32; 8], a_idx: Option<usize>, k: f32, atop: bool) {
+    let (da, sa) = a_idx.map_or((1.0, k), |a| (px[a], src[a] * k));
     let alpha = if fmt.mode == ColorMode::Cmyk {
         let (out, alpha) = blend::composite_inks(BlendMode::Multiply, [px[0], px[1], px[2], px[3]], da, [src[0], src[1], src[2], src[3]], sa, atop);
         px[..4].copy_from_slice(&out);
@@ -2022,7 +2022,7 @@ impl StrokeRenderer {
                             let src = covered.as_ref().filter(|_| k >= 1.0).unwrap_or(&src);
                             over_native(&fmt, px, &src[..n], k, lock_transparency);
                         } else if b.native_multiply && b.mode == BlendMode::Multiply && matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab) {
-                            multiply_native(&fmt, px, &src, b.color[3] * k, a_idx, k, lock_transparency);
+                            multiply_native(&fmt, px, &src, a_idx, k, lock_transparency);
                         } else {
                             let d = to_rgba(&fmt, px);
                             let sr = to_rgba(&fmt, &src[..n]);
