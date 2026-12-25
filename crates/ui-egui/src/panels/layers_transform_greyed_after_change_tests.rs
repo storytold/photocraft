@@ -100,10 +100,13 @@ fn disabled(h: &H, role: Role, name: &str) -> bool {
 }
 
 /// Checks the header: the filter bar and the lock row held or not, Fill held or not; blend mode and Opacity always
-/// enabled; every value shown as stored; the layer row live.
+/// enabled; every value shown as stored; the layer row live. A layer without pixels of its own never takes the pixel
+/// locks (#32061).
 fn header(h: &H, held: bool, fill_held: bool) {
+    let no_pixel_locks = !matches!(layer(h).content, LayerContent::Raster(_));
     for &(role, name) in FILTER.iter().chain(LOCKS) {
-        assert_eq!(disabled(h, role, name), held, "{name}");
+        let expected = held || (no_pixel_locks && matches!(name, "Lock transparent pixels" | "Lock image pixels"));
+        assert_eq!(disabled(h, role, name), expected, "{name}");
     }
     for &(role, name) in BLEND {
         assert!(!disabled(h, role, name), "{name} stays enabled");
