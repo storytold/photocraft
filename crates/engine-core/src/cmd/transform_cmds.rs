@@ -1175,7 +1175,8 @@ impl Vacated {
     /// normal layer first.
     pub fn of(doc: &Document, id: LayerId, background: [f32; 4]) -> Option<Self> {
         let part = doc.selection.is_some() && doc.is_background(id) && doc.layer(id).is_some_and(|l| !moves_whole(l));
-        part.then_some(Self { color: [background[0], background[1], background[2], 1.0], canvas: doc.bounds() })
+        let color = in_color_table(doc, [background[0], background[1], background[2], 1.0]);
+        part.then_some(Self { color, canvas: doc.bounds() })
     }
 
     /// The selected part of the Background. Without an alpha channel, black pixels are the surface's default and
@@ -1194,6 +1195,40 @@ impl Vacated {
         crate::pixels::try_fill_surface(&mut rest, area, self.color, Some(sel), false)?;
         Ok((lifted, rest))
     }
+}
+
+/// The nearest colour an Indexed Color document's table has for the opaque `color`; the stored RGB of the transparent
+/// entry is no colour of its own. `color` itself in the other modes.
+fn in_color_table(doc: &Document, color: [f32; 4]) -> [f32; 4] {
+    use photocraft_algo::quantize::{Dither, quantize};
+    let Some(table) = doc.color_table.as_ref().filter(|_| doc.mode == ColorMode::Indexed) else { return color };
+    let clear = table.transparent.map(usize::from);
+    let colors: Vec<[u8; 3]> = table.colors.iter().enumerate().filter(|(i, _)| Some(*i) != clear).map(|(_, c)| *c).collect();
+    let mut px = [color];
+    if !colors.is_empty() {
+        quantize(&mut px, 1, &colors, Dither::None, 0.0, None);
+    }
+    px[0]
+}
+
+/// The selection a transform or warp lifts pixels by. An Indexed Color document can't hold the blends of a soft
+/// edge, so there a pixel moves whole when it is at least half selected, and else stays (measured).
+pub(crate) fn lifting_selection(doc: &Document, sel: Option<Surface>) -> Result<Option<Surface>> {
+    let sel = match sel {
+        Some(sel) if doc.mode == ColorMode::Indexed => sel,
+        other => return Ok(other),
+    };
+    // Outside its tiles a selection holds its default coverage, which may be selected (an inverted selection).
+    let area = sel.content_bounds();
+    let outside = if sel.default_pixel().first().is_some_and(|&v| v >= 0.5) { 1.0 } else { 0.0 };
+    let mut hard = Surface::with_default(sel.format(), &vec![outside; sel.format().channels()]);
+    if !area.is_empty() {
+        let mut px = crate::allocation::read_region(&sel, area, "transforming selected pixels")?;
+        px.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
+        hard.try_write_region(area, &px)?;
+        hard.prune();
+    }
+    Ok(Some(hard))
 }
 
 /// Split a layer surface by a selection: (selected pixels, everything else), both with alpha.
@@ -1725,6 +1760,10 @@ fn transform_doc(
     if ids.is_empty() {
         return Err(EngineError::Other("no active layer".into()));
     }
+    // Smooth sampling would blend colours the table of an Indexed Color document doesn't have. The reference
+    // application samples its pixels without smoothing whatever method is chosen, as Image Size does (#27070).
+    let sampling = if doc.mode == ColorMode::Indexed { LayerInterpolation { pixels: Interp::Nearest, other: Interp::Nearest, ..sampling } } else { sampling };
+    let sel = if h.is_identity() { sel } else { lifting_selection(doc, sel)? };
     // A group moves whole: the selection doesn't limit what is inside it.
     let layer_sel = |l: &Layer| if l.is_group() { None } else { sel.as_ref() };
     // Every layer is priced before any is built, so one that doesn't fit leaves all as they were.
@@ -1792,6 +1831,10 @@ mod painted_bounds;
 #[cfg(test)]
 #[path = "transform_background_selection_tests.rs"]
 mod transform_background_selection_tests;
+
+#[cfg(test)]
+#[path = "transform_indexed_table_tests.rs"]
+mod transform_indexed_table_tests;
 
 #[cfg(test)]
 mod tests;
