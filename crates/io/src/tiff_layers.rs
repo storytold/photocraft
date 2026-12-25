@@ -243,7 +243,10 @@ pub(crate) fn import_layered(name: &str, img: &Image, plan: LayeredPlan, ctl: &p
     let LayeredPlan { model, flatten_warning, mut warnings, required: _, tiles: _ } = plan;
     let Some(model) = model else {
         let mut r = image_to_document(name, img)?;
-        crate::annotations_map::import_scale_resource(&mut r.document, crate::annotations_map::tiff_scale_resource(img.meta.photoshop_resources.as_deref()));
+        crate::annotations_map::import_analysis_resources(
+            &mut r.document,
+            crate::annotations_map::tiff_analysis_resources(img.meta.photoshop_resources.as_deref()),
+        );
         if let Some(warning) = flatten_warning {
             r.warnings.push(warning);
         }
@@ -771,7 +774,7 @@ fn ne_f32(b: &[u8]) -> Option<f32> {
 /// A flat TIFF's composite under Save Transparency (`ExportOptions::tiff_transparency`), then
 /// its alpha and spot channels ([`stamp_flat_channels`]). Off, the image is matted over white
 /// and keeps no transparency; on, it keeps it next to the channels; unset, it keeps it only
-/// when there are no channels.
+/// when there are no channels. The measurement scale and the count groups go in beside them.
 pub(crate) fn flat_transparency_and_channels(
     doc: &Document,
     img: &mut Image,
@@ -787,6 +790,7 @@ pub(crate) fn flat_transparency_and_channels(
     }
     warnings.extend(stamp_flat_channels(doc, img, save_transparency == Some(true), preserve_alpha)?);
     crate::annotations_map::write_tiff_scale(doc, &mut img.meta.photoshop_resources)?;
+    crate::annotations_map::write_tiff_counts(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
     Ok(warnings)
 }
 
