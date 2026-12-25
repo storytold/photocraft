@@ -140,6 +140,11 @@ pub(crate) fn keys(app: &mut PhotocraftApp) -> bool {
 /// `layer.smartFilter.setParams` instead of adding another filter (see [`confirm_command`]).
 pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm: &SmartObject, index: usize) {
     let Some(f) = sm.smart_filters.get(index) else { return };
+    // The edit would be refused on OK: say so before the user sets anything (#31333).
+    if app.session.active().is_some_and(|st| st.doc.effective_locks(photocraft_doc::LayerId(layer)).all) {
+        crate::notices::error(app, tl!("The smart filter can't be edited because the layer is locked.").into());
+        return;
+    }
     // Camera Raw has its own full-window dialog rather than a generic parameter form.
     if f.command == photocraft_engine::lens_cmds::RAW {
         if let Err(e) = crate::camera_raw_ui::open_smart_filter(app, ctx, photocraft_doc::LayerId(layer), index) {

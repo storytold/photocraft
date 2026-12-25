@@ -28,6 +28,18 @@ fn filter_settings_respect_lock_all_on_the_object_or_its_group() {
         assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
         assert_eq!(s.active().unwrap().history.entries(), history);
 
+        // Refused before a floating piece of another layer drops, which would add a History step.
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("edit.fill", json!({"contents":"black"})).unwrap();
+        s.execute("select.rect", json!({"x":2, "y":2, "width":4, "height":4})).unwrap();
+        s.execute("select.float", json!({"dx":1})).unwrap();
+        let history = s.active().unwrap().history.entries();
+        s.execute(edit, params.clone()).unwrap_err();
+        assert_eq!(s.active().unwrap().history.entries(), history);
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+
+        s.execute("select.drop", json!({})).unwrap();
+        s.execute("layer.select", json!({"layer":if grouped { s.active().unwrap().doc.layers[0].id.0 } else { id.0 }})).unwrap();
         s.execute("layer.lockLayers", json!({"all":false})).unwrap();
         s.execute("layer.lockLayers", json!({"position":true})).unwrap();
         s.execute(edit, params).unwrap();

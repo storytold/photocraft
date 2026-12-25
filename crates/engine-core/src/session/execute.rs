@@ -159,6 +159,10 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // Editing a smart filter of a locked smart object likewise (#31333).
+        if id == "layer.smartFilter.setParams" && crate::float_cmds::drops_for(self, id) {
+            crate::smart_cmds::lock_all(self, &[commands::layer_param(self, &run_params)?])?;
+        }
         // Trim based on Transparent pixels over a visible Background likewise (#26687).
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
