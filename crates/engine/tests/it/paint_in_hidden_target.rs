@@ -49,7 +49,7 @@ fn a_layer_in_a_hidden_group_is_hidden() {
     assert!(s.execute("paint.stroke", json!({"points": [[10, 10]]})).unwrap_err().to_string().contains(HIDDEN));
 }
 
-/// #33248: Burn looks at the layer's own eye only. Dodge and a layer mask keep the refusal.
+/// #33248: Burn looks at the layer's own eye only. Dodge, also its Alt stroke, and a layer mask keep the refusal.
 #[test]
 fn burn_works_on_a_pixel_layer_in_a_hidden_group() {
     let (mut s, id) = session();
@@ -61,9 +61,11 @@ fn burn_works_on_a_pixel_layer_in_a_hidden_group() {
     s.execute("layer.setProps", json!({"layer": g, "visible": false})).unwrap();
     s.execute("layer.select", json!({"layer": id})).unwrap();
     let click = |target: &str| json!({"points": [[10, 10]], "size": 9, "target": target});
-    for (cmd, target) in [("paint.dodge", "pixels"), ("paint.burn", "mask")] {
-        let e = s.execute(cmd, click(target)).unwrap_err().to_string();
-        assert!(e.contains(HIDDEN), "{cmd} {target}: {e}");
+    let mut alt_dodge = click("pixels");
+    alt_dodge["altSwap"] = json!(true);
+    for (cmd, params) in [("paint.dodge", click("pixels")), ("paint.burn", click("mask")), ("paint.burn", alt_dodge)] {
+        let e = s.execute(cmd, params.clone()).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{cmd} {params}: {e}");
     }
     let steps = s.active().unwrap().history.past_len();
     s.execute("paint.burn", click("pixels")).unwrap();

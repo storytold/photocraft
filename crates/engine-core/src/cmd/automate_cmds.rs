@@ -242,8 +242,19 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
         if script.is_none() && steps.is_none() {
             return Err(bad(cmd, "add needs \"script\" (a file) or \"steps\" (an action)"));
         }
-        if let Some(st) = &steps {
-            check_known(&parse_steps(st, cmd)?, cmd)?;
+        let action = steps.as_ref().map(|st| parse_steps(st, cmd)).transpose()?;
+        if let Some(action) = &action {
+            check_known(action, cmd)?;
+        }
+        // The name is only a label: the same event running the same script or action is the same binding.
+        // As in `fire_event`, an action runs in place of a script, however its steps are written.
+        let same = |b: &ScriptBinding| match (&action, &b.steps) {
+            (Some(action), Some(st)) => parse_steps(st, cmd).is_ok_and(|other| other == *action),
+            (None, None) => b.script.as_ref().zip(script.as_ref()).is_some_and(|(a, b)| crate::file_cmds::same_file(a, b)),
+            _ => false,
+        };
+        if ev.bindings.iter().any(|b| b.event == event && same(b)) {
+            return Err(EngineError::Other("Error: Notifier already installed".into()));
         }
         let name = a
             .get("name")
@@ -1236,6 +1247,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let mut docs = Vec::new();
     let mut placed = 0usize;
     let mut errors = Vec::new();
+    let mut caption_warnings = Vec::new();
     // A full sheet continues on the next one; with `groupByFolder` each folder also starts one.
     for (page, chunk) in groups.iter().flat_map(|g| g.chunks(per_page)).enumerate() {
         let name = format!("ContactSheet-{:03}", page + 1);
@@ -1254,7 +1266,43 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
             let x0 = f64::from(c) * cell_w + ix;
             let y0 = f64::from(r) * cell_h + iy;
-            let thumb = (|| -> Result<photocraft_doc::Surface> {
+            let label = stem(path);
+            let caption_layout = if caption {
+                let baseline = y0 + box_h + caption_px * 0.72;
+                let filename = file_name(path);
+                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": filename, "font": font, "size": font_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": filename});
+                if let Some(style) = &font_style {
+                    text["fontStyle"] = json!(style);
+                }
+                // Only the default 12 pt, single-line case was measured (#13700). Other sizes
+                // and names that would wrap keep the existing point anchor and layout.
+                let paragraph = if font_pt == 12.0 {
+                    let mut paragraph = text.clone();
+                    paragraph["box"] = json!([x0, y0 + box_h, box_w, 16.0 * res / 72.0]);
+                    let layer = crate::type_cmds::new_text_layer(s, &paragraph, "type.create")?;
+                    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(&layer, res as f32);
+                    (layout.lines.len() == 1 && !layout.overflows(&layer.text) && layout.bounds().is_some_and(|b| f64::from(b[2] - b[0]) <= box_w))
+                        .then(|| (paragraph, photocraft_text::render::ink_bounds(&layout)))
+                } else {
+                    None
+                };
+                if let Some((paragraph, ink)) = paragraph {
+                    Some((paragraph, y0 + box_h, ink))
+                } else {
+                    let layer = crate::type_cmds::new_text_layer(s, &text, "type.create")?;
+                    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(&layer, res as f32);
+                    Some((text, baseline, photocraft_text::render::ink_bounds(&layout)))
+                }
+            } else {
+                None
+            };
+            let row_top = (f64::from(r) * cell_h).ceil() as i32;
+            let row_bottom = (f64::from(r + 1) * cell_h).floor();
+            let ink_limit = caption_layout.as_ref().and_then(|(_, _, ink)| {
+                let [_, top, _, bottom] = (*ink)?;
+                Some((row_bottom - (bottom - top)).floor() as i32)
+            });
+            let thumb = (|| -> Result<(photocraft_doc::Surface, i32, i32)> {
                 let bytes = read_file(path)?;
                 let mut src = import(&file_name(path), &bytes)?;
                 crate::file_cmds::tag_exr_colorspace(s, &file_name(path), &mut src);
@@ -1300,12 +1348,23 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
                 let k = fit(w, h);
-                let (tw, th) = ((w * k).round().min(box_w.floor()).max(1.0), (h * k).round().min(box_h.floor()).max(1.0));
+                let size = |scale: f64, height: f64| ((w * scale).round().min(box_w.floor()).max(1.0), (h * scale).round().min(height.floor()).max(1.0));
+                let (mut tw, mut th) = size(k, box_h);
+                let mut oy = (y0 + (box_h - th) / 2.0).round() as i32;
+                if let Some(limit) = ink_limit.filter(|limit| oy + th as i32 > *limit) {
+                    // Only re-fit when the caption needs more room, starting inside the row.
+                    let inset_start = (y0.round() as i32).max(row_top);
+                    let first = if limit > inset_start { inset_start } else { row_top };
+                    let room = f64::from(limit - first).min(box_h);
+                    if room >= 1.0 {
+                        (tw, th) = size((box_w / w).min(room / h), room);
+                        oy = first + ((room - th) / 2.0).floor() as i32;
+                    }
+                }
                 t.execute("image.imageSize", json!({"width": tw, "height": th, "resample": "bicubic"}))?;
                 let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
                 let buf = photocraft_compose::flatten(d);
                 let ox = (x0 + (box_w - tw) / 2.0).round() as i32;
-                let oy = (y0 + (box_h - th) / 2.0).round() as i32;
                 let n = fmt.channels();
                 let convert = |from: &craft_cms::Profile| -> Result<Vec<f32>> {
                     let t = craft_cms::cached(from, &to, opts).map_err(crate::color_cmds::cms_err)?;
@@ -1316,24 +1375,28 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 let data = convert(&s.color().composite_profile(d)).or_else(|_| convert(&builtin))?;
                 let mut surf = photocraft_doc::Surface::new(fmt);
                 surf.write_region(photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32), &data);
-                Ok(surf)
+                Ok((surf, oy, oy + th as i32))
             })();
-            let surf = match thumb {
+            let (surf, image_top, image_bottom) = match thumb {
                 Ok(s) => s,
                 Err(e) => {
                     errors.push(json!({"file": path, "error": e.to_string()}));
                     continue;
                 }
             };
-            let label = stem(path);
             s.edit("Contact Sheet", |doc, active| {
                 let mut l = Layer::new(label.clone(), LayerContent::Raster(surf));
                 if !flatten {
                     // Black outside this image's existing cell. Round outward so fractional
                     // placement never clips a thumbnail's edge; store only the clipped cell,
                     // not a full-sheet mask allocation for every image (#13701).
-                    let cell = photocraft_geom::Rect::new(x0.floor() as i32, y0.floor() as i32, (x0 + cell_w).ceil() as i32, (y0 + box_h).ceil() as i32)
-                        .intersect(&doc.bounds());
+                    let cell = photocraft_geom::Rect::new(
+                        x0.floor() as i32,
+                        (y0.floor() as i32).min(image_top),
+                        (x0 + cell_w).ceil() as i32,
+                        (y0 + box_h).ceil() as i32,
+                    )
+                    .intersect(&doc.bounds());
                     let mut mask = photocraft_doc::LayerMask::hide_all();
                     mask.surface = photocraft_doc::Surface::new(photocraft_color::PixelFormat::GRAY8.with_sample(fmt.sample));
                     mask.surface.fill_rect(cell, &[1.0]);
@@ -1344,23 +1407,19 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok(())
             })?;
             placed += 1;
-            if caption {
-                let size_pt = font_pt;
-                let baseline = y0 + box_h + caption_px * 0.72;
-                let filename = file_name(path);
-                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": filename, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": filename});
-                if let Some(style) = &font_style {
-                    text["fontStyle"] = json!(style);
-                }
-                // Only the default 12 pt, single-line case was measured (#13700). Other sizes
-                // and names that would wrap keep the existing point anchor and layout.
-                if size_pt == 12.0 {
-                    let mut paragraph = text.clone();
-                    paragraph["box"] = json!([x0, y0 + box_h, box_w, 16.0 * res / 72.0]);
-                    let layer = crate::type_cmds::new_text_layer(s, &paragraph, "type.create")?;
-                    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(&layer, res as f32);
-                    if layout.lines.len() == 1 && !layout.overflows(&layer.text) && layout.bounds().is_some_and(|b| f64::from(b[2] - b[0]) <= box_w) {
-                        text = paragraph;
+            if let Some((mut text, anchor, ink)) = caption_layout {
+                if let Some([_, top, _, bottom]) = ink {
+                    let lowest = f64::from(image_bottom) - top;
+                    let highest = row_bottom - bottom;
+                    if lowest > highest {
+                        caption_warnings.push(json!({"file": path, "reason": "captionDoesNotFitRow"}));
+                        continue;
+                    }
+                    let y = anchor.clamp(lowest, highest);
+                    if let Some(b) = text.get_mut("box") {
+                        b[1] = json!(y);
+                    } else {
+                        text["y"] = json!(y);
                     }
                 }
                 s.execute("type.create", text)?;
@@ -1379,7 +1438,11 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         }
         docs.push(idx);
     }
-    Ok(json!({"documents": docs, "pages": docs.len(), "images": placed, "errors": errors, "width": pw, "height": ph}))
+    let mut reply = json!({"documents": docs, "pages": docs.len(), "images": placed, "errors": errors, "width": pw, "height": ph});
+    if !caption_warnings.is_empty() {
+        reply["captionWarnings"] = json!(caption_warnings);
+    }
+    Ok(reply)
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -1394,7 +1457,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images, captionWarnings?: [{file, reason: "captionDoesNotFitRow"}]}"##,
             native,
             contact_sheet
         ),
@@ -1498,6 +1561,10 @@ mod contact_sheet_caption_font_tests;
 #[cfg(test)]
 #[path = "automate_cmds/browse_record_step_tests.rs"]
 mod browse_record_step_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/duplicate_binding_tests.rs"]
+mod duplicate_binding_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/script_made_doc_tests.rs"]

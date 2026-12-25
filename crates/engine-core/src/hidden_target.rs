@@ -1,7 +1,7 @@
 //! Photoshop refuses to paint on or move a hidden layer (#571): the painting and retouching
 //! tools, the Paint Bucket, the Gradient and the Move tool stop with "the target layer is hidden"
 //! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too, except to
-//! the Burn tool on a pixel layer (#33248). An alpha channel or Quick Mask target has no layer. An
+//! Burn on a pixel layer's pixels (#33248). An alpha channel or Quick Mask target has no layer. An
 //! Eraser stroke checks an ordinary alpha channel's own visibility instead.
 
 use photocraft_doc::{Document, LayerContent, LayerId};
@@ -101,6 +101,13 @@ pub(crate) fn shown(doc: &Document, id: LayerId) -> bool {
     doc.path_of(id).is_some_and(|path| (1..=path.len()).all(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| l.visible)))
 }
 
+/// Whether the Eraser may paint `target` of `layer` whatever the groups around it: a group's mask or a smart object's
+/// filter mask, with the layer's own eye on (#28515). Pixels and the masks of other layers were not measured there and
+/// stay refused.
+fn eraser_ignores_hidden_parents(layer: &photocraft_doc::Layer, target: Target) -> bool {
+    layer.visible && matches!((&layer.content, target), (LayerContent::Group(_), Target::Mask) | (LayerContent::Smart(_), Target::FilterMask))
+}
+
 /// Whether the current target is an ordinary alpha channel whose own eye is off.
 /// The canvas uses this separately from the general hidden-layer probe, which is shared by painting tools.
 pub fn hidden_alpha_target(s: &Session) -> bool {
@@ -141,10 +148,10 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return Some(why);
     }
     let target = target_of(&params);
+    let eraser = matches!(id, "paint.stroke" | "paint.pencil")
+        && params.get("erase").and_then(Value::as_bool) == Some(true)
+        && !params.get("mode").and_then(Value::as_str).is_some_and(|mode| mode.eq_ignore_ascii_case("clear"));
     if let Target::Alpha(index) = target {
-        let eraser = matches!(id, "paint.stroke" | "paint.pencil")
-            && params.get("erase").and_then(Value::as_bool) == Some(true)
-            && !params.get("mode").and_then(Value::as_str).is_some_and(|mode| mode.eq_ignore_ascii_case("clear"));
         return (eraser && s.active().is_some_and(|st| hidden_alpha(st, index))).then_some(ERASER_ALPHA_HIDDEN);
     }
     if target == Target::QuickMask {
@@ -155,10 +162,12 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return None;
     }
     let layer = st.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
-    if shown(&st.doc, layer.id) {
+    if shown(&st.doc, layer.id) || (eraser && eraser_ignores_hidden_parents(layer, target)) {
         return None;
     }
-    if id == "paint.burn" && burns_in_hidden_group(layer, target) {
+    // `altSwap`: a stroke of the Dodge tool with ⌥ held, which was not measured.
+    let burn = id == "paint.burn" && params.get("altSwap").and_then(Value::as_bool) != Some(true);
+    if burn && burns_in_hidden_group(layer, target) {
         return None;
     }
     // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
@@ -170,7 +179,7 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         // Indexed and Bitmap documents and Erase to History were not measured (#12850): they keep the
         // generic hidden refusal.
         "paint.historyBrush"
-            if target == Target::Pixels
+            if (target == Target::Pixels || (target == Target::Mask && history_brush_mask_measured(layer)))
                 && !matches!(st.doc.mode, photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap)
                 && params.get("eraseToHistory").and_then(Value::as_bool) != Some(true) =>
         {
@@ -186,13 +195,14 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
 /// Whether Burn works on `target` of `layer` although a group around it is hidden: a pixel layer's pixels, with the
 /// layer's own eye on (#33248). Masks and other layer kinds were not measured and stay refused.
 fn burns_in_hidden_group(layer: &photocraft_doc::Layer, target: Target) -> bool {
-    layer.visible && target == Target::Pixels && matches!(layer.content, LayerContent::Raster(_))
+    let pixel_layer = matches!(layer.content, LayerContent::Raster(_)) && layer.frame.is_none() && layer.video.is_none() && layer.generative.is_none();
+    layer.visible && target == Target::Pixels && pixel_layer
 }
 
 /// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), with
-/// every tool. Only that was measured: a layer hidden by its group, and a targeted mask, alpha channel
-/// or Quick Mask, keep today's behaviour, in which the tools that run their own command refuse a
-/// hidden target there as that command does (Burn works in a hidden group) and the Brush, Pencil and Eraser paint.
+/// every tool. Only that was measured. A layer hidden by its group, and a targeted mask, alpha channel
+/// or Quick Mask, are not refused here: the tools that run their own command follow [`refusal`] for it
+/// (Burn works on a layer in a hidden group), and the Brush, Pencil and Eraser paint.
 fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
     let params = crate::channel_cmds::inject_target(s, "path.stroke", params.clone());
     if target_of(&params) != Target::Pixels {
@@ -206,6 +216,12 @@ fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
 /// layer that is not a group. A group's mask and a disabled mask keep the shared texts (not measured).
 pub fn art_history_mask_measured(layer: &photocraft_doc::Layer) -> bool {
     !layer.is_group() && layer.mask.as_ref().is_some_and(|mask| mask.enabled)
+}
+
+/// Whether the History Brush's hidden and locked texts (#28462) apply to `layer`'s raster mask: an enabled mask on a
+/// pixel layer. Disabled masks and the masks of other layer kinds keep the shared texts (not measured).
+pub fn history_brush_mask_measured(layer: &photocraft_doc::Layer) -> bool {
+    matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.mask.as_ref().is_some_and(|mask| mask.enabled)
 }
 
 /// A filter mask and the unmeasured colour modes keep the ordinary hidden-layer error.
