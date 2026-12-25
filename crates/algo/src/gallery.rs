@@ -19,6 +19,9 @@ use crate::image::{Image, premultiply};
 use crate::{BlurPath, Ctx, FieldPin, IrisPin, SpinPin};
 
 #[cfg(test)]
+#[path = "field_blur_two_pin_tests.rs"]
+mod field_blur_two_pin_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -278,13 +281,15 @@ impl PreparedIris {
     }
 }
 
-/// Field Blur: blur amounts at pins, interpolated by inverse squared distance.
+/// Field Blur: blur amounts at pins, evenly from one to the other between two of them, else interpolated by inverse
+/// squared distance.
 pub(crate) fn field(src: &Image, out: Rect, ctx: &Ctx, pins: &[FieldPin]) -> Vec<f32> {
     let Some(map) = FieldMap::new(pins, ctx.bounds) else { return src.crop(out) };
     variable_blur(src, out, ctx, map.smax, Blend::Snapped, |x, y| map.sigma(x, y))
 }
 
-/// Field Blur's σ map: the pins' σs weighted by inverse squared distance.
+/// Field Blur's σ map: a linear ramp along the line through two pins, held beyond them (#29872). More pins were not
+/// measured; their σs are weighted by inverse squared distance.
 struct FieldMap {
     pins: Vec<(f32, f32, f32)>,
     smax: f32,
@@ -302,6 +307,13 @@ impl FieldMap {
     }
 
     fn sigma(&self, x: f32, y: f32) -> f32 {
+        if let [(ax, ay, a), (bx, by, b)] = self.pins[..] {
+            let (dx, dy) = (bx - ax, by - ay);
+            let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
+            // Two pins on the same spot have no line through them.
+            let along = if along.is_finite() { along.clamp(0.0, 1.0) } else { 0.5 };
+            return a + (b - a) * along;
+        }
         let (mut ws, mut s) = (0.0f32, 0.0f32);
         for &(px, py, sg) in &self.pins {
             let w = 1.0 / ((x - px).powi(2) + (y - py).powi(2) + 1.0);
