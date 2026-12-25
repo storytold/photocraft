@@ -92,7 +92,9 @@ mod opacity_alert_tests;
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod panel_live_tests;
-mod pattern_field;
+#[cfg(test)]
+mod pattern_delete_confirm_tests;
+pub(crate) mod pattern_field;
 #[cfg(test)]
 mod pattern_overlay_drag_tests;
 #[cfg(test)]
