@@ -1,6 +1,6 @@
 //! #17562: a painting tool's rasterize prompt names its History step "Rasterize Layer" for a smart
 //! object and for a fill layer, as it already did for a type layer. Layer › Rasterize › … keeps its
-//! own names and the shape prompt keeps today's name (the issue leaves it *not measured*).
+//! own names. The shape prompt uses the same step name (#27756).
 
 use egui::Modifiers;
 use serde_json::json;
@@ -101,13 +101,13 @@ fn a_type_prompt_still_names_its_step_rasterize_layer() {
     assert_eq!(last_step(&app).as_deref(), Some("Rasterize Layer"));
 }
 
-/// The shape prompt is *not measured*: it keeps today's engine name.
+/// The shape prompt names its step the same way (#27756).
 #[test]
-fn a_shape_prompt_keeps_todays_step_name() {
+fn a_shape_prompt_names_its_step_rasterize_layer() {
     let mut app = app("shape");
     click(&mut app);
     assert_eq!(answer(&mut app), "Pixel");
-    assert_eq!(last_step(&app).as_deref(), Some("Rasterize Shape"));
+    assert_eq!(last_step(&app).as_deref(), Some("Rasterize Layer"));
 }
 
 /// Cancel records no step and leaves the layer's content alone.

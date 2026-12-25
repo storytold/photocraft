@@ -6,17 +6,17 @@
 //!    colour pair; no history step;
 //! 3. Mask properties: a popover with Density (0–100 %) and Feather (0–1000 px) through `layer.layerMask.edit`, one
 //!    step per gesture, then `Select and Mask…`;
-//! 4. Disable mask / Enable mask through `layer.layerMask.enabled`;
+//! 4. Disable mask (a crossed-out mask) / Enable mask (a plain one) through `layer.layerMask.enabled`;
 //! 5. Mask view: a menu of On Layers, Black and White and Overlay through `view.layerMask`, no history step;
-//! 6. the ••• menu: Reset layer mask, Invert Mask, Load as selection and More Properties, after the bar's own Hide,
-//!    Pin and Reset rows.
+//! 6. the ••• menu: Reset layer mask, Invert Mask, Load as selection and More Properties, then a rule and the
+//!    bar's own Hide bar, Reset bar position and Pin bar position (#23457).
 //!
-//! Shown while Window › Contextual Task Bar is ticked, exactly one pixel or adjustment layer is selected and the
-//! Layers panel targets its pixel mask (not a vector or filter mask, an alpha channel or Quick Mask), nothing is
-//! selected, and no Crop tool, transform, canvas gesture, type edit, dialog or other tool's bar is up. A video layer
-//! keeps the image bar with its mask targeted (#19743). Enhance edge is
-//! left out until the shared AI layer offers it. Smart objects and fill layers with a targeted mask were not measured
-//! in the reference, so they keep the bar they had.
+//! Shown while Window › Contextual Task Bar is ticked, exactly one pixel, adjustment or pattern fill layer or
+//! artboard (#28375) is selected and the Layers panel targets its pixel mask (not a vector or filter mask, an alpha
+//! channel or Quick Mask), nothing is selected, and no Crop tool, transform, canvas gesture, type edit, dialog or
+//! other tool's bar is up. A video layer keeps the image bar with its mask targeted (#19743). Enhance edge is left out
+//! until the shared AI layer offers it. Plain groups, smart objects and the other fill kinds with a targeted mask were
+//! not measured in the reference, so they keep the bar they had.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -26,12 +26,12 @@ use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
 use craft::ui::display::Divider;
 use craft::ui::form::SliderField;
-use craft::ui::menu::{Menu, PanelRow};
+use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::value_drag::SliderScale;
-use photocraft_doc::{LayerContent, LayerId};
+use photocraft_doc::{Fill, LayerContent, LayerId};
 use photocraft_engine::mask_view_cmds::MaskViewMode;
 use serde_json::{Value, json};
 
@@ -84,9 +84,13 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
         return None;
     }
     let layer = st.doc.layer(*id)?;
-    // Only pixel and adjustment layers were measured in the reference. A video layer keeps the image bar, mask
-    // targeted or not (#19743).
-    if !matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_)) || layer.video.is_some() {
+    // Only these kinds were measured in the reference. A video layer keeps the image bar, mask targeted or not (#19743).
+    let measured = match &layer.content {
+        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(Fill::Pattern { .. }) => true,
+        LayerContent::Group(group) => group.artboard.is_some(),
+        _ => false,
+    };
+    if !measured || layer.video.is_some() {
         return None;
     }
     let mask = layer.mask.as_ref()?;
@@ -149,23 +153,12 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     app.ui.enter_task_bar_context(TaskBarContext::Mask { doc: t.doc, layer: t.layer.0 });
     let ctx = ui.ctx().clone();
     let layer = t.layer.0;
-    // The ••• menu's rows after the bar's own; a command with params has no catalogue label, so each row names itself.
-    let rows = vec![
-        PanelRow::Labelled(
-            tl!("Reset layer mask").to_string().into(),
-            CommandRef::with_params(photocraft_engine::layer_mask_props_cmds::RESET, json!({"layer": layer})),
-        ),
-        PanelRow::Labelled(tl!("Invert Mask").to_string().into(), CommandRef::with_params("image.adjustments.invert", json!({"target": "mask"}))),
-        PanelRow::Labelled(
-            tl!("Load as selection").to_string().into(),
-            CommandRef::with_params("select.loadSelection", json!({"channel": "mask", "layer": layer})),
-        ),
-        PanelRow::Labelled(tl!("More Properties").to_string().into(), CommandRef::with_params("window.panel.properties", json!({"show": true}))),
-    ];
+    let more = more_rows(layer);
+    let labels: Vec<Label> = more.iter().map(|(label, ..)| Label::from((*label).to_owned())).collect();
     // Open only for the mask it was opened on: another layer or document starts closed.
     let mut props_open = ctx.data(|data| data.get_temp::<(u64, u64)>(properties_open_id())) == Some((t.doc, layer));
     let mut place = app.ui.panels.task_bar;
-    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).more_rows(rows).show(ui, area, |ui, cx| {
+    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).leading_more_actions(labels).show(ui, area, |ui, cx| {
         let mut run = Run::default();
         if Button::new(tl!("Subtract from mask")).icon(IconSpec::svg(IconId::new("minus"))).show(ui).clicked() {
             run.paint = Some(true);
@@ -174,8 +167,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
             run.paint = Some(false);
         }
         mask_properties(ui, &t, &mut props_open, &mut run);
-        let toggle = if t.enabled { tl!("Disable mask") } else { tl!("Enable mask") };
-        if IconButton::new(IconId::new("layer_mask")).label(toggle).tooltip(toggle).show(ui).clicked() {
+        let (icon, toggle) = toggle_look(t.enabled);
+        if IconButton::new(icon).label(toggle).tooltip(toggle).show(ui).clicked() {
             run.toggle = true;
         }
         let current = view_mode(t.view);
@@ -210,7 +203,29 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     if let Some(run) = shown.inner {
         apply(app, &ctx, &t, run);
     }
+    if let Some((_, id, params)) = shown.output.leading_action_index.and_then(|index| more.into_iter().nth(index)) {
+        let result = crate::menus::invoke(app, &ctx, id, params).map(|_| ());
+        report(app, result);
+    }
     true
+}
+
+/// The mask switch's icon and name, both for what a click does: a crossed-out mask while the mask is on, a plain one
+/// while it is off, as in the reference application (#29092).
+fn toggle_look(enabled: bool) -> (IconId, &'static str) {
+    if enabled { (IconId::new("layer-mask-slash"), tl!("Disable mask")) } else { (IconId::new("layer_mask"), tl!("Enable mask")) }
+}
+
+/// The ••• menu's rows above the bar's own, in the reference's order: each one's label, command and params.
+fn more_rows(layer: u64) -> [(&'static str, &'static str, Value); 4] {
+    [
+        (tl!("Reset layer mask"), photocraft_engine::layer_mask_props_cmds::RESET, json!({"layer": layer})),
+        // Invert names its target, so it inverts the mask and never the layer's pixels.
+        (tl!("Invert Mask"), "image.adjustments.invert", json!({"target": "mask"})),
+        (tl!("Load as selection"), "select.loadSelection", json!({"channel": "mask", "layer": layer})),
+        // Shown, never toggled off.
+        (tl!("More Properties"), "window.panel.properties", json!({"show": true})),
+    ]
 }
 
 /// The Mask properties button and its popover: Density and Feather, a rule, then Select and Mask….
@@ -293,3 +308,7 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 #[cfg(test)]
 #[path = "../task_bar_layer_mask_tests.rs"]
 mod task_bar_layer_mask_tests;
+
+#[cfg(test)]
+#[path = "mask_task_bar_fill_artboard_tests.rs"]
+mod mask_task_bar_fill_artboard_tests;

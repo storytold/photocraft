@@ -314,7 +314,13 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
             None => {
                 let mut p = create_params(app, from, to);
                 p["respectTargetLocks"] = json!(true);
-                app.run(cmds::CREATE, p)
+                let created = app.run(cmds::CREATE, p);
+                if let Ok(value) = &created
+                    && let Some(id) = value["layer"].as_u64()
+                {
+                    super::live_overlay::select_end_stop(app, LayerId(id));
+                }
+                created
             }
         };
         if matches!(&result, Err(message) if message == cmds::LOCK_ALL_REFUSAL) {
@@ -360,6 +366,22 @@ mod gradient_live_lock_all_tests;
 #[cfg(test)]
 #[path = "../gradient_live_multi_lock_all_tests.rs"]
 mod gradient_live_multi_lock_all_tests;
+
+/// Whether a lock refuses a drag on the active pixel layer or group, for the not-allowed cursor (#28277). A live drag
+/// asks the rule its command refuses by, which a Lock All group meets too; a classic one the painting tools' rule, and
+/// also a group with Lock All (on itself or a group around it), which `paint.gradient` refuses as it does a layer.
+fn lock_blocks_drag(app: &PhotocraftApp) -> bool {
+    use photocraft_doc::LayerContent;
+    if !live_mode(app) {
+        return crate::canvas::cursor_policy::lock_blocks(app, crate::state::Tool::Gradient)
+            || (crate::brush_refusal::group_pixels_targeted(app)
+                && app.session.active().is_some_and(|state| state.active_layer.is_some_and(|id| state.doc.effective_locks(id).all)));
+    }
+    app.session.active().is_some_and(|state| {
+        let layer = state.active_layer.and_then(|id| state.doc.layer(id));
+        layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_))) && cmds::lock_all_refuses(state)
+    })
+}
 
 /// Says in the status line why a drag changed nothing (a locked layer, no pixels to paint).
 fn report<T, E: std::fmt::Display>(app: &mut PhotocraftApp, result: Result<T, E>) {
@@ -478,7 +500,8 @@ impl CanvasTool for GradientTool<'_> {
     }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
-        Cursor::System(CursorIcon::Crosshair)
+        let blocked = self.scope.with_app(|app| lock_blocks_drag(app));
+        Cursor::System(if blocked { CursorIcon::NotAllowed } else { CursorIcon::Crosshair })
     }
 
     /// ⌘ is the Move tool's stand-in and ⌥ the Eyedropper's: with either held the press belongs to the stand-in.
@@ -504,6 +527,10 @@ mod gradient_mask_target_alerts_tests;
 #[cfg(test)]
 #[path = "drag_threshold_tests.rs"]
 mod drag_threshold_tests;
+
+#[cfg(test)]
+#[path = "canvas_drag_selects_end_stop_tests.rs"]
+mod canvas_drag_selects_end_stop_tests;
 
 #[cfg(test)]
 #[path = "escape_drag_tests.rs"]

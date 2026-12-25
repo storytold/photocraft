@@ -1,5 +1,6 @@
 //! Adjustment parameters (data only). Evaluation lives in `photocraft-compose`.
 
+use photocraft_color::{ColorMode, SampleType};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -236,6 +237,18 @@ pub enum Adjustment {
         contrast: f32,
         legacy: bool,
     },
+    /// Light (#6543): the Brightness/Contrast layer in its newest version, for 8 and 16-bit RGB
+    /// documents ([`Self::holds_light`]). `exposure` is in stops, -5..=5; the others run from -100
+    /// to 100. All 0 changes nothing. All but Exposure, Blacks and a lowered Whites follow the
+    /// whole image beneath the layer (`photocraft_compose::adjust::whole_image`).
+    Light {
+        exposure: f32,
+        contrast: f32,
+        highlights: f32,
+        shadows: f32,
+        whites: f32,
+        blacks: f32,
+    },
     /// R, G, B (or the channels `space` names) first, then the master (composite) record.
     /// In CMYK this also applies to `black`; in Lab the master is ignored.
     Levels {
@@ -374,6 +387,15 @@ pub enum Adjustment {
         relative: bool,
         adjustments: [[f32; 4]; 9],
     },
+    /// Clarity and Dehaze (#22746), each -100..=100 (0 = none). Clarity raises (or, negative,
+    /// lowers) local contrast in the midtones; Dehaze removes (or, negative, adds) haze. Unlike
+    /// the other kinds a pixel's result reads other pixels: Clarity its neighbours, so the
+    /// compositor renders a margin around every tile, and Dehaze the whole image's brightest
+    /// colour (`photocraft_compose::adjust::spatial_reach`).
+    ClarityDehaze {
+        clarity: f32,
+        dehaze: f32,
+    },
     /// Monochrome film grain over what is below (#1748), keyed to the document pixel grid.
     /// Amount, Size and Roughness run from 0 to 100; Size scales with the canvas.
     Grain {
@@ -409,6 +431,7 @@ impl Adjustment {
     pub fn label(&self) -> &str {
         match self {
             Adjustment::BrightnessContrast { .. } => "Brightness/Contrast",
+            Adjustment::Light { .. } => "Light",
             Adjustment::Levels { .. } => "Levels",
             Adjustment::Curves { .. } => "Curves",
             Adjustment::Exposure { .. } => "Exposure",
@@ -424,6 +447,7 @@ impl Adjustment {
             Adjustment::Threshold { .. } => "Threshold",
             Adjustment::GradientMap { .. } => "Gradient Map",
             Adjustment::SelectiveColor { .. } => "Selective Color",
+            Adjustment::ClarityDehaze { .. } => "Clarity and dehaze",
             Adjustment::Grain { .. } => "Grain",
             Adjustment::RawDevelop { .. } => "RAW Develop",
             Adjustment::Unsupported { .. } => "Adjustment",
@@ -438,6 +462,17 @@ impl Adjustment {
             Adjustment::Vibrance { .. } => "Color and vibrance",
             other => other.label(),
         }
+    }
+
+    /// Whether a document of `mode` and `depth` holds Light layers: 8 and 16-bit RGB.
+    pub fn holds_light(mode: ColorMode, depth: SampleType) -> bool {
+        mode == ColorMode::Rgb && depth != SampleType::F32
+    }
+
+    /// The Brightness/Contrast layer a Light layer of this Contrast becomes in a document that does
+    /// not hold Light: Contrast is kept, within that layer's range, and the other settings are dropped.
+    pub fn light_as_brightness_contrast(contrast: f32) -> Self {
+        Adjustment::BrightnessContrast { brightness: 0.0, contrast: contrast.clamp(-50.0, 100.0), legacy: false }
     }
 
     pub fn default_hue_saturation() -> Self {

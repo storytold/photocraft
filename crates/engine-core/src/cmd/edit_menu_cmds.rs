@@ -169,6 +169,15 @@ fn pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
     pixel_layer_id(s, id)
 }
 
+/// [`pixel_layer`] that is also not hidden by its own eye (#29665): Content-Aware Scale's precondition for a call
+/// with no named layer, which the menu and the plan behind the command and its preview share. A layer its group
+/// hides was not measured.
+pub(crate) fn visible_pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
+    let id = pixel_layer(s)?;
+    let hidden = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| !l.visible);
+    if hidden { Err("the active layer is hidden".into()) } else { Ok(id) }
+}
+
 /// `id` if it is an unlocked pixel layer of the active document.
 pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
     let d = s.active().ok_or("no document open")?;
@@ -383,6 +392,7 @@ mod purge;
 pub use presets::brush_default_name;
 
 pub(crate) use content_aware::channel_mask;
+pub(crate) use content_aware::content_aware_fill_refusal;
 pub use content_aware::{
     CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT, CafPlan, FillEdit, MAX_CAF_EDITS, MAX_CAF_POINTS, SelOp, content_aware_plan, content_aware_plan_with,
 };
@@ -438,7 +448,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false,"layer":id?}"##,
             |s| {
                 crate::distort_cmds::one_layer_distort(s)?;
-                pixel_layer(s).map(|_| ())
+                visible_pixel_layer(s).map(|_| ())
             },
             content_aware_scale
         ),
@@ -456,7 +466,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Custom Shape…",
             ["Edit"],
             None,
-            r##"{"name":text,"path":"work|<saved path name>"?}"##,
+            r##"{"name":text,"path":"work|layer|<saved path name>"?}"##,
             can_define_shape,
             define_custom_shape
         ),
@@ -474,7 +484,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Preset Manager…",
             ["Edit", "Presets"],
             None,
-            r##"{"action":"list|rename|delete|move","kind":"brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
+            r##"{"action":"list|rename|delete|move","kind":"contours|tools|brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
             always,
             preset_manager
         ),
@@ -550,3 +560,7 @@ mod find_replace_document_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/caf_availability_tests.rs"]
 mod caf_availability_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/fade_smart_filter_tests.rs"]
+mod fade_smart_filter_tests;

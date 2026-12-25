@@ -31,7 +31,7 @@ fn active_name(app: &PhotocraftApp) -> String {
 }
 
 #[test]
-fn the_submenu_has_the_four_measured_groups_with_the_missing_kinds_greyed() {
+fn the_submenu_has_the_four_measured_groups_all_enabled() {
     let app = app();
     let rows = entries(&app);
     let mut groups: Vec<Vec<&str>> = vec![Vec::new()];
@@ -42,9 +42,9 @@ fn the_submenu_has_the_four_measured_groups_with_the_missing_kinds_greyed() {
             last.push(label.as_str());
         }
     }
-    // Brightness/Contrast… holds Light…'s place until PhotoCraft has a Light kind.
+    // Brightness/Contrast… stays below Light… until a Light layer can be switched to it (#25577).
     let expected: Vec<Vec<&str>> = vec![
-        vec!["Brightness/Contrast…", "Color and vibrance…", "Clarity and dehaze…", "Grain…"],
+        vec!["Light…", "Brightness/Contrast…", "Color and vibrance…", "Clarity and dehaze…", "Grain…"],
         vec!["Levels…", "Curves…", "Exposure…"],
         vec!["Hue/Saturation…", "Color Balance…", "Black & White…", "Photo Filter…", "Channel Mixer…", "Color Lookup…", "Selective Color…"],
         vec!["Invert…", "Posterize…", "Threshold…", "Gradient Map…"],
@@ -53,9 +53,8 @@ fn the_submenu_has_the_four_measured_groups_with_the_missing_kinds_greyed() {
     assert!(!rows.iter().any(|(label, ..)| label == "Vibrance…"), "Vibrance… is now Color and vibrance…: {rows:?}");
 
     for (label, id, enabled) in rows.iter().filter(|(label, ..)| label != "---") {
-        let missing = label == "Clarity and dehaze…";
-        assert_eq!(*enabled, !missing, "{label} ({id}) is greyed only while its kind does not exist");
-        assert_eq!(photocraft_engine::commands::find(id).is_some(), !missing, "{label} ({id})");
+        assert!(*enabled, "{label} ({id}) is enabled");
+        assert!(photocraft_engine::commands::find(id).is_some(), "{label} ({id})");
     }
 }
 
