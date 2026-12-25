@@ -750,6 +750,13 @@ fn distortions_are_identity_at_zero() {
         let out = apply(&strip, &p, b, b, None);
         assert_eq!(out.pixel(76, 0), strip.pixel(76, 0), "{}", p.label());
         assert_eq!(out.pixel(258, 0), strip.pixel(258, 0), "{}", p.label());
+
+        // A direct kernel request can extend past the image on either side.
+        let bounds = Rect::new(0, 0, 2, 1);
+        let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: true };
+        let src = Image { rect: bounds, ch: 2, data: vec![0.25, 1.0, 0.75, 0.0] };
+        let repeated = kernel(&p, &src, Rect::new(-1, -1, 3, 0), &ctx);
+        assert_eq!(repeated, [0.25, 1.0, 0.25, 1.0, 0.75, 0.0, 0.75, 0.0], "{}", p.label());
     }
 }
 

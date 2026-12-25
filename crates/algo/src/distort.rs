@@ -37,9 +37,25 @@ fn ellipse(b: Rect) -> (f32, f32, f32, f32) {
     (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w / 2.0, h / 2.0)
 }
 
+/// Copy the original samples exactly, retaining the remapper's repeated edges.
+fn identity(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    if out.intersect(&ctx.bounds) == out {
+        return src.crop(out);
+    }
+    let mut pixels = Vec::with_capacity(out.width() as usize * out.height() as usize * src.ch);
+    for y in out.y0..out.y1 {
+        for x in out.x0..out.x1 {
+            for c in 0..src.ch {
+                pixels.push(src.get_edge(x, y, c, Edge::Repeat, ctx.bounds));
+            }
+        }
+    }
+    pixels
+}
+
 pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
     if angle == 0.0 {
-        return src.crop(out);
+        return identity(src, out, ctx);
     }
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
     let a = angle.to_radians();
@@ -60,7 +76,7 @@ pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
 
 pub(crate) fn pinch(src: &Image, out: Rect, ctx: &Ctx, amount: f32) -> Vec<f32> {
     if amount == 0.0 {
-        return src.crop(out);
+        return identity(src, out, ctx);
     }
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
     let a = (amount / 100.0).clamp(-1.0, 1.0);
@@ -86,7 +102,7 @@ fn sphere_1d(rn: f32, a: f32) -> f32 {
 
 pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: SpherizeMode) -> Vec<f32> {
     if amount == 0.0 {
-        return src.crop(out);
+        return identity(src, out, ctx);
     }
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
     let a = (amount / 100.0).clamp(-1.0, 1.0);
@@ -174,7 +190,7 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
 
 pub(crate) fn ripple(src: &Image, out: Rect, ctx: &Ctx, amount: f32, size: RippleSize) -> Vec<f32> {
     if amount == 0.0 {
-        return src.crop(out);
+        return identity(src, out, ctx);
     }
     let len = match size {
         RippleSize::Small => 8.0,
