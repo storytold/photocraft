@@ -68,15 +68,22 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A frame can run the pane twice and egui gives a frame's input events to the first pass only: the reports of
     // every pass add up. The framework panel greys out the pane of a section that is off.
     let mut reported = SectionOut::default();
+    let pencil = tool == Tool::Pencil;
     // The stack's body can run twice in a pass, so each run builds its own panel. It fills its group's room, so the
     // pane scrolls and the strip with its buttons stays in view in a short group.
     let shown = brush_preview::strip_brush(&before, app.stylus.pen_seen());
     let out = Stack::new().fill().show(ui, |ui, _| {
         let strip = BrushStrokeStrip::new(
             tl!("Stroke preview"),
-            Revision::of(&(brush_preview::preview_sig(&shown), text, no_stroke)),
+            Revision::of(&(brush_preview::preview_sig(&shown), text, no_stroke, pencil)),
             StripImage::new(|size| {
-                if no_stroke { egui::ColorImage::filled(size, egui::Color32::TRANSPARENT) } else { brush_preview::stroke_image(&shown, size, text) }
+                if no_stroke {
+                    egui::ColorImage::filled(size, egui::Color32::TRANSPARENT)
+                } else if pencil {
+                    brush_preview::stroke_image(&brush_preview::pencil_brush(&shown), size, text)
+                } else {
+                    brush_preview::stroke_image(&shown, size, text)
+                }
             }),
         );
         let panel = BrushSettingsPanel::new(tl!("Brush Settings"), &rows, Bind::bound(&mut section)).link_row().strip(strip);
@@ -124,3 +131,7 @@ mod brush_settings_rows_per_tool_tests;
 #[cfg(test)]
 #[path = "brush_settings_invalid_entry_alert_tests.rs"]
 mod brush_settings_invalid_entry_alert_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_pencil_preview_tests.rs"]
+mod brush_settings_pencil_preview_tests;

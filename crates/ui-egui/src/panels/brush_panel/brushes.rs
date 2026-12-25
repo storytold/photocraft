@@ -2,7 +2,8 @@
 //! and the event mapping the Brush Preset picker shares: rows in the engine's panel order, and one
 //! mapping from preset events to `brush.presets.*` and `tools.setBrush`.
 
-use std::hash::Hash;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use craft::behavior::{EditEvent, EditEvents, GesturePhase, SelectionChange};
@@ -18,7 +19,7 @@ use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
-use egui::{ColorImage, Pos2, Rect, pos2};
+use egui::{ColorImage, Pos2, Rect, Vec2, pos2};
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_key_cmds::panel_layout;
 use photocraft_engine::brush_preset_cmds::{MAX_FOLDER_DEPTH, nth_index};
@@ -224,6 +225,31 @@ pub(crate) fn tip_paint(tip: &TipShape, shape: (f32, f32, f32)) -> FacePaint {
     })
 }
 
+/// [`paint_of`] with the tip as the Pencil stamps it.
+fn pencil_paint_of(b: &BrushSettings) -> BrushRowPaint {
+    BrushRowPaint::new(pencil_tip_paint(&b.tip, (b.angle, b.roundness)), paint_of(b).stroke)
+}
+
+/// [`tip_paint`] as the Pencil stamps the tip. The picture has the pixels it covers on the screen, on their grid, so no
+/// scaling softens its edge.
+fn pencil_tip_paint(tip: &TipShape, (angle, roundness): (f32, f32)) -> FacePaint {
+    let tip = tip.clone();
+    let tip_key = brush_preview::tip_sig(&tip, 1.0, angle, roundness, (false, false));
+    // Apart from the smooth picture of the same tip.
+    let mut face_key = DefaultHasher::new();
+    ("pencil", tip_key).hash(&mut face_key);
+    FacePaint::new(face_key.finish(), move |cx, rect| {
+        let color = Tokens::get(cx.painter.ctx()).text;
+        let ppp = cx.pixels_per_point();
+        let side = (rect.width().min(rect.height()) * ppp).round().clamp(2.0, 512.0);
+        let min = ((rect.center() - Vec2::splat(side / ppp / 2.0)).to_vec2() * ppp).round() / ppp;
+        let rect = Rect::from_min_size(min.to_pos2(), Vec2::splat(side / ppp));
+        picture(cx, rect, ("brushes-pencil-tip", tip_key, side as u32, color), || {
+            brush_preview::pencil_tip_image(&tip, (angle, roundness), side as u32, color)
+        });
+    })
+}
+
 /// The presets of the brush lists: every preset of `presets` in the engine's panel order, each row showing the card
 /// `parts`. The rows are built once per presets revision and parts.
 pub(crate) fn brush_source(presets: &Tracked<Arc<Vec<BrushPreset>>>, parts: BrushCardParts) -> PresetSource<'_, BrushKey> {
@@ -235,9 +261,19 @@ fn brush_rows(input: &(&Tracked<Arc<Vec<BrushPreset>>>, BrushCardParts), env: &E
     preset_rows(input.0.as_slice(), env, input.1)
 }
 
+/// [`brush_source`] with every tip drawn as the Pencil stamps it: the Brush Tip Shape grid with that tool (#28356).
+pub(crate) fn pencil_tip_source(presets: &Tracked<Arc<Vec<BrushPreset>>>, parts: BrushCardParts) -> PresetSource<'_, BrushKey> {
+    PresetSource::new((presets, parts), PresetFns::new(|input, env| rows_painted(input.0.as_slice(), env, input.1, pencil_paint_of)))
+}
+
 /// The rows of every preset in the engine's panel order (the order `,` and `.` step through): a
 /// group row before the first preset of each group and each folder, with its count.
 pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardParts) -> Vec<PresetRow<BrushKey>> {
+    rows_painted(presets, env, parts, paint_of)
+}
+
+/// [`preset_rows`] with each preset's pictures from `paint`.
+fn rows_painted(presets: &[BrushPreset], env: &Env, parts: BrushCardParts, paint: fn(&BrushSettings) -> BrushRowPaint) -> Vec<PresetRow<BrushKey>> {
     let mut counts: std::collections::HashMap<(&str, &[String]), usize> = std::collections::HashMap::new();
     for p in presets {
         let path = path_of(p);
@@ -275,7 +311,7 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             f64::from(p.brush.size),
             parts,
             env,
-            &paint_of(&p.brush),
+            &paint(&p.brush),
         );
         row.trailing.extend(color_chip(p));
         rows.push(row);
