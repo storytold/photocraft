@@ -52,10 +52,11 @@ impl Default for VectorTools {
 }
 
 impl VectorTools {
-    /// Whether the selected shape, pen or anchor tool lends Path Selection in this pass
+    /// Whether the selected tool lends Path Selection in this pass
     /// ([`crate::direct_select::lends_path_selection`]). The modifiers of the press decide it for the whole gesture;
     /// between presses the ones held now do. A drag another tool began and a path being drawn keep their tool (⌘⌥ while
-    /// drawing was not measured, #25463).
+    /// drawing was not measured, #25463). Direct Selection lends it over a component only: ⌘ off every one was not
+    /// measured and stays its marquee (#13213).
     pub(crate) fn path_selection_lent(&self, app: &PhotocraftApp, ctx: &egui::Context) -> bool {
         let tool = app.ui.tool;
         if !crate::direct_select::lender(tool) {
@@ -76,7 +77,13 @@ impl VectorTools {
                 || self.freeform.draft.is_open()
                 || self.freeform.closed.is_some()
         };
-        crate::direct_select::lends_path_selection(tool, mods) && (super::shapes::is_shape_tool(tool) || !drawing())
+        let lands = || {
+            let pos = frame.press.as_ref().map(|press| press.origin).or(frame.pos);
+            pos.and_then(|pos| crate::canvas::document_display::doc_point_at(app, pos)).is_some_and(|at| super::path_ops::lent_press_lands(app, [at.x, at.y]))
+        };
+        crate::direct_select::lends_path_selection(tool, mods)
+            && (super::shapes::is_shape_tool(tool) || !drawing())
+            && (tool != Tool::DirectSelection || lands())
     }
 }
 
@@ -463,9 +470,13 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     state.path_selection.end_for_other_tool(app.ui.tool);
     // The Path Selection another tool lent ends with its press, released or cancelled: that tool has no component
     // selection of its own (#25464), and a pen's ⌘ (Direct Selection) moves the anchor pressed, not the component it was
-    // in (#25463).
+    // in (#25463). Direct Selection has one: the anchors of the component stay selected (#13213).
     if app.ui.direct_selection.lent && state.path_selection.drag().is_none() {
-        crate::path_components::deselect_components(app);
+        if app.ui.tool == Tool::DirectSelection {
+            app.ui.direct_selection.lent = false;
+        } else {
+            crate::path_components::deselect_components(app);
+        }
     }
 }
 
