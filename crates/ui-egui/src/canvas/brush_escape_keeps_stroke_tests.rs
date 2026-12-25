@@ -73,6 +73,52 @@ fn mixer_escape_still_discards() {
     assert_eq!(steps(&app), before, "Mixer Escape keeps today's discard");
 }
 
+/// #33408: Escape ends a Blur stroke as a release there does, the rest of the drag blurs nothing and one Undo takes the
+/// kept part back. A Build-up setting does not count: this tool has no Airbrush.
+#[test]
+fn escape_keeps_the_blur_stroke_like_a_release_there() {
+    let blurring = || {
+        let mut app = app();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 150})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+        app.run("select.inverse", json!({})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#ffffff"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.tool = Tool::Blur;
+        app.ui.tool_options.strength = 100.0;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+        app.session.tools.brush.build_up = true;
+        press(&mut app, [100.0, 30.0], NONE);
+        move_to(&mut app, [100.0, 70.0], NONE);
+        app
+    };
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        (0..150).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| surface.rgba(x, y)).collect::<Vec<_>>()
+    };
+    let edge = |y: usize| y * 200 + 99;
+    let mut released = blurring();
+    release(&mut released, [100.0, 70.0], NONE);
+
+    let mut app = blurring();
+    let (before, sharp) = (steps(&app), pixels(&app));
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&app), "Blur Tool");
+    move_to(&mut app, [100.0, 130.0], NONE);
+    release(&mut app, [100.0, 130.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    let kept = pixels(&app);
+    assert!(kept[edge(50)][0] > sharp[edge(50)][0], "the blurred edge stays");
+    assert_eq!(kept[edge(120)], sharp[edge(120)], "the rest of the drag blurs nothing");
+    assert!(kept == pixels(&released), "the same pixels as a release at that point");
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(pixels(&app) == sharp, "one Undo takes the kept part back");
+}
+
 /// The painted alpha along row `y` of the active layer, for comparing two ways of ending the same stroke.
 fn row(app: &PhotocraftApp, y: i32) -> Vec<f32> {
     (0..200).map(|x| alpha(app, x, y)).collect()
