@@ -103,7 +103,7 @@ fn with_no_path_targeted_escape_still_leaves_full_screen_and_deselects_pixels() 
     assert!(app.session.active().unwrap().doc.selection.is_none());
 }
 
-/// #33102: a shape layer's own path goes the same way, without a row in the Paths panel to deselect.
+/// #33102: a shape layer's own path goes the same way, with nothing selected in the Paths panel.
 #[test]
 fn escape_puts_the_shape_layers_path_away_and_a_click_on_its_edge_then_adds_nothing() {
     let mut app = app();
@@ -112,6 +112,18 @@ fn escape_puts_the_shape_layers_path_away_and_a_click_on_its_edge_then_adds_noth
     let id = app.run("path.toShape", json!({"path": square, "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
     let doc = app.session.active().unwrap().doc.id;
     let shown = |app: &crate::PhotocraftApp| crate::vector_ui::overlay::overlay_paths(app, doc).iter().any(|(r, ..)| *r == PathRef::Layer(id));
+    let n = steps(&app);
+    escape(&mut app);
+    assert!(!shown(&app), "with no anchor picked the first Esc hides the outline");
+    click(&mut app, [550.0, 100.0], Modifiers::NONE);
+    assert_eq!(steps(&app), n, "a click on the edge adds no anchor and no History step");
+    let background = app.session.active().unwrap().doc.layers[0].id.0;
+    for layer in [background, id] {
+        app.run("layer.select", json!({"layer": layer})).unwrap();
+        app.sync_views();
+    }
+    assert!(shown(&app), "choosing another layer and this one again brings the path back");
+
     let n = steps(&app);
     click(&mut app, [600.0, 100.0], Modifiers::NONE);
     assert_eq!((steps(&app), app.ui.direct_selection.anchors.len()), (n + 1, 1), "the click adds an anchor and selects it");
