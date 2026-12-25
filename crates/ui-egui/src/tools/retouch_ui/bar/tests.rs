@@ -82,14 +82,51 @@ fn a_live_transform_box_disables_the_content_aware_move_cells() {
 #[test]
 fn showing_a_bar_keeps_a_stored_fraction() {
     let mut app = new_app(80, 80);
-    app.ui.tool_options.strength = 33.7;
+    let o = &mut *app.ui.tool_options;
+    (o.strength, o.sharpen_strength, o.smudge_strength) = (33.7, 33.7, 33.7);
     app.ui.tool = Tool::Blur;
     let mut h = bar(app);
     for tool in [Tool::Blur, Tool::Sharpen, Tool::Smudge, Tool::Blur] {
         h.state_mut().ui.tool = tool;
         h.run_steps(5);
-        assert_eq!(h.state().ui.tool_options.strength, 33.7, "showing_a_bar_keeps_a_stored_fraction: showing the {tool:?} bar leaves the fraction");
+        let o = &h.state().ui.tool_options;
+        assert_eq!([o.strength, o.sharpen_strength, o.smudge_strength], [33.7; 3], "showing_a_bar_keeps_a_stored_fraction: showing the {tool:?} bar leaves the fraction");
     }
+}
+
+/// #33405: Strength typed for one of Blur, Sharpen and Smudge is that tool's alone, in the bar and in its strokes, and
+/// so is Reset Tool.
+#[test]
+fn blur_sharpen_and_smudge_keep_their_own_strength() {
+    const TOOLS: [Tool; 3] = [Tool::Blur, Tool::Sharpen, Tool::Smudge];
+    let mut h = bar(new_app(80, 80));
+    let show = |h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool| {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(4);
+    };
+    let strokes =
+        |h: &Harness<'static, Box<PhotocraftApp>>| TOOLS.map(|tool| crate::retouch_ui::dab_params(h.state(), tool).unwrap().1["strength"].as_f64().unwrap());
+    for (tool, typed) in TOOLS.into_iter().zip(["37", "62", "81"]) {
+        show(&mut h, tool);
+        h.get_by_role_and_label(Role::SpinButton, "Strength").click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    }
+    assert_eq!(strokes(&h), [37.0, 62.0, 81.0]);
+    for (tool, want) in TOOLS.into_iter().zip([37.0, 62.0, 81.0]) {
+        show(&mut h, tool);
+        let shown = h.get_by_role_and_label(Role::SpinButton, "Strength").accesskit_node().numeric_value();
+        assert_eq!(shown, Some(want), "the {tool:?} bar shows its own value again");
+    }
+
+    show(&mut h, Tool::Sharpen);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, crate::tool_reset::RESET, json!({})).unwrap();
+    assert_eq!(strokes(&h), [37.0, 50.0, 81.0], "Reset Tool on Sharpen leaves the others");
 }
 
 /// Checks that the radios in `labels` sit side by side on the row of the `row` cell (role, label), after the

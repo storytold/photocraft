@@ -16,6 +16,7 @@ use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::text::{NumberField, RangeAlert, TextWords};
 
 use crate::PhotocraftApp;
+use crate::state::Tool;
 
 /// A text action in the Options bar; compact mode keeps its label in accessibility and the tooltip.
 pub(crate) fn action(ui: &mut egui::Ui, caption: Label, icon: IconId, enabled: bool, compact: bool) -> ButtonOutput {
@@ -47,6 +48,8 @@ pub(crate) struct NumberCell<'a> {
     icon: Option<IconSpec<'static>>,
     /// The field's document key: it selects the whole value when it takes focus; `true` asks for the focus.
     take_focus: Option<(DocKey, bool)>,
+    /// The tool whose own option this is ([`NumberCell::own_of`]).
+    own_of: Option<Tool>,
 }
 
 /// A number cell named `caption` over `value`, held to `range`.
@@ -66,6 +69,7 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
         enabled: true,
         icon: None,
         take_focus: None,
+        own_of: None,
     }
 }
 
@@ -152,6 +156,14 @@ impl<'a> NumberCell<'a> {
         self
     }
 
+    /// The option is `tool`'s own, while the same bar shows another tool's under the same caption: text
+    /// typed for one tool is then never committed to the next one's option.
+    #[must_use]
+    pub(crate) fn own_of(mut self, tool: Tool) -> Self {
+        self.own_of = Some(tool);
+        self
+    }
+
     /// Shows the cell. Returns the pass's edit events, which a caller keys its history step by
     /// (`history_keys::coalesce`), and the alert of a typed value that was clamped to the range.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> NumberCellOutput {
@@ -170,6 +182,7 @@ impl<'a> NumberCell<'a> {
             enabled,
             icon,
             take_focus,
+            own_of,
         } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
@@ -179,7 +192,11 @@ impl<'a> NumberCell<'a> {
             side = side.kind(LabelKind::Glyph(GlyphLabel::icon(icon))).layout(FieldLayout::Inside);
         }
         let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, invalid_entry: false, rounded: false, focused: false };
-        Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
+        let mut cell = Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content);
+        if let Some(tool) = own_of {
+            cell = cell.id_salt((caption.clone(), tool));
+        }
+        cell.show(ui, |ui, _| {
             let mut field = NumberField::named(caption.clone(), value.reborrowed())
                 .range(range.clone())
                 .leading_plus_absolute(leading_plus_absolute)

@@ -117,7 +117,7 @@ fn smudged(brush: &BrushSettings, pressure: f32) -> (Vec<f32>, Vec<f32>) {
     app.ui.tool = Tool::Smudge;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.run("tools.setBrush", json!({"brush": brush})).unwrap();
-    app.ui.tool_options.strength = 100.0;
+    app.ui.tool_options.smudge_strength = 100.0;
     let read = |app: &PhotocraftApp| {
         let state = app.session.active().unwrap();
         state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().read_region(state.doc.bounds())

@@ -531,7 +531,7 @@ fn smudge_with_spacing_off_spreads_dabs_on_a_fast_canvas_drag() {
         h.state_mut().ui.tool = Tool::Smudge;
         crate::paint_mouse::sync_tool_brush(h.state_mut());
         h.run_steps(1);
-        h.state_mut().ui.tool_options.strength = 100.0;
+        h.state_mut().ui.tool_options.smudge_strength = 100.0;
         let brush_cfg = json!({"brush": {"size": 12, "hardness": 1.0, "spacing": 0.1, "spacingEnabled": spacing_enabled, "smoothing": {"amount": 0.0}}});
         h.state_mut().run("tools.setBrush", brush_cfg.clone()).unwrap();
         move_to(&mut h, 16.0, 50.0);
