@@ -1280,6 +1280,14 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
 }
 
 fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+    // Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
+    if command == "type.warpText"
+        && let Some(targets) = crate::type_tool::formatting_params(app)
+        && let Some(message) = photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, &targets)
+    {
+        crate::dialogs::alerts::alert(app, tl!(message));
+        return Err(message.into());
+    }
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
     if command == "layer.frame.convert" && layer.is_some() {
