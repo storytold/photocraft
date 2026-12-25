@@ -12,10 +12,13 @@ pub(crate) fn focus_editor(ctx: &egui::Context) {
 
 const FOCUS_WANTED: &str = "photocraft.type-editor-focus-wanted";
 
-/// Moves the keyboard to the editor just shown when a session start asked for it ([`focus_editor`]).
+/// Moves the keyboard to the editor just shown when something asked for it ([`focus_editor`]). The Commit and Cancel
+/// chords reach the editor only once it has been drawn with the keyboard, so another frame is asked for: with a still
+/// pointer none would come before the next key, and that key would be lost (#33032).
 pub(super) fn take_editor_focus(ctx: &egui::Context) {
     if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(FOCUS_WANTED))).is_some() {
         let _ = focus::request(ctx, FocusTarget::Doc(super::controls::TYPE_EDITOR));
+        ctx.request_repaint();
     }
 }
 
