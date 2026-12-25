@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
 use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
 use crate::brush_preset_cmds::{addressed, occurrence_param, preserve_selection};
-use crate::channel_cmds::InkTone;
+use crate::channel_cmds::{InkTone, mask_rgb_gray, mask_rgb_gray_deep};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
@@ -283,58 +283,23 @@ fn damage_json(s: &mut Session, dmg: Rect) -> Value {
     json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] })
 }
 
-/// The reference flat 8-bit grey level for an RGB colour painted onto a mask or channel of an 8-
-/// or 16-bit RGB document (#17704): `0.30 R + 0.59 G + 0.11 B` rounded ties-to-even onto an 8-bit
-/// level, so green `0,200,0` writes flat 118, blue `0,0,255` writes 28, red `255,0,0` writes 76,
-/// and every neutral grey stays unchanged at the document's precision (and 8-bit stroke
-/// dithering preserves exact 8-bit levels).
-fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
-    if c[0] == c[1] && c[1] == c[2] {
-        return c;
-    }
-    let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
-    let g = (level / 255.0).clamp(0.0, 1.0) as f32;
-    [g, g, g, c[3]]
-}
-
-/// The grey level the Pencil writes for `c` onto a 16- or 32-bit mask or channel of an RGB document
-/// (#28555): the weights of [`mask_rgb_gray`] without its 8-bit rounding (blue 0,0,255 writes 7208 of 65535
-/// and 0.1100) and without a gamma step. Neutral greys stay as they are.
-fn mask_rgb_gray_deep(c: [f32; 4]) -> [f32; 4] {
-    if c[0] == c[1] && c[1] == c[2] {
-        return c;
-    }
-    let g = (0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])).clamp(0.0, 1.0) as f32;
-    [g, g, g, c[3]]
-}
-
-/// The one grey a fill of `c` paints on the spot channel or ink that `p` targets (#28466), taken before it blends, as the
-/// Brush does: the working gray on a Multichannel ink and the RGB weights on a spot channel of an RGB document. `None`,
-/// the colour stays, on other targets and on the spot channels of other modes, which were not measured.
-pub(crate) fn ink_grey(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
-    let doc = &s.active()?.doc;
-    if !crate::channel_cmds::is_spot_target(doc, p) {
-        return None;
-    }
-    match doc.mode {
-        photocraft_color::ColorMode::Multichannel => Some(crate::channel_cmds::multichannel_grey(s, c)),
-        photocraft_color::ColorMode::Rgb if doc.depth == photocraft_color::SampleType::U8 => Some(mask_rgb_gray(c)),
-        photocraft_color::ColorMode::Rgb => Some(mask_rgb_gray_deep(c)),
-        _ => None,
-    }
-}
-
 /// The conversion into the grey level a Pencil stroke of `p` paints on an [`is_measured_mask_target`]: by the
 /// RGB formula in an RGB document ([`mask_rgb_gray`] in 8 bit, else [`mask_rgb_gray_deep`]) and by colour
-/// management ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one and on a Multichannel ink.
+/// management ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one and on a Multichannel ink. A spot channel
+/// takes the grey of [`ink_grey`](crate::channel_cmds::ink_grey).
 /// `None`, the colour stays, on other targets, in other modes, in 32-bit CMYK, Lab and Multichannel, which were not
 /// measured, and when the transform can't be built.
 fn pencil_gray_on_target(s: &Session, p: &Value) -> Option<TargetColor> {
     use photocraft_color::{ColorMode, SampleType};
     let st = s.active().filter(|_| is_measured_mask_target(s, p))?;
+    let spot = crate::channel_cmds::is_spot_target(&st.doc, p);
     match st.doc.mode {
-        ColorMode::Rgb if st.doc.depth == SampleType::U8 => Some(TargetColor::new(mask_rgb_gray)),
+        ColorMode::Rgb | ColorMode::Indexed if st.doc.depth == SampleType::U8 && (spot || st.doc.mode == ColorMode::Rgb) => {
+            Some(TargetColor::new(mask_rgb_gray))
+        }
         ColorMode::Rgb => Some(TargetColor::new(mask_rgb_gray_deep)),
+        // A spot channel takes the working gray, not the document's own profile (#28467).
+        ColorMode::Grayscale if spot => rgb_to_gray_profile(s, &crate::color_cmds::ColorExt::color(s).working(ColorMode::Grayscale)),
         ColorMode::Grayscale => pencil_managed_mask_gray(s, &st.doc),
         ColorMode::Cmyk | ColorMode::Lab | ColorMode::Multichannel if st.doc.depth != SampleType::F32 => pencil_managed_mask_gray(s, &st.doc),
         _ => None,
@@ -386,15 +351,14 @@ fn auto_erase_background_color(s: &Session, p: &Value, brush: &BrushSettings) ->
 }
 
 /// Whether `p` targets a mask or channel whose painted grey level was measured (#17637, #28555,
-/// #28556, #28466): a non-group layer mask (pixel or adjustment layer), an alpha channel, Quick Mask, a spot channel
-/// of an RGB document or an ink of a Multichannel one. Smart filter masks, group masks and other spot channels were not.
+/// #28556, #28466): a non-group layer mask (pixel or adjustment layer), an alpha channel, Quick Mask, or a spot
+/// channel or ink whose grey was measured (#28467). Smart filter masks and group masks were not.
 fn is_measured_mask_target(s: &Session, p: &Value) -> bool {
     use crate::channel_cmds::{Target, target_of};
-    use photocraft_color::ColorMode;
     let Some(st) = s.active() else { return false };
     match target_of(p) {
         Target::QuickMask => true,
-        Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|c| c.spot.is_none() || matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Multichannel)),
+        Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|c| c.spot.is_none() || crate::channel_cmds::paints_ink_grey(&st.doc, p)),
         Target::Mask => layer_id(s, p).ok().and_then(|lid| st.doc.layer(lid)).is_some_and(|l| !matches!(l.content, photocraft_doc::LayerContent::Group(_))),
         Target::Pixels | Target::FilterMask => false,
     }
@@ -441,7 +405,8 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings, ink_erase: bool) 
         && s.active().is_some_and(|st| crate::channel_cmds::is_spot_target(&st.doc, p))
         && let Some(gray) = pencil_gray_on_target(s, p)
     {
-        brush.color = gray.apply(brush.color);
+        // From the colour as picked: a Grayscale document's swatch grey is another conversion (#28467).
+        brush.color = gray.apply(s.tools.background);
     }
     // Only the measured single RGB8 component takes the Eraser background's flat mask gray (#17705).
     // Channel writeback still restores the unselected samples and original transparency.
@@ -678,8 +643,8 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
 
 /// The grey an Eraser stroke writes into every ink channel of an 8-bit Multichannel document, whose
 /// image lives in its channels with no pixels of its own (#17684), or `None` for any other stroke.
-/// The reference writes the background colour's one grey (RGB 0,200,0 gives 153: its Dot Gain 20% grey,
-/// not Fill's Gray Gamma 2.2) into each ink. With Symmetry on it is refused (it would not be mirrored). Any other stroke on such a document is refused, with the same words as every
+/// The reference writes the background colour's one grey in the working gray (RGB 0,200,0 gives 153 with
+/// Dot Gain 20 % and 171 with Gray Gamma 2.2, #28467) into each ink, as Fill does. With Symmetry on it is refused (it would not be mirrored). Any other stroke on such a document is refused, with the same words as every
 /// command that edits the image there; a stroke on one targeted channel is an ordinary channel stroke.
 fn ink_erase_grey(s: &Session, p: &Value, brush: &BrushSettings, background: [f32; 4]) -> Result<Option<[f32; 4]>> {
     use crate::channel_cmds::{Target, target_of};
@@ -698,23 +663,7 @@ fn ink_erase_grey(s: &Session, p: &Value, brush: &BrushSettings, background: [f3
     if brush.build_up {
         return Err(EngineError::Other("the Eraser can't use Build-up in a Multichannel document; turn Build-up off or target one channel".into()));
     }
-    Ok(Some(ink_erase_tone(s, background)))
-}
-
-/// The background colour as the Eraser's Multichannel tone: converted into the Dot Gain 20% grey the
-/// reference measures (RGB 128,128,128 gives 105, 255,0,0 gives 107, 0,0,255 gives 51). A failed
-/// conversion keeps the colour.
-fn ink_erase_tone(s: &Session, c: [f32; 4]) -> [f32; 4] {
-    use crate::color_cmds::ColorExt;
-    let dst = std::sync::Arc::new(craft_cms::Builtin::DotGain20Compat.profile().clone());
-    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let Ok(t) = craft_cms::cached(&s.color().working(photocraft_color::ColorMode::Rgb), &dst, opts) else { return c };
-    let mut out = [0.0f32; 16];
-    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
-        return c;
-    }
-    let g = out[0].clamp(0.0, 1.0);
-    [g, g, g, c[3]]
+    Ok(Some(crate::channel_cmds::multichannel_grey(s, background)))
 }
 
 /// Whether `p` targets the first ink of a Multichannel document while all of them are targeted: the engine then runs
@@ -879,7 +828,8 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 ///   writes 153 with the default Dot Gain 20 % profile).
 /// - In an 8- or 16-bit RGB document (#17637), a non-group layer mask (pixel or adjustment layer),
 ///   an alpha or spot channel, or Quick Mask takes the flat reference grey level ([`mask_rgb_gray`]).
-/// - An ink of an 8- or 16-bit Multichannel document takes the working gray (#27178, #28466).
+/// - An ink of a Multichannel document and a spot channel of the other modes take the grey of
+///   [`ink_grey`](crate::channel_cmds::ink_grey) (#27178, #28466, #28467).
 /// - A single native RGB8 colour channel (#17643) takes that same grey; channel writeback
 ///   preserves every other component and alpha. Composite and multiple-component targets keep RGB.
 ///
@@ -899,7 +849,7 @@ fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSe
     let target = target_of(p);
     if st.doc.mode == ColorMode::Grayscale && target == Target::Mask {
         brush.color = pencil_gray_in_doc(s, brush.color);
-    } else if crate::channel_cmds::is_multichannel_ink(&st.doc, p) {
+    } else if st.doc.mode != ColorMode::Rgb && crate::channel_cmds::is_spot_target(&st.doc, p) {
         if let Some(gray) = pencil_gray_on_target(s, p) {
             // Color Dynamics varies the colour as picked; each dab takes the grey, as the Pencil's do.
             if brush.color_dynamics.enabled {
@@ -3060,6 +3010,10 @@ mod pencil_multichannel_tone_tests;
 #[cfg(test)]
 #[path = "../ink_channel_polarity_tests.rs"]
 mod ink_channel_polarity_tests;
+
+#[cfg(test)]
+#[path = "../ink_channel_grey_level_tests.rs"]
+mod ink_channel_grey_level_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_sweep_tests.rs"]

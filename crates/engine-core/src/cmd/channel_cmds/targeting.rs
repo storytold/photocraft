@@ -90,6 +90,56 @@ pub fn is_multichannel_ink(doc: &Document, p: &Value) -> bool {
     doc.mode == ColorMode::Multichannel && is_spot_target(doc, p)
 }
 
+/// The reference flat 8-bit grey level for an RGB colour painted onto a mask or channel of an 8-
+/// or 16-bit RGB document (#17704): `0.30 R + 0.59 G + 0.11 B` rounded ties-to-even onto an 8-bit
+/// level, so green `0,200,0` writes flat 118, blue `0,0,255` writes 28, red `255,0,0` writes 76,
+/// and every neutral grey stays unchanged at the document's precision (and 8-bit stroke
+/// dithering preserves exact 8-bit levels).
+pub fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
+    if c[0] == c[1] && c[1] == c[2] {
+        return c;
+    }
+    let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
+    let g = (level / 255.0).clamp(0.0, 1.0) as f32;
+    [g, g, g, c[3]]
+}
+
+/// The grey level the Pencil writes for `c` onto a 16- or 32-bit mask or channel of an RGB document
+/// (#28555): the weights of [`mask_rgb_gray`] without its 8-bit rounding (blue 0,0,255 writes 7208 of 65535
+/// and 0.1100) and without a gamma step. Neutral greys stay as they are.
+pub fn mask_rgb_gray_deep(c: [f32; 4]) -> [f32; 4] {
+    if c[0] == c[1] && c[1] == c[2] {
+        return c;
+    }
+    let g = (0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])).clamp(0.0, 1.0) as f32;
+    [g, g, g, c[3]]
+}
+
+/// Whether the grey a colour paints on the spot channel or ink that `p` targets is known ([`ink_grey`]). A spot channel
+/// of a Duotone, a 16-bit CMYK or Lab, or a 32-bit Grayscale, CMYK or Lab document was not measured.
+pub fn paints_ink_grey(doc: &Document, p: &Value) -> bool {
+    use photocraft_color::SampleType;
+    is_spot_target(doc, p)
+        && match doc.mode {
+            ColorMode::Rgb | ColorMode::Indexed | ColorMode::Multichannel => true,
+            ColorMode::Grayscale => doc.depth != SampleType::F32,
+            ColorMode::Cmyk | ColorMode::Lab => doc.depth == SampleType::U8,
+            _ => false,
+        }
+}
+
+/// The one grey the colour `c`, as picked, paints on the spot channel or ink that `p` targets (#28466, #28467): the RGB
+/// weights in an RGB or Indexed document and the working gray in the others. `None`, the colour stays, on other
+/// targets and where [`paints_ink_grey`] says it was not measured.
+pub fn ink_grey(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let doc = &s.active().filter(|st| paints_ink_grey(&st.doc, p))?.doc;
+    Some(match doc.mode {
+        ColorMode::Rgb | ColorMode::Indexed if doc.depth == photocraft_color::SampleType::U8 => mask_rgb_gray(c),
+        ColorMode::Rgb => mask_rgb_gray_deep(c),
+        _ => multichannel_grey(s, c),
+    })
+}
+
 /// Inverts `r` of a channel surface (ink to tone and back).
 pub fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
     let mut v = crate::allocation::read_region(s, r, "inverting a channel")?;
