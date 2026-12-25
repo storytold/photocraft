@@ -463,6 +463,7 @@ impl TextEditorHost for LayerHost<'_> {
             }
             StyleKey::Tracking(v) => step_char_metric(self.app, "trackingBy", v),
             StyleKey::Kern(v) => kern_pair(self.app, self.layer, selection.caret, v),
+            StyleKey::Reset(which) => super::editing::reset_char_setting(self.app, which),
             _ => return false,
         }
         true
@@ -513,6 +514,10 @@ pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
 #[cfg(test)]
 #[path = "leading_baseline_step_tests.rs"]
 mod leading_baseline_step_tests;
+
+#[cfg(test)]
+#[path = "edit_reset_keys_tests.rs"]
+mod edit_reset_keys_tests;
 
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_right_word_tests.rs"]
