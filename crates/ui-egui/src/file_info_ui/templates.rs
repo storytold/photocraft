@@ -26,10 +26,12 @@ enum Choice {
     Empty,
 }
 
-/// One import the draft holds: the template packet, how it was merged, and the read-only pages that
-/// merge left.
+/// One import the draft holds: the template packet, how it was merged, the read-only pages that
+/// merge left and the metadata it started from.
 #[derive(Clone, Debug)]
 struct Import {
+    /// The document's packet the first of the draft's imports was made over.
+    base: Option<std::sync::Arc<str>>,
     mode: String,
     packet: std::sync::Arc<str>,
     pages: std::sync::Arc<Pages>,
@@ -43,7 +45,7 @@ pub(super) struct Imports(std::sync::Arc<Vec<Import>>);
 impl PartialEq for Imports {
     fn eq(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
-            || (self.0.len() == other.0.len() && self.0.iter().zip(other.0.iter()).all(|(a, b)| a.mode == b.mode && a.packet == b.packet))
+            || (self.0.len() == other.0.len() && self.0.iter().zip(other.0.iter()).all(|(a, b)| a.base == b.base && a.mode == b.mode && a.packet == b.packet))
     }
 }
 
@@ -59,6 +61,11 @@ impl Imports {
         let mut list = self.0.as_ref().clone();
         list.push(import);
         Self(std::sync::Arc::new(list))
+    }
+
+    /// The document's packet the first import was made over; none before any import.
+    pub(super) fn base(&self) -> Option<&str> {
+        self.0.first().and_then(|import| import.base.as_deref())
     }
 
     /// The pages the last import left; none before any import.
@@ -372,13 +379,25 @@ fn import(app: &mut PhotocraftApp, owner: Owner, packet: &str, mode: &str) -> Re
     let mut operation = dialog.templates.operation(&dialog.fields, "apply");
     operation["packet"] = json!(packet);
     operation["mode"] = json!(mode);
+    // The first import merges over the document's packet as it is now, so only what the user changed
+    // goes over it: the other values the dialog opened with would undo what the document got since.
+    // Later ones merge over the draft's own packet.
+    let base = match dialog.templates.imports.0.first() {
+        Some(first) => first.base.clone(),
+        None => {
+            if let Some(sent) = operation["fields"].as_object_mut() {
+                sent.retain(|key, _| dialog.fields.text(key) != dialog.opening.text(key));
+            }
+            app.session.documents().iter().find(|state| state.doc.id == owner.document).and_then(|state| state.doc.metadata.xmp.clone())
+        }
+    };
     let result = run(app, owner, operation)?;
     let merged = result["packet"].as_str().ok_or_else(|| tl!("The metadata template has no packet.").to_owned())?;
     let pages = Pages { camera: result["camera"].clone(), gps: result["gps"].clone(), history: result["history"].as_str().unwrap_or_default().to_owned() };
     let dialog = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(owner.id).ok_or_else(changed)?;
     dialog.fields = initial_fields(&result["fields"]);
     dialog.templates.packet = Some(merged.into());
-    dialog.templates.imports = dialog.templates.imports.then(Import { mode: mode.to_owned(), packet: packet.into(), pages: std::sync::Arc::new(pages) });
+    dialog.templates.imports = dialog.templates.imports.then(Import { base, mode: mode.to_owned(), packet: packet.into(), pages: std::sync::Arc::new(pages) });
     dialog.show_pages();
     *dialog.raw.borrow_mut() = None;
     dialog.templates.error = None;

@@ -593,7 +593,7 @@ fn clearing_a_field_also_removes_its_attribute_form_on_another_subject() {
 #[test]
 fn clearing_a_field_leaves_a_title_inside_an_opaque_rdf_property() {
     let nested = r#"<fixture:opaque><rdf:RDF><rdf:Description xmlns:d="http://purl.org/dc/elements/1.1/" d:description="Nested description"><d:title>Nested title</d:title></rdf:Description></rdf:RDF></fixture:opaque>"#;
-    let source = packet(&format!("<dc:title>Own title</dc:title>{nested}"));
+    let source = packet(&format!("<dc:title>Own title</dc:title><dc:description>Own description</dc:description>{nested}"));
     let mut session = session();
     session
         .edit("Nested RDF", |doc, _| {
@@ -603,7 +603,7 @@ fn clearing_a_field_leaves_a_title_inside_an_opaque_rdf_property() {
         .unwrap();
     session.execute("file.fileInfo", json!({"title":"","description":""})).unwrap();
     let stored = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
-    assert!(!stored.contains("Own title"), "{stored}");
+    assert!(!stored.contains("Own title") && !stored.contains("Own description"), "{stored}");
     assert!(stored.contains("<d:title>Nested title</d:title>") && stored.contains(r#"d:description="Nested description""#), "{stored}");
 }
 

@@ -881,16 +881,19 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some((id, serial, document, answer)) = pending {
         let mut params = command_params(&answer.fields);
         // What was imported, not the packet it made: the step merges it into the metadata the
-        // document has when it runs. Only the Basic fields the user changed beyond that result go
-        // with it, so a recording played on another document keeps that one's own title, author and
-        // the rest the import did not set.
+        // document has when it runs. Only the Basic fields the user changed go with it, so a value
+        // the document got while the dialog was open stays, and a recording played on another
+        // document keeps that one's own title, author and the rest the import did not set. The
+        // user's changes are what differs from the imports alone on the packet the first of them
+        // was made over, never on today's: the draft still holds the values of that one. Imports
+        // that packet refuses leave the opening values to compare with.
         if !answer.imports.is_empty() {
             let imports = answer.imports.to_json();
-            let xmp = app.session.documents().iter().find(|state| state.doc.id == document).and_then(|state| state.doc.metadata.xmp.clone());
-            if let Some(imported) = photocraft_engine::file_cmds::imported_file_info(xmp.as_deref(), &imports) {
-                let produced = initial_fields(&imported);
+            if let Some(dialog) = app.framework.dialogs.get_by_id::<FileInfoDialog>(id) {
+                let untouched = photocraft_engine::file_cmds::imported_file_info(answer.imports.base(), &imports)
+                    .map_or_else(|| dialog.opening.clone(), |imported| initial_fields(&imported));
                 if let Some(sent) = params.as_object_mut() {
-                    sent.retain(|key, _| answer.fields.text(key) != produced.text(key));
+                    sent.retain(|key, _| answer.fields.text(key) != untouched.text(key));
                 }
             }
             params["imports"] = imports;

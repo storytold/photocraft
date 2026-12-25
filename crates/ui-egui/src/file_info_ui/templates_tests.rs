@@ -448,6 +448,40 @@ fn a_recorded_import_that_keeps_the_original_metadata_keeps_the_played_documents
     assert_eq!(keywords, json!(["b", "t"]), "the template's keywords extend Bob's, Ann's never arrive");
 }
 
+#[test]
+fn ok_after_an_import_keeps_a_value_the_document_got_while_the_dialog_was_open() {
+    for changed_before_import in [true, false] {
+        for mode in ["replaceMatching", "append"] {
+            let (mut app, dir, _) = app();
+            let ctx = app.ctx().clone();
+            let path = dir.path().join("Template.xmp");
+            std::fs::write(&path, COPYRIGHT_ONLY).unwrap();
+            let change = json!({"author":"Newer","title":"Newer title"});
+            if changed_before_import {
+                app.run(COMMAND, change.clone()).unwrap();
+            }
+            let owner = owner(&app).unwrap();
+            app.framework.dialogs.set_json_field(&ctx, dialog_id(COMMAND), "authorTitle", json!("Typed first")).unwrap();
+            import_path(&mut app, owner, path.to_str().unwrap().into()).unwrap();
+            app.framework.dialogs.set_json_field(&ctx, dialog_id(IMPORT), "mode", json!(mode)).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
+            if !changed_before_import {
+                app.run(COMMAND, change).unwrap();
+            }
+            app.framework.dialogs.set_json_field(&ctx, dialog_id(COMMAND), "description", json!("Typed")).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+            let case = format!("{mode}, changed before the import: {changed_before_import}");
+            let (_, params) = app.session.journal.last().unwrap();
+            assert!(params.get("author").is_none() && params.get("title").is_none(), "{case}: {params}");
+            let info = app.run(COMMAND, json!({})).unwrap();
+            assert_eq!(info["authorTitle"], "Typed first", "{case}: the user's own edit is written");
+            assert_eq!((&info["author"], &info["title"]), (&json!("Newer"), &json!("Newer title")), "{case}");
+            assert_eq!(info["description"], "Typed", "{case}: the user's own edit is written");
+            assert_eq!(info["copyright"], "Template notice", "{case}");
+        }
+    }
+}
+
 /// The opening document's metadata with Photoshop History text, which a template may not have.
 fn history_packet() -> String {
     packet("Opening", "<photoshop:History>Old history</photoshop:History>")
