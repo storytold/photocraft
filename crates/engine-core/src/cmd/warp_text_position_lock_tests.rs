@@ -53,6 +53,25 @@ fn a_locked_position_refuses_the_warp_for_one_layer_and_for_several() {
     assert!(warp(&s, free).is_some());
 }
 
+/// Every other command drops a floating selection first, which is a change of its own.
+#[test]
+fn a_refused_warp_leaves_a_floating_selection_floating() {
+    let (mut s, [locked, _]) = session();
+    lock_position(&mut s, locked);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let painted = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(painted).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+    refused(&mut s, json!({"style": "arc", "layer": locked.0}));
+    assert!(s.active().unwrap().floating.is_some());
+}
+
 #[test]
 fn other_text_changes_keep_working_under_a_locked_position() {
     let (mut s, [locked, _]) = session();
