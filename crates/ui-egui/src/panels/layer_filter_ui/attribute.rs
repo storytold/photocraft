@@ -2,8 +2,9 @@
 //! craft-layers lists the layers with any other attribute (visible, locked, linked, clipped,
 //! masks, effects, advanced blending) or without it.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use photocraft_color::SampleType;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
@@ -87,11 +88,13 @@ pub fn empty_layers_of(doc: &Document) -> HashSet<LayerId> {
     doc.walk().into_iter().filter(|(_, _, l)| is_empty(l, canvas)).map(|(_, _, l)| l.id).collect()
 }
 
-/// The document [`empty_layers`] last read and what it found. A `Weak` keeps the document's
-/// allocation from being reused while it is held, and makes `Arc::make_mut` copy the document on
-/// its next edit even when nothing else holds it, so the same allocation always means the same
-/// layers and pixels.
-static EMPTY: Mutex<Option<EmptyCache>> = Mutex::new(None);
+thread_local! {
+    /// The document [`empty_layers`] last read and what it found. A `Weak` keeps the document's
+    /// allocation from being reused while it is held, and makes `Arc::make_mut` copy the document on
+    /// its next edit even when nothing else holds it, so the same allocation always means the same
+    /// layers and pixels. Per thread, so tests that run side by side don't replace each other's result.
+    static EMPTY: RefCell<Option<EmptyCache>> = const { RefCell::new(None) };
+}
 
 type EmptyCache = (Weak<Document>, Arc<HashSet<LayerId>>);
 
@@ -101,13 +104,11 @@ type EmptyCache = (Weak<Document>, Arc<HashSet<LayerId>>);
 /// when only the selection does.
 pub fn empty_layers(app: &PhotocraftApp) -> Option<Arc<HashSet<LayerId>>> {
     let d = app.session.active()?;
-    let mut cache = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((doc, set)) = cache.as_ref()
-        && std::ptr::eq(doc.as_ptr(), Arc::as_ptr(&d.doc))
-    {
-        return Some(set.clone());
+    let known = EMPTY.with_borrow(|cache| cache.as_ref().filter(|(doc, _)| std::ptr::eq(doc.as_ptr(), Arc::as_ptr(&d.doc))).map(|(_, set)| set.clone()));
+    if known.is_some() {
+        return known;
     }
     let set = Arc::new(empty_layers_of(&d.doc));
-    *cache = Some((Arc::downgrade(&d.doc), set.clone()));
+    EMPTY.set(Some((Arc::downgrade(&d.doc), set.clone())));
     Some(set)
 }
