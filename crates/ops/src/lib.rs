@@ -49,11 +49,30 @@ pub struct HistoryState {
 pub struct ColorSamplerChange {
     before: Arc<[[f64; 2]]>,
     after: Arc<[[f64; 2]]>,
+    /// The ids of both lists' samplers, by which a sampler keeps what is not history (its readout). Empty: not known.
+    before_ids: Arc<[u32]>,
+    after_ids: Arc<[u32]>,
 }
 
 impl ColorSamplerChange {
     pub fn new(before: &[[f64; 2]], after: &[[f64; 2]]) -> Self {
-        Self { before: before.into(), after: after.into() }
+        Self { before: before.into(), after: after.into(), before_ids: Arc::default(), after_ids: Arc::default() }
+    }
+
+    /// The change with the ids of the samplers in both lists.
+    #[must_use]
+    pub fn with_ids(mut self, before: &[u32], after: &[u32]) -> Self {
+        self.before_ids = before.into();
+        self.after_ids = after.into();
+        self
+    }
+
+    pub fn before_ids(&self) -> &[u32] {
+        &self.before_ids
+    }
+
+    pub fn after_ids(&self) -> &[u32] {
+        &self.after_ids
     }
 
     pub fn before(&self) -> &[[f64; 2]] {
@@ -65,14 +84,14 @@ impl ColorSamplerChange {
     }
 
     fn reversed(self) -> Self {
-        Self { before: self.after, after: self.before }
+        Self { before: self.after, after: self.before, before_ids: self.after_ids, after_ids: self.before_ids }
     }
 }
 
 /// Keep the outer endpoints when the states between two sampler changes disappear.
 fn combine_sampler_changes(earlier: Option<ColorSamplerChange>, later: Option<ColorSamplerChange>) -> Option<ColorSamplerChange> {
     match (earlier, later) {
-        (Some(earlier), Some(later)) => Some(ColorSamplerChange { before: earlier.before, after: later.after }),
+        (Some(earlier), Some(later)) => Some(ColorSamplerChange { after: later.after, after_ids: later.after_ids, ..earlier }),
         (earlier, later) => earlier.or(later),
     }
 }

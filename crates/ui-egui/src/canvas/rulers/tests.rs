@@ -84,8 +84,7 @@ fn guides(app: &PhotocraftApp) -> (Vec<f64>, Vec<f64>) {
 
 /// The Info panel's X and Y as it would word them now.
 fn info_position(app: &mut PhotocraftApp) -> [String; 2] {
-    let rows = crate::panels::info::sampler_rows(app);
-    let readings = crate::panels::info::readings(app, &rows);
+    let readings = crate::panels::info::readings(app, &[]);
     readings.position.expect("a position").map(|label| label.as_str().to_owned())
 }
 

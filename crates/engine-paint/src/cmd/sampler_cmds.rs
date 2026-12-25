@@ -4,15 +4,20 @@
 //! Points are per-document view state ([`crate::DocState::color_samplers`]): they belong to their
 //! document and are discarded when it closes. Placing, moving and removing them records a
 //! pixel-neutral History step. Each
-//! point reads one composite pixel (no averaging); its values match the Info panel's pointer
-//! readout (RGB 0–255 and colour-managed CMYK percentages, as in the Color Picker).
+//! point reads one composite pixel (no averaging); its RGB and CMYK values match the Info panel's
+//! pointer readout (RGB 0–255 and colour-managed CMYK percentages, as in the Color Picker), and
+//! its own readout is in the mode and range set for it (the `readout` module, #11735).
 
 use craft_cms::convert::CmykConverter;
 use photocraft_doc::Document;
 use serde_json::{Value, json};
 
+use photocraft_engine_core::sampler_readout::{SamplerMode, SamplerRange, SamplerReadout};
+
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
+
+mod readout;
 
 /// Photoshop's Color Sampler limit: at most 10 points per document.
 pub const MAX_SAMPLERS: usize = 10;
@@ -66,18 +71,55 @@ pub fn device_cmyk_in(converter: &CmykConverter, rgb: [f32; 3]) -> [i32; 4] {
 /// zoom never changes it. Bitmap and Multichannel documents were not measured, so they keep the
 /// Point Sample reading at every size.
 pub fn readout(doc: &Document, pos: [f64; 2], size: u32) -> ([i32; 3], [i32; 4]) {
-    readout_in(doc, pos, size, None)
+    let sample = sample(doc, pos, size, None);
+    (sample.rgb(), sample.cmyk)
 }
 
-fn readout_in(doc: &Document, pos: [f64; 2], size: u32, working: Option<&CmykConverter>) -> ([i32; 3], [i32; 4]) {
+/// How points are read: the Sample Size and the spaces of the session's Color Settings.
+struct Reader {
+    size: u32,
+    /// The working CMYK, for an RGB document.
+    working: Option<CmykConverter>,
+    /// What the composite RGB is described by; only there when a point reads Lab.
+    profile: Option<std::sync::Arc<craft_cms::Profile>>,
+}
+
+impl Reader {
+    fn new(s: &Session, size: u32, readouts: &[SamplerReadout]) -> Self {
+        use crate::color_cmds::ColorExt;
+        let profile = s.active().filter(|_| readouts.iter().any(|r| r.mode == SamplerMode::Lab)).map(|st| {
+            // An automation session may not read a working space that is a file: it gets the built-in one.
+            if s.authorize.is_some() && s.color().untagged_reads_file(&st.doc) {
+                crate::color_cmds::composite_profile(&st.doc)
+            } else {
+                s.color().composite_profile(&st.doc)
+            }
+        });
+        Self { size, working: working_for_rgb(s, working_cmyk), profile }
+    }
+}
+
+/// The colour under a point, from which its readouts are made.
+struct Sample {
+    /// Straight-alpha composite RGB.
+    rgba: [f32; 4],
+    /// Percent.
+    cmyk: [i32; 4],
+}
+
+impl Sample {
+    fn rgb(&self) -> [i32; 3] {
+        [0, 1, 2].map(|i| (self.rgba[i].clamp(0.0, 1.0) * 255.0).round() as i32)
+    }
+}
+
+fn sample(doc: &Document, pos: [f64; 2], size: u32, working: Option<&CmykConverter>) -> Sample {
     use crate::sample_cmds::{SampleLayers, sample_cmyk_at, sample_color};
     use photocraft_color::ColorMode;
 
     let size = if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Multichannel) { 1 } else { size };
 
     let rgba = sample_color(doc, None, pos[0], pos[1], size, SampleLayers::All);
-
-    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
 
     let cmyk = if doc.mode == ColorMode::Cmyk {
         sample_cmyk_at(doc, None, pos[0], pos[1], size, None, SampleLayers::All)
@@ -91,24 +133,21 @@ fn readout_in(doc: &Document, pos: [f64; 2], size: u32, working: Option<&CmykCon
         photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || device_cmyk(rgba[0], rgba[1], rgba[2]))
     };
 
-    ([q(rgba[0]), q(rgba[1]), q(rgba[2])], cmyk)
+    Sample { rgba, cmyk }
 }
 
-/// One point as the list command reports it, read with Sample Size `size`.
-pub fn point_json(doc: &Document, index: usize, pos: [f64; 2], size: u32) -> Value {
-    point_json_in(doc, index, pos, size, None)
-}
-
-fn point_json_in(doc: &Document, index: usize, pos: [f64; 2], size: u32, working: Option<&CmykConverter>) -> Value {
-    let (rgb, cmyk) = readout_in(doc, pos, size, working);
-    json!({"index": index, "number": index + 1, "position": [pos[0], pos[1]], "rgb": rgb, "cmyk": cmyk})
-}
-
-fn list_json(doc: &Document, points: &[[f64; 2]], size: u32, working: Option<&CmykConverter>) -> Value {
+/// One point as the list command reports it, in its own `readout`.
+fn point_json(doc: &Document, index: usize, pos: [f64; 2], reader: &Reader, readout: SamplerReadout) -> Value {
+    let sample = sample(doc, pos, reader.size, reader.working.as_ref());
     json!({
-        "max": MAX_SAMPLERS,
-        "size": size,
-        "samplers": points.iter().enumerate().map(|(i, p)| point_json_in(doc, i, *p, size, working)).collect::<Vec<_>>(),
+        "index": index,
+        "number": index + 1,
+        "position": [pos[0], pos[1]],
+        "rgb": sample.rgb(),
+        "cmyk": sample.cmyk,
+        "mode": readout.mode,
+        "range": readout.range.bits(),
+        "readout": readout::reading(doc, pos, &sample, reader, readout),
     })
 }
 
@@ -133,12 +172,12 @@ fn index_param(cmd: &str, p: &Value) -> Result<usize> {
 }
 
 /// Validate the edit against a copy of the point list before touching History, so failed
-/// commands leave the points, Undo and Redo intact.
-fn change(s: &mut Session, label: &str, f: impl FnOnce(&Document, &mut Vec<[f64; 2]>) -> Result<Value>) -> Result<Value> {
+/// commands leave the points, Undo and Redo intact. `dropped` is the sampler the edit takes out.
+fn change(s: &mut Session, label: &str, dropped: Option<usize>, f: impl FnOnce(&Document, &mut Vec<[f64; 2]>) -> Result<Value>) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let mut points = st.color_samplers.clone();
     let result = f(&st.doc, &mut points)?;
-    s.edit_color_samplers(label, points)?;
+    s.edit_color_samplers(label, points, dropped)?;
     Ok(result)
 }
 
@@ -147,15 +186,15 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let x = coord(CMD, p, "x")?;
     let y = coord(CMD, p, "y")?;
     let size = crate::sample_cmds::size_param(CMD, p)?;
-    let working = working_for_rgb(s, working_cmyk);
-    change(s, "New Color Sampler", |doc, points| {
+    let reader = Reader::new(s, size, &[]);
+    change(s, "New Color Sampler", None, |doc, points| {
         let pos = pixel(doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
         if points.len() >= MAX_SAMPLERS {
             return Err(EngineError::Other(limit_message()));
         }
         let i = points.len();
         points.push(pos);
-        Ok(json!({"index": i, "count": points.len(), "point": point_json_in(doc, i, pos, size, working.as_ref())}))
+        Ok(json!({"index": i, "count": points.len(), "point": point_json(doc, i, pos, &reader, SamplerReadout::default())}))
     })
 }
 
@@ -165,20 +204,21 @@ fn move_point(s: &mut Session, p: &Value) -> Result<Value> {
     let x = coord(CMD, p, "x")?;
     let y = coord(CMD, p, "y")?;
     let size = crate::sample_cmds::size_param(CMD, p)?;
-    let working = working_for_rgb(s, working_cmyk);
-    change(s, "Drag Color Sampler", |doc, points| {
+    let readout = s.active().map(|st| st.sampler_readout(i)).unwrap_or_default();
+    let reader = Reader::new(s, size, &[readout]);
+    change(s, "Drag Color Sampler", None, |doc, points| {
         let n = points.len();
         let point = points.get_mut(i).ok_or_else(|| bad(CMD, format!("no sample point {i} (the document has {n})")))?;
         let pos = pixel(doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
         *point = pos;
-        Ok(json!({"index": i, "point": point_json_in(doc, i, pos, size, working.as_ref())}))
+        Ok(json!({"index": i, "point": point_json(doc, i, pos, &reader, readout)}))
     })
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "view.colorSamplers.delete";
     let i = index_param(CMD, p)?;
-    change(s, "Delete Color Sampler", |_, points| {
+    change(s, "Delete Color Sampler", Some(i), |_, points| {
         let n = points.len();
         if i >= n {
             return Err(bad(CMD, format!("no sample point {i} (the document has {n})")));
@@ -192,11 +232,35 @@ fn clear(s: &mut Session, _p: &Value) -> Result<Value> {
     if s.active().ok_or(EngineError::NoDocument)?.color_samplers.is_empty() {
         return Ok(json!({"deleted": 0, "remaining": 0}));
     }
-    change(s, "Delete Color Sampler", |_, points| {
+    change(s, "Delete Color Sampler", None, |_, points| {
         let n = points.len();
         points.clear();
         Ok(json!({"deleted": n, "remaining": 0}))
     })
+}
+
+fn set_readout(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "view.colorSamplers.setReadout";
+    let i = index_param(CMD, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let n = st.color_samplers.len();
+    if i >= n {
+        return Err(bad(CMD, format!("no sample point {i} (the document has {n})")));
+    }
+    let mut readout = st.sampler_readout(i);
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let (mode, range) = (given("mode"), given("range"));
+    if mode.is_none() && range.is_none() {
+        return Err(bad(CMD, "pass `mode`, `range` or both"));
+    }
+    if let Some(mode) = mode {
+        readout.mode = serde_json::from_value::<SamplerMode>(mode.clone()).map_err(|_| bad(CMD, format!("unknown `mode` {mode}")))?;
+    }
+    if let Some(range) = range {
+        readout.range = range.as_u64().and_then(SamplerRange::from_bits).ok_or_else(|| bad(CMD, "`range` must be 8, 16 or 32"))?;
+    }
+    s.set_sampler_readout(i, readout)?;
+    Ok(json!({"index": i, "mode": readout.mode, "range": readout.range.bits()}))
 }
 
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
@@ -209,8 +273,10 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
 /// panel shows while a drag carries a point that is not placed yet.
 pub fn readouts(s: &Session, points: &[[f64; 2]], size: u32) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let working = working_for_rgb(s, working_cmyk);
-    Ok(list_json(&st.doc, points, size, working.as_ref()))
+    let modes: Vec<_> = (0..points.len()).map(|i| st.sampler_readout(i)).collect();
+    let reader = Reader::new(s, size, &modes);
+    let samplers: Vec<_> = points.iter().zip(modes).enumerate().map(|(i, (p, readout))| point_json(&st.doc, i, *p, &reader, readout)).collect();
+    Ok(json!({"max": MAX_SAMPLERS, "size": size, "samplers": samplers}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -220,7 +286,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Add Color Sampler",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":f64,"y":f64,"size":1|3|5|11|31|51|101|"point"=1 (the Sample Size the readout averages over, in document pixels)} → the new point {index, number, position, rgb, cmyk}; errors at the 10-point limit or off the canvas"##,
+            params: r##"{"x":f64,"y":f64,"size":1|3|5|11|31|51|101|"point"=1 (the Sample Size the readout averages over, in document pixels)} → the new point {index, number, position, rgb, cmyk, mode, range, readout}; errors at the 10-point limit or off the canvas"##,
             enabled: has_doc,
             run: add,
             journal: false,
@@ -260,9 +326,19 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Color Samplers",
             menu: &[],
             shortcut: None,
-            params: r##"{"size":1|3|5|11|31|51|101|"point"=1 (Sample Size: each readout is the size × size average of document pixels around the point)} → {max, size, samplers:[{index, number, position, rgb, cmyk}]}"##,
+            params: r##"{"size":1|3|5|11|31|51|101|"point"=1 (Sample Size: each readout is the size × size average of document pixels around the point)} → {max, size, samplers:[{index, number, position, rgb, cmyk, mode, range, readout:{space, values}}]}; `readout` is the colour in the mode and range set for that sampler, as the Info panel shows it: percent and degrees as whole numbers, two hex digits as text for Web Color"##,
             enabled: has_doc,
             run: list,
+            journal: false,
+        },
+        CommandSpec {
+            id: "view.colorSamplers.setReadout",
+            label: "Color Sampler Readout",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"index":n,"mode":"actual|proof|gray|rgb|web|hsb|hsl|cmyk|lab|totalInk"?,"range":8|16|32?} → {index, mode, range}; how that sampler reads in the Info panel (a new one: actual, 8); 16 is 0-32768 and 32 is 0.0-1.0 (above 1 for the brighter values of a 32-bit document), both for RGB and Grayscale values only; no History step"##,
+            enabled: has_doc,
+            run: set_readout,
             journal: false,
         },
     ]
@@ -282,3 +358,6 @@ mod non_rgb_converter_tests;
 
 #[cfg(test)]
 mod history_tests;
+
+#[cfg(test)]
+mod readout_mode_tests;

@@ -367,16 +367,13 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     Ok(())
 }
 
-/// Color Sampler points (pixel indices) through `h`, as Photoshop maps them: each pixel's centre
-/// goes where the crop takes it, and the points outside the quad, now off the canvas, are dropped.
-fn map_samplers(points: &[[f64; 2]], h: &Homography, (w, ht): (u32, u32)) -> Vec<[f64; 2]> {
-    let bounds = Rect::from_xywh(0, 0, w, ht);
-    points
-        .iter()
-        .map(|p| h.apply(p[0] + 0.5, p[1] + 0.5))
-        .map(|(x, y)| [x - 0.5, y - 0.5])
-        .filter(|p| p[0].is_finite() && p[1].is_finite() && bounds.contains(p[0].floor() as i32, p[1].floor() as i32))
-        .collect()
+/// Moves a Color Sampler point (pixel indices) through `h`, as measured in the reference application: its pixel's centre
+/// goes where the crop takes it. `false` for a point outside the quad, now off the canvas, which is dropped.
+fn map_sampler(point: &mut [f64; 2], h: &Homography, (w, ht): (u32, u32)) -> bool {
+    let (x, y) = h.apply(point[0] + 0.5, point[1] + 0.5);
+    *point = [x - 0.5, y - 0.5];
+    let [x, y] = *point;
+    x.is_finite() && y.is_finite() && Rect::from_xywh(0, 0, w, ht).contains(x.floor() as i32, y.floor() as i32)
 }
 
 /// The size `image.perspectiveCrop` would give `doc` with the params `p`, or `None` where it would refuse them.
@@ -445,7 +442,7 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let bg = s.tools.background;
     // The Color Sampler points follow their pixels through the homography, which the edit's
     // affine sampler map can't express: mapped here once the crop has gone through (#7760).
-    let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
+    let (samplers, sampler_ids) = s.active_mut().map(|d| (d.color_samplers.clone(), d.sampler_ids())).unwrap_or_default();
     let removed = s.samplers_removed;
     crate::analysis_cmds::compound(s, "Perspective Crop", |s| {
         if !rasterize.is_empty() && !keeps_vectors {
@@ -465,11 +462,12 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(())
         })
     })?;
-    let kept = map_samplers(&samplers, &map, (w, h));
-    s.samplers_removed = removed + (samplers.len() - kept.len());
     if let Some(d) = s.active_mut() {
-        let live = std::mem::replace(&mut d.color_samplers, kept);
-        d.note_moved_samplers(&live);
+        let (live, live_ids) = (d.color_samplers.clone(), d.sampler_ids());
+        d.set_samplers(samplers, sampler_ids);
+        let dropped = d.retain_samplers(|p| map_sampler(p, &map, (w, h)));
+        d.note_dropped_samplers(&live, &live_ids);
+        s.samplers_removed = removed + dropped;
     }
     let dpi = s.active().map(|d| d.doc.resolution_dpi);
     Ok(json!({"width": w, "height": h, "resolution": dpi, "corners": q}))

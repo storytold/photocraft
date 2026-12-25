@@ -52,6 +52,7 @@ pub mod prefs;
 pub mod preset_store;
 pub mod presets;
 pub mod proof_sim;
+pub mod sampler_readout;
 mod scratch;
 #[cfg(not(target_arch = "wasm32"))]
 pub use scratch::system_temp_dir;

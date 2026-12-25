@@ -25,10 +25,11 @@ fn samplers(app: &PhotocraftApp) -> Vec<[f64; 2]> {
     app.session.active().unwrap().color_samplers.clone()
 }
 
-/// The mouse opens the same ordered menu the control channel sees, and only a hit can be deleted.
+/// The mouse opens the same ordered menu the control channel sees, and its rows act on a hit only: a readout row
+/// sets that sampler's mode (#11735), Delete removes it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_sampler_menu_only_deletes_the_point_under_the_pointer() {
+fn the_sampler_menu_only_acts_on_the_point_under_the_pointer() {
     use crate::canvas::testing::{control, key};
 
     let (mut app, _) = app();
@@ -58,6 +59,16 @@ fn the_sampler_menu_only_deletes_the_point_under_the_pointer() {
 
     for ((x, y), can_delete) in [((70.0, 40.0), false), ((120.0, 60.0), true)] {
         right_click(&mut app, x, y);
+        let reply = control(&mut app, "ui.context.choose", json!({"id": "colorSampler.readout.gray16"}));
+        assert_eq!(reply["ok"], can_delete, "right-click at ({x}, {y}): {reply}");
+        if !can_delete {
+            key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        }
+        let list = app.run("view.colorSamplers.list", json!({})).unwrap();
+        let modes: Vec<_> = list["samplers"].as_array().unwrap().iter().map(|p| (p["mode"].as_str().unwrap(), p["range"].as_u64())).collect();
+        assert_eq!(modes, [("actual", Some(8)), (if can_delete { "gray" } else { "actual" }, Some(8)), ("actual", Some(8))]);
+
+        right_click(&mut app, x, y);
         assert_eq!(samplers(&app), before, "a right-click never places a sampler");
         let inspected = control(&mut app, "ui.inspect", json!({}));
         let rows = inspected.pointer("/result/canvasToolMenu/entries").and_then(serde_json::Value::as_array).expect("the open sampler menu");
@@ -65,7 +76,7 @@ fn the_sampler_menu_only_deletes_the_point_under_the_pointer() {
             rows.iter().map(|row| if row["separator"] == true { None } else { Some(row["id"].as_str().expect("expected a menu item id")) }).collect();
         assert_eq!(order, expected_rows);
         let enabled: Vec<_> = rows.iter().filter(|row| row["enabled"] == true).map(|row| row["id"].as_str().unwrap()).collect();
-        let expected_enabled: &[&str] = if can_delete { &[SAMPLER_DELETE] } else { &[] };
+        let expected_enabled: Vec<&str> = if can_delete { expected_rows.iter().flatten().copied().collect() } else { Vec::new() };
         assert_eq!(enabled, expected_enabled, "right-click at ({x}, {y})");
 
         let reply = control(&mut app, "ui.context.choose", json!({"id": SAMPLER_DELETE}));

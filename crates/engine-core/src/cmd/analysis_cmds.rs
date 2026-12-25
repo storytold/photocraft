@@ -197,6 +197,7 @@ pub struct Checkpoint {
     was_clean: bool,
     journal: usize,
     samplers: Vec<[f64; 2]>,
+    sampler_ids: Vec<u32>,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
 }
@@ -221,6 +222,7 @@ impl Checkpoint {
             // too, so a failed second step can't leave them pinned to pixels the restored document
             // no longer has. So is the painting symmetry, which a rotation moves with the pixels.
             samplers: st.color_samplers.clone(),
+            sampler_ids: st.sampler_ids_held(),
             symmetry: st.symmetry.clone(),
             last_symmetry: st.last_symmetry.clone(),
         })
@@ -237,7 +239,7 @@ impl Checkpoint {
         st.layer_anchor = self.anchor;
         st.channel_view = self.channel_view;
         st.coalesce = self.coalesce;
-        st.color_samplers = self.samplers;
+        st.set_samplers(self.samplers, self.sampler_ids);
         st.symmetry = self.symmetry;
         st.last_symmetry = self.last_symmetry;
         st.revision += 1;
@@ -270,7 +272,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             return Err(e);
         }
     };
-    let Checkpoint { before, history, prior, symmetry, samplers, .. } = checkpoint;
+    let Checkpoint { before, history, prior, symmetry, samplers, sampler_ids, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
@@ -282,7 +284,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     st.trim_history();
     st.coalesce = None;
     // The inner steps' states are gone: the one step keeps the samplers and the symmetry they left.
-    st.note_moved_samplers(&samplers);
+    st.note_dropped_samplers(&samplers, &sampler_ids);
     crate::symmetry_cmds::state_made(st, from, symmetry);
     Ok(v)
 }

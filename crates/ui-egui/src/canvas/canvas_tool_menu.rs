@@ -1528,7 +1528,7 @@ pub const SAMPLER_DELETE: &str = "view.colorSamplers.delete";
 
 /// The Color Sampler's canvas menu (#11733), in the reference application's order: Delete, then
 /// the readout modes for the sampler under the pointer. The readout rows are this menu's own ids
-/// and stay greyed until samplers have their own readout mode.
+/// for `view.colorSamplers.setReadout` ([`sampler_mode`]).
 pub const SAMPLER_MENU: &[Row] = &[
     Some(("Delete", SAMPLER_DELETE)),
     None,
@@ -1550,6 +1550,13 @@ pub const SAMPLER_MENU: &[Row] = &[
     None,
     Some(("Total Ink", "colorSampler.readout.totalInk")),
 ];
+
+/// The mode a readout row of [`SAMPLER_MENU`] picks. The "16 bit" rows pick the mode alone, as measured: the range
+/// stays what it is.
+fn sampler_mode(command: &str) -> Option<&str> {
+    let mode = command.strip_prefix("colorSampler.readout.")?;
+    Some(mode.strip_suffix("16").unwrap_or(mode))
+}
 
 /// Is the document `menu` was opened on still the active one (#12359)? A menu built without a
 /// document checks nothing.
@@ -2152,7 +2159,11 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
         };
     }
     if sampler_menu(menu) {
-        return (command.into(), menu.sampler.map_or(json!({}), |i| json!({"index": i})));
+        return match (menu.sampler, sampler_mode(command)) {
+            (Some(i), Some(mode)) => ("view.colorSamplers.setReadout".into(), json!({"index": i, "mode": mode})),
+            (Some(i), None) => (command.into(), json!({"index": i})),
+            (None, _) => (command.into(), json!({})),
+        };
     }
     // The slice the menu opened on, so the policy sees the same target the row runs.
     if slice_tool_menu(menu)
@@ -2354,9 +2365,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     if is_eyedropper(menu) {
         return eyedropper_size(command).is_some() || (matches!(command, EYEDROPPER_COPY_HTML | EYEDROPPER_COPY_HEX) && menu.color.is_some());
     }
-    // Off a sampler every row is greyed. The readout rows wait for per-sampler readout modes.
+    // Off a sampler every row is greyed.
     if sampler_menu(menu) {
-        return command == SAMPLER_DELETE && menu.sampler.is_some() && sampler_current(app, menu);
+        return (command == SAMPLER_DELETE || sampler_mode(command).is_some()) && menu.sampler.is_some() && sampler_current(app, menu);
     }
     // The Magic Wand's size and selection-mode rows set the options bar: always enabled (#11783).
     if is_wand(menu) && (wand_size(command).is_some() || matches!(command, WAND_ADD | WAND_SUBTRACT | WAND_INTERSECT)) {
