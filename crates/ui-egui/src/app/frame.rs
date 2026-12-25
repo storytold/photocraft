@@ -321,7 +321,11 @@ impl PhotocraftApp {
         // Home shows no dock, so no Properties panel either.
         if home || !crate::panel_docking::is_front(self, "properties") {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
-            // The callout points at a panel that shows; it does not wait for the panel to come back (#17451).
+        }
+        // The callout points at a panel that shows: behind another tab, or hidden with the shell's panels (Tab,
+        // Shift+Tab), nothing runs its dismissal, so it does not wait for the panel to come back (#17451).
+        let chrome = craft::ui::shell::chrome_state(&ctx, egui::ViewportId::ROOT);
+        if home || !crate::type_font_preview::panel_shown(self, chrome, "properties") {
             self.properties_callout = false;
         }
         if home || !crate::blend_preview::layers_shown(self) {

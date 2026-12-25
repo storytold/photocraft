@@ -287,11 +287,10 @@ fn a_stroke_type_picked_in_the_bar_dashes_the_layers_stroke_in_one_step() {
     assert_eq!(history(&h), before + 1, "one step");
 }
 
-/// #17451: More properties points at the Properties panel, also when another tab was in front of it, and a press
-/// elsewhere takes the callout away. The whole app, as the docked panels replay while nothing they show changes.
-#[test]
-fn more_properties_points_at_the_panel_until_a_press_elsewhere() {
-    const CALLOUT: &str = "Properties of the layer are shown";
+const MORE_PROPERTIES_CALLOUT: &str = "Properties of the layer are shown";
+
+/// A rectangle shape with another tab (Adjustments) in front of Properties, before More properties is clicked.
+fn more_properties_harness() -> AppHarness {
     let mut h: AppHarness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
@@ -301,34 +300,50 @@ fn more_properties_points_at_the_panel_until_a_press_elsewhere() {
     h.run_steps(6);
     crate::panel_docking::show_panel(h.state_mut(), "adjustments", Some(true)).unwrap();
     h.run_steps(6);
-    assert!(h.query_by_label(CALLOUT).is_none());
+    assert!(h.query_by_label(MORE_PROPERTIES_CALLOUT).is_none());
+    h
+}
+
+/// #17451: More properties points at the Properties panel, also when another tab was in front of it, and a press
+/// elsewhere that runs no command takes the callout away. The whole app, as the docked panels replay while nothing
+/// they show changes.
+#[test]
+fn more_properties_points_at_the_panel_until_a_press_elsewhere() {
+    let mut h = more_properties_harness();
     h.get_by_label("More properties").click();
     h.run_steps(20);
     let panel = crate::panel_docking::probe::group_rect(&h, "properties").expect("the Properties panel shows");
-    let callout = h.query_all_by_label(CALLOUT).next().expect("the callout shows").rect();
+    let callout = h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().expect("the callout shows").rect();
     assert!(callout.max.x <= panel.min.x && panel.y_range().contains(callout.center().y), "beside the panel: {callout:?} vs {panel:?}");
+    // A press inside the panel's corner, away from the callout: it runs no command, so only the press can close it.
+    let elsewhere = panel.max - egui::vec2(6.0, 6.0);
+    h.hover_at(elsewhere);
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: elsewhere, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(30);
+    assert!(h.query_by_label(MORE_PROPERTIES_CALLOUT).is_none(), "a press elsewhere closes it");
+}
+
+/// #17451: a command takes the callout away too.
+#[test]
+fn more_properties_callout_closes_on_a_command() {
+    let mut h = more_properties_harness();
+    h.get_by_label("More properties").click();
+    h.run_steps(20);
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_some(), "the callout shows");
     h.get_by_label("Duplicate layer").click();
     h.run_steps(30);
-    assert!(h.query_by_label(CALLOUT).is_none(), "a press elsewhere closes it");
+    assert!(h.query_by_label(MORE_PROPERTIES_CALLOUT).is_none(), "a command closes it");
 }
 
 /// #17451: the callout does not wait for the Properties panel to come back: a tab in front of it takes the callout
 /// away, and it does not show again when the panel returns.
 #[test]
 fn more_properties_callout_does_not_return_when_the_panel_comes_back() {
-    const CALLOUT: &str = "Properties of the layer are shown";
-    let mut h: AppHarness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
-    });
-    h.state_mut().run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#ff0000"})).unwrap();
-    h.run_steps(6);
-    crate::panel_docking::show_panel(h.state_mut(), "adjustments", Some(true)).unwrap();
-    h.run_steps(6);
+    let mut h = more_properties_harness();
     h.get_by_label("More properties").click();
     h.run_steps(20);
-    assert!(h.query_all_by_label(CALLOUT).next().is_some(), "the callout shows");
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_some(), "the callout shows");
     crate::panel_docking::show_panel(h.state_mut(), "adjustments", Some(true)).unwrap();
     h.run_steps(20);
     assert!(!crate::panel_docking::is_front(h.state(), "properties"), "another tab is in front");
@@ -336,7 +351,25 @@ fn more_properties_callout_does_not_return_when_the_panel_comes_back() {
     crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
     h.run_steps(20);
     assert!(crate::panel_docking::is_front(h.state(), "properties"), "the panel is back");
-    assert!(h.query_all_by_label(CALLOUT).next().is_none(), "the callout does not come back with no click");
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_none(), "the callout does not come back with no click");
+}
+
+/// #17451: Tab hides the panels without a change of the layout, so Properties stays in front in it. The callout ends
+/// all the same and does not show when the panels come back.
+#[test]
+fn more_properties_callout_does_not_return_when_the_panels_are_hidden_and_shown() {
+    let mut h = more_properties_harness();
+    h.get_by_label("More properties").click();
+    h.run_steps(20);
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_some(), "the callout shows");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(20);
+    assert!(h.query_all_by_label("Layers").next().is_none(), "Tab hides the panels");
+    assert!(!h.state().properties_callout, "the flag ends with the panels' hiding");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(20);
+    assert!(h.query_all_by_label("Layers").next().is_some(), "the panels are back");
+    assert!(h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().is_none(), "the callout does not come back with no click");
 }
 
 #[test]
