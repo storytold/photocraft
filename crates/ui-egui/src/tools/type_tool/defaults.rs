@@ -182,12 +182,22 @@ fn finite_style_value(value: &serde_json::Value) -> bool {
 }
 
 pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
+    default_styles_with(app, photocraft_text::try_shared().is_some())
+}
+
+/// [`default_styles`] with the font as the options name it, not looked up in the shared text engine: for a caller that
+/// reads the other properties and must not be what builds the engine.
+pub(super) fn default_styles_font_as_named(app: &PhotocraftApp) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
+    default_styles_with(app, false)
+}
+
+fn default_styles_with(app: &PhotocraftApp, find_font: bool) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
     let (mut c, mut para) = <(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>::default();
     let mut p = default_style_params(app, &app.ui.tool_options);
     // The saved panels can appear on the very first frame. Style parsing resolves the named
     // font through shared(), which waits for the font scan; display the saved names meanwhile,
     // and let fonts_ready/axis_sliders expose the font controls when try_shared is ready.
-    if photocraft_text::try_shared().is_none() {
+    if !find_font {
         c.font_family = app.ui.tool_options.type_font.clone();
         c.font_style = app.ui.tool_options.type_style.clone();
         c.postscript_name = None;
