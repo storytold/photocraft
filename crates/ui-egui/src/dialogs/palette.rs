@@ -35,7 +35,7 @@ const SUGGESTIONS: usize = 4;
 pub(crate) fn entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
     let mut entries: Vec<HelpEntry> = crate::menus::help_entries(app, ctx)
         .into_iter()
-        .map(|entry| shell_command(entry).with_icon(IconSpec::svg(IconId::new("menu"))).with_action(tl!("Open")))
+        .map(|entry| shell_command(entry).with_icon(IconSpec::svg(IconId::new("menu"))).with_action(action("Open")))
         .collect();
     entries.extend(Tool::ALL.iter().map(|&tool| {
         HelpEntry::new(CommandRef::new(crate::tool_shortcuts::id(tool)), tl!(tool.label()))
@@ -43,9 +43,15 @@ pub(crate) fn entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<HelpE
             .with_path([tl!("Tool")])
             .with_home("")
             .with_icon(IconSpec::svg(crate::icons::tool_icon(tool)))
-            .with_action(tl!("Select"))
+            .with_action(action("Select"))
     }));
     entries
+}
+
+/// The word a highlighted row ends in, translated under its own context so that a menu title's
+/// translation ("Select" the menu) is not borrowed for the verb.
+fn action(word: &str) -> &str {
+    crate::i18n::tr_action(crate::i18n::current(), word)
 }
 
 /// A View › Screen Mode entry fires the window shell's own command, as the F key does. The palette fires its pick from
