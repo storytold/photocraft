@@ -159,6 +159,7 @@ pub fn register(install: &mut Install) {
     install.slot::<Option<crate::print_cmds::PrinterSource>>();
     // store
     install.slot::<craft_tracked::Tracked<crate::presets::PresetState>>();
+    install.slot::<crate::presets::gradients::GivenPresets>();
     install.slot::<Option<crate::preset_store::PresetStore>>();
 
     let hooks = &mut install.hooks;

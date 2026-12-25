@@ -193,7 +193,56 @@ fn next_preset_steps_the_active_gradient_layer_only() {
         assert_eq!((past(&s), last_step(&s).as_deref()), (steps + 1, Some("Change gradient preset")));
     }
     assert_eq!(s.presets().gradient, tool);
-    // Undo takes the layer back a preset, and the next step starts from there.
+}
+
+/// #32956: "Foreground to Background" and "Black, White" look the same with the default colours. The step still starts
+/// from the one the layer has, after an undo, a click in the panel, a step on another layer and a colour change.
+#[test]
+fn next_preset_tells_look_alike_presets_apart() {
+    let mut s = session();
+    let next = |s: &mut Session| s.execute("gradient.fill.nextPreset", json!({})).unwrap()["preset"].as_str().unwrap().to_string();
+    let draw = |s: &mut Session| {
+        s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+        active(s)
+    };
+    let order: Vec<String> = s.presets().gradients.iter().flat_map(|g| g.all_items()).map(|g| g.name.clone()).collect();
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    let first = draw(&mut s);
+    for name in &order[1..=twin + 1] {
+        assert_eq!(&next(&mut s), name);
+    }
     s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(s.execute("gradient.fill.nextPreset", json!({})).unwrap()["preset"], json!(order[4]));
+    assert_eq!(next(&mut s), order[twin + 1], "undone to the second twin");
+    for _ in 0..=twin {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(next(&mut s), order[1], "undone to the first twin");
+    click(&mut s, &order[twin]);
+    click(&mut s, &order[0]);
+    assert_eq!(next(&mut s), order[1], "clicked the first twin");
+    click(&mut s, &order[twin]);
+    s.presets_mut().gradient = crate::presets::gradients::GradientPreset::foreground_to_background();
+    draw(&mut s);
+    s.execute("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+    assert_eq!(next(&mut s), order[1], "drawn with other colours than now");
+    s.execute("layer.select", json!({"layer": first.0})).unwrap();
+    assert_eq!(next(&mut s), order[twin + 1], "the first layer still has the second twin");
+}
+
+/// #32956: the last preset and a fully locked layer stay as they are.
+#[test]
+fn next_preset_stops_at_the_last_preset_and_at_a_full_lock() {
+    let mut s = session();
+    let last = s.presets().gradients.iter().flat_map(|g| g.all_items()).last().unwrap().clone();
+    s.presets_mut().gradient = last;
+    let id = LayerId(s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap()["layer"].as_u64().unwrap());
+    let steps = past(&s);
+    s.execute("gradient.fill.nextPreset", json!({})).unwrap();
+    assert_eq!(past(&s), steps, "the last preset");
+    s.presets_mut().gradient = crate::presets::gradients::GradientPreset::foreground_to_background();
+    s.execute("gradient.presets.select", json!({"preset": "Black, White"})).unwrap();
+    s.execute("layer.setProps", json!({"layer": id.0, "locks": {"all": true}})).unwrap();
+    let steps = past(&s);
+    s.execute("gradient.fill.nextPreset", json!({})).unwrap();
+    assert_eq!(past(&s), steps, "a full lock");
 }

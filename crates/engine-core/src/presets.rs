@@ -140,8 +140,6 @@ pub struct PresetState {
     pub gradients: Vec<Group<gradients::GradientPreset>>,
     /// The Gradient tool's current gradient (Gradients panel selection / gradient picker).
     pub gradient: gradients::GradientPreset,
-    /// The preset `gradient.fill.nextPreset` gave a layer last (not saved).
-    pub gradient_step: Option<gradients::PresetStep>,
     pub styles: Vec<Group<styles::StylePreset>>,
     pub shapes: Vec<Group<shapes::ShapePreset>>,
     /// Pattern groups: pattern names per folder (patterns themselves live in the library).
@@ -183,7 +181,6 @@ impl Default for PresetState {
         PresetState {
             gradients: gradients::builtin(),
             gradient: gradients::GradientPreset::foreground_to_background(),
-            gradient_step: None,
             styles: styles::builtin(),
             shapes: shapes::builtin(),
             pattern_groups: patterns::builtin_groups(),
