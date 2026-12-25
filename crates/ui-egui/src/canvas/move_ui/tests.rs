@@ -1812,16 +1812,17 @@ fn the_navigator_version_follows_the_drag_picture() {
     let px = photocraft_raster::scratch::take(1, [1.0, 0.0, 0.0, 1.0]);
     app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").picture =
         Some(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px });
-    let appeared = nav(&app);
-    assert_ne!(appeared, before, "the picture appears");
-    // The canvas hides the layers and the Navigator's call makes the texture, which is in the version.
+    // The panels run before the canvas: until the canvas hides the layers there is nothing to draw, though the texture
+    // is made and the pointer has moved. A version that changed here would stay the same once they are hidden.
     let ctx = egui::Context::default();
-    let _ = super::display_doc(&mut app, 0).expect("the canvas hides the layers");
     let to_box = |p: Point| egui::pos2(p.x as f32 / 20.0, p.y as f32 / 20.0);
-    assert!(super::snapshot_mesh(&mut app, &ctx, 0, to_box).is_some(), "the Navigator draws it");
+    assert!(super::snapshot_mesh(&mut app, &ctx, 0, to_box).is_none(), "the canvas still shows the layers");
     ctx.tex_manager().write().take_delta().clear();
+    assert_eq!(nav(&app), before, "nothing to draw yet");
+    let _ = super::display_doc(&mut app, 0).expect("the canvas hides the layers");
     let textured = nav(&app);
-    assert_ne!(textured, appeared, "its texture");
+    assert_ne!(textured, before, "the layers are hidden: the Navigator runs again");
+    assert!(super::snapshot_mesh(&mut app, &ctx, 0, to_box).is_some(), "and draws the picture");
     assert_eq!(nav(&app), textured, "the same state settles");
     // The offset changes.
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2250.0, y: 120.0, pressure: 1.0 }, m);

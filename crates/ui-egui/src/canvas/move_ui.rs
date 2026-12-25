@@ -504,19 +504,16 @@ pub(crate) fn snapshot_mesh(
 
 /// What a panel that draws the drag's picture ([`snapshot_mesh`], the Navigator) shows of it, for the panel's version:
 /// the textures the picture has and the drag's offset it is drawn at. `None` unless the active document's drag has a
-/// picture that is shown, so a hover, or a drag with no picture, leaves the version as it is. The canvas hides the
-/// layers (`display_doc`) once the render has arrived and the pointer has moved, and not for an ⌥-drag's copy
-/// that is yet to be made.
+/// picture that is shown, so a hover, or a drag with no picture, leaves the version as it is. It is shown once the canvas
+/// hides the layers (`display_doc`), which comes after the panels in a frame: the version must change then, not with the
+/// pointer move before it, or a panel that ran in between would keep a body without the picture.
 pub(crate) fn picture_key(app: &PhotocraftApp) -> Option<(Vec<egui::TextureId>, (i32, i32))> {
     let p = app.move_preview.as_ref()?;
     if !app.session.active().is_some_and(|st| st.doc.id == p.doc) {
         return None;
     }
-    let s = p.snapshot.as_ref().filter(|s| s.picture.is_some())?;
+    let s = p.snapshot.as_ref().filter(|_| p.shown.is_some())?;
     let offset = drag_offset(app)?;
-    if offset == (0, 0) && p.offsets.is_empty() || crate::move_mods::copy_pending(app) {
-        return None;
-    }
     Some((s.textures.iter().map(|(_, t)| t.id()).collect(), offset))
 }
 
@@ -724,7 +721,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         if !ready || offset == (0, 0) && p.offsets.is_empty() {
             return None;
         }
-        if p.shown.is_none() {
+        let hides = p.shown.is_none();
+        if hides {
             let mut hidden = (*doc).clone();
             for id in &p.ids {
                 if let Some(l) = hidden.layer_mut(*id) {
@@ -736,7 +734,13 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             // The key's offset is (0, 0): its damage is where the layers were.
             p.offsets = vec![(0, 0)];
         }
-        return Some((p.shown.clone()?, p.key()));
+        let view = (p.shown.clone()?, p.key());
+        if hides {
+            // The panels ran before the canvas in this frame: one more, so the Navigator draws the
+            // picture ([`picture_key`]) though the pointer may rest now.
+            app.ctx().request_repaint();
+        }
+        return Some(view);
     }
     if offset == (0, 0) && p.offsets.is_empty() {
         return None;
