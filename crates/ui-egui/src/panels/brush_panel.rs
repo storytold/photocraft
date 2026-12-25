@@ -367,4 +367,6 @@ mod brushes_search_group_tests;
 #[cfg(test)]
 mod brushes_view_remembered_tests;
 #[cfg(test)]
+mod last_painting_tool_tests;
+#[cfg(test)]
 mod tests;
