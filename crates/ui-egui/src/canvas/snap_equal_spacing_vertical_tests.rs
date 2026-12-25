@@ -1,8 +1,8 @@
 //! #19830: equal gaps between layers stacked in a column are marked as in a row (#16854), turned: an arrow down each
 //! gap at the mean of the two neighbours' centre x, whatever their widths, labelled with its length. Each neighbouring
 //! pair must overlap in x; gaps must be equal to the pixel. The arrowheads and the pill left of the line are drawn by
-//! craft-libs' smart guides and tested there. Runs of four or more objects and zooms other than 100 % were not
-//! measured: the three-object rule stays.
+//! craft-libs' smart guides and tested there. Every equal gap of a longer run is marked, in a column as in a row
+//! (#28968); longer columns and zooms other than 100 % were not measured.
 
 use craft::behavior::kurbo::Point;
 use craft::ui::canvas_controls::Measure;

@@ -375,3 +375,33 @@ fn a_hidden_layer_past_the_coordinate_limit_refuses_its_groups_copy() {
     assert!(s.execute("layer.copyToDocument", json!({"document": 1, "layers": [group.0], "artboard": "Far"})).is_err());
     assert_eq!(ab(&s).layer_count(), count, "nothing is copied");
 }
+
+/// #27140: `layer.duplicate` into one of several same-named artboards of its own document by id journals that id, since
+/// the name alone would mean the topmost one; a pick of the topmost one, or by name, journals the name.
+#[test]
+fn a_duplicate_into_a_lower_artboard_of_a_shared_name_keeps_its_id_in_the_step() {
+    let (mut s, [..]) = session();
+    s.edit("rename", |doc, _| {
+        for (id, _, _) in doc.artboards().into_iter().map(|(id, n, b)| (id, n.to_string(), b.rect)).collect::<Vec<_>>() {
+            doc.layer_mut(id).ok_or_else(|| crate::EngineError::Other("no board".into()))?.name = "Same".into();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let boards: Vec<LayerId> = ab(&s).artboards().into_iter().map(|(id, ..)| id).collect();
+    let [lower, upper] = boards[..] else { panic!("two boards") };
+    let inside = ab(&s).layers.iter().flat_map(|l| l.children().unwrap_or_default()).last().map(|l| l.id).unwrap();
+    for (params, step) in [
+        (json!({"artboardId": lower.0}), json!({"artboardId": lower.0})),
+        (json!({"artboardId": upper.0}), json!({"artboard": "Same"})),
+        (json!({"artboard": "Same"}), json!({"artboard": "Same"})),
+    ] {
+        s.set_active(1);
+        s.execute("layer.select", json!({"layers": [inside.0]})).unwrap();
+        s.execute("layer.duplicate", params.clone()).unwrap();
+        let (id, recorded) = s.journal.last().unwrap();
+        assert_eq!(id, "layer.duplicate");
+        assert_eq!(recorded.get("artboard"), step.get("artboard"), "{params}");
+        assert_eq!(recorded.get("artboardId"), step.get("artboardId"), "{params}");
+    }
+}
