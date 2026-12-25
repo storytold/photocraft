@@ -1,5 +1,5 @@
 //! File › Export › Save for Web (Legacy), File › Export › Export Preferences, the Quick Export
-//! pipeline that honours them, and File › Generate › Image Assets (Photoshop's Generator).
+//! pipeline that honours them, and File › Automate › Generator Plug-Ins › Image Assets.
 //!
 //! Save for Web optimises the flattened (optionally resized, sRGB-converted) image as GIF,
 //! PNG-8, PNG-24, JPEG or WBMP, per slice, into a folder with an optional HTML table; without an
@@ -46,7 +46,7 @@ fn other(e: impl std::fmt::Display) -> EngineError {
     EngineError::Other(e.to_string())
 }
 
-/// After a save: regenerate the document's image assets when Generate › Image Assets is on.
+/// After a save: regenerate the document's image assets when Generator Plug-Ins › Image Assets is on.
 pub fn on_saved(s: &Session, index: usize) -> Option<Value> {
     let d = s.documents().get(index)?;
     if !s.file_menu.image_assets.contains(&d.doc.id) || !s.prefs().plug_ins.generator_enabled || cfg!(target_arch = "wasm32") {
@@ -76,7 +76,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }
     }
 
-    /// Generate ▸ Image Assets needs Preferences ▸ Plug-ins ▸ Enable Generator, as in
+    /// Generator Plug-Ins ▸ Image Assets needs Preferences ▸ Plug-ins ▸ Enable Generator, as in
     /// Photoshop (where "Enable Generator" is unchecked until turned on).
     fn generator_enabled(s: &Session) -> std::result::Result<(), String> {
         has_doc(s)?;
@@ -117,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "file.generate.imageAssets",
             "Image Assets",
-            &["File", "Generate"],
+            &["File", "Automate", "Generator Plug-Ins"],
             None,
             r##"{"on":bool? (default: toggle),"dir":folder? (default <document>-assets next to the file)} → {enabled, files, errors}; layers named like "foo.png", "200% foo@2x.png", "48x48 icons/a.png8", "photo.jpg80%" are exported, now and after each save"##,
             generator_enabled,
