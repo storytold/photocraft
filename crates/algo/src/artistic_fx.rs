@@ -436,9 +436,10 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
-        F::FilmGrain | F::DiffuseGlow | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
+        F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
+        F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
         F::PaintDaubs => kuwahara_reach(daubs_radius(e)) + gs(1.5) + 1,
         F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
         F::PlasticWrap => gs(plastic_sigma(e)) + 2,
@@ -956,6 +957,23 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+/// Blur of the tones whose glow spreads, in pixels. Finer patterns glow as their average.
+const GLOW_SOFTNESS: f32 = 4.2;
+
+/// Blur of the glow that spreads out of light areas, in pixels.
+fn glow_spread(amount: f32) -> f32 {
+    (0.8 * amount).max(0.3)
+}
+
+/// Diffuse Glow's share of the background colour in an area of one tone, the average of the three channels. The numbers fit
+/// the measurements in #28598: at the defaults the glow starts at 91 of 255 and is full at 182. A higher Clear Amount moves
+/// both up. Up to Glow Amount 10 the whole glow gets stronger, above it darker tones glow too.
+fn glow_share(tone: f32, amount: f32, clear: f32) -> f32 {
+    let (amount, below) = (amount / 10.0, 1.0 - clear / 20.0);
+    let (full, width) = (0.758 * (1.0 - below * below), 0.256 + 0.394 * below);
+    clamp01((tone * amount.max(1.0).powf(1.46) - full) / width + 1.0) * amount.min(1.0)
+}
+
 /// Ocean Ripple's noise amplitude and its drift, in pixels per axis. Both grow much faster than
 /// Ripple Magnitude: low values only bend the picture, high values tear it apart.
 fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
@@ -969,16 +987,21 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
     let bg = rgb(e.background);
     match e.filter {
         F::DiffuseGlow => {
-            let (gr, ga, ca) = (g("graininess") / 10.0, g("glowAmount") / 20.0, g("clearAmount") / 20.0);
-            let thr = 0.2 + ca * 0.7;
+            let (amount, clear) = (g("glowAmount"), g("clearAmount"));
+            let tone: Vec<f32> = win.c.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
+            // The glow around light areas (#28660).
+            let mut spread = tone.clone();
+            blur1(&mut spread, w, h, GLOW_SOFTNESS);
+            for v in &mut spread {
+                *v = glow_share(*v, amount, clear);
+            }
+            blur1(&mut spread, w, h, glow_spread(amount));
+            // The grain is even noise on the share, one pixel fine (#28679).
+            let grain = g("graininess") / 40.0;
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = lum(&win.c[i]);
-                let mut m = smoothstep(thr - 0.3, thr + 0.1, l) * ga * 1.4;
-                if hash01(x, y, 0, 101) < gr * 0.3 * (m + 0.15) {
-                    m += 0.5;
-                }
-                win.c[i] = mix(win.c[i], bg, clamp01(m));
+                let share = glow_share(tone[i], amount, clear).max(spread[i]);
+                win.c[i] = mix(win.c[i], bg, clamp01(share + (hash01(x, y, 0, 101) * 2.0 - 1.0) * grain));
             }
         }
         F::Glass => {

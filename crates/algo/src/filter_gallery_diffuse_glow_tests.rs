@@ -1,0 +1,143 @@
+//! Diffuse Glow against the measurements in #28598 (strength), #28660 (spread) and #28679 (grain).
+
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+
+use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
+
+const SIDE: i32 = 256;
+const BOUNDS: Rect = Rect::new(0, 0, SIDE, SIDE);
+const WHITE: [f32; 4] = [1.0; 4];
+/// Graininess, Glow Amount and Clear Amount, first without grain.
+const SMOOTH: [f32; 3] = [0.0, 10.0, 15.0];
+const DEFAULTS: [f32; 3] = [6.0, 10.0, 15.0];
+
+fn gray(tone: u8) -> [u8; 3] {
+    [tone; 3]
+}
+
+/// A picture with an alpha of 0.6, after Diffuse Glow, in values from 0 to 255.
+fn glow(color: impl Fn(i32, i32) -> [u8; 3], settings: [f32; 3], background: [f32; 4], tile: i32) -> Vec<[f32; 4]> {
+    let mut s = Surface::new(photocraft_color::PixelFormat::RGBA8);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let [r, g, b] = color(x, y).map(|v| f32::from(v) / 255.0);
+            s.write_pixel(x, y, &[r, g, b, 0.6]);
+        }
+    }
+    let mut e = GalleryEffect::new(GalleryFilter::DiffuseGlow);
+    for (key, value) in ["graininess", "glowAmount", "clearAmount"].into_iter().zip(settings) {
+        e.set(key, value);
+    }
+    e.background = background;
+    let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, BOUNDS, BOUNDS, None, tile, Some(BOUNDS)).read_region(BOUNDS);
+    let out: Vec<_> = out.as_chunks::<4>().0.iter().map(|p| p.map(|v| (v * 255.0).round())).collect();
+    assert!(out.iter().all(|p| p[3] == 153.0), "the transparency stays");
+    out
+}
+
+/// The average colour of the pixels for which `take` holds.
+fn average(pixels: &[[f32; 4]], take: impl Fn(i32, i32) -> bool) -> [f32; 3] {
+    let taken: Vec<_> = (0..).zip(pixels).filter(|(i, _)| take(i % SIDE, i / SIDE)).map(|(_, p)| p).collect();
+    std::array::from_fn(|c| taken.iter().map(|p| p[c]).sum::<f32>() / taken.len() as f32)
+}
+
+fn flat(color: [u8; 3], settings: [f32; 3], background: [f32; 4]) -> [f32; 3] {
+    average(&glow(|_, _| color, settings, background, 256), |_, _| true)
+}
+
+fn near(got: f32, want: f32, by: f32, what: &str) {
+    assert!((got - want).abs() <= by, "{what}: {got}, not {want}");
+}
+
+#[test]
+fn tones_glow_as_measured() {
+    for (tone, want) in [(0, 0.0), (64, 64.0), (80, 80.0), (96, 107.0), (112, 145.0), (128, 179.0), (144, 208.0), (160, 232.0), (176, 249.0), (192, 255.0)] {
+        near(flat(gray(tone), SMOOTH, WHITE)[0], want, 4.0, &format!("{tone}"));
+    }
+    let grain = DEFAULTS[0];
+    for (amount, clear, rows) in [
+        (0.0, 15.0, [(0, 9.0), (64, 71.0), (128, 133.0), (160, 164.0), (192, 195.0)]),
+        (20.0, 15.0, [(0, 9.0), (64, 240.0), (128, 248.0), (160, 251.0), (192, 253.0)]),
+        (10.0, 0.0, [(0, 245.0), (64, 249.0), (128, 251.0), (160, 252.0), (192, 253.0)]),
+        (10.0, 20.0, [(0, 10.0), (64, 71.0), (128, 133.0), (160, 209.0), (192, 252.0)]),
+    ] {
+        for (tone, want) in rows {
+            near(flat(gray(tone), [grain, amount, clear], WHITE)[0], want, 8.0, &format!("Glow Amount {amount}, Clear Amount {clear}, {tone}"));
+        }
+    }
+}
+
+#[test]
+fn colours_glow_by_the_average_of_their_channels() {
+    let [red, green] = [[200, 50, 50], [50, 200, 50]].map(|color| flat(color, SMOOTH, WHITE));
+    assert!(red[0] == green[1] && red[1] == green[0] && red[2] == green[2], "{red:?} {green:?}");
+    assert!(red[1] > 60.0 && red[1] < 80.0, "{red:?}");
+    for (background, want) in [([1.0, 0.0, 0.0, 1.0], [255.0, 9.0, 9.0]), ([0.0, 0.0, 0.0, 1.0], [9.0; 3]), ([0.5, 0.5, 0.5, 1.0], [133.0; 3])] {
+        let white = flat(gray(255), DEFAULTS, background);
+        assert!(white.iter().zip(want).all(|(g, w)| (g - w).abs() <= 3.0), "white on {background:?}: {white:?}");
+    }
+}
+
+/// The picture the issues measured: a ramp, four patches, black beside white with a gray square on the border, and a checker.
+fn picture(x: i32, y: i32) -> [u8; 3] {
+    match y / 64 {
+        0 => gray(x as u8),
+        1 => [[200, 50, 50], [50, 200, 50], [50, 50, 200], [255, 128, 0]][(x / 64) as usize],
+        2 if (112..144).contains(&x) && (144..176).contains(&y) => gray(128),
+        2 => gray(if x < 128 { 0 } else { 255 }),
+        _ => gray(if (x / 8 + y / 8) % 2 == 0 { 0 } else { 255 }),
+    }
+}
+
+#[test]
+fn the_glow_spreads_into_dark_neighbours() {
+    // The black beside the white, above and below the gray square.
+    let column = |pixels: &[[f32; 4]], distance: i32| average(pixels, |x, y| x == 128 - distance && (132..188).contains(&y) && !(142..178).contains(&y));
+    let pixels = glow(picture, SMOOTH, WHITE, 256);
+    for (distance, want) in [(1, 106.0), (4, 76.0), (8, 42.0)] {
+        near(column(&pixels, distance)[0], want, 5.0, &format!("{distance} px"));
+    }
+    for (patch, want) in (0..).zip([[204.0, 66.0, 66.0], [67.0, 205.0, 67.0], [84.0, 84.0, 209.0], [255.0, 186.0, 117.0]]) {
+        let got = average(&pixels, |x, y| x / 64 == patch && (8..56).contains(&(x % 64)) && (72..120).contains(&y));
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 7.0), "patch {patch}: {got:?}, not {want:?}");
+    }
+    let far = |amount: f32| column(&glow(picture, [0.0, amount, 15.0], WHITE, 256), 24)[0];
+    let steps = [0.0, 5.0, 10.0, 15.0, 20.0].map(far);
+    assert!(steps[0] == 0.0 && steps.is_sorted() && steps[4] > steps[2] + 40.0, "24 px away: {steps:?}");
+    let red = column(&glow(picture, SMOOTH, [1.0, 0.0, 0.0, 1.0], 256), 2);
+    assert!(red[0] > 60.0 && red[1] == 0.0 && red[2] == 0.0, "{red:?}");
+}
+
+#[test]
+fn a_fine_pattern_glows_as_its_average() {
+    for (clear, want) in [(15.0, 178.0), (20.0, 139.0)] {
+        let pixels = glow(picture, [DEFAULTS[0], DEFAULTS[1], clear], WHITE, 256);
+        near(average(&pixels, |x, y| (8..248).contains(&x) && (200..248).contains(&y))[0], want, 6.0, &format!("Clear Amount {clear}"));
+    }
+}
+
+#[test]
+fn the_result_does_not_depend_on_the_tiles() {
+    let whole = glow(picture, [6.0, 20.0, 15.0], WHITE, 256);
+    let tiled = glow(picture, [6.0, 20.0, 15.0], WHITE, 48);
+    assert!(whole.iter().zip(&tiled).all(|(a, b)| (a[0] - b[0]).abs() <= 1.0));
+}
+
+#[test]
+fn the_grain_is_even_noise_around_the_glow() {
+    for (graininess, mean, brightest) in [(6.0, 9.0, 38.0), (10.0, 15.0, 63.0)] {
+        let pixels = glow(|_, _| gray(0), [graininess, 0.0, 15.0], WHITE, 256);
+        let lighter = pixels.iter().filter(|p| p[0] > 0.0).count() as f32 / pixels.len() as f32;
+        assert!((0.42..0.53).contains(&lighter), "Graininess {graininess}: {lighter} of the pixels");
+        near(average(&pixels, |_, _| true)[0], mean, 2.0, &format!("Graininess {graininess}"));
+        near(pixels.iter().fold(0.0, |max: f32, p| max.max(p[0])), brightest, 2.0, "the brightest pixel");
+        assert!(pixels.iter().all(|p| p[0] == p[1] && p[1] == p[2]), "gray stays gray");
+    }
+    // Where there is glow it goes both ways, and the average stays.
+    let smooth = flat(gray(128), SMOOTH, WHITE)[0];
+    let pixels = glow(|_, _| gray(128), DEFAULTS, WHITE, 256);
+    let weaker = pixels.iter().filter(|p| p[0] < smooth).count() as f32 / pixels.len() as f32;
+    assert!((0.4..0.6).contains(&weaker), "{weaker}");
+    near(average(&pixels, |_, _| true)[0], smooth, 1.0, "the average");
+}
