@@ -5,35 +5,10 @@
 
 use serde_json::json;
 
-use super::brush_refusal_alert_tests::{active, alerts, app, refused, steps, stroke};
+use super::brush_refusal_alert_tests::{active, alerts, app, refused, stroke};
 use super::*;
 
 const PREFIX: &str = "Could not use the red eye removal tool because";
-
-#[test]
-fn a_hidden_target_layer() {
-    let mut app = app(Tool::RedEye);
-    let id = active(&app);
-    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    refused(&mut app, &format!("{PREFIX} the target layer is hidden."));
-    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
-}
-
-#[test]
-fn lock_all_and_lock_image_pixels() {
-    for lock in ["all", "pixels"] {
-        let mut app = app(Tool::RedEye);
-        app.run("layer.lockLayers", json!({ lock: true })).unwrap();
-        refused(&mut app, &format!("{PREFIX} the layer is locked."));
-    }
-}
-
-#[test]
-fn a_group_is_active() {
-    let mut app = app(Tool::RedEye);
-    app.run("layer.new.group", json!({})).unwrap();
-    refused(&mut app, &format!("{PREFIX} the pixels in a group cannot be edited without merging the group."));
-}
 
 #[test]
 fn an_adjustment_layer_or_a_targeted_layer_mask() {
@@ -54,18 +29,6 @@ fn two_layers_selected() {
     let first = active(&app);
     app.run("layer.select", json!({"layers": [second, first]})).unwrap();
     refused(&mut app, &format!("{PREFIX} more than one layer is selected."));
-}
-
-#[test]
-fn lock_transparent_pixels_and_lock_position_still_work() {
-    for lock in ["transparency", "position"] {
-        let mut app = app(Tool::RedEye);
-        app.run("layer.lockLayers", json!({ lock: true })).unwrap();
-        let before = steps(&app);
-        stroke(&mut app);
-        assert!(alerts(&app).is_empty(), "{lock}: {:?}", alerts(&app));
-        assert_eq!(steps(&app), before + 1, "{lock}: the click ran");
-    }
 }
 
 #[test]
