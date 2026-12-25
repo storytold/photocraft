@@ -2,8 +2,7 @@
 
 use super::*;
 
-#[test]
-fn foreground_cache_can_be_disabled_and_rebuilt_without_disabling_the_prefix() {
+pub(super) fn foreground_cache_can_be_disabled_and_rebuilt_without_disabling_the_prefix() {
     let Some(mut g) = gpu() else { return };
     let mut doc = affine_stack(SampleType::U8, 12);
     let mid = 4;
