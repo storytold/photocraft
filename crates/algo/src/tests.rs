@@ -571,14 +571,16 @@ fn minimum_maximum_treat_cmyk_as_ink() {
                 let want = if (19..=21).contains(&x) { 1.0 } else { 0.0 };
                 assert!((mn.pixel(x, 15)[0] - want).abs() < 1e-6, "{depth:?} {preserve:?} Minimum C at x {x}: {:?}", mn.pixel(x, 15));
             }
-            assert!(mn.pixel(6, 5)[4].abs() < 1e-6, "{depth:?} {preserve:?} Minimum shrinks alpha");
+            // The soft disc covers 97 % of the pixel beside its centre.
+            assert!(mn.pixel(6, 5)[4] < 0.05, "{depth:?} {preserve:?} Minimum shrinks alpha");
         }
     }
 }
 
 #[test]
 fn maximum_roundness_grows_a_point_into_a_disc() {
-    // One white pixel on black: Maximum spreads it over the structuring element itself.
+    // One white pixel on black: Maximum spreads it over the structuring element itself. The disc has whole pixels in 32 bits;
+    // `maximum_roundness_tests` has the soft one of the other depths.
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let mut s = flat(depth, R, [0.0, 0.0, 0.0, 1.0]);
         s.write_pixel(20, 15, &[1.0, 1.0, 1.0, 1.0]);
@@ -590,7 +592,7 @@ fn maximum_roundness_grows_a_point_into_a_disc() {
                 for x in R.x0..R.x1 {
                     let (dx, dy) = (x - 20, y - 15);
                     let in_disc = dx * dx + dy * dy <= ri * ri + ri;
-                    assert_eq!(round.pixel(x, y)[0] > 0.5, in_disc, "{depth:?} r {radius} at {dx},{dy}");
+                    assert!(depth != SampleType::F32 || (round.pixel(x, y)[0] > 0.5) == in_disc, "r {radius} at {dx},{dy}");
                     assert_eq!(square.pixel(x, y)[0] > 0.5, dx.abs() <= rs && dy.abs() <= rs, "{depth:?} r {radius} at {dx},{dy}");
                 }
             }
@@ -604,7 +606,7 @@ fn maximum_roundness_grows_a_point_into_a_disc() {
 fn minimum_roundness_disc_rows_match_reference() {
     let mut s = flat(SampleType::U8, R, [1.0, 1.0, 1.0, 1.0]);
     s.write_pixel(20, 15, &[0.0, 0.0, 0.0, 1.0]);
-    for (radius, rows) in [(1.0f32, &[1, 1][..]), (2.0, &[2, 2, 1]), (3.0, &[3, 3, 2, 1]), (5.0, &[5, 5, 5, 4, 3, 2]), (5.9, &[5, 5, 5, 4, 3, 2])] {
+    for (radius, rows) in [(1.0f32, &[1, 1][..]), (2.0, &[2, 2, 1]), (3.0, &[3, 3, 2, 1]), (5.0, &[5, 5, 5, 4, 3, 2])] {
         let got = run(&s, &FilterParams::Minimum { radius, preserve: Preserve::Roundness });
         let half_width = |dy: i32| (0..20).take_while(|dx| got.pixel(20 + dx, 15 + dy)[0] < 0.5).last();
         for dy in 0..=rows.len() as i32 {
@@ -617,13 +619,14 @@ fn minimum_roundness_disc_rows_match_reference() {
 
 #[test]
 fn minimum_maximum_roundness_match_brute_force() {
-    // Exhaustive disc search on a textured image, both operators, a few radii (incl. fractional).
+    // Exhaustive search on a textured 32-bit image, both operators, a few radii (incl. fractional): Maximum in the disc of
+    // whole pixels, Minimum in the square of the rounded radius (#30890).
     let s = pattern(SampleType::F32, R);
     let img = s.read_region(R);
     let at = |x: i32, y: i32, c: usize| -> Option<f32> { R.contains(x, y).then(|| img[((y * 40 + x) * 4) as usize + c]) };
     for radius in [1.0f32, 1.5, 2.9, 4.0] {
-        let ri = radius.floor() as i32;
         for max in [false, true] {
+            let ri = if max { radius.floor() } else { radius.round() } as i32;
             let p = if max {
                 FilterParams::Maximum { radius, preserve: Preserve::Roundness }
             } else {
@@ -636,7 +639,7 @@ fn minimum_maximum_roundness_match_brute_force() {
                         let mut want = if max { f32::MIN } else { f32::MAX };
                         for dy in -ri..=ri {
                             for dx in -ri..=ri {
-                                if dx * dx + dy * dy <= ri * ri + ri
+                                if (!max || dx * dx + dy * dy <= ri * ri + ri)
                                     && let Some(v) = at(x + dx, y + dy, c)
                                 {
                                     want = if max { want.max(v) } else { want.min(v) };

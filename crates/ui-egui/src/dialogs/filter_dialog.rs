@@ -258,11 +258,12 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         _ => k,
     });
     // Minimum and Maximum measure the radius in whole pixels (Squareness rounds it, Roundness
-    // floors it, and 0 is the identity), so at k = 4 a typed 1.5 px became 0.375 = 0 proxy px and
+    // floors it in 32 bits, and 0 is the identity), so at k = 4 a typed 1.5 px became 0.375 = 0 proxy px and
     // the preview showed the untouched document while OK applied a real effect (#10474). Keep at
     // least one proxy pixel of radius, and the largest k whose whole-pixel proxy radius, scaled
     // back, is within 1 px of the one OK applies: Squareness at 6 px and k = 4 rounds 1.5 to 2 proxy
-    // px (8 px), and Roundness's disc reaches floor(1.5) = 1 proxy px along an axis (4 px).
+    // px (8 px), and Roundness's disc reaches floor(1.5) = 1 proxy px along an axis (4 px). In 8 and 16 bits its disc
+    // keeps the fraction (#30770), and its rim is within half a proxy pixel then.
     // A large radius still previews on a proxy: at full size Roundness costs O(radius) per pixel.
     if matches!(command, "filter.other.minimum" | "filter.other.maximum") {
         let Some(r) = params.get("radius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };

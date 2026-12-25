@@ -537,8 +537,8 @@ mod tests {
                 for q in [0., 100.] {
                     let p = params(radius, shape, q, q);
                     let native_radius = if shape == Neighborhood::Disc { (f32::from(radius).powi(2) + f32::from(radius)).sqrt() } else { f32::from(radius) };
-                    let preserve = if shape == Neighborhood::Disc { crate::Preserve::Roundness } else { crate::Preserve::Squareness };
-                    let native = crate::other::min_max_preserve(&src, out, native_radius, q == 100., preserve);
+                    let reach = if shape == Neighborhood::Disc { crate::other::Reach::WholeDisc } else { crate::other::Reach::Square };
+                    let native = crate::other::min_max_preserve(&src, out, native_radius, q == 100., reach);
                     assert_eq!(apply_with(&s, &p, out, r, None, &Interrupt::NONE).unwrap().read_region(out), native);
                 }
             }
