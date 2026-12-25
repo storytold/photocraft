@@ -6,6 +6,7 @@ use photocraft_doc::LayerId;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::control::{ControlRequest, handle};
 use crate::shortcut_dispatch::tests::{app_harness, tap};
 use crate::shortcut_dispatch::{set_dry_run, take_log};
 
@@ -35,6 +36,10 @@ fn ctrl_shift_backspace_and_delete_change_nothing_while_text_is_edited() {
         for key in [Key::Backspace, Key::Delete] {
             tap(&mut h, key, CTRL_SHIFT);
             assert!(state(h.state()) == before, "{key:?} at {anchor}..{caret}");
+            let (request, _) = ControlRequest::new("ui.key", json!({"key": key.name(), "command": true, "shift": true}));
+            handle(h.state_mut(), &ctx, &request);
+            h.run_steps(3);
+            assert!(state(h.state()) == before, "ui.key {key:?} at {anchor}..{caret}");
         }
         // The Delete chord as egui-winit reports it on Windows. A Cut with Shift held would run Ctrl+Shift+X's command.
         if cfg!(target_os = "windows") {
