@@ -47,6 +47,19 @@ fn one_stroke_is_one_step_named_remove_tool_in_every_mode_and_depth() {
     }
 }
 
+/// #32973: an Indexed Color image is refused with the reason; its pixels and History stay.
+#[test]
+fn an_indexed_color_image_is_refused_unchanged() {
+    let mut s = square_session(8, "rgb");
+    s.execute("image.mode.indexedColor", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, photocraft_color::ColorMode::Indexed);
+    let square = |s: &Session| s.active().unwrap().doc.layers[0].surface().unwrap().pixel(46, 30);
+    let (steps, before) = (past(&s), square(&s));
+    let err = s.execute("paint.remove", json!({"points": STROKE, "size": 16})).unwrap_err().to_string();
+    assert!(err.contains("Indexed Color"), "{err}");
+    assert_eq!((past(&s), square(&s)), (steps, before));
+}
+
 #[test]
 fn waiting_strokes_applied_together_are_one_step_named_remove_tool() {
     let mut s = square_session(8, "rgb");

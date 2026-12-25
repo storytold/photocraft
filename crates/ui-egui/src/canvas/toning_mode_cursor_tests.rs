@@ -36,5 +36,9 @@ fn toning_tools_show_not_allowed_only_in_indexed_and_bitmap() {
             }
             assert_ne!(hover(&mut h, 100.0, 150.0, Modifiers::COMMAND), CursorIcon::NotAllowed, "{tool:?} in {mode}: Ctrl is the Move tool");
         }
+        // The Remove tool refuses Indexed Color (#32973); Bitmap was not measured and keeps the brush cursor.
+        h.state_mut().ui.tool = Tool::Remove;
+        let shown = hover(&mut h, 100.0, 150.0, Modifiers::NONE);
+        assert_eq!(shown == CursorIcon::NotAllowed, mode == "indexedColor", "Remove in {mode}");
     }
 }
