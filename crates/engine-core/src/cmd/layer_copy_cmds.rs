@@ -800,6 +800,10 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let mut layer = Layer::new(src_layer.name.clone(), LayerContent::Raster(parts.selected_pixels().clone()));
             layer.opacity = src_layer.opacity;
+            // It has the name of its layer, typed or not, as a duplicate has.
+            if matches!(src_layer.content, LayerContent::Raster(_)) {
+                layer.psd_blocks.extend(src_layer.psd_blocks.iter().filter(|(key, _)| key == b"lnsr").cloned());
+            }
             if let Some(f) = floating.as_ref().filter(|f| f.layer == *id) {
                 crate::commands::translate_layer(&sdoc, &mut layer, f.offset.0, f.offset.1);
             }

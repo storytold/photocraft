@@ -98,6 +98,27 @@ fn copies_keep_the_state_of_their_layer() {
     }
 }
 
+/// A drag of the selected pixels to another document makes a layer with the name of the first.
+#[test]
+fn a_copy_of_selected_pixels_keeps_the_state_of_its_layer() {
+    for typed in [false, true] {
+        let mut s = session();
+        s.execute("layer.new.layer", if typed { json!({"name": "Sky"}) } else { json!({}) }).unwrap();
+        let layer = active(&s);
+        s.edit("paint", |doc, _| {
+            doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+        s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
+        s.execute("document.activate", json!({"index": 0})).unwrap();
+        s.execute("layer.copyToDocument", json!({"document": 1, "selectionOnly": true})).unwrap();
+        let copy = s.documents()[1].doc.layers.last().unwrap();
+        assert_eq!((copy.name.as_str(), source(copy)), if typed { ("Sky", None) } else { ("Layer 1", Some(b"layr".as_slice())) });
+    }
+}
+
 #[test]
 fn the_state_is_in_both_file_formats() {
     let mut s = session();
