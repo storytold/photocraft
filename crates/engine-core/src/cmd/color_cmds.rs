@@ -1528,10 +1528,9 @@ fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
 /// (default relative), `bpc` (default true).
 pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    if doc.mode == ColorMode::Multichannel && mode != ColorMode::Multichannel {
-        return crate::multichannel_cmds::convert_from(s, mode, p);
-    }
     // Grayscale, CMYK and Lab flatten first when asked, as the menu's Flatten answer does (#23482, #28453).
+    // The choice is validated before any route, so a malformed value is refused from a
+    // Multichannel source too.
     let flatten_command = match mode {
         ColorMode::Grayscale => Some("image.mode.grayscale"),
         ColorMode::Cmyk => Some("image.mode.cmyk"),
@@ -1542,6 +1541,9 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         Some(command) if crate::image_cmds::mode_change_flatten(p, command)? => Some(command),
         _ => None,
     };
+    if doc.mode == ColorMode::Multichannel && mode != ColorMode::Multichannel {
+        return crate::multichannel_cmds::convert_from(s, mode, p);
+    }
     if doc.mode == mode && p.get("profile").is_none() {
         // A document already in the mode still flattens when the step asks for it; without
         // Flatten the same-mode step stays a no-op (#23494).
