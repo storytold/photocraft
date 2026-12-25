@@ -46,7 +46,11 @@ fn straight_sides_need_an_anchor_at_each_corner_and_hardly_more() {
     let triangle = vec![(100.0, 60.0), (300.0, 60.0), (200.0, 240.0)];
     let diamond = vec![(200.0, 50.0), (300.0, 150.0), (200.0, 250.0), (100.0, 150.0)];
     let hexagon: Vec<P> = (0..6).map(|i| (200.0 + 90.0 * (TAU * f64::from(i) / 6.0).cos(), 150.0 + 90.0 * (TAU * f64::from(i) / 6.0).sin())).collect();
-    for (name, shape, most) in [("triangle", triangle, 5), ("diamond", diamond, 5), ("star", star(), 12), ("hexagon", hexagon, 8)] {
+    // Teeth narrower than the stretch a corner is looked for over.
+    let mut comb = vec![(150.0, 140.0), (100.0, 140.0)];
+    comb.extend((0..5).flat_map(|i| [(0.0, 100.0), (0.0, 50.0), (4.0, 50.0), (4.0, 100.0)].map(|p| (100.0 + 10.0 * f64::from(i) + p.0, p.1))).skip(1));
+    comb.push((150.0, 100.0));
+    for (name, shape, most) in [("triangle", triangle, 5), ("diamond", diamond, 5), ("star", star(), 12), ("hexagon", hexagon, 8), ("comb", comb, 24)] {
         for soft in [true, false] {
             let path = trace_outline(&mask(&polygon(&shape), soft), RECT, 0.0, 2.0);
             let got = anchors(&path);
@@ -60,10 +64,13 @@ fn straight_sides_need_an_anchor_at_each_corner_and_hardly_more() {
             }
         }
     }
-    let rect = trace_outline(&mask(&shapes::rect(40.0, 30.0, 101.0, 57.0), true), RECT, 0.0, 2.0);
-    let mut got = anchors(&rect);
-    got.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert_eq!(got, [(40.0, 30.0), (40.0, 87.0), (141.0, 30.0), (141.0, 87.0)]);
+    // The second is so thin that no search tells its corners apart.
+    for h in [57.0, 2.0] {
+        let rect = trace_outline(&mask(&shapes::rect(40.0, 30.0, 101.0, h), true), RECT, 0.0, 2.0);
+        let mut got = anchors(&rect);
+        got.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(got, [(40.0, 30.0), (40.0, 30.0 + h), (141.0, 30.0), (141.0, 30.0 + h)]);
+    }
 }
 
 #[test]
@@ -75,6 +82,19 @@ fn a_circle_gets_the_same_few_anchors_with_soft_edges_and_without() {
         assert!((len(sub(p, (200.0, 150.0))) - 100.0).abs() <= 2.0, "{p:?}");
     }
     assert!(soft.subpaths[0].knots.iter().all(|k| k.smooth), "a round outline has no corners");
+}
+
+/// The turns of a decagon are too blunt for corners. Making the one where the outline starts smooth must not bulge it.
+#[test]
+fn blunt_corners_stay_near_the_outline() {
+    let decagon: Vec<P> = (0..10).map(|i| TAU * f64::from(i) / 10.0 - TAU / 4.0).map(|a| (200.0 + 100.0 * a.cos(), 150.0 + 100.0 * a.sin())).collect();
+    for soft in [true, false] {
+        let path = trace_outline(&mask(&polygon(&decagon), soft), RECT, 0.0, 2.0);
+        for p in along(&path) {
+            let off = decagon.iter().zip(decagon.iter().cycle().skip(1)).map(|(a, b)| segment_distance(p, *a, *b)).fold(f64::MAX, f64::min);
+            assert!(off <= 2.0, "soft {soft}: {p:?} is {off} px from the outline: {:?}", anchors(&path));
+        }
+    }
 }
 
 #[test]

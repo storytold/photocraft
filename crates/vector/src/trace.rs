@@ -38,8 +38,9 @@ pub fn trace_mask(values: &[f32], rect: Rect, outside: f32, tolerance: f64) -> P
     Path::new(subpaths)
 }
 
-/// Traces `values` as [`trace_mask`] does, for a work path (#29302): every anchor is on a whole pixel, a side that is
-/// straight to within the tolerance is a line, and the pixel steps of a hard-edged outline are no corners.
+/// Traces `values` as [`trace_mask`] does, for a work path (#29302): every anchor is on a whole pixel, a side between
+/// two corners that is straight to within half the tolerance (at least 0.75 px) is a line, and the pixel steps of a
+/// hard-edged outline are no corners where a wider search for them serves (from a tolerance of about 1 px).
 pub fn trace_outline(values: &[f32], rect: Rect, outside: f32, tolerance: f64) -> Path {
     let tol = if tolerance.is_finite() { tolerance.clamp(0.1, 100.0) } else { 2.0 };
     let loops = contours(values, rect, outside);
@@ -373,13 +374,36 @@ fn fit_closed(lp: &[P], tol: f64, window: f64) -> Subpath {
     Subpath { closed: true, knots, op: PathOp::Combine }
 }
 
-/// The closed loop `lp` of [`contours`] as few whole-pixel anchors as `tol` allows.
+/// The closed loop `lp` of [`contours`] as few whole-pixel anchors as `tol` allows. A wide search for corners sees past
+/// the pixel steps of a hard edge but misses the corners of a part narrower than itself, so narrower ones are tried
+/// too, and the fit with the fewest anchors is taken.
 fn fit_outline(lp: &[P], tol: f64) -> Subpath {
     let n = lp.len();
     // The corners of the pixels along the loop: each step of the loop goes around one of them.
     let grid: Vec<P> = (0..n).map(|i| mul(add(lp[i], lp[(i + 1) % n]), 0.5)).map(|m| ((m.0 + 0.5).floor(), (m.1 + 0.5).floor())).collect();
     let round: f64 = (0..n).map(|i| len(sub(lp[(i + 1) % n], lp[i]))).sum();
-    let window = (2.0 * tol).min(round / 8.0).max(MASK_WINDOW);
+    let mut window = (2.0 * tol).min(round / 8.0).max(MASK_WINDOW);
+    let mut best: Option<Subpath> = None;
+    loop {
+        if let Some(fit) = fit_outline_window(lp, &grid, tol, window)
+            && best.as_ref().is_none_or(|b| fit.knots.len() < b.knots.len())
+        {
+            best = Some(fit);
+        }
+        if window <= MASK_WINDOW {
+            // A shape thinner than the tolerance can lose its area in every fit, and a thin bar its corners: the
+            // pixels' own outline stands in, also where it needs fewer anchors.
+            let pixels = pixel_polygon(&grid);
+            return best.filter(|b| b.knots.len() <= pixels.knots.len()).unwrap_or(pixels);
+        }
+        window = (window * 0.5).max(MASK_WINDOW);
+    }
+}
+
+/// [`fit_outline`] with the corners seen over `window` px; `None` when the fit changes the area by more than a quarter. `grid` has
+/// the pixel corner each step of `lp` goes around.
+fn fit_outline_window(lp: &[P], grid: &[P], tol: f64, window: f64) -> Option<Subpath> {
+    let n = lp.len();
     let corners = outline_corners(lp, window);
     let ends: Vec<(usize, P)> = if corners.is_empty() {
         let top = topmost(lp);
@@ -413,15 +437,14 @@ fn fit_outline(lp: &[P], tol: f64) -> Subpath {
         }
         corner_at_start.extend((before..segs.len()).map(|s| s == before && !corners.is_empty()));
     }
-    if corners.is_empty() {
-        smooth_seam(&mut segs);
+    if corners.is_empty()
+        && let Some(first) = corner_at_start.first_mut()
+    {
+        *first = !smooth_seam(&mut segs, (tol * 0.5).max(0.5));
     }
-    // A shape thinner than the tolerance can lose its area: the pixels' own outline stands in.
-    let (kept, whole) = (segments_area(&segs), polygon_area(&grid));
-    if (kept - whole).abs() > whole.abs() * 0.25 {
-        return pixel_polygon(&grid);
-    }
-    closed_subpath(&segs, &corner_at_start)
+    let (kept, whole) = (segments_area(&segs), polygon_area(grid));
+    let fit = closed_subpath(&segs, &corner_at_start);
+    ((kept - whole).abs() <= whole.abs() * 0.25 && fit.knots.len() > 1).then_some(fit)
 }
 
 /// [`corners`] of a mask's loop over `window` px to each side, without the bends of a small round shape: those turn half
@@ -444,7 +467,10 @@ fn topmost(lp: &[P]) -> usize {
     let top = lp.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
     let level = |p: &P| p.1 <= top + 1e-6;
     let start = lp.iter().position(level).unwrap_or(0);
-    start + lp.iter().skip(start).take_while(|p| level(p)).count() / 2
+    let after = lp.iter().skip(start).take_while(|p| level(p)).count();
+    // The loop can start inside the stretch, whose other part is then at its end.
+    let before = if start == 0 { lp.iter().rev().take_while(|p| level(p)).count() } else { 0 };
+    (start + lp.len() - before + (before + after) / 2) % lp.len()
 }
 
 fn whole(p: P) -> P {
@@ -462,15 +488,22 @@ fn on_whole_pixels(run: &mut [[P; 4]], a: P, b: P) {
     }
 }
 
-/// Gives a smooth loop one direction where its last segment meets its first.
-fn smooth_seam(segs: &mut [[P; 4]]) {
-    let (Some(first), Some(last)) = (segs.first().copied(), segs.last().copied()) else { return };
+/// Gives a smooth loop one direction where its last segment meets its first. When that would move the curve
+/// by more than `most` px, there is a blunt corner of the outline: it stays, and the answer is `false`.
+fn smooth_seam(segs: &mut [[P; 4]], most: f64) -> bool {
+    let (Some(first), Some(last)) = (segs.first().copied(), segs.last().copied()) else { return true };
     let (leave, arrive) = (sub(first[1], first[0]), sub(last[3], last[2]));
     let along = norm(add(norm(leave), norm(arrive)));
     if len(along) > 0.0 {
+        // A cubic follows a control point by at most 4/9 of its way.
+        let moved = |handle: P| len(sub(mul(along, len(handle)), handle)) * 4.0 / 9.0;
+        if moved(leave).max(moved(arrive)) > most {
+            return false;
+        }
         segs[0][1] = add(first[0], mul(along, len(leave)));
         segs[segs.len() - 1][2] = sub(last[3], mul(along, len(arrive)));
     }
+    true
 }
 
 /// Twice the signed area `lp` encloses.
@@ -495,10 +528,22 @@ fn pixel_polygon(grid: &[P]) -> Subpath {
 }
 
 /// The closed subpath of `segs`, each starting at a corner or a smooth anchor. A segment that whole pixels left without
-/// a length is dropped.
+/// a length is dropped, and a corner it started at passes to the next one.
 fn closed_subpath(segs: &[[P; 4]], corner_at_start: &[bool]) -> Subpath {
     let pt = |p: P| Point::new(p.0, p.1);
-    let kept: Vec<(&[P; 4], bool)> = segs.iter().zip(corner_at_start.iter().copied()).filter(|(s, _)| s[0] != s[3]).collect();
+    let mut kept: Vec<(&[P; 4], bool)> = Vec::with_capacity(segs.len());
+    let mut dropped_corner = false;
+    for (s, corner) in segs.iter().zip(corner_at_start.iter().copied()) {
+        if s[0] == s[3] {
+            dropped_corner |= corner;
+        } else {
+            let passed = std::mem::take(&mut dropped_corner);
+            kept.push((s, corner || passed));
+        }
+    }
+    if let Some(first) = kept.first_mut() {
+        first.1 |= dropped_corner;
+    }
     let knots = kept.iter().enumerate().map(|(i, &(s, corner))| {
         let (last, _) = kept[(i + kept.len() - 1) % kept.len()];
         Knot { anchor: pt(s[0]), in_ctrl: pt(last[2]), out_ctrl: pt(s[1]), smooth: !corner }
