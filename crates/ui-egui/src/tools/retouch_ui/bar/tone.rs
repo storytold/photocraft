@@ -215,7 +215,7 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
         Tool::Smudge => bind_tracked!(app.ui.tool_options => smudge_strength),
         _ => bind_tracked!(app.ui.tool_options => strength),
     };
-    let strength = number(tl!("Strength"), strength, 1.0..=100.0).whole().unit("%").own_of(tool).show(ui).out_of_range;
+    let strength = number(tl!("Strength"), strength, 1.0..=100.0).whole().unit("%").own_of("strength", tool).show(ui).out_of_range;
     let angle = match tool {
         Tool::Blur => {
             let _ = app.framework.dialogs.take::<BlurAngleAlert>();

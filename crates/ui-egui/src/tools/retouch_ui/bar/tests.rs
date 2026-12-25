@@ -110,13 +110,16 @@ fn blur_sharpen_and_smudge_keep_their_own_strength() {
     };
     let strokes =
         |h: &Harness<'static, Box<PhotocraftApp>>| TOOLS.map(|tool| crate::retouch_ui::dab_params(h.state(), tool).unwrap().1["strength"].as_f64().unwrap());
-    for (tool, typed) in TOOLS.into_iter().zip(["37", "62", "81"]) {
-        show(&mut h, tool);
+    let type_text = |h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str| {
         h.get_by_role_and_label(Role::SpinButton, "Strength").click();
         h.run_steps(1);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.event(egui::Event::Text(typed.into()));
+        h.event(egui::Event::Text(text.into()));
         h.run_steps(1);
+    };
+    for (tool, typed) in TOOLS.into_iter().zip(["37", "62", "81"]) {
+        show(&mut h, tool);
+        type_text(&mut h, typed);
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
     }
@@ -127,10 +130,20 @@ fn blur_sharpen_and_smudge_keep_their_own_strength() {
         assert_eq!(shown, Some(want), "the {tool:?} bar shows its own value again");
     }
 
+    // Text still in Blur's field when a command switches the tool is not Sharpen's.
+    show(&mut h, Tool::Blur);
+    type_text(&mut h, "12");
     show(&mut h, Tool::Sharpen);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(strokes(&h)[1..], [62.0, 81.0], "Blur's pending text stays out of the others");
+
     let ctx = h.ctx.clone();
+    h.state_mut().ui.tool_options.protect_detail = false;
+    show(&mut h, Tool::Blur);
     crate::menus::invoke(h.state_mut(), &ctx, crate::tool_reset::RESET, json!({})).unwrap();
-    assert_eq!(strokes(&h), [37.0, 50.0, 81.0], "Reset Tool on Sharpen leaves the others");
+    assert_eq!(strokes(&h), [50.0, 62.0, 81.0], "Reset Tool on Blur leaves the others");
+    assert!(!h.state().ui.tool_options.protect_detail, "Protect Detail is Sharpen's");
 }
 
 /// Checks that the radios in `labels` sit side by side on the row of the `row` cell (role, label), after the

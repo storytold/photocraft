@@ -49,7 +49,7 @@ pub(crate) struct NumberCell<'a> {
     /// The field's document key: it selects the whole value when it takes focus; `true` asks for the focus.
     take_focus: Option<(DocKey, bool)>,
     /// The tool whose own option this is ([`NumberCell::own_of`]).
-    own_of: Option<Tool>,
+    own_of: Option<(&'static str, Tool)>,
 }
 
 /// A number cell named `caption` over `value`, held to `range`.
@@ -156,11 +156,11 @@ impl<'a> NumberCell<'a> {
         self
     }
 
-    /// The option is `tool`'s own, while the same bar shows another tool's under the same caption: text
-    /// typed for one tool is then never committed to the next one's option.
+    /// The option `name` is `tool`'s own, while the same bar shows another tool's under the same caption:
+    /// text typed for one tool is then never committed to the next one's option.
     #[must_use]
-    pub(crate) fn own_of(mut self, tool: Tool) -> Self {
-        self.own_of = Some(tool);
+    pub(crate) fn own_of(mut self, name: &'static str, tool: Tool) -> Self {
+        self.own_of = Some((name, tool));
         self
     }
 
@@ -193,8 +193,8 @@ impl<'a> NumberCell<'a> {
         }
         let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, invalid_entry: false, rounded: false, focused: false };
         let mut cell = Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content);
-        if let Some(tool) = own_of {
-            cell = cell.id_salt((caption.clone(), tool));
+        if let Some(own) = own_of {
+            cell = cell.id_salt(own);
         }
         cell.show(ui, |ui, _| {
             let mut field = NumberField::named(caption.clone(), value.reborrowed())
