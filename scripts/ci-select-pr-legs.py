@@ -10,12 +10,12 @@ An event other than `pull_request`, or the `full-ci` label, selects every leg. O
 follow the files changed between `base` and HEAD:
 
 - `web` (the browser release build with its 24 MiB size gate) runs when the web app, its packaging,
-  any crate's sources or manifests, a build script, or a workspace pin changes: an ordinary source
-  edit can move the optimized bundle across the size limit, so crate sources keep pre-merge
-  coverage of the gate. `gate / lint` also checks `wasm32-unknown-unknown`, but only for the
-  browser-reachable crates (layers 0-5, `ui-egui` and the standalone crates; not `automation`,
-  `testkit` or `oil-round-proof`), so the selection does not rely on it. `main` and `full-ci`
-  always run the full size gate.
+  embedded assets, any crate's sources or manifests, a build script, or a workspace pin changes.
+  An ordinary source or asset edit can move the optimized bundle across the size limit, so these
+  changes keep pre-merge coverage of the gate. `gate / lint` also checks `wasm32-unknown-unknown`,
+  but only for the browser-reachable crates (layers 0-5, `ui-egui` and the standalone crates,
+  excluding `automation`, `testkit` and `oil-round-proof`), so the selection does not rely on it.
+  `main` and `full-ci` always run the full size gate.
 - `windows` follows the paths the Windows legs are built from (the same rule as before, in this
   file's regexes).
 - `windows_gpu`, `windows_skip` and `linux_skip` come from ci-windows-gpu-tests.py.
@@ -36,8 +36,10 @@ import sys
 from pathlib import Path
 
 # The browser release build (wasm-release + wasm-opt + 24 MiB size gate): the web app and its
-# packaging, any crate's sources or manifests, build scripts, and the workspace pins.
+# packaging, embedded fonts, icons and dictionaries, crate sources and manifests, build scripts
+# and the workspace pins.
 WEB = re.compile(r'^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.sh$'
+                 r'|assets/(fonts/[^/]+\.ttf|icons/[^/]+\.svg|dict/[^/]+\.txt\.gz)$'
                  r'|crates/[^/]+/(src/|Cargo\.toml$|build\.rs$)'
                  r'|Cargo\.(toml|lock)$|\.cargo/|craft-i18n\.rev$|rust-toolchain(\.toml)?$'
                  r'|\.github/workflows/ci\.yml$)')
