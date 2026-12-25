@@ -510,7 +510,7 @@ fn eraser_group_or_filter_mask_refusal(app: &PhotocraftApp) -> Option<&'static s
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
-    let target = crate::canvas::paint_target(app);
+    let target = if tool == Tool::Remove { crate::retouch_ui::remove_paint_target(app) } else { crate::canvas::paint_target(app) };
     // The Eraser's Lock All alert on a pixel layer's pixels (#28506) reads the layer's own lock: a locked group around
     // it has its own reason, which stays on the status bar. Lock Image Pixels alone was not measured either.
     if tool == Tool::Eraser && pixels_target(&target) {

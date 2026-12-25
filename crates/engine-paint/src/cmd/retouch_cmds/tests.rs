@@ -2687,6 +2687,22 @@ fn remove_a_ring_around_an_object_removes_it_in_one_undo_step() {
     }
 }
 
+/// The mask row targeted in the Channels panel: the layer's pixels are filled and the mask stays (#32972).
+#[test]
+fn remove_fills_the_layer_and_keeps_its_targeted_mask() {
+    let mut s = square_session(8, "rgb");
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 40, "y": 24, "width": 12, "height": 12})).unwrap();
+    s.execute("layer.layerMask.hideSelection", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    let bounds = s.active().unwrap().doc.bounds();
+    let mask = |s: &Session| read_all(&active_layer(s).mask.as_ref().unwrap().surface, bounds);
+    let before = mask(&s);
+    s.execute("paint.remove", json!({"points": ring(), "size": 4})).unwrap();
+    assert_eq!(mask(&s), before, "the mask still hides the square");
+    assert!(near(rgba(&s, 46, 30), rgba(&s, 10, 10), 0.03), "the layer's pixels are filled: {:?}", rgba(&s, 46, 30));
+}
+
 #[test]
 fn remove_open_strokes_and_the_selection_limit_what_changes() {
     let mut s = square_session(8, "rgb");
