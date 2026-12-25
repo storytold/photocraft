@@ -202,7 +202,7 @@ impl Shown {
             bits |= u32::from(on) << (TOGGLE_AT as usize + i);
         }
         // Without a type layer the rows show the next type's features, which they set then.
-        let defaults = (bits & TARGET == 0).then(|| super::defaults::default_styles(app).0);
+        let defaults = (bits & TARGET == 0).then(|| super::defaults::default_styles_font_as_named(app).0);
         for (i, (tag, id, _)) in OPENTYPE_BUTTONS.iter().enumerate() {
             let on = match &defaults {
                 Some(style) => photocraft_engine::type_extra_cmds::feature_on(style, tag),
