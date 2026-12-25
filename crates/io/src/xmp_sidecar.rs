@@ -22,10 +22,11 @@
 //! another letter: the file is known by its identity where it is opened next. [`recover_all`], for
 //! the start of the app, settles what is still where it was and names the rest.
 //!
-//! Limits: the lock is advisory outside Windows, and the claim only binds users of the same backup
-//! folder; a file is identified by its volume (Windows) or device (Unix), its file index or inode
-//! and its creation time, and can't be updated elsewhere. Other programs can read a partly written
-//! file while a write runs.
+//! Limits: the lock is advisory outside Windows. The file is compared with what the caller read once
+//! more, right before it is emptied, but a program that ignores the lock can still write in the
+//! moment between the two. The claim only binds users of the same backup folder. A file is identified
+//! by its volume (Windows) or device (Unix), its file index or inode and its creation time, and can't
+//! be updated elsewhere. Other programs can read a partly written file while a write runs.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -129,7 +130,7 @@ fn sorted(raw: &str, listed: &[String]) -> Beside {
     // `IMG.xmp` may be either's, and a sidecar under the full name is the raw's only in its own letter case.
     if itself && twin {
         found.shared = true;
-        found.full_named.retain(|name| *name == names[1]);
+        found.full_named.retain(|name| name.len().checked_sub(".xmp".len()).and_then(|cut| name.get(..cut)) == Some(file));
     }
     found
 }
@@ -200,6 +201,9 @@ pub fn update(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path) -> io
 /// Where [`update_at`] has got to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
+    /// The backup is stored and the file has been read once more, into the buffer `reached` is given; it is not compared
+    /// yet, and nothing is written.
+    Compare,
     /// The file is about to be written. A test fails the write here: what it puts in the buffer is what the file is
     /// left holding.
     Write,
@@ -238,6 +242,17 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
     // Nothing is written over before the copy of it has been read back.
     if read_record(&destination.backup)?.as_ref() != Some(&record) {
         return Err(io::Error::other("the backup did not read back as written"));
+    }
+    // Storing the backup takes time, and a program that ignores the lock may have saved meanwhile. Its version is not in
+    // the backup, so it is not written over; the record goes, as no write was made on it.
+    let mut now = Vec::new();
+    let read_again = read(&mut file).and_then(|bytes| {
+        now = bytes;
+        reached(Step::Compare, &mut now)
+    });
+    if let Err(error) = read_again.and_then(|()| if now == expected { Ok(()) } else { Err(changed()) }) {
+        fs::remove_file(&destination.backup)?;
+        return Err(error);
     }
     // A failed write is undone while the lock is held, when the file holds nothing but what the write left there.
     let mut left = Vec::new();
@@ -371,7 +386,7 @@ pub fn recover_all(backups: &Path) -> io::Result<Vec<Unsettled>> {
             continue;
         }
         let (sidecar, outcome) = match destination.as_ref().map(|destination| (destination, destination.decode(&record))) {
-            Some((destination, Some(Record::Committed))) => (None, destination.claim().and_then(|_claim| fs::remove_file(&backup))),
+            Some((destination, Some(Record::Committed))) => (None, retire(destination, &record)),
             Some((destination, Some(Record::Pending { sidecar, .. }))) => (Some(sidecar.to_string()), settle(Path::new(sidecar), destination)),
             _ => (None, Err(io::Error::new(io::ErrorKind::InvalidData, format!("{DAMAGED}: {}", backup.display())))),
         };
@@ -380,6 +395,16 @@ pub fn recover_all(backups: &Path) -> io::Result<Vec<Unsettled>> {
         }
     }
     Ok(left)
+}
+
+/// Removes the record of a verified write, read as `seen` before the claim was taken. Another window of the app may
+/// have started a write since then: a record that is no longer that one is left for the write it belongs to.
+fn retire(destination: &Destination, seen: &[u8]) -> io::Result<()> {
+    let _claim = destination.claim()?;
+    match read_record(&destination.backup)? {
+        Some(now) if now.as_slice() == seen => fs::remove_file(&destination.backup),
+        _ => Ok(()),
+    }
 }
 
 /// The records in the backup folder, in the order of their names; none when there is no folder.
@@ -436,20 +461,26 @@ pub fn recover_raw(raw: &str, backups: &Path) -> io::Result<()> {
     if none {
         return Ok(());
     }
-    let (dir, names) = names(raw);
     // A folder that can't be listed still has its usual names checked.
     let found = find(raw).ok().flatten();
-    for path in found.into_iter().chain(names.map(|name| format!("{dir}{name}"))) {
+    for path in found.into_iter().chain(own_names(raw)) {
         recover(Path::new(&path), backups)?;
     }
     Ok(())
 }
 
+/// The usual paths of `raw`'s sidecar. `IMG.xmp` beside a DNG is another raw's while one of that name is there
+/// ([`find`]): a write to it is not this photo's.
+fn own_names(raw: &str) -> Vec<String> {
+    let (dir, names) = names(raw);
+    let others = is_dng(raw) && beside(raw).is_ok_and(|beside| beside.shared);
+    names.into_iter().skip(usize::from(others)).map(|name| format!("{dir}{name}")).collect()
+}
+
 /// Whether [`update`] left a record for a sidecar of `raw` (the one it has, or its usual names) that nothing has
 /// settled yet, under this path or the one the file had before its folder was renamed or moved. Changes nothing.
 pub fn pending_raw(raw: &str, backups: &Path) -> io::Result<bool> {
-    let (dir, names) = names(raw);
-    for path in find(raw)?.into_iter().chain(names.map(|name| format!("{dir}{name}"))) {
+    for path in find(raw)?.into_iter().chain(own_names(raw)) {
         let own = Destination::new(Path::new(&path), backups).backup;
         if own.try_exists()? || identity_at(Path::new(&path)).is_ok_and(|id| strays(id, backups, &own).map_or(true, |moved| !moved.is_empty())) {
             return Ok(true);
@@ -487,20 +518,21 @@ fn reconcile(file: &mut File, destination: &Destination) -> io::Result<()> {
     }
     let current = read(file)?;
     if current == intended {
-        file.sync_all()?;
+        photocraft_format::atomic::sync_file(file)?;
         photocraft_format::atomic_write(backup, &destination.committed())?;
         fs::remove_file(backup)?;
         return Ok(());
     }
     if current != original {
         // Neither version. Another program's work is never written over: both versions are kept for the user.
-        if !torn(&current, intended) {
+        // A start of the earlier version is what putting it back leaves when that is cut off in its turn.
+        if !torn(&current, intended) && !torn(&current, original) {
             return Err(destination.conflict("the sidecar holds neither the earlier nor the new version", &record, both));
         }
         // Only the cut-off write leaves that in the file it was made to: the earlier version goes back.
         rewrite(file, original)?;
     }
-    file.sync_all()?;
+    photocraft_format::atomic::sync_file(file)?;
     // The unsaved bytes are set aside with the old ones, not thrown away.
     fs::rename(backup, destination.beside(&record, "kept"))?;
     Ok(())
@@ -638,7 +670,7 @@ fn rewrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
     file.set_len(0)?;
     file.seek(SeekFrom::Start(0))?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    photocraft_format::atomic::sync_file(file)?;
     if read(file)? != bytes {
         return Err(io::Error::other("the sidecar did not read back as written"));
     }

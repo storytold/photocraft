@@ -56,7 +56,7 @@ pub struct RawOpen {
     /// A sidecar write of this dialog that could not be verified: nothing is measured from it until the file is
     /// found to hold it.
     pub(super) unconfirmed: Option<std::sync::Arc<super::sidecar::Unconfirmed>>,
-    /// The raw file as it was when it joined the dialog: a different one at its path is not moved to the trash.
+    /// The raw file as it was when its open read it: a different one at its path is not moved to the trash.
     pub(super) file: Option<super::sidecar::FileMark>,
     /// Marked for deletion in the dialog: Done moves the file to the system's trash.
     pub trash: bool,
@@ -74,6 +74,26 @@ pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
 /// how the raw is developed.
 pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
     warnings.iter().filter(|w| !w.contains(photocraft_io::raw::DEVELOPED_NOTE)).cloned().collect()
+}
+
+/// Notes which file is at `path`, as an open is about to read it: the dialog's photo is that file's, and one put at the
+/// path while it is read or developed is another. The first note of a path still opening stands.
+pub(crate) fn note_file(app: &mut PhotocraftApp, path: &str) {
+    // Notes of opens that failed.
+    if app.jobs.opens.is_empty() && app.held_opens.is_empty() && app.held_memory_prompts.is_empty() {
+        app.jobs.read_files.clear();
+    }
+    if !app.jobs.read_files.iter().any(|(noted, _)| noted == path) {
+        app.jobs.read_files.push((path.to_string(), super::sidecar::file_mark(path)));
+    }
+}
+
+/// The file at `path` as [`note_file`] saw it, once; as it is now for bytes that came without a note.
+fn noted_file(app: &mut PhotocraftApp, path: &str) -> Option<super::sidecar::FileMark> {
+    match app.jobs.read_files.iter().position(|(noted, _)| noted == path) {
+        Some(at) => app.jobs.read_files.swap_remove(at).1,
+        None => super::sidecar::file_mark(path),
+    }
 }
 
 /// Queues the open-time dialog for the document whose import completed, independent of the
@@ -116,7 +136,7 @@ pub fn queue_open_dialog(
         sidecar_unread: unread,
         marks: report.marks,
         unconfirmed: None,
-        file: path.and_then(super::sidecar::file_mark),
+        file: path.and_then(|path| noted_file(app, path)),
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
@@ -515,9 +535,16 @@ fn finish_open_raw(
     // completes (a second Open would apply the step twice).
     if let Err(e) = apply_raw_conversions(app, index, d) {
         crate::notices::error(app, format!("{}: {e}", raw.name));
+        // The document is not what was asked for: its original is not to be moved.
+        result["conversionFailed"] = json!(true);
     }
     mark_unmodified(app, index);
     Ok(result)
+}
+
+/// Whether an open's `reply` says that one of the Camera Raw Defaults' conversions failed after its develop.
+pub(super) fn conversion_failed(reply: &Value) -> bool {
+    reply.get("conversionFailed").and_then(Value::as_bool) == Some(true)
 }
 
 /// A raw that opened without the dialog (Camera Raw Defaults › Open in Camera Raw off): its
@@ -627,12 +654,14 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     let Some(at) = app.raw_redevelop.iter().position(|r| r.job == e.id) else { return false };
     let pending = app.raw_redevelop.remove(at);
     if pending.filter_step {
+        let mut failed = !matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_));
         // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
         // the document still opens in the workflow's colour space and depth.
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
             if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
                 crate::notices::error(app, format!("{}: {err}", pending.raw.name));
+                failed = true;
             }
             if let Some(i) = active {
                 app.session.set_active(i);
@@ -642,7 +671,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             }
             app.sync_views();
         }
-        let failed = !matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_));
+        if pending.of_open && failed {
+            super::filmstrip::drop_incomplete(app, pending.raw.document);
+        }
         super::filmstrip::settle_open(app, pending.of_open && failed);
         // The usual filter reporting still applies.
         return false;
@@ -652,13 +683,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     let running = app.raw_redevelop.len();
     let failed = match &e.outcome {
         photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
-            Ok(_) => {
+            Ok(reply) => {
                 if pending.remember {
                     craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
                 }
                 app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
                 app.ui.status_error = false;
-                false
+                conversion_failed(&reply)
             }
             Err(err) => {
                 crate::notices::error(app, format!("{}: {err}", e.label));
@@ -690,6 +721,10 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     // The Camera Raw step that follows a re-develop belongs to the same open.
     for next in app.raw_redevelop.iter_mut().skip(running) {
         next.of_open = of_open;
+    }
+    // One back in the filmstrip carries its own mark by now.
+    if of_open && failed {
+        super::filmstrip::drop_incomplete(app, document);
     }
     super::filmstrip::settle_open(app, of_open && failed);
     true
