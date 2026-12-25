@@ -22,7 +22,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     if !app.prefs_rt.loaded {
         load(app);
     }
-    recovery(app);
+    recovery(app, now);
     sync_rulers(app);
     sync_action_sets(app);
     sync_display_scale(app, ctx);
@@ -43,7 +43,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
         gpu.set_foreground_composite_caching(app.session.prefs().performance.foreground_composite_caching);
     }
     autosave(app, now);
-    if let Some(at) = [save_at, app.autosave.deadline()].into_iter().flatten().min() {
+    if let Some(at) = [save_at, app.autosave.deadline(), app.prefs_rt.recovery_retry.map(|(next, _)| next)].into_iter().flatten().min() {
         ctx.request_repaint_after(at.saturating_duration_since(now));
     }
     #[cfg(not(target_arch = "wasm32"))]

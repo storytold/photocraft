@@ -1287,15 +1287,18 @@ impl PcraftWriter {
     /// atomically and removes unreferenced objects. The whole save holds the bundle's
     /// `save.lock`, so saves of one bundle from other writers or processes wait their turn.
     pub fn save_dir(&mut self, doc: &Document, dir: &Path, opts: &SaveOptions) -> Result<SaveStats> {
-        self.save_recovery_dir(doc, dir, opts, None)
+        self.save_recovery_dir(doc, dir, opts, None, |_| {})
     }
 
+    /// [`Self::save_dir`] that tells `publishing` the digest of the new manifest before any of it is
+    /// written. A save that fails after that may have published it or not.
     pub(crate) fn save_recovery_dir(
         &mut self,
         doc: &Document,
         dir: &Path,
         opts: &SaveOptions,
         recovery: Option<&crate::autosave::RecoveryInfo>,
+        publishing: impl FnOnce(Hash),
     ) -> Result<SaveStats> {
         let generation = photocraft_raster::spill::read_error_generation();
         let mut prepared = self.prepare(doc, opts)?;
@@ -1328,6 +1331,7 @@ impl PcraftWriter {
         // craft-pcraft-bundle refuses a symlinked manifest only when it publishes it, after the
         // objects are written. Refusing it first leaves the folder as it was.
         plain_file_or_missing(&dir.join(MANIFEST))?;
+        publishing(hash_bytes(&prepared.manifest));
         let directory_stats = self.directory.save_directory(dir, writer).map_err(save_error)?;
         let mut stats = prepared.stats;
         stats.objects_removed = directory_stats.removed;

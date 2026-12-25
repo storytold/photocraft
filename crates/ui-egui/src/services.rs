@@ -546,8 +546,11 @@ pub type RecoverFn = Box<dyn FnMut() -> Vec<Recoverable>>;
 pub type PhotoshopShortcutsFn = Box<dyn FnMut() -> Option<(String, String)>>;
 
 /// A recovered document (by `DocId` value, once open) takes over its recovery entry (by key):
-/// its autosaves replace the entry, and saving or closing it drops the entry.
-pub type AdoptAutosaveFn = Box<dyn FnMut(u64, &str)>;
+/// its autosaves replace the entry, and saving or closing it drops the entry. False when another
+/// PhotoCraft owns the entry by now: the document then has no recovery copy of its own yet.
+pub type AdoptAutosaveFn = Box<dyn FnMut(u64, &str) -> bool>;
+/// Give back the recovery entry with this key.
+pub type ReleaseRecoveryFn = Box<dyn FnMut(&str)>;
 
 /// A recovery entry [`RecoverFn`] found; its loader owns only the data it needs to read.
 pub struct Recoverable {
@@ -759,6 +762,11 @@ pub struct Services {
     pub flush_autosaves: Option<AutosaveResultsFn>,
     pub discard_autosave: Option<DiscardAutosaveFn>,
     pub recover: Option<RecoverFn>,
+    /// Whether the last `recover` left out documents that another running PhotoCraft holds. A
+    /// process that crashed can take a while to end, so a launch asks again for a moment.
+    pub recovery_elsewhere: Option<Box<dyn FnMut() -> bool>>,
+    /// Entries `recover` returned that won't be opened (by key): another PhotoCraft may recover them.
+    pub release_recovery: Option<ReleaseRecoveryFn>,
     pub adopt_autosave: Option<AdoptAutosaveFn>,
     /// History Log text file output.
     pub append_text: Option<AppendTextFn>,
