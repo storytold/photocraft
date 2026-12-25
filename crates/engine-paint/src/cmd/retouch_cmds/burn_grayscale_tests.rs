@@ -96,9 +96,9 @@ pub(super) fn rgb_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> 
     GREYS.iter().map(|&g| dodge_burn([f32::from(g) / 255.0; 3], e, range, burn, protect)[0] * 255.0).collect()
 }
 
-/// The cases the reference wasn't measured in keep the RGB curve: 16- and 32-bit Grayscale, a
-/// mask in a 16- or 32-bit document, the other ranges and exposures, Protect Tones off, an alpha
-/// channel and the Quick Mask.
+/// The cases the reference wasn't measured in keep the RGB curve (in 32 bits the luma path): 16-
+/// and 32-bit Grayscale, a mask in a 16- or 32-bit document, the other ranges and exposures,
+/// Protect Tones off, an alpha channel and the Quick Mask.
 pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {

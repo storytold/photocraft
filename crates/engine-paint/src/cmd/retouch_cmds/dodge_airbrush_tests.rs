@@ -259,6 +259,19 @@ fn the_build_up_never_lightens_past_white_and_its_steps_shrink() {
 }
 
 #[test]
+fn a_held_highlights_dodge_does_not_darken_a_colour() {
+    // #12680: Protect Tones scales a colour pushed above white back, which must not add up over a hold.
+    let mut s = grey();
+    airbrush(&mut s, true);
+    s.execute("edit.fill", json!({"contents": "color", "color": "#dcaa8c"})).unwrap();
+    let mut p = dodge(&held_points(20), 50.0);
+    p["range"] = json!("highlights");
+    s.execute("paint.dodge", p).unwrap();
+    let c = rgb_at(&s, 30, 20);
+    assert!(c[0] == 255 && c[1] >= 170 && c[2] >= 140, "220,170,140 held became {c:?}");
+}
+
+#[test]
 fn airbrush_off_leaves_a_moving_stroke_at_one_pass() {
     // With the toggle off a stroke is still the capped one pass of #12681, and the times its points
     // may carry change nothing: going back over the spot in the same stroke adds nothing, on the way

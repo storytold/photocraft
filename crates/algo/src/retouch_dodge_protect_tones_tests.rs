@@ -56,6 +56,8 @@ fn one_dab_matches_the_measured_greys_and_colours() {
             assert!(got.iter().zip(want).all(|(g, w)| (g - f32::from(w)).abs() <= 2.0), "{range:?} {e}: {from:?} gave {got:?}, measured {want:?}");
         }
     }
+    let light = dodge_burn([128.0 / 255.0; 3], 0.1, ToneRange::Midtones, false, true)[0] * 255.0;
+    assert!((light - 132.0).abs() <= 1.0, "10 % on grey 128 gave {light}, measured 132");
 }
 
 #[test]

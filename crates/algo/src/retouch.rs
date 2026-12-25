@@ -6,7 +6,7 @@
 //! the selected range is affected most, pure black and white stay put for Midtones, and
 //! Burn's "Protect Tones" works on luminance (scaling RGB so hue and saturation are kept, with gamut
 //! compression instead of per-channel clipping). Dodge's follows results measured in the reference
-//! ([`dodge_protected`]).
+//! ([`dodge_protected`]), except in 32-bit documents, which keep moving luminance.
 
 use serde::{Deserialize, Serialize};
 
@@ -82,8 +82,8 @@ pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_ton
 }
 
 /// Protect Tones through luma: the curve is applied to luma and the colour scaled to the new luma
-/// (hue and saturation preserved, gamut-compressed). Burn uses it at every depth; Dodge only in
-/// 32-bit documents, where its Protect Tones curves weren't measured.
+/// (hue and saturation preserved, gamut-compressed). Burn uses it wherever no measured curve of its
+/// own applies; Dodge only in 32-bit documents, where [`dodge_protected`]'s curves weren't measured.
 pub fn dodge_burn_by_luma(c: [f32; 3], e: f32, range: ToneRange, burn: bool) -> [f32; 3] {
     if e <= 0.0 {
         return c;
