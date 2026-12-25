@@ -804,7 +804,11 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crat
 /// Draws panel `id`'s body in `ui`, the group's body room. Each body fills that room and scrolls itself.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let Some(entry) = registry::entry(id) else { return };
+    let room = ui.max_rect();
     (entry.body)(app, ui);
+    if id == "properties" && !ui.is_sizing_pass() && !measure::active(ui.ctx()) {
+        super::properties_callout::show(app, ui, room);
+    }
 }
 
 /// Draws the workspace, the canvas included, in the room `ui` has left. Shift+Tab usually keeps

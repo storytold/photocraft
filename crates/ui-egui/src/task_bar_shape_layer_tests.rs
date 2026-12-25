@@ -69,17 +69,22 @@ fn left(h: &AppHarness, label: &str) -> f32 {
 }
 
 #[test]
-fn bar_shows_under_the_shape_left_aligned_with_its_bounds() {
+fn bar_shows_centred_under_the_shape_at_every_zoom() {
     let (mut h, _) = harness(Tool::Move);
     let rect = bar(&h).expect("a selected rectangle shape layer shows the bar");
     let inspected = inspect_task_bar(&mut h);
     assert_eq!((inspected["visible"].as_bool(), inspected["rect"].clone()), (Some(true), json!(rect)), "ui.inspect reports the bar");
-    let view = crate::canvas::testing::view(h.state()).unwrap();
-    let (top_left, bottom_left) =
-        (view.to_screen(craft::behavior::kurbo::Point::new(100.0, 100.0)), view.to_screen(craft::behavior::kurbo::Point::new(100.0, 180.0)));
-    assert!(rect[1] > bottom_left.y, "below the shape: bar top {} vs shape bottom {}", rect[1], bottom_left.y);
-    assert!(rect[1] - bottom_left.y < 40.0, "close under the shape: {}", rect[1] - bottom_left.y);
-    assert!((rect[0] - top_left.x).abs() < 1.0, "left-aligned with the shape: bar left {} vs shape left {}", rect[0], top_left.x);
+    // #17451: the gap is a screen distance, so it stays the same at every zoom.
+    let gaps = [0.5, 1.0, 2.0].map(|zoom| {
+        h.state_mut().ui.views[0].zoom = zoom;
+        h.run_steps(4);
+        let rect = bar(&h).expect("the bar shows");
+        let bottom = crate::canvas::testing::view(h.state()).unwrap().to_screen(craft::behavior::kurbo::Point::new(160.0, 180.0));
+        let centre = (rect[0] + rect[2]) / 2.0;
+        assert!((centre - bottom.x).abs() < 1.0, "zoom {zoom}: centred under the shape: bar {centre} vs shape {}", bottom.x);
+        rect[1] - bottom.y
+    });
+    assert!(gaps.iter().all(|gap| *gap > 0.0 && *gap < 40.0 && (gap - gaps[0]).abs() < 1.0), "close under the shape at every zoom: {gaps:?}");
 }
 
 #[test]
@@ -260,6 +265,51 @@ fn stroke_width_cell_edits_the_layer() {
     super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], vec![super::Change::Cells(width)]);
     assert_eq!(stroke(&h).map(|s| s.width), Some(5.0), "the width cell gives the shape a 5 px stroke");
     assert_eq!(history(&h), before + 1, "one step");
+}
+
+#[test]
+fn a_stroke_type_picked_in_the_bar_dashes_the_layers_stroke_in_one_step() {
+    let (mut h, id) = harness(Tool::Move);
+    h.state_mut().run("shape.edit", json!({"layer": id.0, "stroke": {"color": "#000000", "width": 4}})).unwrap();
+    h.run_steps(4);
+    let stroke = |h: &AppHarness| match &h.state().session.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Shape(sh) => sh.stroke.clone().expect("a stroke"),
+        _ => panic!("not a shape layer"),
+    };
+    assert!(stroke(&h).dashes.is_empty(), "solid at first");
+    let before = history(&h);
+    h.get_by_label("Stroke style").click();
+    h.run_steps(4);
+    h.get_by_label("Dashed").click();
+    h.run_steps(4);
+    assert!(!stroke(&h).dashes.is_empty(), "dashed");
+    assert_eq!(stroke(&h).width, 4.0, "the width stays");
+    assert_eq!(history(&h), before + 1, "one step");
+}
+
+/// #17451: More properties points at the Properties panel, also when another tab was in front of it, and a press
+/// elsewhere takes the callout away. The whole app, as the docked panels replay while nothing they show changes.
+#[test]
+fn more_properties_points_at_the_panel_until_a_press_elsewhere() {
+    const CALLOUT: &str = "Properties of the layer are shown";
+    let mut h: AppHarness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
+    });
+    h.state_mut().run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#ff0000"})).unwrap();
+    h.run_steps(6);
+    crate::panel_docking::show_panel(h.state_mut(), "adjustments", Some(true)).unwrap();
+    h.run_steps(6);
+    assert!(h.query_by_label(CALLOUT).is_none());
+    h.get_by_label("More properties").click();
+    h.run_steps(20);
+    let panel = crate::panel_docking::probe::group_rect(&h, "properties").expect("the Properties panel shows");
+    let callout = h.query_all_by_label(CALLOUT).next().expect("the callout shows").rect();
+    assert!(callout.max.x <= panel.min.x && panel.y_range().contains(callout.center().y), "beside the panel: {callout:?} vs {panel:?}");
+    h.get_by_label("Duplicate layer").click();
+    h.run_steps(30);
+    assert!(h.query_by_label(CALLOUT).is_none(), "a press elsewhere closes it");
 }
 
 #[test]

@@ -298,6 +298,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 crate::layer_props_ui::changed_box_key(app),
                 // A unit picked from a Transform field's menu runs no command (#25388).
                 app.ui.properties_field_units,
+                // The task bar's callout opens and closes without a command (#17451).
+                app.properties_callout,
                 // The Character size of several type layers follows their changed box (#25390, #26497).
                 crate::type_tool::box_size_key(app),
             ),
