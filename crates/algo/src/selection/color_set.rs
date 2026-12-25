@@ -1,7 +1,6 @@
 //! The distinct colours of a selection, gathered on every core for [`super::ColorMatcher`].
 
 use std::collections::HashSet;
-use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::photo_util::{par_map, par_rows};
 
@@ -16,7 +15,7 @@ pub(super) const NO_MEMORY: &str = "not enough memory to index selection colors"
 const TOO_MANY: &str = "the selection contains too many distinct colors to match; select a smaller area";
 
 /// A colour's bits, with -0 as 0: equal keys are equal colours (or the same NaN).
-type Key = u128;
+pub(super) type Key = u128;
 
 fn key(c: [f32; 4]) -> Key {
     c.iter().fold(0, |k, v| (k << 32) | Key::from(if *v == 0.0 { 0 } else { v.to_bits() }))
@@ -26,42 +25,31 @@ fn color(k: Key) -> [f32; 4] {
     std::array::from_fn(|i| f32::from_bits((k >> (96 - 32 * i)) as u32))
 }
 
-fn mix(k: Key) -> u64 {
+/// Picks a colour's shard and its place in [`ColorSink::recent`]. It is the same in every run, so
+/// a document can be made to have many colours with one value; the shards themselves therefore keep
+/// the standard library's randomly seeded hash.
+pub(super) fn mix(k: Key) -> u64 {
     let mut z = (k as u64) ^ ((k >> 64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
 }
 
-#[derive(Default)]
-struct KeyHasher(u64);
-
-impl Hasher for KeyHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 = mix(Key::from(self.0 ^ u64::from(*b)));
-        }
-    }
-    fn write_u128(&mut self, k: Key) {
-        self.0 = mix(k);
-    }
-}
-
-type Shard = HashSet<Key, BuildHasherDefault<KeyHasher>>;
+pub(super) type Shard = HashSet<Key>;
 
 /// Takes the selected colours of one part (see [`super::ColorMatcher::from_parts`]).
 pub struct ColorSink {
-    shards: Vec<Vec<Key>>,
+    shards: [Vec<Key>; SHARDS],
     recent: Vec<Option<Key>>,
     failed: bool,
 }
 
 impl ColorSink {
-    fn new() -> Self {
-        ColorSink { shards: vec![Vec::new(); SHARDS], recent: vec![None; RECENT], failed: false }
+    fn new() -> Result<Self, String> {
+        let mut recent = Vec::new();
+        recent.try_reserve_exact(RECENT).map_err(|_| NO_MEMORY)?;
+        recent.resize(RECENT, None);
+        Ok(ColorSink { shards: std::array::from_fn(|_| Vec::new()), recent, failed: false })
     }
 
     /// Adds one selected colour.
@@ -69,7 +57,6 @@ impl ColorSink {
     pub fn add(&mut self, c: [f32; 4]) {
         let k = key(c);
         let h = mix(k);
-        // The set's table uses the low bits and the top seven; these are neither.
         let (Some(recent), Some(shard)) = (self.recent.get_mut((h >> 20) as usize % RECENT), self.shards.get_mut((h >> 40) as usize % SHARDS)) else {
             return;
         };
@@ -100,7 +87,7 @@ impl ColorSet {
     pub(super) fn read(&mut self, parts: usize, read: impl Fn(usize, &mut ColorSink) -> Result<(), String> + Sync) -> Result<(), String> {
         for first in (0..parts).step_by(BATCH) {
             let batch = par_map(BATCH.min(parts - first), |i| {
-                let mut sink = ColorSink::new();
+                let mut sink = ColorSink::new()?;
                 read(first + i, &mut sink)?;
                 if sink.failed { Err(NO_MEMORY.to_string()) } else { Ok(sink.shards) }
             });

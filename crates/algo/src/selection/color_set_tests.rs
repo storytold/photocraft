@@ -1,5 +1,6 @@
 //! The colour index is built on every core: it holds each selected colour once, whatever the parts.
 
+use super::color_set::{Key, Shard, mix};
 use super::{ColorMatcher, ColorNode, ColorSink};
 
 fn colors(n: usize, levels: u64) -> Vec<[f32; 4]> {
@@ -75,6 +76,19 @@ fn a_long_iterator_is_not_collected() {
     assert!([0, 1_048_575, 1_048_576, 1_199_999].iter().all(|i| matcher.matches(color(*i))));
 }
 
+/// An iterator that would start again after its end is asked no more once it has ended.
+#[test]
+fn an_iterator_is_not_asked_again_after_its_end() {
+    let mut calls = 0u32;
+    let restarting = std::iter::from_fn(|| {
+        calls += 1;
+        (!calls.is_multiple_of(4)).then_some([calls as f32, 0.0, 0.0, 1.0])
+    });
+    // The budget ends a loop that would go on for ever.
+    let matcher = ColorMatcher::with_budget(restarting, 0.0, 1000 * super::COLOR_INDEX_BYTES).unwrap();
+    assert_eq!(matcher.tree.points.len(), 3);
+}
+
 #[test]
 fn both_zeros_are_one_color_and_a_part_that_fails_is_reported() {
     let matcher = ColorMatcher::new([[0.0, 0.5, 0.5, 1.0], [-0.0, 0.5, 0.5, 1.0]], 0.0).unwrap();
@@ -82,4 +96,16 @@ fn both_zeros_are_one_color_and_a_part_that_fails_is_reported() {
     assert!(matcher.matches([-0.0, 0.5, 0.5, 1.0]));
     let error = ColorMatcher::from_parts(200, |i, _| if i == 150 { Err("unreadable".into()) } else { Ok(()) }, 0.0).unwrap_err();
     assert_eq!(error, "unreadable");
+}
+
+/// Colours chosen so that the fixed hash gives them all one value, as a crafted file could, still
+/// differ in the set's own hash, so adding them does not compare each with all the others.
+#[test]
+fn colors_made_to_share_a_shard_differ_in_its_table() {
+    use std::hash::BuildHasher;
+    let keys: Vec<Key> = (1..=1000u64).map(|hi| (Key::from(hi) << 64) | Key::from(hi.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 7)).collect();
+    assert!(keys.iter().all(|k| mix(*k) == mix(keys[0])));
+    let table = Shard::default();
+    let hashes: std::collections::HashSet<u64> = keys.iter().map(|k| table.hasher().hash_one(k)).collect();
+    assert!(hashes.len() > 990, "{} hashes", hashes.len());
 }
