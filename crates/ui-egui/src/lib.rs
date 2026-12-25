@@ -928,6 +928,8 @@ pub struct PhotocraftApp {
     /// Each document's own file as it was when the document was opened from it or saved to it
     /// (see [`FileStamp`]).
     pub(crate) disk_stamps: HashMap<photocraft_doc::DocId, (String, FileStamp)>,
+    /// The open documents a save has still to hear about: are they bound to the file it wrote?
+    pub(crate) other_files: app::other_files::OtherFiles,
     /// Open documents whose own file another app changes ([`doc_watch`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) doc_watch: doc_watch::DocWatch,

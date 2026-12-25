@@ -403,7 +403,7 @@ pub(super) fn select_linked(s: &mut Session) -> Result<Value> {
         st.trim_history();
         st.coalesce = None;
         crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
-        st.bump_view_revision(!st.is_dirty());
+        st.bump_view_revision(st.at_saved_revision());
     }
     Ok(json!({"selected": n}))
 }

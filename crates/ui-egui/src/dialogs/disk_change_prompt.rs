@@ -64,6 +64,9 @@ fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
             let r = app.save_picked(path.clone(), choices)?;
             app.journal_as_plain_save(&path, from);
             Ok(r)
+        } else if app.session.active().is_none_or(|st| st.file_to_save() != Some(path.as_str())) {
+            // Another document was, or may have been, saved over its file while the prompt was open.
+            app.save_dialog_flow(None, choices, true, true)
         } else if app.session.active().is_some_and(|st| crate::saves_flat_in_place(&st.doc, &path)) {
             // Its own flat file: a JPEG, TIFF, Targa or DDS texture asks its format's options next (#2223).
             app.save_flat_in_place(path, choices)

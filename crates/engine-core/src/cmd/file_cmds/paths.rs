@@ -338,31 +338,62 @@ pub fn stem(path: &str) -> String {
 
 /// Whether `a` and `b` name the same file: the same text, or, when both exist, the same file on
 /// disk (a hard link, a different case on a case-insensitive volume, `./` or `..` in one of them).
+/// Files that could not be read count as different; [`same_file_checked`] tells them apart.
 pub fn same_file(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    same_file_checked(a, b).unwrap_or(false)
+}
+
+/// [`same_file`], with `None` when the answer is not known: a file exists but could not be read (a share that dropped, a
+/// folder that is not allowed), so it may be the same file. A file that is not there is known to be another one.
+pub fn same_file_checked(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> Option<bool> {
     let (a, b) = (a.as_ref(), b.as_ref());
     if a == b {
-        return true;
+        return Some(true);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
-            return x.dev() == y.dev() && x.ino() == y.ino();
+    same_file_on_disk(a, b)
+}
+
+/// What a failed read of two files says: `Some(false)` when one of them is not there, as it cannot be the other one
+/// whatever happened to that one; else `None`, not known.
+#[cfg(any(unix, windows))]
+fn unread(errors: [Option<std::io::Error>; 2]) -> Option<bool> {
+    // ERROR_BAD_NETPATH and ERROR_BAD_NET_NAME are `NotFound` too, though they only say that the server or share is off.
+    let unreachable = |e: &std::io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(53 | 67));
+    let gone = |e: &std::io::Error| !unreachable(e) && matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory);
+    errors.iter().flatten().any(gone).then_some(false)
+}
+
+#[cfg(unix)]
+fn same_file_on_disk(a: &std::path::Path, b: &std::path::Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => Some(x.dev() == y.dev() && x.ino() == y.ino()),
+        (x, y) => unread([x.err(), y.err()]),
+    }
+}
+
+#[cfg(windows)]
+fn same_file_on_disk(a: &std::path::Path, b: &std::path::Path) -> Option<bool> {
+    // The volume serial number and file index of each, as unix compares dev and inode, so a
+    // hard link (another name for the file) is the same file.
+    match same_file::is_same_file(a, b) {
+        Ok(same) => return Some(same),
+        Err(e) => {
+            if let Some(known) = unread([Some(e), None]) {
+                return Some(known);
+            }
         }
     }
-    #[cfg(windows)]
-    {
-        // The volume serial number and file index of each, as unix compares dev and inode, so a
-        // hard link (another name for the file) is the same file.
-        if let Ok(same) = same_file::is_same_file(a, b) {
-            return same;
-        }
-        // Should a file not open: NTFS and FAT compare names without case.
-        if let (Ok(x), Ok(y)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-            return x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase();
-        }
+    // Should a file not open: NTFS and FAT compare names without case. Other names may still be hard links to one file.
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => (x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase()).then_some(true),
+        (x, y) => unread([x.err(), y.err()]),
     }
-    false
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_file_on_disk(_: &std::path::Path, _: &std::path::Path) -> Option<bool> {
+    Some(false)
 }
 
 /// Resolve a future output path component by component. Existing symlinks are followed before
@@ -417,6 +448,14 @@ fn resolved_paths_match(a: &std::path::Path, b: &std::path::Path, case_sensitive
         (Some(a_text), Some(b_text)) if a_text.to_lowercase() == b_text.to_lowercase() => !case_sensitive().unwrap_or(false),
         _ => false,
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_server_that_is_off_does_not_prove_a_file_is_not_there() {
+    let error = |code| Some(std::io::Error::from_raw_os_error(code));
+    assert_eq!([53, 67].map(|code| unread([error(code), None])), [None, None]);
+    assert_eq!(unread([error(53), error(2)]), Some(false), "the other file is known not to be there");
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]

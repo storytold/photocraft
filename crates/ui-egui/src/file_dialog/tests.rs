@@ -463,6 +463,24 @@ fn plain_save_of_a_flat_jpeg_asks_jpeg_options_and_records_a_plain_save() {
     assert_eq!(app.session.actions().list.action(0).unwrap().steps, [ActionStep::new("file.save", json!({}))]);
 }
 
+/// #32920: a plain Save that waited in JPEG Options does not write the file it was parked for once that is no longer the
+/// document's file: the document lost its file, was given another one, or its file is in question.
+#[test]
+fn a_plain_save_waiting_for_its_options_does_not_write_a_file_it_lost() {
+    for (path, in_question) in [(None, false), (Some("/pics/other.jpg"), false), (Some("/pics/photo.jpg"), true)] {
+        let ctx = egui::Context::default();
+        let (mut app, _files, written) = jpeg_app(Some("/pics/photo.jpg"), false);
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        assert!(parked(&app).is_some());
+        let st = app.session.active_mut().unwrap();
+        st.path = path.map(str::to_owned);
+        st.file_in_question = in_question;
+        confirm_options(&mut app);
+        assert!(written.borrow().is_empty(), "{path:?}, in question: {in_question}: {:?}", written.borrow());
+        assert!(app.ui.status_error, "{path:?}, in question: {in_question}: {}", app.ui.status);
+    }
+}
+
 /// A plain Save confirmed in the dialog keeps a changed JPEG Options answer in its recorded step,
 /// and playing it writes the active flat JPEG with that answer, without asking.
 #[test]
