@@ -93,8 +93,30 @@ fn an_ink_beside_an_alpha_channel_is_deleted_and_the_alpha_is_then_the_last() {
     s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
     s.execute("channel.delete", json!({"channel": "Cyan"})).unwrap();
     assert_eq!(names(&s), ["Alpha 1"]);
-    s.execute("channel.delete", json!({"channel": "Alpha 1"})).unwrap_err();
+    let err = s.execute("channel.delete", json!({"channel": "Alpha 1"})).unwrap_err().to_string();
+    assert!(err.contains("at least one channel"), "channel.delete Alpha 1: got: {err}");
     assert_eq!(names(&s), ["Alpha 1"]);
+}
+
+#[test]
+fn a_refused_call_leaves_a_floating_selection_floating() {
+    // Merging a spot channel leaves a Background to select on, and the one ink behind it.
+    let mut s = document("rgb");
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.delete", json!({"channel": "Yellow"})).unwrap();
+    s.execute("channel.mergeSpot", json!({"channel": "Magenta"})).unwrap();
+    assert_eq!(names(&s), ["Cyan"]);
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let history = s.active().unwrap().history.past_len();
+    for command in ["channel.delete", "channel.mergeSpot"] {
+        let calls = [(json!({"channel": "Cyan"}), true), (json!({"channel": 0}), true), (json!({"channel": 3}), false), (json!({"channel": "Magenta"}), false)];
+        for (params, last) in calls {
+            let err = s.execute(command, params.clone()).unwrap_err().to_string();
+            assert_eq!(err.contains("at least one channel"), last, "{command} {params}: {err}");
+            assert_eq!(s.active().unwrap().history.past_len(), history, "{command} {params}: the float did not drop");
+        }
+    }
 }
 
 #[test]

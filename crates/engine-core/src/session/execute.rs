@@ -107,6 +107,8 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        // The last channel of a Multichannel document stays: refused here, before dispatch drops a floating selection.
+        channel_cmds::refuse_last_channel_call(self, id, &run_params)?;
         // Painting on or moving a hidden layer is refused, as in Photoshop (#571).
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));

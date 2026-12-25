@@ -68,14 +68,33 @@ fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
     has_spot(s)?;
     refuse_last_channel(s)
 }
-/// What a call of Delete Channel or Merge Spot Channel needs before the command's own checks. The last-channel rule is
-/// left to the command, which reads the `channel` the call asks for first, so that a bad one gets its own error.
+/// What a call of Delete Channel or Merge Spot Channel needs before the command's own checks. The last-channel rule
+/// is [`refuse_last_channel_call`], which reads the `channel` the call asks for first, so that a bad one gets its own error.
 pub(crate) fn removal_call_enabled(s: &Session, id: &str) -> Option<std::result::Result<(), String>> {
     match id {
         "channel.delete" => Some(has_channels(s)),
         "channel.mergeSpot" => Some(has_spot(s)),
         _ => None,
     }
+}
+/// The last-channel refusal of a call of Delete Channel or Merge Spot Channel with params, judged in `Session::admit`
+/// so that it comes before a floating selection drops (a refusal inside the command would come after the drop). The
+/// call's `channel` is read as the command reads it: one that names no channel of the document keeps its own error.
+pub(crate) fn refuse_last_channel_call(s: &Session, id: &str, params: &Value) -> Result<()> {
+    if !matches!(id, "channel.delete" | "channel.mergeSpot") {
+        return Ok(());
+    }
+    let Some(st) = s.active() else { return Ok(()) };
+    if !is_last_channel(&st.doc) {
+        return Ok(());
+    }
+    if params.get("channel").is_some() {
+        refs::alpha_index(&st.doc, params, "channel", id)?;
+    } else if id == "channel.delete" && !matches!(st.channel_view.target, ChannelTarget::Alpha(_)) {
+        // Delete Channel then fails on the missing `channel`, not on the last channel.
+        return Ok(());
+    }
+    Err(refs::bad(id, LAST_CHANNEL))
 }
 fn has_selection(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
