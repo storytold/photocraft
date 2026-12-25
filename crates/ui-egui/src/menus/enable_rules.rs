@@ -179,6 +179,45 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
     }
 }
 
+/// Commands that cannot work on a mask, which the reference greys while the document is in Quick Mask: the Select
+/// menu's image-based selections (#17794), and the colour, layer and whole-image commands of Image, Edit and
+/// Layer (#31697).
+fn quick_mask_blocks(doc: &Document, id: &str) -> bool {
+    doc.quick_mask.is_some()
+        && (["image.mode.", "layer.matting."].iter().any(|prefix| id.starts_with(prefix))
+            || matches!(
+                id,
+                "select.colorRange"
+                    | "select.focusArea"
+                    | "select.subject"
+                    | "select.sky"
+                    | "image.autoColor"
+                    | "image.applyImage"
+                    | "image.calculations"
+                    | "image.adjustments.exposure"
+                    | "image.adjustments.vibrance"
+                    | "image.adjustments.hueSaturation"
+                    | "image.adjustments.colorBalance"
+                    | "image.adjustments.blackWhite"
+                    | "image.adjustments.photoFilter"
+                    | "image.adjustments.channelMixer"
+                    | "image.adjustments.colorLookup"
+                    | "image.adjustments.gradientMap"
+                    | "image.adjustments.selectiveColor"
+                    | "image.adjustments.desaturate"
+                    | "image.adjustments.matchColor"
+                    | "edit.copyMerged"
+                    | "edit.stroke"
+                    | "edit.contentAwareScale"
+                    | "edit.puppetWarp"
+                    | "edit.perspectiveWarp"
+                    | "layer.createClippingMask"
+                    | "layer.mergeDown"
+                    | "layer.mergeGroup"
+                    | "layer.mergeLayers"
+            ))
+}
+
 /// Is `id` greyed in Photoshop for this document state, regardless of the engine's own check?
 pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     let only_background = doc.layers.len() == 1 && doc.layers.first().is_some_and(|b| crate::doc_props_ui::is_background(doc, b));
@@ -194,8 +233,7 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if id == "layer.delete.hiddenLayers" && doc.walk().iter().all(|(_, _, l)| l.visible) {
         return true;
     }
-    // Quick Mask greys the Select menu's image-based selections (#17794).
-    if doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
+    if quick_mask_blocks(doc, id) {
         return true;
     }
     let Some(l) = active else { return false };
@@ -386,9 +424,13 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     if hidden_layer_refuses(app, id, params) {
         return Some(tl!("This command is unavailable because the target layer is hidden.").into());
     }
-    // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).
-    if st.doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
-        return Some(tl!("This selection isn't available in Quick Mask mode. Leave Quick Mask first.").into());
+    // Quick Mask refuses what `disabled_for` greys in it.
+    if quick_mask_blocks(&st.doc, id) {
+        return Some(if id.starts_with("select.") {
+            tl!("This selection isn't available in Quick Mask mode. Leave Quick Mask first.").into()
+        } else {
+            tl!("This command isn't available in Quick Mask mode. Leave Quick Mask first.").into()
+        });
     }
     several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
         let name = match id {
@@ -888,6 +930,10 @@ mod tests {
 #[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
 mod warp_split_enable_tests;
+
+#[cfg(test)]
+#[path = "quick_mask_menus_greyed_tests.rs"]
+mod quick_mask_menus_greyed_tests;
 
 #[cfg(test)]
 #[path = "quick_mask_select_menu_tests.rs"]
