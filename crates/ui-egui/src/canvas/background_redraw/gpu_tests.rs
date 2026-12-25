@@ -322,6 +322,81 @@ fn the_prefix_cache_holds_nothing_when_memory_usage_leaves_nothing() {
     assert_eq!(bytes(&g), 0, "composites cached over Memory Usage");
 }
 
+/// The cache is sized when the CPU compositor draws, not in frames the GPU draws: the first CPU redraw must
+/// already keep to Memory Usage.
+#[test]
+fn the_first_cpu_redraw_caches_nothing_when_memory_usage_leaves_nothing() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
+    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+    assert_eq!(g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix().bytes(), 0, "composites cached over Memory Usage");
+}
+
+/// Composites cached while the GPU compositor was still building go once it draws the document; held, they
+/// would have every later frame count the document's memory to size them.
+#[test]
+fn the_gpu_drawing_a_document_again_frees_its_cached_composites() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let gpu = g.harness.state().gpu.as_ref().expect("gpu canvas").clone();
+    gpu.simulate_compositor_build();
+    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    g.harness.step();
+    settle(&mut g);
+    assert!(gpu.cpu_prefix().bytes() > 0, "the CPU redraw filled the cache");
+    assert!(gpu.simulate_compositor_completion(true), "test compositor must build");
+    g.harness.run_steps(3);
+    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    assert_eq!(gpu.cpu_prefix().bytes(), 0, "the cached composites outlived the CPU redraw");
+}
+
+/// The GPU takes a document over while a CPU redraw of it still runs: tiles the cancelled worker
+/// composites afterwards are not kept.
+#[test]
+fn a_redraw_cancelled_by_the_gpu_leaves_no_cached_composites() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let gpu = g.harness.state().gpu.as_ref().expect("gpu canvas").clone();
+    gpu.simulate_compositor_build();
+    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    let doc = g.harness.state().session.active().expect("document").doc.clone();
+    let held = start_held_redraw(&mut g, doc.id);
+    assert!(gpu.simulate_compositor_completion(true), "test compositor must build");
+    g.harness.run_steps(3);
+    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    drop(held);
+    // What a worker past its last stop check does with the block it is on.
+    let _ = photocraft_compose::render_cached(&doc, Rect::new(0, 0, SMALL_BLOCK, SMALL_BLOCK), &gpu.cpu_prefix());
+    assert_eq!(gpu.cpu_prefix().bytes(), 0, "the cancelled redraw filled the cache again");
+}
+
+/// One cache serves every open document: the GPU drawing one leaves the composites of another,
+/// which only the CPU can draw, for its next edit.
+#[test]
+fn the_gpu_drawing_one_document_keeps_the_cached_composites_of_another() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    settle(&mut g);
+    let prefix = g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix();
+    assert_eq!(prefix.owner(), Some(doc), "the CPU redraw filled the cache");
+    g.harness.state_mut().run("file.new", json!({"width": SMALL_W, "height": SMALL_H, "background": "#336699"})).expect("new");
+    g.harness.run_steps(3);
+    assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
+    assert_eq!(prefix.owner(), Some(doc), "another document's composites were dropped");
+    // Less than the hidden document's memory_bytes: nothing is left for its composites.
+    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
+    g.harness.run_steps(2);
+    assert_eq!(prefix.bytes(), 0, "a hidden document's composites stayed over Memory Usage");
+}
+
 /// Color Settings › "Blend Text Colors Using Gamma" isn't part of the document, but type layers
 /// composite with it: a state drawn before it changed is composited again, not uploaded from
 /// blocks drawn with the old gamma. Only the session's setting changes here, not the process-wide
