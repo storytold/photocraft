@@ -247,6 +247,7 @@ impl PhotocraftApp {
             after_transform_commit: None,
             raw_options_check: None,
             tone_hist: None,
+            tone_hist_job: None,
             doc_hist: None,
             doc_hist_preview: None,
             hist_job: None,
