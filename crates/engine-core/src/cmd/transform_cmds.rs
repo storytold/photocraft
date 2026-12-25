@@ -19,7 +19,8 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
-/// The History step name of a shape-tool bounding box scale (`edit.transform` `stepName`).
+/// The History step name of a shape-tool bounding box scale (`edit.transform` `stepName`), and of a
+/// drag of a live line's end (`shape.edit` `stepName`).
 pub const TRANSFORM_PATH: &str = "Transform Path";
 pub(crate) const TRANSFORM_AGAIN: &str = "Transform Again";
 
