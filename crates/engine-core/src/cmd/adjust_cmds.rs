@@ -1436,10 +1436,14 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
             let d = s.documents().get(i as usize).ok_or_else(|| bad(CMD, format!("no document {i}")))?;
             let layer = p.get("sourceLayer").and_then(Value::as_u64);
             let (px, mask) = stats_pixels(&d.doc, layer, p.get("useSelectionInSource").and_then(Value::as_bool).unwrap_or(false))?;
-            Some(tone::lab_stats(&px, mask.as_deref()).ok_or_else(|| bad(CMD, "the source has no opaque pixels"))?)
+            let stats = tone::match_stats(&px, mask.as_deref()).ok_or_else(|| bad(CMD, "the source has no opaque pixels"))?;
+            Some((stats, d.doc.depth == photocraft_color::SampleType::U8))
         }
         _ => None,
     };
+    // The opponent-space transfer is measured on 8-bit documents only (#25763); 16- and 32-bit
+    // sources or targets keep the Lab transfer.
+    let target_8bit = s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::U8);
     // Source "None" with default options matches the image to its own statistics: a no-op, as in
     // Photoshop (Neutralize / Luminance / Color Intensity still act).
     // Target statistics: the layer itself, restricted to the selection when asked.
@@ -1450,10 +1454,23 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     let in_selection = !p.get("ignoreSelection").and_then(Value::as_bool).unwrap_or(false);
     rgba_edit_in(s, "Match Color", p, in_selection, move |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
-        let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
-            return;
-        };
-        tone::match_color(px, &target, source.as_ref(), &o);
+        match &source {
+            Some((source, source_8bit)) if *source_8bit && target_8bit => {
+                if let Some(target) = tone::match_stats(px, mask.as_deref()) {
+                    tone::match_color_to_source(px, &target, source, &o);
+                }
+            }
+            Some((source, _)) => {
+                if let Some(target) = tone::lab_stats(px, mask.as_deref()) {
+                    tone::match_color(px, &target, Some(&source.lab), &o);
+                }
+            }
+            None => {
+                if let Some(target) = tone::lab_stats(px, mask.as_deref()) {
+                    tone::match_color(px, &target, None, &o);
+                }
+            }
+        }
     })
 }
 
