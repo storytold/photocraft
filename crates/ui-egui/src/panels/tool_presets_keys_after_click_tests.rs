@@ -181,11 +181,16 @@ fn space_after_a_closed_row_menu_changes_no_option() {
 #[test]
 fn a_list_reached_with_tab_still_works_by_keyboard() {
     let mut h = window();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Current Tool Only").focus();
+    h.run_steps(2);
+    let check_box = focus::focused_rec(&h.ctx).expect("the check box takes the focus").stop.id;
     click_row(&mut h, BRUSH_ROW);
     assert!(!list_focused(&h), "a click leaves the list without the keys");
     set_opacity(&mut h, 0.8);
-    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Current Tool Only").focus();
+    // Not through assistive technology, whose focus request alone would let the list keep the keys.
+    focus::request(&h.ctx, focus::FocusTarget::Id(check_box));
     h.run_steps(2);
+    assert!(focus::is_focused(&h.ctx, check_box), "the check box has the focus again");
     // The list is the stop before the footer's check box.
     h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
     h.run_steps(3);

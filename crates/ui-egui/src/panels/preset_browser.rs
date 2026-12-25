@@ -1519,25 +1519,22 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 /// A click in the Tool Presets panel, whose body is `panel`, leaves the keys with the canvas (#31171): once the pointer is
 /// up, the list gives up the key focus the press gave it, so Space, Enter, Delete and Escape reach the tool. The same
-/// goes for the focus that comes back to the list from a row menu or a rename. A list reached with Tab, F6 or by
-/// assistive technology keeps the focus and its keys.
+/// goes for the focus that comes back to the list from a row menu or a rename. A list reached with Tab
+/// ([`TabAfterClick`]) or by assistive technology keeps the focus and its keys.
 fn keys_to_canvas_after_click(ui: &egui::Ui, panel: Rect) {
     if !super::region_versions::real_pass(ui) {
         return;
     }
     let ctx = ui.ctx();
-    let clicked_id = egui::Id::unique("photocraft.tool-presets.clicked");
-    let (pressed, down, moved_by_keys) = ctx.input(|i| {
+    let clicked_id = tool_presets_clicked();
+    let (pressed, down, by_access) = ctx.input(|i| {
         let pressed = i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|at| panel.contains(at));
-        let moved_by_keys = i.events.iter().any(|event| match event {
-            egui::Event::Key { key: egui::Key::Tab | egui::Key::F6, pressed: true, .. } => true,
-            egui::Event::AccessKitActionRequest(request) => request.action == egui::accesskit::Action::Focus,
-            _ => false,
-        });
-        (pressed, i.pointer.any_down(), moved_by_keys)
+        let by_access =
+            i.events.iter().any(|event| matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::Focus));
+        (pressed, i.pointer.any_down(), by_access)
     });
     let was_clicked: bool = ctx.data(|d| d.get_temp(clicked_id)).unwrap_or(false);
-    let clicked = pressed || (was_clicked && !moved_by_keys);
+    let clicked = pressed || (was_clicked && !by_access);
     if clicked != was_clicked {
         ctx.data_mut(|d| d.insert_temp(clicked_id, clicked));
     }
@@ -1545,6 +1542,28 @@ fn keys_to_canvas_after_click(ui: &egui::Ui, panel: Rect) {
     let on_list = focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id == list || rec.stop.root == list);
     if clicked && on_list && !down {
         focus::release_keyboard(ctx);
+    }
+}
+
+/// Whether a click in the Tool Presets panel was the last thing to move the key focus there.
+fn tool_presets_clicked() -> egui::Id {
+    egui::Id::unique("photocraft.tool-presets.clicked")
+}
+
+/// Ends the effect of a click in the Tool Presets panel at the next Tab, in any window, so a list Tab reaches keeps the
+/// keys. The runtime takes Tab out of the pass's input, so this must be added ahead of its plugin
+/// (`app::framework::install`).
+pub(crate) struct TabAfterClick;
+
+impl egui::Plugin for TabAfterClick {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.tab_after_click"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. })) {
+            ctx.data_mut(|d| d.remove::<bool>(tool_presets_clicked()));
+        }
     }
 }
 
