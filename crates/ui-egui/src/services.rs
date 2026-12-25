@@ -804,9 +804,16 @@ pub struct Services {
     /// every quit ends the process inside AppKit's terminate (`craft::quit`), after `on_exit`, so
     /// code after `eframe::run_native` never runs there.
     pub at_exit: Option<AtExitFn>,
+    /// Optional display-only marker for a host that tracks recovery copies separately from file saves.
+    /// Return None when the host has no information about this document.
+    pub tab_modified: Option<fn(&photocraft_engine::DocState) -> Option<bool>>,
 }
 
 impl Services {
+    pub(crate) fn tab_is_modified(&self, document: &photocraft_engine::DocState) -> bool {
+        self.tab_modified.and_then(|check| check(document)).unwrap_or_else(|| document.is_dirty())
+    }
+
     /// Install the automation services (see [`AutomationServices`]).
     pub fn set_automation(&mut self, a: AutomationServices) {
         self.automation_read = a.read;
