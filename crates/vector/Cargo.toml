@@ -10,6 +10,10 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# The Curvature Pen's curve, the same as while drawing (its `ui` feature stays off here).
+craft-draw = { workspace = true }
+# The points it takes; the kurbo craft-draw already links.
+kurbo = "0.13"
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 photocraft-raster = { workspace = true }
