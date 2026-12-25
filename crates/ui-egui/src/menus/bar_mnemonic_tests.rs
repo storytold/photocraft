@@ -142,7 +142,7 @@ fn a_opens_the_submenu_titled_transform_points_too() {
 }
 
 /// #27033: no two rows of the Edit menu share a letter, also in a run with the legacy undo rows: Step Forward and Step
-/// Backward take the place of Undo and Redo, and Step Forward takes the S before Paste Special can.
+/// Backward take the place of Undo and Redo and want other letters than those.
 #[test]
 fn no_two_edit_rows_share_a_letter() {
     let _english = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -167,8 +167,8 @@ fn no_two_edit_rows_share_a_letter() {
         for submenu in ["Paste Special", "Transform", "Purge", "Presets", "Preferences"] {
             assert!(rows.iter().any(|(label, key)| label == submenu && key.is_some()), "legacy undo {legacy}, {submenu}: {rows:?}");
         }
-        // These two have no shortcut that would stand in for a lost letter.
-        for row in ["Stroke…", "Find and Replace Text…"] {
+        // These have no shortcut that would stand in for a lost letter.
+        for row in ["Stroke…", "Find and Replace Text…", "Define Brush Preset…"] {
             assert!(rows.iter().any(|(label, key)| label == row && key.is_some()), "legacy undo {legacy}, {row}: {rows:?}");
         }
     }
