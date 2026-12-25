@@ -160,6 +160,13 @@ fn a_late_yes_deletes_no_other_comp() {
     h.state_mut().run("layerComp.rename", json!({"comp": "New", "name": "Renamed"})).unwrap();
     answer(&mut h, "proceed", false);
     assert_eq!(names(h.state()), ["Cool", "Plain", "Renamed"]);
+
+    trash(&mut h, Modifiers::NONE);
+    h.state_mut().run("layerComp.delete", json!({"comp": "Renamed"})).unwrap();
+    h.state_mut().run("layerComp.new", json!({"name": "Renamed"})).unwrap();
+    answer(&mut h, "proceed", true);
+    assert_eq!(names(h.state()), ["Cool", "Plain", "Renamed"], "not even a new comp that looks the same");
+    assert!(!alerts::dismissed(h.state(), PREF));
 }
 
 #[test]
@@ -187,6 +194,15 @@ fn applying_the_applied_comp_again_highlights_it() {
     let ran = h.state_mut().run("file.scripts.browse", json!({"steps": steps})).unwrap();
     assert_eq!(ran["ok"], false, "{ran}");
     assert_eq!(comps_ui::highlighted(h.state()), Some(warm), "and in a script that fails later");
+}
+
+#[test]
+fn a_new_comp_is_highlighted_after_a_deletion() {
+    let mut h = harness();
+    trash(&mut h, Modifiers::NONE);
+    answer(&mut h, "proceed", false);
+    h.state_mut().run("layerComp.new", json!({"name": "New"})).unwrap();
+    assert_eq!(comps_ui::highlighted(h.state()), Some(comp(h.state(), "New")));
 }
 
 #[test]

@@ -118,7 +118,15 @@ fn new_comp(s: &mut Session, p: &Value) -> Result<Value> {
         doc.last_applied_comp = Some(id);
         Ok(id)
     })?;
+    highlight_applied(s);
     Ok(json!({"comp": id}))
+}
+
+/// The panel highlights the comp just made or applied, also when none was highlighted.
+fn highlight_applied(s: &mut Session) {
+    if let Some(d) = s.active_mut() {
+        d.no_comp_selected = false;
+    }
 }
 
 /// Refresh the requested comp property without capturing the properties it will retain.
@@ -216,8 +224,8 @@ fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
         doc.last_applied_comp = Some(id);
         Ok(())
     })?;
-    let d = s.active_mut().ok_or(EngineError::NoDocument)?;
-    d.no_comp_selected = false;
+    highlight_applied(s);
+    let d = s.active().ok_or(EngineError::NoDocument)?;
     let missing = d.doc.comp(id).map(|c| c.missing_layers(&d.doc).len()).unwrap_or(0);
     Ok(json!({"comp": id, "missingLayers": missing}))
 }
