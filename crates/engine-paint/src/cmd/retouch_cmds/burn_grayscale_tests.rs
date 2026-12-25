@@ -99,12 +99,12 @@ pub(super) fn rgb_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> 
 
 /// The cases neither tool was measured in keep the RGB curve: 32-bit Grayscale, a mask in a 16- or
 /// 32-bit document, the other ranges and Protect Tones off, and in 8-bit Grayscale the other
-/// exposures. So does Dodge in 16-bit Grayscale.
+/// exposures.
 pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {
         let tol = if depth == 16 { 0.05 } else { 0.01 };
-        if depth == 32 || !burn {
+        if depth == 32 {
             assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &mid(0.5, true), tol, &format!("{cmd} gray {depth}-bit"));
         }
         assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &mid(0.5, true), tol, &format!("{cmd} mask {depth}-bit"));
@@ -217,20 +217,23 @@ fn burn_on_the_other_single_channel_targets_matches_grayscale() {
     assert_near(&got, &REFERENCE, 2.0, "Burn, Quick Mask");
 }
 
-/// #33247: with only the Red channel targeted in the Channels panel, red takes the measured result
-/// whatever the other channels hold, and they stay. More Exposure burns a light colour's red further.
+/// One click of `cmd` on `rgb` with only the Red channel targeted in the Channels panel.
+pub(super) fn click_red_channel(cmd: &str, rgb: [u8; 3], exposure: u32) -> [f32; 3] {
+    let mut s = crate::session();
+    let c = rgb.map(|v| f32::from(v) / 255.0);
+    s.execute("file.new", json!({"width": 60, "height": 60, "background": "backgroundColor", "backgroundColor": c})).unwrap();
+    s.execute("channel.target", json!({"channel": "Red"})).unwrap();
+    s.execute(cmd, json!({"points": [[30, 30]], "size": 40, "hardness": 100, "exposure": exposure})).unwrap();
+    let d = s.active().unwrap();
+    let px = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 30);
+    [px[0], px[1], px[2]].map(|v| v * 255.0)
+}
+
+/// #33247: with only the Red channel targeted, red takes the measured result whatever the other
+/// channels hold, and they stay. More Exposure burns a light colour's red further.
 #[test]
 fn burn_on_one_colour_channel_does_not_depend_on_the_others() {
-    let click = |rgb: [u8; 3], exposure: u32| {
-        let mut s = crate::session();
-        let c = rgb.map(|v| f32::from(v) / 255.0);
-        s.execute("file.new", json!({"width": 60, "height": 60, "background": "backgroundColor", "backgroundColor": c})).unwrap();
-        s.execute("channel.target", json!({"channel": "Red"})).unwrap();
-        s.execute("paint.burn", json!({"points": [[30, 30]], "size": 40, "hardness": 100, "exposure": exposure})).unwrap();
-        let d = s.active().unwrap();
-        let px = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 30);
-        [px[0], px[1], px[2]].map(|v| v * 255.0)
-    };
+    let click = |rgb, exposure| click_red_channel("paint.burn", rgb, exposure);
     for (from, want) in [([128, 128, 128], [115.0, 128.0, 128.0]), ([200, 40, 40], [192.0, 40.0, 40.0]), ([255, 0, 0], [255.0, 0.0, 0.0])] {
         assert_near(&click(from, 50), &want, 2.0, &format!("Burn, Red of {from:?}"));
     }
