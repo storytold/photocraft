@@ -574,6 +574,25 @@ fn a_turn_by_any_angle_keeps_the_stored_pixels_of_a_fill_in_before() {
     assert_eq!(alpha(&was, 0, 0), 0.0, "the added corner");
 }
 
+/// A new size that changes the proportions draws a pattern again, but "before" resizes the pixels the file stored for it.
+#[test]
+fn a_new_size_keeps_the_stored_pixels_of_a_pattern_in_before() {
+    for (id, p) in [
+        ("image.imageSize", json!({"width": 160, "height": 60, "resample": "nearest"})),
+        ("image.crop", json!({"x": 0, "y": 0, "width": 80, "height": 60, "targetWidth": 160, "targetHeight": 60, "resample": "nearest"})),
+    ] {
+        let mut s = layered(|l| {
+            let fill = Fill::Pattern { name: "Checker".into(), id: "checker".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+            let mut surface = Surface::new(PixelFormat::RGBA8);
+            surface.fill_rect(Rect::new(0, 0, 80, 60), &GREEN);
+            l.content = LayerContent::Fill(fill.clone());
+            l.fill_cache = Some(FillCache { fill, surface });
+        });
+        run(&mut s, id, p);
+        assert_eq!(bounds(&before(&s), GREEN), Rect::new(0, 0, 160, 60), "{id}");
+    }
+}
+
 /// A gradient that is not aligned with its layer spans the canvas: a larger one must not stretch it in "before".
 #[test]
 fn a_larger_canvas_does_not_stretch_an_unaligned_gradient_in_before() {

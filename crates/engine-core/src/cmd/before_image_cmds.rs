@@ -259,27 +259,34 @@ fn draw_unaligned_gradients(doc: &mut Document) {
     }
 }
 
-/// Turns `doc` by any angle. A turn draws fills again from their settings; here the pixels they have turn along.
-fn turn_with_fill_pixels(doc: &mut Document, turn: impl Fn(&mut Document) -> Result<()>) -> Result<()> {
+/// A new size that changes the proportions draws these again.
+fn is_pattern(fill: &Fill) -> bool {
+    matches!(fill, Fill::Pattern { .. })
+}
+
+/// Makes `change`, which draws the fills that `redrawn` names again from their settings, on `doc`: here the pixels they
+/// have take the change along.
+fn with_fill_pixels(doc: &mut Document, redrawn: fn(&Fill) -> bool, change: impl Fn(&mut Document) -> Result<()>) -> Result<()> {
     let (mut ids, mut pixels) = (Vec::new(), Vec::new());
     image_cmds::for_each_layer(&mut doc.layers, &mut |l| {
         if has_fill_pixels(l)
+            && matches!(&l.content, LayerContent::Fill(fill) if redrawn(fill))
             && let Some(stored) = &l.fill_cache
         {
             ids.push(l.id);
             pixels.push(Layer::new("Fill", LayerContent::Raster(stored.surface.clone())));
         }
     });
-    let turned = if pixels.is_empty() {
+    let changed = if pixels.is_empty() {
         None
     } else {
         let mut alone = doc.clone();
         alone.layers = pixels.into();
-        turn(&mut alone)?;
+        change(&mut alone)?;
         Some(alone)
     };
-    turn(doc)?;
-    for (id, from) in ids.into_iter().zip(turned.iter().flat_map(|d| d.layers.iter())) {
+    change(doc)?;
+    for (id, from) in ids.into_iter().zip(changed.iter().flat_map(|d| d.layers.iter())) {
         if let (LayerContent::Raster(surface), Some(l)) = (&from.content, doc.layer_mut(id))
             && let LayerContent::Fill(fill) = &l.content
         {
@@ -372,7 +379,11 @@ impl CanvasStep {
         match self {
             Self::Turn(turn) => canvas_geom::turn_canvas(doc, *turn),
             Self::Rotate { degrees, flush, interp, image_rotation } => {
-                turn_with_fill_pixels(doc, |doc| crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, true).map(|_| ()))?;
+                with_fill_pixels(
+                    doc,
+                    |_| true,
+                    |doc| crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, true).map(|_| ()),
+                )?;
             }
             Self::Resize { cmd, resolution, resample, scale_styles, noise } => {
                 if let Some(dpi) = resolution {
@@ -388,7 +399,7 @@ impl CanvasStep {
                     let need = noise.map(|_| image_cmds::noise_need(doc, *size)).transpose()?;
                     check_resample(doc, *size, need.map_or(0, |(_, extra)| extra))?;
                     let noise = noise.zip(need.map(|(worker, _)| worker));
-                    image_cmds::resample_doc_with_noise(doc, cmd, size.width, size.height, f, *scale_styles, noise)?;
+                    with_fill_pixels(doc, is_pattern, |doc| image_cmds::resample_doc_with_noise(doc, cmd, size.width, size.height, f, *scale_styles, noise))?;
                 }
             }
             Self::Canvas { offset: (dx, dy), size, cut_background } => {
@@ -418,7 +429,7 @@ impl CanvasStep {
                     // The Crop tool resamples a Bitmap document with its own filter.
                     let f = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { *f };
                     check_resample(doc, *size, 0)?;
-                    image_cmds::resample_doc(doc, "image.crop", size.width, size.height, f)?;
+                    with_fill_pixels(doc, is_pattern, |doc| image_cmds::resample_doc(doc, "image.crop", size.width, size.height, f))?;
                 }
                 if let Some(dpi) = resolution {
                     doc.resolution_dpi = *dpi;
