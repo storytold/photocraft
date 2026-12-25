@@ -38,6 +38,8 @@
 //! - in Grayscale documents, kinds that make colour from gray (Vibrance, Color Balance, Black &
 //!   White, Photo Filter, Channel Mixer, Gradient Map, Selective Color, colorized Hue/Saturation):
 //!   the command folds each pixel back to gray, the composite would carry the colour through;
+//! - legacy Brightness/Contrast with a contrast in 8 and 16 bit: the command scales contrast around
+//!   another level than an adjustment layer does (see [`with_settings`]);
 //! - on the GPU canvas, documents the wgpu compositor doesn't cover (it would fall back to a
 //!   full CPU composite per change); on the CPU canvas, documents above the proxy size.
 
@@ -45,7 +47,7 @@ use std::sync::Arc;
 
 use craft::imaging::ui::live_preview::{LivePreview, PreviewKey, PreviewLane, PreviewSession, ProxyPlan, settings_hash};
 use craft::ui::canvas::PixelRect;
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Adjustment, DocId, Document, Group, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use serde_json::Value;
@@ -115,10 +117,17 @@ fn keeps_gray(adj: &Adjustment) -> bool {
         | Adjustment::Exposure { .. }
         | Adjustment::Posterize { .. }
         | Adjustment::Threshold { .. }
-        | Adjustment::Invert => true,
+        | Adjustment::Invert
+        | Adjustment::ClarityDehaze { .. } => true,
         Adjustment::HueSaturation { colorize, .. } => !colorize,
         _ => false,
     }
+}
+
+/// Whether the command and an adjustment layer scale `adj`'s contrast around different levels in a
+/// document of `depth` (`photocraft_compose::adjust`: `LEGACY_PIVOT` and `LEGACY_LAYER_PIVOT`).
+fn pivots_apart(adj: &Adjustment, depth: SampleType) -> bool {
+    depth != SampleType::F32 && matches!(adj, Adjustment::BrightnessContrast { contrast, legacy: true, .. } if *contrast != 0.0)
 }
 
 /// `doc` with a placeholder temporary adjustment layer clipped to `target` (the selection as its
@@ -156,7 +165,11 @@ pub fn base_document(doc: &Document, target: LayerId) -> Result<Document, String
 /// A [`base_document`] with the dialog's settings in its preview layer (a shallow copy: pixel
 /// tiles are shared). Errors on invalid settings and on kinds the layer can't reproduce here.
 pub fn with_settings(base: &Document, kind: &str, params: &Value) -> Result<Document, String> {
-    set_adjustment(base, PREVIEW_LAYER, kind, params)
+    let out = set_adjustment(base, PREVIEW_LAYER, kind, params)?;
+    if out.layer(PREVIEW_LAYER).is_some_and(|l| matches!(&l.content, LayerContent::Adjustment(adj) if pivots_apart(adj, base.depth))) {
+        return Err("legacy contrast scales around another level on a layer".into());
+    }
+    Ok(out)
 }
 
 fn set_adjustment(base: &Document, layer: LayerId, kind: &str, params: &Value) -> Result<Document, String> {
@@ -258,12 +271,14 @@ pub(crate) fn targets_channel(app: &PhotocraftApp, idx: usize, kind: &str, param
 }
 
 /// Whether the command applies Brightness/Contrast `kind` with `params` about the mean luma of
-/// `target`'s pixels, as Use Legacy does on an 8-bit RGB layer of an RGB document.
+/// `target`'s pixels, as Use Legacy does on an 8-bit RGB layer of an RGB document. Without a
+/// Contrast no pivot shows, so the layer path draws it.
 pub(crate) fn pivots_at_mean_luma(doc: &Document, target: LayerId, kind: &str, params: &Value) -> bool {
     let legacy = params.get("legacy").and_then(Value::as_bool) == Some(true);
+    let contrast = params.get("contrast").and_then(Value::as_f64).is_some_and(|c| c != 0.0);
     let Some(LayerContent::Raster(s)) = doc.layer(target).map(|l| &l.content) else { return false };
     let f = s.format();
-    kind == "brightnessContrast" && legacy && doc.mode == ColorMode::Rgb && f.mode == ColorMode::Rgb && f.sample == photocraft_color::SampleType::U8
+    kind == "brightnessContrast" && legacy && contrast && doc.mode == ColorMode::Rgb && f.mode == ColorMode::Rgb && f.sample == photocraft_color::SampleType::U8
 }
 
 /// Whether the command about to run for Brightness/Contrast `kind` with `params` on document `idx`
@@ -408,8 +423,15 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
         }
     }
     let now = now_s(app);
+    let base = app.adjust_preview.as_ref()?.base.clone();
+    let built = base.as_ref().and_then(|b| with_settings(b, &kind, &params).ok());
+    // The target can preview through the layer, but not with every setting: the reason follows them.
+    match (&base, &built) {
+        (Some(_), None) => crate::render_path::adjust_preview_cpu(app, doc_id.0, "a layer can't reproduce these settings"),
+        (Some(_), Some(_)) => crate::render_path::adjust_preview_ok(app),
+        (None, _) => {}
+    }
     let p = app.adjust_preview.as_mut()?;
-    let built = p.base.as_ref().and_then(|b| with_settings(b, &kind, &params).ok());
     let key = p.live.key(h, now);
     p.keyed = key;
     p.layer_path = built.is_some();

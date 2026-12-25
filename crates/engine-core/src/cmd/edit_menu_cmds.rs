@@ -383,6 +383,7 @@ mod purge;
 pub use presets::brush_default_name;
 
 pub(crate) use content_aware::channel_mask;
+pub(crate) use content_aware::content_aware_fill_refusal;
 pub use content_aware::{
     CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT, CafPlan, FillEdit, MAX_CAF_EDITS, MAX_CAF_POINTS, SelOp, content_aware_plan, content_aware_plan_with,
 };
@@ -456,7 +457,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Custom Shape…",
             ["Edit"],
             None,
-            r##"{"name":text,"path":"work|<saved path name>"?}"##,
+            r##"{"name":text,"path":"work|layer|<saved path name>"?}"##,
             can_define_shape,
             define_custom_shape
         ),
