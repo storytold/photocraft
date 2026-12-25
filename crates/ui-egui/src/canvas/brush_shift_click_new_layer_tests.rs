@@ -75,3 +75,35 @@ fn a_press_that_adds_its_own_layer_judges_the_layer_it_was_on() {
     assert!(line(&app, THIRD, THIRD), "the dab at the click");
     assert!(!line(&app, SECOND, THIRD), "and no line on the press either");
 }
+
+#[test]
+fn the_background_turned_into_a_layer_keeps_the_start_point() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 120, "height": 120, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let other = app.session.active().unwrap().active_layer.unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 8, "hardness": 1.0}})).unwrap();
+    app.session.tools.brush.smoothing.amount = 0.0;
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    testing::shown(&mut app);
+    testing::click(&mut app, FIRST, Modifiers::NONE);
+    let preview = |app: &PhotocraftApp| crate::stroke_constraint::line_preview_start(app, Tool::Brush, true);
+
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    let unlocked = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(unlocked, background);
+    assert!(preview(&app).is_some(), "the same layer under a new id keeps the start point");
+
+    // Another layer takes the old Background id: the unlocked one is still a layer that was there.
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.background().unwrap().id, background);
+    app.run("layer.select", json!({"layer": unlocked.0})).unwrap();
+    testing::click(&mut app, SECOND, Modifiers::SHIFT);
+    // The unlocked Background is opaque white, so the black line shows in its colour, not its alpha.
+    let st = app.session.active().unwrap();
+    assert!(st.doc.layer(unlocked).unwrap().surface().unwrap().rgba(60, 20)[0] < 0.5, "the line goes on");
+}
