@@ -531,6 +531,8 @@ mod save_selection_soft_edge_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
 #[cfg(test)]
+mod surface_blur_script_values_tests;
+#[cfg(test)]
 mod vanishing_point_selection_tests;
 
 #[cfg(test)]
