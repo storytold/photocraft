@@ -149,7 +149,13 @@ impl ChannelView {
         if let Some(clicked) = self.alpha_eye_set.get_mut(i) {
             *clicked = false;
         }
+        self.trim_eye_clicks();
         self.alpha_hidden_by_user.clear();
+    }
+    /// Drops the entries at the end that read as missing ones do, so views that mean the same are equal.
+    fn trim_eye_clicks(&mut self) {
+        let used = self.alpha_eye_set.iter().rposition(|clicked| *clicked).map_or(0, |last| last + 1);
+        self.alpha_eye_set.truncate(used);
     }
     /// The user switched alpha channel `i`'s eye on or off: an eye switched off stays so through the
     /// redo of a Delete Channel (see [`Self::alpha_hidden_by_user`]).
@@ -198,6 +204,7 @@ impl ChannelView {
         if i < self.alpha_eye_set.len() {
             self.alpha_eye_set.remove(i);
         }
+        self.trim_eye_clicks();
         if i < self.alpha_hidden_by_user.len() {
             self.alpha_hidden_by_user.remove(i);
         }

@@ -77,7 +77,7 @@ fn the_search_finds_each_workspace_setting_alone_by_its_old_and_its_new_label() 
             assert_eq!(shown(query), Some(vec![key]), "searching {query:?}");
         }
     }
-    // Part of an old label narrows the page too, and the hidden docking setting does not list it.
+    // Part of a label narrows the page too.
     assert_eq!(shown("collapse icon"), Some(vec!["workspace.autoCollapseIconPanels"]));
-    assert_eq!(shown("window docking"), None);
+    assert_eq!(shown("window docking"), Some(vec!["workspace.enableFloatingDocumentWindowDocking"]));
 }
