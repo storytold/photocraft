@@ -207,21 +207,25 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut ArtboardTool, _h
 
 /// Takes the tool's events after the host ran. A press on an empty part of a board selects the Move tool and hands it
 /// the press: the host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A press the
-/// host already ended in the same pass (a quick click) leaves the Move tool nothing to take.
+/// host already ended in the same pass (a quick click) leaves the Move tool nothing to take. The events go in the order
+/// they came: those before a hand-off are applied before the Move tool is selected, which ends Add New Artboard's mode
+/// (a click that placed a board in a slow pass still counts).
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, response: &ToolHostResponse) {
-    let mut events = state.take_events();
     let ended = matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel));
-    events.retain(|event| match event {
-        ArtboardEvent::HandOff { at, mods, .. } => {
-            crate::tool_memory::select(app, Tool::Move);
-            if !ended {
-                mover.take_over([at.x, at.y], *mods);
+    let mut before = Vec::new();
+    for event in state.take_events() {
+        match event {
+            ArtboardEvent::HandOff { at, mods, .. } => {
+                apply(app, std::mem::take(&mut before));
+                crate::tool_memory::select(app, Tool::Move);
+                if !ended {
+                    mover.take_over([at.x, at.y], mods);
+                }
             }
-            false
+            other => before.push(other),
         }
-        _ => true,
-    });
-    apply(app, events);
+    }
+    apply(app, before);
 }
 
 /// The overlay over the boards and the "+" buttons over the selected one, shown in the Canvas body before the tool
