@@ -329,8 +329,8 @@ fn native_psd_text_dependency_grouped_raster_returns_with_engine_held() {
     native_text_dependency_case("font-wait-grouped", NativeTextFixture::GroupedRaster);
 }
 
-/// Editable type, at any nesting depth, waits for the text engine: an import that did not wait would
-/// return the document here, not the cancellation.
+/// Editable type, at any nesting depth, waits for the text engine and asks for cancellation while it
+/// waits: an import that did not wait asks only a few times and would return the document here.
 #[test]
 fn native_psd_cancel_returns_while_text_engine_is_held() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -352,8 +352,9 @@ fn native_psd_cancel_returns_while_text_engine_is_held() {
                 let _ = converted_tx.send(());
             }
         };
-        // Let the first check through so a one-time check before a blocking lock still fails.
-        let cancel = || converted.load(Ordering::Relaxed) && checks_after_conversion.fetch_add(1, Ordering::Relaxed) > 0;
+        // Let the first checks through: only an import that keeps waiting asks more often, and a
+        // one-time check before a blocking lock still fails.
+        let cancel = || converted.load(Ordering::Relaxed) && checks_after_conversion.fetch_add(1, Ordering::Relaxed) >= 10;
         let ctl = Interrupt::new(&cancel, &progress);
         let result = photocraft_io::import_file_for_open_with("native.psd", &path, &Default::default(), &ctl).map(|_| ());
         let _ = done_tx.send(result);

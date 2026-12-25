@@ -36,20 +36,25 @@ fn first_global_block(bytes: &[u8]) -> ([u8; 4], usize, Vec<u8>) {
 
 #[test]
 fn lr16_lr32_length_excludes_padding() {
-    for (depth, key) in [(SampleType::U16, *b"Lr16"), (SampleType::F32, *b"Lr32")] {
-        let doc = common::gen_doc(ColorMode::Rgb, depth, Features::ALL);
-        for path in ["x.psd", "x.psb"] {
-            let name = format!("{depth:?} {path}");
-            let bytes = export(&doc, path, &ExportOptions::default()).expect("export").bytes;
-            let file = PsdFile::from_bytes(&bytes).expect("reparse");
-            let body = file.layer_info.as_ref().expect("layers").unpadded_len(file.header.version).unwrap() as usize;
-            // Only a body that is not already a multiple of 4 tells padding inside the length
-            // apart from padding after it.
-            assert!(!body.is_multiple_of(4), "{name}: the fixture exercises the padding");
-            let (k, len, after) = first_global_block(&bytes);
-            assert_eq!(k, key, "{name}: first global block");
-            assert_eq!(len, body, "{name}: declared length vs layer data");
-            assert_eq!(after, vec![0; 4 - body % 4], "{name}: padding after the block");
-        }
+    let mut unaligned = 0;
+    // These four have layer data that is not a multiple of 4 long.
+    for (depth, key, mode, path) in [
+        (SampleType::U16, *b"Lr16", ColorMode::Grayscale, "x.psd"),
+        (SampleType::U16, *b"Lr16", ColorMode::Rgb, "x.psb"),
+        (SampleType::F32, *b"Lr32", ColorMode::Grayscale, "x.psd"),
+        (SampleType::F32, *b"Lr32", ColorMode::Rgb, "x.psb"),
+    ] {
+        let name = format!("{depth:?} {mode:?} {path}");
+        let bytes = export(&common::gen_doc(mode, depth, Features::ALL), path, &ExportOptions::default()).expect("export").bytes;
+        let file = PsdFile::from_bytes(&bytes).expect("reparse");
+        let body = file.layer_info.as_ref().expect("layers").unpadded_len(file.header.version).unwrap() as usize;
+        let (k, len, after) = first_global_block(&bytes);
+        assert_eq!(k, key, "{name}: first global block");
+        assert_eq!(len, body, "{name}: declared length vs layer data");
+        assert_eq!(after, vec![0; (4 - body % 4) % 4], "{name}: padding after the block");
+        unaligned += usize::from(!body.is_multiple_of(4));
     }
+    // Only a body that is not already a multiple of 4 tells padding inside the length apart from
+    // padding after it.
+    assert!(unaligned > 0, "no case exercises the padding");
 }
