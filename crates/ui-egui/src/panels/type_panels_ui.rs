@@ -77,7 +77,11 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             Ok(json!({ "visible": visible, "dialog": dialog.value().to_string() }))
         }));
     }
-    app.ui.type_panels.options = Some((paragraph, style as u32));
+    let known = |id: &u32| app.session.active().is_some_and(|st| st.doc.text_styles.para_style(*id).is_some());
+    let Some(style) = u32::try_from(style).ok().filter(known) else {
+        return Some(Err("no such paragraph style".into()));
+    };
+    app.ui.type_panels.options = Some((paragraph, style));
     Some(crate::panel_docking::show_panel(app, "paragraphStyles", Some(true)).map(|visible| json!({ "visible": visible })))
 }
 
