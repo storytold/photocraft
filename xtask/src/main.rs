@@ -526,10 +526,15 @@ fn shown(c: &Command) -> String {
     format!("cargo {}", c.get_args().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "))
 }
 
+/// `cargo test` builds the local workspace. An extracted archive, partition or GPU selection requires nextest.
+fn can_fall_back_to_cargo_test(o: &CiOptions) -> bool {
+    o.from.is_none() && o.partition.is_none() && o.selection == Selection::All
+}
+
 /// The `test` and `panic_hunt` steps.
 fn step_tests(o: &CiOptions, panic_hunt: bool) -> Result<(), String> {
     let mut c = cargo();
-    if o.partition.is_none() && o.selection == Selection::All && !nextest_available() {
+    if can_fall_back_to_cargo_test(o) && !nextest_available() {
         if panic_hunt {
             // `-- --ignored` across the workspace would run every ignored test, not only the hunt. The
             // engine has no `heif` feature of its own; it reaches the decoder through photocraft-io.
@@ -948,6 +953,19 @@ mod ci_tests {
         excluded.pop();
         let args = test_build_args(&excluded, true).join(" ");
         assert!(args.contains("--features photocraft-engine/corpus "), "{args}");
+    }
+
+    #[test]
+    fn archived_tests_never_fall_back_to_the_local_workspace() {
+        let fallback = |args: &[&str]| {
+            let (_, mut options) = ci_from_args(args, Vec::new()).unwrap();
+            // Exercise unpartitioned runs even when the gate sets NEXTEST_PARTITION.
+            options.partition = None;
+            can_fall_back_to_cargo_test(&options)
+        };
+        assert!(fallback(&["tests"]));
+        assert!(!fallback(&["tests", "--from", "archive"]));
+        assert!(!fallback(&["tests", "--from", "archive", "--shard", "2"]));
     }
 
     #[test]
