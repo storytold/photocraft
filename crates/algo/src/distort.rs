@@ -94,6 +94,10 @@ pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: Sph
     let at_end = |at: f32, start: i32, end: i32| at <= start as f32 + 0.5 || at >= end as f32 - 0.5;
     let b = ctx.bounds;
     let a = (amount / 100.0).clamp(-1.0, 1.0);
+    if a == 0.0 {
+        // The way there and back over the ellipse would round the coordinates.
+        return src.crop(out);
+    }
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
         let (end_x, end_y) = (at_end(x, b.x0, b.x1), at_end(y, b.y0, b.y1));

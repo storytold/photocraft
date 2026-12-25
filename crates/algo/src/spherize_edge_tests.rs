@@ -66,12 +66,27 @@ fn the_ends_and_the_centre_stay_in_every_shape_of_bounds() {
     for bounds in even.into_iter().chain(odd) {
         let (cx, cy) = (bounds.x0 + bounds.width() as i32 / 2, bounds.y0 + bounds.height() as i32 / 2);
         for amount in [100.0, -100.0, 30.0] {
-            let at = source((512, 512), bounds, amount, SpherizeMode::Normal);
-            for (x, y) in [(bounds.x0, cy), (bounds.x1 - 1, cy), (cx, bounds.y0), (cx, bounds.y1 - 1), (cx, cy), (bounds.x0, bounds.y0)] {
-                let (u, v) = at(x, y);
-                assert!(near(u, x as f32) && near(v, y as f32), "{bounds:?}, amount {amount}, ({x}, {y}) reads ({u}, {v})");
+            for mode in [SpherizeMode::Normal, SpherizeMode::HorizontalOnly, SpherizeMode::VerticalOnly] {
+                let at = source((512, 512), bounds, amount, mode);
+                for (x, y) in [(bounds.x0, cy), (bounds.x1 - 1, cy), (cx, bounds.y0), (cx, bounds.y1 - 1), (cx, cy), (bounds.x0, bounds.y0)] {
+                    let (u, v) = at(x, y);
+                    assert!(near(u, x as f32) && near(v, y as f32), "{bounds:?}, {mode:?}, amount {amount}, ({x}, {y}) reads ({u}, {v})");
+                }
             }
         }
+    }
+}
+
+#[test]
+fn amount_0_changes_nothing() {
+    let area = Rect::new(0, 0, 80, 40);
+    let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    for (x, y) in (area.y0..area.y1).flat_map(|y| (area.x0..area.x1).map(move |x| (x, y))) {
+        surface.write_pixel(x, y, &[f32::from(u8::from((x + y) % 2 == 0)), x as f32, 0.3, 1.0]);
+    }
+    for mode in [SpherizeMode::Normal, SpherizeMode::HorizontalOnly, SpherizeMode::VerticalOnly] {
+        let out = apply_tiled(&surface, &FilterParams::Spherize { amount: 0.0, mode }, area, area, None, 256, Some(area));
+        assert!(out.read_region(area) == surface.read_region(area), "{mode:?}");
     }
 }
 
