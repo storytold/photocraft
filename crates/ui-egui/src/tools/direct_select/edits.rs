@@ -309,7 +309,7 @@ struct Release {
 
 /// Runs the command a finished edit stands for. `dragged` is whether a pointer gesture made it:
 /// an arrow-key nudge (`Set`) keeps the command's own step name, or is Direct Selection's
-/// "Nudge Path" (`nudge`), and takes no ⇧ handle lock. With ⇧ held at the gesture's end
+/// and Add Anchor Point's "Nudge Path" (`nudge`), and takes no ⇧ handle lock. With ⇧ held at the gesture's end
 /// (`release`) the Convert Point tool's drags take its handle lock (#12739); every other edit is
 /// committed as it came.
 fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], tool: Tool, mods: Mods, dragged: bool, release: Release) {
@@ -341,7 +341,7 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
                 // One anchor is "Drag Anchor Point" in History, two or more the command's
                 // default "Drag Anchor Points", as in Photoshop (#13205).
                 params["stepName"] = json!("Drag Anchor Point");
-            } else if !dragged && tool == Tool::DirectSelection {
+            } else if !dragged && matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint) {
                 nudge(app, r, tool, anchors, params);
                 return;
             }
@@ -500,7 +500,7 @@ fn command_ask(app: &mut PhotocraftApp, r: PathRef, tool: Tool, id: &'static str
     command(app, r, id, params)
 }
 
-/// Direct Selection's arrow-key nudge of `anchors` (#13204): a "Nudge Path" step, and a run of
+/// Direct Selection's and Add Anchor Point's arrow-key nudge of `anchors` (#13204): a "Nudge Path" step, and a run of
 /// nudges of the same anchors is that one step, as the Move tool's nudges are (`nudge_bundle`).
 /// A pause, another anchor selection or any other edit in between starts a new step.
 fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[KnotRef], mut params: Value) {
