@@ -934,9 +934,39 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, option
     let domain = dilate(w, h, &hole, 2);
     let content_aware =
         |img: &[f32]| inpaint::complete(w, h, ch, img, &domain, &CompleteParams::default()).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain));
+    let mut reconstructed = false;
     let filled = match options.kind {
-        SpotType::ContentAware if stroke.points.len() == 1 => repeating_patch(&img, &hole, bounds, &fmt).unwrap_or_else(|| content_aware(&img.data)),
-        SpotType::ContentAware => content_aware(&img.data),
+        SpotType::ContentAware => {
+            if let Some(tile) = (stroke.points.len() == 1).then(|| repeating_patch(&img, &hole, bounds, &fmt)).flatten() {
+                tile
+            } else {
+                // Only a small, fully supported flat boundary opts into geometric continuation.
+                // Texture, ambiguous junctions and missing/transparent evidence use the old fill.
+                let area = bounds.inflate(2).intersect(&region_rect);
+                let local = Rect::new(
+                    area.x0.saturating_sub(region_rect.x0),
+                    area.y0.saturating_sub(region_rect.y0),
+                    area.x1.saturating_sub(region_rect.x0),
+                    area.y1.saturating_sub(region_rect.y0),
+                );
+                let input = inpaint::FlatEdgeInput {
+                    width: w,
+                    height: h,
+                    channels: ch,
+                    pixels: &img.data,
+                    mask: &domain,
+                    bounds: local,
+                    alpha: photocraft_paint::retouch::alpha_index(&fmt),
+                };
+                match flat_spot_region(&input, &hole) {
+                    Some(flat) => {
+                        reconstructed = true;
+                        flat
+                    }
+                    None => content_aware(&img.data),
+                }
+            }
+        }
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
         SpotType::ProximityMatch => {
             let ring = (size / 8.0).clamp(3.0, 16.0) as usize;
@@ -947,7 +977,12 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, option
         }
     };
     let src = Region { rect: region_rect, ch, data: filled };
+    // The supported flat model already reconstructs the native colours. A membrane that
+    // matches the still-present blemish beyond an end cap would add that colour back inside.
+    // Texture completion keeps its original gradient-domain blend; both paths still paint
+    // only through the exact brush/selection coverage below.
     let (paint, blend) = match options.mode {
+        SpotMode::Blend(blend) if reconstructed => (src, blend),
         SpotMode::Blend(blend) => (heal_region(&fmt, &src, &img, &dilate(w, h, &hole, 1)), blend),
         // As with the Healing Brush, Replace copies the source patch without the healing solve.
         SpotMode::Replace => (src, BlendMode::Normal),
@@ -955,6 +990,15 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, option
     let dmg = bounds.intersect(&region_rect);
     let dmg_cov: Vec<f32> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| stroke_cov[img.index(x, y)]).collect();
     Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &paint, blend))
+}
+
+/// The original stroke must support the model: dilation must not turn separate dabs into
+/// a connected occlusion. The halo remains the synthesis mask, and refusal keeps legacy healing.
+fn flat_spot_region(input: &inpaint::FlatEdgeInput<'_>, hole: &[bool]) -> Option<Vec<f32>> {
+    if !inpaint::flat_edge_mask_supported(input.width, input.height, hole, input.bounds) {
+        return None;
+    }
+    inpaint::flat_edge_fill(input, &photocraft_raster::Interrupt::NONE).ok().flatten()
 }
 
 /// The reference's alert for the Spot Healing Brush in an Indexed Color document (#12582). Bitmap, Duotone and
@@ -1070,3 +1114,7 @@ mod history_brush_airbrush_hold_tests;
 #[cfg(test)]
 #[path = "history_brush_behind_tests.rs"]
 mod history_brush_behind_tests;
+
+#[cfg(test)]
+#[path = "spot_healing_edge_tests.rs"]
+mod spot_healing_edge_tests;
