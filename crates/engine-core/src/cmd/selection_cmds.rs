@@ -23,6 +23,8 @@ mod color_range_window_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
 #[cfg(test)]
+mod wand_colour_distance_tests;
+#[cfg(test)]
 mod wand_group_target_tests;
 #[cfg(test)]
 mod wand_sample_size_tests;
@@ -288,6 +290,18 @@ fn group_target(s: &Session) -> bool {
     })
 }
 
+/// How the wand measures the colour difference of an RGBA picture. In an 8- or 16-bit RGB or an
+/// Indexed Color document opposite channel changes count (#33313). With some colour channels
+/// targeted the others read as zero, which would make a false pair, so each channel counts on its
+/// own; so does everything that was not measured (32-bit RGB, other modes sampled as RGB).
+fn wand_distance(s: &Session) -> sel::ColorDistance {
+    use photocraft_doc::{ColorMode, SampleType};
+    let paired = s
+        .active()
+        .is_some_and(|d| matches!((d.doc.mode, d.doc.depth), (ColorMode::Rgb | ColorMode::Indexed, SampleType::U8) | (ColorMode::Rgb, SampleType::U16)));
+    if paired && selected_wand_colors(s).is_none() { sel::ColorDistance::HalvedPairsVisible } else { sel::ColorDistance::LargestChannel }
+}
+
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let size = wand_sample_size(p)?;
@@ -350,8 +364,12 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let within = (contiguous && matches!(m, SelectionMode::Subtract | SelectionMode::Intersect))
         .then(|| s.active().and_then(|st| st.doc.selection.as_ref()).map(|sel| sel::mask_from_surface(Some(sel), pixels.area)))
         .flatten();
-    let how =
-        sel::WandMatch { within: within.as_deref(), reference, ..sel::WandMatch::new(f(p, "tolerance", 32.0), contiguous, b(p, "antiAlias", true), bound) };
+    let how = sel::WandMatch {
+        within: within.as_deref(),
+        reference,
+        distance: wand_distance(s),
+        ..sel::WandMatch::new(f(p, "tolerance", 32.0), contiguous, b(p, "antiAlias", true), bound)
+    };
     let region = sel::wand_region_on(&pixels, (x, y), &how);
     drop(picture);
     let selected = s.edit("Magic Wand", |doc, _| {

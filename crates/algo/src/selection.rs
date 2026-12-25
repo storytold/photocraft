@@ -600,6 +600,9 @@ pub enum ColorDistance {
     /// halved pair within `⌊T / 2⌋` (#17739). Only opaque colours were measured, so a partly
     /// transparent seed or pixel uses [`Self::LargestChannel`].
     HalvedPairs,
+    /// [`Self::HalvedPairs`] for partly transparent colours too, as measured for the Magic Wand
+    /// (#33313). A fully transparent seed or pixel uses [`Self::LargestChannel`].
+    HalvedPairsVisible,
 }
 
 impl ColorDistance {
@@ -610,15 +613,17 @@ impl ColorDistance {
     fn rgb_levels(self, p: [i32; 4], seed: [i32; 4]) -> i32 {
         let d = [0, 1, 2].map(|c| p[c].saturating_sub(seed[c]));
         let largest = d.iter().fold(0, |m, v| m.max(v.saturating_abs()));
+        let opaque = p[3] == 255 && seed[3] == 255;
+        let visible = p[3] > 0 && seed[3] > 0;
         match self {
-            Self::Spread if p[3] == 255 && seed[3] == 255 => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
-            Self::HalvedPairs if p[3] == 255 && seed[3] == 255 => {
+            Self::Spread if opaque => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
+            Self::HalvedPairs | Self::HalvedPairsVisible if opaque || (self == Self::HalvedPairsVisible && visible) => {
                 // Halves round towards minus infinity, as in the reference.
                 let half = |c: [i32; 4], i: usize, j: usize| c[i].saturating_sub(c[j]).div_euclid(2);
                 let pairs = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (half(p, i, j) - half(seed, i, j)).abs());
                 largest.max(2 * pairs.into_iter().max().unwrap_or(0))
             }
-            Self::LargestChannel | Self::Spread | Self::HalvedPairs => largest,
+            Self::LargestChannel | Self::Spread | Self::HalvedPairs | Self::HalvedPairsVisible => largest,
         }
     }
 }
