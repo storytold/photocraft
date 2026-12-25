@@ -1447,6 +1447,17 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         dispatch(app, ctx, boundary);
         return;
     }
+    // With the Gradient tool the Next Brush key steps the gradient layer's preset, not the brush (#32956).
+    const NEXT_PRESET: &str = "gradient.fill.nextPreset";
+    if f.source == FireSource::Key && (id == NEXT_PRESET || id == "tools.nextBrush" && app.ui.tool == Tool::Gradient) {
+        // Not in the middle of a drag, whose release writes the layer.
+        if !ctx.input(|input| input.pointer.primary_down()) {
+            // The step follows the folders as the Gradients panel draws them, which the user can reorder.
+            let params = json!({"groupOrder": crate::panels::preset_browser::gradient_group_order(app)});
+            dispatch_as(app, ctx, &CommandRef::with_params(NEXT_PRESET, params), false);
+        }
+        return;
+    }
     // The Eraser's Block mode ignores the brush size and hardness keys (#17695).
     if crate::eraser_ui::block_mode_ignores_key(app, id) {
         return;

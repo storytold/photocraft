@@ -1530,3 +1530,29 @@ fn a_new_step_or_purge_forgets_the_cleared_states() {
     assert!(!h.can_undo() && !h.is_cleared());
     assert!(!h.clear_states(), "a single state can't be cleared");
 }
+
+/// The current state derives from the states it was made from, however far History has trimmed them, and from none
+/// that an undo left behind: not when a new step discarded it, nor when non-linear history moved it before the new step.
+#[test]
+fn derives_from_follows_the_steps_not_the_rows() {
+    for non_linear in [false, true] {
+        let mut h = History { non_linear, max_states: 3, ..History::default() };
+        let mut cur = Arc::new(base());
+        let root = h.current_id();
+        edit(&mut h, &mut cur, "A", |_| {});
+        let a = h.current_id();
+        edit(&mut h, &mut cur, "B", |_| {});
+        let b = h.current_id();
+        assert!(h.derives_from(a) && h.derives_from(b) && h.derives_from(root));
+        cur = h.undo(cur).unwrap().0;
+        assert!(h.derives_from(a) && !h.derives_from(b), "an undone state is no ancestor");
+        edit(&mut h, &mut cur, "C", |_| {});
+        assert!(h.derives_from(a) && h.derives_from(root));
+        assert!(!h.derives_from(b), "a state the new step left behind is no ancestor (non-linear {non_linear})");
+        for _ in 0..4 {
+            edit(&mut h, &mut cur, "More", |_| {});
+        }
+        assert!(h.row_of(a).is_none(), "History trimmed A");
+        assert!(h.derives_from(a) && !h.derives_from(b), "a trimmed ancestor still counts (non-linear {non_linear})");
+    }
+}
