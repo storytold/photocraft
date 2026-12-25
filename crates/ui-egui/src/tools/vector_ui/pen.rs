@@ -232,8 +232,15 @@ pub(super) fn draft_shape_path(app: &PhotocraftApp, pen: &PenPath) -> Option<(Va
 }
 
 /// Does `doc` have the path the Paths panel calls `name`: "work", or a saved path's name?
-pub(super) fn path_exists(doc: &Document, name: &str) -> bool {
+fn path_exists(doc: &Document, name: &str) -> bool {
     doc_path(doc, name).is_some()
+}
+
+/// Does the path of `doc` called `name` have `pen`'s draft as one of its subpaths?
+pub(super) fn path_holds(doc: &Document, name: &str, pen: &PenPath) -> bool {
+    let drawn = pen_path(pen);
+    let Some((path, drawn)) = doc_path(doc, name).zip(drawn.subpaths.first()) else { return false };
+    path.subpaths.iter().any(|sub| same_subpath(sub, drawn))
 }
 
 /// The path the Paths panel calls `name`: "work", or a saved path's name.

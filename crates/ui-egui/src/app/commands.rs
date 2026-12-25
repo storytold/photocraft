@@ -1006,6 +1006,7 @@ impl PhotocraftApp {
         // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
         crate::object_finder::drop_stale_kept(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        self.interrupted_pens.retain(|p| ids.contains(&p.document()));
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();
         // The Type tool's kept layouts go with their document, so a file reopened under its id is laid out anew (#5400).

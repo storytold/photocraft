@@ -311,25 +311,25 @@ fn there_and_back(app: &mut PhotocraftApp, meanwhile: impl FnOnce(&mut Photocraf
     testing::frame(app);
 }
 
-/// #33419: where the drawing can't be carried on (the document changed, or Escape ended it), the next path joins the
+/// #33419: where the drawing can't be carried on (the document changed, or a key ended it), the next path joins the
 /// one that was being drawn instead of replacing it.
 #[test]
 fn a_click_after_a_document_switch_never_replaces_the_curvature_path() {
-    for escape in [false, true] {
+    for end in [None, Some(egui::Key::Escape), Some(egui::Key::Enter)] {
         let mut app = app(Tool::CurvaturePen);
         draft(&mut app);
         there_and_back(&mut app, |app| {
-            if !escape {
+            if end.is_none() {
                 app.run("layer.new.layer", json!({})).unwrap();
             }
         });
-        if escape {
-            testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+        if let Some(key) = end {
+            testing::key(&mut app, key, Modifiers::NONE);
         }
         click(&mut app, 60.0, 150.0);
         click(&mut app, 160.0, 150.0);
         vector_ui::pen_commit(&mut app, false);
-        assert_eq!(path(&app, "work").subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2], "escape: {escape}");
+        assert_eq!(path(&app, "work").subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2], "ended by {end:?}");
     }
 }
 
