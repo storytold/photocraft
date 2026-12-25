@@ -1,5 +1,5 @@
 //! #12735: the Convert Point tool converts anchors on the targeted path only: the path selected in
-//! the Paths panel or the active shape layer's. A shape layer that is not active is left alone.
+//! the Paths panel or those of the selected shape layers. A shape layer that is not selected is left alone.
 
 use egui::Modifiers;
 use serde_json::{Value, json};
@@ -56,6 +56,25 @@ fn a_drag_from_the_corner_of_the_active_shape_converts_it() {
     assert!(near(&knot["in"], [410.0, 130.0]), "{knot}");
     assert_eq!(steps(&app), n + 1);
     assert_eq!(active(&app), Some(shape));
+}
+
+/// #33381: with several shape layers selected each of them converts, whichever is active, and they stay selected.
+#[test]
+fn drags_from_the_corners_of_two_selected_shapes_convert_both_and_leave_a_third_alone() {
+    let (mut app, upper) = setup(Tool::ConvertPoint);
+    let mut rect = |y: i32| app.run("shape.create", json!({"kind": "rect", "rect": [450, y, 200, 100]})).unwrap()["layer"].as_u64().unwrap();
+    let (lower, other) = (rect(300), rect(450));
+    app.run("layer.select", json!({"layers": [upper, lower]})).unwrap();
+    let selected = |app: &PhotocraftApp| app.session.active().unwrap().selected_layers().to_vec();
+    let (before, n) = (selected(&app), steps(&app));
+    assert_eq!(before.len(), 2);
+    drag(&mut app, CORNER, PULLED, Modifiers::NONE);
+    drag(&mut app, [650.0, 400.0], [690.0, 430.0], Modifiers::NONE);
+    assert!(near(&corner(&mut app, upper)["out"], PULLED));
+    let path = shape_path(&mut app, lower);
+    assert!(path["subpaths"][0]["knots"].as_array().unwrap().iter().any(|k| near(&k["out"], [690.0, 430.0])), "{path}");
+    assert_eq!((selected(&app), steps(&app)), (before, n + 2));
+    changes_nothing(&mut app, other, |app| drag(app, [650.0, 550.0], [690.0, 580.0], Modifiers::NONE));
 }
 
 #[test]

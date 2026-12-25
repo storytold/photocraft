@@ -428,6 +428,9 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         BezierTool::Convert => {
             // The tool's targets, and the Work Path behind them.
             let mut paths = targeted(app);
+            if app.ui.tool == Tool::ConvertPoint {
+                add_selected_shapes(app, &mut paths);
+            }
             if !paths.iter().any(|(r, _)| *r == PathRef::Work) {
                 paths.extend(app.session.active().and_then(|st| st.doc.work_path.clone()).map(|p| (PathRef::Work, p)));
             }
@@ -601,6 +604,23 @@ fn targeted(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
         }
     }
     out
+}
+
+/// Adds the paths of the selected shape layers, front first, that `paths` does not have yet: Convert Point edits each
+/// of them, not only the active layer's (#33381). A path selected in the Paths panel stays the target alone.
+fn add_selected_shapes(app: &PhotocraftApp, paths: &mut Vec<(PathRef, Path)>) {
+    if app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some() {
+        return;
+    }
+    let Some(st) = app.session.active() else { return };
+    for id in st.selected_layers().iter().rev() {
+        let r = PathRef::Layer(id.0);
+        if let Some(LayerContent::Shape(sh)) = st.doc.layer(*id).map(|l| &l.content)
+            && !paths.iter().any(|(have, _)| *have == r)
+        {
+            paths.push((r, sh.path.clone()));
+        }
+    }
 }
 
 #[cfg(test)]
