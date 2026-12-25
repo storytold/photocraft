@@ -804,11 +804,13 @@ impl CanvasTool for PaintTool<'_> {
             // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
             // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
             // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
-            // An Art History Brush stroke is kept with a mouse and a pen (#31976).
-            let keep_brush = app.stylus.feed.get().is_none() && !app.session.tools.brush.build_up;
+            // An Art History Brush stroke is kept with a mouse and a pen (#31976), a mouse Clone Stamp stroke as the
+            // Brush's (#33270); Build-up does nothing in the Clone Stamp.
+            let mouse = app.stylus.feed.get().is_none();
             let keeps = |stroke: &PaintStroke| match stroke.tool {
                 Tool::ArtHistoryBrush => true,
-                Tool::Brush => !stroke.pen && keep_brush,
+                Tool::Brush => mouse && !stroke.pen && !app.session.tools.brush.build_up,
+                Tool::CloneStamp => mouse && !stroke.pen,
                 _ => false,
             };
             match state.stroke.take() {
@@ -818,9 +820,9 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's
-                // points (`background_connection` is only the Background Eraser's), and the live stroke stays
-                // for `finish`, whose commit reads its seed.
+                // As `release` ends it. A Brush or Clone Stamp ⇧-click already holds its connecting point in the
+                // stroke's points (`background_connection` is only the Background Eraser's), and the live stroke
+                // stays for `finish`, whose commit reads its seed or takes its pixels.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
                     state.background_connection = None;
                     tap_at_peak_pressure(app, &mut stroke);
