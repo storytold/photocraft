@@ -10,17 +10,24 @@ use crate::prefs::RawColorSpace;
 type Prior = (CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>);
 
 /// Read only a bounded regular XMP file. No ambient sidecar reads are granted to gated sessions.
+///
+/// The sidecar is the one found beside the raw, which another program may have written: one that
+/// holds no Camera Raw settings (darktable's `IMG.NEF.xmp`) gives no prior settings, as none does.
+/// Nor does a folder that can't be searched: the raw is then developed without a sidecar, and the
+/// second value is a note saying so for the import's warnings. A sidecar that is there with
+/// settings and can't be read or honoured is still an error.
 #[cfg(not(target_arch = "wasm32"))]
-fn prior_settings(path: Option<&str>) -> Result<Option<Prior>> {
+pub(super) fn prior_settings(path: Option<&str>) -> Result<(Option<Prior>, Option<String>)> {
     use std::io::Read;
-    let Some(path) = path else { return Ok(None) };
-    let sidecar = match path.rsplit_once('.') {
-        Some((stem, ext)) if !ext.contains(['/', '\\']) => format!("{stem}.xmp"),
-        _ => format!("{path}.xmp"),
+    let Some(path) = path else { return Ok((None, None)) };
+    let sidecar = match photocraft_io::xmp_sidecar::find(path) {
+        Ok(Some(sidecar)) => sidecar,
+        Ok(None) => return Ok((None, None)),
+        Err(error) => return Ok((None, Some(format!("{path}: developed without a sidecar, as its folder could not be searched for one ({error})")))),
     };
     let meta = match std::fs::metadata(&sidecar) {
         Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
         Err(error) => return Err(EngineError::Other(format!("{sidecar}: {error}"))),
     };
     let cap = photocraft_io::camera_raw_xmp::MAX_XMP_BYTES;
@@ -31,16 +38,17 @@ fn prior_settings(path: Option<&str>) -> Result<Option<Prior>> {
     let mut bytes = Vec::new();
     file.take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
     let mut settings = CameraRaw::default();
-    let report = photocraft_io::camera_raw_xmp::load(&mut settings, &bytes).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
+    let report = photocraft_io::camera_raw_xmp::load_if_any(&mut settings, &bytes).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
+    let Some(report) = report else { return Ok((None, None)) };
     if !report.ignored.is_empty() {
         return Err(EngineError::Other(format!("{sidecar}: unsupported prior RAW settings: {}", report.ignored.join(", "))));
     }
-    Ok(Some((settings, report.crop)))
+    Ok((Some((settings, report.crop)), None))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn prior_settings(path: Option<&str>) -> Result<Option<Prior>> {
-    if path.is_some() { Err(EngineError::Other("cannot read RAW sidecars on the web".into())) } else { Ok(None) }
+pub(super) fn prior_settings(path: Option<&str>) -> Result<(Option<Prior>, Option<String>)> {
+    if path.is_some() { Err(EngineError::Other("cannot read RAW sidecars on the web".into())) } else { Ok((None, None)) }
 }
 
 /// Sample the existing content at the Camera Raw histogram spacing, without a full proxy image.
@@ -82,7 +90,7 @@ pub(super) fn prepare(
     if s.authorize.is_some() || crate::jobs::authorization_installed() {
         return Err(EngineError::Other("RAW sidecar opening requires a trusted session; no implicit read capability is available".into()));
     }
-    let prior = if defaults.ignore_xmp_sidecars { None } else { prior_settings(path)? };
+    let (prior, note) = if defaults.ignore_xmp_sidecars { (None, None) } else { prior_settings(path)? };
     let crop = prior.as_ref().and_then(|(_, crop)| *crop);
     let prior = prior.map(|(settings, _)| settings);
     let mut settings = prior.clone().unwrap_or_default();
@@ -128,6 +136,7 @@ pub(super) fn prepare(
         }
     }
     defaults.apply_output_sharpening(&mut settings);
+    imported.warnings.extend(note);
     Ok(Some((imported, settings)))
 }
 

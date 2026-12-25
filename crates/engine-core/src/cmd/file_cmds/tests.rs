@@ -761,6 +761,38 @@ fn batch_quiet_raw_applies_prior_settings_and_workflow_without_touching_inputs()
     assert!(s.batch_open_notices.is_none());
 }
 
+/// Another program's sidecar without Camera Raw settings, found under the raw's full name, is no reason to fail the
+/// batch: the raw develops as it does without a sidecar. Nor is a folder that can't be searched, which is noted.
+#[test]
+fn batch_quiet_raw_opens_beside_a_sidecar_without_camera_raw_settings() {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let dir = tmp("batch-quiet-raw-darktable");
+    let path = join(&dir, "raw.dng");
+    let (w, h) = (24, 16);
+    let bytes = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
+    std::fs::write(&path, &bytes).unwrap();
+    let mut s = crate::session();
+    let plain = join(&dir, "plain");
+    let mut p = json!({"input":[path],"output":plain,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
+    let result = s.execute("file.automate.batch", p.clone()).unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    let darktable = r#"<?xml version="1.0" encoding="UTF-8"?><x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 4.4.0-Exiv2"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:darktable="http://darktable.sf.net/" darktable:xmp_version="5" darktable:raw_params="0"><darktable:history><rdf:Seq><rdf:li darktable:num="0" darktable:operation="exposure" darktable:enabled="1"/></rdf:Seq></darktable:history></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let sidecar = join(&dir, "raw.dng.xmp");
+    std::fs::write(&sidecar, darktable).unwrap();
+    let beside = join(&dir, "beside");
+    p["output"] = json!(beside);
+    let result = s.execute("file.automate.batch", p).unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    let read = |folder: &str| std::fs::read(join(folder, "raw.psd")).unwrap();
+    let render =
+        |bytes: &[u8]| photocraft_compose::render(&photocraft_io::import("raw.psd", bytes).unwrap().document, Rect::new(0, 0, w as i32, h as i32)).px.clone();
+    assert_eq!(render(&read(&beside)), render(&read(&plain)), "developed as without a sidecar");
+    assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), darktable);
+    // A name that can't be looked up: no prior settings, and a note for the warnings, not an error.
+    let (prior, note) = super::raw_open::prior_settings(Some(&join(&dir, "ra\0w.nef"))).unwrap();
+    assert!(prior.is_none() && note.is_some_and(|note| note.contains("without a sidecar")));
+}
+
 /// Quiet RAW opening applies a saved crop unless RAW Defaults ignores sidecars.
 #[test]
 fn batch_quiet_raw_applies_the_sidecar_crop() {
