@@ -173,12 +173,18 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
     }
 }
 
-/// Refuses unusable `attrs` of the style commands that take them, before a floating selection
-/// drops: the same refusal `parse_attrs` gives when the command runs, so a refused call changes
-/// nothing and adds no History step.
-pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+/// Refuses unusable `attrs` of the style commands that take them and a name a character style can't
+/// take, before a floating selection drops: the same refusals as when the command runs, so a
+/// refused call changes nothing and adds no History step.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
         parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+    }
+    if matches!(id, "type.characterStyle.rename" | "type.characterStyle.set")
+        && let Some(st) = s.active()
+        && let Ok(style) = lookup_id(id, &st.doc.text_styles, p, false, false)
+    {
+        check_name_param(id, &st.doc.text_styles, style, p)?;
     }
     Ok(())
 }
@@ -691,10 +697,54 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     Ok(json!({ "deleted": id, "layers": n }))
 }
 
+/// Why a character style can't take a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleNameFault {
+    /// The name is empty or only spaces.
+    Empty,
+    /// Another character style has the name.
+    InUse,
+}
+
+impl StyleNameFault {
+    fn error(self, cmd: &str, name: &str) -> EngineError {
+        bad(
+            cmd,
+            match self {
+                StyleNameFault::Empty => "the style name is empty".to_owned(),
+                StyleNameFault::InUse => format!("another character style is already named \"{name}\""),
+            },
+        )
+    }
+}
+
+/// Whether character style `id` can be named `name`: not empty and no other character style's name. A name the style
+/// has already is fine, also when a file gave it to two styles. Names compare exactly, without the spaces around them.
+pub fn check_character_style_name(styles: &TextStyles, id: u32, name: &str) -> std::result::Result<(), StyleNameFault> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(StyleNameFault::Empty);
+    }
+    let kept = styles.char_style(id).is_some_and(|d| d.name.trim() == name);
+    if !kept && styles.character.iter().any(|d| d.id != id && d.name.trim() == name) {
+        return Err(StyleNameFault::InUse);
+    }
+    Ok(())
+}
+
+/// [`check_character_style_name`] of the `name` in the parameters of `cmd`, when it has one.
+fn check_name_param(cmd: &str, styles: &TextStyles, id: u32, p: &Value) -> Result<()> {
+    let Some(name) = p.get("name").and_then(Value::as_str).map(str::trim) else { return Ok(()) };
+    check_character_style_name(styles, id, name).map_err(|fault| fault.error(cmd, name))
+}
+
 fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.rename" } else { "type.characterStyle.rename" };
     let mut st = styles(s)?;
     let id = lookup_id(cmd, &st, p, paragraph, false)?;
+    if !paragraph {
+        check_name_param(cmd, &st, id, p)?;
+    }
     let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
     if paragraph {
         if let Some(d) = st.para_style_mut(id) {
@@ -745,6 +795,7 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
         if !pa.is_empty() {
             return Err(bad(cmd, "character styles have no paragraph attributes"));
         }
+        check_name_param(cmd, &st, id, p)?;
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         merge(&mut d.attrs, ca);
         if let Some(n) = name {
@@ -752,6 +803,11 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
         }
     }
     Ok((st, id))
+}
+
+/// `styles` with the Style Options `p` applied by the command's rules, for a dialog that holds an edit until OK.
+pub fn edited_styles(styles: &TextStyles, p: &Value, paragraph: bool) -> Result<TextStyles> {
+    Ok(prepare_options(styles.clone(), p, paragraph)?.0)
 }
 
 /// Apply Style Options to an isolated document, using exactly the command's resolution and
@@ -1074,3 +1130,7 @@ mod character_styles_list_history_tests;
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
 mod character_style_set_features_tests;
+
+#[cfg(test)]
+#[path = "../character_style_name_check_tests.rs"]
+mod character_style_name_check_tests;

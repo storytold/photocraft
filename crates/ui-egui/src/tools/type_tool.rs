@@ -59,8 +59,8 @@ pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
 #[cfg(test)]
 use fonts::preview_text;
+pub(crate) use fonts::{FontSourceState, finish_font_state, font_state, selected_style};
 pub use fonts::{families, style_label, styles, warm_fonts};
-pub(crate) use fonts::{finish_font_state, font_state, selected_style};
 pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
 pub use layout::layout;
