@@ -519,7 +519,10 @@ pub(crate) fn set_corner_radii(layer: &mut Layer, new: [f64; 4]) {
         if let LiveShape::Rect { radii, .. } = live {
             *radii = new;
         }
-        sh.path = vector::shapes::live_path(live);
+        // Only the corners are new: an inverted outline stays one, and the shape combines with others as it did.
+        let mut drawn = vector::shapes::live_path(live).subpaths;
+        drawn.iter_mut().zip(&sh.path.subpaths).for_each(|(new, old)| new.op = old.op);
+        sh.path.subpaths = drawn;
     }
 }
 

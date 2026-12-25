@@ -79,3 +79,34 @@ fn other_transforms_scale_the_radii_as_before() {
     let wrong: Value = json!({"scaleX": 50, "keepRadii": "yes"});
     assert!(h.state_mut().run("edit.transform", wrong).is_err());
 }
+
+#[test]
+fn only_the_transformed_shapes_keep_their_radii() {
+    let mut h = harness(true);
+    let app = h.state_mut();
+    let first = app.session.active().unwrap().active_layer.unwrap();
+    app.run("shape.create", json!({"kind": "roundedRect", "rect": [400, 300, 100, 80], "radius": 20})).unwrap();
+    // Squeezed, its corners are not round any more: drawing it anew would show.
+    app.run("edit.transform", json!({"scaleX": 100, "scaleY": 50})).unwrap();
+    let live = |h: &H, id| match &h.state().session.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Shape(shape) => shape.clone(),
+        _ => panic!("a shape layer"),
+    };
+    let active = shape(&h);
+    h.state_mut().run("edit.transform", json!({"layers": [first.0], "scaleX": 200, "scaleY": 200, "keepRadii": true})).unwrap();
+    let Some(LiveShape::Rect { radii, .. }) = live(&h, first).live else { panic!("a live rectangle") };
+    assert_eq!((radii, shape(&h)), (RADII, active.clone()), "the listed one, and not the active one");
+    h.state_mut().run("edit.transform", json!({"scaleX": 100, "scaleY": 100, "keepRadii": true})).unwrap();
+    assert_eq!(shape(&h), active, "nothing to transform");
+
+    h.state_mut()
+        .session
+        .edit("invert", |doc, _| {
+            let LayerContent::Shape(shape) = &mut doc.layer_mut(first).unwrap().content else { panic!("a shape layer") };
+            shape.path.inverted = true;
+            Ok(())
+        })
+        .unwrap();
+    h.state_mut().run("edit.transform", json!({"layers": [first.0], "scaleX": 50, "scaleY": 50, "keepRadii": true})).unwrap();
+    assert!(live(&h, first).path.inverted, "the filled outside stays outside");
+}

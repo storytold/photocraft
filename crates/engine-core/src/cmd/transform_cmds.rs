@@ -1746,7 +1746,7 @@ fn transform_doc(
         }
     }
     // A size typed in Properties leaves the corners of a rectangle as they are (#31376).
-    let radii = if flag(p, "keepRadii")? { id.and_then(|id| doc.layer(id)).and_then(crate::vector_cmds::corner_radii) } else { None };
+    let keep_radii = flag(p, "keepRadii")? && !h.is_identity();
     let mut taken = Vec::new();
     for &id in ids {
         let group = group_locks(doc, id);
@@ -1758,14 +1758,15 @@ fn transform_doc(
             crate::extra_cmds::background_to_layer(doc, id);
         }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        let radii = crate::vector_cmds::corner_radii(l).filter(|_| keep_radii);
         let doc_sel = layer_sel(l);
         if !h.is_identity() {
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
         apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, LayerInterpolation { opaque, ..sampling }, ctl)?;
-    }
-    if let (Some(radii), Some(l)) = (radii, id.and_then(|id| doc.layer_mut(id))) {
-        crate::vector_cmds::set_corner_radii(l, radii);
+        if let Some(radii) = radii {
+            crate::vector_cmds::set_corner_radii(l, radii);
+        }
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.
