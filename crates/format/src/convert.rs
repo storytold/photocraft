@@ -421,12 +421,17 @@ pub(crate) struct Salvage {
     /// The part of the document being read.
     part: String,
     pub damage: Vec<crate::Damage>,
-    /// Tiles already found damaged: one can be referenced many times.
-    bad: std::collections::HashSet<Hash>,
+    /// Tiles already found damaged, by the length they were read at: one can be referenced many times.
+    bad: std::collections::HashMap<Hash, usize>,
+    /// How many tiles were left blank so far.
+    blank: usize,
+    /// Stored ids of the layers whose own pixels are blank in places.
+    layers: std::collections::HashSet<u64>,
 }
 
 impl Salvage {
     fn note(&mut self) {
+        self.blank += 1;
         match self.damage.last_mut() {
             Some(last) if last.part == self.part => last.tiles += 1,
             _ => self.damage.push(crate::Damage { part: self.part.clone(), tiles: 1 }),
@@ -484,8 +489,11 @@ impl Loader<'_> {
                 continue;
             }
             if let Some(salvage) = self.salvage.as_deref_mut()
-                && salvage.bad.contains(&t.hash)
+                && let Some(&known) = salvage.bad.get(&t.hash)
             {
+                if known != len {
+                    return Err(FormatError::corrupt(format!("tile {} is referenced with different sizes", t.hash)));
+                }
                 salvage.note();
                 blank.insert(c);
                 continue;
@@ -493,7 +501,7 @@ impl Loader<'_> {
             let mut bytes = match (self.fetch.tile(&t.hash, len)?, self.salvage.as_deref_mut()) {
                 (Ok(bytes), _) => bytes,
                 (Err(_), Some(salvage)) => {
-                    salvage.bad.insert(t.hash.clone());
+                    salvage.bad.insert(t.hash.clone(), len);
                     salvage.note();
                     blank.insert(c);
                     continue;
@@ -600,6 +608,7 @@ impl Loader<'_> {
         // Unusable frame metadata is dropped rather than making the whole document unreadable;
         // the group and its vector mask still load.
         let frame = m.frame.clone().filter(|f| f.valid() && matches!(m.content, ContentM::Group { .. }));
+        let blank = self.salvage.as_deref().map_or(0, |salvage| salvage.blank);
         let content = match &m.content {
             ContentM::Raster { surface } => LayerContent::Raster(self.surface(surface)?),
             ContentM::Group { expanded, artboard, frame_stroke, .. } => {
@@ -726,6 +735,9 @@ impl Loader<'_> {
             }),
             ContentM::Filter { filter } => LayerContent::Filter(filter.clone()),
         };
+        if let Some(salvage) = self.salvage.as_deref_mut().filter(|salvage| salvage.blank > blank) {
+            salvage.layers.insert(m.id);
+        }
         self.reading(|| format!("the mask of layer \"{}\"", m.name));
         let mask = match &m.mask {
             Some(mm) => {
@@ -919,9 +931,10 @@ impl Loader<'_> {
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,
         // are dropped (Color Table then maps by nearest colour) rather than failing the open. They
-        // wouldn't pair with a salvaged layer's blank tiles either, and are never salvaged.
-        let intact = self.salvage.take().is_none_or(|salvage| salvage.damage.is_empty());
-        doc.color_indices = m.color_indices.as_ref().filter(|_| intact).and_then(|c| {
+        // wouldn't pair with their layer's blank tiles either, and are never salvaged.
+        let salvage = self.salvage.take();
+        let intact = |layer: u64| salvage.as_ref().is_none_or(|salvage| !salvage.layers.contains(&layer));
+        doc.color_indices = m.color_indices.as_ref().filter(|c| intact(c.layer)).and_then(|c| {
             let layer = *self.id_map.get(&c.layer)?;
             let pixels = doc.layer(layer)?.surface()?.clone();
             Some(ColorIndices { layer, pixels, indices: self.surface(&c.indices).ok()? })
