@@ -65,7 +65,9 @@ impl Command {
             | Self::Droplet(DropletArgs { fonts, .. })
             | Self::Mcp(McpArgs { fonts, .. })
             | Self::Serve(ServeArgs { fonts, .. }) => fonts.no_system_fonts,
-            Self::Commands(_) => false,
+            // A command that takes no font flag (`commands`, and any added later) never turns
+            // the installed fonts off.
+            _ => false,
         }
     }
 }
