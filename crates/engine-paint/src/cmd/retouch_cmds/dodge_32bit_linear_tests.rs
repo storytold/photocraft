@@ -1,5 +1,5 @@
 //! Dodge in a 32-bit document tones the linear values it holds, with the reference's curve
-//! (#12687); 8- and 16-bit documents take the Protect Tones curve (#12680).
+//! (#12687); 8- and 16-bit RGB documents take the Protect Tones curve (#12680).
 
 use crate::Session;
 use photocraft_algo::retouch::{ToneRange, dodge_burn, dodge_burn_by_luma};

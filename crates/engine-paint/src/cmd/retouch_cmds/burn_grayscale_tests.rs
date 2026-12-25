@@ -91,21 +91,21 @@ pub(super) fn assert_near(got: &[f32], want: &[f32], tol: f32, what: &str) {
     assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol), "{what}: got {got:?}, expected {want:?} (±{tol})");
 }
 
-/// Today's RGB curve for the `GREYS`, as 0..255.
+/// The curve where nothing was measured, for the `GREYS`, as 0..255: with Protect Tones it moves
+/// luma.
 pub(super) fn rgb_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> Vec<f32> {
-    GREYS.iter().map(|&g| dodge_burn([f32::from(g) / 255.0; 3], e, range, burn, protect)[0] * 255.0).collect()
+    let toned = |c| if protect { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, false) };
+    GREYS.iter().map(|&g| toned([f32::from(g) / 255.0; 3])[0] * 255.0).collect()
 }
 
-/// The cases the reference wasn't measured in keep the RGB curve (in 32 bits the luma path): 16-
-/// and 32-bit Grayscale, a mask in a 16- or 32-bit document, the other ranges and exposures,
-/// Protect Tones off, an alpha channel and the Quick Mask.
+/// The cases the reference wasn't measured in keep the RGB curve (with Protect Tones, the one that
+/// moves luma): 16- and 32-bit Grayscale, a mask in a 16- or 32-bit document, the other ranges and
+/// exposures, Protect Tones off, an alpha channel and the Quick Mask.
 pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {
         let tol = if depth == 16 { 0.05 } else { 0.01 };
-        // 32-bit documents keep moving luma.
-        let by_luma = |g: u8| dodge_burn_by_luma([f32::from(g) / 255.0; 3], 0.5, ToneRange::Midtones, burn)[0] * 255.0;
-        let want = if depth == 32 { GREYS.map(by_luma).to_vec() } else { mid(0.5, true) };
+        let want = mid(0.5, true);
         assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &want, tol, &format!("{cmd} gray {depth}-bit"));
         assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &want, tol, &format!("{cmd} mask {depth}-bit"));
     }
