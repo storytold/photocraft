@@ -1,10 +1,12 @@
 //! Re-resolves the text of a document against changed character and paragraph styles. The style commands
 //! (`type.characterStyle.*`, `type.paragraphStyle.*`) and Load Default Type Styles share it.
 
+use photocraft_color::PixelFormat;
 use photocraft_doc::text::{CharStyle, ParagraphRun, ParagraphStyle, TextRun};
 use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
+use photocraft_geom::Rect;
 
-use crate::type_cmds::refresh_at;
+use crate::type_cmds::{refresh_at, refresh_checked_at};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
 
@@ -105,6 +107,29 @@ fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<
 /// Replaces the styles of `doc` with `new` and re-renders every type layer that looks different then, applying `op` to
 /// `target`. Returns how many layers changed. Shared by history-backed commands and isolated preview documents.
 pub fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op: Op) -> usize {
+    let redraw = |dpi, format, t: &mut TextLayer| {
+        refresh_at(dpi, format, t);
+        Ok::<(), std::convert::Infallible>(())
+    };
+    match apply_with(doc, new, target, op, redraw) {
+        Ok(changed) => changed,
+        Err((_, never)) => match never {},
+    }
+}
+
+/// [`apply_styles`] to the whole document, stopping at the first layer whose text is too large to draw: the error is
+/// that layer and its ink rectangle. `doc` is then half changed; the caller drops it.
+pub(crate) fn apply_styles_checked(doc: &mut Document, new: &TextStyles) -> Result<usize, (LayerId, Rect)> {
+    apply_with(doc, new, &[], Op::default(), refresh_checked_at)
+}
+
+fn apply_with<E>(
+    doc: &mut Document,
+    new: &TextStyles,
+    target: &[Target],
+    op: Op,
+    redraw: impl Fn(f32, PixelFormat, &mut TextLayer) -> Result<(), E>,
+) -> Result<usize, (LayerId, E)> {
     let old = doc.text_styles.clone();
     doc.text_styles = new.clone();
     let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
@@ -118,11 +143,11 @@ pub fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op:
             None => restyle(t, &old, new, Some((0, 0)), Op::default()),
         };
         if did {
-            refresh_at(dpi, format, t);
+            redraw(dpi, format, t).map_err(|e| (id, e))?;
             changed += 1;
         }
     }
-    changed
+    Ok(changed)
 }
 
 /// A type layer and an optional byte range in it.

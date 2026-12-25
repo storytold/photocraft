@@ -23,7 +23,7 @@ use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
     style_range, typed_name, with_text_targets,
 };
-use crate::type_restyle::{Op, apply_styles};
+use crate::type_restyle::apply_styles_checked;
 use crate::{EngineError, Result, Session};
 
 /// One paragraph of Paste Lorem Ipsum filler.
@@ -1818,14 +1818,11 @@ pub struct StyleCounts {
 }
 
 impl StyleCounts {
-    /// `implicit` is the entry every list has (None, Basic Paragraph): its name never counts as existing.
+    /// `implicit` is the entry every list has (None, Basic Paragraph), also when the document does not store it: its
+    /// name never counts.
     fn of<'a>(saved: impl Iterator<Item = &'a str>, has: impl Fn(&str) -> bool, implicit: &str) -> Self {
-        saved.fold(Self::default(), |mut n, name| {
-            if !has(name) {
-                n.new += 1;
-            } else if name != implicit {
-                n.existing += 1;
-            }
+        saved.filter(|name| *name != implicit).fold(Self::default(), |mut n, name| {
+            *(if has(name) { &mut n.existing } else { &mut n.new }) += 1;
             n
         })
     }
@@ -1845,6 +1842,14 @@ pub fn default_style_counts(s: &Session) -> Result<DefaultStyleCounts> {
         return Ok(DefaultStyleCounts::default());
     }
     Ok(count_styles(&s.default_type_styles, &doc.text_styles))
+}
+
+/// Whether Load Default Type Styles with the parameters `p` replaces styles of the active document, and so records
+/// history. A load that is refused, or whose Replace meets no existing name, does not.
+pub fn default_styles_load_replaces(s: &Session, p: &Value) -> bool {
+    let (Ok(paragraph), Ok(character), Ok(n)) = (clash_choice(p, "paragraph"), clash_choice(p, "character"), default_style_counts(s)) else { return false };
+    let asked = [(paragraph, n.paragraph), (character, n.character)].into_iter().filter(|(_, n)| n.existing > 0);
+    asked.clone().all(|(choice, _)| choice.is_some()) && asked.clone().any(|(choice, _)| choice == Some(Clash::Replace))
 }
 
 fn count_styles(saved: &TextStyles, own: &TextStyles) -> DefaultStyleCounts {
@@ -1924,35 +1929,60 @@ fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
         let cancelled = [paragraph, character].contains(&Some(Clash::Cancel));
         out["reason"] = json!(if cancelled { "cancelled" } else { "allNamesExist" });
     }
+    let (replace_paragraph, replace_character) = (paragraph == Some(Clash::Replace), character == Some(Clash::Replace));
+    if replace_paragraph || replace_character {
+        // Tried on a copy first: text the saved styles make too large to draw refuses the load before anything changes.
+        let mut tried = Document::clone(doc);
+        if replace_paragraph {
+            replace_paragraph_styles(&mut tried, &saved)?;
+        }
+        if replace_character {
+            replace_character_styles(&mut tried, &saved)?;
+        }
+        // Each kind is a history state of its own, whatever key the caller gave the command.
+        s.coalesce_request = None;
+    }
     if adds {
         add_styles_outside_history(s, "Load Default Type Styles", &accepted)?;
     }
-    if paragraph == Some(Clash::Replace) {
-        s.edit("Modify named Paragraph Style", |doc, _| {
-            let mut new = doc.text_styles.clone();
-            for def in new.paragraph.iter_mut().filter(|d| d.name != BASIC_PARAGRAPH) {
-                if let Some(from) = saved.paragraph.iter().find(|d| d.name == def.name) {
-                    def.para_attrs.clone_from(&from.para_attrs);
-                    def.char_attrs.clone_from(&from.char_attrs);
-                }
-            }
-            apply_styles(doc, &new, &[], Op::default());
-            Ok(())
-        })?;
+    if replace_paragraph {
+        s.edit("Modify named Paragraph Style", |doc, _| replace_paragraph_styles(doc, &saved))?;
     }
-    if character == Some(Clash::Replace) {
-        s.edit("Modify named Character Style", |doc, _| {
-            let mut new = doc.text_styles.clone();
-            for def in new.character.iter_mut().filter(|d| d.name != NO_CHARACTER_STYLE) {
-                if let Some(from) = saved.character.iter().find(|d| d.name == def.name) {
-                    def.attrs.clone_from(&from.attrs);
-                }
-            }
-            apply_styles(doc, &new, &[], Op::default());
-            Ok(())
-        })?;
+    if replace_character {
+        s.edit("Modify named Character Style", |doc, _| replace_character_styles(doc, &saved))?;
     }
     Ok(out)
+}
+
+/// Gives the paragraph styles of `doc` the attributes `saved` has under their names, and the text that uses them.
+fn replace_paragraph_styles(doc: &mut Document, saved: &TextStyles) -> Result<()> {
+    let mut new = doc.text_styles.clone();
+    for def in new.paragraph.iter_mut().filter(|d| d.name != BASIC_PARAGRAPH) {
+        if let Some(from) = saved.paragraph.iter().find(|d| d.name == def.name) {
+            def.para_attrs.clone_from(&from.para_attrs);
+            def.char_attrs.clone_from(&from.char_attrs);
+        }
+    }
+    apply_replaced(doc, &new)
+}
+
+/// [`replace_paragraph_styles`] for the character styles.
+fn replace_character_styles(doc: &mut Document, saved: &TextStyles) -> Result<()> {
+    let mut new = doc.text_styles.clone();
+    for def in new.character.iter_mut().filter(|d| d.name != NO_CHARACTER_STYLE) {
+        if let Some(from) = saved.character.iter().find(|d| d.name == def.name) {
+            def.attrs.clone_from(&from.attrs);
+        }
+    }
+    apply_replaced(doc, &new)
+}
+
+fn apply_replaced(doc: &mut Document, new: &TextStyles) -> Result<()> {
+    apply_styles_checked(doc, new).map(|_| ()).map_err(|(id, ink)| {
+        let name = doc.layer(id).map_or("", |l| l.name.as_str());
+        let (w, h) = (ink.width(), ink.height());
+        EngineError::Other(format!("the saved styles make the text of layer \"{name}\" too large to draw ({w} x {h} px); no type styles were loaded"))
+    })
 }
 
 /// Adds the styles of `accepted` whose names the active document lacks, at the end of its lists and under fresh ids,

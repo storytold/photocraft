@@ -71,7 +71,8 @@ fn each_kind_follows_its_own_answer() {
         let what = format!("{paragraph}, {character}");
         let (mut s, layer) = session();
         let before = past(&s);
-        let r = s.execute(LOAD, json!({"paragraph": paragraph, "character": character})).unwrap();
+        // A caller's coalesce key does not join the two states.
+        let r = s.execute(LOAD, json!({"paragraph": paragraph, "character": character, "coalesce": "k"})).unwrap();
         assert_eq!(look(&s, layer), expected, "{what}: {r}");
         assert_eq!((past(&s) - before, has(&s, "Fresh"), has(&s, "New")), (states, fresh, new), "{what}: {r}");
         for _ in 0..states {
@@ -90,6 +91,26 @@ fn a_missing_answer_refuses_the_whole_load() {
         assert!(refused.is_err(), "{p}: {refused:?}");
         assert_eq!(s.active().unwrap().doc, doc, "{p}");
     }
+    // The implicit names don't count as new either when the document does not store them.
+    s.edit("lists", |doc, _| {
+        doc.text_styles.character.retain(|d| d.name != NO_CHARACTER_STYLE);
+        doc.text_styles.paragraph.retain(|d| d.name != BASIC_PARAGRAPH);
+        Ok(())
+    })
+    .unwrap();
     let error = s.execute(LOAD, Value::Null).unwrap_err().to_string();
-    assert!(error.contains("paragraph styles to load: 1 whose") && error.contains("character styles to load: 1 whose"), "{error}");
+    for kind in ["paragraph", "character"] {
+        assert!(error.contains(&format!("{kind} styles to load: 1 whose names the document already has, 1 new")), "{error}");
+    }
+}
+
+/// Text the saved size makes too large to draw must not turn invisible: the whole load is refused.
+#[test]
+fn a_replace_that_cannot_be_drawn_changes_nothing() {
+    let (mut s, _) = session();
+    s.default_type_styles.character[0] = char_def(1, "Big", 1e8);
+    let (doc, states) = (s.active().unwrap().doc.clone(), past(&s));
+    let refused = s.execute(LOAD, json!({"paragraph": "replace", "character": "replace"}));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!((&s.active().unwrap().doc, past(&s)), (&doc, states));
 }

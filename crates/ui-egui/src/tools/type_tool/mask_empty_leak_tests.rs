@@ -265,6 +265,11 @@ fn default_type_styles_leave_an_empty_mask_open() {
         let r = load(&mut app);
         assert_eq!(r["loaded"], true, "{what}: {r}");
         app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
+        // "Big" exists now. A Replace that is refused or meets no existing name records no step either (#28285).
+        app.automation_input = true;
+        assert!(app.run("type.loadDefaultTypeStyles", json!({"paragraph": "replace"})).is_err(), "{what}");
+        app.run("type.loadDefaultTypeStyles", json!({"paragraph": "replace", "character": "skip"})).unwrap();
+        app.automation_input = false;
         assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask stays open");
         if cancel {
             super::cancel(&mut app);
