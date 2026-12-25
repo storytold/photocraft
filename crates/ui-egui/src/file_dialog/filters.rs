@@ -214,8 +214,8 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
 
 /// The Save picker for `purpose`, suggesting the file `suggested` (a name, or a path whose folder
 /// the picker starts in) with the types of [`save_filters`]. A name with an extension suggests it
-/// for an answer typed without one. A suggested type that `formats` disables becomes PSD; the name
-/// is kept.
+/// for an answer typed without one. A suggested type that `formats` does not enable becomes PSD,
+/// or the first type it does list when PSD is not listed; the name is kept.
 pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, formats: Option<&SaveFormats>) -> PickRequest {
     let suggested = netpbm_as_pnm(suggested);
     let mut path = PathBuf::from(suggested);
@@ -224,10 +224,13 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     {
         path.set_extension("psd");
     }
+    // A PSD that Save As left out must not come back through the suggestion (#29163). With nothing
+    // listed the suggestion stays.
     if let Some(formats) = formats
         && path.extension().and_then(|ext| ext.to_str()).and_then(save_type).is_some_and(|id| !formats.enabled.iter().any(|on| on == id))
+        && let Some(id) = formats.enabled.iter().find(|id| *id == "psd").or_else(|| formats.enabled.first())
     {
-        path.set_extension("psd");
+        path.set_extension(id);
     }
     let mut req = PickRequest::save(purpose);
     if let Some(name) = path.file_name() {
