@@ -99,6 +99,21 @@ fn an_explicit_checkbox_edit_survives_disabling_and_reenabling() {
     assert_eq!(sent(&h, id)["useSelectionInTarget"], true);
 }
 
+/// CodeRabbit on #26601: the Ignore Selection row shows greyed and unchecked without a target selection, so OK sends
+/// false for it too, not the checked value behind the display.
+#[test]
+fn ignore_selection_sends_false_once_the_target_selection_is_gone() {
+    let (mut h, id) = open(session(true, true));
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "ignoreSelection", json!(true)).unwrap();
+    h.run_steps(3);
+    assert_eq!(sent(&h, id)["ignoreSelection"], true, "enabled with a target selection");
+    h.state_mut().session.execute("select.deselect", json!({})).unwrap();
+    h.state_mut().sync_views();
+    h.run_steps(4);
+    assert_eq!(sent(&h, id)["ignoreSelection"], false, "greyed and unchecked without one");
+}
+
 #[test]
 fn mixed_selection_choices_are_remembered_on_ok() {
     let (mut h, initial) = open(session(false, true));

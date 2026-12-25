@@ -1,6 +1,6 @@
 //! #17756: Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges in the Brush Settings
-//! page list, and greys the Opacity Jitter row on Transfer. Stored values stay; other tools keep
-//! today's page states.
+//! page list, and greys the Opacity Jitter row on Transfer. Stored values stay; the pages other
+//! tools grey are measured too (#27445, #25421).
 
 use egui::accesskit::{Role, Toggled};
 use egui::vec2;
@@ -22,6 +22,31 @@ const PANES: [&str; 7] = ["Shape Dynamics", "Scattering", "Texture", "Dual Brush
 const SWITCHES: [&str; 5] = ["Noise", "Wet Edges", "Build-up", "Smoothing", "Protect Texture"];
 /// Pages the Mixer Brush greys (measured in the reference application).
 const MIXER_GREYED: [&str; 4] = ["Dual Brush", "Color Dynamics", "Noise", "Wet Edges"];
+
+/// The pages `tool` greys in an RGB document, the Eraser in Brush mode (#27445).
+fn greyed_pages(tool: Tool) -> &'static [&'static str] {
+    match tool {
+        Tool::MixerBrush => &MIXER_GREYED,
+        Tool::Move => &[
+            "Shape Dynamics",
+            "Scattering",
+            "Texture",
+            "Dual Brush",
+            "Color Dynamics",
+            "Transfer",
+            "Brush Pose",
+            "Noise",
+            "Wet Edges",
+            "Build-up",
+            "Smoothing",
+            "Protect Texture",
+        ],
+        Tool::Eraser => &["Color Dynamics", "Wet Edges"],
+        Tool::CloneStamp => &["Color Dynamics", "Smoothing"],
+        Tool::Pencil => &["Wet Edges"],
+        _ => &[],
+    }
+}
 
 /// The Brush Settings panel as the dock draws it, with the four pages' stored flags on.
 fn panel(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
@@ -58,17 +83,17 @@ fn check_box<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, page: &str) -> egu
 }
 
 #[test]
-fn mixer_brush_greys_four_pages_in_the_list_and_every_other_tool_keeps_them_live() {
+fn each_tool_greys_its_unused_pages_in_the_list_and_keeps_the_others_live() {
     let mut h = panel(Tool::Brush);
     for tool in Tool::ALL {
         h.state_mut().ui.tool = tool;
         h.run_steps(2);
         for page in PANES.into_iter().chain(SWITCHES) {
-            let greyed = tool == Tool::MixerBrush && MIXER_GREYED.contains(&page);
+            let greyed = greyed_pages(tool).contains(&page);
             assert_eq!(check_box(&h, page).accesskit_node().is_disabled(), greyed, "{tool:?}: {page} greyed");
         }
         let lock = h.get_by_label("Lock: Dual Brush");
-        assert_eq!(lock.accesskit_node().is_disabled(), tool == Tool::MixerBrush, "{tool:?}: the Dual Brush lock follows its row");
+        assert_eq!(lock.accesskit_node().is_disabled(), greyed_pages(tool).contains(&"Dual Brush"), "{tool:?}: the Dual Brush lock follows its row");
     }
 }
 
