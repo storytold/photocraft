@@ -706,7 +706,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "expand" => "Expand Selection",
         "contract" => "Contract Selection",
         "border" => "Border Selection",
-        "smooth" => "Smooth Selection",
+        "smooth" => "Smooth",
         _ => "Feather Selection",
     };
     set_selection(s, label, area, out, SelectionMode::Replace)
@@ -1079,6 +1079,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod smooth_history_name_tests;
 #[cfg(test)]
 mod tests;
 
