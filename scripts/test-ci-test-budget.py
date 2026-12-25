@@ -371,6 +371,24 @@ class TestCiTestBudget(unittest.TestCase):
         rc, _, _, _ = self._run_main(["--enforce"], content=complete)
         self.assertEqual(rc, 0)
 
+    def test_json_suite_totals_reveal_a_missing_report_prefix(self):
+        # The first suite lost its start and one result. A complete second suite follows.
+        tail = "\n".join([
+            json.dumps({"type": "test", "event": "ok", "name": "s$fast", "exec_time": 0.1}),
+            json.dumps({"type": "suite", "event": "failed", "passed": 1, "failed": 1, "ignored": 0, "filtered_out": 3}),
+            JSON_SAMPLE,
+        ])
+        for flag in (["--enforce"], ["--max-total-secs", "100"]):
+            with self.subTest(flag=flag):
+                rc, _, err, _ = self._run_main(flag, content=tail)
+                self.assertEqual(rc, 1)
+                self.assertIn("1 test(s) announced", err)
+        self.assertEqual(self._run_main([], content=tail)[0], 0)
+
+        # Once all results have timings, filtered-out tests do not count towards the budget.
+        first = json.dumps({"type": "test", "event": "failed", "name": "s$first", "exec_time": 0.2})
+        self.assertEqual(self._run_main(["--enforce"], content=first + "\n" + tail)[0], 0)
+
     def test_junit_root_declaring_more_tests_than_reported_fails_an_enforced_run(self):
         xml = """\
 <testsuites tests="5">
