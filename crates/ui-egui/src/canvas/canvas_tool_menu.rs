@@ -1386,12 +1386,29 @@ fn components_selected_on(app: &PhotocraftApp, name: &str, saved: bool) -> Optio
     (same && !components.is_empty()).then_some(components)
 }
 
-/// The subpath indices Fill Subpath… and Stroke Subpath… act on: every subpath of the selected components.
-fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
+/// The subpath indices Fill Subpath…, Stroke Subpath… and Make Selection… act on: every subpath of the selected
+/// components. With Direct Selection, the selected anchors' subpath; Make Selection… takes the shape (component) that
+/// holds it, so a joined inner subpath that cuts a hole stays with its outer one.
+fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Option<Vec<usize>> {
     if let Some(subpath) = direct_menu_subpath(menu) {
-        return Some(vec![subpath]);
+        if command != "path.toSelection" {
+            return Some(vec![subpath]);
+        }
+        let shape = direct_menu_selection(app, menu)
+            .and_then(|(target, _)| crate::direct_select::path_of(app, &target))
+            .and_then(|path| path.components().into_iter().find(|c| c.contains(&subpath)));
+        return Some(shape.map_or_else(|| vec![subpath], |c| c.collect()));
     }
     selected_components(app, menu).map(|components| components.into_iter().flatten().collect())
+}
+
+/// Whether `subpaths` is every subpath of the path they were selected on.
+fn is_whole_path(app: &PhotocraftApp, menu: &CanvasToolMenu, subpaths: &[usize]) -> bool {
+    let target = match &menu.direct_points {
+        Some(_) => direct_menu_selection(app, menu).map(|(target, _)| target),
+        None => crate::path_components::selected(app).map(|(target, ..)| target),
+    };
+    target.and_then(|target| crate::direct_select::path_of(app, &target)).is_some_and(|path| path.subpaths.len() == subpaths.len())
 }
 
 /// #13210 was measured on a targeted saved path over an unlocked, shown RGB8 pixel layer,
@@ -3092,10 +3109,12 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     if command == "path.clippingPath.set" && !targets_saved_path(menu) {
         return Err(NO_PATH.to_string());
     }
-    // Fill Subpath… and Stroke Subpath… act on the selected components only (#13289).
-    if matches!(command, "path.fill" | "path.stroke")
+    // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267). Make
+    // Selection… takes a path that is selected whole as the path itself, inversion included.
+    if matches!(command, "path.fill" | "path.stroke" | "path.toSelection")
         && !pending
-        && let Some(subpaths) = selected_subpaths(app, menu)
+        && let Some(subpaths) = selected_subpaths(app, menu, command)
+        && !(command == "path.toSelection" && is_whole_path(app, menu, &subpaths))
     {
         pen_dialogs::open_subpaths(app, command, &name, &subpaths, menu.path_saved);
         return Ok(());

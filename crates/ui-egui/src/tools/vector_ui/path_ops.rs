@@ -70,6 +70,7 @@ pub fn with_active_path(app: &PhotocraftApp, id: &str, params: Value) -> Value {
 /// ⌘↩ / Ctrl+Enter (#306): load a path as a selection, like Photoshop with a Pen or Path
 /// Selection tool or a path selected in the Paths panel. A path being drawn with the Pen is
 /// finished first and loads; otherwise [`active_path_name`]. `params` may set feather, mode…
+/// A path of which only some `subpaths` were used stays targeted (#29267).
 pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
     if app.ui.pen.as_ref().is_some_and(|p| p.draft.knots.len() >= 2) {
         // The finished path becomes the work path, or a shape layer's path or a vector mask.
@@ -84,8 +85,11 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
     if active_path_is_saved(app) {
         p.insert("saved".into(), json!(true));
     }
+    let whole_path = p.get("subpaths").is_none_or(Value::is_null);
     let r = app.run("path.toSelection", Value::Object(p))?;
-    deselect_loaded_path(app, &name);
+    if whole_path {
+        deselect_loaded_path(app, &name);
+    }
     Ok(r)
 }
 

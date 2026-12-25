@@ -54,7 +54,7 @@ pub(super) fn resolve_path(s: &Session, name: Option<&str>) -> Result<Path> {
     resolve_saved_path(s, name.unwrap_or_default())
 }
 
-/// `path` cut down to the subpaths `p["subpaths"]` lists (Path Selection's Fill Subpath… and Stroke Subpath…, #13289),
+/// `path` cut down to the subpaths `p["subpaths"]` lists (Path Selection's Fill Subpath…, Stroke Subpath… and Make Selection…, #13289),
 /// in the path's order; the whole path without the key. An empty list, an index that is not a whole number or is past
 /// the path's last subpath is an error naming `cmd`.
 pub(super) fn chosen_subpaths(path: Path, p: &Value, cmd: &str) -> Result<Path> {
@@ -73,6 +73,16 @@ pub(super) fn chosen_subpaths(path: Path, p: &Value, cmd: &str) -> Result<Path> 
     let subpaths = path.subpaths.into_iter().zip(keep).filter_map(|(sp, k)| k.then_some(sp)).collect();
     // The listed subpaths are filled or stroked as they are: the whole path's inversion would fill their complement.
     Ok(Path { subpaths, inverted: false, ..path })
+}
+
+/// Refuses a `subpaths` list [`path_to_selection`] would not take, run by any of its four commands, for a check before
+/// a floating selection drops, so the refused command leaves the piece floating.
+pub(crate) fn make_selection_subpaths_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let makes_selection = matches!(id, "path.toSelection" | "path.addToSelection" | "path.subtractFromSelection" | "path.intersectWithSelection");
+    if makes_selection && p.get("subpaths").is_some_and(|v| !v.is_null()) {
+        chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
+    }
+    Ok(())
 }
 
 /// The path an edit targets, except a shape layer's (edit those with [`with_shape`], which
@@ -604,7 +614,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path_for(s, p)?;
+    let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
     // could silently become zero (negative/string), or expand into an excessive blur.
     let feather = match p.get("feather") {
