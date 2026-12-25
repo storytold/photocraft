@@ -114,3 +114,32 @@ fn a_played_action_step_keeps_the_defaults() {
     let (_, expected) = after(&[], defaults);
     assert_eq!(pixels(&s), expected, "the same pixels as the defaults");
 }
+
+/// autocraft-bot on #27741: a droplet with Destination None plays its saved Color Halftone step in the live session,
+/// and that step, like a played one, keeps the defaults for the values it leaves out.
+#[test]
+fn a_droplet_step_keeps_the_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("ramp.png").to_string_lossy().into_owned();
+    crate::file_cmds::save_doc(&doc().active().unwrap().doc, &input, None).unwrap();
+    let droplet = dir.path().join("Halftone").to_string_lossy().into_owned();
+    let made = crate::session()
+        .execute("file.automate.createDroplet", json!({"path": droplet, "steps": [[COMMAND, {}]], "destination": "none", "shim": false}))
+        .unwrap();
+    let mut s = crate::session();
+    use crate::preset_store::PresetStoreExt;
+    s.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    s.execute("file.new", json!({"width": 48, "height": 32})).unwrap();
+    s.execute(COMMAND, json!({"maxRadius": 12})).unwrap();
+    let ran = s.execute("file.automate.runDroplet", json!({"droplet": made["path"], "input": [&input]})).unwrap();
+    assert_eq!(ran["errors"], json!([]), "{ran}");
+    // The same droplet in a fresh session, which has no last run: its step takes the defaults.
+    let mut t = crate::session();
+    t.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    t.execute("file.automate.runDroplet", json!({"droplet": made["path"], "input": [&input]})).unwrap();
+    let defaults = pixels(&t);
+    t.execute("edit.undo", json!({})).unwrap();
+    t.execute(COMMAND, json!({"maxRadius": 12})).unwrap();
+    assert_ne!(pixels(&t), defaults, "radius 12 gives other pixels");
+    assert_eq!(pixels(&s), defaults, "the droplet's step uses the defaults, not the session's last radius");
+}
