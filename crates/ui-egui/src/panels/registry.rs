@@ -60,8 +60,9 @@ pub(crate) const TOOLBAR: &str = "toolbar";
 /// The panel that holds the document area. It never moves, floats or closes, and panels open beside it.
 pub(crate) const CANVAS: &str = "canvas";
 
-/// The canvas panel's least body size.
-pub(crate) const CANVAS_MIN: [f32; 2] = [200.0, 120.0];
+/// The canvas panel's least size: a strip, so a dock can take nearly the whole document area (#28299). The dock gives no
+/// pane less than `size.pane.least`, which `app/sizes.json` sets to the same.
+pub(crate) const CANVAS_MIN: [f32; 2] = [30.0, 30.0];
 
 /// The least width of a panel's body.
 const MIN_WIDTH: f32 = 220.0;
