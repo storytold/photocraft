@@ -64,11 +64,6 @@ pub(crate) fn with_fonts_unless_busy<T>(f: impl FnOnce(&mut photocraft_text::Fon
     Some(f(&mut held.fonts))
 }
 
-/// The faces of `family` in the shared font engine, without waiting for it.
-pub(crate) fn faces_unless_busy(family: &str) -> Option<Vec<photocraft_text::FaceInfo>> {
-    with_fonts_unless_busy(|fonts| fonts.faces(family))
-}
-
 /// PSD text can identify a face only by its PostScript name. Show its real subfamily too,
 /// verifying that explicit variation overrides have not moved a variable instance off its style.
 pub(crate) fn selected_style(style: &photocraft_doc::text::CharStyle) -> String {

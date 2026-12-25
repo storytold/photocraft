@@ -1746,7 +1746,7 @@ fn postscript_variable_instances_and_weighted_runs_do_not_revert_to_regular() {
 }
 
 /// Whether `check` holds within a few seconds. The type panels don't wait for the shared font
-/// engine (`fonts::faces_unless_busy`), and under `cargo test` other tests' threads use it too.
+/// engine (`fonts::with_fonts_unless_busy`), and under `cargo test` other tests' threads use it too.
 pub(super) fn font_engine_free_within(mut check: impl FnMut() -> bool) -> bool {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -1773,10 +1773,10 @@ fn a_held_font_engine_does_not_hold_up_the_character_panel() {
     };
     let held = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(super::selected_style(&style), "Bold", "the stored name, without waiting");
-    assert!(super::fonts::faces_unless_busy("Inter").is_none());
+    assert!(super::fonts::with_fonts_unless_busy(|fonts| fonts.faces("Inter")).is_none());
     drop(held);
     assert!(font_engine_free_within(|| super::selected_style(&style) == "SemiBold"), "{}", super::selected_style(&style));
-    assert!(font_engine_free_within(|| super::fonts::faces_unless_busy("Inter").is_some_and(|faces| !faces.is_empty())));
+    assert!(font_engine_free_within(|| super::fonts::with_fonts_unless_busy(|fonts| fonts.faces("Inter")).is_some_and(|faces| !faces.is_empty())));
 }
 
 /// A family's style list is the craft catalog's list for it, variable faces' named instances
