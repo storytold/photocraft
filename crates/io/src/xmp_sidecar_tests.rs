@@ -625,6 +625,55 @@ fn a_raw_of_the_same_name_in_another_letter_case_shares_the_sidecar() {
     assert_eq!((two.stem_named, two.full_named), (listed(&["IMG.xmp"]), listed(&["IMG.NEF.xmp"])));
     let other = sorted("dir/IMG.NEF", &listed(&["IMG.NEF", "IMG.nef", "IMG.nef.xmp"]));
     assert!(other.shared && other.full_named.is_empty(), "the other photo's sidecar is not this one's");
+    let upper = sorted("dir/IMG.NEF", &listed(&["IMG.NEF", "IMG.nef", "IMG.nef.XMP", "IMG.NEF.XMP"]));
+    assert_eq!(upper.full_named, listed(&["IMG.NEF.XMP"]), "the letter case of `.xmp` does not tell the photos apart");
     assert!(sorted("dir/IMG.dng", &listed(&["IMG.dng", "IMG.DNG", "IMG.xmp"])).shared);
     assert!(!sorted("dir/IMG.dng", &listed(&["IMG.dng", "IMG.JPG", "IMG.xmp"])).shared);
+}
+
+/// Another window can start a write between the reading of a verified write's record and its removal.
+#[test]
+fn a_record_replaced_since_it_was_read_is_not_removed_as_the_verified_one() {
+    let (dir, sidecar, backups) = folder("newer-record");
+    let destination = Destination::new(&sidecar, &backups);
+    let seen = destination.committed();
+    fs::write(&destination.backup, &seen).unwrap();
+    let newer = pending(&sidecar, &backups, OLD, NEW);
+    retire(&destination, &seen).unwrap();
+    assert_eq!(fs::read(&destination.backup).unwrap(), newer, "the newer write keeps its record");
+    fs::write(&sidecar, &NEW[..20]).unwrap();
+    assert!(recover_all(&backups).unwrap().is_empty());
+    assert_eq!(fs::read(&sidecar).unwrap(), OLD, "so its cut-off write can still be undone");
+    fs::write(&destination.backup, &seen).unwrap();
+    retire(&destination, &seen).unwrap();
+    assert!(!destination.backup.exists(), "the record that was read is removed");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Putting the earlier version back can be cut off as well: what that leaves is not taken for another program's work.
+#[test]
+fn a_cut_off_restore_of_the_earlier_version_is_finished() {
+    let (dir, sidecar, backups) = folder("restore");
+    pending(&sidecar, &backups, OLD, NEW);
+    fs::write(&sidecar, &OLD[..20]).unwrap();
+    recover(&sidecar, &backups).unwrap();
+    assert_eq!(fs::read(&sidecar).unwrap(), OLD);
+    assert!(files(&backups, ".xmpbak").is_empty());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `IMG.xmp` is `IMG.NEF`'s while that raw is there: a write to it that can't be settled does not stop `IMG.DNG`.
+#[test]
+fn another_raws_unsettled_sidecar_does_not_stop_a_dng_of_its_name() {
+    let (dir, sidecar, backups) = folder("dng-recover");
+    let raw = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    fs::write(raw("IMG.DNG"), b"dng").unwrap();
+    fs::write(raw("IMG.NEF"), b"nef").unwrap();
+    pending(&sidecar, &backups, OLD, NEW);
+    fs::write(&sidecar, OTHER).unwrap();
+    assert!(recover_raw(&raw("IMG.NEF"), &backups).is_err(), "the raw whose sidecar it is waits");
+    recover_raw(&raw("IMG.DNG"), &backups).unwrap();
+    fs::remove_file(raw("IMG.NEF")).unwrap();
+    assert!(recover_raw(&raw("IMG.DNG"), &backups).is_err(), "without that raw the sidecar is the DNG's");
+    fs::remove_dir_all(&dir).unwrap();
 }

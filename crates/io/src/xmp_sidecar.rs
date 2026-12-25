@@ -129,7 +129,7 @@ fn sorted(raw: &str, listed: &[String]) -> Beside {
     // `IMG.xmp` may be either's, and a sidecar under the full name is the raw's only in its own letter case.
     if itself && twin {
         found.shared = true;
-        found.full_named.retain(|name| *name == names[1]);
+        found.full_named.retain(|name| name.len().checked_sub(".xmp".len()).and_then(|cut| name.get(..cut)) == Some(file));
     }
     found
 }
@@ -371,7 +371,7 @@ pub fn recover_all(backups: &Path) -> io::Result<Vec<Unsettled>> {
             continue;
         }
         let (sidecar, outcome) = match destination.as_ref().map(|destination| (destination, destination.decode(&record))) {
-            Some((destination, Some(Record::Committed))) => (None, destination.claim().and_then(|_claim| fs::remove_file(&backup))),
+            Some((destination, Some(Record::Committed))) => (None, retire(destination, &record)),
             Some((destination, Some(Record::Pending { sidecar, .. }))) => (Some(sidecar.to_string()), settle(Path::new(sidecar), destination)),
             _ => (None, Err(io::Error::new(io::ErrorKind::InvalidData, format!("{DAMAGED}: {}", backup.display())))),
         };
@@ -380,6 +380,16 @@ pub fn recover_all(backups: &Path) -> io::Result<Vec<Unsettled>> {
         }
     }
     Ok(left)
+}
+
+/// Removes the record of a verified write, read as `seen` before the claim was taken. Another window of the app may
+/// have started a write since then: a record that is no longer that one is left for the write it belongs to.
+fn retire(destination: &Destination, seen: &[u8]) -> io::Result<()> {
+    let _claim = destination.claim()?;
+    match read_record(&destination.backup)? {
+        Some(now) if now.as_slice() == seen => fs::remove_file(&destination.backup),
+        _ => Ok(()),
+    }
 }
 
 /// The records in the backup folder, in the order of their names; none when there is no folder.
@@ -439,7 +449,9 @@ pub fn recover_raw(raw: &str, backups: &Path) -> io::Result<()> {
     let (dir, names) = names(raw);
     // A folder that can't be listed still has its usual names checked.
     let found = find(raw).ok().flatten();
-    for path in found.into_iter().chain(names.map(|name| format!("{dir}{name}"))) {
+    // `IMG.xmp` beside a DNG is another raw's while one of that name is there ([`find`]): its write is not this photo's.
+    let others = is_dng(raw) && beside(raw).is_ok_and(|beside| beside.shared);
+    for path in found.into_iter().chain(names.into_iter().skip(usize::from(others)).map(|name| format!("{dir}{name}"))) {
         recover(Path::new(&path), backups)?;
     }
     Ok(())
@@ -474,20 +486,21 @@ fn reconcile(file: &mut File, destination: &Destination) -> io::Result<()> {
     }
     let current = read(file)?;
     if current == intended {
-        file.sync_all()?;
+        photocraft_format::atomic::sync_file(file)?;
         photocraft_format::atomic_write(backup, &destination.committed())?;
         fs::remove_file(backup)?;
         return Ok(());
     }
     if current != original {
         // Neither version. Another program's work is never written over: both versions are kept for the user.
-        if !torn(&current, intended) {
+        // A start of the earlier version is what putting it back leaves when that is cut off in its turn.
+        if !torn(&current, intended) && !torn(&current, original) {
             return Err(destination.conflict("the sidecar holds neither the earlier nor the new version", &record, both));
         }
         // Only the cut-off write leaves that in the file it was made to: the earlier version goes back.
         rewrite(file, original)?;
     }
-    file.sync_all()?;
+    photocraft_format::atomic::sync_file(file)?;
     // The unsaved bytes are set aside with the old ones, not thrown away.
     fs::rename(backup, destination.beside(&record, "kept"))?;
     Ok(())
@@ -625,7 +638,7 @@ fn rewrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
     file.set_len(0)?;
     file.seek(SeekFrom::Start(0))?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    photocraft_format::atomic::sync_file(file)?;
     if read(file)? != bytes {
         return Err(io::Error::other("the sidecar did not read back as written"));
     }
