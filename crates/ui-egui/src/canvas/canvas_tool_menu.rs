@@ -2349,7 +2349,10 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         | "layer.combineShapes.excludeOverlappingShapes" => !pending && (two_shapes || shape_layer.is_some_and(|sh| sh.path.subpaths.len() > 1)),
         // With two shape layers selected there is no one style to copy (#27737).
         "path.style.copyFill" => !pending && !two_shapes && shape_layer.is_some_and(|sh| sh.fill.is_some()),
-        "path.style.copyStroke" => !pending && !two_shapes && shape_layer.is_some_and(|sh| sh.stroke.is_some()),
+        // The Pen and Path Selection copy "no stroke" as well (#27725); the other menus weren't measured.
+        "path.style.copyStroke" => {
+            !pending && !two_shapes && shape_layer.is_some_and(|sh| sh.stroke.is_some() || matches!(menu.tool, Tool::Pen | Tool::PathSelection))
+        }
         "path.style.pasteFill" => !pending && shape && app.session.path_fill_clipboard.is_some(),
         "path.style.pasteStroke" => !pending && shape && app.session.path_stroke_clipboard.is_some(),
         "select.isolateLayers" => layer.is_some(),
@@ -3457,3 +3460,7 @@ mod combine_single_layer_tests;
 
 #[cfg(test)]
 mod two_shapes_rows_tests;
+
+#[cfg(test)]
+#[path = "canvas_tool_menu/copy_no_stroke_tests.rs"]
+mod copy_no_stroke_tests;
