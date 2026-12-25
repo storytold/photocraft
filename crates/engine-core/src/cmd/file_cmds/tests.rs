@@ -1949,6 +1949,29 @@ fn revert_reloads_as_one_undoable_step() {
     assert!(s.execute("file.revert", json!({})).is_err());
 }
 
+/// Whether Revert is enabled is asked while menus draw, so it must not ask the disk: a file on a network share that is
+/// off would hold the window. A missing file is refused when Revert runs, before a floating selection drops (#30124).
+#[test]
+fn revert_of_a_missing_file_is_refused_when_it_runs() {
+    let dir = tmp("revert-missing");
+    let path = png(&dir, "a.png", 16, 12, "#ff0000");
+    let mut s = crate::session();
+    open_bytes_as(&mut s, &path, &std::fs::read(&path).unwrap(), None, Some(path.clone())).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#0000ff");
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    std::fs::remove_file(&path).unwrap();
+    assert!(s.is_enabled("file.revert"), "enabled without a look at the disk");
+    let err = s.execute("file.revert", json!({})).unwrap_err();
+    assert!(matches!(&err, crate::EngineError::Disabled(_, why) if why.contains("a.png")), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some(), "the piece still floats");
+    assert_eq!(st.history.entries().len(), steps, "no history step");
+    assert!(st.is_dirty());
+}
+
 /// A 40 × 24 JPEG stored landscape and tagged with EXIF Orientation 6 (#25913).
 pub(crate) fn landscape_jpeg_tagged_6() -> Vec<u8> {
     use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
