@@ -1569,3 +1569,42 @@ fn a_gradient_map_job_shows_its_warning_when_it_lands() {
     }
     assert!(app.ui.notices.iter().any(|notice| format!("{:?}", notice.lines).contains("source.method")), "{:?}", app.ui.status);
 }
+
+/// A job that lands in a document the user switched away from still scrolls the Layers and History
+/// panels to what it added, once that document is shown again.
+#[test]
+fn a_job_that_lands_in_another_document_reveals_its_result_when_shown() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    // A pixel layer with content: Stamp Visible adds a layer above it instead of filling an empty one.
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    let a = app.session.active_index().unwrap();
+    let a_layer = app.session.active().unwrap().active_layer;
+    let reply = app.run("layer.stampVisible", json!({})).unwrap();
+    assert_eq!(reply["pending"], true);
+    // The user opens another document and shows it while the job runs.
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let b_doc = app.session.active().unwrap().doc.id;
+    let started = Instant::now();
+    while app.session.active_job().is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the job ends");
+        crate::jobs_ui::tick(&mut app, &ctx);
+    }
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert_eq!(app.session.active().unwrap().doc.id, b_doc);
+    assert!(app.pending_reveal.is_none() && app.ui.history_reveal.is_none(), "nothing for the document in view");
+    let _ = (crate::layer_reveal::take(&mut app), crate::panels::history::take(&mut app));
+    // Back to the first document: its new layer and history row come into view.
+    assert!(app.session.set_active(a));
+    crate::jobs_ui::tick(&mut app, &ctx);
+    let stamped = app.session.active().unwrap().active_layer;
+    assert_ne!(stamped, a_layer, "the job added a layer");
+    assert_eq!(app.pending_reveal.map(|(layer, _)| layer), stamped, "the Layers panel scrolls to the stamped layer");
+    assert_eq!(crate::panels::history::take(&mut app), crate::panels::history::current_key(&app), "History scrolls to the new state");
+    // Once only.
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(crate::panels::history::take(&mut app).is_none());
+}

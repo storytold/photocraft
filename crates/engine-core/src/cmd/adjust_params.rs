@@ -69,17 +69,18 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
     let channel = colors.is_none() && !mask && crate::channel_cmds::is_channel_target(p);
     let id = if channel { None } else { Some(layer_param(s, p)?) };
     // A refusal from the job would come after OK has closed its dialog and a paused action has gone on: ask for the
-    // surface first, on a copy that shares the pixel tiles.
-    let mut trial = (*s.active().ok_or(EngineError::NoDocument)?.doc).clone();
+    // surface first. A channel is only looked up, not made explicit over the canvas: that stays in the job. A layer's
+    // surface is asked for on a copy that shares the pixel tiles.
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     match id {
         Some(id) => {
+            let mut trial = (**doc).clone();
             paint_surface(&mut trial, id, p)?;
         }
         None => {
-            crate::channel_cmds::channel_surface_for_filter(&mut trial, None, p)?;
+            crate::channel_cmds::read_target_surface(doc, None, p)?;
         }
     }
-    drop(trial);
     let p = p.clone();
     let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let sel = doc.selection.clone();

@@ -612,6 +612,29 @@ fn ok_with_preview_unticked_holds_no_old_cpu_preview() {
     assert!(crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the document shows, not the old preview");
 }
 
+/// The CPU preview held for a cancelled job is gone when the job ends, so a job started right after it, before the canvas
+/// draws again, does not bring it back.
+#[test]
+fn a_cancelled_adjustment_leaves_no_cpu_preview_for_the_next_job() {
+    let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+    let mut app = app_with(doc, target);
+    app.ui.mask_target = true;
+    let ctx = app.ctx().clone();
+    let id = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
+    edit(&mut app, id, &json!({"outWhite": 120}));
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).expect("a mask target previews on the CPU");
+    app.background_jobs = true;
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let job = app.session.active_job().expect("OK runs a background job").id;
+    assert!(crate::canvas::committed_filter_preview(&mut app, 0).is_some_and(|shown| shown.is_some()), "the preview stands in for the job");
+    assert!(app.session.cancel_job(job));
+    // Cancelling frees the document at once; the end is reported on the next tick. Another job starts before it.
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    assert!(app.session.active_job().is_some(), "the next command runs as a background job");
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(app.filter_preview.is_none(), "the cancelled job's preview is dropped when its end is reported, whatever job runs by then");
+}
+
 /// A clipped target still previews through the layer: the session keys, damage region and
 /// settings swap work on its isolating group, and closing the dialog drops the preview.
 #[test]

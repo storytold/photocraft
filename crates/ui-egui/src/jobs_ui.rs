@@ -242,6 +242,64 @@ pub struct JobsUi {
     pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
     /// Opened Files can pause for an error decision without creating a worker job.
     pub(crate) opened_batch_folder: Option<craft::ui::patterns::form_dialogs::FieldValue>,
+    /// Reveals of what a job added to a document that was not in view when it landed, until that
+    /// document is shown (see [`file_unseen`]).
+    unseen: Vec<UnseenReveal>,
+}
+
+/// What the Layers and History panels scroll to once document `doc` is shown.
+struct UnseenReveal {
+    doc: photocraft_doc::DocId,
+    layer: Option<photocraft_doc::LayerId>,
+    history: Option<craft::ui::patterns::panels::HistoryKey>,
+}
+
+impl UnseenReveal {
+    /// The entry for `doc`, made when there is none.
+    fn of(unseen: &mut Vec<UnseenReveal>, doc: photocraft_doc::DocId) -> &mut UnseenReveal {
+        let index = unseen.iter().position(|u| u.doc == doc).unwrap_or_else(|| {
+            unseen.push(UnseenReveal { doc, layer: None, history: None });
+            unseen.len() - 1
+        });
+        &mut unseen[index]
+    }
+}
+
+/// A job that ended in a document other than the one in view filed no reveal (both marks describe
+/// the active document), and showing the document files none either: keep what the job added
+/// for the document until it is shown ([`show_unseen`]).
+fn file_unseen(
+    app: &mut PhotocraftApp,
+    layers: Vec<(photocraft_doc::DocId, photocraft_doc::LayerId)>,
+    rows: Vec<(photocraft_doc::DocId, craft::ui::patterns::panels::HistoryKey)>,
+) {
+    for (doc, layer) in layers {
+        UnseenReveal::of(&mut app.jobs.unseen, doc).layer = Some(layer);
+    }
+    for (doc, key) in rows {
+        UnseenReveal::of(&mut app.jobs.unseen, doc).history = Some(key);
+    }
+}
+
+/// File the reveals kept for the document now in view, as a command that ran in it would have;
+/// forget those of documents that are closed.
+fn show_unseen(app: &mut PhotocraftApp) {
+    if app.jobs.unseen.is_empty() {
+        return;
+    }
+    let open: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    app.jobs.unseen.retain(|u| open.contains(&u.doc));
+    let Some(shown) = app.session.active().map(|st| st.doc.id) else { return };
+    let Some(index) = app.jobs.unseen.iter().position(|u| u.doc == shown) else { return };
+    let unseen = app.jobs.unseen.remove(index);
+    if let Some(layer) = unseen.layer {
+        app.pending_reveal = Some((layer, craft::layers::ui::panel::Groups::Open));
+    }
+    if let Some(key) = unseen.history
+        && crate::panels::history::selected_snapshot(app).is_none()
+    {
+        app.ui.history_reveal = Some(key);
+    }
 }
 
 /// A fresh identity for one failed file. Kept with the window's open bookkeeping, not persisted.
@@ -752,6 +810,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let journal_from = app.session.journal.len();
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
+    let layers_before = crate::layer_reveal::marks_all(app);
+    let rows_before = crate::panels::history::marks_all(app);
     let events = app.session.poll_jobs();
     let any_ended = !events.is_empty();
     crate::filter_dialog::remember_runs(app, journal_from);
@@ -760,7 +820,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if any_ended {
         crate::layer_reveal::file(app, revealed);
         crate::panels::history::file(app, history);
+        // A job's document may be another than the one in view (the user switched while it ran).
+        let layers = crate::layer_reveal::moved_unseen(app, &layers_before);
+        let rows = crate::panels::history::moved_unseen(app, &rows_before);
+        file_unseen(app, layers, rows);
     }
+    show_unseen(app);
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
     app.drain_pending_opens();
     app.poll_os_clipboard_export(ctx);

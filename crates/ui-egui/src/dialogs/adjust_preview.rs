@@ -388,6 +388,7 @@ pub(crate) fn hold_for_job(app: &mut PhotocraftApp, dialog: DialogId, reply: &Va
         if previewing && !on_layer {
             if let Some(p) = app.filter_preview.as_mut() {
                 p.committing = true;
+                app.adjust_cpu_job = Some((job, dialog));
             }
         } else {
             app.filter_preview = None;
@@ -395,10 +396,18 @@ pub(crate) fn hold_for_job(app: &mut PhotocraftApp, dialog: DialogId, reply: &Va
     }
 }
 
-/// Background job `id` landed, failed or was cancelled: the document shows again.
+/// Background job `id` landed, failed or was cancelled: the document shows again, with no preview held for it. The CPU
+/// preview is dropped here, not left for the canvas to find that its document has no job, which another job started
+/// before the next draw would defeat.
 pub(crate) fn job_ended(app: &mut PhotocraftApp, id: JobId) {
     if let Some(p) = app.adjust_preview.as_mut().filter(|p| p.committing == Some(id)) {
         (p.hash, p.layer_path, p.shown, p.committing) = (0, false, None, None);
+    }
+    if let Some((_, dialog)) = app.adjust_cpu_job.filter(|(job, _)| *job == id) {
+        app.adjust_cpu_job = None;
+        if app.filter_preview.as_ref().is_some_and(|p| p.committing && p.key.dialog == dialog) {
+            app.filter_preview = None;
+        }
     }
 }
 
