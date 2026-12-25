@@ -46,7 +46,12 @@ fn only_a_new_frame_rate_reframes_the_timeline() {
     assert_eq!(props(&mut s), (24.0, 60, 0, 60), "`duration` in the same call is the frame count");
     assert!(added(&mut s, json!({"duration": 90, "workEnd": 45})).is_empty(), "a length or work area change is no state");
     assert_eq!(props(&mut s), (24.0, 90, 0, 45));
-    s.execute("timeline.setProps", json!({"workStart": 30, "workEnd": 90})).unwrap();
     s.execute("timeline.setProps", json!({"fps": 48.0})).unwrap();
-    assert_eq!(props(&mut s), (48.0, 180, 30, 90), "a work area narrowed at its start keeps its frames");
+    assert_eq!(props(&mut s), (48.0, 180, 0, 45), "a work area narrowed at its end keeps its frames");
+    s.execute("timeline.setProps", json!({"workStart": 30, "workEnd": 180})).unwrap();
+    s.execute("timeline.setProps", json!({"fps": 96.0})).unwrap();
+    assert_eq!(props(&mut s), (96.0, 360, 30, 180), "so does one narrowed at its start");
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    s.execute("timeline.setProps", json!({"fps": 24.0})).unwrap();
+    assert_eq!(props(&mut s), (24.0, 360, 30, 180), "a video layer's frames all stay in reach");
 }

@@ -105,11 +105,14 @@ fn step(s: &mut Session, delta: i64) -> Result<Value> {
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let fps = fps_param("timeline.setProps", p)?;
     let duration = duration_param("timeline.setProps", p)?;
+    // A video layer holds one frame per timeline frame and is not retimed: fewer timeline frames
+    // would put its last ones out of reach, so the frame count stays.
+    let has_video = s.active().is_some_and(|d| photocraft_doc::layer_tracks(&d.doc).iter().any(|t| d.doc.layer(t.layer).is_some_and(|l| l.video.is_some())));
     let apply = |t: &mut Timeline| {
         if let Some(fps) = fps {
             // A new rate keeps the length in seconds, so the frame count follows it (#32231); a
             // `duration` in the same call is that count, and an unusable stored rate has no length.
-            if duration.is_none() && fps != t.fps && t.fps.is_finite() && t.fps > 0.0 {
+            if duration.is_none() && !has_video && fps != t.fps && t.fps.is_finite() && t.fps > 0.0 {
                 let frames = (t.duration as f64 * f64::from(fps) / f64::from(t.fps)).round();
                 let d = (frames as usize).clamp(1, MAX_DURATION);
                 // Only a work area over the whole timeline follows; a narrowed one keeps its frames.
