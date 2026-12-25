@@ -87,11 +87,20 @@ fn bracket(levels: &[Level], brightness: f32) -> Option<(&Level, &Level, f32)> {
     Some((lo, hi, if span > 0.0 { (brightness - lo.brightness) / span } else { 0.0 }))
 }
 
-/// The light between the last two levels, 200 and 300 %, at `t` from 0 to 1 of the way: the weight of the last level, and how
-/// often the step from the level before the two is added on top of the first. The light goes on growing as it does up to 200 %,
-/// and faster and faster: half of the picture is white long before 300 %. Fitted to the image measured at 230 % (#30723).
-fn flood(t: f32) -> (f32, f32) {
-    (t.powi(6), 2.0 * t + 8.2 * t * t)
+/// The light of a channel between the last two levels, 200 and 300 %, at `t` from 0 to 1 of the way, from its light at the level
+/// `before` the two and at the two. It goes on growing as it does up to 200 %, and faster and faster: half of the picture is
+/// white long before 300 %. Fitted to the image measured at 230 % (#30723). It never passes its light at 300 %, so the picture
+/// doesn't get darker again close to there.
+fn flood(t: f32, before: f32, second: f32, last: f32) -> f32 {
+    if ![before, second, last].iter().all(|v| v.is_finite()) {
+        return 0.0;
+    }
+    let steps = 2.0 * t + 8.2 * t * t;
+    let grown = second + steps * (second - before);
+    // More light than white doesn't show.
+    let (second, last) = (second.min(1.0), last.min(1.0));
+    let step = last - second;
+    if step >= 0.0 { grown.max(second + t.powi(6) * step).min(last) } else { second + steps.min(1.0) * step }
 }
 
 /// The profile at distance `d`; `None` outside it.
@@ -129,9 +138,9 @@ impl Geometry {
     }
 }
 
-/// Adds `weight` times the light of one level into `light` (the output tile, row-major). A negative weight takes it away.
+/// Adds `weight` times the light of one level into `light` (the output tile, row-major).
 fn add_level(level: &Level, weight: f32, g: &Geometry, light: &mut [[f32; 3]]) {
-    if weight == 0.0 {
+    if weight <= 0.0 {
         return;
     }
     let (w, h) = g.size;
@@ -240,10 +249,14 @@ pub(crate) fn lens_flare(src: &Image, out: Rect, ctx: &Ctx, brightness: f32, cen
     if let Some((lo, hi, f)) = bracket(levels, brightness.clamp(10.0, 300.0)) {
         match levels {
             [.., before, second, last] if std::ptr::eq(lo, second) && std::ptr::eq(hi, last) => {
-                let (end, steps) = flood(f);
-                add_level(second, (1.0 - end) * (1.0 + steps), &g, &mut light);
-                add_level(before, (end - 1.0) * steps, &g, &mut light);
-                add_level(last, end, &g, &mut light);
+                let [before, second, last] = [before, second, last].map(|level| {
+                    let mut light = vec![[0.0f32; 3]; w * h];
+                    add_level(level, 1.0, &g, &mut light);
+                    light
+                });
+                for (((px, before), second), last) in light.iter_mut().zip(before).zip(second).zip(last) {
+                    *px = std::array::from_fn(|k| flood(f, before[k], second[k], last[k]));
+                }
             }
             _ => {
                 add_level(lo, 1.0 - f, &g, &mut light);

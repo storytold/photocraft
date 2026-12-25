@@ -8,10 +8,14 @@ use crate::{FilterParams, LensType, apply};
 
 /// The measured picture: 300 x 200 px of black, with the flare at (90, 60). Its pixels as 8-bit levels.
 fn flare(lens: LensType, brightness: f32) -> Vec<[f32; 3]> {
+    flare_at(0.3, lens, brightness)
+}
+
+fn flare_at(center: f32, lens: LensType, brightness: f32) -> Vec<[f32; 3]> {
     let area = Rect::new(0, 0, 300, 200);
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
     s.fill_rect(area, &[0.0; 3]);
-    let lit = apply(&s, &FilterParams::LensFlare { brightness, center_x: 0.3, center_y: 0.3, lens }, area, area, None);
+    let lit = apply(&s, &FilterParams::LensFlare { brightness, center_x: center, center_y: center, lens }, area, area, None);
     lit.read_region(area).as_chunks::<3>().0.iter().map(|px| px.map(|v| (v * 255.0).round())).collect()
 }
 
@@ -40,8 +44,10 @@ fn the_measured_levels_stay() {
 #[test]
 fn every_lens_gets_brighter_up_to_300_percent() {
     for lens in [LensType::Zoom, LensType::Prime35, LensType::Prime105, LensType::MoviePrime] {
-        let means: Vec<f64> = (0..=10).map(|step| mean(&flare(lens, 200.0 + 10.0 * step as f32))).collect();
-        // Where nearly everything is white, single pixels go between 254 and 255.
-        assert!(means.windows(2).all(|pair| pair[0] <= pair[1] + 0.01), "{lens:?}: {means:?}");
+        for center in [0.3, 0.5] {
+            let means: Vec<f64> = [200, 220, 240, 260, 280, 290, 297, 300].iter().map(|&at| mean(&flare_at(center, lens, at as f32))).collect();
+            // Where nearly everything is white, single pixels go between 254 and 255.
+            assert!(means.windows(2).all(|pair| pair[0] <= pair[1] + 0.01), "{lens:?} at {center}: {means:?}");
+        }
     }
 }
