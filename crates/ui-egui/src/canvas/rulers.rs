@@ -194,9 +194,9 @@ pub(crate) fn reveal_kind_at(app: &mut PhotocraftApp, vertical: bool, position: 
 }
 
 /// Runs `command`, which adds guides, and shows the kinds it added unless every guide is hidden.
-pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
     let before = app.session.active().map(|st| st.doc.guides.clone()).unwrap_or_default();
-    let result = app.run(command, params)?;
+    let result = app.run_typed(command, params)?;
     if let Some(st) = app.session.active().filter(|st| GuideKinds::shown(app, Some(st.doc.id)).any()) {
         let mut added = st.doc.guides.clone();
         // The command adds its guides after those already there.

@@ -769,6 +769,11 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             }
         });
     }
+    // New Guides From Shape shows the kinds of guide it added; a refusal keeps the engine's error, so automation tells
+    // a bad request from a fault.
+    if id == "view.newGuidesFromShape" {
+        return crate::canvas::rulers::run_adding_guides(app, id, params);
+    }
     if let Some(up) = crate::move_hover::boundary_command(id) {
         return boundary_step(app, ctx, &params, up).map_err(EngineError::Other);
     }
@@ -1331,7 +1336,6 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "view.clearSelectedGuides" => {
             Some(crate::guide_select::delete_selected(app).and_then(|done| if done { Ok(Value::Null) } else { Err("No guide is selected".to_string()) }))
         }
-        "view.newGuidesFromShape" => Some(crate::canvas::rulers::run_adding_guides(app, id, params.clone())),
         "view.snap" => {
             let enabled = !app.active_snap();
             app.set_snap(enabled);
