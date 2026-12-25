@@ -146,25 +146,28 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
     if crate::dialogs::live_shape_prompt::ask(app, path, &first) {
         return;
     }
-    delete_in_order(app, path, order, segments);
+    if let Err(error) = delete_in_order(app, path, order, segments) {
+        fail(app, error);
+    }
 }
 
 /// The live-shape question's Yes for ⌫ / Delete (`first` is the deletion it asked about): every selected anchor of
-/// `path` goes, as on a path that needs no question. False when `first` is not one of several selected anchors.
-pub(crate) fn delete_selected_after_question(app: &mut PhotocraftApp, path: PathRef, first: &Value) -> bool {
+/// `path` goes, as on a path that needs no question. `None` when `first` is not one of several selected anchors;
+/// else the deletion's outcome, an `Err` when the engine refused it (some anchors may be gone by then).
+pub(crate) fn delete_selected_after_question(app: &mut PhotocraftApp, path: PathRef, first: &Value) -> Option<Result<(), String>> {
     let ds = &app.ui.direct_selection;
     let mut order = ds.anchors.clone();
     order.sort_unstable_by(|a, b| b.cmp(a));
     let asked = order.first().is_some_and(|[s, k]| first.get("subpath") == Some(&json!(s)) && first.get("knot") == Some(&json!(k)));
     if first.get("segments") != Some(&json!(true)) || order.len() < 2 || !asked || ds.target != Some(path) || !super::still_valid(app, ds) {
-        return false;
+        return None;
     }
-    delete_in_order(app, path, order, true);
-    true
+    Some(delete_in_order(app, path, order, true))
 }
 
-/// Deletes `order`, anchors of `path` sorted highest first, in one History step.
-fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize; 2]>, segments: bool) {
+/// Deletes `order`, anchors of `path` sorted highest first, in one History step. The first refusal stops it and is the
+/// `Err`; the anchors deleted before it stay deleted.
+fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize; 2]>, segments: bool) -> Result<(), String> {
     // A subpath with every anchor selected goes in one command: one per anchor takes minutes on a traced path.
     let whole = if segments { take_whole_subpaths(app, path, &mut order) } else { Vec::new() };
     if segments {
@@ -178,6 +181,7 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
         .flatten();
     let mut counts = vec![subpath_count(app, path)];
     let mut deleted = false;
+    let mut refused = None;
     for anchor in &order {
         let mut params = anchor_params(app, path, segments, anchor);
         if whole.contains(&anchor[0]) {
@@ -192,7 +196,7 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
                 counts.push(subpath_count(app, path));
             }
             Err(e) => {
-                fail(app, e);
+                refused = Some(e);
                 break;
             }
         }
@@ -219,6 +223,7 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
                 .unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() }),
         };
     }
+    refused.map_or(Ok(()), Err)
 }
 
 /// The subpaths `order` (highest first) holds every anchor of; it keeps only the first anchor of each.
