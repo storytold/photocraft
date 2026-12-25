@@ -428,7 +428,7 @@ impl Pane<'_> {
     /// current; the fields are also copied into the working brush so this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
         let selected = current_key(&self.app.session.tools);
-        let reveal = newly_picked(ui, selected.as_ref());
+        let reveal = newly_picked(self.app, ui);
         if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, reveal)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
@@ -643,19 +643,25 @@ fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
     })
 }
 
-/// The current preset when it is another one than the Brush Tip Shape grid last scrolled to (#28355): the grid shows it
-/// once, and scrolling by hand afterwards stays. A measuring run draws nothing, so it leaves the request to the real one.
-fn newly_picked(ui: &Ui, current: Option<&BrushKey>) -> Option<BrushKey> {
+/// Files the current preset for the Brush Tip Shape grid to scroll to (#28355) when it differs from the one seen on the
+/// frame before. It runs every frame, whichever page or panel shows, so a pick made while the grid was away is kept
+/// even when the preset is back to the one the grid last showed. The grid takes it with [`newly_picked`].
+pub(crate) fn note_preset_change(app: &mut PhotocraftApp) {
+    let current = current_key(&app.session.tools);
+    if current != app.ui.brush_tip_seen {
+        app.ui.brush_tip_reveal = current.clone();
+        app.ui.brush_tip_seen = current;
+    }
+}
+
+/// The preset the Brush Tip Shape grid has yet to scroll to (#28355): the grid shows it once, and scrolling by hand
+/// afterwards stays. A measuring run draws nothing, so it leaves the request to the real one.
+fn newly_picked(app: &mut PhotocraftApp, ui: &Ui) -> Option<BrushKey> {
     if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
         return None;
     }
-    let shown = egui::Id::unique("brush-tip-grid-revealed");
-    let before = ui.data(|data| data.get_temp::<Option<BrushKey>>(shown)).flatten();
-    if before.as_ref() == current {
-        return None;
-    }
-    ui.data_mut(|data| data.insert_temp(shown, current.cloned()));
-    current.cloned()
+    note_preset_change(app);
+    app.ui.brush_tip_reveal.take()
 }
 
 /// Whether the options bar pressure toggles take over the Control rows of `tool` (#17767, #25342).
