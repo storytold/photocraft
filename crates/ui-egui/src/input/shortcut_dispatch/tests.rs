@@ -7,7 +7,8 @@ use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::HashSet;
 
 use craft::behavior::{geometry::CropBox, kurbo::Rect};
-use craft::keymap::Chord;
+use craft::keymap::{Chord, CommandDef, Scope};
+use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::focus;
 use craft::ui::runtime::keys::focus_holds;
 use craft::ui::runtime::windows::WindowHost;
@@ -1494,6 +1495,67 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
+}
+
+/// #27554: the default ⌥⌘3…⌥⌘9 keys of the channel load commands give way to a chord the user assigned to another
+/// command (kept as a clash by `removeConflicts: false`, or saved before the defaults existed); the load commands keep
+/// their other digits, and a key the user gave a load command is its own.
+#[test]
+fn the_channel_load_keys_give_way_to_a_chord_the_user_assigned_elsewhere() {
+    let set = json!({"select.all": "Cmd+Alt+3", "channel.load.slot5": "Cmd+Shift+F9"});
+    let fired = legacy_channel_fired(false, "rgb", set, &["Cmd+Alt+3", "Cmd+Alt+4", "Cmd+Shift+F9"]);
+    assert_eq!(fired[0], ["select.all"], "the user's ⌥⌘3 runs alone");
+    assert_eq!(fired[1], ["channel.load.slot4"], "⌥⌘4 is still a load key");
+    assert_eq!(fired[2], ["channel.load.slot5"], "the user's own key for a load command");
+    let fired = legacy_channel_fired(false, "rgb", json!({}), &["Cmd+Alt+3"]);
+    assert_eq!(fired[0], ["channel.load.slot3"], "with nothing assigned the default stays");
+    // Hide Sampling Area is a key of its workspace only.
+    let fired = legacy_channel_fired(false, "rgb", json!({"fill.hide_tint": "Cmd+Alt+3"}), &["Cmd+Alt+3"]);
+    assert_eq!(fired[0], ["channel.load.slot3"], "a workspace's key takes nothing away");
+}
+
+/// #27554: a command with parameters is saved under its whole key. Its chord is the user's as well.
+#[test]
+fn the_channel_load_keys_give_way_to_a_command_with_parameters() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services());
+    let command = CommandRef::with_params("layers.thumbnails", json!({"size": "large"}));
+    let mut rows = command_rows(&app);
+    rows.push(CommandDef::new(command.clone(), "Large Thumbnails", Scope::app()));
+    app.session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert(command.key(), "Cmd+Alt+3".into());
+    });
+    let bound = super::overrides(&app, &rows);
+    assert_eq!(bound.get("channel.load.slot3"), Some(&[] as &[String]));
+    assert_eq!(bound.get("channel.load.slot4"), None);
+}
+
+/// #27554: a Window › <panel> item is saved under its own id, and runs the shell command that has the row.
+#[test]
+fn the_channel_load_keys_give_way_to_a_window_panel_item() {
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("window.panel.layers".into(), "Cmd+Alt+3".into());
+    });
+    let app = PhotocraftApp::new(session, services());
+    let rows = command_rows(&app);
+    assert!(rows.iter().any(|row| row.command.id == "window.toggle.layers"), "the shell command has the row");
+    let bound = super::overrides(&app, &rows);
+    assert_eq!(bound.get("channel.load.slot3"), Some(&[] as &[String]));
+    assert_eq!(bound.get("channel.load.slot4"), None);
+}
+
+/// #27554: a load command that gives its default key up keeps its further keys, but not one an action holds.
+#[test]
+fn a_channel_load_command_that_gives_way_gets_no_key_of_an_action_back() {
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("select.all".into(), "Cmd+Alt+3".into());
+        prefs.shortcuts.insert(format!("{}First", crate::actions::SHORTCUT_PREFIX), "F6".into());
+        prefs.alternate_shortcuts.insert("channel.load.slot3".into(), vec!["F6".into(), "Cmd+Shift+F9".into()]);
+    });
+    let app = PhotocraftApp::new(session, services());
+    let bound = super::overrides(&app, &command_rows(&app));
+    assert_eq!(bound.get("channel.load.slot3"), Some(&["Cmd+Shift+F9".to_string()][..]));
 }
 
 /// #23946: on a solo additional alpha channel, both fill keys fill the selection with their
