@@ -143,6 +143,27 @@ fn an_unedited_image_looks_the_same_on_both_sides_of_a_comparison() {
     }
 }
 
+/// An image converted to 32 bits after it was opened: the exposure its view has is no edit, so the opened one shows it.
+#[test]
+fn the_32_bit_preview_shows_on_both_sides_of_a_converted_image() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut h) = harness(true, 8) else { return };
+    h.state_mut().run("image.duplicate", json!({})).unwrap();
+    h.state_mut().run("image.mode.bits32", json!({})).unwrap();
+    h.state_mut().run("view.actualPixels", json!({})).unwrap();
+    h.run_steps(8);
+    let blue = |h: &mut Harness| colors(h, [[148.5, 84.5]])[0];
+    let plain = blue(&mut h);
+    h.state_mut().run("view.thirtyTwoBitPreviewOptions", json!({"exposure": -2.0})).unwrap();
+    h.run_steps(8);
+    let current = blue(&mut h);
+    assert!(current[2] < plain[2], "the exposure darkens the current image: {plain:?}, {current:?}");
+    crate::canvas::compare_split::command(h.state_mut(), &json!({"position": 1.0})).unwrap();
+    h.run_steps(8);
+    let opened = blue(&mut h);
+    assert!(current.iter().zip(opened).all(|(a, b)| a.abs_diff(b) <= 2), "current {current:?}, opened {opened:?}");
+}
+
 /// A mirrored view draws on the CPU, its cells running left from the document's corner; at 200 % a cell is 4 document
 /// pixels and at 50 % (the GPU canvas alone) it is 16. All show a cell's colour under an empty pixel and the same
 /// cell's mix under a translucent one.

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::channel_view::Overlay;
-use super::display::{BakedChecker, ShaderLook, canvas_display, display_image};
+use super::display::{BakedChecker, ShaderLook, canvas_display, display_image, hdr_preview};
 use super::raster_source::write_region;
 use super::{Document, PhotocraftApp};
 use crate::state::Tool;
@@ -465,7 +465,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     // image made from it may come at the address the last one had.
     let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize, Arc::as_ptr(state.opened_document()) as usize);
     // The views the current image is seen through: a difference across the line is always an edit.
-    let look = canvas.gpu.then(|| ShaderLook::of(app, &before, canvas.output)).flatten();
+    let look = canvas.gpu.then(|| ShaderLook::of(app, &before, canvas.output, hdr_preview(app, &state.doc))).flatten();
     let doc = displayed(ui.ctx(), before);
     let overlay = app.session.active_index().and_then(|idx| Overlay::of(app, idx, &doc, canvas.output));
     let views = (look.as_ref().map(|look| look.key), overlay.as_ref().map(|overlay| overlay.key), canvas.checker);

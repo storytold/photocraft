@@ -428,22 +428,23 @@ enum LookTable {
 }
 
 impl ShaderLook {
-    /// The look of `doc` on `display`, kept from pass to pass; `None` while the canvas shows its plain conversion.
-    pub(super) fn of(app: &PhotocraftApp, doc: &Document, display: Option<u32>) -> Option<std::sync::Arc<ShaderLook>> {
+    /// The look of `doc` on `display` with the 32-bit preview `hdr` ([`hdr_preview`]) of the document it is seen beside,
+    /// kept from pass to pass; `None` while the canvas shows its plain conversion.
+    pub(super) fn of(app: &PhotocraftApp, doc: &Document, display: Option<u32>, hdr: Option<[f32; 2]>) -> Option<std::sync::Arc<ShaderLook>> {
         let color = app.session.color();
         let warns = color.proof_ref(doc.id).is_some_and(|proof| proof.gamut_warning);
-        if !warns && !color.proof_ref(doc.id).is_some_and(|proof| proof.enabled) && hdr_preview(app, doc).is_none() {
+        if !warns && !color.proof_ref(doc.id).is_some_and(|proof| proof.enabled) && hdr.is_none() {
             return None;
         }
         let style = crate::prefs_ui::canvas_style(app);
         let bits = (style.gamut_color.map(f32::to_bits), style.gamut_opacity.to_bits());
-        let key = egui::Id::unique((doc.id.0, color.display_signature_for(doc, display), bits)).value();
+        let key = egui::Id::unique((doc.id.0, color.display_signature_for(doc, display), hdr.map(|hdr| hdr.map(f32::to_bits)), bits)).value();
         let slot = egui::Id::unique("pc-shader-look");
         if let Some(kept) = app.ctx().data(|data| data.get_temp::<std::sync::Arc<ShaderLook>>(slot)).filter(|kept| kept.key == key) {
             return Some(kept);
         }
         let encode_srgb = color.canvas_display_for(doc, display).is_ok_and(|shown| shown.encode_srgb);
-        let hdr = hdr_preview(app, doc).map(|[exposure, gamma]| [exposure.exp2(), 1.0 / gamma]);
+        let hdr = hdr.map(|[exposure, gamma]| [exposure.exp2(), 1.0 / gamma]);
         let (mut table, mut warning) = (LookTable::None, None);
         // The order `sync_display_lut` asks in.
         if let Ok(Some(_)) = color.gpu_canvas_matrix_shaper_for(doc, display) {
