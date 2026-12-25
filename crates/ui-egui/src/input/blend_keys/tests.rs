@@ -136,7 +136,7 @@ fn blend_keys_are_taken_by_tools_without_a_mode() {
     use BlendShortcut as S;
     // Tools whose Mode has no control here, and Dodge, Burn and Sponge (whose ⇧⌥ letters are their own Range and
     // mode in Photoshop): the command is taken, nothing changes, the layer is never reached.
-    for tool in [Tool::SpotHealing, Tool::Blur, Tool::Sharpen, Tool::Smudge, Tool::ArtHistoryBrush, Tool::Dodge, Tool::Burn, Tool::Sponge] {
+    for tool in [Tool::SpotHealing, Tool::Sharpen, Tool::Smudge, Tool::ArtHistoryBrush, Tool::Dodge, Tool::Burn, Tool::Sponge] {
         let mut a = app(tool);
         let undo = undo_len(&a);
         for letter in [S::Multiply, S::Screen, S::ColorDodge, S::Overlay] {
@@ -162,6 +162,24 @@ fn blend_keys_are_taken_by_tools_without_a_mode() {
     let mut none = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     none.ui.tool = Tool::Move;
     assert!(key(&mut none, BlendStep::Next));
+}
+
+/// The Blur tool's keys pick its own Mode; a letter its menu lacks sets the active layer's (#33380).
+#[test]
+fn blur_blend_keys_set_the_mode_or_else_the_layer() {
+    use BlendShortcut as S;
+    let mut a = app(Tool::Blur);
+    key(&mut a, BlendStep::Next);
+    assert_eq!(a.ui.tool_options.blur_mode, BlendMode::Darken, "the menu has no Dissolve");
+    key(&mut a, BlendStep::Previous);
+    assert_eq!(a.ui.tool_options.blur_mode, BlendMode::Normal);
+    key(&mut a, S::Saturation);
+    assert_eq!(a.ui.tool_options.blur_mode, BlendMode::Saturation);
+    assert_eq!(layer_blend(&a), BlendMode::Normal, "the layer is untouched");
+    // Not in the Blur tool's menu.
+    key(&mut a, S::ColorDodge);
+    assert_eq!(layer_blend(&a), BlendMode::ColorDodge);
+    assert_eq!(a.ui.tool_options.blur_mode, BlendMode::Saturation, "the tool keeps its Mode");
 }
 
 /// Color Replacement's letters set the active layer and leave the tool's Mode.
