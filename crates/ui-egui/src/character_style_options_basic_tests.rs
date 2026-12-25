@@ -103,6 +103,12 @@ fn type_kerning(h: &mut Window, text: &str) {
     h.run_steps(4);
 }
 
+/// Opens the list of the Kerning field.
+fn open_kerning_list(h: &mut Window) {
+    h.get_by_role_and_label(Role::SpinButton, "Kerning").get_by_role_and_label(Role::Button, "Presets").click();
+    h.run_steps(5);
+}
+
 /// The names in the open list, from top to bottom.
 pub(super) fn listed(h: &Window) -> Vec<String> {
     let mut rows: Vec<(f32, String)> =
@@ -114,6 +120,11 @@ pub(super) fn listed(h: &Window) -> Vec<String> {
 /// Picks `choice` in the list `label`.
 pub(super) fn choose(h: &mut Window, label: &str, choice: &str) {
     click(h, Role::ComboBox, label);
+    pick(h, choice);
+}
+
+/// Picks `choice` in the open list.
+fn pick(h: &mut Window, choice: &str) {
     let at = h.query_all_by_role(Role::ListBoxOption).find(|n| n.accesskit_node().label().as_deref() == Some(choice)).expect("the choice").rect().center();
     press(h, at);
 }
@@ -137,8 +148,7 @@ fn the_first_page_places_the_four_controls_and_shows_them_whole() {
 #[test]
 fn the_lists_have_only_the_entries_of_the_reference() {
     let (mut h, _) = opened(json!({"kerning": 0, "caps": "normal", "baseline": "normal"}));
-    h.get_by_role_and_label(Role::SpinButton, "Kerning").get_by_role_and_label(Role::Button, "Presets").click();
-    h.run_steps(5);
+    open_kerning_list(&mut h);
     assert_eq!(listed(&h), ["Metrics", "Optical"]);
     h.key_press(Key::Escape);
     h.run_steps(5);
@@ -163,7 +173,7 @@ fn what_is_set_reaches_every_layer_of_the_style_in_one_step() {
     choose(&mut h, "Position", "Superscript");
     click(&mut h, Role::CheckBox, ROMAN);
     click(&mut h, Role::Button, "OK");
-    let attrs = json!({"size_pt": 20.0, "kerning": "Optical", "caps": "AllCaps", "baseline": "Superscript", "rotate_roman": true});
+    let attrs = json!({"size_pt": 20.0, "kerning": "Optical", "kern": 0.0, "caps": "AllCaps", "baseline": "Superscript", "rotate_roman": true});
     assert_eq!(stored(&h), attrs);
     for layer in layers {
         let style = text_style(&h, layer);
@@ -206,12 +216,27 @@ fn kerning_ends_at_its_limits_and_leaves_no_old_number() {
         type_kerning(&mut h, "50");
         assert_eq!(pending(&h)["kern"], 50.0);
         type_kerning(&mut h, name);
-        assert_eq!(pending(&h), json!({"kerning": name}), "{name} leaves no number");
+        assert_eq!(pending(&h), json!({"kerning": name, "kern": 0.0}), "{name} leaves no number");
     }
     click(&mut h, Role::Button, "OK");
-    assert_eq!(stored(&h), json!({"kerning": "Metrics"}));
     let style = text_style(&h, layers[0]);
     assert_eq!((style.kerning, style.kern), (Kerning::Metrics, 0.0), "the text loses the number too");
+}
+
+#[test]
+fn kerning_covers_the_number_of_the_paragraph_style_below() {
+    let (mut h, layers, style) = window(false, json!({"size": 20}));
+    h.state_mut().run("type.paragraphStyle.set", json!({"id": 0, "attrs": {"kerning": 35}})).unwrap();
+    assert_eq!(text_style(&h, layers[0]).kern, 35.0, "the number is inherited");
+    options_dialog::open(h.state_mut(), style).unwrap();
+    h.run_steps(4);
+    include(&mut h, "Kerning");
+    assert_eq!(pending(&h), json!({"size_pt": 20.0, "kerning": "Off", "kern": 35.0}), "the shown number is stored");
+    open_kerning_list(&mut h);
+    pick(&mut h, "Metrics");
+    click(&mut h, Role::Button, "OK");
+    let style = text_style(&h, layers[0]);
+    assert_eq!((style.kerning, style.kern), (Kerning::Metrics, 0.0));
 }
 
 #[test]

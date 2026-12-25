@@ -377,6 +377,32 @@ fn entries_without_a_command_are_greyed_and_change_nothing() {
     }
 }
 
+fn set_fractional_widths(app: &mut PhotocraftApp, id: LayerId, on: bool) {
+    let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+    let photocraft_doc::LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("a type layer") };
+    t.fractional_widths = on;
+}
+
+/// #29630: the greyed Fractional Widths row is checked while a selected type layer has the setting on, also when the
+/// others have it off, as Faux Bold and Underline show a mixed selection; without a type layer it shows new type's.
+#[test]
+fn fractional_widths_shows_the_selected_layers_setting() {
+    let (mut app, ids) = app();
+    let label = C::FractionalWidths;
+    for (first, second) in [(true, true), (false, true), (true, false), (false, false)] {
+        set_fractional_widths(&mut app, ids[0], first);
+        set_fractional_widths(&mut app, ids[1], second);
+        assert_eq!(state(&app, label), state(&app, label).enabled(false).checked(first || second), "layers set to {first} and {second}");
+    }
+    set_fractional_widths(&mut app, ids[0], true);
+    app.run("layer.select", json!({"layer": ids[1].0, "mode": "replace"})).unwrap();
+    assert!(!checked(&app, label), "a layer that is not selected does not count");
+
+    let mut empty = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    empty.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    assert_eq!(state(&empty, label), state(&empty, label).enabled(false).checked(true), "new type has the setting on");
+}
+
 /// #16375: with vertical type selected, Standard Vertical Roman Alignment is live and unchecked while the roman text
 /// stands upright; checking it turns the roman text of both selected layers along the column in one history state,
 /// and unchecking it sets them upright again.

@@ -109,7 +109,10 @@ fn the_dropdowns_list_the_reference_entries_in_its_order() {
     assert_eq!(dropdown("fileHandling.imagePreviews", &defaults).1, ["Never Save", "Always Save", "Ask When Saving"]);
     assert_eq!(dropdown("fileHandling.maximizePsdCompatibility", &defaults).1, ["Never", "Always", "Ask"]);
     assert_eq!(dropdown(FILE_EXTENSION, &defaults).1, ["Use Lower Case", "Use Upper Case"]);
-    let (_, intervals) = dropdown("fileHandling.autosaveMinutes", &defaults);
+    let mut h = page();
+    h.get_by_role_and_label(Role::ComboBox, "Recovery Interval").click();
+    h.run_steps(3);
+    let intervals: Vec<String> = h.query_all_by_role(Role::ListBoxOption).filter_map(|node| node.accesskit_node().label()).collect();
     assert_eq!(intervals.len(), craft::platform::autosave::INTERVAL_CHOICES_MINUTES.len(), "one entry per stored interval: {intervals:?}");
 }
 
