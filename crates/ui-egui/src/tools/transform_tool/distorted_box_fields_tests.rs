@@ -81,9 +81,9 @@ fn type_into(h: &mut AppHarness, label: &str, value: &str) {
 fn assert_shows(h: &AppHarness, want: [f64; 5], what: &str) {
     let got = FIELDS.map(|label| {
         let value = h.get_by_label(label).value().unwrap_or_default();
-        // The decimal mark is the system's.
-        let number: String = value.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-')).collect();
-        number.replace(',', ".").parse::<f64>().unwrap_or_else(|_| panic!("{label} shows {value:?}"))
+        // The decimal mark and the minus sign are the system's.
+        let number: String = value.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '−')).collect();
+        number.replace('−', "-").replace(',', ".").parse::<f64>().unwrap_or_else(|_| panic!("{label} shows {value:?}"))
     });
     assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.021), "{what}: the bar shows {got:?}, not {want:?}");
 }
