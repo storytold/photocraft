@@ -273,14 +273,77 @@ pub(super) fn separate_installed(cmd: &str, p: Param) -> Param {
     p.separated_at(built_in)
 }
 
+// --- Proof Setup's profile menu ----------------------------------------------------------------------------------
+
+/// The ids of the entries Proof Setup's profile menu starts with, in order: each stands for a
+/// profile that Color Settings or the active document gives (#27936).
+pub(crate) const PROOF_LEADING: [&str; 3] = ["working-cmyk", "working-gray", "document"];
+
+/// The built-in profiles of `space` that Proof Setup lists, in the order it lists them: the Gray ones
+/// from Dot Gain 10% to Gray Gamma 2.2 and sGray, the others in the built-ins' own order.
+fn proof_builtins(space: ColorSpace) -> Vec<craft::cms::Builtin> {
+    use craft::cms::Builtin;
+    if space == ColorSpace::Gray {
+        return Builtin::GRAY_WORKING_SPACES.to_vec();
+    }
+    Builtin::ALL.into_iter().filter(|b| b.profile().color_space == space).collect()
+}
+
+/// Proof Setup's profile row `p` with its menu in groups (#27936): `leading` (the Working CMYK,
+/// Working Gray and Document Profile entries), the built-in RGB, CMYK and Gray profiles, then the
+/// installed RGB, CMYK and Gray ones, each group by description, with a separator before each.
+/// `kept`, the setup's own profile when no group lists it, comes last, so OK keeps it.
+pub(crate) fn proof_profile_row(p: Param, leading: Vec<(String, Label)>, kept: Option<(String, Label)>, installed: &[InstalledProfile]) -> Param {
+    let ParamKind::Choice { default, .. } = &p.kind else { return p };
+    let default = default.clone();
+    let spaces = [ColorSpace::Rgb, ColorSpace::Cmyk, ColorSpace::Gray];
+    let mut groups = vec![leading];
+    groups.extend(spaces.map(|space| proof_builtins(space).into_iter().map(|b| (b.id().to_owned(), Label::from(b.description()))).collect()));
+    groups.extend(spaces.map(|space| {
+        let mut group: Vec<_> = installed.iter().filter(|i| i.is_destination() && i.color_space == space).collect();
+        group.sort_by_cached_key(|i| i.description.to_lowercase());
+        group.into_iter().map(|i| (i.path.clone(), Label::from(i.description.clone()))).collect()
+    }));
+    groups.extend(kept.map(|entry| vec![entry]));
+    let (mut options, mut starts) = (Vec::new(), Vec::new());
+    for group in groups.into_iter().filter(|g| !g.is_empty()) {
+        starts.push(options.len());
+        options.extend(group);
+    }
+    let row = Param::new(p.key, p.label, ParamKind::choice(options, default)).not_remembered();
+    starts.into_iter().fold(row, Param::separated_at)
+}
+
+/// The entry for `id`, the profile of a stored proof setup, when [`proof_profile_row`]'s groups don't
+/// list it (Lab D50, or a file that is no longer installed): a built-in by its description, a path as
+/// it is.
+pub(crate) fn proof_kept_entry(id: &str, installed: &[InstalledProfile]) -> Option<(String, Label)> {
+    let listed = PROOF_LEADING.contains(&id)
+        || [ColorSpace::Rgb, ColorSpace::Cmyk, ColorSpace::Gray].into_iter().flat_map(proof_builtins).any(|b| b.id() == id)
+        || installed.iter().any(|i| i.is_destination() && i.path == id);
+    (!listed).then(|| (id.to_owned(), craft::cms::Builtin::from_id(id).map_or_else(|| Label::from(id.to_owned()), |b| Label::from(b.description()))))
+}
+
 /// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
 /// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
-pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
+/// `kept` is the profile of the setup Proof Setup opened on; it stays listed while no group lists it.
+pub(crate) fn refresh_installed(command: &str, params: &mut [Param], kept: Option<&str>) {
     if !params.iter().any(|p| installed_filter(command, &p.key).is_some()) {
         return;
     }
     let installed = photocraft_engine::installed_profiles::installed();
     for p in params.iter_mut() {
+        // Proof Setup keeps its leading entries and the setup's own profile, and regroups the rest.
+        if command == "view.proofSetup"
+            && p.key == "profile"
+            && let ParamKind::Choice { options, .. } = &p.kind
+        {
+            let leading = options.iter().filter(|(id, _)| PROOF_LEADING.contains(&id.as_str())).cloned().collect();
+            // A path stays listed when its file is gone.
+            let kept = kept.and_then(|id| proof_kept_entry(id, &installed));
+            *p = proof_profile_row(p.clone(), leading, kept, &installed);
+            continue;
+        }
         let choices = installed_choices(command, &p.key, &installed);
         if let ParamKind::Choice { options, .. } = &mut p.kind {
             options.retain(|(id, _)| !is_installed_id(id));

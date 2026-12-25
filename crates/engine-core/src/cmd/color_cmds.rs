@@ -2016,7 +2016,14 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
-    let profile = s.color().resolve(&name, Some(&doc), Some(ColorMode::Cmyk))?;
+    // The setup's own profile stays when it names a file that is gone, so OK in the dialog keeps
+    // it as it is (#27936); another profile that cannot be read is refused.
+    let current = s.color().proof(id).setup;
+    let profile = match s.color().resolve(&name, Some(&doc), Some(ColorMode::Cmyk)) {
+        Ok(profile) => profile,
+        Err(_) if current.name == name && current.kind == crate::proof_sim::ProofKind::Profile => current.profile,
+        Err(e) => return Err(e),
+    };
     let intent = intent_param(p)?;
     let setup = ProofSetup {
         name,
