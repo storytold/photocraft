@@ -3,7 +3,8 @@
 
 use photocraft_doc::Document;
 use photocraft_format::RecoveryStore;
-use photocraft_ui_egui::{Recoverable, Services};
+use photocraft_format::autosave::OriginalStamp;
+use photocraft_ui_egui::{FileStamp, Recoverable, Services};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -222,6 +223,13 @@ fn save_file(
     .map_err(|error| error.to_string())
 }
 
+/// How the file at `path` looks now. Follows a symlink, as Save writes through it to the file it
+/// points at.
+fn local_file_stamp(path: &str) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp { len: meta.len(), modified: meta.modified().ok() })
+}
+
 type SharedRecovery = Rc<RefCell<Option<RecoveryStore>>>;
 
 /// Run `f` on the recovery store (`Err` without a config directory). The service closures never
@@ -239,8 +247,9 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
     let store: SharedRecovery = Rc::new(RefCell::new(dir.map(RecoveryStore::new)));
     let (s1, s2, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone());
     Services {
-        autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>| {
-            with_store(&s1, |s| s.autosave_checked(doc, revision, path.map(str::to_string)))?
+        autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>, stamp: Option<FileStamp>| {
+            let stamp = stamp.map(|s| OriginalStamp { len: s.len, modified: s.modified });
+            with_store(&s1, |s| s.autosave_stamped(doc, revision, path.map(str::to_string), stamp))?
         })),
         autosave_results: Some(Box::new(move || with_store(&s4, |s| s.take_completed()).unwrap_or_default())),
         flush_autosaves: Some(Box::new(move || with_store(&s5, RecoveryStore::flush).unwrap_or_default())),
@@ -255,6 +264,7 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
                     key: e.info.key.clone(),
                     name: e.info.document_name.clone(),
                     path: e.info.original_path.clone(),
+                    stamp: e.info.original_stamp.map(|s| FileStamp { len: s.len, modified: s.modified }),
                     load: Box::new(move || photocraft_format::recover(&e).map_err(|e| e.to_string())),
                 })
                 .collect()
@@ -1358,11 +1368,7 @@ pub fn native(
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_export_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         trash: Some(Box::new(|path: &str| craft::platform::trash::move_to_trash(Path::new(path)))),
-        file_stamp: Some(Box::new(|path: &str| {
-            // Follows a symlink, as Save writes through it to the file it points at.
-            let meta = std::fs::metadata(path).ok()?;
-            Some(photocraft_ui_egui::FileStamp { len: meta.len(), modified: meta.modified().ok() })
-        })),
+        file_stamp: Some(Box::new(local_file_stamp)),
         same_file: Some(Box::new(|a: &str, b: &str| same_entry(Path::new(a), Path::new(b), same_file))),
         automation_read: automation.read,
         automation_import: Some(import_native),

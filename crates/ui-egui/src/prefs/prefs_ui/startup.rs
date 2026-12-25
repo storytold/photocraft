@@ -198,25 +198,28 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
             },
         );
         match started {
-            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.key)),
-            Ok(Started::Done(v)) => finish_recovery(app, &r.key, &v),
+            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.key, r.stamp)),
+            Ok(Started::Done(v)) => finish_recovery(app, &r.key, r.stamp, &v),
             Err(e) => crate::notices::error(app, format!("{label}: {e}")),
         }
     }
 }
 
-fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
-    let recovered = v
-        .get("documentId")
-        .and_then(Value::as_u64)
-        .zip(v.get("revision").and_then(Value::as_u64))
-        .and_then(|(id, revision)| app.session.documents().iter().find(|st| st.doc.id.0 == id).map(|st| (st.doc.id, revision, st.doc.name.clone())));
-    let Some((id, revision, name)) = recovered else {
+fn finish_recovery(app: &mut PhotocraftApp, key: &str, stamp: Option<crate::FileStamp>, v: &Value) {
+    let recovered = v.get("documentId").and_then(Value::as_u64).zip(v.get("revision").and_then(Value::as_u64)).and_then(|(id, revision)| {
+        app.session.documents().iter().find(|st| st.doc.id.0 == id).map(|st| (st.doc.id, revision, st.doc.name.clone(), st.path.clone()))
+    });
+    let Some((id, revision, name, path)) = recovered else {
         crate::notices::error(app, "The recovered document is no longer open".into());
         return;
     };
     // Track the admitted snapshot's revision, even if another job has already edited it.
     app.autosave.mark_autosaved(id.0, revision);
+    // Not the file as it is now: another app may have changed it since the snapshot, and Save
+    // must still ask before replacing it (#6596).
+    if let Some((path, stamp)) = path.zip(stamp) {
+        app.disk_stamps.insert(id, (path, stamp));
+    }
     if let Some(adopt) = app.services.adopt_autosave.as_mut() {
         adopt(id.0, key);
     }
@@ -232,12 +235,12 @@ fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
 /// Recovery uses the existing job polling/progress/cancel path. Its successful result adopts
 /// the original entry on the UI thread, using identity rather than a mutable tab position.
 pub(crate) fn on_recovery_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
-    if !app.prefs_rt.recovery_pending.as_ref().is_some_and(|(job, _)| *job == e.id) {
+    if !app.prefs_rt.recovery_pending.as_ref().is_some_and(|(job, ..)| *job == e.id) {
         return false;
     }
-    let Some((_, key)) = app.prefs_rt.recovery_pending.take() else { return false };
+    let Some((_, key, stamp)) = app.prefs_rt.recovery_pending.take() else { return false };
     match &e.outcome {
-        JobOutcome::Done(v) => finish_recovery(app, &key, v),
+        JobOutcome::Done(v) => finish_recovery(app, &key, stamp, v),
         JobOutcome::Failed(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
         JobOutcome::Cancelled => {
             // Native bundle decoding cannot stop midway. Cancel admission and the rest of the

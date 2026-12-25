@@ -176,15 +176,15 @@ pub const RECOVERY_RETRY_SECS: f64 = 2.0;
 /// preference, and wait until the writes finished (see `Services::flush_autosaves`). `Ok` only when
 /// each of them is known to be on disk.
 fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
-    let jobs: Vec<_> = app.session.documents().iter().filter(|d| d.is_dirty()).map(|d| (d.doc.clone(), d.revision, d.path.clone())).collect();
+    let jobs: Vec<_> = app.session.documents().iter().filter(|d| d.is_dirty()).map(|d| (d.doc.clone(), d.revision, d.path.clone(), app.own_stamp(d))).collect();
     if jobs.is_empty() {
         return Ok(());
     }
     // (document id, why) for each document not known to be saved.
     let mut failed: Vec<(u64, String)> = Vec::new();
     let Some(save) = app.services.autosave.as_mut() else { return Err("no crash-recovery autosave".into()) };
-    for (doc, revision, path) in &jobs {
-        if let Err(e) = save(doc, *revision, path.as_deref()) {
+    for (doc, revision, path, stamp) in &jobs {
+        if let Err(e) = save(doc, *revision, path.as_deref(), *stamp) {
             failed.push((doc.id.0, format!("{}: {e}", doc.name)));
         }
     }
@@ -195,7 +195,7 @@ fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
         None => return Err("crash-recovery autosaves can't be waited for".into()),
     };
     let confirm = app.services.flush_autosaves.is_some();
-    for (doc, revision, _) in &jobs {
+    for (doc, revision, ..) in &jobs {
         if failed.iter().any(|(id, _)| *id == doc.id.0) {
             continue;
         }
@@ -656,7 +656,7 @@ mod tests {
             assert!(app.session.active().is_some_and(|d| d.is_dirty()), "the new layer is unsaved");
             let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             let (saves, flushes) = (log.clone(), log.clone());
-            app.services.autosave = Some(Box::new(move |doc, revision, _| {
+            app.services.autosave = Some(Box::new(move |doc, revision, _, _| {
                 saves.lock().unwrap().push(format!("autosave {} {revision}", doc.id.0));
                 Ok(())
             }));
@@ -769,7 +769,7 @@ mod tests {
             let Some((mut app, _rs, log)) = app_with_unsaved_work() else { return eprintln!("skipping: no GPU adapter") };
             let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let (count, saves) = (attempts.clone(), log.clone());
-            app.services.autosave = Some(Box::new(move |doc, revision, _| {
+            app.services.autosave = Some(Box::new(move |doc, revision, _, _| {
                 if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                     return Err("disk full".into());
                 }
@@ -799,7 +799,7 @@ mod tests {
             let Some((mut app, _rs, _log)) = app_with_unsaved_work() else { return eprintln!("skipping: no GPU adapter") };
             let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
             let count = attempts.clone();
-            app.services.autosave = Some(Box::new(move |_, _, _| {
+            app.services.autosave = Some(Box::new(move |_, _, _, _| {
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Err("disk full".into())
             }));

@@ -935,10 +935,15 @@ impl PhotocraftApp {
         };
     }
 
+    /// How the document's own file looked after its last open or save, when that is known.
+    pub(crate) fn own_stamp(&self, document: &photocraft_engine::DocState) -> Option<crate::FileStamp> {
+        let (path, stamp) = self.disk_stamps.get(&document.doc.id)?;
+        (document.path.as_deref() == Some(path.as_str())).then_some(*stamp)
+    }
+
     /// The recorded size of the document's local file after its last open or save.
     pub(crate) fn document_file_size(&self, document: &photocraft_engine::DocState) -> Option<u64> {
-        let (path, stamp) = self.disk_stamps.get(&document.doc.id)?;
-        (document.path.as_deref() == Some(path.as_str())).then_some(stamp.len)
+        self.own_stamp(document).map(|stamp| stamp.len)
     }
 
     /// Another app changed `doc`'s own file at `path` since the document was opened from it or

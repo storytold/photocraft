@@ -30,12 +30,37 @@ pub struct RecoveryInfo {
     pub document_name: String,
     /// Where the user last saved the document, if anywhere.
     pub original_path: Option<String>,
+    /// How the file at `original_path` looked when the document was last opened or saved, so a
+    /// recovered document can still tell that another app changed it since. A stamp that can't be
+    /// read is no stamp: it must not keep the unsaved work from being offered.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "readable_stamp")]
+    pub original_stamp: Option<OriginalStamp>,
     /// A path decision recorded by the admitted update editor for this snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_file: Option<UpdateRecoveryFile>,
     /// Seconds since the Unix epoch.
     pub saved_at: u64,
     pub revision: u64,
+}
+
+/// The size and modification time of a document's own file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginalStamp {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+}
+
+impl OriginalStamp {
+    /// A time before 1970 can't be written to the sidecar, and must not fail the autosave: it is
+    /// left out, so the file counts as changed and the user is asked.
+    fn storable(self) -> Self {
+        Self { modified: self.modified.filter(|t| t.duration_since(UNIX_EPOCH).is_ok()), ..self }
+    }
+}
+
+fn readable_stamp<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<OriginalStamp>, D::Error> {
+    // As raw JSON: a number no float can hold (`1e400`) would fail the whole sidecar as a `Value`.
+    Box::<serde_json::value::RawValue>::deserialize(deserializer).map(|stamp| serde_json::from_str(stamp.get()).unwrap_or_default())
 }
 
 /// Whether this snapshot can keep the original editor's protected save path on restart.
@@ -129,14 +154,15 @@ impl Autosaver {
     /// Queue a snapshot, reporting a worker that could not start or has stopped.
     /// Success here means queued, not written: use `take_completed` for write outcomes.
     pub fn request_checked(&self, snapshot: Arc<Document>, revision: u64, original_path: Option<String>, opts: SaveOptions) -> std::result::Result<(), String> {
-        self.request_with_update_file(snapshot, revision, original_path, opts, None)
+        self.request_with(snapshot, revision, original_path, None, opts, None)
     }
 
-    fn request_with_update_file(
+    fn request_with(
         &self,
         snapshot: Arc<Document>,
         revision: u64,
         original_path: Option<String>,
+        original_stamp: Option<OriginalStamp>,
         opts: SaveOptions,
         update_file: Option<UpdateRecoveryFile>,
     ) -> std::result::Result<(), String> {
@@ -144,6 +170,7 @@ impl Autosaver {
             key: self.key.clone(),
             document_name: snapshot.name.clone(),
             original_path,
+            original_stamp: original_stamp.map(OriginalStamp::storable),
             update_file,
             saved_at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
             revision,
@@ -388,6 +415,7 @@ fn updated_recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntr
         key: key.to_owned(),
         document_name: manifest.document.name,
         original_path: None,
+        original_stamp: None,
         update_file: Some(UpdateRecoveryFile::Detached),
         saved_at,
         revision: 0,
@@ -415,7 +443,15 @@ fn sidecarless_entry(recovery_dir: &Path, bundle: &Path) -> Option<RecoveryEntry
         return None;
     }
     let (manifest, saved_at, _) = committed_manifest(bundle, key)?;
-    let info = RecoveryInfo { key: key.to_string(), document_name: manifest.document.name, original_path: None, update_file: None, saved_at, revision: 0 };
+    let info = RecoveryInfo {
+        key: key.to_string(),
+        document_name: manifest.document.name,
+        original_path: None,
+        original_stamp: None,
+        update_file: None,
+        saved_at,
+        revision: 0,
+    };
     Some(RecoveryEntry { info, bundle: bundle.to_path_buf(), committed_manifest: None })
 }
 
@@ -510,7 +546,19 @@ impl RecoveryStore {
 
     /// Queue a snapshot, reporting enqueue failures to the application.
     pub fn autosave_checked(&mut self, doc: &Arc<Document>, revision: u64, original_path: Option<String>) -> std::result::Result<(), String> {
-        self.autosave_with_update_file(doc, revision, original_path, None)
+        self.autosave_with(doc, revision, original_path, None, None)
+    }
+
+    /// [`autosave_checked`](Self::autosave_checked), keeping how the file at `original_path` looked
+    /// when the document was last opened or saved ([`RecoveryInfo::original_stamp`]).
+    pub fn autosave_stamped(
+        &mut self,
+        doc: &Arc<Document>,
+        revision: u64,
+        original_path: Option<String>,
+        original_stamp: Option<OriginalStamp>,
+    ) -> std::result::Result<(), String> {
+        self.autosave_with(doc, revision, original_path, original_stamp, None)
     }
 
     /// Queue a snapshot and the admitted receiver's observation of its saved file.
@@ -521,13 +569,24 @@ impl RecoveryStore {
         original_path: Option<String>,
         update_file: Option<UpdateRecoveryFile>,
     ) -> std::result::Result<(), String> {
+        self.autosave_with(doc, revision, original_path, None, update_file)
+    }
+
+    fn autosave_with(
+        &mut self,
+        doc: &Arc<Document>,
+        revision: u64,
+        original_path: Option<String>,
+        original_stamp: Option<OriginalStamp>,
+        update_file: Option<UpdateRecoveryFile>,
+    ) -> std::result::Result<(), String> {
         let id = doc.id.0;
         let saver = self.savers.entry(id).or_insert_with(|| {
             let key = self.adopted.get(&id).cloned().unwrap_or_else(|| format!("doc-{}-{id}", self.session));
             Autosaver::new_with_committed_metadata(self.dir.clone(), &key, self.committed_metadata)
         });
         let update_file = self.committed_metadata.then(|| update_file.unwrap_or(UpdateRecoveryFile::Detached));
-        saver.request_with_update_file(doc.clone(), revision, original_path, SaveOptions::default(), update_file)
+        saver.request_with(doc.clone(), revision, original_path, original_stamp, SaveOptions::default(), update_file)
     }
 
     /// Return completed write outcomes as (document id, revision, outcome), without blocking.
@@ -784,7 +843,7 @@ mod tests {
         let current = UpdateRecoveryFile::Claimed { grant_digest: "12".repeat(32), file_revision: "56".repeat(32), content_digest: Some("78".repeat(32)) };
         let write = |revision, path: &str, update_file| {
             let saver = Autosaver::new_with_committed_metadata(dir.clone(), "work", true);
-            saver.request_with_update_file(doc.clone(), revision, Some(path.into()), SaveOptions::default(), Some(update_file)).unwrap();
+            saver.request_with(doc.clone(), revision, Some(path.into()), None, SaveOptions::default(), Some(update_file)).unwrap();
             assert!(saver.flush().is_some_and(|result| result.is_ok()));
         };
         write(1, "previous.pcraft", old);
@@ -840,6 +899,51 @@ mod tests {
         sweep_orphans(&dir, std::time::Duration::ZERO);
         assert!(!partial.exists() && !broken.exists());
         assert!(dir.join("first.pcraft").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The stamp only decides whether Save asks first: whatever is wrong with it, the document is
+    /// still offered.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_unreadable_stamp_does_not_hide_the_recovery_entry() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!(
+            "pcraft-badstamp-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        ));
+        let doc =
+            Arc::new(Document::new("Work", photocraft_doc::Size { width: 4, height: 4 }, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8));
+        let stamp = OriginalStamp { len: 7, modified: Some(UNIX_EPOCH + std::time::Duration::from_secs(9)) };
+        let saver = Autosaver::new(&dir, "work");
+        saver.request_with(doc.clone(), 1, Some("own.psd".into()), Some(stamp), SaveOptions::default(), None).unwrap();
+        assert!(saver.flush().is_some_and(|r| r.is_ok()));
+        assert_eq!(list_recovery(&dir)[0].info.original_stamp, Some(stamp));
+
+        let sidecar = dir.join("work.json");
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+        let time = |secs: u64, nanos: u64| json!({"len": 7, "modified": {"secs_since_epoch": secs, "nanos_since_epoch": nanos}});
+        for bad in [json!({"modified": null}), json!("yesterday"), time(u64::MAX, 0), time(u64::MAX, u64::from(u32::MAX)), json!(null)] {
+            let mut info = written.clone();
+            info["original_stamp"] = bad.clone();
+            std::fs::write(&sidecar, info.to_string()).unwrap();
+            let entries = list_recovery(&dir);
+            assert_eq!(entries.len(), 1, "{bad}: the work is still offered");
+            assert_eq!((entries[0].info.original_path.as_deref(), entries[0].info.original_stamp), (Some("own.psd"), None), "{bad}");
+            assert_eq!(recover(&entries[0]).unwrap(), *doc);
+        }
+        // A number out of range is no `Value`, so this one is written as text.
+        let mut info = written.clone();
+        info["original_stamp"] = json!("STAMP");
+        std::fs::write(&sidecar, info.to_string().replace("\"STAMP\"", r#"{"len":1e400,"modified":null}"#)).unwrap();
+        let entries = list_recovery(&dir);
+        assert_eq!(entries.len(), 1, "a number out of range: the work is still offered");
+        assert_eq!(entries[0].info.original_stamp, None);
+        let mut absent = written.clone();
+        absent.as_object_mut().unwrap().remove("original_stamp");
+        std::fs::write(&sidecar, absent.to_string()).unwrap();
+        assert_eq!(list_recovery(&dir)[0].info.original_stamp, None, "a sidecar from before the stamp");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

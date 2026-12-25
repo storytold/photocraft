@@ -528,8 +528,9 @@ pub type SaveTextFn = Box<dyn FnMut(&str) -> Result<(), String>>;
 /// Platform appearance when egui cannot detect it (for example, Wayland without a theme event).
 pub type SystemThemeFn = Box<dyn Fn(&egui::Context) -> Option<egui::Theme>>;
 
-/// Autosave a document snapshot for crash recovery: (snapshot, revision, original path).
-pub type AutosaveFn = Box<dyn FnMut(&std::sync::Arc<Document>, u64, Option<&str>) -> Result<(), String>>;
+/// Autosave a document snapshot for crash recovery: (snapshot, revision, original path, how
+/// the file there looked when the document was last opened or saved).
+pub type AutosaveFn = Box<dyn FnMut(&std::sync::Arc<Document>, u64, Option<&str>, Option<FileStamp>) -> Result<(), String>>;
 
 /// Poll successful or failed background writes: (document id, revision, result).
 pub type AutosaveResultsFn = Box<dyn FnMut() -> Vec<(u64, u64, Result<(), String>)>>;
@@ -556,6 +557,8 @@ pub struct Recoverable {
     pub name: String,
     /// Where the user last saved it, if anywhere.
     pub path: Option<String>,
+    /// How the file at `path` looked when the document was last opened or saved, if known.
+    pub stamp: Option<FileStamp>,
     pub load: Box<dyn FnOnce() -> Result<Document, String> + Send + 'static>,
 }
 

@@ -396,7 +396,7 @@ fn autosave_waits_while_previewing() {
     let saved: Saved = Default::default();
     let log = saved.clone();
     let services = photocraft_ui_egui::Services {
-        autosave: Some(Box::new(move |d: &Arc<Document>, _rev: u64, _path: Option<&str>| {
+        autosave: Some(Box::new(move |d: &Arc<Document>, _rev: u64, _path: Option<&str>, _| {
             log.lock().unwrap().push(d.clone());
             Ok(())
         })),

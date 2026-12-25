@@ -292,6 +292,81 @@ fn recovered_documents_survive_a_second_crash_until_saved_or_closed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What happens to a document's own file between the crash and the recovery.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Meanwhile {
+    Untouched,
+    ChangedByAnotherApp,
+    Gone,
+}
+
+/// [`launch`] with the file services File › Save uses on the desktop.
+fn launch_with_files(dir: &Path) -> Box<PhotocraftApp> {
+    let mut app = launch(dir);
+    app.background_jobs = true;
+    app.services.save_file = Some(Arc::new(save_file));
+    app.services.file_stamp = Some(Box::new(local_file_stamp));
+    app
+}
+
+/// File › Save, with its background write finished.
+fn save(app: &mut PhotocraftApp, params: serde_json::Value) -> serde_json::Value {
+    let ctx = app.ctx().clone();
+    let reply = photocraft_ui_egui::menus::invoke(app, &ctx, "file.save", params).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while app.session.has_jobs() && std::time::Instant::now() < deadline {
+        photocraft_ui_egui::jobs_ui::tick(app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!app.session.has_jobs(), "the save finished");
+    reply
+}
+
+/// Save after a crash, on real files: a file another app changed is kept until the user answers,
+/// even after a second crash; an untouched or missing one is written at once.
+#[test]
+fn save_after_recovery_asks_only_when_another_app_changed_the_file() {
+    let theirs = b"another app's work".as_slice();
+    for meanwhile in [Meanwhile::Untouched, Meanwhile::ChangedByAnotherApp, Meanwhile::Gone] {
+        let dir = temp("save-after-recovery");
+        let (recovery, own) = (dir.join("Recovery"), dir.join("own.psd"));
+        {
+            let mut app = launch_with_files(&recovery);
+            let ctx = app.ctx().clone();
+            new_doc(&mut app, "#ff0000");
+            save(&mut app, json!({"path": own.to_string_lossy()}));
+            app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+            autosave(&mut app, &ctx);
+        }
+        let before = std::fs::read(&own).unwrap();
+        match meanwhile {
+            Meanwhile::Untouched => {}
+            Meanwhile::ChangedByAnotherApp => std::fs::write(&own, theirs).unwrap(),
+            Meanwhile::Gone => std::fs::remove_file(&own).unwrap(),
+        }
+        {
+            let mut app = launch_with_files(&recovery);
+            let ctx = app.ctx().clone();
+            app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+            autosave(&mut app, &ctx);
+        }
+        let mut app = launch_with_files(&recovery);
+        assert_eq!(open_docs(&app), [(GREEN, true)], "{meanwhile:?}");
+        let reply = save(&mut app, json!({}));
+        let asked = reply["confirmationPending"] == true;
+        assert_eq!(asked, meanwhile == Meanwhile::ChangedByAnotherApp, "{meanwhile:?}: {reply}");
+        let after = std::fs::read(&own).unwrap();
+        if asked {
+            assert_eq!(after, theirs, "nothing is written before the answer");
+        } else {
+            assert_ne!(after, before, "{meanwhile:?}: the recovered work is saved");
+            assert!(!app.session.active().unwrap().is_dirty(), "{meanwhile:?}");
+        }
+        drop(app);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// A background autosave that fails reaches the status line, and the same revision is written at
 /// the next interval with no edit in between (not before it). Time moves only through the `now`
 /// each tick hands the autosave timer; ticks repeated at one `now` queue nothing new.
