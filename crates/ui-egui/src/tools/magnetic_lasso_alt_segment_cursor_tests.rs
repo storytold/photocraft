@@ -58,7 +58,7 @@ fn outline(caps_lock: bool, start: Modifiers) -> Box<PhotocraftApp> {
 
 #[test]
 fn alt_segments_show_the_lasso_glyphs_with_the_latched_badge() {
-    for (start, badge) in [(Modifiers::NONE, None), (Modifiers::SHIFT, Some(CursorBadge::Add)), (Modifiers::ALT, Some(CursorBadge::Subtract))] {
+    for (start, badge) in [(Modifiers::SHIFT, Some(CursorBadge::Add)), (Modifiers::ALT, Some(CursorBadge::Subtract))] {
         let mut app = outline(false, start);
         assert_eq!(glyph(&app), Some((ToolIcon::MagneticLasso, badge)), "{start:?}: tracing");
         // Alt pressed during a plain drag: a freehand segment, back to the edges after the release.

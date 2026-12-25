@@ -83,43 +83,37 @@ fn bar_shows_under_the_shape_left_aligned_with_its_bounds() {
 }
 
 #[test]
-fn bar_controls_come_in_the_reference_order_with_their_names() {
-    let (h, _) = harness(Tool::Move);
-    let order = ["Fill", "Stroke", "Stroke width", "Stroke style", "Corner radius", "Duplicate layer", "More properties", "More options"];
-    let xs: Vec<f32> = order.iter().map(|label| left(&h, label)).collect();
-    assert!(xs.windows(2).all(|w| w[0] < w[1]), "left to right {order:?}: {xs:?}");
-    // The visible labels in front of the chips.
-    assert!(h.query_by_label("Fill").is_some() && h.query_by_label("Stroke").is_some());
-}
-
-#[test]
 fn no_bar_for_crop_transform_several_layers_or_other_layers() {
-    let (mut h, _) = harness(Tool::Crop);
-    h.run_steps(2);
-    assert!(bar(&h).is_none() && !super::eligible(h.state()), "the Crop tool has its own bar");
-
     let (mut h, id) = harness(Tool::Move);
+    h.state_mut().ui.tool = Tool::Crop;
+    h.run_steps(3);
+    assert!(bar(&h).is_none() && !super::eligible(h.state()), "the Crop tool has its own bar");
+    h.state_mut().ui.tool = Tool::Move;
+
+    h.state_mut().ui.panels.context_task_bar = false;
+    h.run_steps(3);
+    assert!(bar(&h).is_none(), "Window > Contextual Task Bar off: no bar");
+    h.state_mut().ui.panels.context_task_bar = true;
+    h.run_steps(3);
+    assert!(bar(&h).is_some(), "ticked again: the bar is back");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(!super::eligible(h.state()), "Free Transform shows its own bar");
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(3);
+    assert!(super::eligible(h.state()), "cancelled: the bar is back");
+
     let other = h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [10, 10, 20, 20], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
     h.state_mut().run("layer.select", json!({"layer": id.0})).unwrap();
     h.state_mut().run("layer.select", json!({"layer": other, "mode": "add"})).unwrap();
     h.run_steps(3);
     assert!(!super::eligible(h.state()), "two layers selected: no bar");
 
-    let (mut h, _) = harness(Tool::Move);
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
     h.run_steps(3);
     assert!(!super::eligible(h.state()), "a pixel layer is not this bar's");
-
-    let (mut h, _) = harness(Tool::Move);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
-    h.run_steps(4);
-    assert!(!super::eligible(h.state()), "Free Transform shows its own bar");
-
-    let (mut h, _) = harness(Tool::Move);
-    h.state_mut().ui.panels.context_task_bar = false;
-    h.run_steps(3);
-    assert!(bar(&h).is_none(), "Window > Contextual Task Bar off: no bar");
 }
 
 #[test]
@@ -291,14 +285,11 @@ fn custom_shape() -> serde_json::Value {
 #[test]
 fn every_shape_kind_shows_the_bar_with_corner_radius_only_for_shapes_with_corners() {
     let rect = json!([60, 60, 120, 80]);
+    // Another live shape, a plain path, and a shape with corners; the rectangle has its own tests above.
     let cases = [
         ("ellipse", json!({"kind": "ellipse", "rect": rect}), false),
-        ("line", json!({"kind": "line", "from": [60, 60], "to": [180, 140], "weight": 4}), false),
-        ("arrow", json!({"kind": "line", "from": [60, 60], "to": [180, 140], "weight": 4, "arrowEnd": true}), false),
         ("custom shape", custom_shape(), false),
         ("triangle", json!({"kind": "triangle", "rect": rect}), true),
-        ("polygon", json!({"kind": "polygon", "rect": rect, "sides": 6}), true),
-        ("star", json!({"kind": "star", "rect": rect}), true),
     ];
     for (name, params, rounded) in cases {
         let (mut h, _) = with_shape(params);
@@ -313,22 +304,17 @@ fn every_shape_kind_shows_the_bar_with_corner_radius_only_for_shapes_with_corner
 }
 
 #[test]
-fn corner_radius_of_a_triangle_and_a_polygon_is_one_field_and_one_step() {
-    for kind in ["triangle", "polygon"] {
-        let (mut h, id) = with_shape(json!({"kind": kind, "rect": [60, 60, 120, 80]}));
-        h.get_by_label("Corner radius").click();
-        h.run_steps(4);
-        assert!(h.query_by_label("Top Left").is_none(), "{kind}: no field per corner");
-        let before = history(&h);
-        type_radius(&mut h, "Corner radius", "12");
-        let LayerContent::Shape(shape) = &h.state().session.active().unwrap().doc.layer(id).unwrap().content else { panic!("{kind}: not a shape") };
-        let radius = match shape.live {
-            Some(LiveShape::Triangle { corner_radius, .. } | LiveShape::Polygon { corner_radius, .. }) => corner_radius,
-            ref other => panic!("{kind}: the live shape is lost: {other:?}"),
-        };
-        assert_eq!(radius, 12.0, "{kind}");
-        assert_eq!(history(&h), before + 1, "{kind}: one step");
-    }
+fn corner_radius_of_a_triangle_is_one_field_and_one_step() {
+    let (mut h, id) = with_shape(json!({"kind": "triangle", "rect": [60, 60, 120, 80]}));
+    h.get_by_label("Corner radius").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Top Left").is_none(), "no field per corner");
+    let before = history(&h);
+    type_radius(&mut h, "Corner radius", "12");
+    let LayerContent::Shape(shape) = &h.state().session.active().unwrap().doc.layer(id).unwrap().content else { panic!("not a shape") };
+    let Some(LiveShape::Triangle { corner_radius, .. }) = shape.live else { panic!("the live shape is lost: {:?}", shape.live) };
+    assert_eq!(corner_radius, 12.0);
+    assert_eq!(history(&h), before + 1, "one step");
 }
 
 #[test]

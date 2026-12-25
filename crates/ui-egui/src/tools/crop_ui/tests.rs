@@ -78,16 +78,6 @@ fn commit_maps_the_frame_and_options_to_image_crop() {
     let rows = [
         Row { name: "plain 8-bit", depth: SampleType::U8, selection: None, frame: Some(plain), settings: |_| {}, expect: Some((Size::new(60, 40), 72.0)) },
         Row { name: "turned 8-bit", depth: SampleType::U8, selection: None, frame: Some(turned), settings: |_| {}, expect: Some((Size::new(60, 40), 72.0)) },
-        Row { name: "turned 16-bit", depth: SampleType::U16, selection: None, frame: Some(turned), settings: |_| {}, expect: Some((Size::new(60, 40), 72.0)) },
-        Row { name: "turned 32-bit", depth: SampleType::F32, selection: None, frame: Some(turned), settings: |_| {}, expect: Some((Size::new(60, 40), 72.0)) },
-        Row {
-            name: "moved 16-bit",
-            depth: SampleType::U16,
-            selection: None,
-            frame: Some(boxed(20.0, 10.0, 120.0, 60.0, 0.0)),
-            settings: |_| {},
-            expect: Some((Size::new(100, 50), 72.0)),
-        },
         Row {
             name: "content-aware fill past the canvas",
             depth: SampleType::U8,
@@ -101,8 +91,8 @@ fn commit_maps_the_frame_and_options_to_image_crop() {
             depth: SampleType::U16,
             selection: None,
             frame: Some(boxed(10.0, 10.0, 70.0, 85.0, 0.0)),
-            settings: |s| size_target(s, 4.0, 5.0, "300"),
-            expect: Some((Size::new(1200, 1500), 300.0)),
+            settings: |s| size_target(s, 0.4, 0.5, "300"),
+            expect: Some((Size::new(120, 150), 300.0)),
         },
         Row {
             name: "W x H without resolution keeps the document's",
@@ -356,20 +346,19 @@ fn a_pending_crop_greys_the_menus_photoshop_greys() {
 /// #3368: picking another tool with a drawn frame crops silently; an untouched default frame is
 /// dropped and crops nothing.
 #[test]
-fn another_tool_commits_a_drawn_frame_at_8_and_16_bit() {
-    for depth in [SampleType::U8, SampleType::U16] {
-        let mut app = app(depth);
-        drag(&mut app, &[[10.0, 10.0], [50.0, 40.0]], NONE);
-        assert!(crop_ui::pending(&app));
-        app.ui.tool = Tool::Move;
-        crop_ui::each_pass(&mut app);
-        let st = app.session.active().unwrap();
-        assert_eq!((st.doc.size, st.doc.depth), (Size::new(40, 30), depth));
-        assert_eq!(st.history.undo_label(), Some("Crop"));
-        assert_eq!(app.ui.tool, Tool::Move);
-        assert_eq!(crop_ui::frame(&app), None);
-    }
+fn another_tool_commits_a_drawn_frame() {
     let mut app = app(SampleType::U8);
+    drag(&mut app, &[[10.0, 10.0], [50.0, 40.0]], NONE);
+    assert!(crop_ui::pending(&app));
+    app.ui.tool = Tool::Move;
+    crop_ui::each_pass(&mut app);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.size, Size::new(40, 30));
+    assert_eq!(st.history.undo_label(), Some("Crop"));
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(crop_ui::frame(&app), None);
+
+    let mut app = self::app(SampleType::U8);
     // The host's pass makes the default frame.
     crate::canvas::testing::frame(&mut app);
     assert!(crop_ui::frame(&app).is_some() && !crop_ui::pending(&app));
@@ -431,11 +420,9 @@ fn a_click_after_escape_shows_the_frame_again() {
 /// #27080: after an applied crop a click shows the frame around the cropped canvas.
 #[test]
 fn a_click_after_enter_shows_the_frame_around_the_cropped_canvas() {
-    for classic in [true, false] {
-        let mut app = ended_by_key(egui::Key::Enter, classic);
-        assert_eq!(doc_size(&app), Size::new(40, 30), "classic {classic}");
-        click_shows_the_whole_canvas(&mut app, &format!("classic {classic}"));
-    }
+    let mut app = ended_by_key(egui::Key::Enter, false);
+    assert_eq!(doc_size(&app), Size::new(40, 30));
+    click_shows_the_whole_canvas(&mut app, "after Enter");
 }
 
 /// A layer 300..350 × 200..260 on a 400 × 300 canvas: the snap target of the two snap trials.

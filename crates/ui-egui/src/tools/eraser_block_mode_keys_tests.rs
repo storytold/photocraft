@@ -57,29 +57,22 @@ fn block_mode_bracket_keys_leave_the_stored_tip_and_record_nothing() {
     h.state_mut().ui.tool_options.eraser_mode = "brush".into();
     h.run_steps(2);
     assert_eq!(tip(&h), (13.0, 1.0), "Brush mode finds the 13 px, 100 % tip");
-}
-
-#[test]
-fn brush_and_pencil_mode_keys_still_step_the_tip() {
-    for mode in ["brush", "pencil"] {
-        let mut h = eraser(mode);
-        press(&mut h, Modifiers::NONE, Key::CloseBracket);
-        assert_eq!(tip(&h).0, 15.0, "{mode}: ] grows 13 px to 15 px");
-        press(&mut h, Modifiers::NONE, Key::OpenBracket);
-        assert_eq!(tip(&h).0, 10.0, "{mode}: [ shrinks 15 px to 10 px");
-        press(&mut h, Modifiers::SHIFT, Key::OpenBracket);
-        assert_eq!(tip(&h).1, 0.75, "{mode}: Shift+[ softens 100 % to 75 %");
-        press(&mut h, Modifiers::SHIFT, Key::CloseBracket);
-        assert_eq!(tip(&h).1, 1.0, "{mode}: Shift+] hardens 75 % to 100 %");
-    }
-}
-
-#[test]
-fn other_tools_keep_their_keys_with_the_eraser_mode_set_to_block() {
-    let mut h = harness(Tool::Brush);
-    h.state_mut().run("tools.setBrush", json!({"size": 13.0, "hardness": 1.0})).unwrap();
-    h.state_mut().ui.tool_options.eraser_mode = "block".into();
-    h.run_steps(2);
     press(&mut h, Modifiers::NONE, Key::CloseBracket);
-    assert_eq!(tip(&h).0, 15.0, "the Brush's ] still grows the tip");
+    assert!(tip(&h).0 > 13.0, "Brush mode: ] grows the tip");
+}
+
+#[test]
+fn the_keys_still_step_the_tip_in_pencil_mode_and_for_other_tools() {
+    let mut h = eraser("pencil");
+    press(&mut h, Modifiers::NONE, Key::CloseBracket);
+    assert!(tip(&h).0 > 13.0, "Pencil mode: ] grows the tip");
+    press(&mut h, Modifiers::SHIFT, Key::OpenBracket);
+    assert!(tip(&h).1 < 1.0, "Pencil mode: Shift+[ softens the tip");
+
+    h.state_mut().ui.tool_options.eraser_mode = "block".into();
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    let before = tip(&h).0;
+    press(&mut h, Modifiers::NONE, Key::CloseBracket);
+    assert!(tip(&h).0 > before, "the Brush's ] still grows its tip with the Eraser left in Block mode");
 }

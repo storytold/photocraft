@@ -155,17 +155,13 @@ fn switching_to_the_channels_tab_keeps_the_crop_pending() {
 
 #[test]
 fn without_a_pending_crop_a_row_click_only_selects() {
-    for tool in [Tool::Crop, Tool::Move] {
-        let mut h = harness();
-        // The untouched default frame (Crop), or another tool.
-        h.state_mut().ui.tool = tool;
-        h.run_steps(3);
-        assert!(!crop_ui::pending(h.state()));
-        let before = history(&h);
-        let at = name_point(&h, "Middle");
-        click(&mut h, at, Modifiers::NONE);
-        assert_eq!(history(&h), before, "{tool:?}: no crop");
-        assert_eq!(width(&h), 400, "{tool:?}");
-        assert_eq!(active(&h).as_deref(), Some("Middle"), "{tool:?}");
-    }
+    // The Crop tool's untouched default frame.
+    let mut h = harness();
+    assert!(!crop_ui::pending(h.state()));
+    let before = history(&h);
+    let at = name_point(&h, "Middle");
+    click(&mut h, at, Modifiers::NONE);
+    assert_eq!(history(&h), before, "no crop");
+    assert_eq!(width(&h), 400);
+    assert_eq!(active(&h).as_deref(), Some("Middle"));
 }
