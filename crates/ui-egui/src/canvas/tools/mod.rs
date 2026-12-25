@@ -1028,8 +1028,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         return ToolHost::new().run(ui, out, &mut NoTool);
     }
     let primary = host.is_primary(app);
-    if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
-        crate::vector_ui::resume_interrupted(app);
+    if app.session.active_index() == Some(host.idx) && primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
+        // Not a press ⌘/Ctrl (Direct Selection) or a held Space (Hand, Zoom) takes.
+        let draws = !out.press.mods.cmd && app.canvas_tools.momentary.held().is_none();
+        let pressed = draws && out.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+        crate::vector_ui::resume_interrupted(app, pressed);
     }
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
