@@ -43,7 +43,7 @@ RUN set -eu; \
     trunk --version
 
 WORKDIR /src
-# The interface translations at the commit in craft-i18n.rev (crates/ui-egui/build.rs), as CI and
+# The interface translations at the commit in craft-i18n.rev (crates/ui-base/build.rs), as CI and
 # releases embed them; without them the build would be English only.
 COPY craft-i18n.rev ./
 RUN set -eu; \
