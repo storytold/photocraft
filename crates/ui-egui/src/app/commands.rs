@@ -215,8 +215,9 @@ impl PhotocraftApp {
     }
 
     /// What a picked brush preset hands the tools, taken once the command that picked it has run. Every path that runs
-    /// a pick calls this when its step ends: a value left pending would apply at a later command, under whatever tool
-    /// is active then (#28230, #28241).
+    /// a pick calls this when its step ends: a command, an action step of any kind, and the script events the shell
+    /// fires (Start Application, Open Document, Save Document), whose scripts run on the session. A value left pending
+    /// would apply at a later command, under whatever tool is active then (#28230, #28241).
     pub(crate) fn apply_picked_preset_captures(&mut self) {
         // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again, if the library still
         // has it. Another tool leaves the Pattern Stamp's choice alone (#28230).

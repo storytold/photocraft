@@ -61,3 +61,32 @@ fn an_action_pick_under_another_tool_does_not_reach_the_eraser_later() {
     app.run("tools.setBrush", json!({"brush": {"size": 12}})).unwrap();
     assert_eq!(app.ui.tool_options.eraser_mode, "brush", "a later command leaves the mode alone");
 }
+
+/// A preset an Open Document script event picks under another tool is not left pending either.
+#[test]
+fn a_script_event_pick_under_another_tool_does_not_reach_the_eraser_later() {
+    use photocraft_engine::automate_cmds::ScriptBinding;
+
+    let mut app = PhotocraftApp::with_context(egui::Context::default(), photocraft_engine::Session::new(), Default::default());
+    app.run("brush.presets.save", json!({"name": "Pencil", "eraserMode": "pencil"})).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.session.edit_prefs(|prefs| {
+        prefs.script_events.enabled = true;
+        prefs.script_events.bindings = vec![ScriptBinding {
+            event: "openDocument".into(),
+            script: None,
+            steps: Some(json!([["tools.setBrush", {"preset": "Pencil"}]])),
+            name: "Pick".into(),
+        }];
+    });
+    app.ui.tool = Tool::Brush;
+    app.ui.tool_options.eraser_mode = "brush".into();
+    let doc = app.session.active().unwrap().doc.id;
+    crate::jobs_ui::after_open(&mut app, doc, "opened.png", None, &[], None).unwrap();
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some("Pencil"), "the script picked the preset");
+    assert_eq!(app.session.tools.picked_eraser_mode, None, "the hook took it");
+
+    app.ui.tool = Tool::Eraser;
+    app.run("tools.setBrush", json!({"brush": {"size": 12}})).unwrap();
+    assert_eq!(app.ui.tool_options.eraser_mode, "brush", "a later command leaves the mode alone");
+}
