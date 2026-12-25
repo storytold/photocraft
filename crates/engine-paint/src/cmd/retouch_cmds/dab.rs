@@ -551,7 +551,7 @@ impl DabTool {
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
-            // exposures weren't measured there and keep the gamma curve, without clipping light
+            // exposures weren't measured there and keep the 8-bit curves, without clipping light
             // above white.
             //
             // That curve leaves each channel at 0, at 1 and above white as it is, while Burn's held
@@ -567,8 +567,8 @@ impl DabTool {
                 tone_stroke(fmt, airbrush, limit, held, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
             }
             // A ⌥-swapped stroke with Protect Tones off tones much more strongly in the reference
-            // (#12676). Measured in 8-bit RGB only, at the ranges and exposures
-            // `alt_swap_tone_curve` knows; the rest keep the tool's own curve.
+            // (#12676). Measured in 8-bit RGB only: there Dodge takes `alt_swap_tone_curve` at every
+            // exposure and Burn where it was measured; the rest keep the tool's own curve.
             Self::Tone { burn, range, exposure, protect: false, alt_swap: true, .. }
                 if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 && alt_swap_tone_curve(0.5, exposure, range, burn).is_some() =>
             {

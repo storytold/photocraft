@@ -1,6 +1,7 @@
 //! A Dodge or Burn stroke that ⌥ swapped from the other tool (`altSwap`) tones as the reference does
 //! with Protect Tones off (#12676): much more strongly than the tool's own click. With Protect Tones
-//! on, and in the cases the reference wasn't measured in, it keeps the tool's own result.
+//! on, in other formats than 8-bit RGB, and for Burn where the reference wasn't measured, it keeps the
+//! tool's own result.
 
 use crate::Session;
 use serde_json::{Value, json};
@@ -68,7 +69,17 @@ fn alt_with_dodge_burns_at_the_measured_values_with_protect_tones_off() {
     }
 }
 
-/// With Protect Tones on, and where the reference wasn't measured (other exposures, Burn
+/// The tool's own Dodge is much weaker (#12679), so a swapped stroke must not fall back to it at the
+/// exposures between and above the measured ones: more Exposure always dodges further.
+#[test]
+fn a_swapped_dodge_grows_with_exposure() {
+    for range in ["shadows", "midtones", "highlights"] {
+        let got = [25, 50, 75, 100].map(|exposure| click(GREY, 8, "paint.dodge", &swapped(range, exposure, false)).0[0]);
+        assert!(got.windows(2).all(|w| w[0] < w[1]), "{range} at 25/50/75/100 %: {got:?}");
+    }
+}
+
+/// With Protect Tones on, and where the reference wasn't measured (Burn at other exposures, Burn
 /// Highlights, 16-bit), the swapped stroke is the other tool's own click.
 #[test]
 fn alt_swap_keeps_the_tools_own_result_elsewhere() {
@@ -76,8 +87,7 @@ fn alt_swap_keeps_the_tools_own_result_elsewhere() {
         ("paint.dodge", "midtones", 50, true, 8),
         ("paint.dodge", "shadows", 50, true, 8),
         ("paint.burn", "midtones", 50, true, 8),
-        ("paint.dodge", "midtones", 49, false, 8),
-        ("paint.dodge", "highlights", 100, false, 8),
+        ("paint.burn", "shadows", 49, false, 8),
         ("paint.burn", "highlights", 50, false, 8),
         ("paint.dodge", "midtones", 50, false, 16),
     ];
