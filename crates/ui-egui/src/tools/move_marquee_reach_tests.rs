@@ -2,8 +2,7 @@
 
 use serde_json::json;
 
-use super::LayerBox;
-use crate::canvas::{ToolEvent, tool_event};
+use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
@@ -61,16 +60,22 @@ fn other_zooms_keep_their_box() {
     }
 }
 
+/// The W and H beside the pointer of a box dragged at `zoom`.
+fn size_at(zoom: f32, from: [f64; 2], to: [f64; 2]) -> [f64; 2] {
+    let (mut app, _) = app();
+    app.ui.views[0].zoom = zoom;
+    app.ui.views[0].clear_pending();
+    let none = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, none);
+    let shown = tool_event_response(&mut app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, none).readout.expect("the box shows its size");
+    [0, 1].map(|i| shown.rows[i].1.trim_end_matches("px").trim().parse().expect("a pixel value"))
+}
+
 #[test]
 fn the_size_shown_is_the_travel_and_two_pixels() {
-    let size_at = |zoom: f32, start: [f64; 2], end: [f64; 2]| {
-        let r = LayerBox { start, end, add: false, move_auto_select: true, clear_on_empty: false, before: None }.reach(zoom);
-        (r.width(), r.height())
-    };
-    let size = |start, end| size_at(1.0, start, end);
-    assert_eq!(size([10.0, 10.0], [100.0, 100.0]), (92.0, 92.0));
-    assert_eq!(size_at(2.0, [10.0, 10.0], [55.0, 55.0]), (47.0, 47.0));
-    assert_eq!(size_at(0.5, [10.0, 10.0], [100.0, 100.0]), (90.0, 90.0), "not measured");
-    assert_eq!(size([700.0, 200.0], [120.0, 70.0]), (582.0, 132.0), "in any direction");
-    assert_eq!(size([10.0, 10.0], [100.0, 10.0]), (90.0, 0.0), "one axis was not measured");
+    assert_eq!(size_at(1.0, [10.0, 10.0], [100.0, 100.0]), [92.0, 92.0]);
+    assert_eq!(size_at(2.0, [10.0, 10.0], [55.0, 55.0]), [47.0, 47.0]);
+    assert_eq!(size_at(1.0, [190.0, 90.0], [50.0, 20.0]), [142.0, 72.0], "in any direction");
+    assert_eq!(size_at(0.5, [10.0, 10.0], [100.0, 100.0]), [90.0, 90.0], "not measured");
+    assert_eq!(size_at(1.0, [10.0, 10.0], [100.0, 10.0]), [90.0, 0.0], "one axis was not measured");
 }

@@ -20,6 +20,8 @@ use crate::PhotocraftApp;
 pub(crate) struct LayerBox {
     start: [f64; 2],
     end: [f64; 2],
+    /// The view's zoom at the press, so that the layers and the size shown agree when it changes during the drag.
+    zoom: f32,
     /// ⇧ at the press: add to the layer selection.
     add: bool,
     /// The actual Move tool skips Position locks. Temporary Move keeps ordinary rectangle picks.
@@ -40,12 +42,12 @@ struct LayersBefore {
 }
 
 impl LayerBox {
-    /// What the box takes in at `zoom`: one pixel past the pointer's travel on each side, as the reference
+    /// What the box takes in: one pixel past the pointer's travel on each side, as the reference
     /// application measures and picks at 100 % and 200 % (#28544). Other zooms and a drag along one axis only
     /// were not measured.
-    fn reach(&self, zoom: f32) -> Rect {
+    fn reach(&self) -> Rect {
         let rect = Rect::from_points(Point::new(self.start[0], self.start[1]), Point::new(self.end[0], self.end[1]));
-        let measured = (zoom == 1.0 || zoom == 2.0) && rect.width() > 0.0 && rect.height() > 0.0;
+        let measured = (self.zoom == 1.0 || self.zoom == 2.0) && rect.width() > 0.0 && rect.height() > 0.0;
         if measured { rect.inflate(1.0, 1.0) } else { rect }
     }
 }
@@ -57,7 +59,7 @@ impl LayerBox {
 pub(crate) fn begin(app: &mut PhotocraftApp, p: [f64; 2], add: bool, move_auto_select: bool, clear_on_empty: bool) {
     let before =
         app.session.active().map(|st| LayersBefore { doc: st.doc.id, selected: st.selection().to_vec(), active: st.active_layer, anchor: st.layer_anchor });
-    app.layer_box = Some(LayerBox { start: p, end: p, add, move_auto_select, clear_on_empty, before });
+    app.layer_box = Some(LayerBox { start: p, end: p, zoom: app.current_zoom(), add, move_auto_select, clear_on_empty, before });
 }
 
 /// No visible layer has pixels at document point `p` (locked ones included).
@@ -100,7 +102,7 @@ fn select(app: &mut PhotocraftApp, b: &LayerBox) -> Result<(), String> {
     if w == 0.0 || h == 0.0 {
         return Ok(());
     }
-    let reach = b.reach(app.current_zoom());
+    let reach = b.reach();
     let params = json!({
         "x": reach.x0, "y": reach.y0, "width": reach.width(), "height": reach.height(),
         "target": app.ui.tool_options.move_target, "mode": if b.add { "add" } else { "replace" },
@@ -171,7 +173,7 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
 /// (Show Transformation Values hides it, as it hides the drag readout).
 pub(crate) fn readout(app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
     let Some(b) = app.layer_box.as_ref() else { return };
-    let rect = b.reach(app.current_zoom());
+    let rect = b.reach();
     let (words, units) = (cx.words::<SelectWords>(), cx.units());
     cx.readout(vec![(words.width.clone(), units.pixels(rect.width())), (words.height.clone(), units.pixels(rect.height()))]);
 }
