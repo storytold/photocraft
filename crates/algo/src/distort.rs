@@ -203,19 +203,23 @@ const RIPPLE_LARGE: [RippleWave; 5] = [
     (0.735, (0, 2, 1.567), (2, 0, 6.263)),
 ];
 
-/// The shift of every place in Ripple's pattern at Amount 100, row by row.
-fn ripple_pattern(size: RippleSize) -> Vec<(f32, f32)> {
-    let waves: &[RippleWave] = match size {
-        RippleSize::Small => &RIPPLE_SMALL,
-        RippleSize::Medium => &RIPPLE_MEDIUM,
-        RippleSize::Large => &RIPPLE_LARGE,
+/// The shift of every place in Ripple's pattern at Amount 100, row by row. Every tile needs it, so it is made once.
+fn ripple_pattern(size: RippleSize) -> &'static [(f32, f32)] {
+    use std::sync::OnceLock;
+    static SMALL: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+    static MEDIUM: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+    static LARGE: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+    let (pattern, waves): (_, &[RippleWave]) = match size {
+        RippleSize::Small => (&SMALL, &RIPPLE_SMALL),
+        RippleSize::Medium => (&MEDIUM, &RIPPLE_MEDIUM),
+        RippleSize::Large => (&LARGE, &RIPPLE_LARGE),
     };
     // Whole waves fit the period, so the angle can be reduced before it is a float.
     let wave = |(n, m, phase): (i32, i32, f32), x: i32, y: i32| {
         ((n * x + m * y).rem_euclid(RIPPLE_PERIOD) as f32 / RIPPLE_PERIOD as f32 * std::f32::consts::TAU + phase).sin()
     };
     let shift = |x, y| waves.iter().fold((0.0, 0.0), |(dx, dy), &(height, across, down)| (dx + height * wave(across, x, y), dy + height * wave(down, x, y)));
-    (0..RIPPLE_PERIOD).flat_map(|y| (0..RIPPLE_PERIOD).map(move |x| (x, y))).map(|(x, y)| shift(x, y)).collect()
+    pattern.get_or_init(|| (0..RIPPLE_PERIOD).flat_map(|y| (0..RIPPLE_PERIOD).map(move |x| (x, y))).map(|(x, y)| shift(x, y)).collect())
 }
 
 /// Ripple shifts each pixel by a fixed sum of waves that starts at the top left of the bounds.

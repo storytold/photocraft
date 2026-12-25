@@ -69,13 +69,21 @@ fn the_pattern_starts_at_the_corner_of_the_bounds() {
 #[test]
 fn a_place_outside_the_bounds_takes_the_edge_pixel() {
     let bounds = Rect::new(40, 30, 200, 180);
+    // The pattern repeats every 99 px. From 99 to 197 no shift at Amount 100 reaches the edge of the canvas.
+    let free = rippled(CANVAS, 100.0, RippleSize::Large);
     for amount in [999.0, -999.0] {
         let out = rippled(bounds, amount, RippleSize::Large);
+        let mut past = 0;
         for (x, y) in (30..180).flat_map(|y| (40..200).map(move |x| (x, y))) {
+            let (dx, dy) = shift(&free, (x - 40) % 99 + 99, (y - 30) % 99 + 99);
+            let from = (x as f32 + dx * amount / 100.0, y as f32 + dy * amount / 100.0);
+            let edge = (from.0.clamp(40.0, 199.0), from.1.clamp(30.0, 179.0));
             let (dx, dy) = shift(&out, x, y);
-            let (from_x, from_y) = (x as f32 + dx, y as f32 + dy);
-            assert!((39.99..=199.01).contains(&from_x) && (29.99..=179.01).contains(&from_y), "({x}, {y}) comes from ({from_x}, {from_y})");
+            let got = (x as f32 + dx, y as f32 + dy);
+            assert!((got.0 - edge.0).abs() < 0.05 && (got.1 - edge.1).abs() < 0.05, "({x}, {y}) comes from {got:?}, not {edge:?}");
+            past += usize::from(from != edge);
         }
+        assert!(past > 1000, "{past} pixels look past the edge");
     }
 }
 
@@ -85,8 +93,11 @@ fn the_transparency_moves_with_the_colour() {
     let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
     surface.fill_rect(Rect::new(60, 108, 100, 148), &[1.0, 0.0, 0.0, 1.0]);
     let out = apply_tiled(&surface, &FilterParams::Ripple { amount: 999.0, size: RippleSize::Large }, CANVAS, CANVAS, None, 256, Some(CANVAS));
-    let seen = out.content_bounds();
-    for (got, want) in [(seen.x0, 22), (seen.y0, 65), (seen.x1, 163), (seen.y1, 205)] {
-        assert!((got - want).abs() <= 2, "{seen:?}, not 22, 65, 163, 205");
+    let visible: Vec<(i32, i32)> = (0..256).flat_map(|y| (0..256).map(move |x| (x, y))).filter(|&(x, y)| out.pixel(x, y)[3] > 0.0).collect();
+    assert!(visible.iter().all(|&(x, y)| out.pixel(x, y)[0] > 0.99), "the colour goes with the opacity");
+    let (columns, rows) = (visible.iter().map(|p| p.0), visible.iter().map(|p| p.1));
+    let seen = [columns.clone().min(), rows.clone().min(), columns.max(), rows.max()].map(|v| v.expect("something is visible"));
+    for (got, want) in seen.into_iter().zip([22, 65, 162, 204]) {
+        assert!((got - want).abs() <= 2, "{seen:?}, not 22, 65, 162, 204");
     }
 }
