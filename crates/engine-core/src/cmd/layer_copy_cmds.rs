@@ -330,6 +330,59 @@ fn landed_patterns(copies: &Document, dest: &Document) -> Vec<Pattern> {
     dest.patterns.iter().chain(copies.patterns.iter().filter(|pat| !dest.patterns.iter().any(|d| d.id == pat.id))).cloned().collect()
 }
 
+/// The patterns of `held` that `layers` (and the layers inside their groups) refer to, found as rendering finds them:
+/// by id, else by name. A pattern fill, a shape's fill or stroke, a frame's stroke and the pattern overlay, stroke,
+/// glow and bevel texture of a layer style refer to one; a layer that refers to none (a pixel layer) brings none.
+fn patterns_used_by(layers: &[Layer], held: &[Pattern]) -> Vec<Pattern> {
+    use photocraft_doc::{Effect, Fill, FxPaint};
+    fn fill<'a>(f: &'a Fill, out: &mut Vec<(&'a str, &'a str)>) {
+        if let Fill::Pattern { name, id, .. } = f {
+            out.push((id, name));
+        }
+    }
+    fn paint<'a>(p: &'a FxPaint, out: &mut Vec<(&'a str, &'a str)>) {
+        if let FxPaint::Pattern { name, id, .. } = p {
+            out.push((id, name));
+        }
+    }
+    fn walk<'a>(layers: &'a [Layer], out: &mut Vec<(&'a str, &'a str)>) {
+        for l in layers {
+            for e in &l.effects.items {
+                match e {
+                    Effect::PatternOverlay { name, id, .. } => out.push((id, name)),
+                    Effect::Stroke(s) => paint(&s.paint, out),
+                    Effect::OuterGlow(g) | Effect::InnerGlow(g) => paint(&g.paint, out),
+                    Effect::BevelEmboss(b) => {
+                        if let Some(t) = &b.texture {
+                            out.push((&t.id, &t.name));
+                        }
+                    }
+                    Effect::DropShadow(_) | Effect::InnerShadow(_) | Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. } | Effect::Satin(_) => {}
+                }
+            }
+            if let Some(stroke) = l.frame.as_ref().and_then(|f| f.stroke.as_ref()) {
+                fill(&stroke.paint, out);
+            }
+            match &l.content {
+                LayerContent::Fill(f) => fill(f, out),
+                LayerContent::Shape(sh) => {
+                    sh.fill.iter().for_each(|f| fill(f, out));
+                    sh.stroke.iter().for_each(|s| fill(&s.paint, out));
+                }
+                LayerContent::Group(g) => {
+                    g.frame_stroke.iter().for_each(|s| fill(&s.paint, out));
+                    walk(&g.children, out);
+                }
+                LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Text(_) | LayerContent::Smart(_) | LayerContent::Filter(_) => {}
+            }
+        }
+    }
+    let mut refs = Vec::new();
+    walk(layers, &mut refs);
+    let used: HashSet<&str> = refs.into_iter().filter_map(|(id, name)| photocraft_doc::pattern::find(held, id, name)).map(|p| p.id.as_str()).collect();
+    held.iter().filter(|p| used.contains(p.id.as_str())).cloned().collect()
+}
+
 /// A canvas of `dest`'s size, mode, depth and profile holding `patterns`: the copies' shapes render for it as they
 /// will show in `dest` once landed.
 fn landing_canvas(dest: &Document, patterns: Vec<Pattern>) -> Document {
@@ -734,8 +787,6 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Type re-lays out at the source's resolution, so it keeps its size in pixels.
     copies.resolution_dpi = sdoc.resolution_dpi;
     copies.text_styles.clone_from(&sdoc.text_styles);
-    // The copies' shapes render for the destination with the patterns they bring ([`landing_canvas`]).
-    copies.patterns.clone_from(&sdoc.patterns);
     for id in &ids {
         let src_layer = sdoc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
         let mut l = if selection_only {
@@ -763,6 +814,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         }
         copies.layers.push(l);
     }
+    // The copies' shapes render for the destination with the patterns they bring ([`landing_canvas`]): only the ones the
+    // copied layers refer to, so a flat image dragged over brings none of its document's other patterns.
+    copies.patterns = patterns_used_by(&copies.layers, &sdoc.patterns);
     // A smart object imported from a PSD names its contents in the source's `lnk` blocks: they
     // travel with it, or it can no longer be opened or re-rendered there (#16933).
     crate::edit_cmds::copy_linked_sources(&sdoc, &mut copies)?;
@@ -941,7 +995,7 @@ fn land_copies(
     // one the destination has added since.
     crate::canvas_geom::retarget_type_resolution(&mut copies, live.resolution_dpi);
     adopt_text_styles(&mut copies, &live.text_styles)?;
-    let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !live.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
+    let patterns: Vec<_> = copies.patterns.iter().filter(|pat| !live.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     // Shape caches are clipped to the canvas they were rendered for: a canvas resized meanwhile
     // gets them rendered again for its size, or a shape beyond the old edge would stay hidden.
     // They render with the patterns the destination holds once they land (its own first, then
@@ -949,7 +1003,7 @@ fn land_copies(
     // A pattern id the destination has taken meanwhile is its own once they land, so they render
     // again for that too.
     let held = |d: &Document, id: &str| d.patterns.iter().any(|q| q.id == id);
-    let rebound = sdoc.patterns.iter().any(|pat| held(ddoc, &pat.id) != held(live, &pat.id));
+    let rebound = copies.patterns.iter().any(|pat| held(ddoc, &pat.id) != held(live, &pat.id));
     if live.bounds() != ddoc.bounds() || rebound {
         prepare_shapes(&mut copies.layers, &landing_canvas(live, live.patterns.iter().chain(&patterns).cloned().collect()), true);
     }
