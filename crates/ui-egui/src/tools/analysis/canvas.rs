@@ -913,7 +913,7 @@ struct CountGroupMarks {
     points: Vec<[f64; 2]>,
 }
 
-/// The style of the count markers and note cards: the number's ink and the halo under it.
+/// The style of the note cards' line work. The count markers have the same style but paint only in their group's colour.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub(crate) struct OverlayStyle {
@@ -921,16 +921,14 @@ pub(crate) struct OverlayStyle {
     metrics: Metrics,
     ink: StyleColor,
     halo: StyleColor,
-    /// The number's shadow offset.
-    shadow: f32,
 }
 
 fn overlay_style(cx: &StyleCx<'_>) -> OverlayStyle {
     let tokens = cx.tokens;
-    OverlayStyle { metrics: Metrics::new(), ink: cx.color(tokens.color.overlay.stroke), halo: cx.color(tokens.color.overlay.halo), shadow: tokens.stroke.thin }
+    OverlayStyle { metrics: Metrics::new(), ink: cx.color(tokens.color.overlay.stroke), halo: cx.color(tokens.color.overlay.halo) }
 }
 
-/// The count markers of the visible groups, numbered in each group, the numbers at the group's Label Size. Paint only.
+/// The count markers of the visible groups, numbered in each group, the numbers in the group's colour at its Label Size. Paint only.
 #[derive(craft::ui::contract::Component, craft::ui::contract::Props)]
 #[component(canvas_control)]
 pub(crate) struct CountMarks {
@@ -966,20 +964,17 @@ impl Component for CountMarks {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
         let draw = ui.draw();
-        let style = &cx.style;
         for group in &self.groups {
             for (i, p) in group.points.iter().enumerate() {
                 let at = space.view.to_screen(Point::new(p[0], p[1]));
                 draw.data_fill(&PaintShape::Circle(at, group.radius), DataColor::new(group.color));
                 let number = (i + 1).to_string();
                 let anchor = at + vec2(2.0 + group.radius, -1.0);
-                for (offset, color) in [(Vec2::splat(style.shadow), style.halo), (Vec2::ZERO, style.ink)] {
-                    let runs = [DocRun::new(number.as_str(), FontRef::proportional(), group.label_size, DataColor::new(color.egui()))];
-                    let text = DocText::new(&runs);
-                    let height = cx.layout_doc(&text).size().y;
-                    let top_left = anchor + offset - vec2(0.0, height);
-                    draw.doc(Rect::from_min_size(top_left, vec2(NUMBER_ROOM, height)), &text);
-                }
+                // In the group's colour like its dot, with nothing drawn behind it (#33322).
+                let runs = [DocRun::new(number.as_str(), FontRef::proportional(), group.label_size, DataColor::new(group.color))];
+                let text = DocText::new(&runs);
+                let height = cx.layout_doc(&text).size().y;
+                draw.doc(Rect::from_min_size(anchor - vec2(0.0, height), vec2(NUMBER_ROOM, height)), &text);
             }
         }
     }

@@ -523,15 +523,16 @@ fn color_sampler_drag_error_reports_to_status_bar_without_dialog() {
     assert!(alerts(&app).is_empty());
 }
 
-/// The height of the number painted beside the first Count marker of a document whose group has `label_size`, read
-/// from the frame's text shapes.
-fn count_number_height(label_size: u32) -> f32 {
+/// The height and colour of every "1" painted on the canvas after `commands` ran on a new document, read from the
+/// frame's text shapes: the number beside each Count group's first marker.
+fn count_first_numbers(commands: &[(&str, serde_json::Value)]) -> Vec<(f32, egui::Color32)> {
     use crate::app::framework::BuildApp as _;
     use egui::epaint::Shape;
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
-    app.run("count.add", json!({"x": 100, "y": 50})).unwrap();
-    app.run("count.setGroup", json!({"labelSize": label_size})).unwrap();
+    for (id, params) in commands {
+        app.run(id, params.clone()).unwrap();
+    }
     app.sync_views();
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 600.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
@@ -540,25 +541,44 @@ fn count_number_height(label_size: u32) -> f32 {
         app,
     );
     h.run_steps(6);
-    let mut heights = Vec::new();
+    let mut numbers = Vec::new();
     let mut stack: Vec<&Shape> = h.output().shapes.iter().map(|c| &c.shape).collect();
     while let Some(shape) = stack.pop() {
         match shape {
             Shape::Vec(v) => stack.extend(v.iter()),
             Shape::PaintChunk(v) => stack.extend(v.iter().map(|clipped| &clipped.shape)),
-            Shape::Text(t) if t.galley.text() == "1" => heights.push(t.galley.size().y),
+            Shape::Text(t) if t.galley.text() == "1" => numbers.push((t.galley.size().y, t.galley.job.sections[0].format.color)),
             _ => {}
         }
     }
-    heights.into_iter().fold(0.0, f32::max)
+    numbers
 }
 
 /// Label Size sets the size of the numbers beside the Count markers.
 #[test]
 fn count_label_size_sizes_the_marker_numbers() {
-    let (small, large) = (count_number_height(8), count_number_height(40));
+    let height = |label_size: u32| {
+        let numbers = count_first_numbers(&[("count.add", json!({"x": 100, "y": 50})), ("count.setGroup", json!({"labelSize": label_size}))]);
+        numbers.into_iter().map(|(height, _)| height).fold(0.0, f32::max)
+    };
+    let (small, large) = (height(8), height(40));
     assert!(small > 0.0, "the marker number is painted");
     assert!(large > small * 2.0, "a larger Label Size paints larger numbers: {small} then {large}");
+}
+
+/// Each group's numbers have the group's colour and are painted once, with no halo behind them (#33322).
+#[test]
+fn count_numbers_have_their_groups_colour() {
+    let numbers = count_first_numbers(&[
+        ("count.add", json!({"x": 50, "y": 50})),
+        ("count.setGroup", json!({"color": "#ff0000"})),
+        ("count.newGroup", json!({"name": "Second"})),
+        ("count.setGroup", json!({"color": "#00ff00"})),
+        ("count.add", json!({"x": 120, "y": 50})),
+    ]);
+    let mut colors: Vec<_> = numbers.into_iter().map(|(_, color)| color.to_array()).collect();
+    colors.sort_unstable();
+    assert_eq!(colors, [[0, 255, 0, 255], [255, 0, 0, 255]]);
 }
 
 /// A 300 x 200 document with two notes (the second without an author) and the Notes panel body in a harness,
