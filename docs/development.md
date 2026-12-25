@@ -330,12 +330,14 @@ cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name
                                           --cmd filter.blur.gaussianBlur --params '{"radius":3}' --out out.psd
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
-cargo run -p photocraft-cli -- commands --filter blur                    # the command registry
-cargo run -p photocraft-cli -- commands file.automate.photomerge           # parameters for one command ID
+cargo run -p photocraft-cli -- commands                                  # command groups and their most used ids
+cargo run -p photocraft-cli -- commands shape                            # the ids of one group
+cargo run -p photocraft-cli -- commands type.create type.info            # parameters of the commands named
+cargo run -p photocraft-cli -- commands --filter blur                    # search ids, labels and keywords
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
 
-`commands <ID> --json` returns one registry entry as an object. `commands --json` returns an array, with an optional `--filter` for discovery.
+`commands` alone prints a short overview; `--all` lists every command with its label and menu. `commands <ID> --json` returns one registry entry as an object. `commands --json`, and `--json` with a group or several IDs, return an array. `--filter` searches all commands, with or without `--json`, and cannot be combined with IDs or groups.
 
 The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
@@ -587,7 +589,7 @@ generated; never edit it by hand.
 
 ```sh
 cargo xtask scorecard            # regenerate docs/scorecard.md
-cargo xtask scorecard --check    # what CI runs: fails if the committed file is stale
+cargo xtask scorecard --check    # fails if the committed file is stale; the CI step only warns
 cargo xtask perf                 # full benchmark run (tens of minutes, release build)
 cargo xtask perf --quick         # small synthetic documents (about a minute once built)
 cargo xtask perf --update-baseline   # also write perf/baseline.json from this run (refused when contended)
@@ -694,7 +696,8 @@ nobody measured on that machine.
 bench `--json` support through `photocraft_testkit::perf::{row, report, write_report}`, then add a
 `[[scenario]]` to `perf/budgets.toml` and run `cargo xtask scorecard`.
 
-**CI.** `ci.yml` runs `cargo xtask scorecard --check`. `perf-nightly.yml` runs `cargo xtask perf`
+**CI.** The gate's `scorecard` step fails when the scorecard can't be generated, and warns when the committed
+file is stale: pull requests that are each current can be stale once merged together. `perf-nightly.yml` runs `cargo xtask perf`
 on a fixed macOS runner every night (and on demand), posts the table as the job summary, uploads
 `results.json`, and fails on a broken budget or regression. It never runs on pull requests: the
 release build of the benches alone takes longer than PR CI should. To give the nightly runner

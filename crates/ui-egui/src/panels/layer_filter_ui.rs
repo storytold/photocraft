@@ -221,6 +221,8 @@ mod all_layers_tests;
 
 pub mod selected;
 #[cfg(test)]
+mod selected_group_tests;
+#[cfg(test)]
 mod selected_tests;
 #[cfg(test)]
 mod switch_tests;
@@ -230,9 +232,15 @@ mod attribute_tests;
 #[cfg(test)]
 mod dropdown_focus_colour_tests;
 #[cfg(test)]
+mod empty_type_tests;
+#[cfg(test)]
 mod find_tests;
 #[cfg(test)]
+mod group_arrow_tests;
+#[cfg(test)]
 mod hidden_target_row_edit_tests;
+#[cfg(test)]
+mod locked_group_tests;
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]

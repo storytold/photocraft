@@ -65,6 +65,7 @@ const TABLES: &[Table] = &[
     ("file_cmds", crate::file_cmds::specs),
     ("exr_cmds", crate::exr_cmds::specs),
     ("type_extra_cmds", crate::type_extra_cmds::specs),
+    ("type_dynamic_cmds", crate::type_dynamic_cmds::specs),
     ("type_spell_cmds", crate::type_spell_cmds::specs),
     ("type_match_font_cmds", crate::type_match_font_cmds::specs),
     ("type_edit_steps", crate::type_edit_steps::specs),
@@ -176,7 +177,10 @@ pub fn register(install: &mut Install) {
     }));
     hooks.recorded_steps.push(("edit.checkSpelling", |_, _, p, _| crate::type_spell_cmds::records(p).then(|| crate::type_spell_cmds::recorded_step(p))));
     hooks.check_params.push(crate::transform_cmds::check_params);
-    hooks.admit.push(crate::transform_cmds::admit_greyed_smart_object);
+    hooks.check_params.push(crate::type_dynamic_cmds::check_params);
+    hooks.check_params.push(crate::type_cmds::check_params);
+    hooks.admit.push(crate::transform_cmds::admit_greyed_transform);
+    hooks.admit.push(crate::extra_cmds::admit_transform_preset);
     hooks.prefs_applied.push(|s| crate::transform_cmds::set_budget(u64::from(s.prefs().performance.effective_memory_usage_mb()) << 20));
     // An edited Edit Contents document updates its parent as it closes.
     hooks.document_closing.push(crate::smart_cmds::on_close);
@@ -184,6 +188,7 @@ pub fn register(install: &mut Install) {
     // image
     hooks.redirect.push(crate::filters::repeat_last_filter);
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
+    hooks.check_params.push(crate::mode_cmds::check_duotone_inks);
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
     hooks.run_params.push(crate::print_cmds::journal_params);
     hooks.run_params.push(crate::layer_copy_cmds::journal_artboard);
@@ -214,8 +219,8 @@ pub fn register(install: &mut Install) {
     // store
     hooks.check_params.push(|s, id, p| if id == "file.new" { crate::document_preset_cmds::validate_new_params(s, p) } else { Ok(()) });
     hooks.after_command.push(|s, _, _| s.sync_preset_store());
-    // Clone sources set in a closing document keep their point but stop reading it, and keep its
-    // id from a document opened later.
+    // Clone sources set in a closing document are emptied (#27622). One in an open document keeps
+    // its id from a document opened later.
     hooks.document_closing.push(|s, index| {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
             s.presets_mut().clone.forget_doc(id);

@@ -110,6 +110,20 @@ impl PhotocraftApp {
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
+        self.open_bytes_placed_with(name, bytes, path, slot, order, Vec::new())
+    }
+
+    /// [`Self::open_bytes_placed`] with `extra` warnings from before the decode, shown and
+    /// returned with the import's own.
+    pub(crate) fn open_bytes_placed_with(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        path: Option<&str>,
+        slot: Option<usize>,
+        order: Option<crate::jobs_ui::OpenOrder>,
+        extra: Vec<String>,
+    ) -> Result<Vec<String>, String> {
         if let Some(r) = preset_files_ui::open(self, name, bytes) {
             return r.map(|()| Vec::new());
         }
@@ -117,7 +131,7 @@ impl PhotocraftApp {
         // (warnings are shown then).
         if self.background_jobs {
             jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
-            return Ok(Vec::new());
+            return Ok(extra);
         }
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let opts = photocraft_io::ImportOptions {
@@ -138,7 +152,9 @@ impl PhotocraftApp {
                 Ok(result) => result,
                 Err(photocraft_io::IoError::PsdApprovalRequired { .. }) => {
                     jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
-                    return Ok(Vec::new());
+                    // The job decodes the bytes alone, so these are shown now.
+                    notices::io_warnings(self, name, &extra);
+                    return Ok(extra);
                 }
                 Err(error) => return Err(error.to_string()),
             };
@@ -158,7 +174,8 @@ impl PhotocraftApp {
         // Edit › Color Settings policies apply on open; Ask When Opening holds the file back
         // until its prompt is answered, and later files wait behind it (`open_prompt`).
         // Missing fonts are read from the document itself: it may not be open yet (#4559).
-        let warnings = file_open::with_missing_fonts_of(&doc, warnings);
+        let mut warnings = file_open::with_missing_fonts_of(&doc, warnings);
+        warnings.extend(extra);
         // A developed raw has no embedded profile to ask about.
         let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
@@ -568,21 +585,40 @@ impl PhotocraftApp {
             // Export As has its own settings, its TGA bits included (#7207).
             return crate::export_dialog::replay(self, params);
         }
-        let choices = FormatChoices::from_step(params, id)?;
+        let mut choices = FormatChoices::from_step(params, id)?;
         if id == "file.saveACopy" {
-            let path = params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("Save a Copy needs a `path`")?;
+            // A folder step says when its TIFF keeps the layers, as for the command; without that it is flat.
+            if params.get("path").and_then(Value::as_str).is_none_or(str::is_empty) {
+                choices.tiff.get_or_insert_default().layers.get_or_insert(false);
+            }
+            // A step recorded with the document's own name has a `folder` and an `extension` (#17197).
+            let path = self.recorded_save_path(params).map_err(|_| "Save a Copy needs a `path`, or a `folder` and an `extension`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
             crate::type_tool::commit_before_reading(self);
-            let doc = self.session.active().ok_or("no document")?.doc.clone();
+            let st = self.session.active().ok_or("no document")?;
+            // As the command: a copy that would replace the document's own file needs an explicit `overwrite`.
+            if st.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own))
+                && params.get("overwrite").and_then(Value::as_bool) != Some(true)
+            {
+                return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
+            }
+            // The copy keeps the Layer Mask Display Options the document shows, also inherited ones, as the command's does.
+            if let Some(index) = self.session.active_index() {
+                self.session.own_mask_overlay(index);
+            }
+            let mut doc = self.session.active().ok_or("no document")?.doc.clone();
+            if params.get("layers").and_then(Value::as_bool) == Some(false) {
+                photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
+            }
             // A step with Alpha Channels off (`file.saveACopy`'s `alphaChannels: false`) leaves the alpha channels
             // and the Quick Mask out of the copy, as the command does (#19865).
             if params.get("alphaChannels").and_then(Value::as_bool) == Some(false) {
                 let mut copy = (*doc).clone();
                 let tiff_layers = choices.apply(self.save_settings()).tiff_layers;
-                photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, path, tiff_layers);
-                return crate::view_cmds::write_copy(self, &copy, path, choices);
+                photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, &path, tiff_layers);
+                return crate::view_cmds::write_copy(self, &copy, &path, choices);
             }
-            return crate::view_cmds::write_copy(self, &doc, path, choices);
+            return crate::view_cmds::write_copy(self, &doc, &path, choices);
         }
         let path = self.recorded_save_path(params)?;
         self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
@@ -848,9 +884,8 @@ impl PhotocraftApp {
             if hooks {
                 self.push_recent(path);
             }
-        } else if self.disk_stamps.get(&doc).is_some_and(|(own, _)| own == path) {
-            // A copy written over the document's own file is this app's change too.
-            self.remember_stamp(doc, path);
+        } else {
+            self.restamp_own_file(doc, path);
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;
@@ -872,6 +907,24 @@ impl PhotocraftApp {
             notices::post(self, title, asset_errors, craft::theme::variant::Tone::Bad, None);
         }
         self.sync_views();
+    }
+
+    /// A Save a Copy the user approved over `doc`'s own file records `overwrite`, which its replay asks for (#7437).
+    pub(crate) fn record_copy_overwrite(&self, doc: photocraft_doc::DocId, path: &str, step: &mut Value) {
+        let own = self.session.documents().iter().find(|st| st.doc.id == doc).and_then(|st| st.path.as_deref());
+        if own.is_some_and(|own| photocraft_engine::file_cmds::same_file(path, own))
+            && let Some(step) = step.as_object_mut()
+        {
+            step.insert("overwrite".into(), true.into());
+        }
+    }
+
+    /// A copy of `doc` was written to `path`: when that is the document's own file, the change on disk is this app's too.
+    pub(crate) fn restamp_own_file(&mut self, doc: photocraft_doc::DocId, path: &str) {
+        let own = self.disk_stamps.get(&doc).map(|(own, _)| own.clone()).filter(|own| photocraft_engine::file_cmds::same_file(own, path));
+        if let Some(own) = own {
+            self.remember_stamp(doc, &own);
+        }
     }
 
     /// Note how `doc`'s own file at `path` looks now that the document read or wrote it.
@@ -911,6 +964,9 @@ impl PhotocraftApp {
             // Before the save renames the document: a Save As that keeps its own name records
             // only the folder (#5305).
             app.record_answered_save_as(record, &mut step);
+            if record == "file.saveACopy" {
+                app.record_copy_overwrite(doc, &path, &mut step);
+            }
             app.write_document(path, settings, copy)
         });
         if written.is_ok() {

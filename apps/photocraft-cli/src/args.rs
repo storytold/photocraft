@@ -23,6 +23,7 @@ use serde_json::Value;
 /// photocraft-cli: headless PhotoCraft
 #[derive(Parser)]
 #[command(name = "photocraft-cli", version = photocraft_engine::build_info::long_version_static(), propagate_version = true, arg_required_else_help = true)]
+#[command(after_help = "A series of pictures or many steps? Use `serve`, which keeps one session open.")]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -210,6 +211,7 @@ pub(crate) struct InfoArgs {
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
+#[command(after_help = "A series of pictures or many steps should use `photocraft-cli serve`, which keeps one session open.")]
 pub(crate) struct RunArgs {
     /// The document to open
     pub(crate) file: Option<PathBuf>,
@@ -329,13 +331,16 @@ pub(crate) struct DropletArgs {
     pub(crate) fonts: FontArgs,
 }
 
-/// List engine commands or show the parameters for one command ID
+/// Summarize the engine commands by group, list a group, or show the parameters of command IDs
 #[derive(Args)]
 pub(crate) struct CommandsArgs {
-    /// Exact command ID to describe
-    #[arg(value_name = "ID", conflicts_with = "filter")]
-    pub(crate) id: Option<String>,
-    /// Print the list or the selected command as JSON
+    /// Command IDs to describe, or groups (the part before the first dot) to list
+    #[arg(value_name = "ID|GROUP", conflicts_with_all = ["filter", "all"])]
+    pub(crate) ids: Vec<String>,
+    /// Every command with its label and menu
+    #[arg(long)]
+    pub(crate) all: bool,
+    /// Print JSON: every command, or the ones asked for
     #[arg(long)]
     pub(crate) json: bool,
     /// Only the commands matching this text

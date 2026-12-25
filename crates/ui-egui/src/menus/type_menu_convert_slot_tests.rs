@@ -60,6 +60,34 @@ fn paragraph_type_reads_convert_to_point_and_runs_it() {
     assert!(matches!(layer.content, photocraft_doc::LayerContent::Text(ref t) if matches!(t.shape, photocraft_doc::text::TextShape::Point)));
 }
 
+/// #27881: the slot is judged on the selection, so an active pixel layer does not grey it, and it converts every
+/// selected type layer.
+#[test]
+fn the_slot_converts_every_selected_type_layer_beside_an_active_pixel_layer() {
+    let mut a = app(true);
+    let mut ids = vec![];
+    for y in [20, 40] {
+        ids.push(a.run("type.create", json!({"x": 10, "y": y, "text": "Hi", "size": 12})).unwrap()["layer"].clone());
+    }
+    let pixels = a.run("layer.new.layer", json!({})).unwrap()["layer"].clone();
+    a.run("layer.select", json!({"layers": [ids[0], ids[1], pixels]})).unwrap();
+    let st = a.session.active().unwrap();
+    assert_eq!(st.active_layer.map(|id| json!(id.0)), Some(pixels), "the pixel layer is the active one");
+    for id in ["type.convertToShape", "type.rasterizeTypeLayer"] {
+        assert!(is_enabled(&a, id), "{id}");
+    }
+    assert!(!is_enabled(&a, "type.createWorkPath"), "two type layers have no single outline source");
+    assert_eq!((convert_slot(&a).1.as_str(), convert_slot(&a).2), ("Convert to Paragraph Text", true));
+    let ctx = a.ctx().clone();
+    invoke(&mut a, &ctx, "type.convertTextShape", json!({})).unwrap();
+    let doc = &a.session.active().unwrap().doc;
+    for id in &ids {
+        let layer = doc.layer(photocraft_doc::LayerId(id.as_u64().unwrap())).unwrap();
+        assert!(matches!(&layer.content, photocraft_doc::LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Box { .. })));
+    }
+    assert_eq!(convert_slot(&a).1, "Convert to Point Text", "the label follows the converted layers");
+}
+
 #[test]
 fn non_text_keeps_the_last_type_layers_label_greyed() {
     let mut a = app(true);
@@ -82,6 +110,28 @@ fn the_greyed_label_follows_its_own_documents_type_layer() {
     let ctx = a.ctx().clone();
     invoke(&mut a, &ctx, "window.document.0", json!({})).unwrap();
     assert_eq!(convert_slot(&a).1, "Convert to Point Text");
+}
+
+/// #27912: Lock All greys the rows that would change the type layer, and leaves Create Work Path live.
+#[test]
+fn lock_all_greys_the_convert_and_rasterize_rows() {
+    let mut a = app(true);
+    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    let enabled = |a: &PhotocraftApp, id: &str| type_rows(a).into_iter().find(|r| r.0 == id).unwrap_or_else(|| panic!("no row {id}")).2;
+    for paragraph in [false, true] {
+        if paragraph {
+            a.run("type.convertToParagraphText", json!({})).unwrap();
+        }
+        let label = convert_slot(&a).1;
+        for locked in [true, false] {
+            a.run("layer.setProps", json!({"locks": {"all": locked}})).unwrap();
+            for id in ["type.convertToShape", "type.rasterizeTypeLayer", "type.convertTextShape"] {
+                assert_eq!(enabled(&a, id), !locked, "{id}, Lock All {locked}, paragraph {paragraph}");
+            }
+            assert!(enabled(&a, "type.createWorkPath"));
+            assert_eq!(convert_slot(&a).1, label, "the lock keeps the row's label");
+        }
+    }
 }
 
 #[test]

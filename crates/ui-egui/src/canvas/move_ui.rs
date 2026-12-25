@@ -34,7 +34,7 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
             .active_layer
             .and_then(|id| st.doc.layer(id))
             .is_some_and(|l| l.visible && !(app.vector_mask_targeted() && photocraft_engine::layer_multi_cmds::moves_mask_alone(l, MoveAim::VectorMask)))
-        && app.session.is_enabled("select.float")
+        && app.session.is_enabled_with("select.float", &app.with_mask_target("select.float", serde_json::Value::Null))
 }
 
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first

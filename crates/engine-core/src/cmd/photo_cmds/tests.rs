@@ -270,7 +270,6 @@ fn crop_and_straighten_only_processes_the_selection() {
     assert!(q[2] > 0.5 && q[0] < 0.2, "{q:?}");
     // Without a selection both photos are found.
     s.set_active(0);
-    s.execute("select.deselect", json!({})).unwrap();
     let r = s.execute("file.automate.cropAndStraightenPhotos", json!({})).unwrap();
     assert_eq!(r["photos"].as_array().unwrap().len(), 2, "{r}");
 }

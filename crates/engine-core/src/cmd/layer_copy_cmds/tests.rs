@@ -132,6 +132,96 @@ fn type_docs(from: u32, to: u32) -> (Session, LayerId) {
     (s, t)
 }
 
+/// #9684: an unlinked mask stays put when the layer moves, but a copy carries the whole layer, so an offset copy keeps
+/// its masks where they were on the content.
+#[test]
+fn an_offset_copy_carries_unlinked_masks_with_the_content() {
+    let (mut s, paint) = two_docs(40, 30, 8);
+    s.execute("select.rect", json!({"x": 9, "y": 0, "width": 31, "height": 30})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    s.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    let square = json!({"subpaths": [{"closed": true, "knots": [[0, 8], [40, 8], [40, 30], [0, 30]]}]});
+    s.execute("layer.vectorMask.add", json!({"path": square})).unwrap();
+    s.execute("layer.vectorMask.linked", json!({"linked": false})).unwrap();
+    let r = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [paint.0], "offset": [20, 10]})).unwrap();
+    let l = doc(&s, 1).layer(copied(&r)).unwrap();
+    let mask = l.mask.as_ref().unwrap();
+    let reveals = |x: i32, y: i32| mask.surface.read_region(Rect::new(x, y, x + 1, y + 1))[0] > 0.5;
+    assert!(!reveals(28, 20) && reveals(29, 20), "the bitmap mask's edge moved from x 9 to 29");
+    assert!(!mask.linked, "and it stays unlinked");
+    let vm = l.vector_mask.as_ref().unwrap();
+    assert_eq!(vm.path.control_bounds(), Some((20.0, 18.0, 60.0, 40.0)), "the vector mask moved with it");
+    assert!(!vm.linked);
+    let src = doc(&s, 0).layer(paint).unwrap();
+    assert!(src.mask.as_ref().unwrap().surface.read_region(Rect::new(9, 20, 10, 21))[0] > 0.5, "the source is untouched");
+}
+
+/// A copy shows the same part of the layer as the source, with its layer and vector mask linked or not, however it gets
+/// to its new place, on its own or inside a masked group. Copy takes a lone pixel layer's pixels only, so it is pasted
+/// in a group.
+#[test]
+fn a_moved_copy_shows_what_the_source_shows() {
+    for (grouped, way) in [(false, "offset"), (false, "centerOutside"), (true, "offset"), (true, "centerOutside"), (true, "paste")] {
+        for linked in [true, false] {
+            let label = format!("{way}, grouped {grouped}, linked {linked}");
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+            let paint = LayerId(s.execute("layer.new.layer", json!({"name": "paint"})).unwrap()["layer"].as_u64().unwrap());
+            let mut id = paint;
+            if grouped {
+                id = LayerId(s.execute("layer.groupLayers", json!({"layer": paint.0})).unwrap()["layer"].as_u64().unwrap());
+            }
+            let path = json!({"subpaths": [{"closed": true, "knots": [[100, 70], [120, 70], [120, 90], [100, 90]]}]});
+            s.execute("layer.vectorMask.add", json!({"layer": paint.0, "path": path})).unwrap();
+            // A 10x10 square at 104,66 that the layer mask shows from x 109 and the vector mask from y 70.
+            s.edit("Paint and mask", |doc, _| {
+                let mask = |x0| {
+                    let mut m = photocraft_doc::LayerMask::hide_all();
+                    m.surface.fill_rect(Rect::new(x0, 60, 120, 90), &[1.0]);
+                    m.linked = linked;
+                    m
+                };
+                // An unlinked mask on a group still keeps a `centerOutside` copy where it is (#27230).
+                if grouped && way != "centerOutside" {
+                    doc.layer_mut(id).unwrap().mask = Some(mask(111));
+                }
+                let l = doc.layer_mut(paint).unwrap();
+                l.mask = Some(mask(109));
+                l.vector_mask.as_mut().unwrap().linked = linked;
+                crate::pixels_mut(l)?.fill_rect(Rect::new(104, 66, 114, 76), &[1.0, 0.0, 0.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+            s.set_active(0);
+            s.execute("layer.select", json!({"layer": id.0})).unwrap();
+            let copy = if way == "paste" {
+                s.execute("edit.copy", json!({})).unwrap();
+                s.set_active(1);
+                LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap())
+            } else {
+                let mut p = json!({"document": 1, "layers": [id.0]});
+                p[way] = if way == "offset" { json!([-84, -46]) } else { json!(true) };
+                copied(&s.execute("layer.copyToDocument", p).unwrap())
+            };
+            let leaf = |i: usize, id: LayerId| {
+                let l = doc(&s, i).layer(id).unwrap();
+                l.children().map_or(l, |c| &c[0])
+            };
+            let (from, to) = (leaf(0, id), leaf(1, copy));
+            let (a, b) = (from.surface().unwrap().content_bounds(), to.surface().unwrap().content_bounds());
+            assert_ne!((a.x0, a.y0), (b.x0, b.y0), "{label}: the copy moved");
+            // Its surroundings too, so that nothing more shows either.
+            let shown = |i: usize, r: Rect| photocraft_compose::render(doc(&s, i), Rect::new(r.x0 - 4, r.y0 - 4, r.x1 + 4, r.y1 + 4)).into_px();
+            let source = shown(0, a);
+            assert!(source.iter().any(|p| p != &source[0]), "{label}: part of the square shows");
+            assert_eq!(source, shown(1, b), "{label}: the copy shows the same part");
+            assert_eq!(to.mask.as_ref().unwrap().linked, linked, "{label}");
+            assert_eq!(to.vector_mask.as_ref().unwrap().linked, linked, "{label}");
+        }
+    }
+}
+
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() <= 1e-4 * b.abs().max(1.0)
 }
@@ -384,6 +474,55 @@ fn a_copy_job_renders_a_pattern_shape_with_its_pattern_for_a_resized_destination
     let LayerContent::Shape(sh) = &doc(&s, 1).layers.last().unwrap().content else { panic!("the copy is a shape") };
     let painted = photocraft_compose::bounds::content_bounds(sh.cache.as_ref().expect("a rendered shape"));
     assert!(!painted.is_empty() && painted.x0 >= 20 && painted.x1 <= 40, "the shape shows its pattern where it is: {painted:?}");
+}
+
+/// Review of #29139: a copy brings the patterns the copied layers refer to and no others, so a flat image dragged onto
+/// another document leaves the destination's pattern list alone, while a pattern shape, a group holding one and a layer
+/// style that uses one still bring theirs.
+#[test]
+fn a_copy_brings_only_the_patterns_its_layers_use() {
+    let pattern = |id: &str| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 1.0, 1.0]);
+        let mut pattern = photocraft_doc::Pattern::new(id, tile, 4, 4);
+        pattern.id = id.into();
+        pattern
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 50})).unwrap();
+    let pixels = LayerId(s.execute("layer.new.layer", json!({"name": "pixels"})).unwrap()["layer"].as_u64().unwrap());
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [20, 10, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    let styled = LayerId(s.execute("layer.new.layer", json!({"name": "styled"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Patterns", |doc, _| {
+        doc.patterns.extend(["unused", "fill", "overlay"].map(pattern));
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "fill".into(), id: "fill".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        if let Some(l) = doc.layer_mut(styled) {
+            l.effects.items.push(photocraft_doc::Effect::PatternOverlay {
+                common: photocraft_doc::FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0),
+                name: "overlay".into(),
+                id: "overlay".into(),
+                scale: 1.0,
+                angle: 0.0,
+                link: true,
+                phase: (0.0, 0.0),
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let held = |s: &crate::Session, n: usize| doc(s, n).patterns.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    let cases = [(vec![pixels], vec![]), (vec![shape], vec!["fill"]), (vec![styled], vec!["overlay"]), (vec![pixels, shape, styled], vec!["fill", "overlay"])];
+    for (n, (layers, want)) in cases.into_iter().enumerate() {
+        let dest = n + 1;
+        s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+        s.set_active(0);
+        let ids: Vec<u64> = layers.iter().map(|l| l.0).collect();
+        s.execute("layer.copyToDocument", json!({"source": 0, "document": dest, "layers": ids})).unwrap();
+        assert_eq!(held(&s, dest), want, "{layers:?}");
+        s.set_active(0);
+    }
 }
 
 /// Review of #25214: a pattern id the destination takes while a copy job runs (no resize) is its own once the copies
