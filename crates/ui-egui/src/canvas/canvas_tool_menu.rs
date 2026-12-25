@@ -3375,6 +3375,9 @@ mod ellipse_menu_tests;
 mod shape_fill_rows_tests;
 
 #[cfg(test)]
+mod stroke_path_tool_list_tests;
+
+#[cfg(test)]
 #[path = "star_canvas_menu_tests.rs"]
 mod star_canvas_menu_tests;
 
