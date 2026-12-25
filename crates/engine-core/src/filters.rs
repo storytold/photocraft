@@ -491,10 +491,10 @@ pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because th
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
-    matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
+    matches!(id, "filter.pixelate.crystallize" | "filter.pixelate.facet" | "filter.pixelate.fragment" | "filter.noise.reduceNoise")
 }
 
-/// Check the resolved pixel target before editing (#27719, #31760). Masks, channels and
+/// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
 pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {

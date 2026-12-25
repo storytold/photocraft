@@ -2031,7 +2031,7 @@ impl Session {
         // floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
         // to render, an empty target layer, memory) say the document was not changed. The fill keys
         // run Fill, so its refusals are theirs too (#27910).
-        // Crystallize and Reduce Noise too, for their empty-layer refusal (#27719, #31760): `admit`
+        // The filters that need pixels too, for their empty-layer refusal (#27719, #30223, #31760): `admit`
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
