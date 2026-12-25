@@ -61,7 +61,9 @@ fn the_diagonal_matches_the_measured_table() {
 
 #[test]
 fn the_ends_and_the_centre_stay_in_every_shape_of_bounds() {
-    for bounds in [SQUARE, Rect::new(0, 0, 512, 256), Rect::new(0, 0, 256, 512), Rect::new(64, 64, 192, 192), Rect::new(40, 10, 140, 200)] {
+    let odd = [Rect::new(0, 0, 255, 255), Rect::new(40, 10, 141, 200)];
+    let even = [SQUARE, Rect::new(0, 0, 512, 256), Rect::new(0, 0, 256, 512), Rect::new(64, 64, 192, 192), Rect::new(40, 10, 140, 200)];
+    for bounds in even.into_iter().chain(odd) {
         let (cx, cy) = (bounds.x0 + bounds.width() as i32 / 2, bounds.y0 + bounds.height() as i32 / 2);
         for amount in [100.0, -100.0, 30.0] {
             let at = source((512, 512), bounds, amount, SpherizeMode::Normal);
@@ -77,6 +79,7 @@ fn the_ends_and_the_centre_stay_in_every_shape_of_bounds() {
 fn wide_images_and_selections_match_the_measured_points() {
     let wide = source((512, 256), Rect::new(0, 0, 512, 256), 100.0, SpherizeMode::Normal);
     assert!(near(wide(256, 64).1, 85.32) && near(wide(256, 8).1, 28.47), "{:?} {:?}", wide(256, 64), wide(256, 8));
+    assert!(wide(256, 1).1 > 2.0 && wide(256, 1).1 < wide(256, 4).1, "only the first row stays: {:?}", wide(256, 1));
     let selected = source((256, 256), Rect::new(64, 64, 192, 192), 100.0, SpherizeMode::Normal);
     assert!(near(selected(96, 128).0, 106.63) && near(selected(80, 128).0, 93.25), "{:?} {:?}", selected(96, 128), selected(80, 128));
 }

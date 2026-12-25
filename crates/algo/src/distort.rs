@@ -79,21 +79,24 @@ fn sphere_1d(rn: f32, a: f32) -> f32 {
 }
 
 /// The centre and the half axes Spherize bends within, fitted to the values measured for #32042: the centre is the middle
-/// of the pixel right and below the middle of the bounds, and the ellipse is smaller by one pixel on its longer axis.
+/// of the pixel in the middle of the bounds, with an even size of the one right and below it, and the ellipse is smaller
+/// by one pixel on its longer axis.
 fn sphere(b: Rect) -> (f32, f32, f32, f32) {
-    let (cx, cy, hx, hy) = ellipse(b);
+    let (_, _, hx, hy) = ellipse(b);
+    let middle = |start: i32, size: u32| start as f32 + (size / 2) as f32 + 0.5;
     let k = 1.0 - 1.0 / hx.max(hy).max(1.0);
-    (cx + 0.5, cy + 0.5, hx * k, hy * k)
+    (middle(b.x0, b.width()), middle(b.y0, b.height()), hx * k, hy * k)
 }
 
 pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: SpherizeMode) -> Vec<f32> {
     let (cx, cy, hx, hy) = sphere(ctx.bounds);
     // The first and the last pixel of a row and a column stay, also along the shorter axis.
-    let (last_x, last_y) = (ctx.bounds.width() as f32 / 2.0 - 1.0, ctx.bounds.height() as f32 / 2.0 - 1.0);
+    let at_end = |at: f32, start: i32, end: i32| at <= start as f32 + 0.5 || at >= end as f32 - 0.5;
+    let b = ctx.bounds;
     let a = (amount / 100.0).clamp(-1.0, 1.0);
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
-        let (end_x, end_y) = (dx.abs() >= last_x, dy.abs() >= last_y);
+        let (end_x, end_y) = (at_end(x, b.x0, b.x1), at_end(y, b.y0, b.y1));
         match mode {
             SpherizeMode::Normal => {
                 if end_x || end_y {
