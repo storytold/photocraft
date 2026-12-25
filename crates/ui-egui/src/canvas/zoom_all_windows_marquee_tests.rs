@@ -106,3 +106,19 @@ fn a_rectangle_drag_that_zooms_out_steps_every_view_out() {
         }
     }
 }
+
+#[test]
+fn stretched_pixels_leave_the_other_views_share_of_the_screen() {
+    // A tall rectangle, so the width of the view decides the zoom.
+    let zoom = |stretched: bool| {
+        let mut window = window(Tool::Zoom, true, |options| (options.zoom_all_windows, options.zoom_scrubby) = (true, false));
+        let view = &mut window.state_mut().ui.view;
+        (view.pixel_aspect_correction, view.pixel_aspect) = (stretched, "custom:2:Test".into());
+        window.run_steps(4);
+        assert_eq!(shown(&window, 1).aspect != 1.0, stretched);
+        drag(&mut window, Modifiers::NONE, vec2(50.0, 100.0));
+        window.state().ui.views[1].zoom
+    };
+    let (square, stretched) = (zoom(false), zoom(true));
+    assert!((stretched / square - 1.0).abs() < 1e-3, "{stretched} is not {square}");
+}

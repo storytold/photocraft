@@ -12,7 +12,7 @@
 //!
 //! The tool host reports what the press did (`ToolHostResponse::zoom`). It reports nothing for a press held still, a
 //! Zoom held by its own keys, the wheel and the view commands, so those zoom only their own view. This module only
-//! zooms the other views.
+//! zooms the other views, and has every floating window keep its size for these zooms.
 
 use craft::behavior::CanvasView;
 use craft::behavior::GesturePhase;
@@ -21,7 +21,7 @@ use craft::behavior::kurbo::{Point, Size, Vec2};
 use craft::ui::canvas::{ToolHost, ToolHostResponse, ViewZoom};
 use egui::{Rect, vec2};
 
-use super::document_windows::{full_screen_shows_active, host_of, view_mut, view_of};
+use super::document_windows::{full_screen_shows_active, host_of, keep_sizes_for_this_zoom, view_mut, view_of};
 use super::scroll_all_windows::{Source, main_canvas_hidden, other_shown_views, source_key};
 use crate::PhotocraftApp;
 use crate::state::ViewKey;
@@ -57,6 +57,7 @@ pub(crate) fn follow(app: &mut PhotocraftApp, before: &mut Option<Before>, sourc
         *before = None;
     }
     if let Some(zoom) = response.zoom.filter(|_| app.ui.tool_options.zoom_all_windows) {
+        keep_sizes_for_this_zoom(app);
         let next = response.view.map(|view| view.zoom * f64::from(app.ctx().pixels_per_point()));
         match zoom {
             ViewZoom::Scrub => {
@@ -87,7 +88,9 @@ pub(crate) fn end_cancelled(app: &mut PhotocraftApp, before: &mut Option<Before>
     if !(response.cancelled || response.gesture == Some(GesturePhase::Cancel)) {
         return;
     }
-    for (key, zoom) in before.take().map(|before| before.others).unwrap_or_default() {
+    let Some(before) = before.take() else { return };
+    keep_sizes_for_this_zoom(app);
+    for (key, zoom) in before.others {
         set_zoom(app, key, zoom, false);
     }
 }
@@ -134,7 +137,8 @@ fn scale(app: &mut PhotocraftApp, before: &Before, next: f64, animated: bool) {
 fn frame(app: &mut PhotocraftApp, source: Source, center: Point, size: Size, fill: bool) {
     let Some(source_view) = source_key(app, source) else { return };
     let (Some(from), Some(pressed)) = (document_size(app, source_view), unit_view(app, source_view).map(|(view, _)| view)) else { return };
-    let sides = [pressed.unmap_vec(vec2(size.width as f32, 0.0)), pressed.unmap_vec(vec2(0.0, size.height as f32))];
+    // The sides come as lengths in the document: only their directions still go through the pressed view.
+    let sides = [pressed.unmap_vec(vec2(1.0, 0.0)).normalized() * size.width as f32, pressed.unmap_vec(vec2(0.0, 1.0)).normalized() * size.height as f32];
     for key in other_views(app, source) {
         let (Some(document), Some((view, ppp))) = (document_size(app, key), unit_view(app, key)) else { continue };
         let (wide, high) = (document.width / from.width, document.height / from.height);

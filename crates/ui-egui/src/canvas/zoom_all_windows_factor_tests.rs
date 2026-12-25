@@ -125,13 +125,13 @@ fn docked_and_window() -> (Box<PhotocraftApp>, ViewKey) {
 }
 
 #[test]
-fn a_click_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
+fn a_scrub_in_a_new_window_zooms_the_docked_view_by_that_windows_factor() {
     use craft::behavior::CanvasView;
     let (mut app, _) = docked_and_window();
     let area = app.last_canvas_rect;
     let next = CanvasView::new(area, craft::behavior::kurbo::Point::new(1000.0, 750.0), CanvasView::points_per_unit(1.0 / 3.0, app.ctx().pixels_per_point()));
     let mut response = craft::ui::canvas::ToolHostResponse::default();
-    (response.view, response.zoom) = (Some(next), Some(craft::ui::canvas::ViewZoom::Step));
+    (response.view, response.zoom) = (Some(next), Some(craft::ui::canvas::ViewZoom::Scrub));
     super::follow(&mut app, &mut None, super::Source::Window(3), &response);
     assert!((app.ui.views[0].zoom - 8.0 / 9.0).abs() < 1e-3, "x 4/3: {}", app.ui.views[0].zoom);
 }
