@@ -507,9 +507,9 @@ fn pick_save(app: &mut PhotocraftApp, id: DialogId, source: DocId, key: String, 
 }
 
 /// OK: the export runs with the confirmed options and the picked path; the settings are remembered once it succeeded.
-/// Done writes nothing and remembers the settings.
+/// Done writes no file and remembers the settings.
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: SaveForWebResult, shifted: &[([u8; 3], [u8; 3])]) {
-    let Some(picked) = result.path.as_deref() else { return result.remember(ctx) };
+    let Some(picked) = result.path.as_deref() else { return keep_settings(app, source, &result.options) };
     let outcome = app
         .with_document(source, |app| {
             let doc = &app.session.active().ok_or("no document")?.doc;
@@ -540,6 +540,15 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: S
         Ok(_) => result.remember(ctx),
         Err(error) => report(app, error),
     }
+}
+
+/// Done: keeps the settings where an export keeps them, so the next dialog starts from them.
+fn keep_settings(app: &mut PhotocraftApp, source: DocId, options: &SaveForWebOptions) {
+    let has_slices = app.session.documents().iter().any(|st| st.doc.id == source && !st.doc.slices.is_empty());
+    let settings = params_of(options, has_slices);
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(WEB_COMMAND.into(), settings);
+    });
 }
 
 /// Whether the export policy lets `p` through. Checked while the control/input policy is still installed,
