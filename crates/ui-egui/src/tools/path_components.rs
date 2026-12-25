@@ -92,7 +92,7 @@ pub(crate) fn deselect_components(app: &mut PhotocraftApp) {
 
 /// The [`selected`] components a Path Operations pick acts on: none during a press that lent Path Selection, whose tool
 /// keeps the pick for its next path (#25463).
-fn operated(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
+pub(crate) fn operated(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
     selected(app).filter(|_| !app.ui.direct_selection.lent)
 }
 

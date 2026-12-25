@@ -76,18 +76,19 @@ fn new_layer_stays_greyed_with_the_pen_in_shape_mode() {
     assert_eq!(h.get_by_label("Exclude Overlapping Shapes").accesskit_node().toggled(), Some(Toggled::True), "not the greyed New Layer");
 }
 
-/// With a saved path targeted both bars show Select: (#13272, #33164) and Path operations after it, at the same places.
+/// With a saved path targeted both bars show Select: (#13272, #33164) first, at the same place, and Path operations after
+/// the greyed H (#33507).
 #[test]
 fn the_bar_matches_path_selection_without_a_shape_layer() {
     let bar_of = |tool: Tool| {
         let mut app = app();
         app.ui.tool = tool;
         let h = bar(app, tool);
-        (h.get_by_label("Select:").rect().min.x, h.get_by_label("Path operations").rect().min.x)
+        let x = |label: &str| h.get_by_label(label).rect().min.x;
+        assert!(x("Select:") < x("H:") && x("H:") < x("Path operations"), "{tool:?}: Select:, H, then Path operations");
+        x("Select:")
     };
-    let direct = bar_of(Tool::DirectSelection);
-    assert!(direct.0 < direct.1, "Select: comes first: {direct:?}");
-    assert_eq!(direct, bar_of(Tool::PathSelection));
+    assert_eq!(bar_of(Tool::DirectSelection), bar_of(Tool::PathSelection));
 }
 
 /// #33164: Select: Active Layers keeps the tool to the selected layers' shapes, drawn and pressed alike, and choosing it

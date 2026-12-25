@@ -100,13 +100,41 @@ fn with_a_saved_path_targeted_stroke_width_and_type_are_greyed_and_empty_and_pat
     assert!(style.right() <= ops.left() && ops.right() <= bar_node(&h, ALIGN).rect().left(), "type {style:?}, Path operations {ops:?}, then Align Edges");
 }
 
+/// #33507: Direct Selection's bar has the same cells in the same order with a live shape, with a shape that is a plain
+/// path (what moving one anchor leaves) and with no shape, where those that need one are greyed.
 #[test]
-fn direct_selection_draws_the_same_order() {
+fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
+    const GEAR: &str = "Set additional pen and path options";
+    let check = |h: &H, case: &str, live: bool| {
+        let stroke = [WIDTH, STYLE].map(|l| bar_node(h, l));
+        let size = [bar_field(h, W), bar_node(h, LINK), bar_field(h, HT)];
+        let menus = [PATH_OPS, "Path alignment", "Path arrangement", ALIGN, GEAR].map(|l| bar_node(h, l));
+        let cells: Vec<_> = stroke.iter().chain(&size).chain(&menus).collect();
+        for pair in cells.windows(2) {
+            let (a, b) = (pair[0].rect(), pair[1].rect());
+            assert!(a.right() <= b.left() && (a.center().y - b.center().y).abs() < 12.0, "{case}: {a:?} left of {b:?}");
+        }
+        for node in size.iter().chain([&stroke[0], &menus[0], &menus[3]]) {
+            assert_eq!(node.accesskit_node().is_disabled(), !live, "{case}: {:?}", node.accesskit_node().label());
+        }
+        assert!(!menus[4].accesskit_node().is_disabled(), "{case}: the gear always applies");
+        assert!(h.query_by_label("Constrain Path Dragging").is_none(), "{case}: not built for this tool (#13214)");
+    };
     let mut h = harness(Tool::DirectSelection);
+    check(&h, "no shape", false);
+    assert!(bar_node(&h, "Fill:").accesskit_node().is_disabled(), "no shape: Fill greyed");
     shape(&mut h);
-    let style = bar_node(&h, STYLE).rect();
-    let ops = bar_node(&h, PATH_OPS).rect();
-    assert!(style.right() <= ops.left(), "Path operations {ops:?} after stroke type {style:?}, as on the Path Selection bar");
+    check(&h, "live shape", true);
+    assert_eq!((shown(&h, W), shown(&h, HT)), (30.0, 20.0), "the shape's size");
+
+    let id = h.state().session.active().unwrap().active_layer.unwrap();
+    let knots = json!([[10, 10], [60, 10], [40, 30], [10, 30]]);
+    h.state_mut().run("shape.edit", json!({"layer": id.0, "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+    h.run_steps(4);
+    assert!(live_shape(&h).is_none(), "a plain path now");
+    check(&h, "plain path shape", true);
+    type_into(&mut h, W, "100");
+    assert_eq!((shown(&h, W), shown(&h, HT)), (100.0, 20.0), "W scales it, H kept");
 }
 
 // ---------------------------------------------------------------------------------------------

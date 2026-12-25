@@ -444,9 +444,11 @@ fn scale_keeps_live(live: &photocraft_doc::LiveShape, m: [f64; 6]) -> bool {
 /// shape's box. A typed W or H scales the shape from the box's top-left corner (`shape.edit {transform}`, one step per
 /// gesture), as the Line tool's W and H do (#13250). What the link does was not measured: it shows off and changes
 /// nothing, as the Line tool's. Each takes 1 to 300000 px; a value past that becomes the closest end and the range
-/// alert shows. Nothing is drawn for a shape layer that is not a live shape (not measured: no W and H, as before).
-pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let Some(target) = selected_shape(&app.session).filter(|s| s.live.is_some()) else { return };
+/// alert shows. On Path Selection's bar nothing is drawn for a shape layer that is not a live shape (not measured: no W
+/// and H, as before). Direct Selection keeps the cells there: moving one anchor turns a live shape into a plain path
+/// (#33507).
+pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
+    let Some(target) = selected_shape(&app.session).filter(|s| s.live.is_some() || tool == Tool::DirectSelection) else { return };
     let Some(bb) = shape_box(app, target.layer) else { return };
     let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
     Divider::vertical().show(ui);
@@ -454,9 +456,9 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
     // diagonal arrow without losing its arrow settings: W or H alone scales it unevenly, which skews its head, so
     // `shape.edit` would leave a plain path. Greyed too, still showing its size.
     let locked = shape_locked(app, target.layer);
-    let sizable = target.live.as_ref().is_some_and(|live| {
-        [("w", w), ("h", h)].into_iter().all(|(axis, extent)| box_axis_scale(bb, axis, 2.0 * extent).is_some_and(|m| scale_keeps_live(live, m)))
-    });
+    let sizable = [("w", w), ("h", h)]
+        .into_iter()
+        .all(|(axis, extent)| box_axis_scale(bb, axis, 2.0 * extent).is_some_and(|m| target.live.as_ref().is_none_or(|live| scale_keeps_live(live, m))));
     let ppi = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
     let ((w_events, w_range, w_invalid), (h_events, h_range, h_invalid)) = ui
         .add_enabled_ui(!locked && sizable, |ui| {
