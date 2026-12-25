@@ -580,6 +580,12 @@ pub(crate) fn reveal_label() -> &'static str {
     }
 }
 
+/// Window › Workspace's reset entry for the built-in workspace with the English `name`: the switcher's text around the
+/// name, both translated, not the command id's Reset Workspace (#27190).
+pub(super) fn translated_reset_label(lang: crate::i18n::Lang, name: &str) -> String {
+    crate::i18n::tr(lang, "Reset {}").replacen("{}", crate::i18n::tr(lang, name), 1)
+}
+
 /// Translate the fixed command label and substitute the currently configured export format.
 /// Reuse the existing translated PNG sentence, so dynamic formats work in every UI language.
 pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &str) -> String {
