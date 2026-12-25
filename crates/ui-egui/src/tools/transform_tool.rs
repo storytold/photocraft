@@ -743,6 +743,9 @@ mod smart_object_reopen_bar_tests;
 mod position_decimals_tests;
 
 #[cfg(test)]
+mod distorted_box_fields_tests;
+
+#[cfg(test)]
 mod distorted_box_position_tests;
 
 #[cfg(test)]
