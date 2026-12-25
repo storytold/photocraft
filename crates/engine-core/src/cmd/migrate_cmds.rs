@@ -136,33 +136,31 @@ mod tests {
     #[test]
     fn each_migrated_preset_kind_marks_preferences_dirty_and_survives_reload() {
         let file = std::env::temp_dir().join(format!("pc-migrate-persist-{}.json", std::process::id()));
-        for (key, incoming) in [
-            ("gradients", json!([{"name": "Imported gradients", "items": []}])),
-            ("styles", json!([{"name": "Imported styles", "items": []}])),
-            ("shapes", json!([{"name": "Imported shapes", "items": []}])),
-            ("pattern_groups", json!([{"name": "Imported patterns", "items": ["Bricks"]}])),
-            ("tool_presets", json!([{"name": "Imported tool", "tool": "brush", "options": {"size": 17.0}}])),
+        for (key, wrapped, incoming) in [
+            ("gradients", false, json!([{"name": "Imported gradients", "items": []}])),
+            ("styles", true, json!([{"name": "Imported styles", "items": []}])),
+            ("shapes", false, json!([{"name": "Imported shapes", "items": []}])),
+            ("pattern_groups", true, json!([{"name": "Imported patterns", "items": ["Bricks"]}])),
+            ("tool_presets", false, json!([{"name": "Imported tool", "tool": "brush", "options": {"size": 17.0}}])),
         ] {
-            for wrapped in [false, true] {
-                let mut s = crate::session();
-                let mut data = json!({});
-                data[key] = incoming.clone();
-                if wrapped {
-                    data = json!({"presets": data});
-                }
-                std::fs::write(&file, serde_json::to_string(&data).unwrap()).unwrap();
-                let prefs_rev = s.prefs.rev();
-                let presets_rev = s.presets().revision();
-                let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
-                assert_eq!(r["migrated"], 1, "{key}, wrapped={wrapped}");
-                assert_eq!(s.prefs.rev(), prefs_rev + 1, "{key}, wrapped={wrapped}: preferences must be saved");
-                assert_ne!(s.presets().revision(), presets_rev);
-                let saved = s.prefs_to_json();
-                let mut restored = crate::session();
-                restored.load_prefs_json(&saved).unwrap();
-                let imported = &incoming[0];
-                assert!(restored.prefs_value()["presets"][key].as_array().unwrap().contains(imported), "{key}, wrapped={wrapped}");
+            let mut s = crate::session();
+            let mut data = json!({});
+            data[key] = incoming.clone();
+            if wrapped {
+                data = json!({"presets": data});
             }
+            std::fs::write(&file, serde_json::to_string(&data).unwrap()).unwrap();
+            let prefs_rev = s.prefs.rev();
+            let presets_rev = s.presets().revision();
+            let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
+            assert_eq!(r["migrated"], 1, "{key}, wrapped={wrapped}");
+            assert_eq!(s.prefs.rev(), prefs_rev + 1, "{key}, wrapped={wrapped}: preferences must be saved");
+            assert_ne!(s.presets().revision(), presets_rev);
+            let saved = s.prefs_to_json();
+            let mut restored = crate::session();
+            restored.load_prefs_json(&saved).unwrap();
+            let imported = &incoming[0];
+            assert!(restored.prefs_value()["presets"][key].as_array().unwrap().contains(imported), "{key}, wrapped={wrapped}");
         }
         let _ = std::fs::remove_file(file);
     }

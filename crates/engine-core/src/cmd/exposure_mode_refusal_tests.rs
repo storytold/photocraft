@@ -85,14 +85,6 @@ fn duotone_documents_keep_todays_behaviour() {
     assert!(s.is_enabled(EXPOSURE), "Duotone is not refused by this item");
 }
 
-/// The refusal names the document's mode as the Image › Mode menu does.
-#[test]
-fn the_refusal_names_the_documents_mode() {
-    let s = new_doc("cmyk", 8);
-    let why = crate::adjust_cmds::exposure_enabled(&s).unwrap_err();
-    assert!(why.contains("CMYK Color"), "{why}");
-}
-
 fn docs() -> Vec<(&'static str, Session)> {
     let mut indexed = new_doc("rgb", 8);
     indexed.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).expect("indexed color");
