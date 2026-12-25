@@ -27,6 +27,11 @@ const TITLE: &str = "PhotoCraft";
 /// Shows `alert` on the host. One alert is open at a time, and the same message opened again while it
 /// is up adds nothing: the open alert's id comes back.
 pub fn show(app: &mut PhotocraftApp, alert: Alert<'static>) -> DialogId {
+    show_under(app, alert, None)
+}
+
+/// [`show`] with the alert opened as a child of `parent`: over a dialog in a window of its own it shows in that window.
+pub(crate) fn show_under(app: &mut PhotocraftApp, alert: Alert<'static>, parent: Option<DialogId>) -> DialogId {
     let dialog = HostedAlert::new(alert);
     let message = |dialog: &HostedAlert| dialog.json_fields().and_then(|fields| fields.get("message").and_then(Value::as_str).map(str::to_owned));
     let host = &mut app.framework.dialogs;
@@ -35,7 +40,10 @@ pub fn show(app: &mut PhotocraftApp, alert: Alert<'static>) -> DialogId {
     {
         return open.id();
     }
-    host.open(dialog)
+    match parent {
+        Some(parent) => host.open_child(dialog, parent),
+        None => host.open(dialog),
+    }
 }
 
 /// An alert titled "PhotoCraft" with `message` and OK; see [`show`] for the one-per-message rule.
@@ -103,25 +111,27 @@ pub(crate) fn restored(app: &PhotocraftApp, pref: &str) -> bool {
     app.session.prefs().dialogs.get(pref).and_then(|value| value.get(WARNING_DIALOG_RESTORED)).and_then(Value::as_bool) == Some(true)
 }
 
-/// Confirms the immediate reset independently of the Preferences window's draft.
-pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp) {
+/// Confirms the immediate reset independently of the Preferences window's draft. Over the open window `parent` it shows in
+/// that window, which covers the main one (#30994).
+pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp, parent: Option<DialogId>) {
     let prompt = StandardPrompt::custom(tl!("Show previously dismissed warning dialogs again?"))
         .title(tl!("Preferences"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .tag(ResetWarningDialogs);
-    let _ = open_prompt(app, prompt);
+    let _ = open_prompt_under(app, prompt, parent);
 }
 
-pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp) {
+/// Asks before the reset on quit, over the open Preferences window `parent` as [`ask_reset_warning_dialogs`].
+pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp, parent: Option<DialogId>) {
     let prompt = StandardPrompt::custom(tl!("Reset preferences when you next quit PhotoCraft?"))
         .title(tl!("Preferences"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .tag(ResetPreferencesOnQuit);
-    let _ = open_prompt(app, prompt);
+    let _ = open_prompt_under(app, prompt, parent);
 }
 
 fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
