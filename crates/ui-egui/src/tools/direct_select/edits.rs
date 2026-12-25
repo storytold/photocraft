@@ -9,7 +9,7 @@ use craft::behavior::kurbo::{Point, Vec2};
 use craft::behavior::{EditEvent, PointerButton};
 use craft::draw::ui::pen::{BezierHit, BezierOutput, EditPath, HandleSide, KnotRef, PathEdit, PathSelection};
 use craft::keymap::Mods;
-use craft::ui::canvas::CanvasSpace;
+use craft::ui::canvas::{CanvasSpace, CoveredEdges};
 use egui::Pos2;
 use serde_json::{Value, json};
 
@@ -24,16 +24,19 @@ use crate::state::Tool;
 pub(crate) struct PassPointer {
     pub(crate) press: Option<Point>,
     pub(crate) release: Option<Point>,
-    /// The press is the tool's own: on the canvas itself, not on a surface over it, and not a Space pan.
+    /// The press is the tool's own: on the canvas itself, not on a surface or a scroll bar over it, and not a Space pan.
     pub(crate) press_for_tool: bool,
 }
 
 impl PassPointer {
-    /// The pointer of `frame` on the canvas `ui` shows in `space`; a press elsewhere is none of this canvas's.
-    pub(crate) fn of(frame: &craft::ui::runtime::pointer::PointerFrame, space: &CanvasSpace, ui: &egui::Ui) -> Self {
+    /// The pointer of `frame` on the canvas `ui` shows in `space`; a press elsewhere is none of this canvas's, and
+    /// neither is one on the chrome `covered` marks along the canvas's edges (the scroll bars share the canvas's layer).
+    pub(crate) fn of(frame: &craft::ui::runtime::pointer::PointerFrame, space: &CanvasSpace, covered: CoveredEdges, ui: &egui::Ui) -> Self {
         let view = &space.view;
+        let image_area = covered.uncovered(view.rect);
         let press = frame.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin));
-        let on_canvas = press.is_some_and(|p| ui.ctx().layer_id_at(p.origin).is_none_or(|top| top == ui.layer_id()));
+        let uncovered = press.is_some_and(|p| image_area.contains(p.origin));
+        let on_canvas = uncovered && press.is_some_and(|p| ui.ctx().layer_id_at(p.origin).is_none_or(|top| top == ui.layer_id()));
         Self { press: press.map(|p| view.to_doc(p.origin)), release: frame.pick_pos.map(|p| view.to_doc(p)), press_for_tool: on_canvas && !space.space_held() }
     }
 }
