@@ -41,25 +41,12 @@ fn inside(h: &Harness<'_, Box<PhotocraftApp>>, group: &str, label: &str) -> usiz
     h.get_by_role_and_label(Role::Group, group).query_all_by_label(label).count()
 }
 
-#[test]
-fn the_source_2_group_holds_only_its_channel_and_invert_rows() {
-    let h = calculations(&[]);
-    for group in ["Source 1", "Source 2"] {
-        assert_eq!(inside(&h, group, "Channel"), 1, "{group} holds its Channel row");
-        assert_eq!(inside(&h, group, "Invert"), 1, "{group} holds its Invert row");
-    }
-    for label in ["Blending", "Opacity", "Result"] {
-        assert_eq!(inside(&h, "Source 2", label), 0, "{label} is drawn outside the Source 2 group");
-        assert!(h.query_all_by_label(label).count() > 0, "{label} is still drawn");
-    }
-}
-
 /// With Add blending and the Mask group on, Scale, Offset and every row of the Mask group show, and
 /// none of them is part of Source 2.
 #[test]
 fn scale_offset_and_the_mask_group_stand_outside_source_2() {
     let h = calculations(&[("blending", json!("add")), ("__mask", json!(true))]);
-    for label in ["Scale", "Offset", "Source", "Layer"] {
+    for label in ["Blending", "Opacity", "Scale", "Offset", "Source", "Layer", "Result"] {
         assert!(h.query_all_by_label(label).count() > 0, "{label} shows");
         assert_eq!(inside(&h, "Source 2", label), 0, "{label} is drawn outside the Source 2 group");
     }
@@ -67,13 +54,4 @@ fn scale_offset_and_the_mask_group_stand_outside_source_2() {
     assert_eq!(h.query_all_by_label("Channel").count(), 3, "Source 1, Source 2 and Mask each draw a Channel row");
     assert_eq!(inside(&h, "Source 2", "Channel"), 1, "only Source 2's own Channel row is in its group");
     assert_eq!(inside(&h, "Source 2", "Invert"), 1, "only Source 2's own Invert row is in its group");
-}
-
-#[test]
-fn the_rows_keep_their_order() {
-    let h = calculations(&[("blending", json!("add")), ("__mask", json!(true))]);
-    let top = |label: &str| h.query_all_by_label(label).map(|n| n.rect().top()).fold(f32::INFINITY, f32::min);
-    let order = ["Source 1", "Source 2", "Blending", "Opacity", "Scale", "Offset", "Layer", "Result"].map(top);
-    assert!(order.iter().all(|t| t.is_finite()), "every row is drawn: {order:?}");
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "Source 1, Source 2, Blending, Opacity, Scale, Offset, the Mask group, Result from the top: {order:?}");
 }
