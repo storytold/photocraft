@@ -1,6 +1,5 @@
 use super::{Deserialize, Serialize};
 
-use craft::behavior::Anchor9;
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::geometry::quad::{BoxDrag, BoxPart, BoxState};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
@@ -179,14 +178,13 @@ impl TransformWarp for SessionWarp {
 }
 
 /// The box a smart object opens on: its corners where its placement puts the source's own rect,
-/// with the reference point where the placement puts that rect's centre (where the box's diagonals
-/// cross, which under perspective is not the corners' average). The Free Transform
-/// session and the Move tool's controls both start from it.
+/// with the reference point at the mean of the four corners, as the reference application opens it (#25396; on a
+/// distorted box that is not where the diagonals cross). The Free Transform session and the Move tool's controls both
+/// start from it.
 pub fn placed_state(quad: [[f64; 2]; 4]) -> BoxState {
     let points = quad.map(|[x, y]| Point::new(x, y));
-    let mut state = BoxState::new(points, points[0]);
-    state.pivot = state.point_at(Anchor9::Centre);
-    state
+    let (x, y) = points.iter().fold((0.0, 0.0), |(x, y), p| (x + p.x, y + p.y));
+    BoxState::new(points, Point::new(x / 4.0, y / 4.0))
 }
 
 /// A smart object's box that keeps referencing the object's own bounds (its source rect, as the
