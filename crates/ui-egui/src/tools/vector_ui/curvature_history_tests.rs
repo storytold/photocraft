@@ -29,6 +29,13 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) 
     testing::modifiers(app, Modifiers::NONE);
 }
 
+/// Past the double-click time, so that the next press is not the second of a double-click.
+fn pause(app: &mut PhotocraftApp) {
+    for _ in 0..60 {
+        testing::frame(app);
+    }
+}
+
 fn menu(app: &mut PhotocraftApp, id: &str) {
     let ctx = app.ctx().clone();
     crate::menus::invoke(app, &ctx, id, json!({})).unwrap();
@@ -103,11 +110,9 @@ fn edits_of_a_finished_path_have_the_measured_names() {
     let before = work(&app);
     assert_eq!(added(&mut app, |a| click(a, ANCHORS[1])), ["Drag Anchor Point"]);
     assert_eq!(work(&app), before, "a click moves and solves nothing");
+    pause(&mut app);
     assert_eq!(added(&mut app, |a| drag(a, ANCHORS[1], [250.0, 100.0], Modifiers::NONE)), ["Drag Anchor Point"]);
-    // Past the double-click time: the drag's press is not the first of the next two clicks.
-    for _ in 0..60 {
-        testing::frame(&mut app);
-    }
+    pause(&mut app);
     assert_eq!(added(&mut app, |a| testing::double_click(a, [250.0, 100.0], Modifiers::NONE)), ["Drag Anchor Point", "Toggle Corner Point"]);
 
     // Several anchors of the path being drawn deleted at once are one step, and the finish adds none.
