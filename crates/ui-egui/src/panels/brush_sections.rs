@@ -20,6 +20,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::{StyleCx, TypeRole};
 use craft::ui::text::NumberField;
+use craft::ui::tile_grid::CaptionPlace;
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
@@ -326,6 +327,7 @@ impl Pane<'_> {
             .browser_id(egui::Id::unique(id))
             .view_lock(PresetView::Grid)
             .toolbar(false)
+            .caption_place(CaptionPlace::Below)
             .min_rows(LEAST_TIP_ROWS);
         if let Some(key) = selected {
             browser = browser.selection(Bind::given(Selection::single(key)));
