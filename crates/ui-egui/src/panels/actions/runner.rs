@@ -639,6 +639,16 @@ impl ActionRunner for ShellRunner<'_> {
                 app.sync_views();
                 app.run_typed(id, p.clone())
             }
+            // A step that switches tabs limits the tab's view, as the command does outside an action (#28289).
+            "document.activate" => {
+                let before = crate::view_cmds::BeforeActivation::capture(app);
+                let r = app.session.execute(id, p.clone());
+                if r.is_ok() {
+                    app.sync_views();
+                    crate::view_cmds::limit_activated_tab(app, &before);
+                }
+                r
+            }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
             "file.export.layerCompsToFiles" if interactive => {

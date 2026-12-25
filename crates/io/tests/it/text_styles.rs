@@ -92,3 +92,26 @@ fn documents_without_styles_keep_their_type_data() {
     let back = photocraft_io::import("t.psd", &out.bytes).unwrap().document;
     assert!(back.text_styles.character.is_empty() && back.text_styles.paragraph.is_empty());
 }
+
+/// Reading only the styles of a file gives the ones opening it gives: none from type data that opens as something else.
+#[test]
+fn the_styles_read_from_a_file_are_those_opening_it_gives() {
+    type Damage = fn(&mut craft_psd::LayerRecord);
+    let as_adjustment: Damage = |layer| layer.blocks.push(craft_psd::TaggedBlock::new(*b"nvrt", Vec::new()));
+    let unsafe_transform: Damage = |layer| {
+        let block = layer.blocks.iter_mut().find(|b| b.key == *b"TySh").unwrap();
+        block.data[2..10].copy_from_slice(&f64::NAN.to_be_bytes());
+    };
+    let bytes = photocraft_io::export(&doc_with(styles(), true), "t.psd", &Default::default()).unwrap().bytes;
+    for (damage, kept) in [(None, true), (Some(as_adjustment), false), (Some(unsafe_transform), false)] {
+        let mut file = craft_psd::PsdFile::from_bytes(&bytes).unwrap();
+        if let Some(damage) = damage {
+            file.layers_mut().iter_mut().filter(|layer| layer.block(b"TySh").is_some()).for_each(damage);
+        }
+        let bytes = file.to_bytes().unwrap();
+        let opened = photocraft_io::import("t.psd", &bytes).unwrap().document.text_styles.character;
+        let read = photocraft_io::text_styles_map::character_styles_of_bytes(bytes).unwrap();
+        assert_eq!(read, opened);
+        assert_eq!(!read.is_empty(), kept);
+    }
+}

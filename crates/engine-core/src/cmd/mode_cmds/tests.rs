@@ -880,7 +880,7 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
     let cases = [
         ("threshold", None, Some(BitmapMethod::Threshold)),
         ("pattern", None, Some(BitmapMethod::Pattern)),
-        ("diffusion", None, Some(BitmapMethod::Diffusion)),
+        ("diffusion", None, Some(BitmapMethod::GrainDiffusion)),
         ("halftone", Some(53.0), None),
         ("customPattern", None, None),
     ];

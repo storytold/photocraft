@@ -277,25 +277,26 @@ fn a_blend_mode_inside_a_translucent_group_keeps_the_bare_pixels() {
     assert!(crate::transform_tool::styled_composite(&app, 1.0).is_none());
 }
 
-/// A layer above the moving one that the box can't draw over it (here Multiply) stays in the
-/// document under the box, which the blended pixels would be composited over, not the layers under
-/// them as in the commit: the box keeps the bare pixels.
+/// A layer above the moving one that blends with it (here Multiply, over all of the document) and
+/// the moving layer's own mode both show while the box is open, as after the commit (#27067).
 #[test]
-fn a_blend_mode_under_a_blended_layer_keeps_the_bare_pixels() {
+fn a_blend_mode_under_a_blended_layer_previews_as_committed() {
     let mut app = app(BlendMode::Screen);
     let id = active(&app);
     app.run("layer.new.layer", json!({"name": "above"})).unwrap();
     let above = active(&app);
     app.session
         .edit("blend", |doc, _| {
-            doc.layer_mut(above).unwrap().blend = BlendMode::Multiply;
+            let l = doc.layer_mut(above).unwrap();
+            l.blend = BlendMode::Multiply;
+            l.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 200, 160), &[0.5, 1.0, 0.5, 1.0]);
             Ok(())
         })
         .unwrap();
     app.run("layer.select", json!({"layer": id.0})).unwrap();
     app.sync_views();
     begin(&mut app);
-    assert!(crate::transform_tool::styled_composite(&app, 1.0).is_none());
+    previews_as_committed(&mut app, 1.0);
 }
 
 /// Channels left out of blending, Blend If and a knockout are applied by the compositor around the

@@ -30,6 +30,7 @@ pub(crate) use begin::{SMART_FILTERS_GROUP, SMART_FILTERS_KEPT, SMART_FILTERS_ON
 mod commit;
 mod draw;
 mod in_place;
+mod live_mask;
 pub(crate) use draw::committed_columns;
 mod options_bar;
 mod preview;
@@ -59,6 +60,7 @@ pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
+pub(crate) use live_mask::{live_mask_damage, live_mask_doc, live_mask_drawn, live_mask_key};
 pub(crate) use options_bar::{bar_key, bar_layout_key, check_custom_grid, custom_grid_command, note_press, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::show_only;
@@ -69,7 +71,7 @@ pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_o
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
 pub(crate) use warp::{cylinder_values, flat_warp_grid, nudge_step, nudge_warp};
-pub use warp::{edit_session_warp, picked_inner_anchor, split};
+pub use warp::{edit_session_warp, picked_inner_anchor, picked_split_point, split};
 
 /// The commands that read the document's pixels and are refused while a box is open: the
 /// reference application greys Cut, Copy and Copy Merged during a Free Transform rather than
@@ -161,12 +163,16 @@ pub struct OpenPreview {
     /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
     /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
-    /// The clipping group's composite at the Navigator's scale, made when the Navigator first draws it.
+    /// The clipping group's, or several layers' stack, composite at the Navigator's scale, made when the Navigator
+    /// first draws it.
     navigator_styled: std::sync::OnceLock<StyledPreview>,
     /// The moving texels are read without the layer's style, opacity, fill and the adjustments over
     /// it, for a composite that lays those on itself. A layer composited only for its unlinked mask
     /// (#4560) is `styled` with texels that still hold the adjustments over it.
     bare: bool,
+    /// The moving texels were read for the in-place composite ([`preview::Flat::in_place`]): a layer
+    /// over the moving one blends with it. Read again when that changes ([`follow_edits`]).
+    in_place_texels: bool,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
     split: Option<WarpSplit>,
@@ -219,6 +225,8 @@ pub struct OpenPreview {
     sharpening: Option<sharp_type::Sharpening>,
     /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
     in_place: in_place::InPlace,
+    /// A lone layer mask's live preview ([`live_mask_doc`]).
+    live_mask: Option<live_mask::LiveMask>,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
@@ -251,6 +259,7 @@ impl OpenPreview {
             styled: None,
             navigator_styled: Default::default(),
             bare: false,
+            in_place_texels: false,
             split: None,
             warp_grid: warp::GridSelection::default(),
             tool,
@@ -271,6 +280,7 @@ impl OpenPreview {
             resumed: Vec::new(),
             sharpening: None,
             in_place: in_place::InPlace::new(session),
+            live_mask: None,
         }
     }
 
@@ -305,10 +315,12 @@ struct Several {
     /// styles, so a shadow, glow or outside stroke past their content moves with the box.
     rect: photocraft_geom::Rect,
     /// Each moving layer on its own over `rect`, from the bottom up, when a shown layer that
-    /// stays lies between two of them in the stack (#17842): the preview then composites the
-    /// stack with them where the box puts them ([`preview::StackSource`]), so the layer between
-    /// keeps its place. `None` otherwise: one texture moves over the layers it covers.
-    stack: Option<Vec<(LayerId, egui::ColorImage)>>,
+    /// stays lies between two of them in the stack (#17842) or blends over them (#27067): the
+    /// preview then composites the stack with them where the box puts them
+    /// ([`preview::StackSource`]), so that layer keeps its place. `None` otherwise: one texture moves over the layers it covers.
+    stack: Option<Vec<(LayerId, PreviewTextures)>>,
+    /// The documents the stack is composited from, at the scales it was last asked for ([`preview::StackSource`]).
+    reduced: std::sync::Mutex<Vec<Arc<preview::Reduced>>>,
 }
 
 /// Preview preparation can outlive the automation request that opened the box. Respect the
@@ -380,7 +392,17 @@ impl Several {
             .fold(extent, |a, b| a.union(&b));
         self.rect = ink.inflate(style_reach(&self.moving, &self.ids));
         if self.stack.is_some() {
-            let alone = self.ids.iter().map(|id| (*id, composite_image(&preview::alone(&self.moving, *id), self.rect, self.max_side).0)).collect();
+            let alone = self
+                .ids
+                .iter()
+                .map(|id| {
+                    let lifted = self.lifted.iter().any(|(l, _)| l == id);
+                    let (image, uv) = composite_image(&preview::alone(&self.moving, *id, lifted), self.rect, self.max_side);
+                    // Never painted, only resampled from: its name and serial key no texture.
+                    let name = format!("{}-stack-{}", self.name, id.0);
+                    (*id, PreviewTextures::new(&mut Default::default(), name, PreviewPixels::new(image, uv)))
+                })
+                .collect();
             self.stack = Some(alone);
         }
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
@@ -392,22 +414,28 @@ impl Several {
 /// own, the layers' inside them and the groups' around them, since a group's style draws around
 /// its children's composite and so adds to theirs.
 fn style_reach(doc: &Document, ids: &[LayerId]) -> i32 {
-    let reach_of =
-        |l: &photocraft_doc::Layer| if l.visible && photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l).max(0) } else { 0 };
-    // The groups around each layer: everything on its path but itself.
-    let around =
-        |id: LayerId| doc.path_of(id).map_or(0, |p| (1..p.len()).filter_map(|n| doc.layer_at(p.get(..n)?)).fold(0i32, |r, g| r.saturating_add(reach_of(g))));
     // An explicit stack rather than recursion: documents can nest deeply.
-    let mut stack: Vec<(&photocraft_doc::Layer, i32)> = ids.iter().filter_map(|id| Some((doc.layer(*id)?, around(*id)))).collect();
+    let mut stack: Vec<(&photocraft_doc::Layer, i32)> = ids.iter().filter_map(|id| Some((doc.layer(*id)?, style_reach_around(doc, *id)))).collect();
     let mut reach = 0;
     while let Some((l, outer)) = stack.pop() {
-        let here = outer.saturating_add(reach_of(l));
+        let here = outer.saturating_add(own_style_reach(l));
         reach = reach.max(here);
         if let LayerContent::Group(g) = &l.content {
             stack.extend(g.children.iter().map(|c| (c, here)));
         }
     }
     reach
+}
+
+/// How far past its content the style of `l` itself can draw.
+fn own_style_reach(l: &photocraft_doc::Layer) -> i32 {
+    if l.visible && photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l).max(0) } else { 0 }
+}
+
+/// How far past layer `id`'s pixels the styles of the groups around it can draw: everything on its path but itself.
+fn style_reach_around(doc: &Document, id: LayerId) -> i32 {
+    let Some(path) = doc.path_of(id) else { return 0 };
+    (1..path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).fold(0, |reach, group| reach.saturating_add(own_style_reach(group)))
 }
 
 /// The preview texels of the transform mode the session is not in ([`OpenPreview::other_texels`]).
@@ -420,6 +448,10 @@ struct OtherTexels {
     /// it (`preview_without_smart_warp` in begin.rs). Texels kept for an ordinary Warp (an unlinked
     /// mask applied, a type layer read again) are not an unwarped source for the stored warp.
     stored_warp: bool,
+    /// `texture` could not be read again after an edit (the source can't be rendered any more): it has the right shape
+    /// for the other mode, so a step into it ([`swap_mode_texels`]) shows it, but picking the mode from the menu
+    /// reads its texels anew instead.
+    stale: bool,
 }
 
 /// Swaps the session's texels with the other mode's, when there are any: the stored warp's edit
@@ -428,6 +460,8 @@ fn swap_mode_texels(pv: &mut OpenPreview) {
     if let Some(o) = pv.other_texels.as_mut() {
         std::mem::swap(&mut pv.textures, &mut o.texture);
         std::mem::swap(&mut pv.texture_rect, &mut o.texture_rect);
+        // What is kept now are the texels the session had, read after the last edit.
+        o.stale = false;
     }
 }
 
@@ -452,7 +486,7 @@ impl HeldWarp {
         if quad == self.start {
             return Some(self.warp.clone());
         }
-        self.carry(&self.warp.to_mesh(1, 1), quad).map(|mesh| Warp::custom(mesh, self.warp.bounds))
+        self.carry(&self.warp.to_mesh(1, 1), quad).map(|mesh| Warp::custom(mesh, self.warp.bounds).with_corners(&self.warp.corners))
     }
 
     /// The warp's grid with no edits, moved as [`carried`](Self::carried) moves the warp.

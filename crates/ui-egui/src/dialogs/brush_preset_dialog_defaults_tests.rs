@@ -130,10 +130,10 @@ fn the_boxes_start_as_the_reference_leaves_them() {
     assert_eq!(checkbox(&h, "Capture Brush Size in Preset"), Toggled::False, "Capture Brush Size starts off");
     assert_eq!(checkbox(&h, "Include Tool Settings"), Toggled::True, "Include Tool Settings starts on");
     assert_eq!(checkbox(&h, "Include Color"), Toggled::False, "Include Color starts off");
-    // Include Color stays tied to Include Tool Settings: switching that off disables it.
+    // Include Color stays tied to Include Tool Settings: switching that off hides it (#28229).
     h.get_by_role_and_label(Role::CheckBox, "Include Tool Settings").click();
     h.run_steps(3);
-    assert!(h.get_by_role_and_label(Role::CheckBox, "Include Color").accesskit_node().is_disabled(), "Include Color follows Include Tool Settings");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Include Color").is_none(), "Include Color follows Include Tool Settings");
 }
 
 #[test]

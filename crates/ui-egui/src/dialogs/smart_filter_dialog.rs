@@ -18,6 +18,9 @@ use crate::dialogs::params::{captured, open_param};
 /// The command of the Blending Options dialog, which is also its dialog key.
 pub const COMMAND: &str = "layer.smartFilter.blendingOptions";
 
+#[cfg(test)]
+mod modes_by_document_tests;
+
 /// Identify the Smart Filter at `layer`/`index` (document, revision, filter) so a stale dialog can be told apart from a current one.
 fn snapshot(app: &PhotocraftApp, layer: LayerId, index: usize) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document open")?;
@@ -61,20 +64,30 @@ pub(crate) fn validate_target(app: &PhotocraftApp, target: &Value) -> Result<(La
     Ok((layer, index))
 }
 
-/// Open the Blending Options dialog for one Smart Filter, starting from its recorded mode and opacity (shown as a percentage).
+/// Open on the filter's recorded mode (Normal if unavailable) and opacity (shown as a percentage).
 pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<DialogId, String> {
+    use photocraft_color::{BlendMode::Normal, ColorMode, SampleType};
+
     let target = self::target(app, layer, index)?;
     let st = app.session.active().ok_or("no document open")?;
     let Some(LayerContent::Smart(sm)) = st.doc.layer(layer).map(|l| &l.content) else { return Err("the layer is not a Smart Object".into()) };
     let filter = sm.smart_filters.get(index).ok_or("Smart Filter no longer exists")?;
+    // Only these Smart Filter lists were measured to match Fill. The captured target keeps the original mode.
+    let greyed = match (st.doc.mode, st.doc.depth) {
+        (ColorMode::Lab | ColorMode::Grayscale, SampleType::U8) | (ColorMode::Rgb, SampleType::F32) => {
+            photocraft_engine::pixel_fill::greyed_modes(st.doc.mode, st.doc.depth)
+        }
+        _ => &[],
+    };
+    let blend = if greyed.contains(&filter.blend) { Normal } else { filter.blend };
     let name = crate::smart_ui::filter_label(filter).to_string();
     let title = Label::from(crate::i18n::fmt(tl!("Blending Options ({filter})"), &[("filter", name.as_str())]));
     let params = vec![
-        blend_param("blend", tl!("Mode"), false, filter.blend),
+        blend_param("blend", tl!("Mode"), false, blend).disabled_options(greyed.iter().map(|m| m.key())),
         Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)),
     ];
     let mut fields = DialogFields::new();
-    fields.set("blend", filter.blend.key().to_string());
+    fields.set("blend", blend.key().to_string());
     fields.set("opacity", f64::from(filter.opacity) * 100.0);
     app.filter_preview = None;
     Ok(open_param(app, COMMAND, fields, target, move |f| ParamDialog::new(COMMAND, title.clone(), params.clone()).values(Bind::bound(f)).previews(true)))

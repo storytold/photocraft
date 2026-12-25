@@ -877,13 +877,24 @@ fn repeating_patch(img: &Region, hole: &[bool], bounds: Rect, fmt: &PixelFormat)
     Some(filled.data)
 }
 
-/// Fill the stroke area with no source, then gradient-domain blend it into its surroundings. With
-/// `all` (Sample All Layers) it heals what is visible, so it works on an empty layer above the image.
+enum SpotMode {
+    Blend(BlendMode),
+    Replace,
+}
+
+struct SpotOptions {
+    kind: SpotType,
+    mode: SpotMode,
+    sample_all: bool,
+}
+
+/// Fill the stroke area from its surroundings, then adapt the patch to the destination unless
+/// using Replace. Sample All Layers heals what is visible, even on an empty layer above the image.
 ///
 /// Photoshop 25.4 (measured): a dab changes exactly the brush's footprint, and Content-Aware takes
 /// its texture from around it, as Edit › Fill does from its window
 /// ([`crate::content_sampling::sampling_window`] of the stroke's bounds), which is what this samples.
-fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: SpotType, all: bool, sel: Option<&Surface>, lock: bool) -> Result<Rect> {
+fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, options: SpotOptions, sel: Option<&Surface>, lock: bool) -> Result<Rect> {
     let (bounds, cov) = coverage("paint.spotHealing", stroke)?;
     let size = stroke.brush.size;
     let region_rect = crate::content_sampling::sampling_window(bounds, pre.bounds());
@@ -893,7 +904,7 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     // Proximity Match looks for its source anywhere in that window.
     let margin = (region_rect.width().max(region_rect.height()) / 2) as i32;
     let fmt = surf.format();
-    let img = if all { composite_region(pre, None, SampleLayers::All, region_rect, fmt) } else { Region::read(surf, region_rect) };
+    let img = if options.sample_all { composite_region(pre, None, SampleLayers::All, region_rect, fmt) } else { Region::read(surf, region_rect) };
     let (w, h, ch) = (img.width(), img.height(), img.ch);
     let bw = bounds.width() as usize;
     let mut stroke_cov = vec![0.0f32; w * h];
@@ -911,10 +922,9 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     // carry synthesised values that differ from the untouched surroundings: that mismatch is what the
     // membrane corrects (otherwise the Dirichlet data would be all zero and the blend a no-op).
     let domain = dilate(w, h, &hole, 2);
-    let heal_mask = dilate(w, h, &hole, 1);
     let content_aware =
         |img: &[f32]| inpaint::complete(w, h, ch, img, &domain, &CompleteParams::default()).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain));
-    let filled = match kind {
+    let filled = match options.kind {
         SpotType::ContentAware if stroke.points.len() == 1 => repeating_patch(&img, &hole, bounds, &fmt).unwrap_or_else(|| content_aware(&img.data)),
         SpotType::ContentAware => content_aware(&img.data),
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
@@ -927,11 +937,15 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
         }
     };
     let src = Region { rect: region_rect, ch, data: filled };
-    let solver = if kind == SpotType::ProximityMatch { poisson::seamless_clone_trimmed } else { poisson::seamless_clone };
-    let healed = heal_region_with(&fmt, &src, &img, &heal_mask, solver);
+    let solver = if options.kind == SpotType::ProximityMatch { poisson::seamless_clone_trimmed } else { poisson::seamless_clone };
+    let (paint, blend) = match options.mode {
+        SpotMode::Blend(blend) => (heal_region_with(&fmt, &src, &img, &dilate(w, h, &hole, 1), solver), blend),
+        // As with the Healing Brush, Replace copies the source patch without the healing solve.
+        SpotMode::Replace => (src, BlendMode::Normal),
+    };
     let dmg = bounds.intersect(&region_rect);
     let dmg_cov: Vec<f32> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| stroke_cov[img.index(x, y)]).collect();
-    Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &healed, BlendMode::Normal))
+    Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &paint, blend))
 }
 
 /// The reference's alert for the Spot Healing Brush in an Indexed Color document (#12582). Bitmap, Duotone and
@@ -939,11 +953,46 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
 pub const SPOT_INDEXED_REFUSAL: &str =
     "Could not use the spot healing brush because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
 
-pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "paint.spotHealing";
+fn spot_mode_named(name: &str) -> Option<SpotMode> {
+    Some(match name {
+        "normal" => SpotMode::Blend(BlendMode::Normal),
+        "replace" => SpotMode::Replace,
+        "multiply" => SpotMode::Blend(BlendMode::Multiply),
+        "screen" => SpotMode::Blend(BlendMode::Screen),
+        "darken" => SpotMode::Blend(BlendMode::Darken),
+        "lighten" => SpotMode::Blend(BlendMode::Lighten),
+        "color" => SpotMode::Blend(BlendMode::Color),
+        "luminosity" => SpotMode::Blend(BlendMode::Luminosity),
+        _ => return None,
+    })
+}
+
+/// Whether this is a canonical Spot Healing mode (also used to restore the tool's saved choice).
+pub fn spot_healing_mode_supported(name: &str) -> bool {
+    spot_mode_named(name).is_some()
+}
+
+const SPOT_CMD: &str = "paint.spotHealing";
+
+fn spot_healing_mode(s: &Session, p: &Value) -> Result<SpotMode> {
     if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
         return Err(EngineError::Other(SPOT_INDEXED_REFUSAL.into()));
     }
+    let name = match p.get("mode") {
+        None => "normal",
+        Some(value) => value.as_str().ok_or_else(|| bad(SPOT_CMD, "mode must be a string"))?,
+    };
+    spot_mode_named(name).ok_or_else(|| bad(SPOT_CMD, format!("unknown blend mode `{name}`")))
+}
+
+/// Refuse unsupported modes before dispatch commits a floating selection.
+pub(crate) fn spot_healing_admit(s: &Session, p: &Value) -> Result<()> {
+    spot_healing_mode(s, p).map(|_| ())
+}
+
+pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = SPOT_CMD;
+    let mode = spot_healing_mode(s, p)?;
     let (stroke, id) = parse_brush(s, p, CMD)?;
     reject_huge_stroke(CMD, &stroke)?;
     let kind = match string(p, "type", "contentAware") {
@@ -952,8 +1001,8 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
         "proximityMatch" => SpotType::ProximityMatch,
         o => return Err(bad(CMD, format!("unknown type `{o}` (contentAware|createTexture|proximityMatch)"))),
     };
-    let all = sample_all_layers(p);
-    let dmg = run_stroke(s, "Spot Healing Brush", id, p, |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, kind, all, sel, lock))?;
+    let options = SpotOptions { kind, mode, sample_all: sample_all_layers(p) };
+    let dmg = run_stroke(s, "Spot Healing Brush", id, p, |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, options, sel, lock))?;
     Ok(json!({ "damage": damage_json(dmg) }))
 }
 

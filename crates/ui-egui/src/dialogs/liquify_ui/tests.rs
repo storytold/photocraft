@@ -550,13 +550,11 @@ fn opens_and_cancels(app: &mut PhotocraftApp, key: &str, what: &str, open: impl 
     assert_eq!(crate::distort_ui::modal_workspace(app), None, "{what} is cancelled");
 }
 
-/// Liquify, Adaptive Wide Angle and the Filter Gallery open on the layer when no colour set is
-/// targeted: with its mask, an alpha channel or the Quick Mask targeted. OK sends the command no
-/// `target`, so it routes the targeted surface as the command without a target does.
+/// Liquify's OK targets the same surface as a command without an explicit target.
 /// Adaptive Wide Angle is greyed out on an alpha channel or the Quick Mask, as in Photoshop
 /// (#10457).
 #[test]
-fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
+fn workspaces_follow_their_command_with_a_mask_channel_or_quick_mask_targeted() {
     let setup = |case: &str| {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -611,6 +609,32 @@ fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
         before.run("filter.liquify", json!({"strokes": [serde_json::to_value(engine_of(&stroke)).unwrap()], "meshSize": cell, "layer": layer.0})).unwrap();
         assert!(surfaces(&app) == surfaces(&before), "{case}: OK edits what the command without a target edits");
         assert!(surfaces(&app) != surfaces(&setup(case)), "{case}: the stroke changed something");
+    }
+}
+
+#[test]
+fn liquify_previews_and_warps_the_targeted_plane() {
+    use crate::distort_ui::component_tests::{gray_target, plane};
+
+    for case in ["mask", "adjustment", "alpha", "quickMask"] {
+        let (mut app, params) = gray_target(case);
+        let before = plane(&app, &params).clone();
+        open_ws(&mut app).unwrap();
+        let original = read_view(&app);
+        assert!(original.iter().all(|p| p.r() == p.g() && p.g() == p.b()), "{case}: grayscale preview");
+        assert!(original[0].r() < original[59].r(), "{case}: both tones are visible");
+        sweep(&mut app, 35.0);
+        let preview = read_view(&app);
+        let moved = preview.iter().zip(&original).position(|(a, b)| a.r().abs_diff(b.r()) > 60).expect("the warp moves the edge");
+        assert!(plane(&app, &params) == &before, "{case}: preview leaves the document alone");
+        if case == "alpha" {
+            app.run("channel.target", json!({"channel":"composite"})).unwrap();
+        }
+        ctl(&mut app, json!({"commit": true})).unwrap();
+        assert!(!is_open(&app));
+        let (x, y) = (30 + (moved % 60) as i32, 20 + (moved / 60) as i32);
+        let delta = plane(&app, &params).sample_channel(x, y, 0) - before.sample_channel(x, y, 0);
+        assert!(delta.abs() > 0.1 && (delta > 0.0) == (preview[moved].r() > original[moved].r()), "{case}: OK follows the previewed edge");
     }
 }
 

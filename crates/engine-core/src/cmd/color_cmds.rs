@@ -1564,6 +1564,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         }
         return Ok(Value::Null);
     }
+    crate::channel_cmds::admit_mode(doc, mode)?;
     let spec = p.get("profile").and_then(Value::as_str);
     let preserve_indexed_rgb = spec.is_none()
         && doc.mode == ColorMode::Indexed
@@ -1928,6 +1929,23 @@ fn profile_discarded_adjustments(doc: &Document) -> Result<Vec<photocraft_doc::L
     Ok(ids)
 }
 
+/// Refuses a conversion of `doc` to `dst` whose mode has no room for the document's channels (#29077).
+fn admit_profile(doc: &Document, dst: &Profile) -> Result<()> {
+    space_mode(dst.color_space).map_or(Ok(()), |mode| crate::channel_cmds::admit_profile_mode(doc, mode))
+}
+
+/// [`admit_profile`] for a profile conversion command, before a floating selection drops. A
+/// profile that can't be resolved is left to the command.
+pub(crate) fn admit_profile_command(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let Some(doc) = s.active().map(|st| &st.doc) else { return Ok(()) };
+    if id == "color.profileMismatch" {
+        let converts = matches!(p.get("action").and_then(Value::as_str), Some("convert" | "convertToWorking"));
+        return if converts { admit_profile(doc, &s.color().working(doc.mode)) } else { Ok(()) };
+    }
+    let Some(spec) = p.get("profile").and_then(Value::as_str) else { return Ok(()) };
+    s.color().resolve(spec, Some(doc), None).map_or(Ok(()), |dst| admit_profile(doc, &dst))
+}
+
 /// Optionally discard measured adjustment layers, freeze placed pixels or flatten, in one edit.
 fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = p
@@ -1940,6 +1958,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("Convert to Profile is not available for Bitmap documents".into()));
     }
     let dst = s.color().resolve(spec, Some(doc), None)?;
+    admit_profile(doc, &dst)?;
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
     let flatten = profile_option(p, "flatten")?;
@@ -2242,6 +2261,7 @@ fn profile_mismatch(s: &mut Session, p: &Value) -> Result<Value> {
         "preserve" | "useEmbedded" => Ok(json!({"action": "kept"})),
         "convert" | "convertToWorking" => {
             let dst = s.color().working(mode);
+            admit_profile(&s.active().ok_or(EngineError::NoDocument)?.doc, &dst)?;
             let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
             // An untagged document answers this dialog in its working space, not in the built-in
             // default (#14224); a tagged one keeps its embedded profile.

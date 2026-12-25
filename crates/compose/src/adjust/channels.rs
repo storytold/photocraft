@@ -2,24 +2,72 @@ use super::color::{bayer4, gradient, hue_range_tables};
 use super::tone::{LUT_SIZE, lut, map_rgb, modern_brightness, modern_contrast, modern_lut, posterize_in, tone_luts_depth};
 use photocraft_color::convert::{lab_to_linear_srgb, linear_to_srgb};
 
-use super::{Adjustment, Buffer, ColorMode, LEGACY_PIVOT, SampleType, ToneSpace, Transfer, apply_depth, lab_to_srgb, rgb_to_gray, srgb_to_lab};
+use super::{
+    Adjustment, Buffer, ColorMode, LEGACY_LAYER_PIVOT, LEGACY_PIVOT, SampleType, ToneSpace, Transfer, apply_depth, lab_to_srgb, rgb_to_gray, srgb_to_lab,
+};
 
-/// Legacy Brightness/Contrast on a 32-bit document's samples: unclipped, with contrast pivoting at
-/// 127 of 255 (photoshop corpus rgb32 and gray32 brightness-contrast-legacy.psd: every pixel
-/// exact, negative and over-white values included; the 8/16-bit pivot, 128, is 0.43 of a level
-/// off there).
-pub(super) fn legacy_brightness_contrast_hdr(brightness: f32, contrast: f32) -> impl Fn(f32) -> f32 {
-    const PIVOT: f32 = 127.0 / 255.0;
+/// Slope of the Contrast 100 cut: steep enough that every sample off the edge saturates.
+const LEGACY_CUT_SLOPE: f32 = 1e9;
+
+/// Legacy Brightness/Contrast as `[pre, k, pivot, post]` of `(v + pre - pivot) * k + pivot + post`:
+/// brightness before contrast when contrast is raised, after it when lowered, contrast at most 99.
+fn legacy_linear_params(brightness: f32, contrast: f32, pivot: f32) -> [f32; 4] {
     let b = brightness / 255.0;
     let c = contrast.clamp(-100.0, 99.0);
     let k = if c >= 0.0 { 1.0 / (1.0 - c / 100.0) } else { 1.0 + c / 100.0 };
     let (pre, post) = if c >= 0.0 { (b, 0.0) } else { (0.0, b) };
-    move |v: f32| (v + pre - PIVOT) * k + PIVOT + post
+    [pre, k, pivot, post]
 }
 
-/// Legacy Brightness/Contrast as one channel's tone curve (see [`apply_depth`]).
-pub(super) fn legacy_brightness_contrast(brightness: f32, contrast: f32) -> impl Fn(f32) -> f32 {
-    legacy_brightness_contrast_at(brightness, contrast, LEGACY_PIVOT)
+/// [`legacy_linear_params`] of an adjustment layer in a document of `depth`: contrast pivots at 127
+/// of 255, and in 8 and 16 bit Contrast 100 is a cut, white from the pivot up (#25569).
+fn legacy_layer_params(brightness: f32, contrast: f32, depth: SampleType) -> [f32; 4] {
+    // The edge lies between two samples, so rounding in a sum can't move one across it: half a
+    // level below the pivot in 8 bit, less than one 16-bit sample below it in 16 bit.
+    let edge = match depth {
+        SampleType::F32 => None,
+        SampleType::U8 => Some(LEGACY_LAYER_PIVOT - 0.5 / 255.0),
+        SampleType::U16 => Some(LEGACY_LAYER_PIVOT - 1e-6),
+    };
+    // A fraction of a level (only a command call can give one) could put an 8-bit level on the edge.
+    let shift = if depth == SampleType::U8 { brightness.round() } else { brightness };
+    match edge.filter(|_| contrast >= 100.0) {
+        Some(edge) => [shift / 255.0, LEGACY_CUT_SLOPE, edge, 0.0],
+        None => legacy_linear_params(brightness, contrast, LEGACY_LAYER_PIVOT),
+    }
+}
+
+/// The `[pre, k, pivot, post]` of a legacy Brightness/Contrast layer in an RGB or Grayscale
+/// document of `depth`: `(v + pre - pivot) * k + pivot + post`, clamped to 0..1 except in 32 bit.
+/// The compositor and the GPU plan both use it. An 8-bit layer takes contrast in whole levels,
+/// rounded down (measured, #25569: 99 is 252 of 255, a slope of 85, and 50 is 127 of 255).
+pub fn legacy_brightness_contrast_params(brightness: f32, contrast: f32, depth: SampleType) -> [f32; 4] {
+    let whole = |c: f32| (c.abs() * 255.0 / 100.0).floor() * 100.0 / 255.0;
+    let contrast = if depth == SampleType::U8 && contrast < 100.0 { whole(contrast.max(-100.0)).copysign(contrast) } else { contrast };
+    legacy_layer_params(brightness, contrast, depth)
+}
+
+/// A value through the unclipped line of [`legacy_linear_params`].
+fn legacy_line([pre, k, pivot, post]: [f32; 4], v: f32) -> f32 {
+    (v + pre - pivot) * k + pivot + post
+}
+
+/// Legacy Brightness/Contrast on a 32-bit document's samples: unclipped, with contrast pivoting at
+/// 127 of 255 (photoshop corpus rgb32 and gray32 brightness-contrast-legacy.psd: every pixel
+/// exact, negative and over-white values included).
+pub(super) fn legacy_brightness_contrast_hdr(brightness: f32, contrast: f32) -> impl Fn(f32) -> f32 {
+    let line = legacy_brightness_contrast_params(brightness, contrast, SampleType::F32);
+    move |v: f32| legacy_line(line, v)
+}
+
+/// Legacy Brightness/Contrast as one channel's tone curve (see [`apply_depth`]): an adjustment
+/// layer's in a document of `depth`, the destructive command's for `None`.
+pub(super) fn legacy_brightness_contrast(brightness: f32, contrast: f32, depth: Option<SampleType>) -> impl Fn(f32) -> f32 {
+    let line = match depth {
+        Some(d) => legacy_brightness_contrast_params(brightness, contrast, d),
+        None => legacy_linear_params(brightness, contrast, LEGACY_PIVOT),
+    };
+    move |v: f32| legacy_line(line, v).clamp(0.0, 1.0)
 }
 
 /// The legacy curve of the destructive command on 8-bit RGB (#14346): contrast about `pivot`,
@@ -29,7 +77,7 @@ pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32,
     let threshold = contrast >= 100.0;
     // Brightness is whole levels: a fractional one (from JSON) rounds, so the threshold and the curve agree.
     let brightness = brightness.round();
-    let gain = legacy_gain(contrast.clamp(-100.0, 99.0));
+    let [_, gain, ..] = legacy_linear_params(brightness, contrast, pivot);
     let offset = brightness / 255.0;
     // The threshold compares whole levels: the same level on both sides is white, whatever
     // rounding the division by 255 left on each.
@@ -39,17 +87,21 @@ pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32,
     }
 }
 
-fn legacy_gain(contrast: f32) -> f32 {
-    if contrast >= 0.0 { 1.0 / (1.0 - contrast / 100.0) } else { 1.0 + contrast / 100.0 }
+/// [`legacy_brightness_contrast`] on Lab lightness. Only the pivot and the cut of 8- and 16-bit
+/// layers follow the RGB layer; the rest of Lab, 32 bit included, is not measured.
+fn legacy_lightness(brightness: f32, contrast: f32, depth: Option<SampleType>) -> impl Fn(f32) -> f32 {
+    let line = match depth {
+        Some(d @ (SampleType::U8 | SampleType::U16)) => legacy_layer_params(brightness, contrast, d),
+        _ => legacy_linear_params(brightness, contrast, LEGACY_PIVOT),
+    };
+    move |v: f32| legacy_line(line, v).clamp(0.0, 1.0)
 }
 
-/// [`legacy_brightness_contrast`] with contrast pivoting at `pivot`.
-fn legacy_brightness_contrast_at(brightness: f32, contrast: f32, pivot: f32) -> impl Fn(f32) -> f32 {
-    let b = brightness / 255.0;
-    let c = contrast.clamp(-100.0, 99.0);
-    let k = legacy_gain(c);
-    let (pre, post) = if c >= 0.0 { (b, 0.0) } else { (0.0, b) };
-    move |v: f32| ((v + pre - pivot) * k + pivot + post).clamp(0.0, 1.0)
+/// One CMYK ink through a legacy Brightness/Contrast layer in a document of `depth`. Evaluated
+/// directly: a lookup table would blend the two sides of the Contrast 100 cut.
+pub fn legacy_layer_ink(brightness: f32, contrast: f32, depth: SampleType) -> impl Fn(f32) -> f32 {
+    let line = legacy_layer_params(brightness, contrast, depth);
+    move |ink: f32| 1.0 - legacy_line(line, 1.0 - ink).clamp(0.0, 1.0)
 }
 
 /// Whether Threshold at `level` turns colour `c` white in a document of `depth` (`None`: unknown,
@@ -268,13 +320,14 @@ pub fn apply_cmy(adj: &Adjustment, inks: &mut [[f32; 4]]) {
 /// `1 - ink`, goes through ([`ink_through`]): [`modern_lut`], or the legacy linear curve with its
 /// contrast pivoting at 128 in ink, which is 127 of 255 stored (photoshop corpus cmyk16
 /// brightness-contrast-legacy.psd sits 0.43 of a level off around 128 stored, as a one-level
-/// pivot shift times contrast +30's slope predicts).
+/// pivot shift times contrast +30's slope predicts). A legacy layer goes through
+/// [`legacy_layer_ink`] instead, which cuts at Contrast 100.
 pub fn ink_brightness_contrast_lut(brightness: f32, contrast: f32, legacy: bool) -> Vec<f32> {
     if !legacy {
         return modern_lut(brightness, contrast);
     }
-    let curve = legacy_brightness_contrast_at(brightness, contrast, 1.0 - LEGACY_PIVOT);
-    (0..LUT_SIZE).map(|k| curve(k as f32 / (LUT_SIZE - 1) as f32)).collect()
+    let line = legacy_linear_params(brightness, contrast, 1.0 - LEGACY_PIVOT);
+    (0..LUT_SIZE).map(|k| legacy_line(line, k as f32 / (LUT_SIZE - 1) as f32).clamp(0.0, 1.0)).collect()
 }
 
 /// One CMYK ink (0: none) through a channel tone curve the way Photoshop applies one in CMYK: to
@@ -379,7 +432,7 @@ pub fn lab_stored_op(adj: &Adjustment, depth: Option<SampleType>) -> Option<LabO
         }
         Adjustment::BrightnessContrast { brightness, contrast, legacy } => {
             let (b, c, legacy) = (*brightness, *contrast, *legacy);
-            let legacy_curve = legacy_brightness_contrast(b, c);
+            let legacy_curve = legacy_lightness(b, c, depth);
             Box::new(move |ch: &mut [f32; 3]| {
                 ch[0] = if legacy { legacy_curve(ch[0]) } else { modern_contrast(modern_brightness(ch[0], b), c).clamp(0.0, 1.0) };
             })
@@ -417,7 +470,7 @@ pub(super) fn apply_lab(adj: &Adjustment, buf: &mut Buffer, depth: Option<Sample
             map_rgb(buf, |c| [if (lab_norm(c)[0].clamp(0.0, 1.0) * 255.0).round() >= t { 1.0 } else { 0.0 }; 3])
         }
         Adjustment::BrightnessContrast { brightness, contrast, legacy } => {
-            let legacy_curve = legacy_brightness_contrast(*brightness, *contrast);
+            let legacy_curve = legacy_lightness(*brightness, *contrast, depth);
             let modern = (!*legacy).then(|| modern_lut(*brightness, *contrast));
             let curve = |v: f32| match &modern {
                 Some(table) => lut(table, v),

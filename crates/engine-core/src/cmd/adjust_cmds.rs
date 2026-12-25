@@ -399,7 +399,14 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn 
 }
 
 /// One history step running `f` on the active pixel layer (or targeted channel or layer mask).
-fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
+fn rgba_edit(s: &mut Session, label: &str, p: &Value, f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
+    rgba_edit_in(s, label, p, true, f)
+}
+
+/// [`rgba_edit`], with `in_selection` false changing the whole pixel layer whatever the selection
+/// (Match Color's Ignore Selection when Applying Adjustment, #25767). A targeted colour channel,
+/// saved channel or layer mask still goes through the selection.
+fn rgba_edit_in(s: &mut Session, label: &str, p: &Value, in_selection: bool, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
     let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return s.edit(label, |doc, _| {
@@ -412,8 +419,10 @@ fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec
         });
     }
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
+    // A colour channel resolves to the pixel target but only that channel may change: its unselected values stay.
+    let keep_selection = in_selection || crate::color_channels::target(s, p)?.is_some();
     s.edit(label, |doc, _| {
-        let sel = doc.selection.clone();
+        let sel = doc.selection.clone().filter(|_| keep_selection);
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         process_surface(surf, sel.as_ref(), &mut f)?;
         Ok(Value::Null)
@@ -1414,7 +1423,10 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Target statistics: the layer itself, restricted to the selection when asked.
     let target_sel = p.get("useSelectionInTarget").and_then(Value::as_bool).unwrap_or(false);
     let sel = s.active().and_then(|d| d.doc.selection.clone());
-    rgba_edit(s, "Match Color", p, |px, r| {
+    // Ignore Selection when Applying Adjustment (#25767): the whole layer changes, as with no
+    // selection; the statistics above still follow Use Selection in Target.
+    let in_selection = !p.get("ignoreSelection").and_then(Value::as_bool).unwrap_or(false);
+    rgba_edit_in(s, "Match Color", p, in_selection, |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
         let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
             return;
@@ -1543,7 +1555,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.adjustments.matchColor",
             "Match Color…",
             ["Image", "Adjustments"],
-            r##"{"source":doc,"sourceLayer":json,"luminance":1..200=100,"intensity":1..200=100,"fade":0..100=0,"neutralize":bool=false,"useSelectionInSource":bool=false,"useSelectionInTarget":bool=false} (source: document index; sourceLayer: layer id, default the merged image)"##,
+            r##"{"source":doc,"sourceLayer":json,"luminance":1..200=100,"intensity":1..200=100,"fade":0..100=0,"neutralize":bool=false,"useSelectionInSource":bool=false,"useSelectionInTarget":bool=false,"ignoreSelection":bool=false} (source: document index; sourceLayer: layer id, default the merged image; ignoreSelection: change the whole layer even with a selection)"##,
             has_pixels,
             match_color
         ),
@@ -1740,3 +1752,6 @@ mod replace_color_localized_no_points_tests;
 #[cfg(test)]
 #[path = "adjust_match_color_hidden_source_tests.rs"]
 mod adjust_match_color_hidden_source_tests;
+#[cfg(test)]
+#[path = "adjust_match_color_ignore_selection_tests.rs"]
+mod adjust_match_color_ignore_selection_tests;
