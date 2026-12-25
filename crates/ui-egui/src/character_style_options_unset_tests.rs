@@ -37,8 +37,8 @@ fn well(h: &Window) -> String {
 }
 
 fn style_is_greyed(h: &Window) -> bool {
-    let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Font style");
-    h.query_all_by_role(Role::ComboBox).find(named).expect("the Font style list").accesskit_node().is_disabled()
+    let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Style");
+    h.query_all_by_role(Role::ComboBox).find(named).expect("the Style list").accesskit_node().is_disabled()
 }
 
 fn advanced(h: &mut Window) {
@@ -51,7 +51,7 @@ fn an_empty_style_shows_blank_controls_and_ok_stores_nothing() {
     for field in ["Font size", "Leading", "Kerning", "Tracking"] {
         assert_eq!(read(&h, Role::SpinButton, field), "", "{field}");
     }
-    assert_eq!(read(&h, Role::ComboBox, "Font style"), "");
+    assert_eq!(read(&h, Role::ComboBox, "Style"), "");
     assert!(style_is_greyed(&h), "no family, no style");
     assert_eq!(well(&h), "Not set");
     let boxes = SWITCHES.map(|(name, _)| control(&h, Role::CheckBox, name));
@@ -92,10 +92,14 @@ fn an_emptied_or_passed_leading_is_automatic() {
         if attrs == json!({}) {
             enter(&mut h, "Font size", "20");
             // Tab from Size goes into its neighbour, and one more passes Leading.
-            while !h.get_by_role_and_label(Role::SpinButton, "Leading").accesskit_node().is_focused() {
-                h.key_press(Key::Tab);
-                h.run_steps(4);
+            let on_leading = |h: &Window| h.get_by_role_and_label(Role::SpinButton, "Leading").accesskit_node().is_focused();
+            for _ in 0..4 {
+                if !on_leading(&h) {
+                    h.key_press(Key::Tab);
+                    h.run_steps(4);
+                }
             }
+            assert!(on_leading(&h), "Tab reaches Leading");
             assert!(pending(&h).get("leading_pt").is_none());
             h.key_press(Key::Tab);
             h.run_steps(4);
@@ -111,10 +115,10 @@ fn an_emptied_or_passed_leading_is_automatic() {
 fn a_family_makes_its_styles_available() {
     let (mut h, _) = opened(json!({"font": photocraft_text::fonts::DEFAULT_FAMILY}));
     assert!(!style_is_greyed(&h));
-    let shown = read(&h, Role::ComboBox, "Font style");
+    let shown = read(&h, Role::ComboBox, "Style");
     assert!(crate::type_tool::styles(photocraft_text::fonts::DEFAULT_FAMILY).contains(&shown), "{shown}");
     let before = pending(&h);
-    choose(&mut h, "Font style", "Bold");
+    choose(&mut h, "Style", "Bold");
     assert_ne!(pending(&h), before);
 }
 
