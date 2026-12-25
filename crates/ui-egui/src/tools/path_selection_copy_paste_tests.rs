@@ -142,6 +142,7 @@ fn cut_takes_the_selected_anchors_not_the_pixels_of_the_active_layer() {
     app.run("layer.new.layer", json!({"name": "Red"})).unwrap();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 150})).unwrap();
     app.run("edit.fill", json!({"use": "color", "color": "#dc1e1e"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
     let path = json!({"subpaths": [
         {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
         {"closed": false, "knots": [[400, 300], [700, 300]]},
@@ -166,7 +167,7 @@ fn cut_takes_the_selected_anchors_not_the_pixels_of_the_active_layer() {
         assert_eq!(last_step(&app).as_deref(), Some("Cut Path"), "{mods:?}");
         if mods == Modifiers::NONE {
             crate::canvas::testing::key(&mut app, Key::X, Modifiers::COMMAND);
-            assert_eq!(saved(&app).subpaths, [line.clone()], "the anchors left are selected: a second Cut takes the rest");
+            assert_eq!(saved(&app).subpaths, std::slice::from_ref(line), "the anchors left are selected: a second Cut takes the rest");
             assert!(app.session.undo());
         }
         assert!(app.session.undo());

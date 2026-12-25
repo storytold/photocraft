@@ -1008,8 +1008,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app)).map_err(EngineError::Other)
         }
         // With path components or anchors selected, Copy and Cut take them, not the layer (#7321, #33233).
-        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
-        "edit.cut" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::cuts(app) => crate::path_components::cut(app),
+        "edit.copy" | "edit.cut" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::takes(app, id) => {
+            crate::path_components::copy_or_cut(app, id)
+        }
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             // An image copied in another app since the path components is newer: it is read first.
             let read = app.import_os_clipboard();

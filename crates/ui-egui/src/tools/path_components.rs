@@ -330,6 +330,16 @@ pub(crate) fn cuts(app: &PhotocraftApp) -> bool {
     copies(app) || (app.ui.direct_selection.segment.is_some() && selection_target(app).is_some_and(|(r, _)| !matches!(r, PathRef::TypePath(_))))
 }
 
+/// Does `id`, `edit.copy` or `edit.cut`, act on the path rather than the layer's pixels.
+pub(crate) fn takes(app: &PhotocraftApp, id: &str) -> bool {
+    if id == "edit.cut" { cuts(app) } else { copies(app) }
+}
+
+/// Runs `id`, `edit.copy` or `edit.cut`, on the path; ask [`takes`] first.
+pub(crate) fn copy_or_cut(app: &mut PhotocraftApp, id: &str) -> EngineResult<serde_json::Value> {
+    if id == "edit.cut" { cut(app) } else { copy(app) }
+}
+
 /// The command [`cut`] runs.
 pub(crate) const CUT: &str = "path.cutAnchors";
 
