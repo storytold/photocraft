@@ -1008,26 +1008,21 @@ pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Ve
     }
 }
 
-/// Handles one finished job: optional completion beep, waiting control replies, and the
-/// command-specific open, save, transform and recovery paths.
-fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
-    let cancelled_batch = stopped_with_report(&e);
+/// Ends a Batch folder job: the output folder of a completed one goes back into the dialog.
+fn end_batch_folder_job(app: &mut PhotocraftApp, ctx: &egui::Context, e: &JobEvent) {
     if let Some(index) = app.jobs.batch_folder_jobs.iter().position(|(id, _)| *id == e.id) {
         let (_, output) = app.jobs.batch_folder_jobs.remove(index);
-        if let JobOutcome::Done(ref reply) = e.outcome
+        if let JobOutcome::Done(reply) = &e.outcome
             && crate::filter_dialog::batch_output_completed(reply)
         {
             crate::filter_dialog::restore_batch_output(ctx, Some(output));
         }
     }
-    let loads = app.jobs.panel_channel_loads.len();
-    app.jobs.panel_channel_loads.retain(|id| *id != e.id);
-    let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
-    // Taken however the job ended; kept below only when it is done.
-    let skip = app.jobs.skip_when_done.iter().position(|(id, _)| *id == e.id).map(|index| app.jobs.skip_when_done.remove(index).1);
-    let skip = skip.filter(|_| matches!(e.outcome, JobOutcome::Done(_)));
-    // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
-    // the reference application's cue. Cancelling is the user's own action and stays silent.
+}
+
+/// Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
+/// the reference application's cue. Cancelling is the user's own action and stays silent.
+fn beep_when_done(app: &PhotocraftApp, e: &JobEvent, cancelled_batch: bool) {
     if matches!(e.outcome, JobOutcome::Done(_))
         && !cancelled_batch
         && !QUIET_JOBS.contains(&e.command.as_str())
@@ -1037,6 +1032,20 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     {
         beep();
     }
+}
+
+/// Handles one finished job: optional completion beep, waiting control replies, and the
+/// command-specific open, save, transform and recovery paths.
+fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
+    let cancelled_batch = stopped_with_report(&e);
+    end_batch_folder_job(app, ctx, &e);
+    let loads = app.jobs.panel_channel_loads.len();
+    app.jobs.panel_channel_loads.retain(|id| *id != e.id);
+    let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
+    // Taken however the job ended; kept below only when it is done.
+    let skip = app.jobs.skip_when_done.iter().position(|(id, _)| *id == e.id).map(|index| app.jobs.skip_when_done.remove(index).1);
+    let skip = skip.filter(|_| matches!(e.outcome, JobOutcome::Done(_)));
+    beep_when_done(app, &e, cancelled_batch);
     // Control requests waiting on this job; a cancelled batch reports the files it finished.
     #[cfg(not(target_arch = "wasm32"))]
     {

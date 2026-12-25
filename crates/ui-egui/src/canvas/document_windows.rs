@@ -872,6 +872,18 @@ fn settle_embedded_mark(app: &PhotocraftApp, ctx: &egui::Context, pressed_window
     }
 }
 
+/// The window of tabs `id` shows the active document's front view when it holds it, whichever way it became active
+/// (#19797).
+fn show_active_tab(app: &mut PhotocraftApp, id: u64) {
+    if let Some(active) = active_key(app)
+        && let Some((group, _)) = app.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == id)
+        && group.documents.len() > 1
+        && group.documents.contains(&active)
+    {
+        group.shown = Some(active);
+    }
+}
+
 /// The floating document windows, each in its own OS window (or on the fallback layer where there is
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
@@ -933,15 +945,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if placing_later && app.pending_float_placement.contains(&id) {
             continue;
         }
-        // A window of tabs shows the active document's front view when it holds it, whichever way it became active
-        // (#19797).
-        if let Some(active) = active_key(app)
-            && let Some((group, _)) = app.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == id)
-            && group.documents.len() > 1
-            && group.documents.contains(&active)
-        {
-            group.shown = Some(active);
-        }
+        show_active_tab(app, id);
         let tab_row = window_tabs(app, id);
         // Grouped tabs retain their existing monitor cap.
         let free_area = app.document_arrange_area;

@@ -171,12 +171,12 @@ Live counts the desktop app's own panels, workspaces, tools and view handlers. H
 * Arrange › Match Rotation (`window.arrange.matchRotation`): headless: unknown
 * Arrange › Match All (`window.arrange.matchAll`): headless: unknown
 * Arrange › New Window (`window.arrange.newWindowForDocument`): headless: unknown
-* Workspace › Essentials (`window.workspace.essentials`): headless: no, reach: window (a desktop workspace)
-* Workspace › Photography (`window.workspace.photography`): headless: no, reach: window (a desktop workspace)
-* Workspace › Painting (`window.workspace.painting`): headless: no, reach: window (a desktop workspace)
-* Workspace › Pixel Art (`window.workspace.pixelArt`): headless: no, reach: window (a desktop workspace)
+* Workspace › Essentials (Default) (`window.workspace.essentials`): headless: no, reach: window (a desktop workspace)
 * Workspace › Graphic and Web (`window.workspace.graphicAndWeb`): headless: no, reach: window (a desktop workspace)
 * Workspace › Motion (`window.workspace.motion`): headless: no, reach: window (a desktop workspace)
+* Workspace › Painting (`window.workspace.painting`): headless: no, reach: window (a desktop workspace)
+* Workspace › Photography (`window.workspace.photography`): headless: no, reach: window (a desktop workspace)
+* Workspace › Pixel Art (`window.workspace.pixelArt`): headless: no, reach: window (a desktop workspace)
 * Workspace › Reset Workspace (`workspace.reset`): headless: no, reach: window (a desktop workspace)
 * Workspace › New Workspace… (`workspace.new`): headless: no, reach: window (a desktop workspace)
 * Workspace › Delete Workspace… (`workspace.delete`): headless: no, reach: window (a desktop workspace)
