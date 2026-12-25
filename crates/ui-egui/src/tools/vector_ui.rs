@@ -221,6 +221,9 @@ mod pen_draw_tests;
 mod pen_path_align_arrange_tests;
 
 #[cfg(test)]
+mod shapes_path_delete_key_tests;
+
+#[cfg(test)]
 mod pen_path_ops_tests;
 
 #[cfg(test)]

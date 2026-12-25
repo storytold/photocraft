@@ -284,10 +284,11 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
 fn delete_components(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.deleteComponents";
     let heads = p.get("subpaths").and_then(Value::as_array).filter(|a| !a.is_empty()).ok_or_else(|| bad(CMD, "`subpaths` must list component starts"))?;
-    let name = p.get("name").and_then(Value::as_str).ok_or_else(|| bad(CMD, "`name` must identify a saved path or layer"))?;
-    if crate::vector_cmds::is_work(Some(name)) || p.get("typePath").and_then(Value::as_bool) == Some(true) {
-        return Err(bad(CMD, "only saved paths, shape paths and vector masks are supported"));
+    let name = p.get("name").and_then(Value::as_str).ok_or_else(|| bad(CMD, "`name` must identify a path or layer"))?;
+    if p.get("typePath").and_then(Value::as_bool) == Some(true) {
+        return Err(bad(CMD, "a Type Path has no components to delete"));
     }
+    let work = crate::vector_cmds::is_work(Some(name));
     let on_layer = crate::vector_cmds::names_layer(p);
     if on_layer {
         let id = layer_id(s, p)?;
@@ -311,6 +312,9 @@ fn delete_components(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if on_layer && remove.iter().all(|v| *v) {
             return Err("cannot remove the last component of a shape path or vector mask".into());
+        }
+        if work && remove.iter().all(|v| *v) {
+            return Err("cannot remove every component of the Work Path: `path.delete` deletes it".into());
         }
         let mut keep = remove.into_iter().map(|v| !v);
         path.subpaths.retain(|_| keep.next().unwrap_or(false));
@@ -455,7 +459,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Selection",
             menu: &[],
             shortcut: None,
-            params: r#"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"layer" (a saved path name or a shape path or vector mask),"layer":id? (with "layer"),"subpaths":[i,…] (the first subpath of each component to delete)} → {name,path}"#,
+            params: r#"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer" (a saved path name, the Work Path, or a shape path or vector mask),"layer":id? (with "layer"),"subpaths":[i,…] (the first subpath of each component to delete; not every one of the Work Path)} → {name,path}"#,
             enabled: has_doc,
             run: delete_components,
             journal: true,

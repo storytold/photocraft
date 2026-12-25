@@ -1298,7 +1298,8 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         return;
     }
     if delete {
-        // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
+        // A finished work path shown by a Pen or Path Selection, the path a shape tool drew in Path mode (#33236), or
+        // the path or segment Direct Selection targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {
             if let Err(e) = app.run(command, params) {
