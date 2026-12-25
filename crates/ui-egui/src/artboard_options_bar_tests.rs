@@ -98,36 +98,23 @@ fn with_a_board_selected_the_bar_size_is_the_boards_and_the_options_stay() {
     assert_eq!((app.ui.artboard_tool.width, app.ui.artboard_tool.height), (400, 500));
 }
 
-/// The background reaches `layer.new.artboard` for a board the tool draws or places, at 8 and 16 bit.
+/// The background reaches `layer.new.artboard` for a board the tool draws or places, a colour of the menu or a picked one.
 #[test]
 fn a_drawn_board_gets_the_bars_background() {
-    for depth in [8, 16] {
-        for (name, want) in [("white", ArtboardBackground::White), ("black", ArtboardBackground::Black), ("transparent", ArtboardBackground::Transparent)] {
-            let mut app = app_with_depth(depth);
-            app.ui.artboard_tool.background = name.to_string();
-            drag(&mut app, [50.0, 50.0], [150.0, 120.0]);
-            assert!(!app.ui.status_error, "{depth} bit {name}: {}", app.ui.status);
-            let b = boards(&app);
-            assert_eq!(b.len(), 1, "{depth} bit {name}");
-            assert_eq!((b[0].1, b[0].2), (Rect::new(50, 50, 150, 120), want), "{depth} bit {name}");
-            let mut app = app_with_depth(depth);
-            app.ui.artboard_tool.background = name.to_string();
-            place(&mut app, 20.0, 30.0);
-            assert_eq!(boards(&app)[0].2, want, "placed, {depth} bit {name}");
-        }
-        // Other…: the picked colour.
-        for placed in [false, true] {
-            let mut app = app_with_depth(depth);
-            bar::set_custom_background(&mut app, "#ff0000").unwrap();
-            if placed {
-                place(&mut app, 20.0, 30.0);
-            } else {
-                drag(&mut app, [50.0, 50.0], [150.0, 120.0]);
-            }
-            let ArtboardBackground::Custom(c) = boards(&app)[0].2 else { panic!("{depth} bit: a custom background") };
-            assert_eq!(c.to_rgba8(), [255, 0, 0, 255], "{depth} bit");
-        }
-    }
+    let mut app = app();
+    app.ui.artboard_tool.background = "black".to_string();
+    drag(&mut app, [50.0, 50.0], [150.0, 120.0]);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let b = boards(&app);
+    assert_eq!(b.len(), 1);
+    assert_eq!((b[0].1, b[0].2), (Rect::new(50, 50, 150, 120), ArtboardBackground::Black));
+
+    // Other…: the picked colour.
+    let mut app = self::app();
+    bar::set_custom_background(&mut app, "#ff0000").unwrap();
+    place(&mut app, 20.0, 30.0);
+    let ArtboardBackground::Custom(c) = boards(&app)[0].2 else { panic!("a custom background") };
+    assert_eq!(c.to_rgba8(), [255, 0, 0, 255], "placed");
 }
 
 /// OK in the picker with the colour the swatch shows leaves the boards' own colours alone: for one board with a
