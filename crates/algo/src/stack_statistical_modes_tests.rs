@@ -90,6 +90,24 @@ fn the_second_document_gives_the_reference_values_in_8_and_16_bit() {
 }
 
 #[test]
+fn skewness_of_adjacent_16_bit_levels_is_independent_of_layer_order() {
+    // The midpoint of these neighbouring levels falls between two f32 values. The
+    // two equal populations have zero skew, even in the presence of a hidden layer.
+    let layer = |level: u16| {
+        let g = f32::from(level) / 65535.0;
+        vec![[g, g, g, 1.0]]
+    };
+    let mut layers = vec![layer(43903), layer(43903), layer(43904), layer(43904), vec![[0.0; 4]]];
+    let skew = |layers: &[Vec<[f32; 4]>]| combine(layers, Stat::Skewness, Depth::Integer)[0];
+    assert_eq!(skew(&layers), [0.0, 0.0, 0.0, 1.0]);
+    layers.reverse();
+    assert_eq!(skew(&layers), [0.0, 0.0, 0.0, 1.0]);
+    // A single high outlier one level away must still produce positive skew.
+    layers[1] = layer(43903);
+    assert!(skew(&layers)[0] > 0.0);
+}
+
+#[test]
 fn one_sample_or_zero_spread_gives_zero() {
     let one = vec![vec![[0.2, 0.7, 0.9, 1.0]]];
     let same = vec![vec![[0.3, 0.3, 0.3, 1.0]]; 7];

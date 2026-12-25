@@ -223,13 +223,16 @@ fn sample_moment(v: &[f32], s: Stat) -> f32 {
     // differs by compositing rounding, and a tiny variance would turn that noise into a
     // full-scale skewness or kurtosis. A threshold on the spread (max − min), not on the
     // variance, because the mean of equal floats can also round.
-    let (lo, hi) = v.iter().fold((first, first), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+    // A rounded f32 mean can give a symmetric pair of adjacent 16-bit levels a
+    // visible skew. Keep the extra precision through centring, summing in the
+    // same pass that finds the spread.
+    let (lo, hi, sum) = v.iter().fold((first, first, 0.0), |(lo, hi, sum), &x| (lo.min(x), hi.max(x), sum + f64::from(x)));
     if hi - lo < NO_SPREAD {
         return 0.0;
     }
     let n = v.len() as f32;
-    let mean = v.iter().sum::<f32>() / n;
-    let m = |k: u32| v.iter().map(|x| ipow(x - mean, k)).sum::<f32>() / (n - 1.0);
+    let mean = sum / f64::from(n);
+    let m = |k: u32| v.iter().map(|&x| ipow((f64::from(x) - mean) as f32, k)).sum::<f32>() / (n - 1.0);
     let var = m(2);
     encode(match s {
         Stat::Variance => var,
