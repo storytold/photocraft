@@ -541,6 +541,9 @@ fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mo
     snap_ui::move_snap_targets_from(app, idx, options, false, start).snap_rect_of(moved, EXACT, SnapKinds::ALL).1
 }
 
+/// The way a snap target runs, and the part of an offset that moves a box across it.
+type AcrossAxis = (Axis, fn(kurbo::Vec2) -> f64);
+
 /// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
 /// The same target set, view-scaled reach and suspend key as the ordinary Move drag apply.
 fn snap_moving_type(
@@ -569,9 +572,11 @@ fn snap_moving_type(
         let mut offset = kurbo::Vec2::ZERO;
         let mut lines = Vec::new();
         for (along, at, extent, component) in [(Axis::Y, center.x, (rect.y0, rect.y1), &mut offset.x), (Axis::X, center.y, (rect.x0, rect.x1), &mut offset.y)] {
-            if let Some(target) = targets.nearest_within(along, at, Some(extent), reach, SnapKinds::ALL) {
+            if let Some(mut target) = targets.nearest_within(along, at, Some(extent), reach, SnapKinds::ALL) {
                 *component = target.position - at;
                 // The SDK constructs guide lines. Keep the selected target and extend its line across the old box.
+                // The box met it where it pulls; its centre may lie beyond that, so the limit goes for the line.
+                target.pull_extent = None;
                 let mut selected = SnapTargets::new().reach_past_spans();
                 selected.add(target);
                 let point = if along == Axis::Y { Point::new(target.position, center.y) } else { Point::new(center.x, target.position) };
@@ -594,41 +599,74 @@ fn snap_moving_type(
     let gaps = targets.equal_gaps(glyphs + edges.0);
     let on_gap = |along: Axis, d: f64| d != 0.0 && gaps.iter().any(|g| g.along == across_axis(along));
     let candidates = [Some(edges), center, Some((origin_delta, origin_lines))];
-    // Each axis's correction and whether it is an equal gap alone; `gaps` false leaves those out.
-    let mut correction = |along, distance: fn(kurbo::Vec2) -> f64, gaps: bool| {
-        let mut best: Option<(f64, &[SnapLine], bool)> = None;
+    // What each candidate moves: a target pulls it only where this lies within the target's own length.
+    let shapes = [Some(glyphs), box_rect.map(|[x0, y0, x1, y1]| kurbo::Rect::new(x0, y0, x1, y1) + delta), Some(kurbo::Rect::from_points(origin, origin))];
+    let axes: [AcrossAxis; 2] = [(Axis::Y, |d| d.x), (Axis::X, |d| d.y)];
+    // An axis's candidate, its correction and whether it is an equal gap alone; `gaps` false leaves those out.
+    let pick = |(along, distance): AcrossAxis, gaps: bool, dropped: [bool; 3]| {
+        let mut best: Option<(usize, f64, bool)> = None;
         for (i, (delta, lines)) in candidates.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))) {
             let d = distance(*delta);
             let lined = lines.iter().any(|line| line.along == along);
             let gap_only = gaps && !lined && i == 0 && on_gap(along, d);
             // Keep edges before centers at ties, like the ordinary Move rectangle; an equal gap wins only when nearer.
-            let better = |(old, _, old_gap_only): (f64, &[SnapLine], bool)| {
-                d.abs() < old.abs() - 1e-9 || (old_gap_only && !gap_only && (d.abs() - old.abs()).abs() <= 1e-9)
-            };
-            if (lined || gap_only) && best.is_none_or(better) {
-                best = Some((d, lines, gap_only));
+            let better =
+                |(_, old, old_gap_only): (usize, f64, bool)| d.abs() < old.abs() - 1e-9 || (old_gap_only && !gap_only && (d.abs() - old.abs()).abs() <= 1e-9);
+            if (lined || gap_only) && dropped.get(i) == Some(&false) && best.is_none_or(better) {
+                best = Some((i, d, gap_only));
             }
         }
-        let Some((d, lines, gap_only)) = best else { return (0.0, false) };
-        // An equal gap alone draws no line.
-        cx.add_snapped(lines.iter().filter(|line| line.along == along).copied());
-        (d, gap_only)
+        best
     };
-    let (mut x, x_gap) = correction(Axis::Y, |d| d.x, true);
-    let (mut y, y_gap) = correction(Axis::X, |d| d.y, true);
-    // An equal gap counts only where the glyphs land with both corrections: the other axis's can bring a nearer
-    // neighbour back. One that no longer holds takes the axis's nearest lined candidate, or none.
-    if x_gap || y_gap {
-        let landed = targets.equal_gaps(glyphs + kurbo::Vec2::new(x, y));
-        let holds = |along: Axis| landed.iter().any(|g| g.along == across_axis(along));
-        if x_gap && !holds(Axis::Y) {
-            x = correction(Axis::Y, |d| d.x, false).0;
+    // The lines of candidate `i` along an axis whose target still pulls it where `offset` lands it.
+    let held = |along: Axis, i: usize, offset: kurbo::Vec2| -> Vec<SnapLine> {
+        let (Some(Some((_, lines))), Some(Some(shape))) = (candidates.get(i), shapes.get(i)) else { return Vec::new() };
+        let landed = *shape + offset;
+        let extent = if along == Axis::Y { (landed.y0, landed.y1) } else { (landed.x0, landed.x1) };
+        let pulls = |line: &&SnapLine| line.along == along && targets.nearest_at(along, line.position, extent, EXACT, SnapKinds::ALL).is_some();
+        lines.iter().filter(pulls).copied().collect()
+    };
+    // A correction counts only where the type lands with both: the other axis's can bring a nearer neighbour into an
+    // equal gap, or move the type past the end of a guide (#27081). One that no longer holds takes the axis's next
+    // candidate, or none: gaps first, then the farther of the others, as its going can bring the other back. Every pass
+    // but the last leaves out a gap, at most one per axis, or a candidate, so this ends.
+    let mut gaps_pull = [true; 2];
+    let mut dropped = [[false; 3]; 2];
+    let offset = loop {
+        let picks = [pick(axes[0], gaps_pull[0], dropped[0]), pick(axes[1], gaps_pull[1], dropped[1])];
+        let [x, y] = picks.map(|p| p.map_or(0.0, |(_, d, _)| d));
+        let offset = kurbo::Vec2::new(x, y);
+        let mut gap_lost = false;
+        if picks.iter().flatten().any(|&(_, _, gap_only)| gap_only) {
+            let landed = targets.equal_gaps(glyphs + offset);
+            for ((picked, (along, _)), pull) in picks.iter().zip(axes).zip(&mut gaps_pull) {
+                if picked.is_some_and(|(_, _, gap_only)| gap_only) && !landed.iter().any(|g| g.along == across_axis(along)) {
+                    (*pull, gap_lost) = (false, true);
+                }
+            }
         }
-        if y_gap && !holds(Axis::X) {
-            y = correction(Axis::X, |d| d.y, false).0;
+        if gap_lost {
+            dropped = [[false; 3]; 2];
+            continue;
         }
-    }
-    let offset = kurbo::Vec2::new(x, y);
+        let lost = (picks.iter().zip(axes).zip(&mut dropped))
+            .filter_map(|((picked, (along, _)), out)| picked.map(|(i, d, gap_only)| (i, d, gap_only, along, out)))
+            .filter(|&(i, _, gap_only, along, _)| !gap_only && held(along, i, offset).is_empty())
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+        if let Some((i, _, _, _, out)) = lost {
+            if let Some(out) = out.get_mut(i) {
+                *out = true;
+            }
+            continue;
+        }
+        // An equal gap alone draws no line.
+        for (picked, (along, _)) in picks.iter().zip(axes) {
+            if let Some((i, _, false)) = *picked {
+                cx.add_snapped(held(along, i, offset));
+            }
+        }
+        break offset;
+    };
     if options.on { offset } else { kurbo::Vec2::ZERO }
 }
 
