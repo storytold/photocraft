@@ -358,7 +358,8 @@ native step that sets one of those, takes the Background into the first board, o
 (New Artboard) has no position of its own refuses export.
 
 Crop and Straighten Photos executes the native scan operation once, creating one
-document per photo found inside the selection and leaving the source unchanged.
+document per photo found inside the selection. The source loses the selection in
+one history step and is otherwise unchanged.
 It requires a selected, visible layer with no pixel or full lock, including
 inherited group state, and remains unavailable for Indexed Color documents.
 The separate `CropPhotos0001` helper remains a complete kept Photoshop step.
