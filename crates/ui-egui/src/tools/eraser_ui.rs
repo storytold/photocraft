@@ -93,9 +93,9 @@ pub fn click(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64) -> bool {
     let p = json!({
         "x": x.floor(),
         "y": y.floor(),
-        "tolerance": o.tolerance.round_ties_even(),
-        "antiAlias": o.anti_alias,
-        "contiguous": o.contiguous,
+        "tolerance": o.magic_eraser_tolerance.round_ties_even(),
+        "antiAlias": o.magic_eraser_anti_alias,
+        "contiguous": o.magic_eraser_contiguous,
         "sampleAllLayers": o.sample_all.magic_eraser,
         "opacity": o.magic_eraser_opacity.round_ties_even(),
     });
@@ -277,12 +277,12 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
 fn magic_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     // Whole numbers; a value past the range keeps the closest one and says so (#12019).
     let mut alerts = Vec::new();
-    let tolerance = option_cells::number(tl!("Tolerance:"), bind_tracked!(app.ui.tool_options => tolerance), 0.0..=255.0)
+    let tolerance = option_cells::number(tl!("Tolerance:"), bind_tracked!(app.ui.tool_options => magic_eraser_tolerance), 0.0..=255.0)
         .whole()
         .tooltip(tl!("Erase range of similar colors"))
         .show(ui);
     alerts.extend(tolerance.out_of_range);
-    let (anti_alias, contiguous, sample_all) = bind_tracked!(app.ui.tool_options => anti_alias, contiguous, sample_all.magic_eraser);
+    let (anti_alias, contiguous, sample_all) = bind_tracked!(app.ui.tool_options => magic_eraser_anti_alias, magic_eraser_contiguous, sample_all.magic_eraser);
     check(ui, tl!("Anti-alias"), anti_alias, Some(tl!("Smoothes edge transition")));
     check(ui, tl!("Contiguous"), contiguous, Some(tl!("Erase only contiguous pixels")));
     check(ui, tl!("Sample All Layers"), sample_all, Some(tl!("Use merged data to determine areas to erase")));
