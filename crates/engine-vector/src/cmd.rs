@@ -17,3 +17,6 @@ pub mod type_area_cmds;
 pub mod type_caret_cmds;
 pub mod type_mask_cmds;
 pub mod type_styles_cmds;
+
+#[cfg(test)]
+mod rasterize_style_selection_tests;

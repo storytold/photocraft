@@ -183,3 +183,105 @@ fn the_preview_reads_the_mask_from_the_chosen_document() {
         assert_eq!(shown, result_at(&app, x, y), "the preview matches OK at ({x}, {y})");
     }
 }
+
+fn documents_with_distinct_masks() -> Box<PhotocraftApp> {
+    let mut app = documents();
+    let other = index_of(&app, "gray");
+    assert!(app.session.set_active(other));
+    run(&mut app, "select.rect", json!({"x": 200, "y": 150, "width": 200, "height": 150}));
+    run(&mut app, "select.saveSelection", json!({"name": "Alpha 1"}));
+    run(&mut app, "select.deselect", json!({}));
+    let target = index_of(&app, "target");
+    assert!(app.session.set_active(target));
+    app.sync_views();
+    app
+}
+
+fn open_with_mask(app: &mut PhotocraftApp, mask: usize) -> DialogId {
+    let id = open(app);
+    set(app, id, "blending", json!("normal"));
+    set(app, id, "source1Channel", json!("Red"));
+    set(app, id, "source2Channel", json!("Green"));
+    set(app, id, MASK_ON, json!(true));
+    set(app, id, "__maskSource", json!(mask.to_string()));
+    assert_eq!(fields(app, id)["maskDocument"], mask);
+    assert_eq!(fields(app, id)["maskChannel"], "Alpha 1");
+    id
+}
+
+fn canvas_preview_samples(app: &mut PhotocraftApp) -> Option<[f32; 3]> {
+    let ctx = app.ctx().clone();
+    let active = app.session.active_index().unwrap();
+    crate::canvas::ensure_filter_preview(app, active, &ctx)?;
+    let picture = app.filter_preview.as_ref()?.result.as_ref()?;
+    let plane = photocraft_compose::flatten(picture);
+    let width = usize::try_from(picture.size.width).ok()?;
+    let height = usize::try_from(picture.size.height).ok()?;
+    Some([(width / 8, height / 6), (width * 3 / 4, height / 6), (width * 3 / 4, height * 2 / 3)].map(|(x, y)| plane.px[y * width + x][0]))
+}
+
+#[test]
+fn reordering_tabs_keeps_the_original_mask_for_preview_and_ok() {
+    let mut app = documents_with_distinct_masks();
+    let target = index_of(&app, "target");
+    let id = open_with_mask(&mut app, target);
+    let before = canvas_preview_samples(&mut app).expect("the original mask previews");
+    assert_eq!(app.session.move_document(target, 0), Some(0));
+    assert_eq!(app.session.active_index(), Some(0));
+    // Force the next canvas pass to calculate the preview against the new tab order.
+    app.filter_preview = None;
+    assert_eq!(canvas_preview_samples(&mut app), Some(before), "the mask is the chosen document, not the occupant of its old tab index");
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, id).expect("the same mask is available on OK");
+    let applied = [(50, 50), (300, 50), (300, 200)].map(|(x, y)| f32::from(result_at(&app, x, y)) / 255.0);
+    assert!(before.iter().zip(applied).all(|(preview, actual)| (preview - actual).abs() <= 1.0 / 255.0));
+}
+
+#[test]
+fn reopening_the_mask_document_refuses_preview_and_ok_without_changing_the_target() {
+    let mut app = documents_with_distinct_masks();
+    let mask = index_of(&app, "gray");
+    let id = open_with_mask(&mut app, mask);
+    assert!(canvas_preview_samples(&mut app).is_some());
+    let original = app.session.documents()[mask].source();
+    let closed = app.session.close(mask).unwrap();
+    let replacement = app.session.add_document((*closed.doc).clone(), None);
+    assert_eq!(app.session.documents()[replacement].doc.id, closed.doc.id);
+    assert_ne!(app.session.documents()[replacement].source(), original);
+    let target = index_of(&app, "target");
+    assert!(app.session.set_active(target));
+    let state = app.session.active().unwrap();
+    let before = state.doc.clone();
+    let history = state.history.entries().len();
+    app.filter_preview = None;
+    assert!(canvas_preview_samples(&mut app).is_none(), "a reopened tab is not the original mask instance");
+    let ctx = app.ctx().clone();
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err());
+    let after = app.session.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &after.doc));
+    assert_eq!(after.history.entries().len(), history);
+}
+
+#[test]
+fn changing_only_the_mask_channel_rejects_stale_canvas_frames() {
+    let mut app = documents();
+    app.background_jobs = false;
+    run(&mut app, "select.rect", json!({"x": 200, "y": 150, "width": 200, "height": 150}));
+    run(&mut app, "select.saveSelection", json!({"name": "Other Mask"}));
+    run(&mut app, "select.deselect", json!({}));
+    let target = index_of(&app, "target");
+    let id = open_with_mask(&mut app, target);
+    let first = canvas_preview_samples(&mut app).unwrap();
+    let old = app.filter_preview.as_ref().unwrap().key.clone();
+    set(&mut app, id, &format!("__maskChannel/{target}"), json!("Other Mask"));
+    let second = canvas_preview_samples(&mut app).unwrap();
+    let current = app.filter_preview.as_ref().unwrap().key.clone();
+    assert_ne!(first, second, "the two mask channels produce different frames");
+    assert_eq!(old.sources, current.sources, "only the channel, not the source or document revision, changed");
+    assert!(!crate::canvas::filter_preview::same_target(&app, &old), "a completed frame of the previous mask must not be displayed");
+
+    set(&mut app, id, "opacity", json!(65.0));
+    assert!(canvas_preview_samples(&mut app).is_some());
+    assert_ne!(current.params["opacity"], app.filter_preview.as_ref().unwrap().key.params["opacity"]);
+    assert!(crate::canvas::filter_preview::same_target(&app, &current), "ordinary drags still reuse a frame of the same mask");
+}

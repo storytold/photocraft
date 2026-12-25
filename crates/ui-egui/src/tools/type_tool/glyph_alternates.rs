@@ -36,9 +36,19 @@ pub(crate) const COLUMNS: usize = 4;
 /// The flyout's state between passes, kept in `TypeState::glyph_flyout`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FlyoutState {
-    /// Whether the editor was being dragged in the last pass: the pass it stops is the drag's end.
-    dragging: bool,
+    /// The edit session whose text was being dragged over in the last pass: the pass it stops is the drag's end. A
+    /// session that began since takes no end of it.
+    dragging: Option<String>,
     flyout: Option<Flyout>,
+}
+
+impl FlyoutState {
+    /// The Type tool's own drag, of the press that began the edit `session`, ended: the next pass of the text
+    /// editor takes it as the end of its drag, if it still runs that edit (#27103). Kept here, so a move and a release
+    /// that came in one pass count too.
+    pub(super) fn tool_drag_ended(&mut self, session: String) {
+        self.dragging = Some(session);
+    }
 }
 
 /// The flyout of one selected character: armed by the drag that selected it, shown once the wait is over; or the
@@ -73,8 +83,10 @@ struct Cells {
 /// Runs after the text editor each pass: arms the flyout when the editor's drag ended on one selected character, drops
 /// it when the selection moved off that character, and shows it once the wait is over.
 pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId, editor: &egui::Response) {
+    let session = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).unwrap_or_default();
     let dragging = editor.dragged_by(egui::PointerButton::Primary);
-    let drag_ended = std::mem::replace(&mut app.canvas_tools.type_tool.glyph_flyout.dragging, dragging) && !dragging;
+    let dragged = std::mem::replace(&mut app.canvas_tools.type_tool.glyph_flyout.dragging, dragging.then(|| session.clone()));
+    let drag_ended = !dragging && dragged.is_some_and(|of| of == session);
     // The preference gates the drag's flyout only; the menu's popup shows because the menu was asked (#19579).
     let hover = app.session.prefs().type_.enable_glyph_alternates;
     if !hover && app.canvas_tools.type_tool.glyph_flyout.flyout.as_ref().is_some_and(|f| !f.from_menu) {
@@ -82,7 +94,6 @@ pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &cr
     }
     let selected = super::selected_range(app);
     let now = ui.input(|i| i.time);
-    let session = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).unwrap_or_default();
     let revision = app.session.active().map_or(0, |st| st.revision);
     if hover
         && drag_ended

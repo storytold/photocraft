@@ -19,14 +19,14 @@ use craft::draw::ui::gradient::{GradientGroup, GradientItem, GradientMap, Gradie
 use craft::imaging::ui::adjust::{
     AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
     ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel, PhotoFilter,
-    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
+    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannel, ToneChannels, ToneCurves, ToneSpace,
 };
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, FieldLayout, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel, TooltipSpec, Trigger};
-use craft::ui::form::{Field, FieldGroup, SliderField};
+use craft::ui::form::{AfterSlider, Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
@@ -168,6 +168,11 @@ pub enum AdjustValue {
         /// The value.
         value: SelectiveColor,
     },
+    /// Clarity and Dehaze (#22746): Clarity, Dehaze.
+    ClarityDehaze {
+        /// The two rows.
+        values: Vec<f64>,
+    },
 }
 
 impl Default for AdjustValue {
@@ -271,6 +276,9 @@ pub struct EditorSetup {
     /// The top of the Curves Input and Output fields' scale when it is not 0..=255 (#4657): 32768 in a 16-bit
     /// document ([`curve_field_levels`]).
     pub curve_field_levels: Option<u32>,
+    /// The document's bit depth: Levels' Auto follows the default algorithm only at 8 bits, where #25741 measured it
+    /// ([`levels_auto_composite`]).
+    pub depth: SampleType,
 }
 
 impl Default for EditorSetup {
@@ -287,6 +295,7 @@ impl Default for EditorSetup {
             curves_current: None,
             white_balance: None,
             curve_field_levels: None,
+            depth: SampleType::U8,
         }
     }
 }
@@ -357,8 +366,48 @@ pub fn curve_field_levels(depth: SampleType) -> Option<u32> {
     (depth == SampleType::U16).then_some(32768)
 }
 
+/// Levels' Auto for the composite of an 8-bit RGB document (#25741): the black input, gamma and white input the
+/// default algorithm finds from the red, green and blue histograms, written over a row whose outputs stay. `None` for
+/// any other shown channel (a channel row, grey, CMYK, Lab, an isolated channel) and for 16-bit and 32-bit documents,
+/// which the issue did not measure: those keep the panel's own Auto.
+fn levels_auto_composite(setup: &EditorSetup, shown: usize) -> Option<impl Fn(Levels) -> Levels + Copy> {
+    let channels = setup.channels.as_slice();
+    if setup.depth != SampleType::U8 || !matches!(channels.get(shown), Some(ToneChannel::Composite(ToneSpace::Rgb))) {
+        return None;
+    }
+    let of = |wanted: ToneChannel| channels.iter().position(|channel| *channel == wanted).and_then(|at| setup.histograms.get(at)).copied();
+    let found = photocraft_algo::tone::auto_levels::brightness_contrast(&[of(ToneChannel::Red)?, of(ToneChannel::Green)?, of(ToneChannel::Blue)?]);
+    // The editor's rows count in levels 0..=255, like the analysis.
+    Some(move |mut row: Levels| {
+        (row.in_black, row.gamma, row.in_white) = (f64::from(found.in_black), f64::from(found.gamma), f64::from(found.in_white));
+        row
+    })
+}
+
+/// The panel's events with `row` over channel `shown` of what its Auto `Set` sets. The value before stays the one
+/// the panel reported: the rows the document held.
+fn levels_auto_events(events: EditEvents<Vec<Levels>>, shown: usize, row: impl Fn(Levels) -> Levels) -> EditEvents<Vec<Levels>> {
+    events
+        .into_iter()
+        .map(|event| match event {
+            EditEvent::Set { before, mut after, label, doc_key, .. } if label.as_ref() == "Auto" => {
+                if let Some(levels) = after.get_mut(shown) {
+                    *levels = row(*levels);
+                }
+                EditEvent::set(before, after, label, doc_key)
+            }
+            event => event,
+        })
+        .collect()
+}
+
 fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: bool) -> BrightnessContrast {
     if reset && value.legacy != previous_legacy { BrightnessContrast::new(0.0, 0.0, value.legacy) } else { value }
+}
+
+/// Clarity and Dehaze's rows (#22746): Clarity and Dehaze, −100..100, default 0; keys `clarity`, `dehaze`.
+fn clarity_dehaze_fields() -> [AdjustField; 2] {
+    [AdjustField::new("clarity", tl!("Clarity").to_string(), -100.0..=100.0, 0.0), AdjustField::new("dehaze", tl!("Dehaze").to_string(), -100.0..=100.0, 0.0)]
 }
 
 /// Grain uses whole values and locks the Size and Roughness rows while Amount is zero.
@@ -441,7 +490,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events.map(|value| reset_legacy_toggle(value, legacy, reset)), |value| AdjustValue::BrightnessContrast { value })
         }
         ("levels", AdjustValue::Levels { levels }) => {
-            let mut panel = LevelsPanel::new("Levels", Bind::bound(levels), setup.channels.clone())
+            let mut panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
                 .histograms(&setup.histograms)
                 .pickers(Bind::bound(&mut *cx.picker))
                 .channel(Bind::bound(&mut *cx.channel))
@@ -467,7 +516,17 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             if changed != Some(false) {
                 *cx.clipping = out.clipping;
             }
-            lifted(out.edit, |levels| AdjustValue::Levels { levels })
+            // Auto on the RGB composite is the default algorithm (#25741), not the panel's 0.1 % clip.
+            let auto = out.edit.iter().any(|event| matches!(event, EditEvent::Set { label, .. } if label.as_ref() == "Auto"));
+            let composite = auto.then(|| levels_auto_composite(setup, out.channel)).flatten();
+            if let (Some(row), Some(shown)) = (composite, levels.get_mut(out.channel)) {
+                *shown = row(*shown);
+            }
+            let edit = match composite {
+                Some(row) => levels_auto_events(out.edit, out.channel, row),
+                None => out.edit,
+            };
+            lifted(edit, |levels| AdjustValue::Levels { levels })
         }
         ("curves", AdjustValue::Curves { curves }) => {
             // The Preset gear at the top of the dialog, where the reference puts it right of the
@@ -515,38 +574,45 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
             // Tint, Vibrance, Saturation; the values vector is in the same order.
             let words = Env::of(ui).words::<AdjustWords>();
-            let mut fields = vec![
-                AdjustField::new("temperature", crate::i18n::t("Temperature").to_string(), -100.0..=100.0, 0.0)
-                    .unit_kind(craft::ui::runtime::env::UnitKind::Percent),
-                AdjustField::new("tint", words.tint.clone(), -100.0..=100.0, 0.0).unit_kind(craft::ui::runtime::env::UnitKind::Percent),
-            ];
-            fields.extend(if context.is_dialog() { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) });
+            // Temperature and Tint look like the Vibrance rows of the same place (#28974): signed and
+            // unitless in Properties, percent in the dialog. So they start from those rows.
+            let rows = || if context.is_dialog() { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) };
+            let mut fields = rows();
+            let names = [("temperature", crate::i18n::t("Temperature").to_string().into()), ("tint", words.tint.clone())];
+            for (field, (key, label)) in fields.iter_mut().zip(names) {
+                field.key = key;
+                field.label = label;
+            }
+            fields.extend(rows());
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             let legacy = *use_legacy;
             let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
-            // Use Legacy (#18837) and the White balance eyedropper below the sliders (#18838), in the
-            // Properties panel only: Image › Adjustments › Vibrance always uses the older method.
+            // Use Legacy (#18837) and the White balance eyedropper in one row below the sliders (#18838,
+            // #28977), in the Properties panel only: Image › Adjustments › Vibrance always uses the older method.
             if !context.is_dialog() {
-                let check = Checkbox::new(Bind::given(legacy)).label(tl!("Use Legacy").to_string()).show(ui);
-                if let Some(&on) = check.events.value()
-                    && on != legacy
-                {
-                    let from = AdjustValue::Vibrance { values: values.clone(), use_legacy: legacy };
-                    *use_legacy = on;
-                    out.edit.push(EditEvent::set(
-                        Mixed::Same(from),
-                        AdjustValue::Vibrance { values: values.clone(), use_legacy: on },
-                        Arc::from("Use Legacy"),
-                        None,
-                    ));
-                }
-                let toggle = ToggleButton::new(tl!("White balance"), Bind::given(setup.white_balance == Some(true)))
-                    .icon(IconId::new("eyedropper"))
-                    .enabled(setup.white_balance.is_some())
-                    .show(ui);
-                if let Some(on) = toggle.value().copied() {
-                    out.ask = Some(AdjustAsk::WhiteBalance(on));
-                }
+                // Wrapped: a panel too narrow for both puts the button on the next line.
+                ui.horizontal_wrapped(|ui| {
+                    let check = Checkbox::new(Bind::given(legacy)).label(tl!("Use Legacy").to_string()).show(ui);
+                    if let Some(&on) = check.events.value()
+                        && on != legacy
+                    {
+                        let from = AdjustValue::Vibrance { values: values.clone(), use_legacy: legacy };
+                        *use_legacy = on;
+                        out.edit.push(EditEvent::set(
+                            Mixed::Same(from),
+                            AdjustValue::Vibrance { values: values.clone(), use_legacy: on },
+                            Arc::from("Use Legacy"),
+                            None,
+                        ));
+                    }
+                    let toggle = ToggleButton::new(tl!("White balance"), Bind::given(setup.white_balance == Some(true)))
+                        .icon(IconId::new("eyedropper"))
+                        .enabled(setup.white_balance.is_some())
+                        .show(ui);
+                    if let Some(on) = toggle.value().copied() {
+                        out.ask = Some(AdjustAsk::WhiteBalance(on));
+                    }
+                });
             }
             out
         }
@@ -625,6 +691,11 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = SelectiveColorEditor::new("Selective Color", Bind::bound(value)).context(context).show(ui);
             lifted(out.edit.events, |value| AdjustValue::SelectiveColor { value })
         }
+        ("clarityDehaze", AdjustValue::ClarityDehaze { values }) => {
+            let fields = clarity_dehaze_fields();
+            let out = AdjustSliders::new(tl!("Clarity and dehaze").to_string(), &fields, Bind::bound(values)).context(context).show(ui);
+            lifted(out.events, |values| AdjustValue::ClarityDehaze { values })
+        }
         // A value of another kind than the editor's: nothing to draw.
         _ => AdjustOut::default(),
     }
@@ -647,21 +718,38 @@ pub fn dialog_editor(kind: &str, setup: EditorSetup) -> impl Fn(&mut Ui, &mut Ad
 pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Exposure { values } = value else { return false };
     let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
+    side_dialog_rows(ui, tl!("Exposure"), &fields, values, "exposure")
+}
+
+/// The modal Posterize controls: the Levels field and slider, as in Properties.
+pub(crate) fn posterize_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
+    let AdjustValue::Posterize { values } = value else { return false };
+    let fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
+    side_dialog_rows(ui, tl!("Posterize"), &fields, values, "levels")
+}
+
+/// The slider rows of a side-button adjustment dialog, in a group named for the adjustment; the `select_key` field
+/// selects its text on focus, and focus moves to a row's number field after a slider press, as in the other dialogs.
+fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], values: &mut [f64], select_key: &str) -> bool {
     let mut submitted = false;
     with_env(
         ui,
         |scope| scope.wheel = Some(WheelScope::Free),
         |ui| {
-            for (field, value) in fields.into_iter().zip(values) {
-                let step = field.step.unwrap_or(0.01);
-                let slider = SliderField::new(field.label, Bind::bound(value).reset(field.default), field.range)
-                    .id_salt(field.key)
-                    .step(step)
-                    .wheel_step(step.max(0.01));
-                let slider = if field.key == "exposure" { slider.select_on_focus() } else { slider };
-                let edit = slider.show(ui).edit;
-                submitted |= edit.submitted && !edit.unparsed;
-            }
+            FieldGroup::new(name).show(ui, |ui, _| {
+                for (field, value) in fields.iter().zip(values.iter_mut()) {
+                    // The row's own step, as `AdjustSliders` takes it: 0.01 for a range 10 wide or less, else 1 (Levels).
+                    let step = field.step.unwrap_or(if field.range.end() - field.range.start() <= 10.0 { 0.01 } else { 1.0 });
+                    let slider = SliderField::new(field.label.clone(), Bind::bound(value).reset(field.default), field.range.clone())
+                        .id_salt(field.key)
+                        .step(step)
+                        .wheel_step(step.max(0.01))
+                        .after_slider(AfterSlider::FocusNumber);
+                    let slider = if field.key == select_key { slider.select_on_focus() } else { slider };
+                    let edit = slider.show(ui).edit;
+                    submitted |= edit.submitted && !edit.unparsed;
+                }
+            });
         },
     );
     submitted
@@ -669,6 +757,9 @@ pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool
 
 #[cfg(test)]
 mod exposure_layout_tests;
+
+#[cfg(test)]
+mod posterize_layout_tests;
 
 /// Writes the colour a picker answered for the request `key` into `value`; `false` when no field of this value has
 /// that key. The key table lives here, beside the editors that issue the requests.
@@ -817,6 +908,10 @@ mod tests {
 mod adjust_vibrance_field_display_tests;
 
 #[cfg(test)]
+#[path = "adjust_vibrance_temperature_tint_display_tests.rs"]
+mod adjust_vibrance_temperature_tint_display_tests;
+
+#[cfg(test)]
 mod ui_tests;
 
 #[cfg(test)]
@@ -827,3 +922,7 @@ mod curve_field_levels_tests;
 
 #[cfg(test)]
 mod hue_saturation_reset_tests;
+
+#[cfg(test)]
+#[path = "adjust_vibrance_properties_layout_tests.rs"]
+mod adjust_vibrance_properties_layout_tests;

@@ -52,7 +52,7 @@ fn marquee_and_lasso_command_right_click_adds_isolate_after_the_hit_layers() {
 
 #[test]
 fn selection_isolate_preserves_frame_move_and_unmodified_selection_menus() {
-    for (tool, mods, isolate) in [(Tool::Frame, Modifiers::NONE, true), (Tool::Move, Modifiers::NONE, false), (Tool::QuickSelection, Modifiers::COMMAND, false)]
+    for (tool, mods, isolate) in [(Tool::Frame, Modifiers::NONE, true), (Tool::Move, Modifiers::NONE, true), (Tool::QuickSelection, Modifiers::COMMAND, false)]
     {
         let mut app = app(tool);
         testing::secondary_click(&mut app, HIT, mods);

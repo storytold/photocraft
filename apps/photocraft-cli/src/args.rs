@@ -23,6 +23,7 @@ use serde_json::Value;
 /// photocraft-cli: headless PhotoCraft
 #[derive(Parser)]
 #[command(name = "photocraft-cli", version = photocraft_engine::build_info::long_version_static(), propagate_version = true, arg_required_else_help = true)]
+#[command(after_help = "A series of pictures or many steps? Use `serve`, which keeps one session open.")]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -36,6 +37,7 @@ pub(crate) enum Command {
     Batch(BatchArgs),
     Droplet(DropletArgs),
     Commands(CommandsArgs),
+    PerfReport(PerfReportArgs),
     Mcp(McpArgs),
     Serve(ServeArgs),
 }
@@ -50,7 +52,7 @@ impl Command {
             Self::Batch(args) => args.scratch.directory.as_deref(),
             Self::Serve(args) => args.scratch.directory.as_deref(),
             Self::Mcp(args) => args.scratch_dir.as_deref(),
-            Self::Droplet(_) | Self::Commands(_) => None,
+            Self::Droplet(_) | Self::Commands(_) | Self::PerfReport(_) => None,
         }
     }
 }
@@ -183,6 +185,7 @@ pub(crate) struct InfoArgs {
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
+#[command(after_help = "A series of pictures or many steps should use `photocraft-cli serve`, which keeps one session open.")]
 pub(crate) struct RunArgs {
     /// The document to open
     pub(crate) file: Option<PathBuf>,
@@ -296,13 +299,31 @@ pub(crate) struct DropletArgs {
     pub(crate) out: Option<PathBuf>,
 }
 
-/// List engine commands or show the parameters for one command ID
+/// Time a fixed set of operations on this computer and write an anonymous performance report
+///
+/// The report is a JSON file with the times, the processor, memory and system, and the installed
+/// plug-ins. It holds no names and no paths, and nothing is sent anywhere. The desktop app's
+/// Help > Performance Report also times the window and lists your changed settings.
+#[derive(Args)]
+pub(crate) struct PerfReportArgs {
+    /// Write the report to this file; without it, it goes to standard output
+    #[arg(long, value_name = "FILE")]
+    pub(crate) out: Option<PathBuf>,
+    /// Small pictures and one run each: a check that everything works, not a measurement
+    #[arg(long)]
+    pub(crate) quick: bool,
+}
+
+/// Summarize the engine commands by group, list a group, or show the parameters of command IDs
 #[derive(Args)]
 pub(crate) struct CommandsArgs {
-    /// Exact command ID to describe
-    #[arg(value_name = "ID", conflicts_with = "filter")]
-    pub(crate) id: Option<String>,
-    /// Print the list or the selected command as JSON
+    /// Command IDs to describe, or groups (the part before the first dot) to list
+    #[arg(value_name = "ID|GROUP", conflicts_with_all = ["filter", "all"])]
+    pub(crate) ids: Vec<String>,
+    /// Every command with its label and menu
+    #[arg(long)]
+    pub(crate) all: bool,
+    /// Print JSON: every command, or the ones asked for
     #[arg(long)]
     pub(crate) json: bool,
     /// Only the commands matching this text

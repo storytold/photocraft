@@ -114,10 +114,43 @@ pub fn type_size_in_range(size: f64) -> bool {
     size.is_finite() && (TYPE_SIZE_MIN_PT as f32..=TYPE_SIZE_MAX_PT as f32).contains(&(size as f32))
 }
 
+/// Refuses an `autoLeading` below 0 % or above 500 %: negative values run lines upwards, huge ones push them out of the box.
+fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
+    match p.get("autoLeading").filter(|v| !v.is_null()) {
+        Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => Err("autoLeading must be between 0 and 500 %".into()),
+        _ => Ok(()),
+    }
+}
+
+/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
+/// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
+        return Ok(());
+    }
+    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
+    if id == "type.edit" {
+        return match p.get("paragraph") {
+            Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
+            None => Ok(()),
+        };
+    }
+    check_auto_leading(p).map_err(|m| bad(id, m))
+}
+
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
+/// Also the paragraph `autoLeading`: for the places that take character and paragraph keys together
+/// (new layers, `type.setStyle`, the Type tool's defaults). Character-only places (a run, pasted text
+/// attributes) use [`check_char_metrics`], which does not read the paragraph-only field.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
+    check_auto_leading(p)?;
+    check_char_metrics(p)
+}
+
+/// [`check_size_tracking`] without `autoLeading`, for character-only parameters.
+fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
     if let Some(v) = p.get("size") {
         match v.as_f64() {
             Some(size) if type_size_in_range(size) => {}
@@ -278,7 +311,15 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let font_key = ["font", "family", "fontStyle", "weight", "italic"].iter().any(|k| p.get(k).is_some());
     let family = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str);
     let font_style = p.get("fontStyle").and_then(Value::as_str);
+    let same_family = family.is_some_and(|v| v == s.font_family);
+    let named_before = s.postscript_name.clone();
     if let Some(v) = family {
+        if same_family && font_style.is_none() && p.get("weight").is_some() {
+            carry_named_shape(s);
+        }
+        // An empty name stands for the default family.
+        let previous = if s.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY } else { &s.font_family };
+        let other_family = !v.eq_ignore_ascii_case(previous);
         s.font_family = v.to_string();
         s.postscript_name = None;
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
@@ -289,10 +330,14 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
             if resolved.exact {
                 s.variations.retain(|f| f.axis != "wght");
                 s.font_family = resolved.family;
+                drop_shape_axes(s, &mut text.fonts);
                 s.weight = resolved.weight;
                 s.italic = resolved.italic;
                 s.postscript_name = Some(v.to_string());
             }
+        } else if other_family {
+            // Another family's face has its own width and slant: the last one's do not follow.
+            drop_shape_axes(s, &mut text.fonts);
         }
         hit(true);
     }
@@ -306,16 +351,31 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         s.italic = l.contains("italic") || l.contains("oblique");
         let g = photocraft_text::fonts::guess_from_postscript(&format!("X-{}", v.replace(' ', "")));
         s.weight = g.weight;
-        if let Some(face) = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_face(&s.font_family, v) {
+        let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(face) = text.fonts.named_face(&s.font_family, v) {
             s.weight = face.weight.round() as u16;
             s.italic = face.italic;
             s.postscript_name = face.postscript_name;
+            drop_shape_axes(s, &mut text.fonts);
+        } else if let Some(instance) = text.fonts.named_style_instance(&s.font_family, v, s.italic) {
+            // A named instance of a variable face: its own weight and width, not a guess (#27104).
+            // The style stays without the instance's PostScript name, which would also pin the
+            // optical size to the instance's instead of following the type size.
+            s.weight = instance.weight;
+            s.italic = instance.italic;
+            drop_shape_axes(s, &mut text.fonts);
+            for (axis, value) in [("wdth", instance.width), ("slnt", instance.slant)] {
+                if let Some(value) = value {
+                    s.variations.push(FontVariation { axis: axis.into(), value });
+                }
+            }
         }
         hit(true);
     }
     if let Some(v) = p.get("weight").and_then(Value::as_f64) {
         let weight = v.clamp(1.0, 1000.0) as u16;
         if s.weight != weight {
+            carry_named_shape(s);
             s.postscript_name = None;
             s.font_style.clear();
         }
@@ -326,6 +386,10 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if let Some(v) = p.get("italic").and_then(Value::as_bool) {
         if s.italic != v {
             s.postscript_name = None;
+            if !v {
+                // Upright type has no slant left over from a slanted instance.
+                s.variations.retain(|f| f.axis != "slnt");
+            }
             // A style named in the same call keeps its label: the caller gave both the style and
             // its slant (a variable italic face's "Light" instance).
             if font_style.is_none() {
@@ -336,6 +400,10 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         hit(true);
     }
     if let Some(v) = p.get("postscriptName").and_then(Value::as_str) {
+        // Another face chosen by its name, as above; a `fontStyle` in the same call did this.
+        if font_style.is_none() && named_before.as_deref() != Some(v) {
+            drop_shape_axes(s, &mut photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts);
+        }
         s.postscript_name = Some(v.to_string());
         hit(true);
     }
@@ -344,7 +412,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if family.is_some() && font_style.is_none() {
         if s.postscript_name.is_some() {
             s.font_style.clear();
-        } else {
+        } else if !(same_family && width_needs_variable_face(s)) {
             let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
             // Choose the new family's default face. Keep the old label only when it describes
             // that face, or states the requested weight and slant when there is no exact face.
@@ -353,9 +421,60 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         }
     } else if font_key && s.postscript_name.is_none() {
         let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
-        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
+        if !width_needs_variable_face(s) {
+            s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
+        }
     }
     any
+}
+
+/// Keeps the width and slant of the face `s` names as axis values, before the name goes: the
+/// variable face that may draw another weight has no other record of them (#27104).
+fn carry_named_shape(s: &mut CharStyle) {
+    let Some(ps) = &s.postscript_name else { return };
+    let axes = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_shape_axes(&s.font_family, ps);
+    for (axis, value) in axes {
+        if !s.variations.iter().any(|f| f.axis == axis) {
+            s.variations.push(FontVariation { axis, value });
+        }
+    }
+}
+
+/// Removes from `axes`, the `variations` object kept for new type, the `wdth` and `slnt` values
+/// that the `font` or `fontStyle` of `props` replaces, as they are replaced on a layer whose family
+/// is `family` (#27104).
+pub fn drop_replaced_shape_axes(family: &str, props: &Value, axes: &mut serde_json::Map<String, Value>) {
+    let shape = |axis: &str| matches!(axis, "wdth" | "slnt");
+    let kept = |(axis, value): (&String, &Value)| {
+        let value = value.as_f64().filter(|_| shape(axis))?;
+        Some(FontVariation { axis: axis.clone(), value: value as f32 })
+    };
+    let variations: Vec<_> = axes.iter().filter_map(kept).collect();
+    if variations.is_empty() {
+        return;
+    }
+    let chosen: serde_json::Map<_, _> = ["font", "fontStyle"].iter().filter_map(|key| props.get(key).map(|v| ((*key).to_string(), v.clone()))).collect();
+    let mut style = CharStyle { font_family: family.to_string(), variations, ..Default::default() };
+    apply_font_props(&mut style, &Value::Object(chosen));
+    axes.retain(|axis, value| {
+        let replaced = |v: f64| !style.variations.iter().any(|f| f.axis == *axis && f.value == v as f32);
+        !(shape(axis) && value.as_f64().is_some_and(replaced))
+    });
+}
+
+/// Drops the `wdth` and `slnt` axis values for a face chosen by name, which has its own width and
+/// slant as it has its own weight (#27104). A family without the axis ignores the value, so there
+/// it stays as set.
+fn drop_shape_axes(s: &mut CharStyle, fonts: &mut photocraft_text::FontDb) {
+    let faces = fonts.faces(&s.font_family);
+    let has = |axis: &str| faces.iter().any(|f| f.axes.iter().any(|(tag, ..)| tag == axis));
+    s.variations.retain(|f| !(matches!(f.axis.as_str(), "wdth" | "slnt") && has(&f.axis)));
+}
+
+/// Whether `s` sets a width that only a variable face of its family has: naming the static face of
+/// its weight would lose that width (#27104).
+fn width_needs_variable_face(s: &CharStyle) -> bool {
+    s.variations.iter().any(|f| f.axis == "wdth") && photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.needs_variable_face(s)
 }
 
 fn keep_family_face(s: &mut CharStyle, face: Option<photocraft_text::fonts::FaceInfo>) {
@@ -1012,6 +1131,27 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     Ok(r)
 }
 
+/// Turns type layers into pixel layers as one history step.
+pub(crate) fn rasterize_type_layers(s: &mut Session, ids: &[LayerId]) -> Result<()> {
+    s.edit("Rasterize Type", |doc, _| {
+        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+        for &id in ids {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Text(t) = &mut l.content else {
+                return Err(EngineError::Other(format!("layer {} is not a type layer", id.0)));
+            };
+            if t.cache.is_none() {
+                refresh_at(dpi, format, t);
+            }
+            let surface = t.cache.take().unwrap_or_else(|| photocraft_raster::Surface::new(format));
+            let surface = if surface.format() == format { surface } else { surface.convert(format) };
+            l.content = LayerContent::Raster(surface);
+            l.psd_blocks.retain(|(k, _)| k != b"TySh");
+        }
+        Ok(())
+    })
+}
+
 /// Direct formatting follows the selected Type layers, while an explicit layer or character
 /// range keeps its single-layer scope. Selected groups are not expanded.
 pub(crate) fn format_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
@@ -1257,12 +1397,13 @@ fn info(s: &Session, p: &Value) -> Result<Value> {
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
+    cut_text::report(&d.doc, id, Some(&layout), &mut out);
     Ok(out)
 }
 
 /// A type layer (not yet rendered or added) from `type.create`'s params: text, point `x`/`y` or
-/// paragraph `box`, `orientation`, character and paragraph keys, starting from the default type
-/// styles in the foreground colour. Shared with the Type Mask tools' `type.createSelection`.
+/// paragraph `box`, `orientation`, character and paragraph keys, starting from plain type in the
+/// foreground colour. Shared with the Type Mask tools' `type.createSelection`.
 pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     crate::commands::check_f32_values(cmd, p)?;
     let orientation = match p.get("orientation") {
@@ -1275,12 +1416,8 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     check_size_tracking(p).map_err(|m| bad(cmd, m))?;
     check_list(p).map_err(|m| bad(cmd, m))?;
     let text = norm_text(p.get("text").and_then(Value::as_str).unwrap_or(""));
-    // Type › Save Default Type Styles sets the starting styles; the colour is always
-    // the foreground colour, as in Photoshop.
-    let (mut style, mut para) = s
-        .type_defaults
-        .clone()
-        .unwrap_or_else(|| (CharStyle { font_family: photocraft_text::fonts::DEFAULT_FAMILY.into(), ..Default::default() }, ParagraphStyle::default()));
+    let mut style = CharStyle { font_family: photocraft_text::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+    let mut para = ParagraphStyle::default();
     let fg = s.tools.foreground;
     style.color = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     apply_char_props(&mut style, p);
@@ -1436,6 +1573,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         out["warnings"] = json!(warnings);
                     }
                 }
+                if let Some(d) = s.active() {
+                    cut_text::report(&d.doc, id, None, &mut out);
+                }
                 Ok(out)
             },
         },
@@ -1478,7 +1618,7 @@ pub fn specs() -> Vec<CommandSpec> {
                                 return Err(bad(command, "run is outside the inserted text"));
                             }
                             check_kerning(run).map_err(|msg| bad(command, msg))?;
-                            check_size_tracking(run).map_err(|msg| bad(command, msg))?;
+                            check_char_metrics(run).map_err(|msg| bad(command, msg))?;
                             crate::commands::check_f32_values(command, run)?;
                             styled_runs.push((a, b, run));
                         }
@@ -1506,9 +1646,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 let id = layer_id(s, p)?;
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
-                check_size_tracking(p).map_err(|m| bad("type.edit", m))?;
+                check_char_metrics(p).map_err(|m| bad("type.edit", m))?;
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
+                    check_auto_leading(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                 }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
@@ -1522,7 +1663,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         {
                             return Err(bad("type.edit", format!("runs[{i}]: `end` ({end}) is before `start` ({start})")));
                         }
-                        check_size_tracking(r).map_err(|m| bad("type.edit", m))?;
+                        check_char_metrics(r).map_err(|m| bad("type.edit", m))?;
                         let pasted: Option<PastedCharStyle> = r
                             .get("pastedStyle")
                             .map(|value| serde_json::from_value(value.clone()))
@@ -1662,7 +1803,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":%,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -1700,7 +1841,14 @@ pub fn specs() -> Vec<CommandSpec> {
                     Ok(())
                 })?;
                 let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
-                info(s, &json!({ "layer": id.0 }))
+                let mut out = info(s, &json!({ "layer": id.0 }))?;
+                // The result describes the first layer; the box of any other can be too small as well.
+                if let Some(d) = s.active() {
+                    for other in ids.iter().skip(1) {
+                        cut_text::warn(&d.doc, *other, &mut out);
+                    }
+                }
+                Ok(out)
             },
         },
         CommandSpec {
@@ -1728,21 +1876,7 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
             run: |s, p| {
                 let id = layer_id(s, p)?;
-                s.edit("Rasterize Type", |doc, _| {
-                    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-                    let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-                    let LayerContent::Text(t) = &mut l.content else {
-                        return Err(EngineError::Other(format!("layer {} is not a type layer", id.0)));
-                    };
-                    if t.cache.is_none() {
-                        refresh_at(dpi, format, t);
-                    }
-                    let surface = t.cache.take().unwrap_or_else(|| photocraft_raster::Surface::new(format));
-                    let surface = if surface.format() == format { surface } else { surface.convert(format) };
-                    l.content = LayerContent::Raster(surface);
-                    l.psd_blocks.retain(|(k, _)| k != b"TySh");
-                    Ok(())
-                })?;
+                rasterize_type_layers(s, &[id])?;
                 Ok(json!({ "layer": id.0 }))
             },
         },
@@ -1751,7 +1885,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Type Layer Info",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?} → text, runs/paragraphs (char offsets + styles), shape, transform, laid-out lines (text space px), bounds"##,
+            params: r##"{"layer":id?} → text, runs/paragraphs (char offsets + styles), shape, transform, laid-out lines (text space px), bounds, "textCut":{"drawn","characters","heightNeeded" (vertical type: "widthNeeded")} when the box hides text"##,
             enabled: has_doc,
             journal: false,
             run: |s, p| info(s, p),
@@ -1952,11 +2086,11 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         for id in &ids {
             if let Some(LayerContent::Text(t)) = doc.layer(*id).map(|l| &l.content) {
                 let props = shown_style_params(t, &merged)?;
-                check_size_tracking(&props).map_err(|m| bad(CMD, m))?;
+                check_char_metrics(&props).map_err(|m| bad(CMD, m))?;
             }
         }
     } else {
-        check_size_tracking(style_props).map_err(|m| bad(CMD, m))?;
+        check_char_metrics(style_props).map_err(|m| bad(CMD, m))?;
     }
     let mut probe = CharStyle::default();
     if !apply_char_props(&mut probe, style_props) {
@@ -1975,7 +2109,7 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             style_props.clone()
         };
-        check_size_tracking(&props).map_err(|m| bad(CMD, m))?;
+        check_char_metrics(&props).map_err(|m| bad(CMD, m))?;
         if a < b {
             style_range(t, a, b, &|st| {
                 if clear_features {
@@ -1994,6 +2128,14 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
+#[path = "type_auto_leading_range_tests.rs"]
+mod auto_leading_range_tests;
+#[path = "type_cut_text.rs"]
+mod cut_text;
+#[cfg(test)]
+#[path = "type_cut_text_tests.rs"]
+mod cut_text_tests;
+#[cfg(test)]
 #[path = "type_rotate_roman_tests.rs"]
 mod rotate_roman_tests;
 #[cfg(test)]
@@ -2011,3 +2153,7 @@ mod vertical_history_name_tests;
 #[cfg(test)]
 #[path = "type_history_names_tests.rs"]
 mod type_history_names_tests;
+
+#[cfg(test)]
+#[path = "type_default_styles_new_text_tests.rs"]
+mod default_styles_new_text_tests;

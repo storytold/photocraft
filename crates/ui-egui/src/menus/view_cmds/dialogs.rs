@@ -26,6 +26,9 @@ pub(crate) use artboard_export_options::nest as nest_artboard_export_options;
 #[path = "artboard_name_options.rs"]
 mod artboard_name_options;
 pub(crate) use artboard_name_options::strip as strip_artboard_name_options;
+#[path = "calculations_sources.rs"]
+mod calculations_sources;
+pub(crate) use calculations_sources::{nest as nest_calculations_sources, resolve as resolve_calculations_sources};
 
 // ---------- dialogs and pickers in front of engine commands ----------
 
@@ -109,6 +112,8 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     let key = id.to_owned();
     let image_processor = id == image_processor_ui::COMMAND;
     let calculations = id == crate::dialogs::calculations_ui::COMMAND;
+    let sources = calculations.then(|| calculations_sources::Sources::new(app)).flatten();
+    let fixed = sources.as_ref().map_or_else(|| fixed.clone(), |sources| sources.capture(fixed.clone()));
     if image_processor {
         image_processor_ui::settings_opened(app.ctx());
     }
@@ -119,6 +124,7 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
         // Lens Correction greys OK while it has nothing to correct (#13986).
         let ready = (key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty()))
             && (key != crate::dialogs::lens_batch_ui::COMMAND || crate::dialogs::lens_batch_ui::missing(fields).is_none());
+        let rows = sources.as_ref().map_or_else(|| rows.clone(), |sources| sources.with_rows(&rows, fields));
         let dialog = ParamDialog::command(key.clone(), title.clone(), rows).ok_enabled(ready).values(Bind::bound(fields));
         if image_processor {
             image_processor_ui::settings_footer(dialog)
@@ -279,8 +285,8 @@ fn channel_blend_modes(whole_pixel: bool) -> Vec<(BlendKeyEntry<String>, Label)>
         mode("linearLight", BlendMode::LinearLight, tl!("Linear Light")),
         mode("pinLight", BlendMode::PinLight, tl!("Pin Light")),
         mode("hardMix", BlendMode::HardMix, tl!("Hard Mix")),
-        (BlendKeyEntry::unlettered("add".to_owned()).heads_group(), Label::from(tl!("Add"))),
-        (BlendKeyEntry::unlettered("subtract".to_owned()), Label::from(tl!("Subtract"))),
+        (BlendKeyEntry::unlettered("add".to_owned()).heads_group().icon(crate::panels::blend_glyph(BlendMode::LinearDodge)), Label::from(tl!("Add"))),
+        (BlendKeyEntry::unlettered("subtract".to_owned()).icon(crate::panels::blend_glyph(BlendMode::Subtract)), Label::from(tl!("Subtract"))),
         mode("difference", BlendMode::Difference, tl!("Difference")),
         mode("exclusion", BlendMode::Exclusion, tl!("Exclusion")),
         mode("divide", BlendMode::Divide, tl!("Divide")),
@@ -491,7 +497,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let st = app.session.active()?;
             let layer = st.active_layer?;
             let fps = st.doc.layer(layer).and_then(|l| l.video.as_ref()).map_or(30.0, |v| f64::from(v.fps));
-            plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2))])
+            plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2)).not_remembered()])
         }
         "file.automate.fitImage" => {
             let (w, h, _) = doc?;
@@ -618,6 +624,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("encoding", tl!("Encoding"), ParamKind::radio(opts(&[("zip", tl!("ZIP")), ("jpeg", tl!("JPEG"))]), Some("jpeg".to_owned()))),
                 // A slider beside a number field that keeps a fractional value such as 7.6 (#21338).
                 Param::new("quality", tl!("Quality"), ParamKind::range(0.0, 12.0, 8.0, SliderScale::Linear)).decimals(1).enabled_when("encoding", "jpeg"),
+                // Ticked on first open (#13653).
+                Param::new("includeIcc", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 // The page mode, a radio pair with no caption, Multi-Page Document first and selected (#13649).
                 Param::new(
                     "mode",
@@ -773,16 +781,16 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
 
         crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(app)),
         "file.scripts.imageProcessor" => {
+            let subfolders = Label::from(tl!("Include All sub-folders"));
             let mut rows = vec![
-                Param::section(tl!("1. Select the images to process")),
-                image_processor_source(),
-                Param::new("includeSubfolders", tl!("Include All sub-folders"), ParamKind::bool(false))
-                    .enabled_when("source", "folder")
-                    .tooltip(tl!("Also process images in nested source folders")),
-                image_processor_folder(),
-                Param::section(tl!("2. Select location to save processed images")),
+                image_processor_section("1", tl!("Select the images to process")),
+                image_processor_source(subfolders.clone()),
+                // The source group above draws and edits this field. Keep its typed default and
+                // remembered value here, since hosted forms don't remember custom rows.
+                Param::new("includeSubfolders", subfolders, ParamKind::bool(false)).shown(false),
+                image_processor_section("2", tl!("Select location to save processed images")),
                 folder("output", tl!("Output Folder"), format!("{dir}/processed")),
-                Param::section(tl!("3. File Type")),
+                image_processor_section("3", tl!("File Type")),
                 // One section per format: the checkbox that enables it, then its own options and size.
                 Param::new("jpeg/enabled", tl!("Save as JPEG"), ParamKind::bool(true)),
                 Param::new("jpeg/quality", tl!("Quality"), ParamKind::number(Some(1.0), Some(12.0), 5.0, 1.0, 2)).enabled_when("jpeg/enabled", true),
@@ -802,7 +810,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("tiff/height", tl!("H"), ParamKind::int(Some(1), Some(30_000), 1)).enabled_when("tiff/resize", true),
             ];
             rows.extend(image_processor_action_rows(app));
-            plain(rows)
+            Some((rows, DialogFields::from_pairs([("input", "")])))
         }
         "file.automate.batch" => batch_form(app, &dir, None),
         "select.saveSelection" | "select.loadSelection" | "image.applyImage" | "image.calculations" => channel_form(app, id),
@@ -810,57 +818,120 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
     }
 }
 
-/// Interactive source choices; legacy XML/recorded `current` remains a valid internal value.
-fn image_processor_source() -> Param {
+/// The number has its own square slot so its outline stays circular in every theme.
+fn image_processor_section(number: &'static str, title: impl Into<Label>) -> Param {
+    use craft::ui::contract::Sizing;
+    use craft::ui::display::{Divider, Picture};
+    use craft::ui::layout_components::Row;
+    use craft::ui::list::ThumbAspect;
+    use craft::ui::primitives::{HAlign, PaintShape, StrokePlace, StrokeWidth, TextRun};
+    use craft::ui::sections::{HeaderStrength, TitleRow};
+    use craft::ui::style::TypeRole;
+
+    let title = title.into();
+    Param::custom(format!("section:{number}"), Label::Empty, move |ui, _, _| {
+        Stack::new()
+            .sizing(Sizing::FillWidth)
+            .show(ui, |ui, _| {
+                if number != "1" {
+                    Divider::horizontal().show(ui);
+                }
+                Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                    Picture::painter(number, ThumbAspect::SQUARE, |cx, rect| {
+                        cx.with_draw(|draw| {
+                            let ring = PaintShape::Circle(rect.center(), rect.width().min(rect.height()) / 2.0);
+                            let ink = draw.role(|colors| colors.text.normal);
+                            draw.stroke_placed(&ring, StrokePlace::Inside, StrokeWidth::Thin, ink);
+                            draw.text(rect, &TextRun::new(number).role(TypeRole::Caption).align(HAlign::Center).color(ink));
+                        });
+                    })
+                    .checker(false)
+                    // The label names the badge for a screen reader; as a tooltip it would only repeat the number.
+                    .tooltip("")
+                    .show(ui);
+                    TitleRow::new(title.clone()).strength(HeaderStrength::Section).show(ui);
+                });
+            })
+            .output
+    })
+    .full_width()
+    .on_set(|_, _, _| Err("Section headings are read-only".into()))
+}
+
+/// Buttons join a surrounding radio group's arrow navigation. Keep the picker beside the
+/// group in its own column, aligned with the last radio, so Tab can reach it independently.
+fn image_processor_folder_picker(ui: &mut egui::Ui, fields: &DialogFields, folder: bool) {
+    use craft::ui::contract::Sizing;
+    use craft::ui::display::Elide;
+    use craft::ui::layout_components::Row;
+
+    Stack::new()
+        .fill()
+        .footer(|ui, _| {
+            Row::new().fill_width().show(ui, |ui, _| {
+                if clicked(&Button::new(tl!("Select Folder…")).enabled(folder).tooltip(tl!("Choose the folder containing source images")).show(ui)) {
+                    image_processor_ui::request_source_folder(ui.ctx());
+                }
+                let path = fields
+                    .text("input")
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| Label::from(tl!("No images have been selected")), |path| Label::from(path.to_owned()));
+                Text::new(path).enabled(folder).elide(Elide::Middle).sizing(Sizing::FillWidth).show(ui);
+            });
+        })
+        .show(ui, |_, _| {});
+}
+
+/// Keep the radios in one keyboard group even with the subfolder check between them.
+fn image_processor_source(subfolders: Label) -> Param {
     use craft::ui::choice::{Radio, RadioGroup};
-    Param::custom("source", Label::Empty, move |ui, fields, _| {
+    use craft::ui::layout_components::Row;
+
+    Param::custom("source", Label::Empty, move |ui, fields, cx| {
         let current = fields.text("source").unwrap_or("folder").to_owned();
+        let folder = current == "folder";
         let has_open = image_processor_ui::has_open_documents(ui.ctx());
-        let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
-                Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
-                Radio::new("folder".to_owned()).label(tl!("Use a folder")).show(ui);
+        Stack::new()
+            .fill_width()
+            .show(ui, |ui, _| {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
+                        Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
+                        let check = Checkbox::new(Bind::given(fields.bool("includeSubfolders").unwrap_or(false)))
+                            .label(subfolders.clone())
+                            .enabled(folder)
+                            .tooltip(tl!("Also process images in nested source folders"));
+                        let check = if let Some(key) = cx.part_key("includeSubfolders") { check.automation_key(key) } else { check };
+                        let shown = check.show(ui);
+                        cx.gesture(&shown.events);
+                        if let Some(&on) = shown.value() {
+                            fields.set("includeSubfolders", on);
+                        }
+                        Radio::new("folder".to_owned()).label(tl!("Use a folder")).show(ui);
+                    });
+                    if let Some(picked) = group.output.value() {
+                        fields.set("source", FieldValue::Text(picked.clone()));
+                    }
+                    image_processor_folder_picker(ui, fields, folder);
+                });
                 if current == "current" {
                     Text::new(tl!("Using the current document from loaded settings.")).show(ui);
                 }
-            });
-        });
-        if let Some(picked) = group.output.value() {
-            fields.set("source", FieldValue::Text(picked.clone()));
-        }
-        group.output.response.clone()
+            })
+            .output
     })
     .full_width()
     .opens_with("folder")
+    .companions(["includeSubfolders", "input"])
     .on_set(|fields, key, value| {
-        let Some(source) = value.as_str().filter(|source| matches!(*source, "current" | "open" | "folder")) else {
-            return Err("source must be current, open or folder".into());
-        };
-        fields.set(key, FieldValue::Text(source.to_owned()));
-        Ok(())
-    })
-}
-
-/// A display-only folder path; the existing hosted pick lifecycle supplies its value.
-fn image_processor_folder() -> Param {
-    Param::custom("input", Label::Empty, |ui, fields, _| {
-        source_row_body(ui, |ui| {
-            if clicked(&Button::new(tl!("Select Folder…")).tooltip(tl!("Choose the folder containing source images")).show(ui)) {
-                image_processor_ui::request_source_folder(ui.ctx());
-            }
-            let shown = fields
-                .text("input")
-                .filter(|path| !path.is_empty())
-                .map_or_else(|| Label::from(tl!("No images have been selected")), |path| Label::from(path.to_owned()));
-            Text::new(shown).show(ui);
-        })
-    })
-    .full_width()
-    .opens_with("")
-    .enabled_when("source", "folder")
-    .on_set(|fields, key, value| {
-        let Value::String(path) = value else { return Err(format!("{key} must be text")) };
-        fields.set(key, FieldValue::Text(path));
+        match (key, value) {
+            ("source", Value::String(source)) if matches!(source.as_str(), "current" | "open" | "folder") => fields.set(key, FieldValue::Text(source)),
+            ("source", _) => return Err("source must be current, open or folder".into()),
+            _ if fields.text("source") != Some("folder") => return Err(format!("{key} requires a folder source")),
+            ("input", Value::String(path)) => fields.set(key, FieldValue::Text(path)),
+            ("includeSubfolders", Value::Bool(on)) => fields.set(key, on),
+            _ => return Err(format!("Invalid value for {key}")),
+        }
         Ok(())
     })
 }
@@ -881,7 +952,7 @@ fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
         }
     }
     let first = actions.first();
-    let mut rows = vec![Param::section(tl!("4. Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
+    let mut rows = vec![image_processor_section("4", tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
     if !sets.is_empty() {
         // An action outside any set has no set to name: the empty choice sends none (`nest` drops it).
         let mut choices = named(&sets);
@@ -1589,8 +1660,6 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         list.extend([("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
         opts(&list)
     };
-    // The Calculations channel options, for dropping a remembered channel the document no longer lists.
-    let mut calculations_ids: Vec<String> = Vec::new();
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
@@ -1598,7 +1667,11 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             choice("operation", tl!("Operation"), operation(true), "new"),
         ],
         "select.loadSelection" => {
-            let first = d.channels.first().map_or_else(|| chans[0].clone(), |c| c.name.clone());
+            // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
+            // doesn't offer it; Apply Image and Calculations keep it as a source.
+            let group = layer.is_some_and(|l| l.is_group() && l.artboard().is_none());
+            let load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
+            let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
             vec![
                 choice("channel", tl!("Channel"), channels(&load), &first),
                 Param::new("invert", tl!("Invert"), ParamKind::bool(false)),
@@ -1645,44 +1718,30 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             rows
         }
         "image.calculations" => {
-            // Image ▸ Calculations lists the channels of the source it reads (#14521), not the shared
-            // list: the form sends no source layer yet, which is Merged, and a merged source has no
-            // Layer Mask or Transparency of its own. Colour modes the issue marks not measured keep the
-            // shared list, as they keep its default - and so does a Merged source on a document without
-            // a Background, which the issue marks not measured as well (whether Transparency is listed
-            // there).
-            let alpha_names: Vec<String> = d.channels.iter().map(|c| c.name.clone()).collect();
-            let (list, default) =
-                calculations_channels(mode, None, d.background().is_some(), &alpha_names).unwrap_or_else(|| (channels(&load), chans[0].clone()));
-            calculations_ids = list.iter().map(|(id, _)| id.clone()).collect();
-            // The rows themselves, in the reference application's order, live with the dialog (#14526); this arm
-            // hands them the Channel list of the source the form reads, the Blending row (#14523) and the Mask group
-            // (#14528).
-            crate::dialogs::calculations_ui::rows(list, &default, calculations_blending(), apply_image_mask_rows(app, true))
+            // The rows after the two source groups live with the dialog (#14526); this arm hands them the Blending row
+            // (#14523) and the Mask group (#14528). `calculations_sources` puts the source groups in front (#14520).
+            crate::dialogs::calculations_ui::rows(calculations_blending(), apply_image_mask_rows(app, true))
         }
         // `params_for` routes only the four ids above here, so this asks for a new arm instead of
         // letting a fifth channel command quietly take the Calculations rows.
         _ => return None,
     };
-    let fields = if id == "image.calculations" { calculations_opened(app, d.id, &calculations_ids) } else { DialogFields::new() };
-    Some((rows, fields))
+    if id == "image.calculations" {
+        // Blending is remembered across documents, while the per-document values
+        // pass through the source rows again to discard unavailable channels.
+        let mut fields = app.ctx().data(|data| data.get_temp(calculations_memory(d.id))).unwrap_or_default();
+        let sources = calculations_sources::Sources::new(app)?;
+        sources.restore(&mut fields);
+        let rows = sources.with_rows(&rows, &mut fields);
+        Some((rows, fields))
+    } else {
+        Some((rows, DialogFields::new()))
+    }
 }
 
 /// Where the confirmed Calculations values of a document are kept for this session (#14531).
 fn calculations_memory(doc: photocraft_doc::DocId) -> egui::Id {
     egui::Id::unique("photocraft.image.calculations").with(doc.0)
-}
-
-/// The values Calculations opens with on `doc`: those of the last OK on it, Blending aside (the dialog's own memory
-/// keeps that for every document); a channel no longer in `channels` falls back to the default.
-fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels: &[String]) -> DialogFields {
-    let mut fields: DialogFields = app.ctx().data(|d| d.get_temp(calculations_memory(doc))).unwrap_or_default();
-    for key in ["source1Channel", "source2Channel"] {
-        if fields.text(key).is_some_and(|name| !channels.iter().any(|c| c == name)) {
-            fields.remove(key);
-        }
-    }
-    fields
 }
 
 /// Resolve the Layer Comps panel selection for this run. The engine omits this document-local
@@ -1699,11 +1758,13 @@ pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut
 }
 
 /// After a successful OK in Calculations opened on `doc`: keeps its values for the next opening on that document.
-pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, fields: &DialogFields) {
+/// `captured` is what the dialog captured when it opened: it says which document each source index means.
+pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, captured: &Value, fields: &DialogFields) {
     let mut kept = fields.clone();
     // Blending is the dialog's own memory, and the Preview box (#14530) is not a value of the run.
     kept.remove("blending");
     kept.remove("preview");
+    calculations_sources::keep(captured, &mut kept);
     // The Mask group is not carried over: its document is an index of the documents open now (#14528).
     let mask_keys: Vec<String> = kept.iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("__mask") || key.starts_with("mask")).collect();
     for key in mask_keys {
@@ -1877,6 +1938,9 @@ fn apply_image_source_derive(fields: &mut DialogFields) {
 #[cfg(test)]
 #[path = "../../dialogs/apply_image_source_document_tests.rs"]
 mod apply_image_source_document_tests;
+#[cfg(test)]
+#[path = "../../dialogs/calculations_source_document_tests.rs"]
+mod calculations_source_document_tests;
 
 #[cfg(test)]
 #[path = "apply_image_channel_list_tests.rs"]
@@ -2241,9 +2305,9 @@ mod apply_image_layout_tests;
 /// and takes no separators (only the blend row draws group lines, from the mode keys), so this list
 /// carries that group as an order and the drawn rule waits on the framework.
 ///
-/// `layer` is the source layer the dialog chose. The form sends no layer until #14520 adds its Layer
-/// dropdown, which is Merged, so it offers neither Layer Mask nor Transparency. `None` is returned
-/// for the colour modes the issue marks *not measured* (CMYK, Lab, Indexed and the rest), and for a
+/// `layer` is the source layer the dialog chose, or `None` for Merged, which offers neither Layer
+/// Mask nor Transparency. `None` is returned for the colour modes the issue marks *not measured*
+/// (CMYK, Lab, Indexed and the rest), and for a
 /// Merged source on a document without a Background, which the issue marks *not measured* too
 /// (`has_background`): whether that source lists Transparency is unknown, so its list and default
 /// stay the shared ones of [`channel_form`]. A row starts at the source's first colour channel,
@@ -2650,7 +2714,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
     if id == "file.openExrParts" && (no_params(params) || path_only) {
         return open_exr_parts_dialog(app, params);
     }
-    if !no_params(params) {
+    // Export Contents naming its `layer` but no `path` asks for the file like the menu does, for that smart object; with
+    // a `path` the engine writes it.
+    let named_export = id == "layer.smartObjects.exportContents" && params.get("path").is_none_or(Value::is_null);
+    if !no_params(params) && !named_export {
         return None;
     }
     if id == "file.export.layersToFiles"
@@ -2729,7 +2796,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
-        "layer.smartObjects.exportContents" => Some(export_contents(app)),
+        "layer.smartObjects.exportContents" => Some(export_contents(app, params)),
         "layer.smartObjects.relinkToFile" => {
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
@@ -2849,6 +2916,10 @@ pub(crate) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &
 fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     // The copy holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
+    // It keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = app.session.active_index() {
+        app.session.own_mask_overlay(index);
+    }
     let doc = app.session.active().ok_or("no document")?.doc.clone();
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
     let handling = &app.session.prefs().file_handling;
@@ -2883,7 +2954,8 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
             return Ok(json!({"path": path, "warnings": []}));
         }
         let r = write_copy(app, &doc, &path, crate::FormatChoices::default())?;
-        let step = json!({"path": path});
+        let mut step = json!({"path": path});
+        app.record_copy_overwrite(doc.id, &path, &mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut app.session, "file.saveACopy", &step);
         app.session.journal.push(("file.saveACopy".into(), step));
         Ok(r)
@@ -2902,6 +2974,7 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);
+    app.restamp_own_file(doc.id, path);
     let template = "Saved a copy as {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path)]);
     app.ui.status_error = false;
@@ -2910,10 +2983,15 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
     Ok(json!({"path": path, "warnings": warnings}))
 }
 
-/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default.
-fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
+/// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default. It asks the
+/// engine's rule first, as the greyed item does (one embedded smart object, or the one `params` name), so a call that
+/// doesn't come from the menu opens no picker for a linked or a second smart object (#27007).
+fn export_contents(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    if let Some(why) = app.session.disabled_reason_with("layer.smartObjects.exportContents", params) {
+        return Err(why);
+    }
     let st = app.session.active().ok_or("no document")?;
-    let layer = st.active_layer.ok_or("no layer selected")?;
+    let layer = photocraft_engine::commands::layer_param(&app.session, params).map_err(|e| e.to_string())?;
     // The contents as they were when asked, like Save a Copy.
     let (name, bytes) = photocraft_engine::smart_cmds::contents_of(&st.doc, layer).map_err(|e| e.to_string())?;
     app.pick_save(&name.clone(), move |app, path| {
@@ -2961,3 +3039,7 @@ mod export_data_sets_folder_tests;
 #[cfg(test)]
 #[path = "batch_sticky_settings_tests.rs"]
 mod batch_sticky_settings_tests;
+
+#[cfg(test)]
+#[path = "interpret_footage_opening_tests.rs"]
+mod interpret_footage_opening_tests;

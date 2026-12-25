@@ -1480,8 +1480,11 @@ fn new_floating_windows_follow_their_document_proportions() {
     menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_doc.0})).unwrap();
     assert_eq!(app.ui.document_windows.floating[0].0.documents, [square_id]);
     assert_eq!(app.ui.document_windows.floating[0].0.id, square_window);
-    // The portrait's front view floats, so New Window opens its second view in a floating window of its own (#16893).
+    // New Window adds the portrait's second view to its window as a tab (#28420); floated with the preference off's
+    // size, it gets a window of its own.
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let second = crate::canvas::document_windows::front_key(&app, 1).unwrap();
+    menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_doc.0, "view": second.view, "opening": true})).unwrap();
     let (_, portrait) = app.ui.document_windows.floating.last().unwrap();
     assert!((portrait.width() * 2.0 - portrait.height()).abs() < 1.0, "the portrait image opened in {portrait:?}");
     assert!(area.contains_rect(*portrait));
@@ -1564,10 +1567,10 @@ fn esc_leaves_full_screen_with_the_crop_tool_showing_its_default_frame() {
     crate::canvas::testing::frame(&mut app);
     let default_frame = |app: &PhotocraftApp| crate::crop_ui::frame(app).is_some() && crate::crop_ui::is_default_frame(app);
     assert!(default_frame(&app));
-    for mode in ["fullScreen", "fullScreenWithMenuBar"] {
+    for (mode, after) in [("fullScreen", "standard"), ("fullScreenWithMenuBar", "fullScreenWithMenuBar")] {
         screen_mode(&mut app, &ctx, &format!("view.screenMode.{mode}"));
         press_esc(&mut app, &ctx);
-        assert_mode(&app, "standard");
+        assert_mode(&app, after);
         assert!(default_frame(&app), "{mode}: the default frame stays");
     }
     // With Straighten armed, Esc drops it first and the mode stays.
@@ -1583,14 +1586,12 @@ fn esc_leaves_full_screen_with_the_crop_tool_showing_its_default_frame() {
 }
 
 #[test]
-fn esc_leaves_full_screen_modes_unless_something_else_owns_it() {
+fn esc_leaves_full_screen_mode_unless_something_else_owns_it() {
     let (mut app, ctx) = app_with(1);
-    // Both full screen modes return to Standard, and the menu check follows (#4116).
-    for mode in ["fullScreen", "fullScreenWithMenuBar"] {
-        screen_mode(&mut app, &ctx, &format!("view.screenMode.{mode}"));
-        press_esc(&mut app, &ctx);
-        assert_mode(&app, "standard");
-    }
+    // Full Screen Mode returns to Standard, and the menu check follows (#4116).
+    screen_mode(&mut app, &ctx, "view.screenMode.fullScreen");
+    press_esc(&mut app, &ctx);
+    assert_mode(&app, "standard");
     // In Standard, Esc leaves the mode alone.
     press_esc(&mut app, &ctx);
     assert_mode(&app, "standard");
@@ -1615,6 +1616,20 @@ fn esc_leaves_full_screen_modes_unless_something_else_owns_it() {
     press_esc(&mut app, &ctx);
     assert_mode(&app, "standard");
     assert!(app.session.active().unwrap().doc.selection.is_some());
+}
+
+/// Full Screen Mode With Menu Bar keeps the mode on Esc (#31531); the key does there what it does in Standard.
+#[test]
+fn esc_in_full_screen_with_menu_bar_deselects_and_keeps_the_mode() {
+    let (mut app, ctx) = app_with(1);
+    app.ui.tool = crate::Tool::RectMarquee;
+    app.run("select.all", json!({})).unwrap();
+    screen_mode(&mut app, &ctx, "view.screenMode.fullScreenWithMenuBar");
+    press_esc(&mut app, &ctx);
+    assert_mode(&app, "fullScreenWithMenuBar");
+    assert!(app.session.active().unwrap().doc.selection.is_none(), "the first Esc deselects");
+    press_esc(&mut app, &ctx);
+    assert_mode(&app, "fullScreenWithMenuBar");
 }
 
 /// A selection command that makes a new selection shows Extras again; anything else leaves them as the user set

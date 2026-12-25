@@ -200,7 +200,12 @@ impl Headless {
 
     /// Open a file with optional high-memory approval and make it the active document.
     pub fn open_with_approval(&mut self, path: &Path, approve_high_memory: bool) -> Result<Value, AutomationError> {
-        let opts = photocraft_io::ImportOptions { psd_high_memory_approved: approve_high_memory, ..Default::default() };
+        let opts = photocraft_io::ImportOptions {
+            psd_high_memory_approved: approve_high_memory,
+            // As File › Open and Revert read it, so a Revert keeps the shape the file opened in (#25913).
+            ignore_rotation: self.session.prefs().file_handling.ignore_rotation_metadata,
+            ..Default::default()
+        };
         self.open_with_options(path, &opts)
     }
 
@@ -224,15 +229,19 @@ impl Headless {
                 "alreadyOpen": true,
             }));
         }
-        let (mut o, save_path) = match &self.filesystem {
+        let (mut o, save_path, document_fonts) = match &self.filesystem {
             Filesystem::Denied => {
                 return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
             }
-            Filesystem::TrustedLocal => (files::open_with_options(path, opts)?, Some(requested.to_string())),
+            Filesystem::TrustedLocal => {
+                let fonts = photocraft_engine::document_fonts::activate(path);
+                (files::open_with_options(path, opts)?, Some(requested.to_string()), fonts)
+            }
             Filesystem::Workspace(workspace) => {
                 let (bytes, save_path) = workspace.read_with_save_path(requested)?;
+                let fonts = workspace.activate_document_fonts(requested);
                 let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
-                (files::open_bytes_with_options(name, &bytes, opts)?, save_path)
+                (files::open_bytes_with_options(name, &bytes, opts)?, save_path, fonts)
             }
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
@@ -253,6 +262,7 @@ impl Headless {
             self.sources.insert(d.doc.id.0, source);
         }
         let mut warnings = o.warnings;
+        warnings.extend(document_fonts.warnings);
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&d.doc));
         Ok(json!({
             "index": index,
@@ -261,6 +271,7 @@ impl Headless {
             "height": d.doc.size.height,
             "layers": d.doc.layer_count(),
             "warnings": warnings,
+            "documentFonts": document_fonts.families,
         }))
     }
 
@@ -289,6 +300,43 @@ impl Headless {
             return workspace.replaces_file(requested, source);
         }
         self.saved_source_of(requested).is_some_and(|target| target == source)
+    }
+
+    /// `requested` was just written from document `saver`, a copy or not, and is the file `written`. Any other open
+    /// document that was that file loses its path and reads as unsaved, as in the desktop app, so its next save
+    /// without a path is refused instead of writing over the new file (#27260).
+    fn detach_others_from_file(&mut self, requested: &str, written: Option<&Path>, saver: u64) {
+        let on_disk = |path: &str| match &self.filesystem {
+            Filesystem::Denied => None,
+            Filesystem::TrustedLocal => Some(PathBuf::from(path)),
+            Filesystem::Workspace(workspace) => workspace.write_location(path),
+        };
+        let target = on_disk(requested);
+        let others: Vec<_> = self
+            .session
+            .documents()
+            .iter()
+            .filter(|d| {
+                d.doc.id.0 != saver
+                    && ((written.is_some() && self.sources.get(&d.doc.id.0).map(PathBuf::as_path) == written)
+                        // The path as well: `file.open` records no source, and a link the write replaced names the new
+                        // file, not the one the document was read from.
+                        || d.path.as_deref().and_then(on_disk).zip(target.as_ref()).is_some_and(|(path, target)| file_cmds::same_file(path, target)))
+            })
+            .map(|d| d.doc.id)
+            .collect();
+        for id in others {
+            // A source that was not replaced (the file behind a replaced link) stays: a lossy export must not overwrite it.
+            if self.sources.get(&id.0).map(PathBuf::as_path) == written {
+                self.sources.remove(&id.0);
+            }
+            // Not through `on_doc`: switching documents would end the saver's Find and Replace round.
+            if let Some(d) = self.session.document_mut(id) {
+                d.path = None;
+                // No revision ever equals this, so the document reads as unsaved until it is saved again.
+                d.saved_revision = u64::MAX;
+            }
+        }
     }
 
     /// The index of the open document read from `source`, if one is open.
@@ -521,6 +569,9 @@ impl Headless {
             }
         };
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&doc));
+        // Copy or not, another document that was that file no longer is: opening it reads what was written.
+        let written = self.saved_source_of(target_text);
+        self.detach_others_from_file(target_text, written.as_deref(), doc.id.0);
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
@@ -535,11 +586,9 @@ impl Headless {
                 // The document is now the file it was written to, not the one it was read from:
                 // opening the original again reads it afresh, and opening the new file returns
                 // this document (#19193).
-                // The write target names it, not the read roots (a write-only root has none), and
-                // a document that was read from the file just replaced no longer is that file.
+                // The write target names it, not the read roots (a write-only root has none).
                 this.sources.remove(&doc.id.0);
-                if let Some(source) = this.saved_source_of(target_text) {
-                    this.sources.retain(|_, other| *other != source);
+                if let Some(source) = written {
                     this.sources.insert(doc.id.0, source);
                 }
                 // History Options › Automatically Create New Snapshot When Saving (#2966).

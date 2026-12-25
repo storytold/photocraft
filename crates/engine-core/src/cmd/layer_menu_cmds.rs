@@ -45,6 +45,16 @@ fn has_raster(s: &Session) -> Enabled {
     }
 }
 
+fn can_mask_from_transparency(s: &Session) -> Enabled {
+    has_raster(s)?;
+    let layer = active_layer(s)?;
+    // The Background's built-in transparency lock goes away when this command converts it.
+    if layer.locks.pixels || (layer.locks.transparency && !s.active().is_some_and(|d| d.doc.is_background(layer.id))) {
+        return Err("the layer's pixels or transparency are locked".into());
+    }
+    Ok(())
+}
+
 fn has_raster_with_mask(s: &Session) -> Enabled {
     has_raster(s)?;
     if active_layer(s)?.mask.is_some() { Ok(()) } else { Err("the layer has no layer mask".into()) }
@@ -91,13 +101,13 @@ fn scale_effects_enabled(s: &Session) -> Enabled {
 
 fn has_content_options(s: &Session) -> Enabled {
     let l = active_layer(s)?;
+    // The layer's own Lock All only: a group's was not measured (#27154).
+    if l.locks.all && matches!(l.content, LayerContent::Fill(_) | LayerContent::Shape(_)) {
+        return Err("the layer is locked".into());
+    }
     match l.content {
-        LayerContent::Adjustment(_)
-        | LayerContent::Fill(_)
-        | LayerContent::Text(_)
-        | LayerContent::Smart(_)
-        | LayerContent::Shape(_)
-        | LayerContent::Filter(_) => Ok(()),
+        // Adjustment, type and smart object layers are greyed in the reference (#27151).
+        LayerContent::Fill(_) | LayerContent::Shape(_) | LayerContent::Filter(_) => Ok(()),
         _ => Err(format!("{} layers have no content options", l.content.kind_name())),
     }
 }
@@ -1348,7 +1358,14 @@ fn export_as_params() -> &'static str {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         spec!("layer.layerMask.apply", "Apply", ["Layer", "Layer Mask"], r##"{"layer":id?}"##, has_raster_with_mask, apply_mask),
-        spec!("layer.layerMask.fromTransparency", "From Transparency", ["Layer", "Layer Mask"], r##"{"layer":id?}"##, has_raster, mask_from_transparency),
+        spec!(
+            "layer.layerMask.fromTransparency",
+            "From Transparency",
+            ["Layer", "Layer Mask"],
+            r##"{"layer":id?}"##,
+            can_mask_from_transparency,
+            mask_from_transparency
+        ),
         spec!(
             "layer.layerMask.hideSelection",
             "Hide Selection",
@@ -1486,3 +1503,7 @@ mod tests;
 #[cfg(test)]
 #[path = "scale_effects_rounding_tests.rs"]
 mod scale_effects_rounding_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_from_transparency_locks_tests.rs"]
+mod layer_mask_from_transparency_locks_tests;

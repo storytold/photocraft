@@ -2,8 +2,10 @@
 //!
 //! The engine doesn't know the shell's options-bar fields, so a preset's `options` are opaque
 //! JSON that the frontend writes and reads back (the desktop shell stores its `ToolOptions` under
-//! `"toolOptions"`). Two keys the engine understands itself: `"brush"` (brush settings, applied
-//! to the session brush like `tools.setBrush`) and `"foreground"` (Include Color).
+//! `"toolOptions"`). Three keys the engine understands itself: `"brush"` (brush settings, applied
+//! to the session brush like `tools.setBrush`), `"foreground"` (Include Color) and, in presets of the
+//! Gradient tool, `"gradient"` (the tool's gradient itself, so deleting it from the Gradients panel
+//! leaves the preset whole).
 //!
 //! The Crop tool's options-bar presets (New / Delete Crop Preset…) are tool presets of the
 //! `"crop"` tool, as in Photoshop, so they also show in the Tool Presets panel.
@@ -16,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use super::gradients::{GradientPreset, StopColor};
 use super::{Group, Named, always, bad, edit_groups, req_str, str_param};
 use crate::commands::CommandSpec;
 use crate::{Result, Session};
@@ -487,6 +490,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     if options.get("brush").is_none() && brushy.contains(&norm(&tool).as_str()) {
         options["brush"] = serde_json::to_value(&*s.tools.brush).unwrap_or(Value::Null);
     }
+    if options.get("gradient").is_none() && is_gradient_tool(&tool) {
+        options["gradient"] = serde_json::to_value(&s.presets().gradient).unwrap_or(Value::Null);
+    }
     if p.get("includeColor").and_then(Value::as_bool).unwrap_or(false) {
         let f = s.tools.foreground;
         options["foreground"] = json!(f);
@@ -514,6 +520,27 @@ fn is_stored_color(value: &Value) -> bool {
     value.as_array().is_some_and(|channels| matches!(channels.len(), 3 | 4) && channels.iter().all(Value::is_number))
 }
 
+fn is_gradient_tool(tool: &str) -> bool {
+    norm(tool) == "gradient"
+}
+
+/// The gradient a Gradient tool preset stores; `None` for other tools' presets and for one saved without a gradient.
+fn stored_gradient(t: &ToolPreset, cmd: &str) -> Result<Option<GradientPreset>> {
+    let Some(value) = t.options.get("gradient").filter(|v| !v.is_null() && is_gradient_tool(&t.tool)) else { return Ok(None) };
+    let damaged = || bad(cmd, format!("tool preset \"{}\": its `gradient` is damaged", t.name));
+    let gradient = GradientPreset::deserialize(value).map_err(|_| damaged())?;
+    // Channels are 0..1, give or take a rounding error: a 0..255 colour would paint as a flat, clipped band.
+    let sound_color = |c: &StopColor| match c {
+        StopColor::Rgb(rgb) => rgb.iter().all(|v| (-0.001..=1.001).contains(v)),
+        StopColor::Foreground | StopColor::Background => true,
+    };
+    let sound = gradient.stops.len() >= 2
+        && gradient.stops.iter().all(|(at, color)| at.is_finite() && sound_color(color))
+        && gradient.opacity.iter().all(|(at, opacity)| at.is_finite() && opacity.is_finite())
+        && gradient.color_midpoints.iter().chain(&gradient.opacity_midpoints).all(|v| v.is_finite());
+    if sound { Ok(Some(gradient)) } else { Err(damaged()) }
+}
+
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
     let name = preset_key(p, CMD)?;
@@ -539,6 +566,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
         }
     };
+    let gradient = stored_gradient(&t, CMD)?;
     // The desktop shell can hand over the destination tool's typed brush and apply the
     // preset brush after switching tools. Headless callers have no shell, so a deferred
     // request without that handoff still applies the brush here.
@@ -574,6 +602,11 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.model_roles[0] = None;
     }
     s.tools.foreground = foreground;
+    // The tool's gradient alone: the active layer, even a gradient fill, stays as it is.
+    if let Some(gradient) = gradient.filter(|g| *g != s.presets().gradient) {
+        s.presets_mut().gradient = gradient;
+        presets_changed(s);
+    }
     Ok(json!({"name": t.name, "tool": t.tool, "options": t.options}))
 }
 
@@ -655,6 +688,16 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         preset.name = name.clone();
         if st.tool_presets_sorted {
             sort(&mut st.tool_presets);
+        } else if name != from {
+            // Only the renamed preset moves: other tools and the neighbours keep their manual order.
+            let tool = norm(&preset.tool);
+            let key = sort_key(preset);
+            let different = |p: &ToolPreset| norm(&p.tool) != tool;
+            let start = st.tool_presets[..at].iter().rposition(different).map_or(0, |i| i + 1);
+            let end = st.tool_presets[at..].iter().position(different).map_or(st.tool_presets.len(), |i| at + i);
+            let preset = st.tool_presets.remove(at);
+            let to = st.tool_presets[start..end - 1].iter().position(|p| sort_key(p) > key).map_or(end - 1, |i| start + i);
+            st.tool_presets.insert(to, preset);
         }
         presets_changed(s);
         return Ok(json!({"name": name}));
@@ -753,6 +796,7 @@ fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::res
     if let Some(t) = tip {
         out.tip = t;
     }
+    out.drop_stale_tip_name(touches(&["tip"]) && !touches(&["tipName"]));
     if let Some(t) = dual_tip {
         out.dual_brush.tip = t;
     }
@@ -822,9 +866,9 @@ fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) 
 }
 
 /// Convert All to Brush Presets: one brush preset per brush-tool preset, in the Tool Presets
-/// order and with their names, appended in a new group at the end of the brush list. The tool
-/// presets stay. Brush preset names stay unique across the library (agents and the preset store
-/// address brush presets by name), so a name already taken gets ` 2`, ` 3`…
+/// order and with exactly their names, appended in a new group at the end of the brush list. The
+/// tool presets stay. A brush preset that already has the name stays too (#20690): brush presets may
+/// share a name, and the commands tell them apart by occurrence.
 ///
 /// `remove` then deletes the converted tool presets, and only those (#19840). With no tool preset to convert it is
 /// refused with [`NOTHING_TO_CONVERT`] and changes nothing; the command itself stays enabled, as in the reference.
@@ -840,13 +884,15 @@ fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, NOTHING_TO_CONVERT));
     }
     let group = super::unique_name_by(CONVERTED_GROUP, |g| s.tools.presets.iter().any(|p| p.group == g));
-    let mut taken: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
-    let mut made = Vec::with_capacity(sources.len());
+    let mut made: Vec<photocraft_paint::BrushPreset> = Vec::with_capacity(sources.len());
     for t in &sources {
-        // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a name.
-        let base = if t.name.is_empty() { t.tool.trim() } else { &t.name };
-        let name = fitting_name(base, |n| taken.contains(&n.to_lowercase()));
-        taken.insert(name.to_lowercase());
+        let name = if t.name.is_empty() {
+            // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a
+            // name, numbered when a brush preset has it.
+            fitting_name(t.tool.trim(), |n| s.tools.presets.iter().chain(&made).any(|p| p.name.eq_ignore_ascii_case(n)))
+        } else {
+            t.name.chars().take(crate::brush_preset_cmds::MAX_NAME).collect()
+        };
         made.push(converted(s, t, name, &group, CMD)?);
     }
     let names: Vec<String> = made.iter().map(|p| p.name.clone()).collect();
@@ -876,8 +922,8 @@ pub fn converts_to_brush_preset(tool: &str) -> bool {
 }
 
 /// Convert to Brush Preset: one named tool preset of a brush tool becomes a brush preset of the same name (numbered
-/// when the name is taken) at the end of the brush presets, like Convert All makes them. The tool preset, the current
-/// brush and the foreground stay as they were.
+/// when the name is taken, unlike Convert All, which keeps it) at the end of the brush presets. The tool preset, the
+/// current brush and the foreground stay as they were.
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.convert";
     let name = req_str(p, "preset", CMD)?;
@@ -942,7 +988,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Tool Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools),"includeColor":bool=false}"##,
+            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools, "gradient" to the current gradient for the gradient tool),"includeColor":bool=false}"##,
             enabled: always,
             run: new_preset,
             journal: true,
@@ -952,7 +998,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
+            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} (applies "brush", "foreground" and a gradient preset's "gradient"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
             enabled: always,
             run: select,
             journal: true,
@@ -1012,7 +1058,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Convert All to Brush Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; a taken brush preset name gets " 2", " 3"…; the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
+            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; each named exactly as its tool preset, also when a brush preset has that name already (an unnamed one gets its tool's name, numbered when a brush preset has it); the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
             enabled: always,
             run: convert_all,
             journal: true,
@@ -1063,3 +1109,7 @@ mod tool_presets_convert_all_confirm_tests;
 #[cfg(test)]
 #[path = "tool_preset_sets_tests.rs"]
 mod tool_preset_sets_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_gradient_tests.rs"]
+mod tool_presets_gradient_tests;

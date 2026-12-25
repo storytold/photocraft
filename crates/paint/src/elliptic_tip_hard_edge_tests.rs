@@ -72,7 +72,7 @@ fn nonfinite_hard_ellipse_angles_leave_the_requested_raster_empty() {
 
 #[test]
 fn the_finite_zero_gradient_ellipse_center_remains_fully_covered() {
-    assert_eq!(hard_ellipse_coverage(0.0, 0.0, 0.3, 0.5, 0.0), 1.0);
+    assert_eq!(hard_ellipse_coverage(0.0, 0.0, (0.3, 1.0), 0.5, 0.0), 1.0);
 }
 
 #[test]

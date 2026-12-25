@@ -31,10 +31,19 @@ mod quick_mask_invert_history_tests;
 #[cfg(test)]
 mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
+mod rename_history_name_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
+mod bitmap_name_tests;
+#[cfg(test)]
 mod calculations_new_document_tests;
+#[cfg(test)]
+mod duplicate_new_unsaved_tests;
+
+#[cfg(test)]
+mod reorder_history_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
@@ -44,7 +53,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
     let active = s.active().ok_or("no document open")?;
-    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { Ok(()) }
+    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { limit::active_has_room(s) }
 }
 fn has_channels(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -128,6 +137,7 @@ macro_rules! spec {
 }
 
 mod calc;
+mod limit;
 mod manage;
 mod planes;
 mod refs;
@@ -138,9 +148,17 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod channel_limit_tests;
+#[cfg(test)]
+mod mode_change_view_tests;
+#[cfg(test)]
 mod undo_channel_target_tests;
 
+#[cfg(test)]
+mod duplicate_names_tests;
+
 use calc::{apply_image, calculations};
+pub(crate) use limit::{admit_command, admit_mode, admit_profile_mode, ink_count};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
 pub(crate) use planes::tone;
 pub use planes::{
@@ -148,9 +166,10 @@ pub use planes::{
     isolated_curve_channel_for, isolated_curve_channel_with_params, layer_mask_curve_channel, next_alpha_name,
 };
 pub(crate) use refs::source_spec;
-pub use refs::{Blending, ChanRef, parse_ref};
+pub use refs::{Blending, ChanRef, calculations_proxy_faithful, has_native_source_pixels, parse_ref};
 pub use selection::BITMAP_QUICK_MASK_REFUSAL;
 pub(crate) use selection::admit_quick_mask;
+pub(crate) use selection::loads_nothing;
 use selection::{load_channel, load_selection, quick_mask, save_selection};
 use spot::{is_flat, merge, merge_spot, mergeable, split};
 pub use targeting::Target;
@@ -167,13 +186,13 @@ pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
-    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, filters_target_a_channel, invert_region, is_spot_target,
-    mask_target_enabled, routed, targeted_channel,
+    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, filters_target_a_channel, mask_target_enabled, routed, targeted_channel,
 };
+pub use targeting::{invert_region, is_spot_target};
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
 pub(crate) use view::{
-    RedoView, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step,
+    RedoView, fix_view, keep_step_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step,
 };
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -183,7 +202,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Selection…",
             ["Select"],
             None,
-            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new"}"##,
+            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (color, opacity and indicates apply to a new channel)"##,
             has_selection,
             save_selection
         ),
@@ -192,7 +211,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Selection…",
             ["Select"],
             None,
-            r##"{"channel":index|name|"composite"|"red|green|blue|…"|"transparency"|"mask"|"vectorMask"|"quickMask"|"selection"|"targeted" (the Channels panel's target),"layer":id|name|{"name":str}|{"background":true}?,"document":index?,"invert":bool=false,"operation":"new|add|subtract|intersect"="new"} (an RGB composite loads its luminosity converted into the working gray, edit.colorSettings workingGray; partial coverage combines as channels do: add screens, subtract keeps a·(1−b), intersect multiplies)"##,
+            r##"{"channel":index|name|"composite"|"red|green|blue|…"|"transparency"|"mask"|"vectorMask"|"quickMask"|"selection"|"targeted" (the Channels panel's target),"layer":id|name|{"name":str}|{"background":true}?,"document":index?,"invert":bool=false,"operation":"new|add|subtract|intersect"="new"} (an RGB composite loads its luminosity converted into the working gray, edit.colorSettings workingGray; partial coverage combines as channels do: add screens, subtract keeps a·(1−b), intersect multiplies; the transparency of a group that isn't an artboard (by id, name or as the active layer) has no pixels to load, so it changes neither the selection nor the history and returns {"selected":bool,"loaded":false,"reason":str} instead of an error: an Action step that loads it plays on, so a later step that needs the selection runs on the one it had; an artboard's transparency loads the whole canvas)"##,
             has_doc,
             load_selection
         ),
@@ -211,7 +230,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Calculations…",
             ["Image"],
             None,
-            r##"{"source1":{"document","layer","channel","invert"},"source2":{…},"blending":"multiply|…"="multiply","opacity":0..100=100,"scale":1..2=1,"offset":-255..255=0,"mask":{…}?,"result":"newChannel|newDocument|selection"="newChannel","name":str?,"source1Document"?,"source1Layer"?,"source1Channel"?,"source1Invert"?,"source2Document"?,"source2Layer"?,"source2Channel"?,"source2Invert"?,"maskDocument":doc?,"maskLayer"?,"maskChannel"?,"maskInvert"?} (flat form of source1/source2/mask; source channel: {"targeted":true} for one targeted colour/alpha, {"name":text} for a literal alpha name, {"color":text} for a colour component; source layer: {"name":text} for a literal layer name)"##,
+            r##"{"source1":{"document","layer","channel","invert"},"source2":{…},"blending":"multiply|…"="multiply","opacity":0..100=100,"scale":1..2=1,"offset":-255..255=0,"mask":{…}?,"result":"newChannel|newDocument|selection"="newChannel","name":str?,"source1Document"?,"source1Layer"?,"source1Channel"?,"source1Invert"?,"source2Document"?,"source2Layer"?,"source2Channel"?,"source2Invert"?,"maskDocument":doc?,"maskLayer"?,"maskChannel"?,"maskInvert"?} (flat form of source1/source2/mask; source channel: {"targeted":true} for one targeted colour/alpha, {"name":text} for a literal alpha name, {"color":text} for a colour component; source and mask layer: {"active":true} for the active layer, {"name":text} for a literal layer name)"##,
             has_doc,
             calculations
         ),
@@ -230,7 +249,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             r##"{"name":str?,"color":"#rrggbb"="#ff0000","solidity":0..100=0,"fromSelection":bool=true}"##,
-            has_doc,
+            limit::active_has_room,
             new_spot
         ),
         spec!(

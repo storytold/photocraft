@@ -208,7 +208,14 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
+    let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = open_step_editor(app, id, &values)?;
+    if let Some(seeded) = seeded {
+        crate::menus::keep_frame_opened_size(app, id, seeded);
+    }
+    if id == "filter.other.custom" {
+        add_custom_defaults(&mut values);
+    }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {
@@ -223,6 +230,25 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         form.set_field("center", FieldValue::Point(center));
     }
     Ok(dialog)
+}
+
+/// A Custom step runs on the command's default for each setting it leaves out, so its editor shows that
+/// default rather than the last-used value (#27890). The grid holds whole numbers only, so a matrix stored as `1.0`
+/// (an imported step) is written back as integers, and one it cannot hold shows the default.
+fn add_custom_defaults(values: &mut Value) {
+    if values.is_null() {
+        *values = json!({});
+    }
+    let Some(object) = values.as_object_mut() else { return };
+    // `i64::MAX as f64` is 2^63, one past the last integer, so the range leaves its end out.
+    let whole = |n: &f64| n.fract() == 0.0 && (i64::MIN as f64..i64::MAX as f64).contains(n);
+    let cell = |c: &Value| c.as_i64().or_else(|| c.as_f64().filter(whole).map(|n| n as i64));
+    let kernel = object.get("kernel").and_then(Value::as_array).filter(|a| a.len() == 25).and_then(|a| a.iter().map(cell).collect::<Option<Vec<_>>>());
+    let kernel = kernel.unwrap_or_else(|| (0..25).map(|i| i64::from(i == 12)).collect());
+    object.insert("kernel".into(), json!(kernel));
+    for (key, value) in [("scale", json!(1)), ("offset", json!(0))] {
+        object.entry(key).or_insert(value);
+    }
 }
 
 /// Put a recorded step's values into the open editor `dialog`, field by field, as `ui.dialog.set`
@@ -613,8 +639,10 @@ impl ActionRunner for ShellRunner<'_> {
             // Closing qualifies the displayed bucket mode at this step, after earlier action edits.
             "file.close" | "file.closeAll" | "file.closeOthers" => app.run_typed(id, p.clone()),
             // Find Layers sets the Layers panel's Name filter, as the menu command does (#13157); Isolate Layers its
-            // Selected type (#10882).
-            "select.findLayers" | "select.isolateLayers" => app.run_typed(id, p.clone()),
+            // Selected type (#10882); All Layers takes the layers it lists (#27747).
+            "select.findLayers" | "select.isolateLayers" | "select.allLayers" => app.run_typed(id, p.clone()),
+            // The Mixer Brush's switches need the Mixer Brush selected, as their keys do (#13056).
+            _ if crate::paint_mouse::is_mixer_toggle(id) => crate::paint_mouse::run_mixer_toggle(app, id, p.clone()),
             _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})),
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a
@@ -627,6 +655,16 @@ impl ActionRunner for ShellRunner<'_> {
             _ if actions_cmds::shell_view_command(id) => {
                 app.sync_views();
                 app.run_typed(id, p.clone())
+            }
+            // A step that switches tabs limits the tab's view, as the command does outside an action (#28289).
+            "document.activate" => {
+                let before = crate::view_cmds::BeforeActivation::capture(app);
+                let r = app.session.execute(id, p.clone());
+                if r.is_ok() {
+                    app.sync_views();
+                    crate::view_cmds::limit_activated_tab(app, &before);
+                }
+                r
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
@@ -1135,6 +1173,11 @@ pub(crate) struct PausedPlaybacks {
 }
 
 impl PausedPlaybacks {
+    /// Whether an action waits between two of its steps.
+    pub(crate) fn any(&self) -> bool {
+        !self.paused.is_empty() || self.timer.is_some()
+    }
+
     /// Allocate an opaque token retaining the action, resume position and captured authorization gate.
     pub(super) fn pause(&mut self, action: PlayRef, from: usize, gate: Option<Gate>) -> u64 {
         self.last = self.last.wrapping_add(1);

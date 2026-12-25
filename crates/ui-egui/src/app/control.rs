@@ -38,7 +38,7 @@ impl PhotocraftApp {
             let waits_for_full_screen = matches!(req.method.as_str(), "engine.execute" | "ui.menu.invoke")
                 && command("command").or_else(|| command("id")) == Some("view.screenMode.fullScreen")
                 && req.params.get("wait").and_then(serde_json::Value::as_bool).unwrap_or(true);
-            let refusal = refused_during_stroke(self, &req);
+            let refusal = refused_during_stroke(self, &req).or_else(|| refused_during_report(self, &req));
             if waits_for_full_screen && refusal.is_none() {
                 self.full_screen_wait_reply = Some(req.reply.clone());
             }
@@ -197,18 +197,34 @@ const QUERY_VERBS: &[&str] = &["inspect", "info", "list", "get"];
 /// injected pointer took it over: #17589, #17590, #17593). Reads still answer, and a stroke automation drives itself
 /// is not gated.
 fn refused_during_stroke(app: &PhotocraftApp, req: &ControlRequest) -> Option<String> {
-    if !app.canvas_tools.person_stroking() || READS.contains(&req.method.as_str()) {
+    if !app.canvas_tools.person_stroking() || only_reads(req) {
         return None;
     }
-    // `engine.execute` names its command by `command` or, failing that, by `id` (`execute_command`).
-    let named = |key: &str| req.params.get(key).and_then(serde_json::Value::as_str);
-    let command = named("command").or_else(|| named("id"));
-    let is_query = |id: &str| !id.starts_with(UI_COMMAND_PREFIX) && id.rsplit('.').next().is_some_and(|verb| QUERY_VERBS.contains(&verb));
-    if req.method == "engine.execute" && command.is_some_and(is_query) {
+    let what = command_of(req).unwrap_or(&req.method);
+    Some(format!("{what} is refused while a painting stroke is held: retry after the stroke ends"))
+}
+
+/// Why `req` is refused while the performance report times the window: the active document is its test document, so
+/// an edit or a save meant for the client's own would land there. The report's own command and quitting still work.
+fn refused_during_report(app: &PhotocraftApp, req: &ControlRequest) -> Option<String> {
+    let command = command_of(req);
+    if !crate::perf_report::times_window(app) || only_reads(req) || req.method == "app.quit" || command == Some(crate::perf_report::COMMAND) {
         return None;
     }
     let what = command.unwrap_or(&req.method);
-    Some(format!("{what} is refused while a painting stroke is held: retry after the stroke ends"))
+    Some(format!("{what} is refused while the performance report times the window: retry after it ends"))
+}
+
+/// The command `req` names: by `command` or, failing that, by `id` (`execute_command`).
+fn command_of(req: &ControlRequest) -> Option<&str> {
+    let named = |key: &str| req.params.get(key).and_then(serde_json::Value::as_str);
+    named("command").or_else(|| named("id"))
+}
+
+/// Whether `req` changes no document and drives no pointer.
+fn only_reads(req: &ControlRequest) -> bool {
+    let is_query = |id: &str| !id.starts_with(UI_COMMAND_PREFIX) && id.rsplit('.').next().is_some_and(|verb| QUERY_VERBS.contains(&verb));
+    READS.contains(&req.method.as_str()) || (req.method == "engine.execute" && command_of(req).is_some_and(is_query))
 }
 
 #[cfg(test)]

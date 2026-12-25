@@ -49,6 +49,8 @@ mod clear_soft_selection_tests;
 #[cfg(test)]
 mod eraser_gray_background_tests;
 #[cfg(test)]
+mod fill_mask_channel_refusals_tests;
+#[cfg(test)]
 mod fill_quick_mask_refusals_tests;
 #[cfg(test)]
 mod fill_script_brick_tests;
@@ -70,3 +72,5 @@ mod mixer_indexed_bitmap_tests;
 mod mixer_toggle_commands_tests;
 #[cfg(test)]
 mod pencil_auto_erase_exact_tests;
+#[cfg(test)]
+mod pencil_lab8_stored_level_tests;

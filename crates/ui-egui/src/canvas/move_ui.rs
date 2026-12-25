@@ -34,7 +34,7 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
             .active_layer
             .and_then(|id| st.doc.layer(id))
             .is_some_and(|l| l.visible && !(app.vector_mask_targeted() && photocraft_engine::layer_multi_cmds::moves_mask_alone(l, MoveAim::VectorMask)))
-        && app.session.is_enabled("select.float")
+        && app.session.is_enabled_with("select.float", &app.with_mask_target("select.float", serde_json::Value::Null))
 }
 
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
@@ -106,6 +106,18 @@ fn shift_bytes(s: &photocraft_raster::Surface) -> u64 {
     written.min(reach).saturating_mul(t * t).saturating_mul(s.format().bytes_per_pixel() as u64)
 }
 
+/// The most pixel memory clearing the canvas an ink plate's move uncovers can write (`shift_inks`): none for a plate that
+/// is empty where it stores no tile. One stored as solid ink gets a horizontal and a vertical strip, whose fully covered
+/// tiles share one, so only the tiles along each strip's two long edges are written.
+fn cleared_bytes(ink: &photocraft_raster::Surface, canvas: Rect) -> u64 {
+    if ink.default_pixel().iter().all(|v| *v == 0.0) {
+        return 0;
+    }
+    let t = photocraft_geom::TILE_SIZE as u64;
+    let along = u64::from(canvas.width()).div_ceil(t) + u64::from(canvas.height()).div_ceil(t);
+    (along * 2).saturating_mul(t * t).saturating_mul(ink.format().bytes_per_pixel() as u64)
+}
+
 /// The pixel memory a live drag frame writes for the move targets `ids` of `doc`, counting what
 /// `moved_target` shifts: a target whose unlinked mask is dragged alone (`aim`) copies that mask
 /// only (a vector mask is a path, no pixels) and its descendants stay put; any other target shifts
@@ -115,6 +127,10 @@ fn live_bytes(doc: &Document, ids: &[LayerId], aim: MoveAim) -> u64 {
     let mut total = 0u64;
     for id in ids {
         let Some(root) = doc.layer(*id) else { continue };
+        if photocraft_engine::layer_multi_cmds::moves_inks(doc, *id) {
+            let inks = doc.channels.iter().filter(|c| c.spot.is_some());
+            total = inks.fold(total, |sum, c| sum.saturating_add(shift_bytes(&c.surface)).saturating_add(cleared_bytes(&c.surface, doc.bounds())));
+        }
         let moving = if photocraft_engine::layer_multi_cmds::moves_mask_alone(root, aim) {
             let mask = root.mask.as_ref().filter(|_| aim == MoveAim::Mask);
             total = total.saturating_add(mask.map_or(0, |m| shift_bytes(&m.surface)));
@@ -499,7 +515,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
-    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
+    // The target the release's `layer.translate` gets.
+    let aim = match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
+        Some("vectorMask") => MoveAim::VectorMask,
+        Some("mask") => MoveAim::Mask,
+        _ => MoveAim::Layer,
+    };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
     let pattern = app.ui.view.pattern_preview;
@@ -539,7 +560,9 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             .unwrap_or(0);
         let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
         let dependent = mockups.iter().any(|id| !moving.contains(id));
-        let bounds = if dependent { None } else { bounds };
+        // A Multichannel Background moves the inks, which print anywhere on the canvas.
+        let inks = ids.iter().any(|id| photocraft_engine::layer_multi_cmds::moves_inks(&doc, *id));
+        let bounds = if dependent || inks { None } else { bounds };
         let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
         let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern

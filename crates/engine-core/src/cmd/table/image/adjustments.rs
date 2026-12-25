@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "colorBalance",
             "Color Balance…",
-            r##"{"shadows":json,"midtones":json,"highlights":json,"preserveLuminosity":bool=true} (each tone [cyan-red, magenta-green, yellow-blue] in -100..100)"##,
+            r##"{"shadows":json,"midtones":json,"highlights":json,"preserveLuminosity":bool=true} (each tone [cyan-red, magenta-green, yellow-blue] in -100..100; new layers default Preserve Luminosity to the last session choice, except when an Action or batch plays back, where it is checked)"##,
         ),
         (
             "blackWhite",
@@ -74,7 +74,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Lookup…",
             r##"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"dataOrder":"rgb|bgr"="rgb","tableOrder":"rgb|bgr"="bgr","interpolation":"trilinear|tetrahedral"="tetrahedral","dither":bool=true,"data":text,"dataEncoding":"text|base64"="text","fileName":text,"lutFormat":"auto|cube|3dl|look"="auto"} (file: LUT path; data: file text or encoded bytes; lutFormat overrides format detection, auto detects it; dataOrder/tableOrder: how a 3D .cube's lines and nodes are ordered, ignored for other files)"##,
         ),
+        (
+            "clarityDehaze",
+            "Clarity and dehaze…",
+            r##"{"clarity":-100..100=0,"dehaze":-100..100=0} (clarity: midtone local contrast, negative softens; dehaze: removes haze, negative adds it; an adjustment layer only, no Image > Adjustments command)"##,
+        ),
     ];
+    /// Kinds that exist only as an adjustment layer: Clarity and Dehaze (#22746) reads the pixels
+    /// around each pixel, which the tile-by-tile destructive path does not give it, and Filter › Noise
+    /// adds grain to pixels.
+    const LAYER_ONLY: &[&str] = &["clarityDehaze", "grain"];
     /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`, `layerColor`) belong immediately
     /// after the adjustment's input object. Notes after that object (`(stops …)`) must not come first:
     /// the schema reader would treat the options as prose and reject `opacity` as unknown (#15255).
@@ -94,9 +103,6 @@ pub fn specs() -> Vec<CommandSpec> {
             _ => format!("{doc}{composed}"),
         }
     }
-
-    /// Kinds offered only as adjustment layers.
-    const LAYER_ONLY: &[&str] = &["grain"];
 
     for &(kind, label, params) in ADJ {
         let layer_id: &'static str = Box::leak(format!("layer.newAdjustmentLayer.{kind}").into_boxed_str());
@@ -163,6 +169,20 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Hue/Saturation is refused in Grayscale, Bitmap, Indexed and Multichannel (#25661). 32-bit Grayscale
+                // keeps today's behaviour (not measured), as Image > Adjustments > Hue/Saturation does.
+                "hueSaturation" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale if s.active().is_some_and(|d| d.doc.depth != photocraft_color::SampleType::F32) => {
+                            Err("not available in Grayscale mode".into())
+                        }
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 "invert" => invert_layer_enabled,
                 "threshold" => threshold_layer_enabled,
                 // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
@@ -218,7 +238,7 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             journal: true,
         });
-        // Grain is a layer only: Image › Adjustments has no destructive Grain (Filter › Noise adds noise to pixels).
+        // Image › Adjustments has no destructive command for these.
         if LAYER_ONLY.contains(&kind) {
             continue;
         }
@@ -253,6 +273,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
+                // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
+                "selectiveColor" => crate::adjust_cmds::selective_color_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
@@ -268,6 +290,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "hueSaturation" {
                     crate::adjust_cmds::hue_saturation_refusal(s, p)?;
+                }
+                if kind == "selectiveColor" {
+                    crate::adjust_cmds::selective_color_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {
@@ -327,6 +352,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     adj
                 };
+                // Only an explicit, successful Color Balance operation changes the shared choice. Dialogs
+                // send this checkbox even when all tones are neutral.
+                let color_balance_choice = if kind == "colorBalance" { p.get("preserveLuminosity").and_then(Value::as_bool) } else { None };
                 // A neutral Color Balance on a pixel layer leaves History and Redo alone.
                 // Action playback and isolated targets keep their ordinary edit path.
                 if matches!(&adj, photocraft_doc::Adjustment::ColorBalance { shadows, midtones, highlights, .. }
@@ -339,6 +367,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
                     crate::cmd::check_pixels_unlocked(doc, id)?;
                     if matches!(doc.layer(id).map(|layer| &layer.content), Some(photocraft_doc::LayerContent::Raster(_))) {
+                        if let Some(choice) = color_balance_choice {
+                            s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                        }
                         return Ok(Value::Null);
                     }
                 }
@@ -353,11 +384,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
                 // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
-                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
-                    return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
-                }
                 let label = adj.label().to_string();
-                Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
+                let result = if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
+                    Value::Null
+                } else {
+                    destructive_adjust(s, &label, adj, p)?
+                };
+                if let Some(choice) = color_balance_choice {
+                    s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                }
+                Ok(crate::adjust_params::with_warnings(result, warnings))
             },
             journal: true,
         });

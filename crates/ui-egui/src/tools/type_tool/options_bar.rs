@@ -12,7 +12,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         character.size = Some(size);
     }
     let paragraph = values::bar_paragraph_values(app);
-    let families = fonts::families();
+    let families = fonts::families_unless_scanning();
     let styles = values::style_names(app, &character);
     let methods = values::anti_alias_methods();
     let mut font_state = fonts::font_state(app);
@@ -42,6 +42,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let mut out = bar.show(ui);
     fonts::finish_font_state(app, font_state);
+    super::dynamic_text::toggle(app, ui);
     values::apply_bar_events(app, &out.edits);
     values::follow_family(app, crate::type_font_preview::PreviewOwner::OptionsBar, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {

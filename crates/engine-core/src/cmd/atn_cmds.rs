@@ -97,6 +97,7 @@ use steps_doc::crop_from;
 pub(crate) use steps_gallery::RECORDED_EVENT;
 #[cfg(test)]
 use steps_image::{apply_image_from, transform_to};
+pub use steps_layer::duplicate_targets_artboard;
 #[cfg(test)]
 use steps_layer::quick_mask_ref;
 #[cfg(test)]
@@ -248,6 +249,9 @@ mod default_gradient_fill_step_tests;
 mod mode_change_tests;
 
 #[cfg(test)]
+mod contract_canvas_bounds_tests;
+
+#[cfg(test)]
 mod artboard_section_tests;
 
 #[cfg(test)]
@@ -258,6 +262,9 @@ mod perspective_crop_step_tests;
 
 #[cfg(test)]
 mod deleted_call_export_tests;
+
+#[cfg(test)]
+mod levels_auto_entry_tests;
 
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]

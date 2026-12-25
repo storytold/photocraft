@@ -26,7 +26,7 @@ const LABEL: &str = "Open As Smart Object";
 pub(super) fn open_as_smart_object(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path", CMD)?.to_string();
     let name = file_name(&path);
-    let opts = crate::jobs::import_options(s.prefs());
+    let opts = import_options(s.prefs());
     // An interactive caller (the app) asks before opening a PSD that had damaged data, and before
     // opening a PSD or layered TIFF over the soft memory limit, as File › Open does.
     let interactive = p.get("confirmDamage").and_then(Value::as_bool).unwrap_or(false);
@@ -59,7 +59,7 @@ pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, ba
     if !fingerprint.matches_source(&OpenSource::Bytes(Arc::clone(&bytes))) {
         return Err(EngineError::SourceChanged { name });
     }
-    let mut opts = crate::jobs::import_options(s.prefs());
+    let mut opts = import_options(s.prefs());
     opts.psd_high_memory_approved = true;
     opts.psd_approved_estimate = Some(required);
     let label = format!("Opening {name}");
@@ -78,6 +78,12 @@ pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, ba
         },
         move |s, (name, outcome)| finish(s, &name, outcome, confirm_damage),
     )
+}
+
+/// File › Open's import options, upright even with Ignore Rotation Metadata on (#25913): the smart object re-decodes
+/// its embedded source upright, so its first contents must be upright too.
+fn import_options(prefs: &crate::prefs::Preferences) -> photocraft_io::ImportOptions {
+    photocraft_io::ImportOptions { ignore_rotation: false, ..crate::jobs::import_options(prefs) }
 }
 
 /// What the job's worker hands to its apply step.
@@ -164,6 +170,7 @@ fn apply(s: &mut Session, file: &str, Decoded { r, pixels, bytes, damaged }: Dec
     doc.icc_profile = src.icc_profile.clone();
     doc.color_table = src.color_table.clone();
     doc.duotone = src.duotone.clone();
+    doc.guides = src.guides.clone();
 
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes };

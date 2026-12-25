@@ -179,9 +179,31 @@ fn guides_of(list: &photocraft_doc::Guides, looks: &Looks, boards: &[(bool, DocR
 /// selected.
 pub(crate) fn is_drawn(app: &PhotocraftApp, vertical: bool, position: f64) -> bool {
     let Some(st) = app.session.active() else { return false };
-    let g = &app.session.prefs().guides_grid_and_slices;
-    let looks = Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)));
+    let looks = document_looks(&app.session.prefs().guides_grid_and_slices);
     place(&boards_of(&st.doc, st.active_layer), &looks, vertical, position).is_some()
+}
+
+/// The looks of the document's own guides.
+fn document_looks(g: &GuidesGridAndSlices) -> Looks {
+    Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)))
+}
+
+/// A guide of the document as [`show`] draws it.
+pub(crate) struct DrawnGuide {
+    /// The axis it runs along.
+    pub(crate) along: Axis,
+    pub(crate) position: f64,
+    /// The length it is drawn over; `None` across the whole view.
+    pub(crate) extent: Option<(f64, f64)>,
+}
+
+/// The guides of `doc` drawn while `active_layer` is active, as [`show`] places them. Snapping pulls to these (#27081).
+pub(crate) fn drawn_guides(doc: &photocraft_doc::Document, active_layer: Option<photocraft_doc::LayerId>, g: &GuidesGridAndSlices) -> Vec<DrawnGuide> {
+    let (boards, looks) = (boards_of(doc, active_layer), document_looks(g));
+    let placed =
+        |vertical: bool, position: f64| place(&boards, &looks, vertical, position).map(|(_, extent)| DrawnGuide { along: along(vertical), position, extent });
+    let vertical = doc.guides.vertical.iter().filter_map(|x| placed(true, *x));
+    vertical.chain(doc.guides.horizontal.iter().filter_map(|y| placed(false, *y))).collect()
 }
 
 /// The artboards of `doc` as (active, rect): the board of `active_layer` is the active one, as the canvas's page frames
@@ -296,6 +318,30 @@ pub(crate) fn strips(app: &PhotocraftApp, host: CanvasHost) -> Option<Rulers<'st
     app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::given(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
 }
 
+/// Whether the primary button went down this pass over the top or left ruler strip of the canvas shown over `canvas`,
+/// or is held from a press that began there. The rulers report their guide only from inside the canvas's pass, after
+/// the canvas's snap is built, and a double press on a strip commits its guide in that first pass with no drag before
+/// it, so the snap reads this to know a guide is placed. A press on the corner is the zero point's, not a guide's.
+pub(crate) fn strip_pressed(ui: &egui::Ui, canvas: egui::Rect) -> bool {
+    let (top, left, _corner) = Rulers::strips(ui, canvas);
+    let ctx = ui.ctx();
+    let to_viewport = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    let pressed = ctx.input(|i| {
+        let pointer = &i.pointer;
+        if pointer.primary_pressed() {
+            pointer.latest_pos()
+        } else if pointer.primary_down() {
+            pointer.press_origin()
+        } else {
+            None
+        }
+    });
+    pressed.is_some_and(|at| {
+        let at = to_viewport.inverse() * at;
+        top.contains(at) || left.contains(at)
+    })
+}
+
 /// The pointer while a guide is dragged out of a ruler: the double arrow across it, following the direction Alt turns
 /// it to. The rulers keep the arrow with `arrow_pointer` and nothing else sets a pointer for such a drag over the
 /// canvas. `drag` is what the rulers reported for the pass, `view` the canvas's view.
@@ -337,7 +383,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let page = DocRect::new(0.0, 0.0, w, h);
 
     let show = app.document_show(Some(doc.id));
-    if show.grid {
+    if app.grid_visible(Some(doc.id)) {
         let preview = crate::prefs_ui::overlay_preview(app);
         let grid = preview.as_ref().unwrap_or(g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);

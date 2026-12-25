@@ -53,7 +53,7 @@ fn document(blend: BlendMode, selected: &str) -> (Box<PhotocraftApp>, [LayerId; 
 }
 
 /// Edit › Free Transform, with its preview ready.
-fn open_box(app: &mut PhotocraftApp) {
+pub(super) fn open_box(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     crate::menus::invoke(app, &ctx, "edit.freeTransform", json!({})).unwrap();
     super::finish_preview(app, &ctx, true);
@@ -61,28 +61,28 @@ fn open_box(app: &mut PhotocraftApp) {
 }
 
 /// Moves the box by (`dx`, `dy`), as a drag of it or the options bar's X and Y do.
-fn move_box(app: &mut PhotocraftApp, dx: f64, dy: f64) {
+pub(super) fn move_box(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(Vec2::new(dx, dy)));
 }
 
 /// Premultiplied `c` drawn over premultiplied `under`.
-fn over(c: [f32; 4], under: [f32; 4]) -> [f32; 4] {
+pub(super) fn over(c: [f32; 4], under: [f32; 4]) -> [f32; 4] {
     [0, 1, 2, 3].map(|i| c[i] + under[i] * (1.0 - c[3]))
 }
 
 /// `c` as premultiplied floats.
-fn premultiplied(c: egui::Color32) -> [f32; 4] {
+pub(super) fn premultiplied(c: egui::Color32) -> [f32; 4] {
     c.to_array().map(|v| f32::from(v) / 255.0)
 }
 
 /// The document's straight `[r, g, b, a]` at `(x, y)`, premultiplied.
-fn rendered(doc: &Document, x: i32, y: i32) -> [f32; 4] {
+pub(super) fn rendered(doc: &Document, x: i32, y: i32) -> [f32; 4] {
     let p = photocraft_compose::render(doc, Rect::new(x, y, x + 1, y + 1)).px[0];
     [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
 }
 
 /// `c` (premultiplied) as straight 8-bit RGBA.
-fn straight(c: [f32; 4]) -> [u8; 4] {
+pub(super) fn straight(c: [f32; 4]) -> [u8; 4] {
     let a = c[3].clamp(0.0, 1.0);
     let channel = |v: f32| if a > 0.0 { ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8 } else { 0 };
     [channel(c[0]), channel(c[1]), channel(c[2]), (a * 255.0).round() as u8]
@@ -96,7 +96,7 @@ fn preview_at(app: &PhotocraftApp, zoom: f32, x: i32, y: i32) -> [u8; 4] {
 }
 
 /// [`preview_at`] for each of `points`, from one composite.
-fn preview_points(app: &PhotocraftApp, zoom: f32, points: &[(i32, i32)]) -> Vec<[u8; 4]> {
+pub(super) fn preview_points(app: &PhotocraftApp, zoom: f32, points: &[(i32, i32)]) -> Vec<[u8; 4]> {
     let composite = styled_composite(app, zoom);
     points.iter().map(|&(x, y)| painted(app, composite.as_ref(), x, y)).collect()
 }
@@ -135,7 +135,7 @@ fn painted(app: &PhotocraftApp, composite: Option<&(egui::ColorImage, craft::ima
 }
 
 /// The document's straight 8-bit RGBA at `(x, y)`.
-fn document_at(app: &PhotocraftApp, x: i32, y: i32) -> [u8; 4] {
+pub(super) fn document_at(app: &PhotocraftApp, x: i32, y: i32) -> [u8; 4] {
     straight(rendered(&app.session.active().unwrap().doc, x, y))
 }
 

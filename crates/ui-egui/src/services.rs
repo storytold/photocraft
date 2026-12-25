@@ -569,7 +569,7 @@ pub type OsEventsFn = Box<dyn FnMut() -> Vec<OsEvent>>;
 pub type CursorPosFn = Box<dyn FnMut(&egui::Context) -> Option<egui::Pos2>>;
 
 /// Whether Caps Lock is toggled on, read from the OS. `None` where the platform cannot
-/// report it (native Wayland): the cursor then follows the cursor preference (#1758).
+/// report it (the web): the cursor then follows the cursor preference (#1758).
 pub type CapsLockFn = Box<dyn FnMut() -> bool>;
 
 /// Keeps an undecorated window's OS frame from offsetting its content and pointer (#2246).
@@ -633,6 +633,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// Publish a file as the entry of its name in its folder on the desktop: a link at the path is replaced, never
+    /// written through (the files an export generates into a chosen folder).
+    pub write_entry: Option<WriteFn>,
     /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
     /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,
@@ -697,6 +700,9 @@ pub struct Services {
     /// (Tab, Alt; see `zoom_field`). No platform sets it yet, so the alert falls back to
     /// [`Self::beep`].
     pub alert: Option<fn()>,
+    /// Plays pulses on a haptic mouse (desktop; see [`crate::haptics`]). `None` in the web build
+    /// and in tests.
+    pub haptics: Option<craft_haptics::Haptics>,
     /// Files delivered asynchronously (web drag-and-drop): drained every frame and opened as
     /// documents.
     pub inbox: Option<Inbox>,
@@ -720,7 +726,8 @@ pub struct Services {
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
     /// Whether the OS clipboard holds pasteable text right now. Menu enablement uses this to tell
-    /// text from image content (#18253); `None` when the host can't probe.
+    /// text from image content (#18253); `None` when the host can't probe: type-edit Paste then follows what the app
+    /// copied last and whether the window was away since (#18977).
     pub clipboard_has_text: Option<ClipboardHasFn>,
     /// Whether the OS clipboard holds content the image getter pastes although it also holds text (copied image
     /// files, SVG source): a `true` keeps image Paste enabled beside text. `false` or `None`: enablement falls back
@@ -764,7 +771,7 @@ pub struct Services {
     /// file drops carry none, and the window gets no pointer events during an OS drag (see
     /// `file_open::DropTarget`).
     pub cursor_pos: Option<CursorPosFn>,
-    /// Caps Lock toggled on (desktop; `None` on Wayland and the web). Read once per frame, so
+    /// Caps Lock toggled on (desktop; `None` on the web). Read once per frame, so
     /// the canvas can show the precise crosshair for painting tools, whatever the preference.
     pub caps_lock: Option<CapsLockFn>,
     /// Keeps the undecorated window borderless, so the content and the pointer stay aligned

@@ -165,6 +165,7 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
         if crate::eraser_ui::block_mode(app, Tool::Eraser) {
             p["block"] = json!(true);
             p["zoom"] = json!(app.point_zoom());
+            p["displayScale"] = json!(app.canvas_ppp());
         }
     }
     p
@@ -293,10 +294,23 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
 /// Burn stroke whose brush has Airbrush build-up on carries each point's time as well, in the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
-/// preview is fed the same times, so its pixels and the command's agree.
+/// preview is fed the same times, so its pixels and the command's agree. A Color Replacement stroke
+/// carries the pen's tilt, or with Use Tablet Pressure off that it has no pen data (Brush Pose fills
+/// it in), which its preview and its command both read (#16714).
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
     if (matches!(tool, Tool::Dodge | Tool::Burn) && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
         json!(app.stylus.stroke_points(points))
+    } else if tool == Tool::ColorReplacement {
+        let tilted = |(i, p): (usize, &[f64; 3])| {
+            let sp = app.stylus.stroke_point(i, p);
+            match (sp.pressure_present, sp.tilt_x == 0.0 && sp.tilt_y == 0.0) {
+                (true, true) => json!(p),
+                (true, false) => json!([p[0], p[1], p[2], sp.tilt_x, sp.tilt_y]),
+                // No rotation or time, a full wheel, and the marker for missing pen data.
+                (false, _) => json!([p[0], p[1], p[2], sp.tilt_x, sp.tilt_y, 0.0, 0.0, 1.0, 0.0]),
+            }
+        };
+        points.iter().enumerate().map(tilted).collect()
     } else {
         json!(points)
     }
@@ -333,7 +347,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 );
                 return true;
             }
-            ("paint.spotHealing", json!({"type": o.spot_type, "sampleAllLayers": o.sample_all.spot_healing}))
+            ("paint.spotHealing", json!({"type": o.spot_type, "mode": o.spot_mode, "sampleAllLayers": o.sample_all.spot_healing}))
         }
         Tool::Remove => {
             // The bar's Subtract from brushed area, or Alt held during the drag (#12543), takes the
@@ -412,12 +426,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             // ("Move Selection"), leaving the bar New; a stroke outside replaces the selection
             // below. A drag that starts inside and ends outside was not measured and keeps
             // today's Add stroke.
-            let inside = !xy.is_empty()
-                && o.quick_selection_mode == crate::state::QuickSelectionMode::New
-                && !mods.shift
-                && !mods.alt
-                && selected
-                && patch_drags_selection(app, xy[0], mods);
+            let inside = !xy.is_empty() && quick_selection_moves_outline(app, xy[0], mods);
             if inside {
                 let (start, end) = (xy[0], xy[xy.len() - 1]);
                 // A click never leaves the press point; a drag that comes back to it moves by zero.
@@ -946,6 +955,15 @@ pub fn patch_drags_selection(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> b
     }
     let Some(sel) = app.session.active().and_then(|st| st.doc.selection.as_ref()) else { return false };
     sel.sample_channel(at[0].floor() as i32, at[1].floor() as i32, 0) > 0.0
+}
+
+/// Whether a Quick Selection press at `at` takes the selection's outline instead of painting: mode
+/// New, inside the selection, without ⇧ or ⌥ (#12925). The release and the pointer both ask it, so
+/// the pointer shows what the press does (#28278). Color modes the tool refuses move nothing.
+pub(crate) fn quick_selection_moves_outline(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    app.ui.tool_options.quick_selection_mode == crate::state::QuickSelectionMode::New
+        && app.session.active().is_some_and(|st| photocraft_engine::smartselect_cmds::quick_mode_refusal(st.doc.mode).is_none())
+        && patch_drags_selection(app, at, mods)
 }
 
 /// The Patch or Content-Aware Move press.

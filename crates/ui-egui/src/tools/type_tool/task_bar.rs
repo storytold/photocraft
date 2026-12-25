@@ -7,8 +7,9 @@
 //! 3. font size field, held to the engine's type size range (an entry outside it is clamped, with the range alert);
 //! 4. text colour swatch, disabled while type mask text is edited;
 //! 5. Left / Center / Right alignment toggles, the active one shown on;
-//! 6. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
-//! 7. the ⋯ menu (the widget's: Hide bar, Pin bar position, Reset bar position, then More Properties).
+//! 6. Dynamic Text toggle, on while the layer is Dynamic Text ([`super::dynamic_text`]);
+//! 7. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
+//! 8. the ⋯ menu: More Properties, then the widget's Hide bar, Reset bar position and Pin bar position.
 //!
 //! Shown when Window → Contextual Task Bar is on, there is an active document and no dialog is open, and either
 //! - a text-edit session is live and a Type-family tool is active: the bar is for the edited layer; or
@@ -19,7 +20,6 @@ use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{EditEvent, IconId};
 use craft::font_manager::picker::FontPicker;
-use craft::keymap::CommandRef;
 use craft::text::ui::character::{CharacterChange, CharacterWords};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
@@ -29,7 +29,6 @@ use craft::ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, S
 use craft::ui::display::Divider;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
-use craft::ui::menu::PanelRow;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::MixedMark;
 use craft::ui::runtime::env::{Env, Label};
@@ -128,7 +127,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let mut place = app.ui.panels.task_bar;
     let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place))
         .side(Side::Below, Align::Start)
-        .more_rows(vec![PanelRow::Command(CommandRef::with_params("window.panel.properties", json!({"show": true})))])
+        .leading_more_action(label(tl!("More Properties")))
         .show(ui, area, |ui, cx| {
             contents(app, ui, cx, layer);
         });
@@ -139,6 +138,13 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     }
     let r = output.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    // More Properties brings the panel forward and never toggles it off, so its command carries `show`.
+    let ctx = ui.ctx().clone();
+    if output.output.leading_action
+        && let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.properties", json!({"show": true}))
+    {
+        crate::notices::error(app, e);
+    }
     true
 }
 
@@ -256,7 +262,8 @@ fn preserve_mixed_sizes(app: &mut PhotocraftApp, layer: u64, target: egui::Id, e
     }
 }
 
-/// The bar's contents for type layer `layer`: font family, size, colour, three alignments, More text options, ⋯ menu.
+/// The bar's contents for type layer `layer`: font family, size, colour, three alignments, Dynamic Text, More text
+/// options, ⋯ menu.
 fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, layer: u64) {
     use super::defaults::{apply, shown_scale};
     use super::fonts::{selected_style, styles};
@@ -293,20 +300,27 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     super::values::follow_family(app, crate::type_font_preview::PreviewOwner::TaskBar, pick.preview, pick.rested.as_deref());
     if let Some(picked) = pick.picked {
         fam = picked;
-        app.ui.tool_options.type_font = fam.clone();
         let st = styles(&fam);
         // A style row picked in an expanded family names its style; a family row keeps the current style if it has it.
-        if let Some(picked_style) = pick.picked_style.filter(|s| st.contains(s)) {
+        let named_style = if let Some(picked_style) = pick.picked_style.filter(|s| st.contains(s)) {
             style = picked_style;
-            app.ui.tool_options.type_style = style.clone();
-            apply(app, json!({"font": fam, "fontStyle": style}), None);
+            true
         } else if !st.contains(&style) {
             style = st.first().cloned().unwrap_or_else(|| "Regular".into());
-            app.ui.tool_options.type_style = style.clone();
-            apply(app, json!({"font": fam, "fontStyle": style}), None);
+            true
         } else {
-            apply(app, json!({"font": fam}), None);
+            false
+        };
+        let props = if named_style { json!({"font": fam, "fontStyle": style}) } else { json!({"font": fam}) };
+        // The saved width and slant are compared with the family held before this pick.
+        if let Some(chosen) = props.as_object() {
+            super::defaults::drop_replaced_shape_defaults(app, chosen);
         }
+        app.ui.tool_options.type_font = fam.clone();
+        if named_style {
+            app.ui.tool_options.type_style = style.clone();
+        }
+        apply(app, props, None);
     }
 
     // 2. Keep typed sizes in the field until commit (#22348), but preview the whole drag.
@@ -375,7 +389,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
 
     Divider::vertical().show(ui);
 
-    // 5. More text options
+    // 5. Dynamic Text
+    super::dynamic_text::toggle(app, ui);
+
+    Divider::vertical().show(ui);
+
+    // 6. More text options
     let current = styles_at(app).map(|(c, _)| c);
     let values = MoreValues {
         leading: current.as_ref().and_then(|c| c.leading_pt).map(|l| f64::from(l * scale * unit)),
@@ -398,7 +417,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         }
     }
 
-    // 6. ⋯ menu
+    // 7. ⋯ menu
     cx.more_menu(ui);
 
     if let Some(alert) = alert {

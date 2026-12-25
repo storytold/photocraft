@@ -23,6 +23,34 @@ use crate::PhotocraftApp;
 use crate::shortcuts::parse;
 use crate::state::Tool;
 
+#[test]
+fn a_permanent_eyedropper_letter_choice_owns_the_tool_over_the_color_picker() {
+    for plain in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+        let name = "Picker shortcut Brush";
+        app.run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+        app.ui.tool = Tool::Brush;
+        app.ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+        let dialog = crate::color_picker_ui::open(&mut app, "foreground");
+        crate::dialogs::canvas_input::arm_dropper(&mut app, dialog, "sample".into());
+        assert_eq!(app.ui.tool, Tool::Eyedropper);
+        app.ui.group_tools.push(Tool::Eyedropper);
+        let step = if plain {
+            super::PickStep::Last
+        } else {
+            app.ui.tool = Tool::Count;
+            super::PickStep::Next
+        };
+        super::pick_tool(&mut app, Tool::Eyedropper.key(), step, plain, 0.0);
+        assert_eq!(app.ui.tool, Tool::Eyedropper);
+        assert!(app.ui.spring.is_none());
+        assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"), "plain={plain}");
+        crate::dialogs::canvas_input::disarm_dropper(&mut app);
+        assert_eq!(app.ui.tool, Tool::Eyedropper, "the explicit choice stands after the picker closes");
+    }
+}
+
 /// Background, a filled pixel layer "paint" (active, with a selection), a type layer and a group
 /// holding a layer: what a real layout PSD looks like.
 fn realistic() -> photocraft_engine::Session {
@@ -492,11 +520,13 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
     set_dry_run(&h.ctx, true);
     put_focus(&mut h, place);
     let typing = WindowHost::of(&h.ctx).typing();
-    let items = crate::menus::menu_rows(h.state());
     for (id, sc, live) in displayed(h.state()) {
         if !live {
             continue;
         }
+        // Read again for each press: an earlier one may have changed an entry's state, as Hide Layers does for Merge
+        // Down (#27146).
+        let items = crate::menus::menu_rows(h.state());
         let chord = Chord::parse(&sc).unwrap_or_else(|_| panic!("{id}: unparsable {sc}"));
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
@@ -1228,14 +1258,62 @@ fn ctrl_plus_zooms_the_canvas_not_the_interface() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Minus);
     h.run_steps(2);
     assert!((zoom(&h) - z1).abs() < 1e-4);
-    // ⌘1 is 100%, ⌘0 fits on screen again.
+    // ⌘1 is 100%; ⌘0 fits on screen as the menu does, enlarging this small document past the 100% it opened at.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.fitOnScreen", json!({})).unwrap();
+    h.run_steps(3);
+    let fitted = zoom(&h);
+    assert!(fitted > z0, "Fit on Screen enlarges a small document ({z0} -> {fitted})");
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
     h.run_steps(2);
     assert_eq!(zoom(&h), 1.0);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
     h.run_steps(3);
-    assert!((zoom(&h) - z0).abs() < 1e-3, "⌘0 fits on screen: {} vs {z0}", zoom(&h));
+    assert!((zoom(&h) - fitted).abs() < 1e-3, "⌘0 fits on screen: {} vs {fitted}", zoom(&h));
     assert_eq!(h.ctx.zoom_factor(), 1.0, "the interface must never scale");
+}
+
+/// #27773: the shortcut goes to the canvas past the menus, and shows the open transform's box as the menu row does.
+#[test]
+fn fit_shortcut_shows_every_handle_of_an_open_free_transform() {
+    let mut h = harness();
+    for (id, params) in [
+        ("prefs.set", json!({"path": "general.animatedZoom", "value": false})),
+        ("file.new", json!({"width": 2400, "height": 1500})),
+        ("layer.new.layer", json!({})),
+        ("edit.fill", json!({"contents": "color", "color": "#28a046"})),
+        ("image.canvasSize", json!({"width": 800, "height": 500, "anchor": "topLeft"})),
+    ] {
+        h.state_mut().run(id, params).unwrap();
+    }
+    h.state_mut().ui.tool_options.move_show_transform = false;
+    h.run_steps(4);
+    press(&mut h, "Cmd+0");
+    let canvas_alone = zoom(&h);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    press(&mut h, "Cmd+0");
+    assert!(zoom(&h) < canvas_alone, "the shortcut zooms out to the box: {} vs {canvas_alone}", zoom(&h));
+    let view = crate::canvas::testing::view(h.state()).expect("the canvas shows the document");
+    let quad = h.state().ui.transform.as_ref().expect("the box stays open").quad_array();
+    let on_screen = |[x, y]: [f64; 2]| view.rect.contains(view.to_screen(craft::behavior::kurbo::Point::new(x, y)));
+    assert!(quad.into_iter().all(on_screen), "every corner of the box is on screen: {quad:?} in {:?}", view.rect);
+}
+
+/// #27039: a fit the app placed (a committed crop's) and Ctrl+0 in one pass: the user's fit still enlarges.
+#[test]
+fn fit_shortcut_in_the_pass_of_a_placed_fit_still_enlarges() {
+    let mut h = harness();
+    h.state_mut().run("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
+    press(&mut h, "Cmd+0");
+    let fitted = zoom(&h);
+    assert!(fitted > 1.0, "a small document: {fitted}");
+    press(&mut h, "Cmd+1");
+    let active = h.state().session.active_index().unwrap();
+    h.state_mut().ui.views[active].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+    press(&mut h, "Cmd+0");
+    assert!((zoom(&h) - fitted).abs() < 1e-3, "{} instead of {fitted}", zoom(&h));
 }
 
 #[test]
@@ -1381,6 +1459,10 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
         let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
         for ((key, want), log) in keys.iter().zip(&fired) {
+            // A Mac keeps ⌘` for itself (`legacy_channel_keys_mac_tests`).
+            if cfg!(target_os = "macos") && *key == "Cmd+`" {
+                continue;
+            }
             assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
         }
     }

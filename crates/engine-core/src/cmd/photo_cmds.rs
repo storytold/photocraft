@@ -213,6 +213,8 @@ impl SourceLoad {
     fn import_options(&self, s: &Session, name: &str, bytes: &[u8], available: usize, cmd: &str) -> Result<photocraft_io::ImportOptions> {
         use photocraft_io::ImportPreflight;
         let mut opts = crate::jobs::import_options(s.prefs());
+        // Photomerge loads its files upright, as Merge to HDR Pro does without a budget (#25913).
+        opts.ignore_rotation = false;
         if available == 0 {
             return Err(crate::allocation::error(
                 cmd,
@@ -1816,7 +1818,7 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
     true
 }
 
-/// Validate the selected layer, then open cropped scan photos without editing the source document.
+/// Validate the selected layer, then open cropped scan photos. The source document only loses its selection.
 fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     crop_ready(s)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -1854,6 +1856,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         return Err(EngineError::Other("no photos found on a uniform background".into()));
     }
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for (k, f) in found.iter().enumerate() {
         let (pw, ph) = (f.width.round().max(1.0) as u32, f.height.round().max(1.0) as u32);
         let corners = f.corners();
@@ -1878,6 +1881,17 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         bg.locks.transparency = true;
         bg.locks.position = true;
         nd.layers.push(bg);
+        copies.push((nd, pw, ph, f));
+    }
+    // The run uses up the selection (#29955). Every copy is ready, so a failure above kept it, and the scan is still
+    // the active document until the first copy is added.
+    if doc.selection.is_some() && !copies.is_empty() {
+        s.edit("Crop and Straighten Photos", |doc, _| {
+            doc.selection = None;
+            Ok(())
+        })?;
+    }
+    for (nd, pw, ph, f) in copies {
         let idx = s.add_document(nd, None);
         out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
     }
@@ -1940,6 +1954,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod crop_straighten_selection_tests;
+#[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
 mod merge_hdr_curve_tests;
@@ -1954,6 +1970,9 @@ mod tests;
 
 #[cfg(test)]
 mod photomerge_name_tests;
+
+#[cfg(test)]
+mod merge_orientation_tests;
 
 #[cfg(test)]
 mod photomerge_unaligned_tests;

@@ -386,8 +386,7 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     app.run("file.new", json!({"width": 4097, "height": 90, "background": "transparent"})).unwrap();
     // Smoothing off: the default 10 % lag (measured, #11888) on wall-clock times would leave the
     // preview's tail anywhere short of the release, so the comparison below couldn't hold.
-    let tilt =
-        json!({"size": 30, "hardness": 1.0, "spacing": 0.05, "smoothing": {"amount": 0.0}, "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}}});
+    let tilt = json!({"size": 30, "hardness": 1.0, "spacing": 0.05, "smoothing": {"amount": 0.0}, "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}, "tiltScale": 2.0}});
     app.run("tools.setBrush", json!({ "brush": tilt })).unwrap();
     app.ui.tool = Tool::Brush;
     let mut seen = composite_revision(&mut app, &ctx, 0, None);
@@ -404,9 +403,66 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     assert!(redrawn_since(&mut app, &ctx, seen).is_some(), "the commit redraws only the stroke");
     let doc = app.session.documents()[0].doc.clone();
     let (a, b) = (doc.layers[0].surface().unwrap(), shown.layers[0].surface().unwrap());
-    // 60° tilt shrinks the dab well below 30 px: the preview shows that size, as committed.
-    assert!(a.rgba(500, 45)[3] > 0.5 && a.rgba(500, 45 + 12)[3] == 0.0);
+    // A 60° tilt stretches the 30 px dab to 70 px in height: the preview shows all of it, as committed.
+    assert!(a.rgba(500, 45 - 30)[3] > 0.5 && a.rgba(500, 45 + 30)[3] > 0.5 && a.rgba(500, 45 + 38)[3] == 0.0);
     assert!((0..90).all(|y| (0..700).all(|x| a.rgba(x, y) == b.rgba(x, y))), "commit matches the preview");
+}
+
+/// Color Replacement's release renders the stroke again: with a leaning pen, or with Use Tablet
+/// Pressure off and the tilt from Brush Pose, it must recolour the stretched dabs the drag showed (#16714).
+#[test]
+fn color_replacement_commits_the_tilt_its_preview_shows() {
+    for tablet in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 160, "height": 90, "background": "#dc1e1e"})).unwrap();
+        app.run("prefs.set", json!({"path": "tools.useTabletPressure", "value": tablet})).unwrap();
+        app.ui.tool = Tool::ColorReplacement;
+        // The tool loads its own brush first, so the tip below is not replaced at the press.
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        let tip = json!({"size": 20, "hardness": 1.0, "smoothing": {"amount": 0.0}, "pose": {"enabled": !tablet, "tiltX": 60.0},
+            "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}, "tiltScale": 2.0}});
+        app.run("tools.setBrush", json!({ "brush": tip })).unwrap();
+        app.session.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+        let red = app.session.documents()[0].doc.clone();
+        let leaning = crate::stylus::PenSample { rotation_available: None, pressure: 1.0, tilt_x: 60.0, tilt_y: 0.0, rotation: 0.0, eraser: false };
+        app.stylus.feed.set(Some(leaning));
+        tool_event(&mut app, ToolEvent::Down { x: 40.0, y: 45.0, pressure: 1.0 }, M);
+        for x in [60.0, 90.0, 120.0] {
+            tool_event(&mut app, ToolEvent::Move { x, y: 45.0, pressure: 1.0 }, M);
+        }
+        let shown = display_doc(&mut app, 0).0;
+        tool_event(&mut app, ToolEvent::Up { x: 120.0, y: 45.0 }, M);
+        let done = app.session.documents()[0].doc.clone();
+        let px = |d: &Document, x, y| d.layers[0].surface().unwrap().rgba(x, y);
+        // Outside the 20 px tip, inside the stretched one, at the press and along the drag.
+        for x in [40, 80] {
+            assert_ne!(px(&done, x, 45 + 18), px(&red, x, 45 + 18), "tablet {tablet}: stretched at {x}");
+        }
+        assert!((0..90).all(|y| (0..160).all(|x| px(&done, x, y) == px(&shown, x, y))), "tablet {tablet}: commit matches the preview");
+    }
+}
+
+/// A stroke its live preview refuses as too large says why while it is drawn, at a later point of the
+/// drag or at the press, not only at the release.
+#[test]
+fn a_stroke_refused_while_drawn_says_why_before_the_release() {
+    // A Dodge drag grows too long; one Smudge dab and the pickup around it don't fit at the press.
+    for (tool, size, far) in [(Tool::Dodge, 500, Some(12000.0)), (Tool::Smudge, 5000, None)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+        app.ui.tool = tool;
+        // The tool loads its own brush first, so the size below is not replaced at the press.
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": size, "smoothing": {"amount": 0.0}}})).unwrap();
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, M);
+        if let Some(far) = far {
+            assert!(app.live_stroke.is_some() && !app.ui.status_error, "{tool:?}: {}", app.ui.status);
+            tool_event(&mut app, ToolEvent::Move { x: far, y: far, pressure: 1.0 }, M);
+        }
+        assert!(app.live_stroke.is_none(), "{tool:?}: no preview");
+        assert!(app.ui.status_error && app.ui.status.contains("stroke too large"), "{tool:?}: {}", app.ui.status);
+        tool_event(&mut app, ToolEvent::Up { x: far.unwrap_or(20.0), y: far.unwrap_or(20.0) }, M);
+    }
 }
 
 /// Brush drag along y = 40 with one canvas frame per pointer move; returns the document the
@@ -514,7 +570,9 @@ fn painting_a_group_is_refused_at_the_press_with_a_message() {
             Tool::CloneStamp => "Could not use the clone stamp tool because the source is a group.".to_string(),
             // The Red Eye tool's measured alert (#12574).
             Tool::RedEye => "Could not use the red eye removal tool because the pixels in a group cannot be edited without merging the group.".to_string(),
-            _ => format!("Could not use the {} because the target layer is a group.", tool.label()),
+            Tool::Pencil => "Could not use the pencil because the pixels in a group cannot be edited without merging the group.".to_string(),
+            // The Eraser.
+            _ => "Could not use the eraser because the pixels in a group cannot be edited without merging the group.".to_string(),
         };
         assert_eq!(errors(&app)[seen..], [want], "{tool:?}");
         assert!(!testing::in_gesture(&app) && app.live_stroke.is_none(), "{tool:?} starts no stroke");

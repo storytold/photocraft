@@ -15,9 +15,13 @@ use crate::{EngineError, Result, Session};
 mod modify_window;
 
 #[cfg(test)]
+mod color_range_bitmap_tests;
+#[cfg(test)]
 mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
+#[cfg(test)]
+mod expand_history_name_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
 #[cfg(test)]
@@ -26,6 +30,9 @@ mod wand_group_target_tests;
 mod wand_sample_size_tests;
 #[cfg(test)]
 mod wand_seed_outside_tests;
+
+#[cfg(test)]
+mod color_range_fuzziness_limit_tests;
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
@@ -286,6 +293,15 @@ fn group_target(s: &Session) -> bool {
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let size = wand_sample_size(p)?;
+    // A new selection from a point beside the document selects nothing and records "Deselect", also when nothing was
+    // selected before (#12572).
+    if mode(p) == SelectionMode::Replace && s.active().is_some_and(|st| !st.doc.bounds().contains(x, y)) {
+        s.edit("Deselect", |doc, _| {
+            doc.selection = None;
+            Ok(())
+        })?;
+        return Ok(json!({ "selected": false }));
+    }
     let all_layers = b(p, "sampleAllLayers", false);
     // What the Tolerance is measured on: a mask or alpha plane shown as the picture, else the
     // document's own channels where the reference measures them there (#11785), else the 8-bit
@@ -347,13 +363,16 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "selected": selected }))
 }
 
-fn parse_color(p: &Value) -> [f32; 3] {
+/// `linear`: the document holds linear light, so a hex colour, which is tone-encoded, is decoded to match its pixels
+/// (#26965). An array is taken as stored.
+fn parse_color(p: &Value, linear: bool) -> [f32; 3] {
     match p.get("color") {
         Some(Value::Array(a)) if a.len() >= 3 => [0, 1, 2].map(|i| a[i].as_f64().unwrap_or(0.0) as f32),
         Some(Value::String(h)) => {
             let h = h.trim_start_matches('#');
             let c = |i: usize| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).map_or(0.0, |v| f32::from(v) / 255.0);
-            [c(0), c(2), c(4)]
+            let encoded = [c(0), c(2), c(4)];
+            if linear { encoded.map(photocraft_color::convert::srgb_to_linear) } else { encoded }
         }
         _ => [0.0; 3],
     }
@@ -451,7 +470,8 @@ impl ColorRangeSamples {
 
     fn with_samples(s: &Session, p: &Value, area: Rect, plus: &[sel::RangeSample], minus: &[sel::RangeSample]) -> Result<Self> {
         let bad = |msg: String| EngineError::BadParams { cmd: "select.colorRange".into(), msg };
-        let fuzz = |d: f32| f(p, "fuzziness", d).max(0.0);
+        // The dialog's range (#26966).
+        let fuzz = |d: f32| f(p, "fuzziness", d).clamp(0.0, 200.0);
         // The order the eyedropper clicks came in ("+" a point, "-" a subtracted point):
         // Photoshop applies them one after another. Without it, all additions come first.
         let order: Vec<bool> = match p.get("order") {
@@ -472,13 +492,18 @@ impl ColorRangeSamples {
                 order
             }
         };
+        // As Image > Mode > 32 Bits/Channel tags it. Other profiles and untagged documents were not measured.
+        let linear = s.active().is_some_and(|d| {
+            d.doc.depth == photocraft_doc::SampleType::F32
+                && crate::color_cmds::embedded_profile(&d.doc).is_some_and(|p| p.same_colors(craft_cms::Builtin::LinearSrgb.profile()))
+        });
         let mut fixed: Vec<[f32; 3]> = Vec::new();
         if let Some(cs) = p.get("colors") {
             let cs = cs.as_array().ok_or_else(|| bad("`colors` must be a list of colours".into()))?;
-            fixed.extend(cs.iter().map(|c| parse_color(&json!({ "color": c }))));
+            fixed.extend(cs.iter().map(|c| parse_color(&json!({ "color": c }), linear)));
         }
         if p.get("color").is_some() {
-            fixed.push(parse_color(p));
+            fixed.push(parse_color(p, linear));
         }
         // Localized Color Clusters: Range is a percentage of the canvas's longer side.
         let plus_at: Vec<(f32, f32)> = plus.iter().filter_map(|x| x.at).collect();
@@ -552,6 +577,15 @@ fn color_range_area(doc: &Document, m: SelectionMode) -> Rect {
     selection.content_bounds().intersect(&canvas)
 }
 
+/// Color Range works in every colour mode but Bitmap (#26952).
+fn has_color_range_mode(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(photocraft_doc::ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        _ => Ok(()),
+    }
+}
+
 fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "select.colorRange";
     let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
@@ -593,7 +627,7 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "highlights" | "midtones" | "shadows" => {
             // Range in levels (Highlights / Shadows: one value, Midtones: [low, high]); Fuzziness
-            // is a percentage of the tonal scale.
+            // is a percentage of the room beside each limit (#26931).
             let level = |v: &Value| v.as_f64().filter(|x| (0.0..=255.0).contains(x)).map(|x| x as f32);
             let r = p.get("tonalRange");
             let (lo, hi) = match (preset, r) {
@@ -612,7 +646,7 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
                     .ok_or_else(|| bad(format!("tonalRange: want [low, high] levels 0..255 (got {v})")))?,
             };
             let (area, px) = sample_pixels(s, b(p, "sampleAllLayers", true), Some(area))?;
-            (area, sel::tone_range(&px, lo, hi, fuzz(20.0).min(100.0) / 100.0 * 255.0))
+            (area, sel::tone_range(&px, lo, hi, fuzz(20.0).min(100.0)))
         }
         "outOfGamut" => {
             // Pixels the current proof setup (View › Proof Setup) can't reproduce, as the gamut
@@ -687,18 +721,19 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, at_bounds) };
     let out = match op {
         "expand" => sel::expand(&padded, pw, ph, r),
-        "contract" => sel::contract(&padded, pw, ph, r),
+        "contract" => sel::contract_octagon(&padded, pw, ph, r),
         "border" => sel::border(&padded, pw, ph, r),
         "smooth" => sel::smooth(&padded, pw, ph, r),
         _ => sel::feather(&padded, pw, ph, r),
     };
     let out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
     let label = match op {
-        "expand" => "Expand Selection",
+        "expand" => "Expand",
         "contract" => "Contract Selection",
         "border" => "Border Selection",
         "smooth" => "Smooth Selection",
-        _ => "Feather Selection",
+        // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
+        _ => "Feather",
     };
     set_selection(s, label, area, out, SelectionMode::Replace)
 }
@@ -1020,7 +1055,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step)"##,
             has_doc,
             magic_wand
         ),
@@ -1029,7 +1064,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Range…",
             ["Select"],
             r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
-            has_doc,
+            has_color_range_mode,
             color_range
         ),
         spec!("select.modify.border", "Border…", ["Select", "Modify"], r##"{"radius":1..200=1}"##, has_selection, |s, p| modify(s, p, "border")),
@@ -1074,8 +1109,13 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod color_range_32_bit_color_tests;
+#[cfg(test)]
 mod wand_rgb_channel_tests;
 
 #[cfg(test)]
 #[path = "polygon_lasso_off_canvas_selection_tests.rs"]
 mod polygon_lasso_off_canvas_selection_tests;
+
+#[cfg(test)]
+mod feather_history_name_tests;

@@ -16,14 +16,14 @@ use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 
-use super::cursor_policy::{alt_loads_mixer, alt_samples, click_tool_cursor, paint_cursor_blocked, sample_target};
+use super::cursor_policy::{alt_loads_mixer, alt_samples, blocked_paint_cursor, click_tool_cursor, paint_cursor_blocked, sample_target};
 use super::document_display::CanvasHost;
 
 use super::PhotocraftApp;
 use super::paint_mouse::{SecondaryUse, clears, secondary_takes, sync_tool_brush};
 use super::strokes::{
-    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip, stroke_params,
-    stroke_wants_time, strokes_live, tap_at_peak_pressure,
+    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip, snap_press_tip,
+    stroke_params, stroke_wants_time, strokes_live, tap_at_peak_pressure,
 };
 use super::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
@@ -99,6 +99,11 @@ impl PaintStroke {
         if self.tool == Tool::BackgroundEraser && self.line { self.points.get(1).map_or(self.start, |p| [p[0], p[1]]) } else { self.start }
     }
 
+    /// The tool whose ⇧ lock the stroke takes: Erase to History paints as the History Brush but locks as the Eraser (#28497).
+    fn constraint_tool(&self) -> Tool {
+        if self.tool == Tool::HistoryBrush && self.erase { Tool::Eraser } else { self.tool }
+    }
+
     /// Records the modifiers of a pointer of the gesture.
     pub(crate) fn track(&mut self, mods: Mods) {
         self.live = mods;
@@ -137,11 +142,14 @@ impl PaintState {
 pub(crate) struct PaintTool<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut PaintState,
+    /// The canvas this pass runs on: the blocked-cursor rule reads the pointer's place against the active document's size,
+    /// so only that document's canvas supplies it.
+    host: CanvasHost,
 }
 
 /// The paint family's tool for this pass.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut PaintState, _host: CanvasHost) -> FamilyTool<'a> {
-    Box::new(PaintTool { scope, state })
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut PaintState, host: CanvasHost) -> FamilyTool<'a> {
+    Box::new(PaintTool { scope, state, host })
 }
 
 /// The stroke being drawn, for readers outside the host's run (tests, `retouch_ui`, the clone
@@ -322,9 +330,9 @@ fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
             let params = json!({
                 "x": at[0].floor(),
                 "y": at[1].floor(),
-                "tolerance": o.tolerance,
-                "contiguous": o.contiguous,
-                "antiAlias": o.anti_alias,
+                "tolerance": o.bucket_tolerance,
+                "contiguous": o.bucket_contiguous,
+                "antiAlias": o.bucket_anti_alias,
                 "sampleAllLayers": o.sample_all.paint_bucket,
                 "opacity": o.fill_opacity,
                 "contents": contents,
@@ -447,19 +455,19 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
-    let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
     // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
     // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
-    let from = if mods.shift && connects {
-        super::strokes::previous_stroke_end(app, tool).map(|p| {
-            let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
-            [sx, sy, p[2]]
-        })
-    } else {
-        None
-    };
+    let previous = if mods.shift && connects { super::strokes::previous_stroke_end(app, tool) } else { None };
+    // An Eraser that erases to history paints with the session brush, not a stylus eraser's borrowed tip: it
+    // snaps with that size, though the tool is still the Eraser here.
+    let history = tool == Tool::Eraser && crate::eraser_ui::planned_drag_tool(app, tool, mods.alt, previous.is_some()) == Some(Tool::HistoryBrush);
+    let (x, y) = snap_press_tip(app, tool, history, at[0], at[1]);
+    let from = previous.map(|p| {
+        let (sx, sy) = snap_press_tip(app, tool, history, p[0], p[1]);
+        [sx, sy, p[2]]
+    });
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.
     let from = if tool == Tool::BackgroundEraser {
@@ -508,11 +516,12 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     if from.is_some() {
         app.stylus.record_point();
     }
+    crate::panels::region_versions::stroke_begins(app);
     app.live_stroke = if strokes_live(tool) { begin_live_stroke(app, &stroke) } else { None };
     if tool == Tool::MixerBrush && app.live_stroke.is_none() {
         use photocraft_engine::brush_cmds::mixer_live::LiveMixer;
         let p = stroke_params(app, &stroke, &app.stylus.stroke_points(&stroke.points));
-        // A tip above the preview size keeps the stroke: the release renders it. Otherwise the
+        // A tip too large to preview keeps the stroke: the release renders it. Otherwise the
         // first dab itself is invalid; do not queue an unexpected release edit.
         if !LiveMixer::defers_to_release(&app.session, &p).is_ok_and(|deferred| deferred) {
             if let Err(e) = LiveMixer::begin(&app.session, &p) {
@@ -532,7 +541,7 @@ impl CanvasTool for PaintTool<'_> {
     /// stroke whose document or revision moved on is dropped (its uncommitted paint belongs to the
     /// old picture).
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         let now_ms = cx.time * 1000.0;
         scope.with_app(|app| {
             crate::brush_cursor::sync_tip(app);
@@ -560,7 +569,7 @@ impl CanvasTool for PaintTool<'_> {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         scope.with_app(|app| {
             let at = if alt_samples(app.ui.tool, pointer.mods) { doc_point(cx, pointer.pos) } else { brush_doc_point(app, cx, pointer, app.ui.tool, false) };
             let Some(at) = at else { return ToolAction::Ignored };
@@ -569,7 +578,7 @@ impl CanvasTool for PaintTool<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         scope.with_app(|app| {
             if with_resize(app, |r, app| {
                 let active = r.active();
@@ -590,7 +599,7 @@ impl CanvasTool for PaintTool<'_> {
             let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
             let zoom = app.point_zoom();
             let start = stroke.constraint_start();
-            let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
+            let [x, y] = crate::stroke_constraint::constrain(stroke.constraint_tool(), &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
             stroke.pointer_at = Some([x, y]);
             // A connected Selection Brush click keeps its two points while the pointer stays within the
             // click slop (in document px), so a wobble of a screen pixel at low zoom is still a click.
@@ -624,7 +633,7 @@ impl CanvasTool for PaintTool<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         scope.with_app(|app| {
             if with_resize(app, |r, app| {
                 let active = r.active();
@@ -657,7 +666,7 @@ impl CanvasTool for PaintTool<'_> {
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
                 let start = stroke.constraint_start();
-                let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
+                let [x, y] = crate::stroke_constraint::constrain(stroke.constraint_tool(), &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
@@ -687,14 +696,14 @@ impl CanvasTool for PaintTool<'_> {
                 stroke.line = true;
                 stroke.background_mouse_line = line.mouse;
             }
-            super::strokes::finish(app, stroke);
+            crate::panels::region_versions::finish_stroke(app, stroke);
             app.trail = None;
             crate::selection_brush_preview::clear(app);
         });
     }
 
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
-        let Self { scope, state } = self;
+        let Self { scope, state, .. } = self;
         scope.with_app(|app| {
             // Escape ends a Selection Brush stroke where it is and keeps it: what was painted up to the
             // key is one step, and the rest of the drag paints nothing (#20341). Escape during a mouse Brush
@@ -722,7 +731,7 @@ impl CanvasTool for PaintTool<'_> {
                             app.stylus.record_point();
                         }
                     }
-                    super::strokes::finish(app, stroke);
+                    crate::panels::region_versions::finish_stroke(app, stroke);
                     app.trail = None;
                 }
                 stroke => {
@@ -793,7 +802,11 @@ impl CanvasTool for PaintTool<'_> {
                 && cx.mods.shift
                 && cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos)).is_some_and(|at| bucket_targets_pasteboard(app, at, cx.mods));
             if !sets_pasteboard && paint_cursor_blocked(app) {
-                return Cursor::System(CursorIcon::NotAllowed);
+                // Another document's canvas (an Arrange tile) has its own document coordinates: the active document's size
+                // says nothing about them, so it keeps the no-entry sign.
+                let at =
+                    (app.session.active_index() == Some(self.host.idx)).then(|| cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos))).flatten();
+                return Cursor::System(blocked_paint_cursor(app, at));
             }
             // The Background Eraser can't work in Indexed Color: a no-entry sign, and a press does nothing (#11912).
             if crate::eraser_ui::background_eraser_blocked(app, tool) {
@@ -803,8 +816,25 @@ impl CanvasTool for PaintTool<'_> {
             if let Some(cursor) = click_tool_cursor(tool, cx.precise()) {
                 return cursor;
             }
+            let mut stroke = self.state.stroke.as_ref().map(|stroke| stroke.modifiers);
+            // Quick Selection over the selection it would drag shows the marquees' move-selection cursor
+            // (#28278), kept while a drag that began there stays inside. Outside, its release adds, as with ⇧.
+            if tool == Tool::QuickSelection
+                && let Some(at) = cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos))
+            {
+                let latched = app.ui.shell.latched;
+                let held = Mods { alt: cx.mods.alt || latched.alt, shift: cx.mods.shift || latched.shift, ..cx.mods };
+                let (start, mods) = self.state.stroke.as_ref().map_or((at, held), |stroke| (stroke.start, stroke.modifiers));
+                let moves = |at| crate::retouch_ui::quick_selection_moves_outline(app, at, mods);
+                if moves(start) {
+                    if moves(at) {
+                        return super::tools::selection::move_selection_cursor(CursorIcon::Move.into());
+                    }
+                    stroke = Some(Mods { shift: true, ..mods });
+                }
+            }
             // This tool owns the paint state while the canvas host runs.
-            crate::brush_cursor::cursor(app, cx, self.state.stroke.is_some())
+            crate::brush_cursor::cursor(app, cx, stroke)
         })
     }
 

@@ -94,10 +94,8 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
             p[key] = value.clone();
         }
     }
-    // New text is in the interface language's language unless the tool or the saved default type styles set one
-    // (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
+    // New text is in the interface language's language unless the tool sets one (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
     if p.get("language").is_none()
-        && app.session.type_defaults.as_ref().is_none_or(|(c, _)| c.language.is_none())
         && let Some(tag) = super::values::locale_language(crate::i18n::current().code())
     {
         p["language"] = json!(tag);
@@ -184,7 +182,7 @@ fn finite_style_value(value: &serde_json::Value) -> bool {
 }
 
 pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
-    let (mut c, mut para) = app.session.type_defaults.clone().unwrap_or_default();
+    let (mut c, mut para) = <(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>::default();
     let mut p = default_style_params(app, &app.ui.tool_options);
     // The saved panels can appear on the very first frame. Style parsing resolves the named
     // font through shared(), which waits for the font scan; display the saved names meanwhile,
@@ -203,6 +201,22 @@ pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::Char
     (c, para)
 }
 
+/// A newly chosen family or style brings its own width and slant, as it does on a layer, so the
+/// `wdth` and `slnt` values kept for new type that it replaces go. They are compared with the
+/// family the tool options hold now: call this before `type_font` takes the chosen family, since
+/// the font pickers set it ahead of applying the choice. Before the font scan ends there are no
+/// axes to read, and the font controls are not shown.
+pub(super) fn drop_replaced_shape_defaults(app: &mut PhotocraftApp, props: &serde_json::Map<String, serde_json::Value>) {
+    if !(props.contains_key("font") || props.contains_key("fontStyle")) || photocraft_text::try_shared().is_none() {
+        return;
+    }
+    let o = &mut app.ui.tool_options;
+    let family = o.type_font.clone();
+    if let Some(axes) = o.type_style_defaults.get_mut("variations").and_then(serde_json::Value::as_object_mut) {
+        photocraft_engine::type_cmds::drop_replaced_shape_axes(&family, &serde_json::Value::Object(props.clone()), axes);
+    }
+}
+
 /// Change tool defaults without creating a document edit. The engine owns the style schema;
 /// keep its property names rather than maintaining another style parser in the shell.
 /// An explicit size also becomes the active document's choice for new horizontal type.
@@ -211,6 +225,7 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);
     }
+    drop_replaced_shape_defaults(app, props);
     let o = &mut app.ui.tool_options;
     for (key, value) in props {
         match key.as_str() {

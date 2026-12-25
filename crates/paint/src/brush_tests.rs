@@ -498,16 +498,18 @@ fn tilt_direction_and_rotation_drive_angle() {
     q.rotation = 30.0;
     let d = dabs_of(&mk(Control::Rotation), &[q, StrokePoint { x: 20.0, ..q }]);
     assert!((d[0].angle.to_degrees() - 30.0).abs() < 1e-3);
-    // Pen tilt on size: upright pen full size, flat pen minimum.
+    // Pen tilt on size does not shrink the dab: without Tilt Scale an upright pen, a leaning one,
+    // a flat one and a mouse all paint the full size, whatever the minimum (#16714).
     let b = BrushSettings {
         shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), ..Default::default() },
         size: 20.0,
         ..brush()
     };
-    let mut flat = StrokePoint::new(0.0, 0.0, 1.0);
-    flat.tilt_x = 90.0;
-    let d = dabs_of(&b, &[flat]);
-    assert!(d[0].radius <= 0.5 + 1e-6);
+    for tilt_x in [0.0, 45.0, 90.0] {
+        let d = dabs_of(&b, &[StrokePoint { tilt_x, ..StrokePoint::new(0.0, 0.0, 1.0) }])[0];
+        assert!((d.radius - 10.0).abs() < 1e-3 && d.height == 1.0, "tilt {tilt_x}: {} × {}", d.radius, d.height);
+    }
+    assert!((dabs_of(&b, &[StrokePoint::without_pressure(0.0, 0.0)])[0].radius - 10.0).abs() < 1e-3);
 }
 
 #[test]
@@ -876,8 +878,9 @@ fn wet_edges_shape_the_stroke_not_each_dab() {
     assert!(hi - lo < 0.02, "centre line is even: {lo}..{hi}");
     assert!(hi < 0.6, "wet interior is lighter: {hi}");
     for x in [80, 120, 160] {
-        let side = s.rgba(x, 50 + 16)[3];
-        assert!(side > hi + 0.15, "the side at x={x} is darker than the centre: {side} vs {hi}");
+        // The rim is where the tip's edge falls through half coverage, a pixel or two wide on a hard tip (#17439).
+        let side = (60..75).map(|y| s.rgba(x, y)[3]).fold(0.0, f32::max);
+        assert!(side > hi + 0.1, "the side at x={x} is darker than the centre: {side} vs {hi}");
     }
 }
 
@@ -893,7 +896,8 @@ fn wet_edges_and_noise() {
     // Rim is darker than the interior for a hard tip, gently as measured (#17316).
     let hb = BrushSettings { hardness: 1.0, ..b };
     let d = paint(&hb, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
-    assert!(d.rgba(50 + 18, 50)[3] > d.rgba(50, 50)[3] + 0.07);
+    let rim = (60..75).map(|x| d.rgba(x, 50)[3]).fold(0.0, f32::max);
+    assert!(rim > d.rgba(50, 50)[3] + 0.07, "{rim}");
     // Noise: soft coverage gets a light grain, not the old near-binary dither.
     let soft = BrushSettings { size: 40.0, hardness: 0.0, ..brush() };
     let a = paint(&soft, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
@@ -1487,6 +1491,52 @@ fn composite_live_shows_the_finished_stroke_after_every_chunk() {
 }
 
 #[test]
+fn composite_live_redraws_only_tiles_whose_coverage_changed() {
+    let fmt = PixelFormat::RGBA8;
+    let hard = BrushSettings { size: 300.0, hardness: 1.0, spacing: 0.05, ..brush() };
+    let mut fading = BrushSettings { opacity: 0.8, ..hard.clone() };
+    fading.transfer.enabled = true;
+    fading.transfer.opacity.control = Control::PenPressure;
+    let mut coloured = hard.clone();
+    coloured.color_dynamics.enabled = true;
+    coloured.color_dynamics.hue_jitter = 0.5;
+    let wet = BrushSettings { wet_edges: true, hardness: 0.5, ..hard.clone() };
+    // Back and forth with changing pressure: full tiles, and tiles a stronger dab still lifts. The
+    // pointer darts down at the end of every chunk, so the smoothing tail reaches where the stroke
+    // never paints and must be taken back.
+    let pts: Vec<StrokePoint> =
+        (0..24).map(|i| StrokePoint::new(260.0 + f64::from(i % 9) * 35.0, if i % 3 == 2 { 380.0 } else { 160.0 }, 0.3 + (i % 7) as f32 * 0.1)).collect();
+    let thin = BrushSettings { size: 40.0, ..hard.clone() };
+    for (name, base) in [("hard", &hard), ("thin", &thin), ("pressure opacity", &fading), ("colour per dab", &coloured), ("wet edges", &wet)] {
+        let b = BrushSettings { smoothing: Smoothing { amount: 0.9, catch_up_on_end: true, ..Default::default() }, ..base.clone() };
+        let pre = Surface::with_default(fmt, &[0.2, 0.5, 0.9, 1.0]);
+        let mut live = pre.clone();
+        let mut r = StrokeRenderer::new(&b, Some(fmt), 1.0);
+        let mut tail = Rect::EMPTY;
+        for (n, chunk) in pts.chunks(3).enumerate() {
+            r.push(chunk);
+            tail = r.composite_live(tail, &pre, &mut live, None, false).1;
+            let mut done = pre.clone();
+            render_stroke(&mut done, &b, &pts[..n * 3 + chunk.len()], None, false, 1.0);
+            let all = Rect::new(0, 0, 800, 600);
+            assert!(live.read_region(all) == done.read_region(all), "{name}: after chunk {n} the live preview differs from the finished stroke");
+        }
+    }
+    // The stroke moves on past a tile it has filled: a mark left there stays, the tile is not redrawn.
+    let b = BrushSettings { smoothing: Smoothing { enabled: false, ..Default::default() }, ..hard };
+    let pre = Surface::new(fmt);
+    let mut live = pre.clone();
+    let mut r = StrokeRenderer::new(&b, Some(fmt), 1.0);
+    r.push(&line(200.0, 400.0, 200.0));
+    r.composite_live(Rect::EMPTY, &pre, &mut live, None, false);
+    let mark = Rect::new(300, 200, 301, 201);
+    live.write_region(mark, &[1.0, 1.0, 1.0, 1.0]);
+    r.push(&line(400.0, 430.0, 200.0));
+    assert!(!r.composite_live(Rect::EMPTY, &pre, &mut live, None, false).0.is_empty());
+    assert_eq!(live.read_region(mark), [1.0, 1.0, 1.0, 1.0]);
+}
+
+#[test]
 fn live_union_of_passes_matches_merging_the_finished_passes_after_every_chunk() {
     // Symmetric painting previews the stroke and its mirrors with `composite_union_live`, which
     // redraws only changed tiles; after every chunk the target must be exactly what finishing
@@ -1588,41 +1638,131 @@ fn pen(x: f64, y: f64, tilt_x: f32, tilt_y: f32, rotation: f32) -> StrokePoint {
 }
 
 #[test]
-fn tilt_scale_squashes_the_tip_height_with_pen_tilt() {
-    // Size control on Pen Tilt with a 100 % minimum, so only Tilt Scale changes the shape.
+fn tilt_scale_stretches_the_tip_height_with_pen_tilt() {
     let mk = |scale: f32| BrushSettings {
         size: 40.0,
-        shape_dynamics: ShapeDynamics {
-            enabled: true,
-            size: Dynamic { control: Control::PenTilt, minimum: 1.0, ..Default::default() },
-            tilt_scale: scale,
-            ..Default::default()
-        },
+        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), tilt_scale: scale, ..Default::default() },
         ..brush()
     };
     let upright = [pen(50.0, 50.0, 0.0, 0.0, 0.0)];
     let tilted = [pen(50.0, 50.0, 45.0, 0.0, 0.0)];
     // 0 % (the default) and an upright pen leave the tip round.
-    let d = dabs_of(&mk(0.0), &tilted)[0];
-    assert_eq!(d.roundness, 1.0);
-    let d = dabs_of(&mk(2.0), &upright)[0];
-    assert_eq!(d.roundness, 1.0);
-    // 100 % at 45° tilt: height × (1 − 0.5 × 0.5) = 0.75; 200 %: 0.5.
-    let d = dabs_of(&mk(1.0), &tilted)[0];
-    assert!((d.roundness - 0.75).abs() < 1e-4, "{}", d.roundness);
-    let d2 = dabs_of(&mk(2.0), &tilted)[0];
-    assert!((d2.roundness - 0.5).abs() < 1e-4, "{}", d2.roundness);
-    let (w, h) = extents(&mk(2.0), &d2);
-    assert!(w >= 38 && (h as i32 - 20).abs() <= 2, "{w}×{h}");
-    // Only with the size control on Pen Tilt (Photoshop greys the slider otherwise).
+    for d in [dabs_of(&mk(0.0), &tilted)[0], dabs_of(&mk(2.0), &upright)[0]] {
+        let (w, h) = extents(&mk(2.0), &d);
+        assert!(w.abs_diff(40) <= 1 && h.abs_diff(40) <= 1, "{w}×{h}");
+    }
+    // Height × (1 + scale × 45°/90°): 60 at 100 %, 80 at 200 %; the width stays 40.
+    for (scale, tall) in [(1.0, 60), (2.0, 80)] {
+        let d = dabs_of(&mk(scale), &tilted)[0];
+        assert_eq!((d.radius, d.roundness), (20.0, 1.0));
+        let (w, h) = extents(&mk(scale), &d);
+        assert!(w.abs_diff(40) <= 1 && h.abs_diff(tall) <= 2, "{scale}: {w}×{h}");
+    }
+    // Only with the size control on Pen Tilt.
     let mut b = mk(2.0);
     b.shape_dynamics.size.control = Control::PenPressure;
-    assert_eq!(dabs_of(&b, &tilted)[0].roundness, 1.0);
+    assert_eq!(dabs_of(&b, &tilted)[0].height, 1.0);
     // Rendered strokes differ.
-    let a = paint(&mk(0.0), &[pen(20.0, 40.0, 60.0, 0.0, 0.0), pen(120.0, 40.0, 60.0, 0.0, 0.0)], 0, 0);
-    let c = paint(&mk(2.0), &[pen(20.0, 40.0, 60.0, 0.0, 0.0), pen(120.0, 40.0, 60.0, 0.0, 0.0)], 0, 0);
-    let area = Rect::new(0, 0, 160, 80);
-    assert!(alpha_sum(&c, area) < alpha_sum(&a, area) * 0.75, "{} vs {}", alpha_sum(&c, area), alpha_sum(&a, area));
+    let a = paint(&mk(0.0), &[pen(20.0, 60.0, 60.0, 0.0, 0.0), pen(120.0, 60.0, 60.0, 0.0, 0.0)], 0, 0);
+    let c = paint(&mk(2.0), &[pen(20.0, 60.0, 60.0, 0.0, 0.0), pen(120.0, 60.0, 60.0, 0.0, 0.0)], 0, 0);
+    let area = Rect::new(0, 0, 160, 120);
+    assert!(alpha_sum(&c, area) > alpha_sum(&a, area) * 1.5, "{} vs {}", alpha_sum(&c, area), alpha_sum(&a, area));
+}
+
+#[test]
+fn a_leaning_pen_grows_the_dab_whatever_the_direction() {
+    let b = BrushSettings {
+        size: 41.0,
+        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), tilt_scale: 2.0, ..Default::default() },
+        ..brush()
+    };
+    // Measured heights of a 41 px tip at Tilt Scale 200 %; its width stays 41 (#27096).
+    for (tilt, tall) in [(0.0, 41), (10.0, 51), (20.0, 61), (30.0, 69), (45.0, 83), (60.0, 97), (75.0, 111), (89.0, 125)] {
+        for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.6, -0.8)] {
+            let d = dabs_of(&b, &[pen(80.5, 80.5, tilt * x, tilt * y, 0.0)])[0];
+            let (w, h) = extents(&b, &d);
+            assert!(w.abs_diff(41) <= 2 && h.abs_diff(tall) <= 3, "{tilt}° towards ({x}, {y}): {w}×{h}, not 41×{tall}");
+        }
+    }
+    // Roundness on Pen Tilt still falls with the lean, on top of the stretch.
+    let mut both = b.clone();
+    both.shape_dynamics.roundness = Dynamic { minimum: 0.25, ..Dynamic::controlled(Control::PenTilt) };
+    let mut alone = both.clone();
+    alone.shape_dynamics.size.control = Control::Off;
+    let leaning = [pen(80.5, 80.5, 45.0, 0.0, 0.0)];
+    assert!(dabs_of(&both, &leaning)[0].roundness < 1.0);
+    assert_eq!(dabs_of(&both, &leaning)[0].roundness, dabs_of(&alone, &leaning)[0].roundness);
+}
+
+#[test]
+fn spacing_follows_the_short_axis_of_a_stretched_tip() {
+    let step = |roundness: f32, tilt: f32| {
+        let b = BrushSettings {
+            size: 40.0,
+            roundness,
+            shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), tilt_scale: 2.0, ..Default::default() },
+            ..brush()
+        };
+        crate::dynamics::DabBuilder::new(&b).step_len(&pen(0.0, 0.0, tilt, 0.0, 0.0))
+    };
+    // A flat tip spaces by its height until the lean makes that the longer side.
+    assert!(step(0.4, 0.0) < step(0.4, 30.0) && step(0.4, 30.0) < step(0.4, 89.0));
+    assert_eq!(step(0.4, 89.0), step(1.0, 0.0));
+    assert_eq!(step(1.0, 89.0), step(1.0, 0.0));
+}
+
+#[test]
+fn a_tall_tip_is_not_clipped_by_its_bounds() {
+    let sampled = TipShape::Sampled(GrayTile::from_fn(8, 8, |_, _| 1.0));
+    for (tip, aliased, angle) in [(TipShape::Round, false, 0.0), (TipShape::Round, false, 0.7), (TipShape::Round, true, 1.5), (sampled, false, 0.7)] {
+        let ctx = BrushContext::new(&BrushSettings { tip: tip.into(), aliased, hardness: 0.0, size: 40.0, ..brush() });
+        let d = Dab { height: 3.0, angle, ..Dab::round(Point::new(100.3, 100.6), 20.0, 1.0) };
+        let total = |rect: Rect| {
+            let mut out = Vec::new();
+            ctx.rasterize(&d, false, rect, &mut out);
+            out.iter().sum::<f32>()
+        };
+        let (inside, all) = (total(ctx.dab_rect(&d, false)), total(Rect::new(-100, -100, 300, 300)));
+        assert!(inside > 0.0 && (all - inside).abs() < 1e-3, "aliased {aliased}, angle {angle}: {inside} of {all}");
+    }
+}
+
+#[test]
+fn a_stretched_thin_tip_keeps_its_drawn_height_everywhere() {
+    // The renderer floors the half height at 0.5 px, then stretches it: the Mixer load reaches as far.
+    let thin = Dab { roundness: 0.01, height: 3.0, ..Dab::round(Point::new(40.0, 40.0), 10.0, 1.0) };
+    let load = vec![[1.0; 4]; 64 * 64];
+    assert!(crate::mixer::load_at(&load, &thin, 40.0, 41.2)[3] > 0.0);
+    // A small Pencil tip is always the full square, so its roundness must not shift the stretched one.
+    let pencil = BrushSettings { size: 2.0, aliased: true, ..brush() };
+    let rows = |roundness: f32| {
+        let d = Dab { roundness, height: 3.0, ..Dab::round(Point::new(40.0, 40.0), 1.0, 1.0) };
+        raster(&pencil, &d)
+    };
+    assert_eq!(rows(0.1), rows(1.0));
+}
+
+#[test]
+fn tilt_scale_height_is_capped_and_survives_bad_values() {
+    let mk = |size: f32, scale: f32| BrushSettings {
+        size,
+        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), tilt_scale: scale, ..Default::default() },
+        ..brush()
+    };
+    let d = dabs_of(&mk(4000.0, 2.0), &[pen(0.0, 0.0, 90.0, 0.0, 0.0)])[0];
+    assert!(2.0 * d.radius * d.height <= crate::MAX_BRUSH_SIZE + 0.5 && d.height > 1.0, "{}", d.height);
+    for scale in [f32::NAN, f32::INFINITY, -1.0, 1e30] {
+        for tilt in [f32::NAN, f32::INFINITY, -1e30] {
+            for d in dabs_of(&mk(20.0, scale), &[pen(0.0, 0.0, tilt, 0.0, 0.0)]) {
+                assert!(d.height.is_finite() && (1.0..=3.0).contains(&d.height), "scale {scale}, tilt {tilt}: {}", d.height);
+            }
+        }
+    }
+    for height in [f32::NAN, f32::INFINITY, -5.0, 1e30] {
+        let d = Dab { height, ..Dab::round(Point::new(30.0, 30.0), 10.0, 1.0) };
+        let (rect, _) = raster(&brush(), &d);
+        assert!(rect.width() < 100 && rect.height() < 100, "{height}: {rect:?}");
+    }
 }
 
 #[test]
