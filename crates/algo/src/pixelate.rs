@@ -6,6 +6,8 @@
 use photocraft_geom::Rect;
 
 pub(crate) mod cells;
+#[cfg(test)]
+mod crystallize_cell_count_tests;
 mod facet;
 #[cfg(test)]
 mod reference;
@@ -102,6 +104,13 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     res
 }
 
+/// Spacing of Crystallize's point grid for a Cell Size. One point per Cell Size square makes
+/// cells far larger than the setting suggests, so the grid is tighter (about twice as many
+/// cells), but never below the 2 px the kernels support.
+fn crystallize_spacing(cell_size: f32) -> f32 {
+    (cell_size * 0.7).max(2.0)
+}
+
 /// Crystallize: Voronoi cells around jittered points, each filled with the colour at its
 /// point, as Photoshop's are: cells stay solid, so a black-and-white image (a layer mask
 /// being distressed) keeps hard edges and its weight instead of greying where cells straddle
@@ -109,7 +118,7 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
 /// colour of its pixels.
 fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Vec<f32> {
     let n = src.ch;
-    let cell = cell_size.max(2.0);
+    let cell = crystallize_spacing(cell_size);
     let b = ctx.bounds;
     let origin = (b.x0 as f32, b.y0 as f32);
     // Cells whose territory can reach `out`, and the window holding all their pixels.
