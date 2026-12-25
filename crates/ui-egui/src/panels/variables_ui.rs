@@ -236,7 +236,7 @@ pub struct VariablesAnswer {
 /// The Variables dialog, hosted on the framework's dialog host.
 pub struct VariablesDialog {
     state: VariablesState,
-    /// Layers available to bind, top to bottom: (id, display name, whether it is the Background).
+    /// Layers available to bind, bottom to top: (id, display name, whether it is the Background).
     layers: Vec<(u64, String, bool)>,
     /// The row an Apply click asked for; [`take`] runs it once.
     apply: Option<usize>,
@@ -543,7 +543,7 @@ impl StackDialog for VariablesDialog {
     }
 }
 
-/// Layers available to bind, top to bottom: (id, display name, whether it is the Background).
+/// Layers available to bind, bottom to top: (id, display name, whether it is the Background).
 fn layer_options(app: &PhotocraftApp) -> Vec<(u64, String, bool)> {
     let Some(st) = app.session.active() else { return Vec::new() };
     st.doc.walk().iter().map(|(_, _, l)| (l.id.0, l.name.clone(), st.doc.is_background(l.id))).collect()

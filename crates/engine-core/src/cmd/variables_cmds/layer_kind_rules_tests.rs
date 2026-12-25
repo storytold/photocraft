@@ -2,7 +2,7 @@
 //! the Background layer, and a second variable of one type on a layer. A refusal changes nothing.
 
 use super::*;
-use photocraft_doc::{Artboard, FilterLayer, ShapeLayer, SmartObject, TextLayer};
+use photocraft_doc::{Artboard, FilterLayer, Frame, ShapeLayer, SmartObject, TextLayer};
 use photocraft_geom::Rect;
 
 const DEFINE: &str = "image.variables.define";
@@ -145,7 +145,10 @@ fn layer_kinds_without_a_measured_rule_take_every_type() {
         g.artboard = Some(Artboard::new(Rect::new(0, 0, 8, 8)));
     }
     let curves = Layer::new("curves", LayerContent::Adjustment(Adjustment::identity_curves()));
-    for layer in [board, curves] {
+    // A framed pixel layer: not the pixel layer's rule.
+    let mut framed = pixel_layer("framed");
+    framed.frame = Some(Box::new(Frame { path: Default::default(), transform: Affine::IDENTITY, stroke: None }));
+    for layer in [board, curves, framed] {
         check(layer, &["visibility", "pixelReplacement", "textReplacement"]);
     }
 }
