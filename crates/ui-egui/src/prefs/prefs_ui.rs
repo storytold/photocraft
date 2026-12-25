@@ -169,6 +169,8 @@ mod prev_next_search_tests;
 mod prev_next_alt_keys_tests;
 
 #[cfg(test)]
+mod enter_confirms_tests;
+#[cfg(test)]
 mod search_escape_tests;
 #[cfg(test)]
 mod search_field_place_tests;
