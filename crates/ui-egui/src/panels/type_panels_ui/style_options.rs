@@ -302,7 +302,10 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
                 return None;
             }
             Some(Edit::Set(if *on {
-                let value = resolved(style, paragraph, *attribute)[key].clone();
+                let from = resolved(style, paragraph, *attribute);
+                // Manual kerning is its number: the mode alone would leave the number to the text's paragraph style.
+                let manual = *attribute == StyleAttribute::Kerning && from[key] == "Off";
+                let value = if manual { from["kern"].clone() } else { from[key].clone() };
                 json!({ "attrs": { key: value } })
             } else {
                 let clear: Vec<&str> = std::iter::once(key).chain(further_keys(*attribute).iter().copied()).collect();

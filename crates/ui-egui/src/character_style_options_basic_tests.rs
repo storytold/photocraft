@@ -228,6 +228,20 @@ fn kerning_ends_at_its_limits_and_leaves_no_old_number() {
 }
 
 #[test]
+fn including_inherited_kerning_stores_the_number_shown() {
+    for (inherited, shown, attrs) in [(json!(50), "50", json!({"kerning": "Off", "kern": 50.0})), (json!("Optical"), "Optical", json!({"kerning": "Optical"}))]
+    {
+        let (mut h, _, style) = window(false, json!({}));
+        h.state_mut().run("type.paragraphStyle.set", json!({"id": 0, "attrs": {"kerning": inherited}})).unwrap();
+        options_dialog::open(h.state_mut(), style).unwrap();
+        h.run_steps(4);
+        assert_eq!(control(&h, Role::SpinButton, "Kerning").1.as_deref(), Some(shown));
+        include(&mut h, "Kerning");
+        assert_eq!(pending(&h), attrs, "{shown}");
+    }
+}
+
+#[test]
 fn unsetting_kerning_removes_both_stored_parts() {
     for attrs in [json!({"kerning": 35}), json!({"kern": 35.0})] {
         let (mut h, _) = opened(attrs.clone());
