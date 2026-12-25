@@ -189,10 +189,13 @@ mod tests;
 mod paths_saved_layer_stroke_dialog_tests;
 
 #[cfg(test)]
-mod paths_load_alt_click_tests;
+mod paths_stroke_subpath_tests;
 
 #[cfg(test)]
 mod saved_layer_path_keyboard_tests;
+
+#[cfg(test)]
+mod paths_load_alt_click_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;

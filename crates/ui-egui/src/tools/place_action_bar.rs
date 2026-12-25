@@ -111,19 +111,6 @@ fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, lay
         && (linked_mask || matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None)))
 }
 
-// ── anchor ──────────────────────────────────────────────────────────────────
-
-fn bounds(doc: &photocraft_doc::Document, l: &photocraft_doc::Layer) -> photocraft_geom::Rect {
-    if let Some(a) = l.artboard() {
-        return a.rect;
-    }
-    match &l.content {
-        photocraft_doc::LayerContent::Group(_) | photocraft_doc::LayerContent::Adjustment(_) => photocraft_geom::Rect::EMPTY,
-        photocraft_doc::LayerContent::Fill(_) => l.mask.as_ref().filter(|m| m.enabled).map_or(doc.bounds(), |m| m.surface.content_bounds()),
-        _ => l.surface().map_or(photocraft_geom::Rect::EMPTY, |s| s.content_bounds()),
-    }
-}
-
 // ── show ─────────────────────────────────────────────────────────────────────
 
 /// Draws the image Quick Actions contextual task bar below the canvas bottom edge.
@@ -194,8 +181,9 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     let Some(active_id) = st.active_layer else { return };
     let Some(layer) = st.doc.layer(active_id) else { return };
 
-    let is_empty_pixel =
-        matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && !st.doc.is_background(active_id) && bounds(&st.doc, layer).is_empty();
+    let is_empty_pixel = matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
+        && !st.doc.is_background(active_id)
+        && layer.surface().is_none_or(|s| !s.has_content());
 
     if is_empty_pixel {
         // Variant: For an empty pixel layer, Add from device should show as a text button.
