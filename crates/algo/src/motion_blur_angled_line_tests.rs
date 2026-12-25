@@ -156,6 +156,23 @@ fn a_bright_spot_has_no_dark_edge() {
     }
 }
 
+/// The blur of an edge between two grays is that of black and white with less contrast, and never darker or lighter than them.
+#[test]
+fn a_gray_edge_gets_no_bands() {
+    let edge = |low: f32, high: f32, angle: f32, distance: f32| {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+        s.fill_rect(CANVAS, &[high]);
+        s.fill_rect(Rect::new(0, 0, 200, 60), &[low]);
+        blur(&s, angle, distance).read_region(CANVAS)
+    };
+    for (angle, distance) in [(45.0, 4.0), (30.0, 10.0), (-30.0, 10.0), (-72.0, 25.0)] {
+        let full = edge(0.0, 1.0, angle, distance);
+        for (gray, full) in edge(0.2, 0.8, angle, distance).iter().zip(&full) {
+            assert!((0.2 - 1e-5..=0.8 + 1e-5).contains(gray) && (gray - (0.2 + 0.6 * full)).abs() < 1e-4, "{angle} degrees, {distance} px: {gray}");
+        }
+    }
+}
+
 /// The split into tiles, the selection and the repeated border change nothing about a pixel.
 #[test]
 fn tiles_do_not_show() {

@@ -51,6 +51,11 @@ impl Line {
         Line { flat, steps: long.saturating_abs(), slope: if long == 0 { 0.0 } else { -f64::from(short) / f64::from(long) } }
     }
 
+    /// The pixels the line has along its longer side.
+    pub(crate) fn pixels(self) -> i32 {
+        self.steps.saturating_add(1)
+    }
+
     /// How far to each side of a pixel the blur reads.
     pub(crate) fn reach(self) -> i32 {
         let half = self.steps - self.steps / 2;
@@ -204,7 +209,8 @@ impl Reader<'_> {
 
 /// The pixels `fraction` behind the second one of each four neighbours in `line`, which has three pixels more than `out`.
 /// With `clear` pixels among them the colours are weighted by alpha, so the edge of a flat area keeps its colour. The cubic
-/// overshoots at an edge; a value stays between 0 and 1, or where the four neighbours go beyond that, between theirs.
+/// overshoots at an edge, so a value stays between those of its four neighbours: a gray edge blurs like one from black to
+/// white, without a darker and a lighter band beside it.
 fn interpolate(line: &[f32], n: usize, fraction: f32, clear: bool, out: &mut [f32]) {
     if fraction == 0.0 {
         out.copy_from_slice(&line[n..n + out.len()]);
@@ -220,7 +226,7 @@ fn interpolate(line: &[f32], n: usize, fraction: f32, clear: bool, out: &mut [f3
         let neighbours = line.iter().zip(&line[n..]).zip(&line[2 * n..]).zip(&line[3 * n..]);
         for (out, (((&p, &q), &r), &s)) in out.iter_mut().zip(neighbours) {
             let value = a * p + b * q + c * r + d * s;
-            *out = high(low(value, high(high(high(p, q), high(r, s)), 1.0)), low(low(low(p, q), low(r, s)), 0.0));
+            *out = high(low(value, high(high(p, q), high(r, s))), low(low(p, q), low(r, s)));
         }
         return;
     }
@@ -232,7 +238,7 @@ fn interpolate(line: &[f32], n: usize, fraction: f32, clear: bool, out: &mut [f3
             continue;
         }
         for (c, value) in pixel.iter_mut().take(n - 1).enumerate() {
-            let (mut sum, mut lowest, mut highest) = (0.0, 0.0, 1.0);
+            let (mut sum, mut lowest, mut highest) = (0.0, f32::MAX, f32::MIN);
             for (share, neighbour) in shares.iter().zip(neighbours.chunks_exact(n)).filter(|(share, _)| **share != 0.0) {
                 sum += share * neighbour[c];
                 lowest = low(lowest, neighbour[c]);

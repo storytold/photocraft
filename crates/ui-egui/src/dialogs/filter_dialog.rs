@@ -272,7 +272,7 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
     }
     if command == "filter.blur.motionBlur" {
         let Some(distance) = params.get("distance").and_then(Value::as_f64).filter(|d| d.is_finite()) else { return k };
-        return line_factor(distance, k);
+        return line_factor(params.get("angle").and_then(Value::as_f64).unwrap_or(0.0), distance, k);
     }
     // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
     // Divide the cell size evenly instead.
@@ -286,9 +286,10 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
 }
 
 /// Motion Blur's line has one pixel more than its whole distance: 10 px at k = 4 became 4 proxy px, 16 px instead of 11.
-/// The largest factor whose line is within a tenth of the one OK draws.
-fn line_factor(distance: f64, k: u32) -> u32 {
-    let pixels = |distance: f64| distance.abs().round() + 1.0;
+/// The largest factor whose line is within a tenth of the one OK draws. The angle counts too: each end of the line is
+/// rounded to a whole pixel to the side and up or down.
+fn line_factor(angle: f64, distance: f64, k: u32) -> u32 {
+    let pixels = |distance: f64| f64::from(photocraft_algo::motion_blur_pixels(angle as f32, distance as f32));
     let full = pixels(distance);
     (1..=k)
         .rev()

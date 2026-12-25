@@ -1158,6 +1158,20 @@ fn match_color_preview_uses_the_source_document() {
     assert!(px[2] > px[0], "proxy preview matched to the reference: {px:?}");
 }
 
+/// #31148: a slanted line ends at whole pixels each way, so a reduced preview has to be as long as the line, not as the distance.
+#[test]
+fn a_slanted_motion_blur_previews_as_long_as_it_applies() {
+    let factor = |angle: f64, distance: f64| preview_factor("filter.blur.motionBlur", &json!({"angle": angle, "distance": distance}), 4);
+    assert_eq!((factor(0.0, 21.0), factor(45.0, 21.0)), (4, 2), "the slanted line has 16 px, and 20 at a quarter of the distance");
+    for angle in [0.0, 30.0, 45.0, 60.0, -72.0, 90.0] {
+        for distance in [1.0, 5.0, 21.0, 40.0, 333.0] {
+            let pixels = |distance: f64| f64::from(photocraft_algo::motion_blur_pixels(angle as f32, distance as f32));
+            let k = f64::from(factor(angle, distance));
+            assert!((pixels(distance / k) * k - pixels(distance)).abs() <= pixels(distance) / 10.0, "{angle} degrees, {distance} px at {k}");
+        }
+    }
+}
+
 #[test]
 fn core_filter_previews_keep_minimum_settings_after_downsampling() {
     use photocraft_doc::{Color, ColorMode, SampleType, Size};

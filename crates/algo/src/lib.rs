@@ -872,6 +872,11 @@ fn halo_ext(p: &FilterParams) -> Halo {
 }
 
 /// Number of workers the current native filter pool can use (one on WebAssembly).
+/// The pixels that Motion Blur's line has along its longer side, the width or the height.
+pub fn motion_blur_pixels(angle: f32, distance: f32) -> i32 {
+    blur::motion::Line::new(angle, distance).pixels()
+}
+
 /// Callers admitting temporary filter work can bound live tile buffers with the same pool.
 pub fn filter_worker_count() -> usize {
     par::threads()
