@@ -52,7 +52,8 @@ pub(crate) fn begin(app: &mut PhotocraftApp, offset: [i32; 2]) -> bool {
     let session = TransformSession::<()>::new(Rect::new(x0, y0, x1, y1))
         .allow(BoxAllow::new(true, false, false).with_warp(false))
         .settings(&crate::transform_tool::settings(app), crate::transform_tool::default_interpolation(app));
-    app.ui.cam_transform = Some(CamTransform { document, revision, offset, session });
+    let id = app.ui.alloc_id();
+    app.ui.cam_transform = Some(CamTransform { document, revision, id, offset, session });
     app.ui.status = crate::i18n::fmt(tl!("Scale or rotate the moved area, then press {key}"), &[("key", &crate::shortcuts::pretty("Enter"))]);
     app.ui.status_error = false;
     true

@@ -48,7 +48,7 @@ fn open_box(app: &PhotocraftApp, chrome_hides_bar: bool) -> Option<OpenBox> {
     if app.ui.transform.is_none()
         && let Some(t) = crate::cam_transform::current(app)
     {
-        let context = TaskBarContext::DroppedPatch { doc: t.document, revision: t.revision, offset: t.offset };
+        let context = TaskBarContext::DroppedPatch { doc: t.document, session: t.id };
         return Some(OpenBox { context, corners: t.session.quad() });
     }
     let doc = app.session.active()?.doc.id.0;

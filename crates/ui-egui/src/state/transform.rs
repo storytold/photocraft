@@ -489,6 +489,8 @@ pub enum MadeLayer {
 pub struct CamTransform {
     pub document: u64,
     pub revision: u64,
+    /// The box's own id: the contextual task bar tells one drop's box from the next by it.
+    pub id: u64,
     /// How far the selection was dragged; the session's frame is the selection's bounds there.
     pub offset: [i32; 2],
     /// The box over the dropped patch.

@@ -250,6 +250,22 @@ fn a_dropped_patch_box_has_the_transform_bar_below_it() {
     assert_eq!((id.as_str(), &params["offset"], &params["scaleY"]), ("paint.contentAwareMove", &json!([80, 50]), &json!(-100.0)));
 }
 
+/// A second drop onto the same spot is a new context even when no other bar was shown in between, so an unpinned bar
+/// dragged away returns to its place (#33101).
+#[test]
+fn a_repeated_drop_is_a_new_task_bar_context() {
+    let mut h = harness_tool(Tool::ContentAwareMove);
+    h.state_mut().run("select.rect", json!({"x": 120, "y": 100, "width": 40, "height": 40})).unwrap();
+    assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
+    let first = h.state().ui.cam_transform.as_ref().unwrap().id;
+    crate::cam_transform::cancel(h.state_mut());
+    assert!(crate::cam_transform::begin(h.state_mut(), [80, 50]));
+    let second = h.state().ui.cam_transform.as_ref().unwrap().id;
+    assert_ne!(first, second);
+    let doc = h.state().session.active().unwrap().doc.id.0;
+    assert_ne!(crate::state::TaskBarContext::DroppedPatch { doc, session: first }, crate::state::TaskBarContext::DroppedPatch { doc, session: second });
+}
+
 /// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, centred on it.
 #[test]
 fn transform_task_bar_tracks_the_rotated_quad() {
