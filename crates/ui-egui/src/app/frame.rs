@@ -289,9 +289,10 @@ impl PhotocraftApp {
                 },
             )
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
-            // The grip floats the bar and only the band under the menu bar docks it again.
+            // The grip floats the bar and only a drop less than 12 points below the menu bar docks it again.
             .options_place(Bind::bound(&mut options_place))
             .options_bottom_dock(false)
+            .options_dock_band(12)
             .fixed_floating_options_bar(1100, 14, 34)
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
