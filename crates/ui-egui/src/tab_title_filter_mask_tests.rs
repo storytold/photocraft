@@ -79,4 +79,8 @@ fn several_selected_layers_name_none_unless_a_mask_or_channel_is_the_target() {
     assert_eq!(title(&app), "oracle @ 100% (RGB/8)");
     app.run("channel.target", json!({"channel": "red"})).unwrap();
     assert!(title(&app).ends_with(", Red/8)"), "{}", title(&app));
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    let background = app.session.active().unwrap().doc.layers[0].id.0;
+    app.run("layer.select", json!({"layer": background, "mode": "add"})).unwrap();
+    assert_eq!(title(&app), "oracle @ 100% (RGB/8)", "nor the Background");
 }
