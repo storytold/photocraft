@@ -108,7 +108,7 @@ pub struct DirectSelection {
     /// A clicked segment (`[subpath, knot]` it leaves): its two handles show.
     pub segment: Option<[usize; 2]>,
     /// The subpaths of the target whose anchors show; `None` shows every subpath's (a Delete Anchor click on a
-    /// saved path narrows it, #12769). Mirrors `PathSelection::shown`.
+    /// saved path, #12769, or a shape layer, #33484, narrows it). Mirrors `PathSelection::shown`.
     pub shown: Option<Vec<usize>>,
     /// The document, revision and target the running overlay gesture began on: its commit runs
     /// only while they still hold.
@@ -294,34 +294,41 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
 }
 
-/// The active shape layer while it is the path the anchor tools edit and its anchors have not been drawn yet: with
-/// Delete Anchor Point only its outline shows, and a first click on an anchor selects it (#33484).
+/// The active shape layer while Delete Anchor Point edits its path and its anchors have not been drawn yet: only its
+/// outline shows, and a first click on an anchor selects it (#33484).
 fn undrawn_shape(app: &PhotocraftApp) -> Option<PathRef> {
-    let shape = active_shape(app).filter(|shape| app.canvas_tools.vector.drawn_shape != Some(*shape))?;
-    let panel_path = app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some();
-    (!panel_path).then_some(PathRef::Layer(shape.1))
+    let shape = targeted_shape(app).filter(|shape| app.canvas_tools.vector.drawn_shape != Some(*shape))?;
+    Some(PathRef::Layer(shape.1))
 }
 
-/// The active layer and its document, when it is a shape layer.
-fn active_shape(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, u64)> {
+/// The active layer and its document, when it is a shape layer whose own path is the target (no path of the Paths panel
+/// is) and can be edited.
+fn targeted_shape(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, u64)> {
     let st = app.session.active()?;
     let layer = st.doc.layer(st.active_layer?)?;
-    matches!(layer.content, LayerContent::Shape(_)).then_some((st.doc.id, layer.id.0))
+    let own = matches!(layer.content, LayerContent::Shape(_))
+        && app.ui.selected_path.as_deref() != Some("work")
+        && crate::vector_ui::selected_saved_path_index(app).is_none();
+    (own && writable(app, &PathRef::Layer(layer.id.0))).then_some((st.doc.id, layer.id.0))
 }
 
-/// Keeps `drawn_shape` about the active layer. The other path tools draw a shape's anchors as soon as its layer is
-/// active, so they are still drawn when Delete Anchor Point is picked after them.
+/// Keeps `drawn_shape` until another layer of its document is active. The other path tools draw the anchors of the
+/// targeted shape at once, so they are still drawn when Delete Anchor Point is picked after them.
 fn track_drawn_shape(app: &mut PhotocraftApp) {
-    let active = active_shape(app);
+    let left = app
+        .session
+        .active()
+        .zip(app.canvas_tools.vector.drawn_shape)
+        .is_some_and(|(st, (doc, layer))| st.doc.id == doc && st.active_layer != Some(LayerId(layer)));
+    if left {
+        app.canvas_tools.vector.drawn_shape = None;
+    }
     let draws = matches!(
         app.ui.tool,
         Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::ConvertPoint | Tool::PathSelection | Tool::DirectSelection
     );
-    let drawn = &mut app.canvas_tools.vector.drawn_shape;
-    if draws {
-        *drawn = active;
-    } else if *drawn != active {
-        *drawn = None;
+    if draws && let Some(shape) = targeted_shape(app) {
+        app.canvas_tools.vector.drawn_shape = Some(shape);
     }
 }
 

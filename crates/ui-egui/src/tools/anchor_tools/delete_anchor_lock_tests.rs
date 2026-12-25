@@ -36,8 +36,6 @@ fn position_lock_blocks_deleting_an_anchor_without_a_history_step_or_message() {
     }
 
     let count = steps(&app);
-    // The first click only shows the anchors (#33484).
-    click(&mut app, [650.0, 250.0]);
     click(&mut app, [650.0, 250.0]);
     assert_eq!(shape_path(&mut app, shape)["subpaths"][0]["knots"].as_array().unwrap().len(), 3);
     assert_eq!(steps(&app), count + 1);
