@@ -75,6 +75,10 @@ fn an_open_where_the_shown_raw_failed_keeps_no_previous_settings() {
     let reply = ui(&mut app, &ctx, json!({"commit": true}));
     assert!(reply.is_ok(), "the other raw opened: {reply:?}");
 
+    let waiting: Vec<_> = app.raw_shelf.iter().map(|held| held.raw.document).filter(|id| *id != shown_doc).collect();
+    assert_eq!(waiting.len(), 1, "the raw that was not selected still waits in the filmstrip");
+    assert!(super::open::document_index(&app, waiting[0]).is_some(), "and its document is open");
+
     // The unselected raw now survives the partial failure. End that
     // review before asking a fresh workspace about Apply Previous.
     if app.raw.is_some() {
