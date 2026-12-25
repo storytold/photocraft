@@ -1736,13 +1736,10 @@ pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_al
 pub struct ColorMatcher {
     has_transparent: bool,
     tree: ColorBvh,
-    /// The tolerance of each channel.
-    tol: [f32; 4],
+    tol: f32,
+    /// Whether an opaque and a fully transparent pixel never match, whatever the tolerance.
+    apart: bool,
 }
-
-/// The largest tolerance for alpha of a matcher that keeps opaque and fully transparent pixels apart. With the 1e-6 that
-/// the comparison adds it stays below 1.
-const MAX_ALPHA_TOLERANCE: f32 = 1.0 - 2e-6;
 
 #[derive(Clone, Debug)]
 struct ColorBvh {
@@ -1812,10 +1809,12 @@ impl ColorBvh {
         index
     }
 
-    fn matches_node(&self, index: usize, q: &[f32; 4], tol: &[f32; 4]) -> bool {
+    /// With `translucent` only the points that are not opaque count.
+    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32, translucent: bool) -> bool {
         match self.nodes.get(index) {
             Some(ColorNode::Leaf { start, end }) => {
-                self.points.get(*start..*end).is_some_and(|pts| pts.iter().any(|p| (0..4).all(|c| (q[c] - p[c]).abs() <= tol[c] + 1e-6)))
+                let near = |p: &[f32; 4]| (0..4).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6) && !(translucent && p[3] >= 1.0);
+                self.points.get(*start..*end).is_some_and(|pts| pts.iter().any(near))
             }
             Some(ColorNode::Branch { min, max, left, right }) => {
                 for c in 0..4 {
@@ -1826,18 +1825,18 @@ impl ColorBvh {
                     } else {
                         0.0
                     };
-                    if d > tol[c] + 1e-6 {
+                    if d > tol + 1e-6 {
                         return false;
                     }
                 }
-                self.matches_node(*left, q, tol) || self.matches_node(*right, q, tol)
+                self.matches_node(*left, q, tol, translucent) || self.matches_node(*right, q, tol, translucent)
             }
             None => false,
         }
     }
 
-    fn matches(&self, q: &[f32; 4], tol: &[f32; 4]) -> bool {
-        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol))
+    fn matches(&self, q: &[f32; 4], tol: f32, translucent: bool) -> bool {
+        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol, translucent))
     }
 }
 
@@ -1890,12 +1889,12 @@ impl ColorMatcher {
         // The tree keeps this list; give back the slack its doubling left.
         opaque_or_semi.shrink_to_fit();
 
-        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: [tol.max(0.0); 4] })
+        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0), apart: false })
     }
 
     /// The matcher for Grow: an opaque and a fully transparent pixel never match, whatever the tolerance (#31855).
     pub fn apart_from_transparent(mut self) -> Self {
-        self.tol[3] = self.tol[3].min(MAX_ALPHA_TOLERANCE);
+        self.apart = true;
         self
     }
 
@@ -1911,7 +1910,7 @@ impl ColorMatcher {
         if q[3] == 0.0 && self.has_transparent {
             return true;
         }
-        self.tree.matches(&q, &self.tol)
+        self.tree.matches(&q, self.tol, self.apart && q[3] == 0.0)
     }
 }
 

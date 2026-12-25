@@ -62,7 +62,7 @@ fn grow_and_similar_from_transparent_pixels_take_all_of_them() {
 #[test]
 fn a_faint_pixel_still_matches_at_the_highest_tolerance() {
     let matcher = photocraft_algo::selection::ColorMatcher::new([[1.0, 0.0, 0.0, 1.0]], 1.0).unwrap().apart_from_transparent();
-    assert!(matcher.matches([1.0, 0.0, 0.0, 8e-6]) && !matcher.matches([0.0; 4]));
+    assert!([8e-6, 1e-7].iter().all(|alpha| matcher.matches([1.0, 0.0, 0.0, *alpha])) && !matcher.matches([0.0; 4]));
 }
 
 /// Not measured, so as before: half transparent pixels match both sides.
