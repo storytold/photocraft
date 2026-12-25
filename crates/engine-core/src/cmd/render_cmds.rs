@@ -104,6 +104,23 @@ fn flame_paths(s: &Session, p: &Value) -> Option<Vec<Vec<(f32, f32)>>> {
 }
 
 /// Draws `prims` onto the target layer as one undo step.
+/// Refuses a type layer as the place to draw on. Asked before a floating selection drops, so that a refused command changes
+/// nothing.
+pub(crate) fn admit_drawing(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree") || p.get("newLayer").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let p = &crate::channel_cmds::inject_target(s, id, p.clone());
+    // Only the layer's own pixels need rasterizing. A targeted mask or channel was not measured and works as before.
+    let pixels = !crate::commands::is_mask_target(p) && !crate::channel_cmds::is_channel_target(p);
+    let text = || {
+        let st = s.active()?;
+        let layer = crate::commands::explicit_layer(s, p).ok()?.or(st.active_layer)?;
+        st.doc.layer(layer).filter(|l| matches!(l.content, LayerContent::Text(_)))
+    };
+    if pixels && text().is_some() { Err(EngineError::Other(TYPE_LAYER.into())) } else { Ok(()) }
+}
+
 fn draw(s: &mut Session, label: &str, p: &Value, prims: Vec<Prim>, extra: Value) -> Result<Value> {
     let want_new = p.get("newLayer").and_then(Value::as_bool).unwrap_or(false);
     let target = p.get("layer").map(|_| crate::commands::layer_param(s, p)).transpose()?;
@@ -111,11 +128,6 @@ fn draw(s: &mut Session, label: &str, p: &Value, prims: Vec<Prim>, extra: Value)
     let (layer, created, used) = s.edit(label, |doc, active| {
         let id = target.or(*active);
         let content = id.and_then(|i| doc.layer(i)).map(|l| &l.content);
-        // Only the layer's own pixels need rasterizing. A targeted mask or channel was not measured and works as before.
-        let pixels = !crate::commands::is_mask_target(p) && !crate::channel_cmds::is_channel_target(p);
-        if !want_new && pixels && matches!(content, Some(LayerContent::Text(_))) {
-            return Err(EngineError::Other(TYPE_LAYER.into()));
-        }
         let (id, created) = if want_new || !matches!(content, Some(LayerContent::Raster(_))) {
             let l = Layer::new(label.trim_end_matches('…'), LayerContent::Raster(Surface::new(doc.pixel_format())));
             let nid = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
@@ -341,6 +353,14 @@ mod tests {
             assert_eq!(state(&s), before, "{id}: no layer and no step");
             assert_eq!(s.execute(id, json!({"newLayer": true})).unwrap()["newLayer"], json!(true), "{id}");
             assert_eq!(state(&s).0, before.0 + 1, "{id}");
+
+            // A moved selection floats on another layer, and goes on floating.
+            s.execute("select.all", json!({})).unwrap();
+            s.execute("select.float", json!({"dx": 3, "dy": 0})).unwrap();
+            let steps = state(&s).1;
+            assert_eq!(s.execute(id, json!({"layer": text})).unwrap_err().to_string(), TYPE_LAYER, "{id}");
+            assert!(crate::float_cmds::floating(s.active().unwrap()).is_some() && state(&s).1 == steps, "{id}: no drop and no step");
+            s.execute("select.deselect", json!({})).unwrap();
 
             s.execute("layer.newFillLayer.solidColor", json!({"color": "#808080"})).unwrap();
             assert_eq!(s.execute(id, json!({})).unwrap()["newLayer"], json!(true), "{id}: a fill layer gets a new layer as before");

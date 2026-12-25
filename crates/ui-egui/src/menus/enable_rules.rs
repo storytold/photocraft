@@ -20,7 +20,7 @@ pub(crate) fn locked_layer_blocks(id: &str, l: &Layer, target: &serde_json::Valu
     if !id.starts_with("filter.") || matches!(id, "filter.lastFilter" | "filter.render.lightingEffects") || !edits_pixels(target) {
         return false;
     }
-    let drawing = is_locked_drawing(id);
+    let drawing = is_drawing(id);
     match l.content {
         LayerContent::Raster(_) if l.locks.all => !drawing,
         LayerContent::Raster(_) if l.locks.pixels => !drawing && id != "filter.convertForSmartFilters",
@@ -37,18 +37,19 @@ fn edits_pixels(target: &serde_json::Value) -> bool {
 
 /// Render's Flame, Picture Frame and Tree stay live on a locked pixel layer and on a type layer, but explain in an
 /// alert why they can't draw there instead of opening their dialog.
-fn is_locked_drawing(id: &str) -> bool {
+pub(crate) fn is_drawing(id: &str) -> bool {
     matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
 }
 
-/// The alert `id` answers with instead of opening its dialog on the active layer, and the error for automation:
-/// Flame, Picture Frame or Tree on a pixel layer with Lock All or Lock Image Pixels, or on a type layer.
-pub(crate) fn drawing_refusal(app: &crate::PhotocraftApp, id: &str) -> Option<(String, &'static str)> {
-    if !is_locked_drawing(id) {
+/// The alert `id` answers with instead of opening its dialog, and the error for automation: Flame, Picture Frame or Tree
+/// on a pixel layer with Lock All or Lock Image Pixels, or on a type layer. A step of an action has its `recorded`
+/// parameters, which can name another layer than the active one or ask for a new one.
+pub(crate) fn drawing_refusal(app: &crate::PhotocraftApp, id: &str, recorded: &serde_json::Value) -> Option<(String, &'static str)> {
+    if !is_drawing(id) || recorded["newLayer"] == true {
         return None;
     }
     let st = app.session.active()?;
-    let l = st.active_layer.and_then(|a| st.doc.layer(a))?;
+    let l = photocraft_engine::cmd::explicit_layer(&app.session, recorded).ok()?.or(st.active_layer).and_then(|a| st.doc.layer(a))?;
     if !edits_pixels(&crate::canvas::paint_target(app)) {
         return None;
     }

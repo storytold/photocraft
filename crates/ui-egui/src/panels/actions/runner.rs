@@ -167,6 +167,9 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
         crate::dialogs::conditional_mode_change_dialog::open_recorded(app, values)
+    } else if crate::enable_rules::is_drawing(command) {
+        // The step can draw on another layer than the active one (#30315).
+        crate::filter_dialog::open_drawing(app, command, values)
     } else if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
     } else if crate::sizing::is_sizing(command) {

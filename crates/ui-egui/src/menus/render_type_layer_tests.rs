@@ -43,7 +43,7 @@ fn a_type_layer_gets_a_message_instead_of_the_dialog() {
         assert_eq!((app.framework.dialogs.open_dialogs().len(), shown.len()), (1, 1), "{id}: only the message opens");
         assert!(shown[0].contains(name) && shown[0].contains("Rasterize"), "{id}: {}", shown[0]);
         assert_eq!(state(&app), before, "{id}: no layer and no step");
-        assert!(crate::app::translated_refusal(TYPE_LAYER).is_some(), "the status bar shows it in the interface language");
+        assert_eq!(crate::app::translated_refusal(TYPE_LAYER).as_deref(), Some(TYPE_LAYER), "the status bar has a text for it");
     }
 }
 
@@ -58,6 +58,27 @@ fn after_rasterizing_the_dialog_opens_and_draws_on_the_layer() {
         let dialog = app.framework.dialogs.open_dialogs().pop().expect("the filter's dialog").id;
         crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
         assert_eq!(state(&app).0, layers, "{id} draws on the layer itself");
+    }
+}
+
+/// The editor of a recorded step is about the layer that the step draws on, and keeps the new layer it asks for.
+#[test]
+fn a_recorded_step_is_judged_on_its_own_layer() {
+    for (id, _) in DRAWINGS {
+        let mut app = app();
+        let text = app.session.active().unwrap().active_layer.unwrap();
+        let paper = app.session.active().unwrap().doc.layers[0].id;
+        for (step, opens) in [(json!({}), false), (json!({"layer": text.0}), false), (json!({"newLayer": true}), true), (json!({"layer": paper.0}), true)] {
+            let editor = crate::panels::actions::open_recorded_editor(&mut app, id, &step);
+            assert_eq!(editor.is_ok(), opens, "{id} {step}: {editor:?}");
+            assert_eq!(messages(&app).len(), usize::from(!opens), "{id} {step}");
+            let ctx = app.ctx().clone();
+            for open in app.framework.dialogs.open_dialogs() {
+                crate::dialogs::cancel(&mut app, &ctx, open.id).unwrap();
+            }
+            let kept = crate::filter_dialog::hidden_values(id, &step);
+            assert_eq!(kept.get("newLayer"), step.get("newLayer"), "{id} {step}: OK draws on the new layer as well");
+        }
     }
 }
 

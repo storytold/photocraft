@@ -434,12 +434,15 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard.
+/// background still makes that artboard. Render's drawings have no row for the new layer that a step
+/// can ask for.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
-    if command != "layer.new.artboardFromLayers" {
-        return Map::new();
-    }
-    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+    let keys: &[&str] = match command {
+        "layer.new.artboardFromLayers" => &["background", "color"],
+        _ if crate::enable_rules::is_drawing(command) => &["newLayer"],
+        _ => return Map::new(),
+    };
+    keys.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
@@ -1234,9 +1237,14 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    // Render's drawings on a locked layer or a type layer: an alert explains why instead of opening the dialog. The
-    // error stays English for automation; the status bar translates it (`translated_refusal`).
-    if let Some((message, error)) = crate::enable_rules::drawing_refusal(app, command) {
+    open_drawing(app, command, &Value::Null)
+}
+
+/// [`open`] for a step of an action with the `recorded` parameters. Render's drawings on a locked layer or a type layer:
+/// an alert explains why instead of opening the dialog. The error stays English for automation; the status bar translates
+/// it (`translated_refusal`).
+pub(crate) fn open_drawing(app: &mut PhotocraftApp, command: &str, recorded: &Value) -> Result<DialogId, String> {
+    if let Some((message, error)) = crate::enable_rules::drawing_refusal(app, command, recorded) {
         crate::dialogs::alerts::alert(app, message);
         return Err(error.into());
     }
@@ -1248,10 +1256,6 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
 pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
     if layer.is_none() {
         return open(app, command);
-    }
-    if let Some((message, error)) = crate::enable_rules::drawing_refusal(app, command) {
-        crate::dialogs::alerts::alert(app, message);
-        return Err(error.into());
     }
     open_as(app, command, previews(command), layer)
 }
