@@ -1,21 +1,21 @@
 //! #13341: a right-click on the canvas with the Rectangle tool opens the shape and path menu, as
 //! measured in the reference application: in Shape mode over a pixel layer and on empty canvas
 //! over a rectangle shape layer, and in Path mode over a pixel layer with a Work Path. A right-click
-//! on a shape, on a corner radius widget or in Pixels mode opens nothing, as before.
+//! inside the active shape or in Pixels mode opens nothing, as before; `rectangle_menu_on_shape_tests`
+//! covers the right-click on another shape and on a corner radius widget.
 //!
 //! The checks shared with the Triangle tool (#13367), which measured the same three menus, live
 //! here and take the tool; `triangle_menu_tests` runs them for the Triangle.
 
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::VectorMode;
-use craft::keymap::Mods;
 use egui::Modifiers;
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 
+use super::available;
 use super::line_menu_tests::{greyed, menu, shown};
 use super::tests::{any_dialog, app, harness, open_here, pick, right_click, screen_of};
-use super::{available, open_at};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -279,22 +279,6 @@ fn inside_the_rectangle_opens_nothing() {
     let mut h = harness(shape_layer(Tool::Rectangle));
     opens_nothing(&mut h, INSIDE, "inside the rectangle");
     // On empty canvas the same document opens the menu.
-    entries_at(&mut h, Tool::Rectangle, EMPTY);
-}
-
-#[test]
-fn on_a_corner_radius_widget_opens_nothing() {
-    // No fill, so a point inside the top-left corner, where its widget sits, is off the shape as
-    // Path Selection picks it: only the widget keeps the right-click.
-    let mut h = harness(shape_layer_filled(Tool::Rectangle, false));
-    let widget = [50.0, 50.0];
-    assert!(!crate::shape_controls::corner_targets(h.state()).is_empty(), "the rectangle shows its corner widgets");
-    let st = h.state().session.active().unwrap();
-    assert!(crate::vector_ui::pick_shape_at(&st.doc, widget, crate::path_components::press_tolerance(h.state())).is_none());
-    opens_nothing(&mut h, [widget[0] as f32, widget[1] as f32], "on the widget");
-    // Also through the control channel's path, which calls `open_at` directly.
-    let at = screen_of(h.state(), [widget[0] as f32, widget[1] as f32]);
-    assert!(!open_at(h.state_mut(), Tool::Rectangle, Mods::NONE, at, widget, None));
     entries_at(&mut h, Tool::Rectangle, EMPTY);
 }
 

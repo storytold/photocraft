@@ -76,15 +76,25 @@ fn active_pixels_ref(app: &PhotocraftApp) -> Result<(LayerId, &Surface, bool), S
     }
 }
 
-/// Whether the Liquify or Camera Raw Filter dialog (`id`) can open: it previews the active layer's
-/// pixels ([`active_pixels`]), and Camera Raw also needs what its command needs on the layer (an
-/// RGB or Grayscale document). The engine filters an adjustment layer's targeted mask, but these
-/// dialogs can't show a mask yet (#10457), so their menu items and shortcuts stay greyed there.
-pub(crate) fn dialog_can_open(app: &PhotocraftApp, id: &str) -> Result<(), String> {
-    if id == photocraft_engine::lens_cmds::RAW {
-        photocraft_engine::commands::find(id).map(|c| (c.enabled)(&app.session)).unwrap_or(Err("unknown command".into()))?;
+/// Liquify and RAW Develop preview the same surface their command will edit. Capture the target
+/// with it so a channel change before OK cannot redirect the edit. Menu checks only borrow the
+/// surface, including for large sparse masks.
+pub(crate) fn dialog_source<'a>(app: &'a PhotocraftApp, id: &str) -> Result<(LayerId, &'a Surface, Value), String> {
+    use photocraft_engine::channel_cmds;
+
+    let params = channel_cmds::inject_target(&app.session, id, app.with_mask_target(id, Value::Null));
+    if let Some(reason) = app.session.disabled_reason_with(id, &params) {
+        return Err(reason);
     }
-    active_pixels_ref(app).map(|_| ())
+    if channel_cmds::gray_target(&params).is_some() {
+        let st = app.session.active().ok_or("no document")?;
+        let layer = st.active_layer.ok_or("no active layer")?;
+        let surface = channel_cmds::read_target_surface(&st.doc, Some(layer), &params).map_err(|e| e.to_string())?;
+        return Ok((layer, surface, params["target"].clone()));
+    }
+    let (layer, surface, _) = active_pixels_ref(app)?;
+    let target = photocraft_engine::color_channels::selected(&app.session).map_or_else(|| json!("pixels"), |colors| colors.params());
+    Ok((layer, surface, target))
 }
 
 /// The colour set full-window filters capture, or Null when none is targeted: the command then
@@ -156,6 +166,51 @@ pub(crate) mod component_tests {
             .unwrap();
         app.run("channel.target", json!({"colors":[0,2]})).unwrap();
         app
+    }
+
+    /// A two-tone plane with an edge through the middle, distinct from the solid red layer below it.
+    pub fn gray_target(case: &str) -> (Box<PhotocraftApp>, Value) {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":120, "height":80})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color":"#ff0000"})).unwrap();
+        let target = match case {
+            "mask" | "adjustment" => {
+                if case == "adjustment" {
+                    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+                } else {
+                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+                }
+                app.run("channel.target", json!({"channel":"mask"})).unwrap();
+                json!("mask")
+            }
+            "alpha" => {
+                app.run("channel.new", json!({"name":"saved"})).unwrap();
+                app.run("channel.target", json!({"channel":"saved"})).unwrap();
+                json!({"channel":0})
+            }
+            "quickMask" => {
+                app.run("select.editInQuickMaskMode", json!({"on":true})).unwrap();
+                json!("quickMask")
+            }
+            _ => panic!("unexpected case {case}"),
+        };
+        let params = json!({"target":target});
+        app.session
+            .edit("Two tones", |doc, layer| {
+                let (surface, _) = photocraft_engine::channel_cmds::target_surface(doc, *layer, &params)?;
+                for (x, gray) in [(0, 0.25), (60, 0.75)] {
+                    surface.write_region(Rect::from_xywh(x, 0, 60, 80), &vec![gray; 60 * 80]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        (app, params)
+    }
+
+    pub fn plane<'a>(app: &'a PhotocraftApp, params: &Value) -> &'a Surface {
+        let st = app.session.active().unwrap();
+        photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, params).unwrap()
     }
 
     pub fn without_alpha(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
@@ -428,35 +483,20 @@ mod tests {
         Pin::new(Point::new(x, y), Point::new(x, y))
     }
 
-    /// #10457 (review of #10469): the engine filters an adjustment layer's targeted mask with
-    /// Liquify and the Camera Raw Filter, but their dialogs preview the layer's pixels and can't open
-    /// on one yet, so those menu items (and their shortcuts) stay greyed there. A pixel layer's
-    /// targeted mask keeps them live.
     #[test]
-    fn liquify_and_camera_raw_grey_out_where_their_dialogs_cannot_open() {
-        let ids = [photocraft_engine::distort_cmds::LIQUIFY, photocraft_engine::lens_cmds::RAW];
-        let masked = |adjustment: bool| {
-            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-            app.run("file.new", json!({"width": 100, "height": 80, "depth": 8})).unwrap();
-            if adjustment {
-                app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
-            } else {
-                app.run("layer.new.layer", json!({})).unwrap();
-                paint_bar(&mut app);
+    fn mask_filter_menus_follow_the_target_on_pixel_and_adjustment_layers() {
+        for case in ["adjustment", "mask"] {
+            let (mut app, _) = component_tests::gray_target(case);
+            for id in [photocraft_engine::distort_cmds::LIQUIFY, photocraft_engine::lens_cmds::RAW] {
+                assert!(app.session.is_enabled(id), "{id}: the engine takes the {case} mask");
+                assert!(crate::menus::is_enabled(&app, id), "{id}: the dialog can open on the {case} mask");
             }
-            app.run("select.rect", json!({"x": 20, "y": 15, "width": 30, "height": 20})).unwrap();
-            app.run("layer.layerMask.revealSelection", json!({})).unwrap();
-            app.run("channel.target", json!({"channel": "mask"})).unwrap();
-            app
-        };
-        let app = masked(true);
-        for id in ids {
-            assert!(app.session.is_enabled(id), "{id}: the engine takes the mask");
-            assert!(!crate::menus::is_enabled(&app, id), "{id}: greyed on an adjustment layer's mask");
-        }
-        let app = masked(false);
-        for id in ids {
-            assert!(crate::menus::is_enabled(&app, id), "{id}: live on a pixel layer's mask");
+            if case == "adjustment" {
+                app.run("layer.layerMask.delete", json!({})).unwrap();
+                for id in [photocraft_engine::distort_cmds::LIQUIFY, photocraft_engine::lens_cmds::RAW] {
+                    assert!(!crate::menus::is_enabled(&app, id), "{id}: no pixels or mask to preview");
+                }
+            }
         }
     }
 

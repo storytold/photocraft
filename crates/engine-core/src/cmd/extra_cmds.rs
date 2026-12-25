@@ -333,6 +333,31 @@ fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64;
     Ok(Some((id, [x0, y0, x1, y1])))
 }
 
+/// What Edit › Transform's rotations and flips say when the Background is one of several selected layers (#28315).
+pub const ROTATE_LOCKED: &str = "Could not rotate because the layer is locked.";
+pub const FLIP_LOCKED: &str = "Could not flip because the layer is locked.";
+
+/// The `admit` hook that refuses a rotation or flip of several selected layers with the Background among them
+/// (#28315). `edit.transform` doesn't: [`transform_preset`] hands it a list. Refused here, before a floating
+/// selection drops, so that nothing changes. A named layer or a target that turns by itself runs.
+pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if !crate::transform_cmds::PRESETS.contains(&id) {
+        return Ok(());
+    }
+    let Some(d) = s.active() else { return Ok(()) };
+    let p = &crate::channel_cmds::inject_target(s, id, p.clone());
+    // Params or a target the command can't take fail as they do in the command.
+    if crate::commands::explicit_layer(s, p)?.is_some()
+        || !matches!(targeted_vector_mask(s, p), Ok(None))
+        || !matches!(crate::transform_cmds::selection_lone_target(d, None, p), Ok(None))
+        || crate::transform_cmds::background_among(&d.doc, &crate::transform_cmds::selection_targets(d)).is_none()
+    {
+        return Ok(());
+    }
+    let flip = matches!(id, "edit.transform.flipHorizontal" | "edit.transform.flipVertical");
+    Err(EngineError::Other(if flip { FLIP_LOCKED } else { ROTATE_LOCKED }.into()))
+}
+
 /// Flips and turns about the centre of the box Free Transform would open: with a selection
 /// limiting the transform it is the selection's own bounds, as in Photoshop, so Select All
 /// mirrors across the canvas (#6928); otherwise the content's bounds.
@@ -872,16 +897,15 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
 
 /// Layer › Delete › Hidden Layers.
 fn delete_hidden_layers(s: &mut Session) -> Result<Value> {
-    let hidden = |layer: &Layer| !layer.visible;
-    let next = s.active().and_then(|st| active_after_delete(st, hidden));
-    delete_where(s, "Delete Hidden Layers", hidden, next)
+    let next = s.active().and_then(|st| active_after_delete(st, &hidden_layers(&st.doc)));
+    delete_where(s, "Delete Hidden Layers", hidden_layers, next)
 }
 
-/// The layer that becomes active when the active one goes with the layers `gone` picks (#30500): a selected layer that
+/// The layer that becomes active when the active one goes with the layers `gone` (#30500): a selected layer that
 /// stays, else the nearest one that stays below it in the Layers panel, else above it.
-fn active_after_delete(st: &crate::DocState, gone: fn(&Layer) -> bool) -> Option<LayerId> {
+fn active_after_delete(st: &crate::DocState, gone: &[LayerId]) -> Option<LayerId> {
     let active = st.active_layer?;
-    let removed: HashSet<LayerId> = st.doc.walk().iter().filter(|(_, _, layer)| gone(layer)).flat_map(|(_, _, layer)| ids_within(layer)).collect();
+    let removed: HashSet<LayerId> = gone.iter().filter_map(|id| st.doc.layer(*id)).flat_map(ids_within).collect();
     let stays = |id: &LayerId| !removed.contains(id);
     if let Some(selected) = st.selected_layers().iter().copied().find(stays) {
         return Some(selected);
@@ -899,17 +923,17 @@ fn ids_within(layer: &Layer) -> Vec<LayerId> {
     std::iter::once(layer.id).chain(inside).collect()
 }
 
-/// Deletes the layers `pred` picks (whole subtrees), keeping at least one layer. When the active layer is among them
+/// Remove every layer `find` names (whole subtrees), keeping at least one layer. When the active layer is among them
 /// `next` becomes active (`None`: the top layer).
-fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool, next: Option<LayerId>) -> Result<Value> {
+fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>, next: Option<LayerId>) -> Result<Value> {
     let n = s.edit(label, |doc, active| {
-        fn rec(ls: &mut Vec<Layer>, pred: fn(&Layer) -> bool) -> usize {
+        fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) -> usize {
             let before = ls.len();
-            ls.retain(|l| !pred(l));
+            ls.retain(|l| !doomed.contains(&l.id));
             let mut n = before - ls.len();
             for l in ls.iter_mut() {
                 if let Some(ch) = l.children_mut() {
-                    n += rec(ch, pred);
+                    n += rec(ch, doomed);
                 }
             }
             n
@@ -917,10 +941,10 @@ fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool, next: Op
         let backup = doc.layers.clone();
         // The clip groups of the doomed layers, read before they go (clip_group rule 3: layers
         // clipped to a deleted base are released).
-        let doomed: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| pred(l)).map(|(_, _, l)| l.id).collect();
+        let doomed = find(doc);
         let before = crate::clip_group::Before::read(doc, &doomed);
         let bound = crate::variables_cmds::bound_layers(doc);
-        let n = rec(&mut doc.layers, pred);
+        let n = rec(&mut doc.layers, &doomed.into_iter().collect());
         if doc.layers.is_empty() {
             doc.layers = backup;
             return Err(EngineError::Other("a document must keep at least one layer".into()));
@@ -935,10 +959,34 @@ fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool, next: Op
     Ok(json!({"deleted": n}))
 }
 
+fn hidden_layers(doc: &Document) -> Vec<LayerId> {
+    doc.walk().into_iter().filter(|(_, _, l)| !l.visible).map(|(_, _, l)| l.id).collect()
+}
+
+/// The layers Delete All Empty Layers removes. Lock All on a group protects everything in it (#30018).
+fn empty_layers(doc: &Document) -> Vec<LayerId> {
+    fn rec(ls: &[Layer], out: &mut Vec<LayerId>) {
+        for l in ls {
+            if is_empty_layer(l) {
+                out.push(l.id);
+            }
+            if let LayerContent::Group(g) = &l.content
+                && !l.locks.all
+            {
+                rec(&g.children, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    rec(&doc.layers, &mut out);
+    out
+}
+
+/// Nothing in the layer, and no Lock All that keeps it (#30018). A group without any layer goes even when locked.
 fn is_empty_layer(l: &Layer) -> bool {
     match &l.content {
-        LayerContent::Raster(s) => s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
-        LayerContent::Group(g) => g.children.iter().all(is_empty_layer),
+        LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
+        LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(is_empty_layer)),
         _ => false,
     }
 }
@@ -1569,7 +1617,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", &["File", "Scripts"], None, "{}", has_doc, |s, _| delete_where(
             s,
             "Delete All Empty Layers",
-            is_empty_layer,
+            empty_layers,
             None
         )),
         spec!(
@@ -1615,6 +1663,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod delete_empty_locked_tests;
 #[cfg(test)]
 #[path = "layer_from_background_modes_tests.rs"]
 mod layer_from_background_modes_tests;

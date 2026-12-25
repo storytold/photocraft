@@ -872,6 +872,9 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
 pub(crate) fn sanitize(o: &mut ToolOptions) {
     o.selection_modes.retain(|id, mode| Tool::from_id(id).is_some_and(ToolOptions::has_selection_mode) && (1..=3).contains(mode));
     let d = ToolOptions::default();
+    if !photocraft_engine::retouch_cmds::spot_healing_mode_supported(&o.spot_mode) {
+        o.spot_mode.clone_from(&d.spot_mode);
+    }
     let fit = |v: &mut f32, lo: f32, hi: f32, def: f32| *v = if v.is_nan() { def } else { v.clamp(lo, hi) };
     fit(&mut o.tolerance, 0.0, 255.0, d.tolerance);
     fit(&mut o.feather, 0.0, 1000.0, d.feather);
@@ -1087,6 +1090,21 @@ mod tests {
         assert_eq!(app.ui.tool, original_tool, "an invalid selected tool leaves the current tool intact");
         assert_eq!(app.ui.tool_options.tolerance, 42.5, "valid fields still restore");
         assert_eq!(app.ui.tool_options.contiguous, default_contiguous, "a malformed field falls back to its default");
+    }
+
+    #[test]
+    fn restore_spot_healing_mode_only_accepts_available_modes() {
+        for (saved, expected) in [(Some("overlay"), "normal"), (Some("replace"), "replace"), (None, "normal")] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            let mut options = json!({"spot_type": "proximityMatch"});
+            if let Some(saved) = saved {
+                options["spot_mode"] = json!(saved);
+            }
+            app.session.prefs.edit(|p| p.tool_options = options);
+            restore(&mut app);
+            assert_eq!(app.ui.tool_options.spot_mode, expected);
+            assert_eq!(app.ui.tool_options.spot_type, "proximityMatch", "restoring the mode leaves other settings intact");
+        }
     }
 
     /// A damaged file can't start the Patch tool with a Diffusion its options-bar field (1 to 7)
