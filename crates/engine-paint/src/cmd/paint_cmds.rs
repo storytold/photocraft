@@ -261,7 +261,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
 /// Bucket's. `erase` clears the enclosed area instead. `source: "average"` fills with the average
 /// colour of what `sampleLayer` shows inside the outline (default: the layer being filled).
 /// `style` strokes the outline (`strokeWidth`, `strokeLocation`, as Edit › Stroke) instead of or
-/// after filling it, `feather` softens both, and `newLayer` paints on a new layer above the
+/// after filling it (along the edge of the area it fills), `feather` softens both, and `newLayer` paints on a new layer above the
 /// target, which becomes active, in the same history step.
 fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.outlineFill";

@@ -752,6 +752,12 @@ fn lasso_twice_round_leaves_no_hole() {
         s.execute("select.lasso", json!({"points": points, "antiAlias": anti_alias})).unwrap();
         assert_eq!((coverage(&s, 3, 10), coverage(&s, 10, 10)), (1.0, inner), "anti-alias {anti_alias}");
     }
+    points[5..].reverse();
+    s.execute("select.lasso", json!({"points": points, "feather": 0.5})).unwrap();
+    assert!(coverage(&s, 10, 10) > 0.99, "feathered");
+    // A figure of eight winds round its halves in opposite directions.
+    s.execute("select.lasso", json!({"points": [[1, 1], [19, 19], [19, 1], [1, 19]]})).unwrap();
+    assert_eq!((coverage(&s, 4, 10), coverage(&s, 16, 10)), (1.0, 1.0));
 }
 
 /// A non-finite x takes the full-width rows; finite points keep the narrow band.

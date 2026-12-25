@@ -1642,7 +1642,7 @@ pub fn polygon(points: &[(f32, f32)], area: Rect, anti_alias: bool) -> Vec<f32> 
 
 /// Rasterizes only `window` intersected with `canvas`, retaining the coordinate arithmetic of
 /// [`polygon`] over the whole canvas. Keeping that origin avoids rounding changes in fractional
-/// edge coverage when a feathered lasso uses a smaller working mask.
+/// edge coverage when a caller works on a smaller mask.
 pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_alias: bool) -> Vec<f32> {
     fill_window(points, canvas, window, anti_alias, FillRule::EvenOdd)
 }

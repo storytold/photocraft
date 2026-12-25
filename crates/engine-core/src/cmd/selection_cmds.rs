@@ -896,7 +896,7 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         return Ok(json!({ "selected": selected }));
     }
     // Only the rows the polygon spans (#4532): rows outside it are empty, and full-width rows
-    // keep `polygon`'s coverage bit-identical (its x arithmetic is relative to the area's left
+    // keep `lasso_window`'s coverage bit-identical (its x arithmetic is relative to the area's left
     // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
     // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
     // And only the columns it spans: a narrow outline on a wide canvas must not allocate every
