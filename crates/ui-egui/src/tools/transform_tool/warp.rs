@@ -1,7 +1,7 @@
 use craft::behavior::EditEvents;
 use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::TransformEdit;
-use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
+use craft::imaging::ui::warp::{CylinderValues, WarpEdit, WarpMesh};
 
 use super::begin::warps_type;
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
@@ -110,6 +110,21 @@ fn bezier_of(mesh: &WarpMesh, moved: Vec2) -> BezierMesh {
     BezierMesh { us: mesh.us.clone(), vs: mesh.vs.clone(), points: mesh.points.iter().map(|p| [p.x - moved.x, p.y - moved.y]).collect() }
 }
 
+/// The mesh `edit` makes of the grid's `mesh`: the framework's own rule, but a handle of a split point of `warp` turns
+/// the opposite one with it, and inside the grid the crossing line's two (#28872), unless Convert Warp Anchor Point
+/// made the point a corner (#28381); the inward handle of an edge split point has no opposite one and moves with the two
+/// points beside it.
+pub(super) fn edited_mesh(warp: &Warp, mesh: &WarpMesh, edit: &WarpEdit) -> WarpMesh {
+    if let WarpEdit::Point { index, by, .. } = *edit
+        && let Some(dragged) = warp.drag_handle(&bezier_of(mesh, Vec2::ZERO), index, [by.x, by.y])
+    {
+        let mut out = mesh.clone();
+        out.points = dragged.points.iter().map(|p| Point::new(p[0], p[1])).collect();
+        return out;
+    }
+    mesh.edited(edit)
+}
+
 /// Applies the warp grid's edits of this pass: every value it reports becomes a Custom warp over
 /// the box (a preset warp's first edit turns it Custom), and a cancelled drag puts back the mesh it
 /// began on. `split` is whether the pass placed a split line
@@ -117,13 +132,13 @@ fn bezier_of(mesh: &WarpMesh, moved: Vec2) -> BezierMesh {
 /// disarms. A pass with no events changes nothing, and a second pass of a frame has none, so it
 /// applies nothing twice.
 pub(crate) fn grid_edit(app: &mut PhotocraftApp, events: &EditEvents<WarpMesh>, split: bool) {
-    let Some(b) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.bounds) else { return };
+    let Some((b, corners)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.bounds, w.warp.corners.clone())) else { return };
     let mut applied = false;
     for event in events.iter() {
         // PLAN: the sheet says a `Cancel` keeps the session's warp, but `TransformSession::apply(Warp(..))` stores each Update, so the drag's start is restored from the event's `before` (as a Custom warp over the same mesh).
         let Some(mesh) = event.landed() else { continue };
         let moved = moved(app);
-        set_warp(app, Warp::custom(bezier_of(mesh, moved), b));
+        set_warp(app, Warp::custom(bezier_of(mesh, moved), b).with_corners(&corners));
         applied = true;
     }
     if split
@@ -303,14 +318,21 @@ pub fn picked_inner_anchor(app: &PhotocraftApp) -> bool {
     x.is_multiple_of(3) && y.is_multiple_of(3) && x > 0 && x + 1 < nx && y > 0 && y + 1 < ny
 }
 
-/// Applies a split-warp command to the mesh being edited. Remove can use the grid's picked point
-/// when no explicit `at` is supplied.
+/// Whether the open Warp grid's picked point is a split point, inside the grid or on its edge: what Convert Warp Anchor
+/// Point takes (#28381).
+pub fn picked_split_point(app: &PhotocraftApp) -> bool {
+    let (Some(pv), Some(warp)) = (&app.transform_preview, app.ui.transform.as_ref().and_then(|t| t.session.warp())) else { return false };
+    pv.warp_grid.picked(warp).is_some_and(|index| warp.warp.mesh.as_ref().is_some_and(|mesh| mesh.is_split_point(index)))
+}
+
+/// Applies a split-warp command to the mesh being edited. Remove and Convert Warp Anchor Point use
+/// the grid's picked point when no explicit `at` is supplied.
 // PLAN: sheet note 8 says a split without `at` arms `pv.split`; the base splits at the box centre and the menu's callers rely on it, and tools-w27 does not name the command-to-`WarpSplit` function arming would need, so this keeps the base rule.
 pub fn split(app: &mut PhotocraftApp, id: &str, at: Option<[f64; 2]>) -> Result<(), String> {
     let mut p = json!({});
     if let Some(a) = at {
         p["at"] = json!(a);
-    } else if id == "edit.transform.removeWarpSplit"
+    } else if matches!(id, "edit.transform.removeWarpSplit" | "edit.transform.convertWarpAnchorPoint")
         && let (Some(pv), Some(warp)) = (&app.transform_preview, app.ui.transform.as_ref().and_then(|t| t.session.warp()))
         && let Some(picked) = pv.warp_grid.picked(warp)
     {
