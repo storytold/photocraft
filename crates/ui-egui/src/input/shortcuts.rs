@@ -532,11 +532,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             | Tool::SingleRowMarquee
             | Tool::SingleColumnMarquee
     );
-    if !esc_taken
-        && !keeps_selection
-        && app.session.active().is_some_and(|st| st.doc.selection.is_some())
-        && crate::window_keys::take_escape(ctx)
-    {
+    if !esc_taken && !keeps_selection && app.session.active().is_some_and(|st| st.doc.selection.is_some()) && crate::window_keys::take_escape(ctx) {
         if let Err(e) = app.run("select.deselect", json!({})) {
             app.ui.status = e;
             app.ui.status_error = true;
