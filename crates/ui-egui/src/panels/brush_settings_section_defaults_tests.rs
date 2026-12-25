@@ -189,6 +189,40 @@ fn pick_library_pattern(app: &mut PhotocraftApp, at: usize) -> Texture {
     after.texture
 }
 
+/// Once another pattern was picked, the one the reset gave is a change when it is picked again, also with no tool
+/// switch in between.
+#[test]
+fn the_reset_pattern_picked_again_after_another_one_is_a_change() {
+    for tool in START_WITH_THE_BRUSH {
+        let mut app = app(Tool::Brush);
+        reset(&mut app);
+        pick_library_pattern(&mut app, 1);
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        let picked = pick_library_pattern(&mut app, 0);
+        pick_tool(&mut app, tool);
+        assert_eq!(app.session.tools.brush.texture, picked, "{tool:?}");
+    }
+}
+
+/// Two control requests can run with no frame between them.
+#[test]
+fn the_reset_pattern_picked_again_by_a_later_control_request_is_a_change() {
+    let mut app = app(Tool::Brush);
+    let library = reset(&mut app).texture;
+    let ctx = app.ctx().clone();
+    let (requests, rx) = std::sync::mpsc::channel();
+    let mut app = app.with_control(rx);
+    let other = serde_json::to_value(Pattern::default()).unwrap();
+    for texture in [json!({"pattern": other}), json!({"pattern": library.pattern, "patternId": library.pattern_id})] {
+        let params = json!({"command": "tools.setBrush", "params": {"brush": {"texture": texture}}});
+        requests.send(crate::control::ControlRequest::new("engine.execute", params).0).unwrap();
+    }
+    app.drain_control(&ctx);
+    assert_eq!(app.session.tools.brush.texture, library);
+    pick_tool(&mut app, Tool::MixerBrush);
+    assert_eq!(app.session.tools.brush.texture, library);
+}
+
 /// Quits, then starts a new app from the preferences that were written.
 fn restart(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     crate::tool_memory::save_on_exit(&mut app).unwrap();

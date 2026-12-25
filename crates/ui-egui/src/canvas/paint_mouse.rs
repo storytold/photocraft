@@ -32,10 +32,19 @@ use crate::state::Tool;
 /// or painting with the Eraser works with any tool's brush.
 pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     let tool = app.ui.tool;
+    forget_replaced_reset_pattern(app);
     initialize_new_brush(app);
     if let Some((brush, outgoing)) = brush_for_tool(app, tool) {
         *app.session.tools.brush = brush;
         finish_brush_switch(app, tool, outgoing);
+    }
+}
+
+/// Once the live Brush's texture names another pattern than the one Reset Tool gave it, or none, forget that one: picking
+/// it again is then the user's own choice. Another tool's brush says nothing about it.
+pub(crate) fn forget_replaced_reset_pattern(app: &mut PhotocraftApp) {
+    if app.ui.brush_tool == Tool::Brush && app.session.tools.brush.texture.pattern_id != app.ui.brush_reset_pattern {
+        app.ui.brush_reset_pattern = None;
     }
 }
 
@@ -198,8 +207,7 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
 
 /// Save the outgoing tool's brush and give ownership of the session brush to the selected tool.
 pub(crate) fn finish_brush_switch(app: &mut PhotocraftApp, tool: Tool, outgoing: BrushSettings) {
-    // The pattern Reset Tool gave the Brush only counts while the Brush still has it: once its texture names another
-    // pattern (or none), a later pick of the same library pattern is the user's own.
+    // As `forget_replaced_reset_pattern`, on the brush being saved: a tool preset switches without a sync.
     if app.ui.brush_tool == Tool::Brush && outgoing.texture.pattern_id != app.ui.brush_reset_pattern {
         app.ui.brush_reset_pattern = None;
     }
