@@ -483,6 +483,10 @@ pub struct TextWarp {
     pub vertical_distortion: f32,
     /// Horizontal (true) or vertical warp axis.
     pub horizontal: bool,
+    /// A Cylinder's (`warpCylinder`) seven `warpValues` in text space: left, bottom, right, top, the
+    /// top and bottom ellipses' depths and the wrap. Empty for every other style.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<f64>,
 }
 
 /// How Dynamic Text lays the type out: Block fits it to its box; Circle, Arch and Bow set it on

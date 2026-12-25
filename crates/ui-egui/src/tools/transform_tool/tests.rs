@@ -3458,6 +3458,10 @@ mod warp_arrow_keys_tests;
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
 
+#[cfg(test)]
+#[path = "warp_type_cylinder_tests.rs"]
+mod warp_type_cylinder_tests;
+
 /// #17186: while Free Transform is open the Navigator draws the moving pixels where the box puts them, over its image of
 /// the document without them; once the box ends it draws nothing extra.
 #[test]

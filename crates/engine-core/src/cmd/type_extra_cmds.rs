@@ -932,6 +932,21 @@ fn detach_from_path(s: &mut Session, p: &Value) -> Result<Value> {
 fn warp_text(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "type.warpText";
     let style = p.get("style").and_then(Value::as_str).unwrap_or("arc");
+    // Warp Text can't make a Cylinder, only keep the one Edit > Transform > Warp gave the layer (#28577).
+    if photocraft_geom::warp::WarpStyle::parse(style) == Some(photocraft_geom::warp::WarpStyle::Cylinder) {
+        // Nothing is edited, so every target stays as it is, saved pixels and PSD record included.
+        let targets = crate::type_cmds::format_targets(s, p)?;
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let warp_of = |id: &photocraft_doc::LayerId| match doc.layer(*id).map(|l| &l.content) {
+            Some(LayerContent::Text(t)) => t.warp.as_ref().filter(|w| photocraft_text::warp::is_cylinder(w)),
+            _ => None,
+        };
+        let Some(kept) = targets.iter().find_map(warp_of) else {
+            let msg = "no selected type layer has a cylinder to keep: edit.transform.warp gives type a cylinder".into();
+            return Err(EngineError::BadParams { cmd: cmd.into(), msg });
+        };
+        return Ok(json!({"warp": kept, "changed": false}));
+    }
     let psd =
         photocraft_text::warp::psd_style(style).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown warp style \"{style}\"") })?;
     let f = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).unwrap_or(d).clamp(-100.0, 100.0) as f32;
@@ -941,6 +956,7 @@ fn warp_text(s: &mut Session, p: &Value) -> Result<Value> {
         horizontal_distortion: f("horizontalDistortion", 0.0),
         vertical_distortion: f("verticalDistortion", 0.0),
         horizontal: p.get("orientation").and_then(Value::as_str) != Some("vertical"),
+        ..Default::default()
     });
     let out = json!({"warp": warp});
     with_text_targets(s, p, "Warp Text", |t, _| {
@@ -2068,7 +2084,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.warpText",
             "Warp Text…",
             &["Type"],
-            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0}"##,
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0} — the style cylinder is taken too, and only keeps the one a layer has (edit.transform.warp makes one), so orientation, bend and the distortions are not used with it; it is refused when no target has one"##,
             has_format_target,
             warp_text
         ),

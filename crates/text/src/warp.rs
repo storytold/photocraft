@@ -8,7 +8,7 @@
 
 use photocraft_doc::text::{TextShape, TextWarp};
 use photocraft_doc::vector::Subpath;
-use photocraft_geom::warp::{StyleWarp, WarpStyle};
+use photocraft_geom::warp::{StyleWarp, Warp as BoxWarp, WarpStyle};
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::Surface;
 use std::collections::{BTreeMap, VecDeque};
@@ -73,7 +73,39 @@ pub struct Warp(Kind);
 #[derive(Clone, Debug)]
 enum Kind {
     Style(Box<StyleWarp>),
+    /// A Cylinder over the text box: its mesh, in text space.
+    Cylinder(Box<BoxWarp>),
     Path(PathFrame),
+}
+
+/// Whether `w` is a Cylinder, which has seven values in place of a bend.
+pub fn is_cylinder(w: &TextWarp) -> bool {
+    w.style == WarpStyle::Cylinder.psd_name()
+}
+
+/// Largest text-space value of a Cylinder that is drawn: far past any real type, and small enough
+/// that a hostile file's values stay finite through the mesh and the layer's transform.
+const MAX_CYLINDER_VALUE: f64 = 1e7;
+
+/// The Cylinder `w` over the text box `bounds`. `None` for another style, an empty box, or values
+/// that describe no upright cylinder (the only kind measured).
+fn cylinder(w: &TextWarp, bounds: [f64; 4]) -> Option<BoxWarp> {
+    let upright = w.horizontal && w.horizontal_distortion == 0.0 && w.vertical_distortion == 0.0;
+    let boxed = bounds.iter().all(|v| v.is_finite()) && bounds[2] > bounds[0] && bounds[3] > bounds[1];
+    if !is_cylinder(w) || !upright || !boxed || w.values.iter().any(|v| v.is_nan() || v.abs() > MAX_CYLINDER_VALUE) {
+        return None;
+    }
+    BoxWarp::cylinder(&w.values, bounds)
+}
+
+/// Where the Cylinder `c` puts the text-space point `(x, y)`. Its lines from the top edge to the bottom one are
+/// straight, so ink above or below the text box (a baseline shift, tall marks) goes on along them: the mesh
+/// alone would flatten it onto the edge. Past the sides it stays on the silhouettes.
+fn on_cylinder(c: &BoxWarp, x: f64, y: f64) -> (f64, f64) {
+    let [_, y0, _, y1] = c.bounds;
+    let (top, bottom) = (c.map(x, y0), c.map(x, y1));
+    let t = (y - y0) / (y1 - y0);
+    (top.0 + (bottom.0 - top.0) * t, top.1 + (bottom.1 - top.1) * t)
 }
 
 /// Whether `t` is drawn deformed (set on a path, or warped), so its glyphs leave its laid-out lines.
@@ -393,6 +425,9 @@ impl Warp {
     /// Prepares `w` for text whose bounds are `[x0, y0, x1, y1]` (text space). `None` for
     /// `warpNone`, unknown styles, an all-zero warp or empty bounds.
     pub fn new(w: &TextWarp, bounds: [f32; 4]) -> Option<Warp> {
+        if is_cylinder(w) {
+            return cylinder(w, bounds.map(f64::from)).map(|c| Warp(Kind::Cylinder(Box::new(c))));
+        }
         let style = WarpStyle::parse(&w.style).filter(|s| s.is_preset() && s.psd_name() == w.style)?;
         StyleWarp::new(style, f64::from(w.value), f64::from(w.horizontal_distortion), f64::from(w.vertical_distortion), !w.horizontal, bounds.map(f64::from))
             .map(|s| Warp(Kind::Style(Box::new(s))))
@@ -525,6 +560,8 @@ impl Warp {
     pub fn max_segment(&self) -> f64 {
         match &self.0 {
             Kind::Style(s) => s.max_segment(),
+            // As a style's: a 32nd of the box's short side.
+            Kind::Cylinder(c) => ((c.bounds[2] - c.bounds[0]).min(c.bounds[3] - c.bounds[1]) / 32.0).max(0.5),
             Kind::Path(_) => 2.0,
         }
     }
@@ -534,6 +571,7 @@ impl Warp {
     pub fn apply(&self, x: f64, y: f64) -> (f64, f64) {
         match &self.0 {
             Kind::Style(s) => s.apply(x, y),
+            Kind::Cylinder(c) => on_cylinder(c, x, y),
             Kind::Path(p) => p.apply(x, y),
         }
     }
@@ -544,6 +582,11 @@ impl Warp {
     pub fn unapply(&self, x: f64, y: f64) -> Option<(f64, f64)> {
         match &self.0 {
             Kind::Style(s) if x.is_finite() && y.is_finite() => Some(s.unapply(x, y)),
+            Kind::Cylinder(c) if x.is_finite() && y.is_finite() => {
+                let (s, t) = c.mesh.as_ref()?.param_at([x, y]);
+                let [x0, y0, x1, y1] = c.bounds;
+                Some((x0 + s * (x1 - x0), y0 + t * (y1 - y0)))
+            }
             _ => None,
         }
     }
@@ -555,6 +598,7 @@ impl Warp {
     pub fn apply_on_line(&self, x: f64, y: f64, baseline: f64) -> (f64, f64) {
         match &self.0 {
             Kind::Style(s) => s.apply(x, y),
+            Kind::Cylinder(c) => on_cylinder(c, x, y),
             Kind::Path(p) => p.apply_on_line(x, y, baseline),
         }
     }
@@ -569,7 +613,7 @@ impl Warp {
     /// the first on the lower half of the path (see [`Warp::on_path_for_layout`]).
     pub fn place_glyph_at(&self, cx: f64, baseline: f64) -> Placement {
         match &self.0 {
-            Kind::Style(_) => Placement::Bend,
+            Kind::Style(_) | Kind::Cylinder(_) => Placement::Bend,
             Kind::Path(p) => p.frame_at(cx, baseline).map_or(Placement::Hidden, Placement::Frame),
         }
     }
@@ -1442,7 +1486,14 @@ mod tests {
 
     /// Test helper building a warp for style presets.
     fn warp(style: &str, value: f32) -> Warp {
-        let w = TextWarp { style: psd_style(style).unwrap().into(), value, horizontal_distortion: 0.0, vertical_distortion: 0.0, horizontal: true };
+        let w = TextWarp {
+            style: psd_style(style).unwrap().into(),
+            value,
+            horizontal_distortion: 0.0,
+            vertical_distortion: 0.0,
+            horizontal: true,
+            ..Default::default()
+        };
         Warp::new(&w, [0.0, -40.0, 200.0, 10.0]).unwrap()
     }
 

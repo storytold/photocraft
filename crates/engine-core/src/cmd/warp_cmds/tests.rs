@@ -170,10 +170,13 @@ fn cylinder_style_needs_its_values() {
         assert!(e.contains("cylinder"), "{p}: {e}");
     }
     assert_eq!(active_surface(&s), before);
-    // On type it is refused like a custom mesh: Warp Text has no cylinder.
+    // On type a cylinder needs its values as well.
     s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi"})).unwrap();
-    assert!(s.execute("edit.transform.warp", json!({"style": "cylinder", "values": CYL})).is_err());
+    assert!(s.execute("edit.transform.warp", json!({"style": "cylinder"})).is_err());
 }
+
+#[path = "type_cylinder_tests.rs"]
+mod type_cylinder_tests;
 
 #[test]
 fn cylinder_warps_pixels_at_every_depth() {

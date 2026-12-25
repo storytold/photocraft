@@ -26,7 +26,7 @@ const ORDER: [WarpStyle; 17] = [
 
 #[test]
 fn the_list_starts_at_custom_and_has_no_none() {
-    let keys: Vec<String> = style_entries().into_iter().map(|e| e.key).collect();
+    let keys: Vec<String> = style_entries(false).into_iter().map(|e| e.key).collect();
     assert_eq!(keys, ORDER.map(|s| s.id().to_string()));
 }
 
