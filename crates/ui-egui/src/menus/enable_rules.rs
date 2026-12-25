@@ -272,6 +272,10 @@ pub(crate) fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool 
         if path || target.get("channel").is_some() || target == "quickMask" {
             return false;
         }
+        // A lone mask's box can draw its grey values even when the host is hidden.
+        if opens_box && id != "edit.transform.warp" && crate::transform_tool::grey_mask_preview(st, &target) {
+            return false;
+        }
     }
     st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(photocraft_engine::transform_cmds::hidden_blocks_transform)
 }

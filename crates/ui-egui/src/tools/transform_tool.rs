@@ -60,7 +60,7 @@ pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
-pub(crate) use live_mask::{live_mask_damage, live_mask_doc, live_mask_drawn, live_mask_key, uses_live_mask};
+pub(crate) use live_mask::{grey_mask_preview, live_mask_damage, live_mask_doc, live_mask_drawn, live_mask_key, uses_live_mask};
 pub(crate) use options_bar::{bar_key, bar_layout_key, check_custom_grid, custom_grid_command, note_press, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::show_only;

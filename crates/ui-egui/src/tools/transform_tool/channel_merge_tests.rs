@@ -57,6 +57,10 @@ fn colour_set_mask_view_is_preserved_by_transform_copy_and_cancel() {
                     );
                     let copy = app.session.active().unwrap().active_layer.unwrap();
                     assert_ne!(copy, source);
+                    if isolated {
+                        // Cancel needs the copy's creation to remain the latest step.
+                        assert!(app.run("layer.setProps", json!({"layer":source.0, "visible":false})).is_err());
+                    }
                     assert_eq!(
                         app.session.active().unwrap().doc.layer(copy).unwrap().surface(),
                         before.layer(source).unwrap().surface(),

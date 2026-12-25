@@ -35,11 +35,15 @@ Transform preserves all eyes and requires every selected component to be visible
 An unlinked raster mask transforms independently. A targeted linked mask moves with its
 layer and linked vector mask unless a pixel selection limits the edit to the mask. Multiple
 selected layers keep their linked masks together. An isolated mask can start in the ordinary
-composite when enabled and visible, or in its own gray or overlay view.
+composite or in its own gray or overlay view. In the composite, Free Transform shows
+the moving mask in gray if an unlinked mask is disabled or its layer or group is hidden.
+The same applies to a linked mask on a fill or adjustment layer. Enabling the mask or
+showing the layer restores the live preview in the same box. Layer eyes and mask
+enablement keep their usual history behavior while that box is open.
 Warp on editable type changes the Warp Text style without baking it into linked masks.
 A pixel selection or an unlinked mask still allows a mask-only Warp.
 The complete target set stays locked until commit/cancel; every eye remains usable,
-including hiding and revealing the selected components. Eye changes survive commit,
+including hiding and revealing the selected components. Channel eye changes survive commit,
 cancel and Undo. Eligible RGB previews cache one source and combine the selected
 components in one GPU pass; different scalar sampling outlines retain the CPU oracle.
 Move drags with a several-component pixel selection use the native CPU preview.

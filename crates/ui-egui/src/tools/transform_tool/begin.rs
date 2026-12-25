@@ -242,7 +242,8 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
     let (mut doc, document_path) = (st.doc.clone(), st.path.clone());
     let lone = photocraft_engine::channel_transform::source_bounds(&doc, st.active_layer, &params).map_err(|e| e.to_string())?;
     if let Some(bounds) = lone {
-        if !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
+        let grey_fallback = super::grey_mask_preview(st, &target) && photocraft_engine::channel_transform::validate_area(bounds).is_ok();
+        if !grey_fallback && !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
             return Err(photocraft_engine::channel_transform::HIDDEN.into());
         }
         return begin_lone(app, ctx, bounds, target, entry);
@@ -560,6 +561,10 @@ pub(crate) fn on_prepared(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
 
 /// Mark the box `begin` opened, or the one it is still preparing, as made for `made`.
 fn mark_made(app: &mut PhotocraftApp, made: MadeLayer) {
+    // Cancel takes back the creation step. No layer edit may get ahead of it.
+    if let Some(guard) = app.session.active_mut().and_then(|st| st.channel_transform.as_mut()) {
+        guard.live_mask = false;
+    }
     if let Some(t) = app.ui.transform.as_mut() {
         t.made = Some(made);
     } else if let Some(p) = app.transform_preparing.as_mut() {
@@ -958,7 +963,7 @@ fn begin_lone(app: &mut PhotocraftApp, ctx: &egui::Context, b: photocraft_geom::
         return Err("Could not transform: nothing is selected".into());
     }
     let layer = active.map_or(0, |l| l.0);
-    let channel = crate::channel_transform_preview::Preview::new(&doc, active, app.session.tools.background, crate::proxy::reduced_previews(app))?;
+    let channel = crate::channel_transform_preview::Preview::capture(&doc, active, app.session.tools.background, crate::proxy::reduced_previews(app), false)?;
     photocraft_engine::channel_transform::check_capture(&doc, generation).map_err(|e| e.to_string())?;
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     let session = app.ui.alloc_id();
@@ -983,6 +988,7 @@ fn begin_lone(app: &mut PhotocraftApp, ctx: &egui::Context, b: photocraft_geom::
     let raster_mask = active
         .filter(|&id| target == "mask" && super::preview::previews_live(&doc, id) && photocraft_engine::channel_transform::validate_area(b).is_ok())
         .and_then(|id| doc.layer(id)?.mask.as_ref().map(|mask| (id, mask.surface.clone())));
+    let live_mask = raster_mask.is_some();
     if let Some((id, surface)) = raster_mask {
         let max_side = texture_limit(app, ctx);
         let source = doc.clone();
@@ -1002,7 +1008,7 @@ fn begin_lone(app: &mut PhotocraftApp, ctx: &egui::Context, b: photocraft_geom::
         app.ui.transform = Some(transform);
     }
     if let Some(st) = app.session.active_mut() {
-        st.channel_transform = Some(photocraft_engine::channel_transform::Guard { layer: active, target });
+        st.channel_transform = Some(photocraft_engine::channel_transform::Guard { layer: active, target, live_mask });
     }
     Ok(())
 }

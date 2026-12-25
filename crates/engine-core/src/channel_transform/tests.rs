@@ -326,7 +326,7 @@ fn history_edit_paths_preserve_a_captured_channel_transform() {
             .unwrap();
             s.execute("channel.target", json!({"channel":"red"})).unwrap();
             let st = s.active_mut().unwrap();
-            st.channel_transform = Some(Guard { layer: st.active_layer, target: json!({"color":0}) });
+            st.channel_transform = Some(Guard { layer: st.active_layer, target: json!({"color":0}), live_mask: false });
             let before = st.doc.clone();
             let history = st.history.entries();
             let view = st.channel_view.clone();
@@ -359,7 +359,7 @@ fn restoring_a_find_selection_cannot_retarget_a_channel_transform() {
     let view = st.channel_view.clone();
     let document = st.doc.id;
     let revision = st.revision;
-    st.channel_transform = Some(Guard { layer: Some(active), target: json!({"color":0}) });
+    st.channel_transform = Some(Guard { layer: Some(active), target: json!({"color":0}), live_mask: false });
 
     let error = s.restore_layer_selection(Some(previous), &[previous, active], Some(previous)).unwrap_err();
     assert!(error.to_string().contains(LOCKED));
@@ -381,7 +381,7 @@ fn prechecks_cannot_bypass_the_captured_channel_target() {
         s.execute("channel.target", json!({"channel":"red"})).unwrap();
         let st = s.active_mut().unwrap();
         let layer = st.active_layer.unwrap();
-        st.channel_transform = Some(Guard { layer: Some(layer), target: json!({"color":0}) });
+        st.channel_transform = Some(Guard { layer: Some(layer), target: json!({"color":0}), live_mask: false });
         let before = st.doc.clone();
         let history = st.history.past_len();
         for id in crate::PRECHECKED.iter().copied().chain(["layer.renameLayer"]) {
@@ -488,7 +488,7 @@ fn interactive_guard_preserves_document_and_history_for_every_undo_entry_point()
             assert!(s.undo());
         }
         let st = s.active_mut().unwrap();
-        st.channel_transform = Some(Guard { layer: st.active_layer, target: json!({"color":1}) });
+        st.channel_transform = Some(Guard { layer: st.active_layer, target: json!({"color":1}), live_mask: false });
         let before = st.doc.clone();
         let history = st.history.entries();
         let future: Vec<_> = st.history.redo_labels().map(str::to_owned).collect();
@@ -517,7 +517,7 @@ fn refused_guarded_edits_do_not_open_an_action_history_boundary() {
     s.active_mut().unwrap().coalesce = Some("existing gesture".into());
     crate::actions_cmds::begin_document_history(&mut s, "guarded action");
     let st = s.active_mut().unwrap();
-    st.channel_transform = Some(Guard { layer: st.active_layer, target: json!({"color": 1}) });
+    st.channel_transform = Some(Guard { layer: st.active_layer, target: json!({"color": 1}), live_mask: false });
     let before = st.doc.clone();
     let history = st.history.entries();
     let visibility = st.history.captured_visibility().map(<[_]>::to_vec);
@@ -540,11 +540,52 @@ fn refused_guarded_edits_do_not_open_an_action_history_boundary() {
 }
 
 #[test]
+fn live_mask_guard_accepts_only_visibility_edits() {
+    let mut s = session(ColorMode::Rgb, SampleType::U8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.layerMask.linked", json!({"linked":false})).unwrap();
+    let st = s.active_mut().unwrap();
+    let host = st.active_layer.unwrap();
+    let other = st.doc.layers.iter().find(|l| l.id != host).unwrap().id;
+    st.channel_transform = Some(Guard { layer: Some(host), target: json!("mask"), live_mask: true });
+
+    s.execute("layer.setProps", json!({"layer":other.0,"visible":false,"coalesce":"sweep"})).unwrap();
+    assert!(!s.active().unwrap().doc.layer(other).unwrap().visible);
+    s.execute("layer.showLayers", json!({"layer":other.0})).unwrap();
+    s.execute("layer.layerMask.enabled", json!({"layer":host.0,"enabled":false})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    assert!(before.layer(other).unwrap().visible);
+    assert!(!before.layer(host).unwrap().mask.as_ref().unwrap().enabled);
+    let history = s.active().unwrap().history.entries();
+    for (id, p) in [
+        ("layer.setProps", json!({"layer":other.0,"visible":false,"opacity":0.5})),
+        ("layer.layerMask.linked", json!({"linked":true})),
+        ("layer.select", json!({"layer":other.0})),
+        ("channel.target", json!({"channel":"red"})),
+        ("select.all", json!({})),
+    ] {
+        assert!(s.execute(id, p).unwrap_err().to_string().contains(LOCKED), "{id}");
+    }
+    let error = s.edit_visibility("Mixed edit", |doc, _| {
+        doc.layer_mut(other).unwrap().visible = false;
+        doc.layer_mut(host).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(0, 0, 4, 4), &[0.0]);
+        Ok(())
+    });
+    assert!(error.unwrap_err().to_string().contains(LOCKED));
+    let st = s.active().unwrap();
+    assert!(Arc::ptr_eq(&before, &st.doc));
+    assert_eq!(st.history.entries(), history);
+    assert_eq!(st.active_layer, Some(host));
+    assert!(locked(&s));
+}
+
+#[test]
 fn interactive_guard_allows_inline_mesh_edits_but_refuses_stored_warp_edits() {
     let mut s = session(ColorMode::Rgb, SampleType::U8);
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let st = s.active_mut().unwrap();
-    st.channel_transform = Some(Guard { layer: st.active_layer, target: json!("mask") });
+    st.channel_transform = Some(Guard { layer: st.active_layer, target: json!("mask"), live_mask: false });
     let before = st.doc.clone();
     let history = st.history.entries();
     let rect = [0.0, 0.0, 12.0, 8.0];

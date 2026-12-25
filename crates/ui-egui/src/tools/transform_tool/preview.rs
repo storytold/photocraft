@@ -488,13 +488,10 @@ pub(super) fn mask_shows(doc: &Document, layer: LayerId) -> bool {
     doc.layer(layer).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.enabled) && layer_drawn(doc, layer)
 }
 
-/// Whether the box over the layer's mask previews live through the layer. A linked mask of a layer with pixels
-/// that is transformed by itself (a part of it selected) keeps the grey preview: what the reference does there
-/// is not measured (#27065).
+/// A selected part of a pixel layer's linked mask uses the isolated channel compositor (#27065).
 pub(super) fn previews_live(doc: &Document, layer: LayerId) -> bool {
     let Some(l) = doc.layer(layer) else { return false };
-    let linked = l.mask.as_ref().is_some_and(|m| m.linked);
-    !linked || matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_))
+    l.mask.as_ref().is_some_and(|m| !m.linked || matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)))
 }
 
 pub(super) fn prepare_lone(

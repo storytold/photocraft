@@ -69,19 +69,20 @@ struct CpuTexture {
 }
 
 impl Preview {
-    /// Capture an immutable source at a scale suitable for interactive CPU resampling.
-    pub(crate) fn new(doc: &Document, layer: Option<LayerId>, background: [f32; 4], reduced: bool) -> Result<Self, String> {
-        Self::capture(doc, layer, background, reduced, false)
+    #[cfg(test)]
+    fn new(doc: &Document, layer: Option<LayerId>, background: [f32; 4], reduced: bool) -> Result<Self, String> {
+        Self::capture(&Arc::new(doc.clone()), layer, background, reduced, false)
     }
 
-    fn capture(doc: &Document, layer: Option<LayerId>, background: [f32; 4], reduced: bool, native_geometry: bool) -> Result<Self, String> {
+    /// Keep the native document identity so channel eye changes reuse the same proxy.
+    pub(crate) fn capture(doc: &Arc<Document>, layer: Option<LayerId>, background: [f32; 4], reduced: bool, native_geometry: bool) -> Result<Self, String> {
         let generation = photocraft_raster::spill::read_error_generation();
         // Effects and vector masks need document-space geometry, so retain full resolution there.
         let (factor, display_factor) = preview_scales(doc, reduced, native_geometry)?;
         let base = Arc::new(crate::proxy::proxy_document(doc, factor));
         photocraft_engine::channel_transform::check_capture(doc, generation).map_err(|e| e.to_string())?;
         Ok(Self {
-            native: Arc::new(doc.clone()),
+            native: doc.clone(),
             linked_source: None,
             affine_bounds: None,
             checked: None,
@@ -102,8 +103,8 @@ impl Preview {
         })
     }
 
-    pub(crate) fn guard(&self, target: Value) -> photocraft_engine::channel_transform::Guard {
-        photocraft_engine::channel_transform::Guard { layer: self.layer, target }
+    pub(crate) fn guard(&self, target: Value, live_mask: bool) -> photocraft_engine::channel_transform::Guard {
+        photocraft_engine::channel_transform::Guard { layer: self.layer, target, live_mask }
     }
 
     pub(crate) fn background(&self) -> [f32; 4] {
@@ -430,6 +431,14 @@ fn texture_geometry(app: &mut PhotocraftApp, idx: usize) -> Option<Geometry> {
             preview.linked_source = Some(source);
             app.transform_preview.as_mut()?.linked_mask_view = Some(Box::new(preview));
         }
+    } else if let Some(channel) = pv.channel.as_ref()
+        && transform.target.as_ref().is_some_and(|target| target == "mask")
+        && !Arc::ptr_eq(&channel.native, &st.doc)
+    {
+        // Warp and partial channel views use the isolated renderer even for a live mask.
+        // A newly visible layer may require a different proxy scale.
+        let preview = Preview::capture(&st.doc, channel.layer, channel.background, crate::proxy::reduced_previews(app), false).ok()?;
+        app.transform_preview.as_mut()?.channel = Some(Box::new(preview));
     }
     let mut geometry = Geometry::of(transform);
     geometry.warp = geometry.warp.or_else(|| crate::transform_tool::held_warp(transform, app.transform_preview.as_ref()?));
@@ -1211,8 +1220,8 @@ mod tests {
             }
             if target == "mask" {
                 a.run("view.layerMask", json!({"mode":"off"})).unwrap();
-                // An enabled mask is already visible through the composite. Disable it too
-                // so this case still exercises a genuinely hidden mask target.
+                // A partial channel view has no live mask's grey fallback.
+                a.run("channel.setVisible", json!({"channel":"red","visible":false})).unwrap();
                 a.run("layer.layerMask.enabled", json!({"enabled":false})).unwrap();
             } else {
                 a.run("channel.setVisible", json!({"channel": if target=="composite" { json!("quickMask") } else { target.clone() },"visible":false})).unwrap();
@@ -1885,9 +1894,18 @@ mod tests {
         assert!(a.ui.mask_target);
         assert_eq!(a.ui.transform.as_ref().unwrap().target, t.target);
         assert!(a.ui.transform.as_ref().unwrap().session.warp().is_some());
+        // The isolated Warp texture must also follow layer visibility edits.
+        let id = texture(&mut a, &ctx, 0, None).unwrap();
+        let masked = uploaded_preview_pixels(&ctx, id).unwrap();
+        a.run("layer.layerMask.enabled", json!({"enabled":false})).unwrap();
+        let id = texture(&mut a, &ctx, 0, None).unwrap();
+        let unmasked = uploaded_preview_pixels(&ctx, id).unwrap();
+        assert_ne!(unmasked, masked);
+        assert_eq!(unmasked, committed_pixels(&a), "an identity warp shows the current document");
         a.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
         crate::transform_tool::cancel(&mut a);
         assert!(photocraft_engine::mask_view_cmds::current(a.session.active().unwrap()).is_some());
+        assert!(!a.session.active().unwrap().doc.layers[0].mask.as_ref().unwrap().enabled);
     }
 
     #[test]

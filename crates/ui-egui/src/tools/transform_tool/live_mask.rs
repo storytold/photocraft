@@ -59,13 +59,19 @@ pub(crate) fn uses_live_mask(app: &PhotocraftApp) -> bool {
     let (Some(t), Some(pv), Some(st)) = (&app.ui.transform, &app.transform_preview, app.session.active()) else {
         return false;
     };
+    pv.live_mask.is_some() && st.doc.id == pv.doc.id && t.session.phase() == TransformPhase::Box && pv.held.is_none() && composite_view(st)
+}
+
+/// A disabled mask, or one under a hidden layer or group, can still be moved
+/// by its grey values in the ordinary composite (#29102).
+pub(crate) fn grey_mask_preview(st: &photocraft_engine::DocState, target: &serde_json::Value) -> bool {
+    target == "mask" && st.active_layer.is_some_and(|id| super::preview::previews_live(&st.doc, id)) && composite_view(st)
+}
+
+fn composite_view(st: &photocraft_engine::DocState) -> bool {
     let view = &st.channel_view;
     let colors = photocraft_engine::channel_cmds::color_count(&st.doc);
-    pv.live_mask.is_some()
-        && st.doc.id == pv.doc.id
-        && t.session.phase() == TransformPhase::Box
-        && pv.held.is_none()
-        && view.layer_mask.is_none()
+    view.layer_mask.is_none()
         && st.doc.quick_mask.is_none()
         && view.visible_colors(colors) == colors
         && (0..st.doc.channels.len()).all(|i| !view.alpha_shown(i))

@@ -2,7 +2,7 @@
 //! the image layer's bar, the empty-layer variant while its current frame is empty and the full bar once the frame has
 //! pixels. With the layer hidden or Lock All on, only Free Transform greys. Remove Background still runs (#23448).
 //! A group can also lock or hide the layer. Free Transform follows the same path as Edit › Free Transform for a
-//! targeted Quick Mask or a visible raster mask whose locks allow it.
+//! targeted Quick Mask or an independent raster mask, including its grey preview on a hidden layer.
 
 use craft::behavior::kurbo::Point;
 use craft::ui::dialog::DialogId;
@@ -251,7 +251,7 @@ fn a_held_video_layer_keeps_free_transform_for_the_quick_mask() {
 }
 
 #[test]
-fn a_video_layer_mask_must_be_visible_and_unlocked_to_transform_from_the_bar() {
+fn an_unlinked_video_mask_can_transform_while_hidden_but_not_while_locked() {
     for held in [json!({"locks": {"all": true}}), json!({"visible": false})] {
         for linked in [false, true] {
             let mut app = document();
@@ -264,7 +264,8 @@ fn a_video_layer_mask_must_be_visible_and_unlocked_to_transform_from_the_bar() {
             h.state_mut().ui.mask_target = true;
             h.run_steps(4);
             assert_eq!(crate::canvas::paint_target(h.state()), json!("mask"));
-            assert!(greyed(&h, FREE_TRANSFORM), "{held}, linked {linked}: the mask is hidden or locked");
+            let grey_preview = !linked && held["visible"] == false;
+            assert_eq!(greyed(&h, FREE_TRANSFORM), !grey_preview, "{held}, linked {linked}");
             if linked {
                 run(&mut h, "view.layerMask", json!({"mode": "gray"}));
                 assert!(greyed(&h, FREE_TRANSFORM), "viewing a linked mask does not release its host");
@@ -276,7 +277,18 @@ fn a_video_layer_mask_must_be_visible_and_unlocked_to_transform_from_the_bar() {
                 continue;
             }
             let ctx = h.ctx.clone();
-            assert!(crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).is_err());
+            if grey_preview {
+                h.get_by_label(FREE_TRANSFORM).click();
+                h.run_steps(4);
+                assert!(conversion_question(h.state()).is_none());
+                assert_eq!(h.state().ui.transform.as_ref().and_then(|t| t.target.as_ref()), Some(&json!("mask")));
+                assert!(!h.state().session.active().unwrap().doc.layer(video).unwrap().visible);
+                // Leave the button before it returns so its tooltip doesn't duplicate its accessible label.
+                h.event(egui::Event::PointerGone);
+                crate::transform_tool::cancel(h.state_mut());
+            } else {
+                assert!(crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).is_err());
+            }
             assert!(h.state().ui.transform.is_none());
 
             run(&mut h, "view.layerMask", json!({"mode": "gray"}));

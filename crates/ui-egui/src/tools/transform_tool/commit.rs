@@ -620,7 +620,7 @@ fn keep_open(app: &mut PhotocraftApp, t: FreeTransform, preview: Option<OpenPrev
     if let Some(pv) = preview.as_ref().filter(|pv| pv.channel.is_some()) {
         if let Some(st) = app.session.active_mut().filter(|st| st.doc.id == pv.doc.id) {
             if let (Some(channel), Some(target)) = (&pv.channel, &t.target) {
-                st.channel_transform = Some(channel.guard(target.clone()));
+                st.channel_transform = Some(channel.guard(target.clone(), pv.live_mask.is_some() && t.made.is_none()));
             }
         } else {
             app.session.clear_channel_transforms();

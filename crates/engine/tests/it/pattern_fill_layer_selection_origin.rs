@@ -148,6 +148,20 @@ fn deleting_disabling_or_revealing_all_of_the_mask_leaves_the_tiles_in_place() {
 }
 
 #[test]
+fn toggling_a_live_transform_mask_keeps_the_pattern_in_place() {
+    let mut s = Session::new();
+    let pat = quad_pattern(&mut s);
+    fill_layer(&mut s, &pat, Some((150, 0, 150, 200)), json!({}));
+    let st = s.active_mut().unwrap();
+    st.channel_transform = Some(photocraft_engine::channel_transform::Guard { layer: st.active_layer, target: json!("mask"), live_mask: true });
+    for enabled in [false, true] {
+        s.execute("layer.layerMask.enabled", json!({"enabled":enabled})).unwrap();
+        assert_tiles_from_origin(&mut s, "live mask toggle");
+        assert!(s.active().unwrap().channel_transform.is_some());
+    }
+}
+
+#[test]
 fn moving_the_layer_still_carries_its_pattern() {
     let mut s = Session::new();
     let pat = quad_pattern(&mut s);

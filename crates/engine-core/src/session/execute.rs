@@ -474,10 +474,11 @@ impl Session {
     }
 
     fn apply_edit<R>(&mut self, label: &str, record: bool, prepared: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
-        if channel_transform::locked(self) {
+        let guarded = channel_transform::locked(self);
+        if guarded && !channel_transform::follows_visibility(self) {
             return Err(EngineError::Other(channel_transform::LOCKED.into()));
         }
-        if record {
+        if record && !guarded {
             crate::actions_cmds::before_action_edit(self);
         }
         // Every mutation path (linked-file refresh, transform, place) re-renders smart objects
@@ -512,6 +513,19 @@ impl Session {
             return Err(EngineError::Other(error));
         }
         ctx.check()?;
+        // A live mask box admits only visibility edits. A refused edit must not
+        // open a history boundary or change the layer that owns the box.
+        let st = if guarded {
+            if active != previous_active_layer || !channel_transform::visibility_only(&before, &doc) {
+                return Err(EngineError::Other(channel_transform::LOCKED.into()));
+            }
+            if record {
+                crate::actions_cmds::before_action_edit(self);
+            }
+            self.active_mut().ok_or(EngineError::NoDocument)?
+        } else {
+            st
+        };
         // The view the document had before another colour mode replaced its channels (#29067).
         let view_before_mode = (doc.mode != before.mode).then(|| st.channel_view.clone());
         *st.doc_mut() = Arc::new(doc);

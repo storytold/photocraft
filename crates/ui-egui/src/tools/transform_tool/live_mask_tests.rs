@@ -2,29 +2,8 @@
 
 use super::*;
 
-enum Visibility {
-    Layer,
-    Mask,
-}
-
-/// Simulate a visibility revision for the compositor tests. The production guard blocks
-/// arbitrary document edits, so set up the fixture with it suspended and restore it before drawing.
-fn change_fixture_visibility(app: &mut PhotocraftApp, layer: LayerId, kind: Visibility, visible: bool) {
-    let guard = app.session.active_mut().unwrap().channel_transform.take();
-    let edit = app.session.edit("Visibility fixture", |doc, _| {
-        let layer = doc.layer_mut(layer).unwrap();
-        match kind {
-            Visibility::Layer => layer.visible = visible,
-            Visibility::Mask => layer.mask.as_mut().unwrap().enabled = visible,
-        }
-        Ok(())
-    });
-    app.session.active_mut().unwrap().channel_transform = guard;
-    edit.unwrap();
-}
-
 #[test]
-fn a_disabled_lone_mask_refuses_the_box_until_the_mask_is_shown() {
+fn a_disabled_lone_mask_keeps_the_grey_preview() {
     let mut app = masked_app(false);
     app.session
         .edit("Disable mask", |doc, active| {
@@ -33,11 +12,14 @@ fn a_disabled_lone_mask_refuses_the_box_until_the_mask_is_shown() {
         })
         .unwrap();
     app.ui.mask_target = true;
-    let error = begin(&mut app, &gpu_ctx()).unwrap_err();
-    assert!(error.contains(photocraft_engine::channel_transform::HIDDEN));
-    assert!(app.ui.transform.is_none());
+    begin(&mut app, &gpu_ctx()).unwrap();
 
-    // Showing the mask restores the transform and its live preview.
+    assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!("mask")));
+    move_box(&mut app, 6.0, 0.0);
+    crate::canvas::display_doc(&mut app, 0);
+    assert!(!live_mask_drawn(&app), "the grey values show");
+
+    // #29102 review: enabled while the box is open, the mask previews live.
     let layer = app.session.active().unwrap().active_layer.unwrap();
     app.session
         .edit("Enable mask", |doc, _| {
@@ -45,9 +27,6 @@ fn a_disabled_lone_mask_refuses_the_box_until_the_mask_is_shown() {
             Ok(())
         })
         .unwrap();
-    begin(&mut app, &gpu_ctx()).unwrap();
-    assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!("mask")));
-    move_box(&mut app, 6.0, 0.0);
     crate::canvas::display_doc(&mut app, 0);
     assert!(live_mask_drawn(&app), "live once it shows");
 }
@@ -65,16 +44,12 @@ fn a_lone_mask_frame_follows_edits_made_while_its_box_is_open() {
     move_box(&mut app, 6.0, 0.0);
     let (before, _) = crate::canvas::display_doc(&mut app, 0);
     assert!(live_mask_drawn(&app));
-    let error = app
-        .session
+    app.session
         .edit("Hide", |doc, _| {
             doc.layer_mut(other).unwrap().visible = false;
             Ok(())
         })
-        .unwrap_err();
-    assert!(error.to_string().contains(photocraft_engine::channel_transform::LOCKED));
-    assert!(app.session.active().unwrap().doc.layer(other).unwrap().visible);
-    change_fixture_visibility(&mut app, other, Visibility::Layer, false);
+        .unwrap();
     let (hidden, _) = crate::canvas::display_doc(&mut app, 0);
     assert!(live_mask_drawn(&app), "still live");
     assert!(!hidden.layer(other).unwrap().visible);
@@ -113,16 +88,10 @@ fn a_lone_mask_of_a_layer_that_is_not_drawn_keeps_the_grey_preview() {
             .unwrap();
         app.sync_views();
         app.ui.mask_target = true;
-        let result = begin(&mut app, &gpu_ctx());
-        if matches!(hidden, "layer" | "group") {
-            assert!(result.unwrap_err().contains(photocraft_engine::channel_transform::HIDDEN), "{hidden}");
-            assert!(app.ui.transform.is_none());
-        } else {
-            result.unwrap();
-            move_box(&mut app, 6.0, 0.0);
-            crate::canvas::display_doc(&mut app, 0);
-            assert_eq!(live_mask_drawn(&app), hidden == "nothing", "hidden: {hidden}");
-        }
+        begin(&mut app, &gpu_ctx()).unwrap();
+        move_box(&mut app, 6.0, 0.0);
+        crate::canvas::display_doc(&mut app, 0);
+        assert_eq!(live_mask_drawn(&app), hidden == "nothing", "hidden: {hidden}");
     }
 }
 
@@ -141,7 +110,17 @@ fn a_lone_mask_that_stops_showing_while_its_box_is_open_falls_back_to_grey() {
         let (before, _) = crate::canvas::display_doc(&mut app, 0);
         assert!(live_mask_drawn(&app));
         let set = |app: &mut PhotocraftApp, on: bool| {
-            change_fixture_visibility(app, layer, if hide_layer { Visibility::Layer } else { Visibility::Mask }, on);
+            app.session
+                .edit("Toggle", |doc, _| {
+                    let l = doc.layer_mut(layer).unwrap();
+                    if hide_layer {
+                        l.visible = on;
+                    } else {
+                        l.mask.as_mut().unwrap().enabled = on;
+                    }
+                    Ok(())
+                })
+                .unwrap();
         };
         let picture = |d: &Document| photocraft_compose::render(d, d.bounds()).px.clone();
 
@@ -209,6 +188,37 @@ fn a_lone_mask_previews_live_through_its_layer() {
     for x in [2, 20, 23, 40] {
         assert!((mask_at(&st.doc, x, 4) - mask_at(&moved, x, 4)).abs() < 0.01, "x {x}");
     }
+}
+
+#[test]
+fn undoing_the_mask_transform_keeps_layer_eye_edits_made_in_the_open_box() {
+    let mut app = masked_app(false);
+    let host = app.session.active().unwrap().active_layer.unwrap();
+    let other = app.session.active().unwrap().doc.layers.iter().find(|l| l.id != host).unwrap().id;
+    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+    app.run("view.layerMask", json!({"mode":"off"})).unwrap();
+    app.run("layer.layerMask.enabled", json!({"enabled":false})).unwrap();
+    let ctx = gpu_ctx();
+    let eyes = app.session.active().unwrap().channel_view.clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().channel_view, eyes);
+    move_box(&mut app, 6.0, 0.0);
+    let geometry = open(&app).quad_array();
+    app.run("layer.layerMask.enabled", json!({"enabled":true})).unwrap();
+    let (shown, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(live_mask_drawn(&app));
+    app.run("layer.setProps", json!({"layer":other.0,"visible":false})).unwrap();
+    let (hidden, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(live_mask_drawn(&app));
+    assert!(shown.layer(other).unwrap().visible && !hidden.layer(other).unwrap().visible);
+    assert_eq!(open(&app).target, Some(json!("mask")));
+    assert_eq!(open(&app).quad_array(), geometry);
+    let before = app.session.active().unwrap().doc.clone();
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().doc.layers, hidden.layers);
+    assert!(app.session.undo());
+    assert_eq!(app.session.active().unwrap().doc.layers, before.layers);
 }
 
 #[test]
@@ -296,7 +306,12 @@ fn a_lone_mask_without_a_frame_shows_the_document_after_an_edit_made_while_its_b
         all_in_background(&mut app);
         move_box(&mut app, 6.0, 0.0);
         crate::canvas::display_doc(&mut app, 0);
-        change_fixture_visibility(&mut app, other, Visibility::Layer, false);
+        app.session
+            .edit("Hide", |doc, _| {
+                doc.layer_mut(other).unwrap().visible = false;
+                Ok(())
+            })
+            .unwrap();
         if !background {
             // A box the engine refuses has no frame at all.
             set_quad(&mut app, [[0.0, 0.0], [1e7, 0.0], [1e7, 1e7], [0.0, 1e7]]);

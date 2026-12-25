@@ -98,22 +98,26 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
 }
 
-/// Hiding or showing another layer right after a fadeable step keeps Fade available, as in
-/// Photoshop (#13805): Fade still blends the step back towards the state before it. A step that
-/// shows or hides the faded layer itself leaves Fade disabled.
-fn keep_after_visibility(s: &mut Session, id: &str, params: &Value) {
-    let only_visibility = match id {
+/// Layer eye gestures, including a sweep, without other property changes.
+pub(crate) fn layer_visibility_only(id: &str, params: &Value) -> bool {
+    match id {
         "layer.hideLayers" | "layer.showLayers" | "layer.showOnly" => true,
         // The Layers panel's eye.
         "layer.setProps" => {
             params.as_object().is_some_and(|o| o.contains_key("visible") && o.keys().all(|k| matches!(k.as_str(), "layer" | "layers" | "visible" | "coalesce")))
         }
         _ => false,
-    };
+    }
+}
+
+/// Hiding or showing another layer right after a fadeable step keeps Fade available, as in
+/// Photoshop (#13805): Fade still blends the step back towards the state before it. A step that
+/// shows or hides the faded layer itself leaves Fade disabled.
+fn keep_after_visibility(s: &mut Session, id: &str, params: &Value) {
     let (Some(st), Some(f)) = (s.active(), s.edit_state.fade.as_ref()) else { return };
     let (FadeTarget::Pixels(layer) | FadeTarget::Mask(layer)) = f.target else { return };
     // Each of these commands changes the document once, so Fade was available right before it.
-    if !only_visibility || f.doc != st.doc.id || f.revision.checked_add(1) != Some(st.revision) {
+    if !layer_visibility_only(id, params) || f.doc != st.doc.id || f.revision.checked_add(1) != Some(st.revision) {
         return;
     }
     let visible = |doc: &Document| doc.layer(layer).map(|l| l.visible);

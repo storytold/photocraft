@@ -1928,7 +1928,7 @@ fn interactive_guard_blocks_retargeting_but_all_eyes_remain_available() {
     let mut s = setup("rgb", 8);
     s.execute("channel.target", json!({"channel":"red"})).unwrap();
     let st = s.active_mut().unwrap();
-    st.channel_transform = Some(Guard { layer: st.active_layer, target: json!({"color":0}) });
+    st.channel_transform = Some(Guard { layer: st.active_layer, target: json!({"color":0}), live_mask: false });
     let before = st.doc.clone();
     let history = st.history.past_len();
     let view = st.channel_view.clone();

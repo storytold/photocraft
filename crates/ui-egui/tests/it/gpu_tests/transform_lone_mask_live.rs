@@ -135,6 +135,16 @@ fn a_lone_mask_moves_live_through_its_layer() {
     let moved = [(130.0, false), (180.0, true), (240.0, true), (280.0, false)];
     check(&mut h, "dragged", &moved);
     press(&mut h, to, false);
+    // Disabling the mask leaves the blue layer visible under the moving grey
+    // values. Re-enabling it must show the same drag, without a new gesture.
+    h.state_mut().run("layer.layerMask.enabled", json!({"enabled": false})).unwrap();
+    h.run_steps(3);
+    let disabled = colors(&mut h, "disabled", &[130.0, 240.0]);
+    assert!(blue(disabled[0]) && !white(disabled[1]) && disabled[1][2] < disabled[0][2], "grey overlay: {disabled:?}");
+    h.state_mut().run("layer.layerMask.enabled", json!({"enabled": true})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().ui.transform.is_some());
+    check(&mut h, "enabled", &moved);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     assert!(h.state().ui.transform.is_none(), "applied");

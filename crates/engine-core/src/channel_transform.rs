@@ -16,6 +16,9 @@ pub struct Guard {
     pub layer: Option<LayerId>,
     #[plain_data(assume = "JSON values: plain data")]
     pub target: Value,
+    /// An existing layer's live mask preview follows layer eyes and mask enablement.
+    /// A provisional copy needs its creation to remain the last history step for Cancel.
+    pub live_mask: bool,
 }
 
 pub const LOCKED: &str = "Commit or cancel the channel transform before changing its target or document pixels";
@@ -56,9 +59,34 @@ pub fn locked(s: &Session) -> bool {
     s.active().is_some_and(|st| st.channel_transform.is_some()) || s.channel_transform_running()
 }
 
+pub(crate) fn follows_visibility(s: &Session) -> bool {
+    s.active().and_then(|st| st.channel_transform.as_ref()).is_some_and(|guard| guard.live_mask && guard.target == "mask") && !s.channel_transform_running()
+}
+
+/// Session edits can also come directly from the shell. Check the proposed document
+/// against the original with only layer eyes and mask enablement applied, before publishing it.
+pub(crate) fn visibility_only(before: &Document, after: &Document) -> bool {
+    let mut expected = before.clone();
+    for (path, _, layer) in after.walk() {
+        let Some(old) = expected.layer_at_mut(&path) else { return false };
+        old.visible = layer.visible;
+        if let (Some(mask), Some(next)) = (&mut old.mask, &layer.mask)
+            && mask.enabled != next.enabled
+        {
+            mask.enabled = next.enabled;
+            // Toggling a Pattern Fill's mask reanchors the tiles without moving them.
+            crate::pattern_cmds::keep_tiles_in_place(&mut expected, layer.id, crate::pattern_cmds::fill_anchor(before, layer.id));
+        }
+    }
+    expected == *after
+}
+
 /// View commands remain available. Pixel/structural edits cannot invalidate the captured source.
 pub(crate) fn refusal(s: &Session, id: &str, params: &Value, journal: bool) -> Option<&'static str> {
     if !locked(s) {
+        return None;
+    }
+    if (id == "layer.layerMask.enabled" || crate::edit_menu_cmds::layer_visibility_only(id, params)) && follows_visibility(s) {
         return None;
     }
     (journal && id != "channel.setVisible" && !crate::warp_cmds::inline_edit(id, params)

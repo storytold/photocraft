@@ -95,10 +95,11 @@ fn can_remove_background(app: &PhotocraftApp) -> bool {
 
 /// With Lock All on or the video layer hidden, the bar greys Free Transform (#19743).
 /// An independent target can still transform if it passes the command's lock and visibility checks.
-fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> bool {
+fn video_transform_held(app: &PhotocraftApp, st: &photocraft_engine::DocState, layer: &photocraft_doc::Layer) -> bool {
     if layer.video.is_none() {
         return false;
     }
+    let doc = &st.doc;
     let Some(path) = doc.path_of(layer.id) else { return false };
     if !doc.effective_locks(layer.id).all && doc.shown_at(&path) {
         return false;
@@ -112,7 +113,8 @@ fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, lay
         photocraft_engine::channel_transform::is_color(&params) || matches!(photocraft_engine::transform_cmds::lone_target(doc, id, &params), Ok(Some(_)));
     !isolated
         || photocraft_engine::channel_transform::check_locks(doc, id, &params).is_err()
-        || !matches!(photocraft_engine::channel_transform::visible(&app.session, &params), Ok(true))
+        || (!crate::transform_tool::grey_mask_preview(st, &params["target"])
+            && !matches!(photocraft_engine::channel_transform::visible(&app.session, &params), Ok(true)))
 }
 
 // ── show ─────────────────────────────────────────────────────────────────────
@@ -212,7 +214,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
             && (bar_path.is_some()
                 || (!st.doc.is_background(active_id)
                     && !crate::menus::enable_rules::hidden_layer_blocks(app, "edit.freeTransform")
-                    && !video_transform_held(app, &st.doc, layer)));
+                    && !video_transform_held(app, st, layer)));
 
         // 1. Remove background (text button)
         if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {

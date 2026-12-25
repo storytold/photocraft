@@ -128,6 +128,21 @@ fn a_hidden_pixel_layer_greys_and_refuses_the_transforms_and_warps() {
     }
 }
 
+#[test]
+fn free_transform_opens_on_a_hidden_layers_unlinked_mask_only() {
+    let mut app = app_with_pixel_layer();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.hideLayers", json!({})).unwrap();
+    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+    assert!(!in_menu(&app, "edit.freeTransform"), "the linked mask would move the hidden layer");
+    app.run("layer.layerMask.linked", json!({"linked":false})).unwrap();
+    assert!(in_menu(&app, "edit.freeTransform"));
+    assert!(!in_menu(&app, "edit.transform.flipHorizontal"));
+    control(&mut app, "ui.menu.invoke", json!({"id":"edit.freeTransform"})).unwrap();
+    assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!("mask")));
+    assert!(!app.session.active().unwrap().doc.layers.last().unwrap().visible);
+}
+
 /// #28115: a call that names its layer is judged on that layer, not on the active one.
 #[test]
 fn a_call_that_names_a_layer_is_judged_on_that_layer() {
