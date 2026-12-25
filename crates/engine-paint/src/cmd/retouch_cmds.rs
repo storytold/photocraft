@@ -243,10 +243,10 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
 
 /// [`parse_brush`], and with `timed` each point's time as well: the `timeMs` element of the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` documents. Only a Dodge
-/// or Burn stroke with Airbrush build-up on takes it (#12682, #12665), and the Eraser's Erase to
-/// History with Airbrush build-up on RGB/8 layer pixels (#18659, see
-/// [`history_eraser_takes_time`]) - every other retouching stroke is laid by distance along its
-/// path, without a timestamp, as it has always been.
+/// or Burn stroke with Airbrush build-up on takes it (#12682, #12665), the Eraser's Erase to
+/// History with Airbrush build-up on RGB/8 layer pixels (#18659, see [`history_eraser_takes_time`])
+/// and an Airbrush Clone Stamp ([`takes_time`], #16471) - every other retouching stroke is laid by
+/// distance along its path, without a timestamp, as it has always been.
 fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(Stroke, Option<LayerId>)> {
     let points = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // A History Brush stroke carries the brush it was pressed with (`"brush"`, deep-merged onto the
@@ -272,7 +272,7 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
             brush.smoothing.enabled = false;
         }
     }
-    let timed = timed || (brush.build_up && history_eraser_takes_time(s, p, cmd));
+    let timed = timed || (brush.build_up && history_eraser_takes_time(s, p, cmd)) || takes_time(cmd, &brush);
     let pts: Vec<StrokePoint> = points
         .iter()
         .filter_map(|v| {
@@ -299,6 +299,14 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
     }
     let id = crate::commands::layer_param(s, p)?;
     Ok((Stroke { brush, points: pts }, Some(id)))
+}
+
+/// Whether a `cmd` stroke with `brush` reads its points' times (`[x,y,pressure,tiltX,tiltY,rotation,timeMs]`, as
+/// `paint.stroke` takes them) for its brush alone: an Airbrush Clone Stamp, which builds paint up while the pen is held
+/// (#16471). Erase to History has its own condition ([`history_eraser_takes_time`]); every other retouching stroke is
+/// laid by distance along its path, as it always was.
+pub(crate) fn takes_time(cmd: &str, brush: &BrushSettings) -> bool {
+    cmd == "paint.cloneStamp" && brush.build_up
 }
 
 /// #18659 was measured for Erase to History in Brush mode on RGB/8 layer pixels.
@@ -429,7 +437,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","source":[sx,sy] (sampled under the first point) | "offset":[dx,dy],"aligned":bool=true,"sampleLayer":"current|currentAndBelow|all"="current","sourceLayer":id? (Current Layer: this layer, else the picked slot's layer/document, else the paint target; explicit source/offset use this document),"mode":"normal|multiply|…|behind (paints beneath existing pixels)"="normal","wrap":bool=false (repeat source and stroke at document edges for Pattern Preview) → {"damage","offset","aligned","nextSource"}"#
+                r#","source":[sx,sy] (sampled under the first point) | "offset":[dx,dy],"aligned":bool=true,"sampleLayer":"current|currentAndBelow|all"="current","sourceLayer":id? (Current Layer: this layer, else the picked slot's layer/document, else the paint target; explicit source/offset use this document),"mode":"normal|multiply|…|behind (paints beneath existing pixels)"="normal","wrap":bool=false (repeat source and stroke at document edges for Pattern Preview); with the brush's Airbrush (buildUp) on, points may carry a time as `paint.stroke` does: [x,y,pressure,tiltX,tiltY,rotation,timeMs] → {"damage","offset","aligned","nextSource"}"#
             ),
             enabled: has_pixel_layer,
             run: clone_stamp,
@@ -611,6 +619,9 @@ mod heal_ignore_adjustments_tests;
 
 #[cfg(test)]
 mod clone_source_layer_tests;
+
+#[cfg(test)]
+mod clone_stamp_pressure_airbrush_tests;
 
 #[cfg(test)]
 mod untagged_working_space_tests;

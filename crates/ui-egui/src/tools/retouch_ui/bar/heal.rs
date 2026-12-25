@@ -420,6 +420,11 @@ pub(super) fn clone(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
         let sample = if indexed { Bind::bound(&mut greyed) } else { clone_sample };
         choose(ui, tl!("Sample"), sample, &samples, !indexed, clone_stamp.then(|| tl!("Choose which layers to sample")));
     }
+    // The Clone Stamp's Pressure for Size closes its members, as in the reference (#16471).
+    if clone_stamp {
+        Divider::vertical().show(ui);
+        super::history::brush_toggle(ui, app, super::history::BrushToggle::PressureSize);
+    }
     let alert = if app.ui.tool == Tool::Healing {
         let enabled = matches!(app.ui.tool_options.clone_sample.as_str(), "currentAndBelow" | "all");
         let ignore_adjustments = bind_tracked!(app.ui.tool_options => healing_ignore_adjustments);
