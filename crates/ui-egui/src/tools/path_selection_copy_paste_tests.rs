@@ -134,3 +134,71 @@ fn copied_components_alone_enable_purge_clipboard_in_the_menu() {
     assert_ne!(crate::menus::facts::key(&app), empty, "copied components change the menu state");
     assert_eq!(purge(&app), Some(true));
 }
+
+/// #33233: Cut with anchors selected cuts them out of the path; with none selected it still cuts pixels.
+#[test]
+fn cut_takes_the_selected_anchors_not_the_pixels_of_the_active_layer() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({"name": "Red"})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 150})).unwrap();
+    app.run("edit.fill", json!({"use": "color", "color": "#dc1e1e"})).unwrap();
+    let path = json!({"subpaths": [
+        {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+        {"closed": false, "knots": [[400, 300], [700, 300]]},
+    ]});
+    app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+    app.sync_views();
+    app.ui.selected_path = Some("Path 1".into());
+    app.ui.tool = Tool::DirectSelection;
+    let saved = |app: &PhotocraftApp| app.session.active().unwrap().doc.paths[0].path.clone();
+    let last_step = |app: &PhotocraftApp| app.session.active().unwrap().history.undo_label().map(str::to_string);
+    let (before, pixels) = (saved(&app), app.session.active().unwrap().doc.layers.clone());
+    for (mods, left) in [(Modifiers::NONE, vec![vec![[300.0, 500.0], [100.0, 500.0], [100.0, 300.0]]]), (Modifiers::ALT, vec![])] {
+        crate::canvas::testing::click(&mut app, [300.0, 300.0], mods);
+        crate::canvas::testing::key(&mut app, Key::X, Modifiers::COMMAND);
+        let after = saved(&app);
+        let (line, square) = after.subpaths.split_last().unwrap();
+        let square: Vec<Vec<[f64; 2]>> = square.iter().map(|sp| sp.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect()).collect();
+        assert_eq!(square, left, "{mods:?}");
+        assert!(after.subpaths.iter().all(|sp| !sp.closed), "{mods:?}: the square is open or gone");
+        assert_eq!(Some(line), before.subpaths.last(), "{mods:?}: the line is unchanged");
+        assert_eq!(app.session.active().unwrap().doc.layers, pixels, "{mods:?}: no pixel changes");
+        assert_eq!(last_step(&app).as_deref(), Some("Cut Path"), "{mods:?}");
+        if mods == Modifiers::NONE {
+            crate::canvas::testing::key(&mut app, Key::X, Modifiers::COMMAND);
+            assert_eq!(saved(&app).subpaths, [line.clone()], "the anchors left are selected: a second Cut takes the rest");
+            assert!(app.session.undo());
+        }
+        assert!(app.session.undo());
+        assert_eq!(saved(&app), before, "{mods:?}: one History step");
+    }
+    crate::canvas::testing::click(&mut app, [200.0, 300.0], Modifiers::NONE);
+    assert!(app.ui.direct_selection.segment.is_some());
+    crate::canvas::testing::key(&mut app, Key::X, Modifiers::COMMAND);
+    assert_eq!((saved(&app), &app.session.active().unwrap().doc.layers), (before.clone(), &pixels), "a selected segment is refused");
+    app.ui.direct_selection = Default::default();
+    app.ui.selected_path = None;
+    crate::canvas::testing::key(&mut app, Key::X, Modifiers::COMMAND);
+    assert_eq!((saved(&app), last_step(&app).as_deref()), (before, Some("Cut Pixels")));
+    assert_ne!(app.session.active().unwrap().doc.layers, pixels);
+}
+
+/// #33233: a live shape asks before a Cut opens its path, and Yes cuts every selected anchor.
+#[test]
+fn cut_on_a_live_shape_asks_first() {
+    let mut app = app();
+    let id = app.run("shape.create", json!({"kind": "rect", "rect": [100, 300, 200, 200], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::DirectSelection;
+    let before = shape_path(&app, id);
+    crate::canvas::testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
+    crate::canvas::testing::click(&mut app, [300.0, 500.0], Modifiers::SHIFT);
+    invoke(&mut app, "edit.cut");
+    assert_eq!(shape_path(&app, id), before, "nothing changes before the answer");
+    let ctx = app.ctx().clone();
+    let question = crate::dialogs::live_shape_prompt::open_question(&app).expect("the question is open");
+    app.framework.dialogs.set_json_field(&ctx, question, "choice", json!("proceed")).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, question).unwrap();
+    let left: Vec<[f64; 2]> = shape_path(&app, id).subpaths.iter().flat_map(|sp| sp.knots.iter().map(|k| [k.anchor.x, k.anchor.y])).collect();
+    assert_eq!(left, [[100.0, 500.0], [100.0, 300.0]], "the left edge stays");
+}
