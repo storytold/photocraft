@@ -805,12 +805,12 @@ impl CanvasTool for PaintTool<'_> {
             // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
             // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
             // An Art History Brush stroke is kept with a mouse and a pen (#31976), a mouse Blur stroke as the Brush's
-            // (#33408); Blur has no Airbrush, so Build-up does not count.
+            // (#33408); Blur has no Airbrush, so Build-up does not count. Sharpen with Alt also runs as Blur: not measured.
             let mouse = app.stylus.feed.get().is_none();
             let keeps = |stroke: &PaintStroke| match stroke.tool {
                 Tool::ArtHistoryBrush => true,
                 Tool::Brush => mouse && !stroke.pen && !app.session.tools.brush.build_up,
-                Tool::Blur => mouse && !stroke.pen,
+                Tool::Blur => mouse && !stroke.pen && !stroke.modifiers.alt,
                 _ => false,
             };
             match state.stroke.take() {
