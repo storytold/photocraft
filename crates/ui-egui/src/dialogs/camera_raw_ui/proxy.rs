@@ -1,11 +1,10 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::PARALLEL_MIN_PIXELS;
-use super::open::raw_stage;
 use craft::imaging::raw::RawDevelopSettings as CameraRaw;
 #[cfg(test)]
 use craft::imaging::ui::raw_develop::RawPreviewRequest;
 use photocraft_algo::camera_raw::DevelopInputs;
-use photocraft_io::raw::Tone;
+use photocraft_io::raw::{RawStage, RawStageSettings};
 use std::sync::{Arc, Mutex};
 
 /// What every develop of one open raw shares: the proxy and the inputs the source keeps between
@@ -14,7 +13,7 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct ProxyBase {
     pub(crate) proxy: std::sync::Arc<Vec<[f32; 4]>>,
     pub(crate) selection: Option<std::sync::Arc<Vec<f32>>>,
-    pub(crate) raw_curve: Option<std::sync::Arc<Vec<[f32; 2]>>>,
+    pub(crate) raw_curve: Option<Arc<RawStage>>,
     pub(crate) float: bool,
     pub(crate) size: (usize, usize),
     pub(crate) full_w: usize,
@@ -26,30 +25,33 @@ pub(crate) struct ProxyBase {
     pub(crate) retoned: Arc<Mutex<Option<Retoned>>>,
 }
 
-/// The proxy re-toned for one raw-stage setting ([`raw_stage`]) under one camera tone curve: kept while
+/// The proxy re-toned for one raw-stage setting ([`RawStage::settings`]) under one camera tone curve: kept while
 /// those stay, so a change of another setting neither copies nor re-tones the proxy, and the GPU reuses
 /// the upload `key` names.
 pub(crate) struct Retoned {
-    tone: Tone,
-    curve: Arc<Vec<[f32; 2]>>,
+    settings: RawStageSettings,
+    curve: Arc<RawStage>,
     px: Arc<Vec<[f32; 4]>>,
     key: u64,
 }
 
 impl ProxyBase {
-    /// The pixels a develop with the raw-stage setting `tone` starts from, and the key of their GPU
-    /// upload: the proxy itself outside the open-time dialog and for a neutral `tone` (re-toning
-    /// changes nothing then), else the proxy re-toned, kept for the next job with the same `tone`.
-    pub(crate) fn retoned(&self, tone: Tone) -> (Arc<Vec<[f32; 4]>>, u64) {
-        let Some(curve) = self.raw_curve.as_ref().filter(|_| !tone.is_neutral()) else { return (self.proxy.clone(), self.source_key) };
+    /// The pixels a develop with the raw-stage settings of `params` starts from, and the key of their GPU
+    /// upload: the proxy itself outside the open-time dialog and for neutral ones (re-toning
+    /// changes nothing then), else the proxy re-toned, kept for the next job with the same ones.
+    pub(crate) fn retoned(&self, params: &CameraRaw) -> (Arc<Vec<[f32; 4]>>, u64) {
+        let Some((curve, settings)) = self.raw_curve.as_ref().map(|curve| (curve, curve.settings(params))).filter(|(_, settings)| !settings.is_neutral())
+        else {
+            return (self.proxy.clone(), self.source_key);
+        };
         let mut kept = self.retoned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(r) = kept.as_ref().filter(|r| r.tone == tone && Arc::ptr_eq(&r.curve, curve)) {
+        if let Some(r) = kept.as_ref().filter(|r| r.settings == settings && Arc::ptr_eq(&r.curve, curve)) {
             return (r.px.clone(), r.key);
         }
         let (pw, ph) = self.size;
         let mut px = self.proxy.to_vec();
-        photocraft_io::raw::retone(&mut px, pw, ph, curve, tone);
-        let r = Retoned { tone, curve: curve.clone(), px: Arc::new(px), key: crate::camera_raw_gpu::source_key() };
+        curve.apply(&mut px, pw, ph, settings);
+        let r = Retoned { settings, curve: curve.clone(), px: Arc::new(px), key: crate::camera_raw_gpu::source_key() };
         let out = (r.px.clone(), r.key);
         *kept = Some(r);
         out
@@ -106,10 +108,9 @@ impl ProxyJob {
         let inputs = DevelopInputs { pixel_scale: (pw as f32 / base.full_w.max(1) as f32).min(1.0), ..base.inputs };
         // The open-time dialog applies the raw-stage sliders to the proxy by re-toning it (kept per
         // raw-stage setting); the develop then leaves them out.
-        let tone = raw_stage(&p);
-        let (input, key) = base.retoned(tone);
-        if base.raw_curve.is_some() {
-            (p.shadows, p.highlights, p.clarity, p.texture, p.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let (input, key) = base.retoned(&p);
+        if let Some(curve) = &base.raw_curve {
+            p = curve.rest(&p);
         }
         let ProxyBase { proxy, selection, float, gpu, .. } = base;
         let develop_start = crate::gpu_canvas::now_ms();

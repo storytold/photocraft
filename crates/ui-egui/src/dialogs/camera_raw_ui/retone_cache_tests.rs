@@ -9,7 +9,6 @@ use craft::ui::canvas::PixelRect as RasterRect;
 use photocraft_algo::camera_raw::DevelopInputs;
 use photocraft_algo::histogram::RgbHistogram;
 
-use super::open::raw_stage;
 use super::proxy::{ProxyBase, ProxyJob};
 use super::*;
 
@@ -25,7 +24,7 @@ fn base(retoned: Arc<Mutex<Option<proxy::Retoned>>>) -> ProxyBase {
     ProxyBase {
         proxy: Arc::new(proxy),
         selection: None,
-        raw_curve: Some(Arc::new(vec![[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]])),
+        raw_curve: Some(Arc::new(photocraft_io::raw::RawStage { curve: vec![[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]], white_balance: None })),
         float: false,
         size: (w, h),
         full_w: w,
@@ -42,12 +41,15 @@ fn settings(f: impl FnOnce(&mut CameraRaw)) -> CameraRaw {
     s
 }
 
-/// The develop as every job made it before the re-tone was kept: a fresh copy of the proxy re-toned, then the rest.
+/// The develop as every job made it before the re-tone was kept: a fresh copy of the proxy re-toned, Exposure included
+/// as Open applies it before the curve, then the rest.
 fn reference(base: &ProxyBase, p: &CameraRaw) -> Vec<[f32; 4]> {
     let (w, h) = base.size;
     let mut px = base.proxy.to_vec();
-    photocraft_io::raw::retone(&mut px, w, h, base.raw_curve.as_ref().unwrap(), raw_stage(p));
+    let tone = photocraft_io::raw::Tone { shadows: p.shadows, highlights: p.highlights, clarity: p.clarity, texture: p.texture, dehaze: p.dehaze };
+    photocraft_io::raw::retone_with_gains(&mut px, w, h, &base.raw_curve.as_ref().unwrap().curve, [p.exposure.exp2(); 3], tone);
     let mut rest = p.clone();
+    rest.exposure = 0.0;
     (rest.shadows, rest.highlights, rest.clarity, rest.texture, rest.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
     photocraft_algo::camera_raw::develop(&mut px, w, h, &rest, &base.inputs, false);
     px
@@ -59,15 +61,15 @@ fn reference(base: &ProxyBase, p: &CameraRaw) -> Vec<[f32; 4]> {
 fn the_retoned_proxy_is_kept_while_the_raw_stage_stays() {
     let kept = Arc::new(Mutex::new(None));
     let base = base(kept.clone());
-    let lifted = |exposure: f32| settings(|s| (s.shadows, s.exposure) = (60.0, exposure));
-    let (first, key) = base.retoned(raw_stage(&lifted(0.2)));
-    let (again, same_key) = base.retoned(raw_stage(&lifted(0.7)));
-    assert!(Arc::ptr_eq(&first, &again) && key == same_key, "another exposure keeps the re-tone and its upload");
-    let (other, other_key) = base.retoned(raw_stage(&settings(|s| s.shadows = 20.0)));
+    let lifted = |contrast: f32| settings(|s| (s.shadows, s.exposure, s.contrast) = (60.0, 0.2, contrast));
+    let (first, key) = base.retoned(&lifted(10.0));
+    let (again, same_key) = base.retoned(&lifted(30.0));
+    assert!(Arc::ptr_eq(&first, &again) && key == same_key, "another contrast keeps the re-tone and its upload");
+    let (other, other_key) = base.retoned(&settings(|s| (s.shadows, s.exposure) = (60.0, 0.5)));
     assert!(!Arc::ptr_eq(&first, &other) && other_key != key, "a raw-stage change re-tones again");
-    let (neutral, neutral_key) = base.retoned(raw_stage(&settings(|s| s.exposure = 0.5)));
+    let (neutral, neutral_key) = base.retoned(&settings(|s| s.contrast = 50.0));
     assert!(Arc::ptr_eq(&neutral, &base.proxy) && neutral_key == base.source_key, "neutral raw-stage sliders use the proxy itself");
-    for p in [lifted(0.2), lifted(0.7), settings(|s| (s.highlights, s.saturation) = (-40.0, 25.0))] {
+    for p in [lifted(10.0), lifted(30.0), settings(|s| s.exposure = -1.5), settings(|s| (s.highlights, s.saturation) = (-40.0, 25.0))] {
         let frame = ProxyJob { base: base.clone(), params: p.clone() }.run();
         let expected = reference(&base, &p);
         assert_eq!(frame.px, expected, "the kept re-tone develops the same pixels");
