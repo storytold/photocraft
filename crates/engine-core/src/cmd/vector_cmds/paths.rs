@@ -120,9 +120,10 @@ const TOOL_HISTORY_NAMES: [&str; 6] = ["Freeform Pen", "Line Tool", "Triangle To
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
-/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
-pub const PEN_STEP_NAMES: [&str; 9] = [
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. For the Pen the three after
+/// "Drag Anchor Point" (a handle dragged alone, an anchor removed, one inserted) were not measured in the reference;
+/// "Toggle Corner Point" is the Curvature Pen's (#12752). `shape.edit` takes them as its `stepName`.
+pub const PEN_STEP_NAMES: [&str; 10] = [
     "New Work Path",
     "New Anchor Point",
     "Close Path",
@@ -132,6 +133,7 @@ pub const PEN_STEP_NAMES: [&str; 9] = [
     "Drag Direction Point",
     "Delete Anchor Point",
     "Add Anchor Point",
+    "Toggle Corner Point",
 ];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
@@ -147,7 +149,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
                 cmd,
                 "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
-                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\", \"Toggle Corner Point\"",
             )
         }),
     }

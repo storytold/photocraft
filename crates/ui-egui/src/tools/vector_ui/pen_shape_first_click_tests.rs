@@ -259,7 +259,7 @@ fn another_history_state_drops_a_draft_whose_layer_is_gone() {
 }
 
 #[test]
-fn path_mode_other_operations_and_the_curvature_pen_make_no_layer_on_the_first_click() {
+fn path_mode_and_other_operations_make_no_layer_on_the_first_click() {
     let mut app = app();
     let before = steps(&app);
     app.ui.tool_options.vector_mode = VectorMode::Path;
@@ -272,12 +272,6 @@ fn path_mode_other_operations_and_the_curvature_pen_make_no_layer_on_the_first_c
     app.ui.tool_options.pen_path_op = "combine".into();
     click(&mut app, 125.0, 25.0);
     assert!(shapes(&app).is_empty() && steps(&app) == before, "a Path Operation other than New Layer");
-
-    let mut app = self::app();
-    app.ui.tool = Tool::CurvaturePen;
-    click(&mut app, 125.0, 25.0);
-    assert!(shapes(&app).is_empty() && steps(&app) == before, "the Curvature Pen");
-    assert!(app.ui.pen.as_ref().is_some_and(|p| !p.live_layer));
 }
 
 #[test]

@@ -861,8 +861,8 @@ fn failed_stale_pen_commit_preserves_the_draft_until_retry() {
     }
 }
 
-/// A draft under two anchors is no path, so a new document takes none of it along. The Pen's first anchor is a step of
-/// its own in the document it was drawn on (#12890); the Curvature Pen keeps its draft until the finish.
+/// A draft under two anchors is no path, so a new document takes none of it along. The first anchor is a step of its own
+/// in the document it was drawn on (#12890, #12752).
 #[test]
 fn new_document_drops_a_one_anchor_draft() {
     for tool in [Tool::Pen, Tool::CurvaturePen] {
@@ -873,7 +873,7 @@ fn new_document_drops_a_one_anchor_draft() {
         app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
         assert!(app.ui.pen.is_none(), "{tool:?}");
         let one_anchor = app.session.documents()[0].doc.work_path.as_ref().map(|p| p.subpaths[0].knots.len());
-        assert_eq!(one_anchor, (tool == Tool::Pen).then_some(1), "{tool:?}");
+        assert_eq!(one_anchor, Some(1), "{tool:?}");
         assert!(app.session.active().unwrap().doc.work_path.is_none());
     }
 }
@@ -928,7 +928,7 @@ fn stale_pen_commits_to_its_owner_across_document_changes() {
             // #12890: a press in another document writes its Work Path there with its first anchor, so that document
             // holds exactly that one anchor; every other document stays empty.
             let counts = others(&app);
-            if action == "pen" {
+            if matches!(action, "pen" | "curvature") {
                 assert_eq!(counts.as_slice(), &[1], "{tool:?} {action}: the receiving document has the press's one-anchor Work Path");
             } else {
                 assert!(counts.iter().all(|n| *n == 0), "{tool:?} {action}: no other document takes the draft: {counts:?}");
@@ -940,10 +940,9 @@ fn stale_pen_commits_to_its_owner_across_document_changes() {
             let index = app.session.documents().iter().position(|d| d.doc.id == owner).unwrap();
             assert!(app.session.set_active(index));
             assert!(app.session.undo());
-            // #12890: the Pen's clicks were steps of its own, so one Undo leaves the path with the anchors before the
-            // last; the Curvature Pen still commits the whole path in one step, which Undo takes back entire.
+            // #12890, #12752: the clicks were steps of their own, so one Undo leaves the anchors before the last.
             let anchors = app.session.active().map_or(0, |st| st.doc.work_path.as_ref().map_or(0, |p| p.subpaths.iter().map(|s| s.knots.len()).sum::<usize>()));
-            assert_eq!(anchors, usize::from(tool == Tool::Pen) * 2, "{tool:?} {action}");
+            assert_eq!(anchors, 2, "{tool:?} {action}");
             assert!(app.session.redo());
             assert!(app.session.active().unwrap().doc.work_path.is_some());
         }
