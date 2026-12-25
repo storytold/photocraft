@@ -740,6 +740,9 @@ impl ActionRunner for ShellRunner<'_> {
                 r
             }
         };
+        // A pick in this step (`tools.setBrush`, a script, a Save Document script event) applies to the tool active
+        // now, not to a later step's. Whichever branch ran the step, none leaves it pending.
+        self.app.apply_picked_preset_captures();
         // A called action that paused for a dialog continues here after it once confirmed.
         self.after_call(action, i, id, result, target)
     }
@@ -1462,10 +1465,10 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
         return Err(e.to_string());
     }
     // The dialog's command may run as a background job; the next step needs its result.
-    if let Some(doc) = app.session.active().map(|d| d.doc.id)
-        && let Some(job) = app.session.job_on(doc)
-        && let Err(e) = app.session.wait_job(job.id)
-    {
+    let waited = app.session.active().map(|d| d.doc.id).and_then(|doc| app.session.job_on(doc)).map(|job| app.session.wait_job(job.id));
+    // The job's finishing step may have picked a preset (a Print Document script event).
+    app.apply_picked_preset_captures();
+    if let Some(Err(e)) = waited {
         actions_cmds::finish_pending_history(&mut app.session);
         restore_recording(app, owner.as_ref());
         let template = "Action playback failed: {error}";

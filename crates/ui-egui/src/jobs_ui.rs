@@ -855,6 +855,9 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         settle_healing(app);
     }
     let ended = app.session.poll_jobs();
+    // A finishing step's script event (Print) may have picked a preset: it applies to the tool active now, before
+    // handling the events changes anything.
+    app.apply_picked_preset_captures();
     crate::filter_dialog::remember_runs(app, journal_from);
     let any_ended = !ended.is_empty();
     on_events(app, ctx, ended);
@@ -1448,6 +1451,8 @@ pub(crate) fn after_open(
     }
     // Script events bound to "Open Document".
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
+    // A script that picked a preset hands it to the tool active now, not to a later command's.
+    app.apply_picked_preset_captures();
     app.sync_views();
     Ok(())
 }

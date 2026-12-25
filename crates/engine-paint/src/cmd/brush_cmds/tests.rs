@@ -607,7 +607,7 @@ fn presets_save_captures_size_tool_settings_and_color_as_asked() {
     s.execute("brush.presets.save", json!({"name": "Red", "color": true})).unwrap();
     let caps = |n: &str| s.tools.presets.iter().find(|p| p.name == n).unwrap().captures.clone();
     assert!(caps("Legacy").is_default(), "no boxes, the captures of any other preset");
-    assert_eq!(caps("Bare"), PresetCaptures { size: false, tool_settings: false, color: false, pattern: None });
+    assert_eq!(caps("Bare"), PresetCaptures { size: false, tool_settings: false, color: false, pattern: None, eraser_mode: None });
     assert!(caps("Red").color);
 
     // Change the tool, then pick each.

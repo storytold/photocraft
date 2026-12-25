@@ -290,6 +290,13 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     {
         p["pattern"] = json!(pattern);
     }
+    // The Eraser's Brush or Pencil mode is one of its tool settings (#28241).
+    if tool_settings
+        && app.ui.tool == Tool::Eraser
+        && let Some(mode) = photocraft_paint::PresetEraserMode::from_name(&app.ui.tool_options.eraser_mode)
+    {
+        p["eraserMode"] = json!(mode.name());
+    }
     let mut brush = params::captured(app, KEY)["brush"].clone();
     // A brush that can't be merged is left to the save to report.
     if let Ok(pending) = pending_brush(app)
