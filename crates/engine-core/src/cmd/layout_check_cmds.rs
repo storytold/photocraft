@@ -21,6 +21,7 @@ use crate::{EngineError, Result, Session};
 
 mod contrast;
 mod overlap;
+mod shown;
 
 const ID: &str = "document.checkLayout";
 
@@ -172,12 +173,12 @@ fn extent(layer: &Layer) -> Option<Rect> {
     }
 }
 
-/// How far `r` passes each edge of `inside`, for the edges it passes.
-fn past(r: Rect, inside: Rect) -> Vec<(&'static str, i64)> {
+/// How far `r` passes each edge of `inside`, for the edges it passes by more than `slack`.
+fn past(r: Rect, inside: Rect, slack: i32) -> Vec<(&'static str, i64)> {
     let d = |a: i32, b: i32| i64::from(a) - i64::from(b);
     [("left", d(inside.x0, r.x0)), ("top", d(inside.y0, r.y0)), ("right", d(r.x1, inside.x1)), ("bottom", d(r.y1, inside.y1))]
         .into_iter()
-        .filter(|(_, by)| *by > i64::from(EDGE_SLACK))
+        .filter(|(_, by)| *by > i64::from(slack))
         .collect()
 }
 
@@ -270,7 +271,7 @@ fn check_fonts(engine: &mut TextEngine, layer: &Layer, t: &TextLayer, laid: &Tex
 fn check_edges(text: &Text, margin: i32, out: &mut Report) {
     let (layer, frame, ink) = (text.seen.layer, &text.seen.frame, text.ink);
     let numbers = |sides: Value| json!({"sides": sides, "bounds": xywh(ink), "inside": xywh(frame.rect)});
-    let over = past(ink, frame.rect);
+    let over = past(ink, frame.rect, EDGE_SLACK);
     if !over.is_empty() {
         let (said, by) = sides(&over);
         if ink.intersect(&frame.rect).is_empty() {
@@ -289,7 +290,7 @@ fn check_edges(text: &Text, margin: i32, out: &mut Report) {
         }
         return;
     }
-    let near = if margin > 0 { past(ink, frame.rect.inflate(-margin)) } else { Vec::new() };
+    let near = if margin > 0 { past(ink, frame.rect.inflate(-margin), 0) } else { Vec::new() };
     if !near.is_empty() {
         let said: Vec<String> = near.iter().map(|(side, by)| format!("{}px from the {side}", i64::from(margin) - by)).collect();
         let message = format!("Text is closer than the {margin}px margin to the edge of {}: {} edge", frame.label, said.join(", "));
@@ -344,7 +345,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 && let Some(drawn) = wholly_outside(layer, &seen.frame)
             {
                 let what = if layer.is_group() { "Group" } else { "Layer" };
-                let (said, by) = sides(&past(drawn, seen.frame.rect));
+                let (said, by) = sides(&past(drawn, seen.frame.rect, 0));
                 let message = format!("{what} is wholly outside {}, so none of it shows: {said} edge", seen.frame.label);
                 out.find(Severity::Medium, "layout.outside", layer, message, json!({"sides": by, "bounds": xywh(drawn), "inside": xywh(seen.frame.rect)}));
             }
@@ -368,7 +369,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let Some(surface) = &t.cache else {
             if seen.asked {
-                out.skip("layout.text-outside", layer, "the file has no picture of this text; editing the layer draws it");
+                for kind in ["layout.text-outside", "layout.text-overlap", "color.contrast"] {
+                    out.skip(kind, layer, "the file has no picture of this text; editing the layer draws it");
+                }
             }
             continue;
         };
@@ -381,14 +384,16 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let short = f64::from(seen.frame.rect.width().min(seen.frame.rect.height()));
         let decorative = !t.text.trim().contains(char::is_whitespace)
             && f64::from(ink.width().min(ink.height())) >= short * DECORATIVE_SHARE
-            && !past(ink, seen.frame.rect).is_empty();
+            && !past(ink, seen.frame.rect, EDGE_SLACK).is_empty();
         texts.push(Text { seen, text: t, ink, size, large, decorative });
     }
     for text in texts.iter().filter(|t| t.seen.asked && !t.seen.reported) {
         check_edges(text, options.margin, &mut out);
     }
-    overlap::check(&texts, &mut out);
-    let profile = s.color().composite_profile(doc);
+    overlap::check(doc, &texts, &mut out);
+    // An automation session may not read the profile file Color Settings names: the mode's default stands in.
+    let default_profile = s.authorize.is_some() && s.color().untagged_reads_file(doc);
+    let profile = if default_profile { crate::color_cmds::composite_profile(doc) } else { s.color().composite_profile(doc) };
     contrast::check(doc, &profile, &texts, options.min_contrast, &mut out)?;
 
     out.findings.sort_by_key(|(severity, _)| *severity);

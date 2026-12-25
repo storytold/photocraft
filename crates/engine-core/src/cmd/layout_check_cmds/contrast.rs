@@ -11,7 +11,7 @@ use photocraft_geom::Rect;
 use rayon::prelude::*;
 use serde_json::json;
 
-use super::{Report, Severity, Text, xywh};
+use super::{Report, Severity, Text, shown, xywh};
 use crate::color_cmds::cms_err;
 use crate::{EngineError, Result};
 
@@ -93,8 +93,13 @@ fn rgb(p: [f32; 4]) -> [f32; 3] {
     [p[0], p[1], p[2]]
 }
 
-fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+fn distance(a: [f32; 4], b: [f32; 4]) -> f32 {
+    rgb(a).iter().zip(rgb(b)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+}
+
+/// Less than one step of 8 bits apart.
+fn unchanged(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0 / 255.0)
 }
 
 /// The sample in the middle by ratio.
@@ -133,6 +138,9 @@ struct Band<'a> {
     own: Buffer,
     with: Buffer,
     without: Buffer,
+    /// The part where the text seems to change nothing, and which letters show there.
+    doubtful: Rect,
+    shown: Vec<bool>,
     needed: f32,
     to_srgb: &'a ToSrgb,
 }
@@ -156,7 +164,11 @@ fn read(doc: &Document, text: &Text, needed: f32, to_srgb: &ToSrgb) -> Result<Re
             continue;
         }
         let (with, without) = rayon::join(|| photocraft_compose::render(doc, rect), || photocraft_compose::render(&without, rect));
-        let band = Band { text, own, with, without, needed, to_srgb };
+        let mut band = Band { text, own, with, without, doubtful: Rect::EMPTY, shown: Vec::new(), needed, to_srgb };
+        band.doubtful = band.same(rect, square);
+        if !band.doubtful.is_empty() {
+            band.shown = shown::letters(doc, text, None, band.doubtful, PARTIAL);
+        }
         let lines: Vec<i32> = (rect.y0..rect.y1).step_by(square as usize).collect();
         let found = lines
             .into_par_iter()
@@ -173,6 +185,37 @@ fn read(doc: &Document, text: &Text, needed: f32, to_srgb: &ToSrgb) -> Result<Re
 }
 
 impl Band<'_> {
+    /// Whether something covers the letter at this pixel: its colour should show and does not.
+    fn covered(&self, px: i32, py: i32) -> bool {
+        let layer = self.text.seen.layer;
+        let (mine, before) = (self.own.get(px, py), self.without.get(px, py));
+        let expected = distance(mine, before) * self.text.seen.opacity * mine[3];
+        let plain = layer.blend == BlendMode::Normal && !photocraft_compose::effects::has_effects(layer);
+        plain && expected > 0.02 && distance(self.with.get(px, py), before) < expected * 0.1
+    }
+
+    /// The squares where most letters not known to be covered look the same with and without the
+    /// text: they may be covered, or have the colour of what is behind them.
+    fn same(&self, rect: Rect, square: i32) -> Rect {
+        let mut found = Rect::EMPTY;
+        for y in (rect.y0..rect.y1).step_by(square as usize) {
+            for x in (rect.x0..rect.x1).step_by(square as usize) {
+                let cell = Rect::new(x, y, (x + square).min(rect.x1), (y + square).min(rect.y1));
+                let (mut letters, mut same) = (0, 0);
+                for (px, py) in (cell.y0..cell.y1).flat_map(|py| (cell.x0..cell.x1).map(move |px| (px, py))) {
+                    if self.own.get(px, py)[3] >= PARTIAL && !self.covered(px, py) {
+                        letters += 1;
+                        same += usize::from(unchanged(self.with.get(px, py), self.without.get(px, py)));
+                    }
+                }
+                if same * 2 > letters {
+                    found = found.union(&cell);
+                }
+            }
+        }
+        found
+    }
+
     /// What one square of side `square` shows.
     fn judge(&self, cell: Rect, square: i32) -> Result<Reading> {
         let mut reading = Reading::default();
@@ -189,8 +232,9 @@ impl Band<'_> {
                     // Beside a letter: what its shadow, glow or stroke leaves there.
                     let letter = |(x, y): &(i32, i32)| own.rect.contains(*x, *y) && own.get(*x, *y)[3] >= PARTIAL;
                     let beside = |d: i32| [(px - d, py), (px + d, py), (px, py - d), (px, py + d)].iter().any(letter);
-                    if effects && mine[3] < 0.02 && (1..=RING).any(beside) {
-                        ring.push(rgb(self.with.get(px, py)));
+                    let (now, before) = (self.with.get(px, py), self.without.get(px, py));
+                    if effects && mine[3] < 0.02 && !unchanged(now, before) && (1..=RING).any(beside) {
+                        ring.push(rgb(now));
                     }
                     continue;
                 }
@@ -199,12 +243,13 @@ impl Band<'_> {
                     reading.transparent += 1;
                     continue;
                 }
-                let (now, before) = (rgb(now), rgb(before));
-                let expected = distance(rgb(mine), before) * self.text.seen.opacity * mine[3];
-                if layer.blend == BlendMode::Normal && expected > 0.02 && distance(now, before) < expected * 0.1 {
+                let part = self.doubtful;
+                let shows = || !part.contains(px, py) || self.shown[(py - part.y0) as usize * part.width() as usize + (px - part.x0) as usize];
+                if self.covered(px, py) || !shows() {
                     reading.covered += 1;
                     continue;
                 }
+                let (now, before) = (rgb(now), rgb(before));
                 reading.shown += 1;
                 // The letter's colour from a pixel it covers in part.
                 let cover = mine[3];

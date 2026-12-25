@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::color_cmds::ColorExt;
 
 fn session(width: u32, height: u32) -> Session {
     let mut s = crate::session();
@@ -53,7 +54,7 @@ fn cut_text_reports_the_box_it_needs() {
 
 #[test]
 fn text_past_an_edge_says_how_far() {
-    let mut s = session(640, 240);
+    let mut s = session(640, 640);
     let head = text(&mut s, "Head", "Harvest supper", [420, 120], 60, "#000000");
     let report = check(&mut s, json!({}));
     assert_eq!(kinds(&report), [("layout.text-outside", "Head")], "{report}");
@@ -64,6 +65,12 @@ fn text_past_an_edge_says_how_far() {
     // And then it is right at the edge.
     let near = check(&mut s, json!({"margin": 30}));
     assert_eq!(kinds(&near), [("layout.margin", "Head")], "{near}");
+    // The margin is exact: a pixel less room than asked for counts.
+    let bounds = &report["findings"][0]["bounds"];
+    let left = bounds[0].as_i64().unwrap() - by;
+    assert!(left > 0 && bounds[1].as_i64().unwrap() > 0);
+    let sides = &check(&mut s, json!({"margin": left + 1}))["findings"][0]["sides"];
+    assert_eq!(sides["left"], 1, "{sides}");
 }
 
 #[test]
@@ -110,6 +117,20 @@ fn text_over_text_is_reported_on_the_upper_layer() {
     let overlaps: Vec<&Value> = report["findings"].as_array().unwrap().iter().filter(|f| f["kind"] == "layout.text-overlap").collect();
     assert_eq!(overlaps.len(), 1, "{report}");
     assert_eq!((&overlaps[0]["name"], &overlaps[0]["other"]), (&json!("Upper"), &json!(lower)));
+    // A card between the two hides the lower one.
+    let mut s = session(600, 200);
+    text(&mut s, "Lower", "Harvest supper", [40, 100], 40, "#000000");
+    block(&mut s, [20, 40, 560, 120], "#ffffff");
+    text(&mut s, "Upper", "Saturday at six", [60, 110], 40, "#000000");
+    let report = check(&mut s, json!({}));
+    assert_eq!(report["findings"], json!([]), "{report}");
+    // A picture clipped to the letters does not hide them.
+    let mut s = session(600, 200);
+    text(&mut s, "Lower", "Harvest supper", [40, 100], 40, "#000000");
+    text(&mut s, "Upper", "Saturday at six", [60, 110], 40, "#000000");
+    block(&mut s, [0, 0, 600, 200], "#103050");
+    s.execute("layer.createClippingMask", json!({})).unwrap();
+    assert_eq!(kinds(&check(&mut s, json!({})))[0], ("layout.text-overlap", "Upper"));
     // The same words again are a shadow made by hand.
     let mut s = session(600, 200);
     text(&mut s, "Shadow", "Harvest supper", [43, 103], 40, "#bbbbbb");
@@ -172,6 +193,12 @@ fn what_cannot_be_judged_is_listed() {
     block(&mut s, [0, 0, 400, 200], "#103050");
     let report = check(&mut s, json!({}));
     assert_eq!(report["findings"], json!([]), "{report}");
+    // Also in the colour of what covers it, which on its own is a contrast of 1.
+    text(&mut s, "Same", "Harvest", [20, 80], 40, "#103050");
+    assert_eq!(kinds(&check(&mut s, json!({}))), [("color.contrast", "Same")]);
+    block(&mut s, [0, 0, 400, 200], "#103050");
+    let report = check(&mut s, json!({}));
+    assert_eq!(report["findings"], json!([]), "{report}");
     assert!(!report["unchecked"].as_array().unwrap().is_empty(), "{report}");
 }
 
@@ -189,6 +216,26 @@ fn fonts_that_are_missing_or_lack_a_character_are_named() {
     let found = kinds(&report);
     assert!(matches!(found.as_slice(), [("type.missing-glyph" | "type.fallback-font", "Odd")]), "{report}");
     assert_eq!(report["findings"][0]["characters"], "\u{E9A7}");
+}
+
+#[test]
+fn an_automation_session_reads_no_profile_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("working.icc");
+    std::fs::write(&file, craft_cms::Builtin::DisplayP3.profile().to_bytes().as_slice()).unwrap();
+    let mut s = session(300, 100);
+    text(&mut s, "Line", "Harvest", [20, 60], 20, "#d07060");
+    s.edit("Untag", |doc, _| {
+        doc.icc_profile = None;
+        Ok(())
+    })
+    .unwrap();
+    let ratio = |s: &mut Session| check(s, json!({}))["findings"][0]["ratio"].as_f64().unwrap();
+    let srgb = ratio(&mut s);
+    s.color_mut().settings.working_rgb = file.to_string_lossy().into_owned();
+    assert_ne!(ratio(&mut s), srgb);
+    s.authorize = Some(|_, _| Ok(()));
+    assert_eq!(ratio(&mut s), srgb);
 }
 
 #[test]
