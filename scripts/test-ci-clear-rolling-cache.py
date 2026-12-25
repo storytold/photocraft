@@ -1,8 +1,10 @@
-from importlib.machinery import SourceFileLoader
+import importlib.util
 from pathlib import Path
 import unittest
 
-clear = SourceFileLoader('clear', str(Path(__file__).with_name('ci-clear-rolling-cache.py'))).load_module()
+spec = importlib.util.spec_from_file_location('clear', Path(__file__).with_name('ci-clear-rolling-cache.py'))
+clear = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(clear)
 
 
 class TestClear(unittest.TestCase):
