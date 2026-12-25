@@ -778,8 +778,11 @@ both versions are kept, and a notice says where they are. Auto's settings are on
 created beside a DNG, and none is written for a control or MCP request. Done keeps the dialog open when an edit, rating
 or label can't be saved. A failed move to the trash alone does not keep it open: the marked raw's changes are saved,
 the raw closes and the reply names it in `notTrashed`. A file that is not the one the dialog opened when it is checked,
-just before the move, stays where it is, and nothing is written beside it, whether the raw is marked or not. The check
-and the move are not one step: a file put in its place between them may be moved to the trash, where it can be put back.
+just before the move, stays where it is, and nothing is written beside it, whether the raw is marked or not. The same
+holds for a file rewritten in place, one that is gone and one that could not be identified when it was opened: its
+changes stay in the dialog. Where the system does not tell a rewrite with the old modification time (Windows), the file
+is read again to compare it. The check and the move, or the write, are not one step, as both go by the file's name: a
+file put in its place between them may be moved to the trash, where it can be put back, or get the sidecar.
 Done, Open and Cancel act only on the photos the dialog shows; a raw that arrives after it opened waits for the next
 dialog. Open first saves every changed raw of the filmstrip, selected or not, then opens exactly the selected ones; it is
 refused, and the dialog stays, when a save fails or a change can't be kept; with Ignore XMP Sidecars on, that includes

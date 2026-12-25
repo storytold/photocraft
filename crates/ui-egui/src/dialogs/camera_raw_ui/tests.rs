@@ -1299,7 +1299,10 @@ fn a_partial_open_keeps_the_failed_and_unselected_recipes_until_retry() {
     // The unselected raw has a file, so its edit can be saved beside it.
     let dir = std::env::temp_dir().join(format!("photocraft-partial-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    app.raw_shelf[2].raw.path = Some(dir.join("three.nef").to_string_lossy().into_owned());
+    let three = dir.join("three.nef").to_string_lossy().into_owned();
+    std::fs::write(&three, &dng).unwrap();
+    (app.raw_shelf[2].raw.file, app.raw_shelf[2].raw.content) = file_at(&three, &dng);
+    app.raw_shelf[2].raw.path = Some(three);
     app.services.write_new = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     super::sync_tests::ui(&mut app, &ctx, json!({"set": {"exposure": 0.75}})).unwrap();
