@@ -170,6 +170,7 @@ fn apply(s: &mut Session, file: &str, Decoded { r, pixels, bytes, damaged }: Dec
     doc.icc_profile = src.icc_profile.clone();
     doc.color_table = src.color_table.clone();
     doc.duotone = src.duotone.clone();
+    doc.guides = src.guides.clone();
 
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes };
