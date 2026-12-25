@@ -28,6 +28,12 @@ pub(crate) fn filter_label(f: &photocraft_doc::SmartFilter) -> String {
         .map_or_else(|| command.rsplit('.').next().unwrap_or(command).to_string(), |c| tl!(c.label).trim_end_matches('…').to_string())
 }
 
+/// The name in the filter's row of the Layers panel: a Path Blur reads Blur Gallery there, as in the reference application
+/// (#31528). Its dialogs keep [`filter_label`].
+pub(crate) fn row_label(f: &photocraft_doc::SmartFilter) -> String {
+    if f.command == "filter.blurGallery.pathBlur" { tl!("Blur Gallery").to_string() } else { filter_label(f) }
+}
+
 /// Smart Filters header + one row per filter (top filter first, as in Photoshop) under a smart
 /// layer. Edits are queued in `actions` as engine commands.
 pub fn has_filters(l: &Layer) -> bool {

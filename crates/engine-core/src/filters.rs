@@ -577,6 +577,16 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     Ok(false)
 }
 
+/// The history step of a filter that has another name on a layer's own pixels than elsewhere, as in the reference
+/// application (#30460, #31528, #32088, #32198, #30203). On a smart object, a mask or a channel the step keeps the filter's name.
+fn step_on_pixels(id: &str) -> Option<&'static str> {
+    match id {
+        "filter.blurGallery.irisBlur" | "filter.blurGallery.pathBlur" | "filter.blurGallery.spinBlur" | "filter.blurGallery.tiltShift" => Some("Blur Gallery"),
+        "filter.filterGallery" => Some("Filter Gallery"),
+        _ => None,
+    }
+}
+
 pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
 
 /// Refuses Box Blur with `p` (its target filled in) on a pixel layer with nothing on it (#27243). Also run before a
@@ -628,7 +638,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if id == BOX_BLUR_ID {
         box_blur_empty_refusal(s, p)?;
     }
-    let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
+    let mut label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
@@ -638,6 +648,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     store_run_radius(id, &mut params);
     if requires_pixels(id) {
         empty_layer_refusal(s, p)?;
+    }
+    if let Some(name) = step_on_pixels(id)
+        && colors.is_none()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+    {
+        label = name.to_string();
     }
     let id = id.to_string();
     let p = p.clone();

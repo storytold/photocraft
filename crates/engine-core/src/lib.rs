@@ -485,6 +485,8 @@ mod filters_empty_layer_tests;
 #[cfg(test)]
 mod filters_several_layers_tests;
 #[cfg(test)]
+mod gallery_step_names_tests;
+#[cfg(test)]
 mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
