@@ -150,7 +150,9 @@ fn enter_gives_the_style_its_new_name_and_the_list_the_focus_back() {
     click_row(&mut h, "Quiet", 1);
     rename(&mut h);
     assert_eq!(field(&h), Some(("Quiet".to_owned(), "Quiet".to_owned())));
+    h.state_mut().perf.last_command = String::new();
     enter(&mut h, "Soft");
+    assert_eq!(h.state().perf.last_command, "type.characterStyle.rename", "a changed name runs the rename command last");
     assert_eq!(names(&h), ["Loud", "Soft"], "typing replaced the whole name");
     assert_eq!(field(&h), None, "the field closed");
     assert!(h.state().ui.type_panels.options.is_none(), "Enter in the field opens no Style Options");
@@ -171,8 +173,10 @@ fn an_overridden_style_is_renamed_by_its_plain_name_and_an_empty_or_same_name_ch
     for typed in ["", "Loud"] {
         rename(&mut h);
         assert_eq!(field(&h), Some(("Loud".to_owned(), "Loud".to_owned())), "the row reads Loud+");
+        h.state_mut().perf.last_command = String::new();
         enter(&mut h, typed);
         assert_eq!(field(&h), None, "Enter closed the field: {typed:?}");
+        assert_ne!(h.state().perf.last_command, "type.characterStyle.rename", "no rename command ran: {typed:?}");
         assert_eq!((names(&h), history(&h)), before, "{typed:?}");
     }
 }
