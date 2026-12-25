@@ -1300,7 +1300,13 @@ impl Document {
         bg.locks.position = true;
         if let Some(s) = bg.surface_mut() {
             let rgba = fill.to_rgb();
-            let px = photocraft_raster::from_rgba(&s.format(), [rgba[0], rgba[1], rgba[2], fill.alpha]);
+            let mut px = photocraft_raster::from_rgba(&s.format(), [rgba[0], rgba[1], rgba[2], fill.alpha]);
+            if mode == ColorMode::Bitmap {
+                // Bitmap uses an expanded grey surface. Match the one-bit export over white.
+                let grey = px[0] * fill.alpha + (1.0 - fill.alpha);
+                px[0] = if grey < 0.5 { 0.0 } else { 1.0 };
+                px[1] = 1.0;
+            }
             s.fill_rect(d.bounds(), &px);
         }
         d.layers.push(bg);
@@ -1674,6 +1680,19 @@ mod tests {
 
     fn doc() -> Document {
         Document::with_background("t", Size::new(100, 50), ColorMode::Rgb, SampleType::U8, Color::WHITE)
+    }
+
+    #[test]
+    fn bitmap_background_keeps_only_black_and_white() {
+        let pixel = |mode, fill| {
+            let d = Document::with_background("Background", Size::new(2, 1), mode, SampleType::U8, fill);
+            d.background().unwrap().surface().unwrap().pixel(0, 0)
+        };
+        assert_eq!(pixel(ColorMode::Bitmap, Color::gray(0.25)), [0.0, 1.0]);
+        assert_eq!(pixel(ColorMode::Bitmap, Color::gray(0.75)), [1.0, 1.0]);
+        assert_eq!(pixel(ColorMode::Bitmap, Color::rgba(0.0, 0.0, 0.0, 0.5)), [1.0, 1.0]);
+        let grey = pixel(ColorMode::Grayscale, Color::gray(0.25));
+        assert!((grey[0] - 0.25).abs() < 1.0 / 255.0);
     }
 
     #[test]
