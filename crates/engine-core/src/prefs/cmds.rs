@@ -103,6 +103,7 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let (candidate, color_changed) = stage_changes(s, &changes).map_err(|e| bad(cmd, e))?;
     if color_changed {
         s.color_mut().settings = candidate.color;
+        s.color().release_unnamed_holds();
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     // `colorSettings.blendTextGamma` and `spotDotGain` live in the compositor too, as
@@ -205,7 +206,10 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     match path {
-        Some("colorSettings") => s.color_mut().settings = Default::default(),
+        Some("colorSettings") => {
+            s.color_mut().settings = Default::default();
+            s.color().release_unnamed_holds();
+        }
         // One colour setting: `Preferences` has no `colorSettings`, so take the default
         // from `ColorSettings` and route it like `prefs.set` does.
         Some(path) if path.starts_with("colorSettings.") => {
@@ -216,6 +220,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => {
             s.color_mut().settings = Default::default();
+            s.color().release_unnamed_holds();
             s.edit_prefs(|p| p.reset(None)).map_err(|e| bad("prefs.reset", e))?;
         }
         Some(path) => {
@@ -288,6 +293,7 @@ pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
         .map_err(|e| bad(RESET_ON_QUIT, e))?;
     s.prefs.forget_stored_memory();
     s.color_mut().settings = Default::default();
+    s.color().release_unnamed_holds();
     Ok(true)
 }
 

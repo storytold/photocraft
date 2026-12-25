@@ -286,6 +286,9 @@ struct CopyColor {
 impl CopyColor {
     fn new(s: &Session, source: &Document, dest: &Document) -> Self {
         let color = s.color();
+        // The copies are converted for good: a slow working space file is waited for.
+        color.await_untagged(source);
+        color.await_untagged(dest);
         Self { untagged: color.untagged_profile(source), dest: color.document_profile(dest), intent: color.settings.intent(), bpc: color.settings.bpc }
     }
 }

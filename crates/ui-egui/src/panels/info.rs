@@ -149,17 +149,22 @@ fn byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Resolve a custom ICC file only when its working-space setting changes, not every pointer frame.
+/// Resolve a custom ICC file only when its working-space setting changes, or when its server stops or starts answering
+/// (the built-in converter stands in for it meanwhile), not every pointer frame.
 fn working_cmyk_converter(app: &PhotocraftApp) -> craft::cms::convert::CmykConverter {
-    let spec = &app.session.color().settings.working_cmyk;
+    let color = app.session.color();
+    let spec = &color.settings.working_cmyk;
     let key = egui::Id::unique("Info working CMYK converter");
-    if let Some((stored, converter)) = app.ctx().data(|data| data.get_temp::<(String, craft::cms::convert::CmykConverter)>(key))
+    // Read before the converter is built, so one built from the stand-in is not kept once the file answers.
+    let revision = color.working_space_revision();
+    if let Some((stored, at, converter)) = app.ctx().data(|data| data.get_temp::<(String, u64, craft::cms::convert::CmykConverter)>(key))
         && stored == *spec
+        && at == revision
     {
         return converter;
     }
     let converter = photocraft_engine::sampler_cmds::working_cmyk(&app.session);
-    app.ctx().data_mut(|data| data.insert_temp(key, (spec.clone(), converter.clone())));
+    app.ctx().data_mut(|data| data.insert_temp(key, (spec.clone(), revision, converter.clone())));
     converter
 }
 
@@ -999,8 +1004,8 @@ mod info_magic_wand_hint_tests;
 mod info_type_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK, the points while a
-/// drag carries one) they were composited for.
-pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
+/// drag carries one, whether the working CMYK file answered) they were composited for.
+pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, u64, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
 
 /// The Color Sampler readouts of the active document, composited once per revision (#4528):
 /// adding, moving or deleting a sampler and every pixel edit bump the revision, so between them
@@ -1015,7 +1020,8 @@ pub(crate) fn sampler_readouts(app: &mut PhotocraftApp) -> std::sync::Arc<Vec<Va
     // A drag that carries a point shows its colour before the release places it (#14734).
     let points = crate::analysis::canvas::live_samplers(app);
     let carried = (points != st.color_samplers).then(|| points.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>());
-    let key = (st.doc.id, st.revision, size, working, carried);
+    // Read before the readouts resolve the profile: when its file answers late, the key changes and they are redone.
+    let key = (st.doc.id, st.revision, size, working, app.session.color().working_space_revision(), carried);
     if let Some((k, v)) = &app.info_samplers
         && *k == key
     {

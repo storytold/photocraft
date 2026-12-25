@@ -93,6 +93,9 @@ pub struct JobId(pub u64);
 pub struct JobCtx {
     shared: Arc<Shared>,
     fast_filter_preview: bool,
+    /// Until when a render with this context waits for a plug-in its folder is still loading
+    /// ([`JobCtx::for_interface_thread`]); `None`: as long as the load runs.
+    plugin_deadline: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -180,7 +183,28 @@ impl JobCtx {
     /// A context for an interactive filter's first frame. It shares cancellation with
     /// the caller. Normal command jobs and the full preview use the default context.
     pub fn for_fast_filter_preview(&self) -> Self {
-        Self { shared: self.shared.clone(), fast_filter_preview: true }
+        Self { shared: self.shared.clone(), fast_filter_preview: true, plugin_deadline: self.plugin_deadline }
+    }
+
+    /// A context for a render that runs on the interface thread with nothing to cancel it (a dialog reading the
+    /// pixels below a smart filter): it waits for a plug-in whose folder is still loading at most
+    /// [`crate::silent_path::WAIT`] in all, then treats it as missing. Commands that write the result keep the
+    /// default context, which waits for the folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self { plugin_deadline: Some(std::time::Instant::now() + crate::silent_path::WAIT), ..Self::default() }
+    }
+
+    /// The web build loads no folder in the background, so there is nothing to wait for.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self::default()
+    }
+
+    /// See [`Self::for_interface_thread`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn plugin_deadline(&self) -> Option<std::time::Instant> {
+        self.plugin_deadline
     }
 
     pub(crate) fn fast_filter_preview(&self) -> bool {
