@@ -10,6 +10,9 @@ use crate::Session;
 use crate::type_match_font_cmds::{COMMAND, default_box};
 
 const MONO: &str = "JetBrains Mono";
+/// The name of its result row, given where a test applies a face: a real search compares every
+/// installed face and takes seconds, so only the ranking test runs one.
+const MONO_ROW: &str = "JetBrains Mono Regular";
 
 /// A 1000×500 white document with one line of `family` type inside the default box.
 fn session_with(family: &str) -> (Session, LayerId) {
@@ -35,11 +38,6 @@ fn family_of(s: &Session, id: LayerId) -> String {
 
 fn results(reply: &Value) -> Vec<Value> {
     reply["results"].as_array().cloned().unwrap_or_default()
-}
-
-/// The first result row of `family`.
-fn row_of(reply: &Value, family: &str) -> Value {
-    results(reply).into_iter().find(|r| r["family"] == family).unwrap_or_else(|| panic!("no {family} row in {reply}"))
 }
 
 #[test]
@@ -88,30 +86,25 @@ fn a_chosen_result_sets_every_selected_type_layer_in_one_character_style_state()
     let second =
         LayerId(s.execute("type.create", json!({"x": 40, "y": 450, "text": "Second", "size": 24, "font": "Inter"})).unwrap()["layer"].as_u64().unwrap());
     s.execute("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
-    let found = s.execute(COMMAND, json!({"box": [0, 0, 1000, 500]})).unwrap();
-    let other = results(&found).into_iter().find(|r| r["family"] != "Inter").expect("a second family in the results");
     let before = past(&s);
-    let reply = s.execute(COMMAND, json!({"font": other["name"]})).unwrap();
-    let family = other["family"].as_str().unwrap();
-    assert_eq!(reply["applied"]["family"], family, "{reply}");
-    assert_eq!(reply["applied"]["style"], other["style"], "{reply}");
-    assert_eq!(family_of(&s, first), family);
-    assert_eq!(family_of(&s, second), family);
+    let reply = s.execute(COMMAND, json!({"font": MONO_ROW})).unwrap();
+    assert_eq!(reply["applied"], json!({"name": MONO_ROW, "family": MONO, "style": "Regular"}), "{reply}");
+    assert_eq!(family_of(&s, first), MONO);
+    assert_eq!(family_of(&s, second), MONO);
     assert_eq!(past(&s), before + 1, "one History state for both layers");
     assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Set Character Style"));
 }
 
 #[test]
 fn with_a_pixel_layer_active_the_document_is_left_alone() {
-    let (mut s, id) = session_with(MONO);
-    let row = row_of(&s.execute(COMMAND, json!({})).unwrap(), MONO);
+    let (mut s, id) = session_with("Inter");
     s.execute("layer.new.layer", json!({})).unwrap();
     let before = past(&s);
-    let reply = s.execute(COMMAND, json!({"font": row["name"]})).unwrap();
+    let reply = s.execute(COMMAND, json!({"font": MONO_ROW})).unwrap();
     assert_eq!(reply["applied"]["family"], MONO, "the face is still reported for the Type tool's default: {reply}");
     assert_eq!(reply["layers"], json!([]));
     assert_eq!(past(&s), before, "no History state");
-    assert_eq!(family_of(&s, id), MONO);
+    assert_eq!(family_of(&s, id), "Inter");
 }
 
 #[test]
