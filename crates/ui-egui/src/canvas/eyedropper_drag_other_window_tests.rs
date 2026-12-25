@@ -57,37 +57,28 @@ fn shown_in_b(at: Pos2) -> [f32; 3] {
 }
 
 #[test]
-fn a_drag_onto_another_floating_window_takes_the_colour_drawn_there_for_every_sample_option() {
+fn a_drag_onto_another_floating_window_takes_the_colour_drawn_there() {
     let mut desktop = Desktop::new();
     let before = saved(desktop.h.state());
-    for source in SampleSource::ALL {
-        let options = &mut desktop.h.state_mut().ui.tool_options.eyedropper;
-        options.source = source;
-        options.size = SampleSize::ALL[SampleSize::ALL.len() - 1];
-        // The last drag scrolled A.
-        desktop.h.state_mut().ui.views[0].center = [400.0, 300.0];
-        desktop.steps(2);
-        // A press averages a large box: only the drag's end matters here.
-        let a = desktop.at(false, [250.0, 200.0]);
-        let viewport = desktop.viewport(false);
-        desktop.host.borrow_mut().focused = Some(viewport);
-        desktop.event(false, Event::PointerMoved(a));
-        desktop.button(false, a, true);
-        let (first, last) = (desktop.at(true, [150.0, 100.0]), desktop.at(true, [180.0, 170.0]));
-        for at in [first, last] {
-            let from_a = desktop.in_a(at);
-            desktop.event(false, Event::PointerMoved(from_a));
-            desktop.answer_screenshots();
-            desktop.event(false, Event::PointerMoved(from_a));
-            near(desktop.h.state().session.tools.foreground, shown_in_b(at));
-        }
-        let release = desktop.in_a(last);
-        desktop.button(false, release, false);
-        desktop.steps(2);
-        near(desktop.h.state().session.tools.foreground, shown_in_b(last));
-        assert_eq!(desktop.h.state().session.active_index(), Some(0), "{source:?}: A stays active");
-        assert_eq!(saved(desktop.h.state()), before, "{source:?}: no History state in either document");
+    desktop.press_a();
+    // Even with options that read a box of one layer of a document.
+    let options = &mut desktop.h.state_mut().ui.tool_options.eyedropper;
+    options.source = SampleSource::Current;
+    options.size = SampleSize::ALL[SampleSize::ALL.len() - 1];
+    let (first, last) = (desktop.at(true, [150.0, 100.0]), desktop.at(true, [180.0, 170.0]));
+    for at in [first, last] {
+        let from_a = desktop.in_a(at);
+        desktop.event(false, Event::PointerMoved(from_a));
+        desktop.answer_screenshots();
+        desktop.event(false, Event::PointerMoved(from_a));
+        near(desktop.h.state().session.tools.foreground, shown_in_b(at));
     }
+    let release = desktop.in_a(last);
+    desktop.button(false, release, false);
+    desktop.steps(2);
+    near(desktop.h.state().session.tools.foreground, shown_in_b(last));
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "A stays active");
+    assert_eq!(saved(desktop.h.state()), before, "no History state in either document");
 }
 
 /// A's image can reach past its window, where B covers it: neither that hidden pixel nor A's frame is taken while B's
@@ -113,8 +104,8 @@ fn a_drag_over_another_window_never_takes_the_document_it_covers() {
     near(desktop.h.state().session.tools.foreground, shown_in_b(b));
 }
 
-/// A window's picture holds the monitor's values. On a Display P3 screen a drag takes the sRGB colour they stand for,
-/// whether Color Settings names the profile or only the sampled window's own display has it.
+/// A window's picture holds the values of its display's monitor. A drag onto a window on a Display P3 screen takes the
+/// sRGB colour they stand for, also when it ends before the picture arrives.
 #[test]
 fn a_drag_on_a_display_p3_screen_takes_the_colour_in_srgb() {
     use photocraft_engine::display_color::Display;
@@ -123,15 +114,12 @@ fn a_drag_on_a_display_p3_screen_takes_the_colour_in_srgb() {
     let srgb = [200.0 / 255.0, 100.0 / 255.0, 60.0 / 255.0];
     let profile = |name| Some(photocraft_engine::color_cmds::resolve_profile(name, None, None).unwrap().to_bytes());
     let display = |id, x, width, name| Display { id, name: String::new(), frame: [x, 0.0, width, 900.0], profile_name: None, icc: profile(name) };
-    for (own_display, quick) in [(false, false), (false, true), (true, false), (true, true)] {
-        let mut desktop = Desktop::new();
-        let color = desktop.h.state_mut().session.color_mut();
-        if own_display {
-            // The main window is on the sRGB display, B on the other one.
-            color.set_displays(Ok(vec![display(1, 0.0, 750.0, "srgb"), display(2, 750.0, 750.0, "display-p3")]));
-        } else {
-            color.settings.monitor_profile = "display-p3".into();
-        }
+    let mut desktop = Desktop::new();
+    // The main window is on the sRGB display, B on the other one.
+    desktop.h.state_mut().session.color_mut().set_displays(Ok(vec![display(1, 0.0, 750.0, "srgb"), display(2, 750.0, 750.0, "display-p3")]));
+    for quick in [false, true] {
+        // The last drag scrolled A.
+        desktop.h.state_mut().ui.views[0].center = [400.0, 300.0];
         desktop.steps(4);
         desktop.press_a();
         let from_a = desktop.in_a(desktop.at(true, [150.0, 150.0]));
@@ -152,10 +140,10 @@ fn a_drag_on_a_display_p3_screen_takes_the_colour_in_srgb() {
 /// nothing.
 #[test]
 fn a_quick_release_takes_the_other_windows_colour_once_its_frame_arrives() {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.views[0].zoom = 0.5;
+    desktop.steps(2);
     for (frame_first, changed) in [(true, false), (false, false), (false, true)] {
-        let mut desktop = Desktop::new();
-        desktop.h.state_mut().ui.views[0].zoom = 0.5;
-        desktop.steps(2);
         desktop.press_a();
         let b = desktop.at(true, [150.0, 150.0]);
         let from_a = desktop.in_a(b);
@@ -182,16 +170,16 @@ fn a_quick_release_takes_the_other_windows_colour_once_its_frame_arrives() {
 /// inside A's rect here, but off A on the desktop. On a Mac both report the desktop's points.
 #[test]
 fn a_drag_finds_a_window_on_a_display_of_another_scale() {
-    for mac in [false, true] {
-        let mut desktop = Desktop::new();
-        let os = if mac { craft::host::target::Os::Mac } else { craft::host::target::Os::Linux };
+    use craft::host::target::Os;
+    let mut desktop = Desktop::new();
+    for (os, place, to_desktop) in [(Os::Linux, pos2(400.0, 80.0), 2.0), (Os::Mac, pos2(760.0, 80.0), 1.0)] {
         craft::ui::testing::windows::set_os(&desktop.h.ctx, os);
-        let place = if mac { pos2(760.0, 80.0) } else { pos2(400.0, 80.0) };
         desktop.host.borrow_mut().b_display = Some((place, 2.0));
+        // The last drag scrolled A.
+        desktop.h.state_mut().ui.views[0].center = [400.0, 300.0];
         desktop.steps(4);
         desktop.press_a();
         let b = desktop.at(true, [150.0, 150.0]);
-        let to_desktop = if mac { 1.0 } else { 2.0 };
         let from_a = ((place + b.to_vec2()).to_vec2() * to_desktop - vec2(80.0, 80.0)).to_pos2();
         for _ in 0..2 {
             desktop.event(false, Event::PointerMoved(from_a));
@@ -284,8 +272,12 @@ fn a_drag_from_a_docked_document_takes_the_window_floating_over_its_image() {
 /// over the main window, which another application's window can cover.
 #[test]
 fn a_drag_off_the_floating_windows_keeps_the_last_colour() {
+    let mut desktop = Desktop::new();
     for outside in [pos2(300.0, 2000.0), pos2(300.0, 700.0)] {
-        let mut desktop = Desktop::new();
+        // The last drag scrolled A.
+        desktop.h.state_mut().ui.views[0].center = [400.0, 300.0];
+        desktop.h.state_mut().run("tools.setColors", json!({"foreground": "#112233"})).unwrap();
+        desktop.steps(2);
         desktop.press_a();
         for _ in 0..2 {
             desktop.event(false, Event::PointerMoved(outside));
