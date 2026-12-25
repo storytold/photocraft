@@ -1,7 +1,9 @@
 use craft_psd::descriptor::{Descriptor, Id, UnicodeString, Value, VersionedDescriptor};
-use photocraft_doc::adjust::{CurvePoint, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace, curve_map_outputs};
+use photocraft_doc::adjust::{
+    CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace, curve_map_outputs,
+};
 
-use super::{BW_KEYS, BW_TINT, clamp_i16, cube_file_name, levels_write, lut_source_for, psd_lut_format, put16, q255, rgb_desc};
+use super::{BW_KEYS, BW_TINT, BW_WEIGHT_LIMIT, clamp_i16, cube_file_name, levels_write, lut_source_for, psd_lut_format, put16, q255, rgb_desc};
 
 /// The values as big-endian 16-bit words.
 pub(super) fn words(xs: &[u16]) -> Vec<u8> {
@@ -35,20 +37,18 @@ pub(super) fn brightness_contrast(brightness: f32, contrast: f32, legacy: bool) 
     vec![(*b"brit", v), (*b"CgEd", VersionedDescriptor::new(d).to_bytes())]
 }
 
-/// Hue/Saturation payload: the master values, then the six hue ranges.
-pub(super) fn hue_saturation(hsl: [f32; 3], colorize: bool, ranges: &[HueRange; 6]) -> Vec<u8> {
+/// Hue/Saturation payload: the colorize and master values, then the six hue ranges. `hsl` is
+/// the active set, `inactive` the other one (`None`: at its defaults).
+pub(super) fn hue_saturation(hsl: [f32; 3], colorize: bool, ranges: &[HueRange; 6], inactive: Option<[f32; 3]>) -> Vec<u8> {
     let mut v = words(&[2]);
     v.push(u8::from(colorize));
     v.push(0);
-    // The colorize triplet, then the master triplet. The inactive one gets Photoshop's
-    // defaults; the colorize hue (0..360 in the model) is stored signed, -180..180.
-    let [hue, saturation, lightness] = hsl;
-    let (colorize_hsl, master) = if colorize {
-        let h = hue.rem_euclid(360.0);
-        ([if h > 180.0 { h - 360.0 } else { h }, saturation, lightness], [0.0; 3])
-    } else {
-        ([30.0, 25.0, 0.0], hsl)
-    };
+    // The colorize triplet, then the master triplet; the colorize hue (0..360 in the model) is
+    // stored signed, -180..180.
+    let (colorize_hsl, master) =
+        if colorize { (hsl, inactive.unwrap_or(HUE_SATURATION_MASTER_DEFAULTS)) } else { (inactive.unwrap_or(HUE_SATURATION_COLORIZE_DEFAULTS), hsl) };
+    let h = colorize_hsl[0].rem_euclid(360.0);
+    let colorize_hsl = [if h > 180.0 { h - 360.0 } else { h }, colorize_hsl[1], colorize_hsl[2]];
     for x in colorize_hsl.into_iter().chain(master) {
         push_i16(&mut v, x);
     }
@@ -95,16 +95,31 @@ pub(super) fn curves(master: &[CurvePoint], per_channel: &[Vec<CurvePoint>; 3], 
     put16(&mut v, 1);
     let ink = space == ToneSpace::Cmyk && black.len() >= 2;
     v.extend_from_slice(&(if ink { 0b11111u32 } else { 0b1111 }).to_be_bytes());
-    for c in std::iter::once(master).chain(per_channel.iter().map(Vec::as_slice)).chain(ink.then_some(black)) {
-        if pencil {
+    let curves = || std::iter::once(master).chain(per_channel.iter().map(Vec::as_slice)).chain(ink.then_some(black));
+    if pencil {
+        for c in curves() {
             v.extend(curve_map_outputs(c).iter().map(|&o| u8::try_from(q255(o)).unwrap_or(u8::MAX)));
-            continue;
         }
-        put16(&mut v, c.len().min(19) as u16);
+        return v;
+    }
+    let points = |v: &mut Vec<u8>, c: &[CurvePoint]| {
+        put16(v, c.len().min(19) as u16);
         for p in c.iter().take(19) {
-            put16(&mut v, q255(p.output));
-            put16(&mut v, q255(p.input));
+            put16(v, q255(p.output));
+            put16(v, q255(p.input));
         }
+    };
+    for c in curves() {
+        points(&mut v, c);
+    }
+    // Photoshop follows the legacy lists with a `Crv ` section (version 4) that repeats each
+    // curve after its channel index, the bitmap bit; readers that require it reject the block.
+    v.extend_from_slice(b"Crv ");
+    put16(&mut v, 4);
+    v.extend_from_slice(&(curves().count() as u32).to_be_bytes());
+    for (channel, c) in curves().enumerate() {
+        put16(&mut v, channel as u16);
+        points(&mut v, c);
     }
     v
 }
@@ -177,9 +192,21 @@ fn percent(x: f32, lo: f32, hi: f32) -> Value {
     Value::Integer(i32::from(clamp_i16(x.clamp(lo, hi))))
 }
 
-/// Vibrance payload.
-pub(super) fn vibrance(vibrance: f32, saturation: f32) -> Vec<u8> {
-    let d = Descriptor::new("null").with("vibrance", percent(vibrance, -100.0, 100.0)).with("Strt", percent(saturation, -100.0, 100.0));
+/// Vibrance payload. Photoshop omits a key whose value is 0, so the `temperature` and `tint`
+/// keys (#18836) are written only when non-zero: a layer without them keeps its old block bytes.
+/// A layer on the current method carries `useLegacy` false (#18837); a legacy layer has no
+/// `useLegacy` key at all, the layout older files have, so its bytes stay as before.
+pub(super) fn vibrance(vibrance: f32, saturation: f32, temperature: f32, tint: f32, use_legacy: bool) -> Vec<u8> {
+    let mut d = Descriptor::new("null").with("vibrance", percent(vibrance, -100.0, 100.0)).with("Strt", percent(saturation, -100.0, 100.0));
+    if temperature != 0.0 {
+        d = d.with("temperature", percent(temperature, -100.0, 100.0));
+    }
+    if tint != 0.0 {
+        d = d.with("tint", percent(tint, -100.0, 100.0));
+    }
+    if !use_legacy {
+        d = d.with("useLegacy", Value::Boolean(false));
+    }
     VersionedDescriptor::new(d).to_bytes()
 }
 
@@ -198,7 +225,15 @@ pub(super) fn color_balance(tones: [&[f32; 3]; 3], preserve_luminosity: bool) ->
 pub(super) fn black_white(weights: &[f32; 6], tint: Option<[f32; 3]>) -> Vec<u8> {
     let mut d = Descriptor::new("null");
     for (w, k) in weights.iter().zip(BW_KEYS) {
-        d = d.with(k, percent(*w, -200.0, 300.0));
+        // Written as the layer holds it, outside -200..300 too (#25567): an integer, and a double
+        // beyond the 16-bit range so the weight reads back the same.
+        let r = w.round();
+        let v = if r.is_finite() && !(-32768.0..=32767.0).contains(&r) {
+            Value::Double(f64::from(r.clamp(-BW_WEIGHT_LIMIT, BW_WEIGHT_LIMIT)))
+        } else {
+            Value::Integer(i32::from(clamp_i16(*w)))
+        };
+        d = d.with(k, v);
     }
     let d = d
         .with("useTint", Value::Boolean(tint.is_some()))
@@ -234,6 +269,19 @@ pub(super) fn channel_mixer(matrix: &[[f32; 4]; 3], monochrome: bool) -> Vec<u8>
         }
         v.extend_from_slice(&[0, 0]);
         v.extend_from_slice(&pct(row[3]));
+    }
+    v
+}
+
+/// CMYK Channel Mixer payload: the cyan, magenta, yellow and black records (each C, M, Y, K and
+/// constant), 44 bytes as Photoshop writes them (photoshop corpus cmyk8 and cmyk16
+/// channel-mixer.psd). With `monochrome` the first record is the black ink's mix.
+pub(super) fn channel_mixer_cmyk(rows: &[[f32; 5]; 4], monochrome: bool) -> Vec<u8> {
+    let mut v = words(&[1, u16::from(monochrome)]);
+    for row in rows {
+        for x in row {
+            v.extend_from_slice(&clamp_i16((x * 100.0).clamp(-200.0, 200.0)).to_be_bytes());
+        }
     }
     v
 }

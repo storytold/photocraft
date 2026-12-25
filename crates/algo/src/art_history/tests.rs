@@ -23,7 +23,8 @@ fn tolerance_ignores_fully_transparent_samples() {
                 }
             });
             let dab = Dab { x: 1.0, y: 0.5, theta: 0.0, radius: 2.0, pressure: 1.0 };
-            for tolerance in [0.6, 0.3] {
+            // Mean difference 0.4: under the 0.6 x Tolerance threshold at 1.0, over it at 0.3.
+            for tolerance in [1.0, 0.3] {
                 let mut dest = before.clone();
                 let written = stamp(&mut StampParams {
                     dest: &mut dest,
@@ -44,9 +45,10 @@ fn tolerance_ignores_fully_transparent_samples() {
                     selection: None,
                     lock_transparent: false,
                     alpha: Some(ch - 1),
+                    white: None,
                 })
                 .unwrap();
-                if tolerance == 0.6 {
+                if tolerance == 1.0 {
                     assert_eq!(written, 0, "channels={ch}, hidden={hidden}");
                     assert_eq!(dest, before);
                 } else {
@@ -87,6 +89,7 @@ fn tolerance_skips_a_dab_whose_source_is_fully_transparent() {
                 selection: None,
                 lock_transparent: false,
                 alpha: Some(ch - 1),
+                white: None,
             })
             .unwrap();
             assert_eq!(written, 0, "channels={ch}, opaque={opaque}");
@@ -231,6 +234,7 @@ fn stamp_dabs(w: usize, h: usize, ch: usize, src: &[f32], dest: &mut [f32], dabs
         selection: None,
         lock_transparent: false,
         alpha: (ch > 1).then_some(ch - 1),
+        white: None,
     };
     stamp(&mut p).unwrap()
 }
@@ -337,6 +341,7 @@ fn tolerance_skips_an_unchanged_layer() {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     };
     let n = stamp(&mut p).unwrap();
     assert_eq!(n, 0);
@@ -368,6 +373,7 @@ fn tolerance_zero_writes_where_history_differs() {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     };
     let n = stamp(&mut p).unwrap();
     assert!(n > 0);
@@ -377,12 +383,13 @@ fn tolerance_zero_writes_where_history_differs() {
 
 #[test]
 fn tolerance_ignores_unchanged_alpha() {
-    // Colour moved by 0.3 and alpha did not: the 0.25 threshold must not see a 0.225 average.
+    // Colour moved by 0.3 and alpha did not: the 0.27 threshold (Tolerance 45 %) must not see a
+    // 0.225 average.
     let (w, h, ch) = (48usize, 48usize, 4);
     let src = fill(w, h, ch, |_, _, c| if c == 3 { 1.0 } else { 0.6 });
     let dest0 = fill(w, h, ch, |_, _, c| if c == 3 { 1.0 } else { 0.3 });
     let dab = Dab { x: 24.0, y: 24.0, theta: 0.0, radius: 8.0, pressure: 1.0 };
-    for (tolerance, paints) in [(0.25, true), (0.35, false)] {
+    for (tolerance, paints) in [(0.45, true), (0.55, false)] {
         let mut dest = dest0.clone();
         let mut p = StampParams {
             dest: &mut dest,
@@ -403,6 +410,7 @@ fn tolerance_ignores_unchanged_alpha() {
             selection: None,
             lock_transparent: false,
             alpha: Some(3),
+            white: None,
         };
         let n = stamp(&mut p).unwrap();
         assert_eq!(n > 0, paints, "tolerance {tolerance}");
@@ -440,6 +448,7 @@ fn tolerance_sees_an_erased_patch() {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     };
     assert!(stamp(&mut p).unwrap() > 0, "alpha 1 -> 0.6 is over tolerance 0.25");
     let i = (24 * w + 24) * ch;
@@ -469,6 +478,7 @@ fn empty_or_mismatched_buffers_error() {
         selection: None,
         lock_transparent: false,
         alpha: None,
+        white: None,
     };
     assert_eq!(stamp(&mut p), Err(StampError::Empty));
     let mut dest = vec![0.0f32; 16];
@@ -492,6 +502,7 @@ fn empty_or_mismatched_buffers_error() {
         selection: None,
         lock_transparent: false,
         alpha: None,
+        white: None,
     };
     assert!(stamp(&mut p).is_err());
     assert!(place_dabs(&[], 10.0, 50.0, Style::TightMedium, 0).is_err());
@@ -526,6 +537,7 @@ fn two_stamps_with_the_same_seed_match() {
             selection: None,
             lock_transparent: false,
             alpha: Some(3),
+            white: None,
         };
         stamp(&mut p).unwrap()
     };

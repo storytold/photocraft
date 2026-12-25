@@ -17,6 +17,8 @@ use crate::vector_ui::pen_commit;
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     app
@@ -225,7 +227,7 @@ fn the_pen_carries_on_an_open_shape_path() {
     }
     assert!(pen_commit(&mut app, false));
     let (id, sh) = shape(&app);
-    assert!(sh.fill.is_none() && sh.stroke.is_some(), "an open path is stroked");
+    assert!(sh.fill.is_some() && sh.stroke.is_some(), "an open path is stroked, and filled from the first click (#12909)");
     let count = app.session.active().unwrap().doc.layers.len();
     let steps = history(&app);
     click(&mut app, 120.0, 120.0); // its last anchor: carry on

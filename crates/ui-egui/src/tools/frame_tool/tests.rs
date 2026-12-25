@@ -1,7 +1,8 @@
 use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 use egui_kittest::kittest::Queryable;
-use photocraft_doc::LayerId;
+use photocraft_color::{Color, ColorMode, SampleType};
+use photocraft_doc::{Document, LayerId, Size};
 
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
     let m = egui::Modifiers::NONE;
@@ -34,6 +35,40 @@ fn app() -> Box<PhotocraftApp> {
     app
 }
 
+/// A Frame-tool app over a document in `mode`, for the mode refusals (#13886).
+fn app_with_mode(mode: ColorMode) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.add_document(Document::with_background("mode", Size::new(400, 300), mode, SampleType::U8, Color::rgb(0.5, 0.5, 0.5)), None);
+    app.sync_views();
+    app.ui.extras.snap = false;
+    app.ui.tool = Tool::Frame;
+    app
+}
+
+/// Bitmap and Indexed Color documents make no frame: a pointer drag leaves no layer, History
+/// step, preview or alert. Removing the press gate must fail this even with the engine guard.
+#[test]
+fn bitmap_and_indexed_drags_make_no_frame_preview_or_alert() {
+    for mode in [ColorMode::Bitmap, ColorMode::Indexed] {
+        let mut app = app_with_mode(mode);
+        let (layers, steps) = {
+            let st = app.session.active().unwrap();
+            (st.doc.layers.len(), st.history.past_len())
+        };
+        let m = egui::Modifiers::NONE;
+        crate::canvas::testing::frame(&mut app);
+        tool_event(&mut app, ToolEvent::Down { x: 20., y: 30., pressure: 1. }, m);
+        tool_event(&mut app, ToolEvent::Move { x: 120., y: 110., pressure: 1. }, m);
+        assert!(!app.canvas_tools.frame.busy(), "{mode:?}: no drawing gesture");
+        assert!(app.frame_preview.is_none(), "{mode:?}: no preview");
+        tool_event(&mut app, ToolEvent::Up { x: 120., y: 110. }, m);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layers.len(), layers, "{mode:?}: no layer");
+        assert_eq!(st.history.past_len(), steps, "{mode:?}: no History step");
+        assert!(!app.ui.status_error, "{mode:?}: no alert: {}", app.ui.status);
+    }
+}
+
 /// Adds a red raster layer under the next frame's drawn rect and makes it the active layer.
 fn add_photo(app: &mut PhotocraftApp, w: i32, h: i32) -> LayerId {
     app.session
@@ -55,7 +90,7 @@ fn harness(app: Box<PhotocraftApp>) -> egui_kittest::Harness<'static, Box<Photoc
         .with_context(ctx)
         .with_step_dt(1.0 / 60.0)
         .with_size(egui::vec2(1000., 700.))
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::canvas::document_area(app, ui), app);
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::canvas::testing::document_area(app, ui), app);
 
     h.run_steps(4);
     h
@@ -77,6 +112,88 @@ fn press_drag(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, from: Pos2,
     h.step();
     h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: mods });
     h.run_steps(3);
+}
+
+/// The live outline painted in the theme's ghost ink, including the closing edge.
+fn ghost_outline(h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>) -> Vec<Pos2> {
+    let ghost = craft::ui::style::StyleCx::with_root(&h.ctx, |cx| cx.color(cx.tokens.color.overlay.ghost).egui());
+    fn collect(shape: &egui::Shape, ghost: egui::Color32, paths: &mut Vec<egui::epaint::PathShape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, ghost, paths)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| collect(&clipped.shape, ghost, paths)),
+            egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(ghost) => paths.push(path.clone()),
+            _ => {}
+        }
+    }
+    let mut paths = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, ghost, &mut paths));
+    assert_eq!(paths.len(), 1, "one live outline");
+    let path = paths.pop().unwrap();
+    let mut points = path.points;
+    assert!(points.len() >= 3);
+    if path.closed {
+        points.push(points[0]);
+    }
+    assert!(points[0].distance(*points.last().unwrap()) < 0.01, "the outline is closed");
+    points
+}
+
+/// The samples of both closed outlines lie on one another in screen space, allowing the two
+/// flatteners' subpixel tolerance and a different starting point on the perimeter.
+fn same_outline(a: &[Pos2], b: &[Pos2]) -> bool {
+    let on_outline = |point: Pos2, outline: &[Pos2]| {
+        outline.windows(2).any(|segment| {
+            let edge = segment[1] - segment[0];
+            let fraction = if edge.length_sq() > 0.0 { (point - segment[0]).dot(edge) / edge.length_sq() } else { 0.0 };
+            point.distance(segment[0] + edge * fraction.clamp(0.0, 1.0)) < 0.6
+        })
+    };
+    let follows = |a: &[Pos2], b: &[Pos2]| a.windows(2).all(|edge| on_outline(edge[0], b) && on_outline(edge[0].lerp(edge[1], 0.5), b));
+    follows(a, b) && follows(b, a)
+}
+
+fn polygon_preview_matches_frame(sides: u32, star_ratio: f32, radius: f32) {
+    let mut app = app();
+    app.ui.frame_tool.shape = "polygon".into();
+    app.ui.frame_tool.sides = sides;
+    app.ui.frame_tool.star_ratio = star_ratio;
+    app.ui.frame_tool.radius = radius;
+    let mut h = harness(app);
+    let (from, to) = (screen_at(&h, 40., 60.), screen_at(&h, 240., 180.));
+    let mods = egui::Modifiers::NONE;
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: mods });
+    h.step();
+    h.event(egui::Event::PointerMoved(to));
+    h.step();
+    assert!(h.state().canvas_tools.frame.busy(), "the frame is still being dragged");
+    let preview = ghost_outline(&h);
+    let view = crate::canvas::document_display::active_view(h.state()).unwrap();
+
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: mods });
+    h.run_steps(3);
+    let frame = selected(h.state()).unwrap().frame.as_ref().unwrap();
+    let outline = photocraft_vector::flatten::flatten_path(&frame.outline(), view.doc_len(0.25));
+    assert_eq!(outline.len(), 1);
+    assert!(outline[0].closed);
+    let mut built: Vec<_> = outline[0].pts.iter().map(|&(x, y)| view.to_screen(KPoint::new(x, y))).collect();
+    built.push(built[0]);
+    assert!(same_outline(&preview, &built), "{sides} sides, {star_ratio}% star, radius {radius}: preview differs from the built frame");
+}
+
+#[test]
+fn polygon_drag_previews_the_outline_it_commits() {
+    for (sides, radius) in [(3, 0.), (4, 0.), (5, 0.), (7, 8.), (100, 0.)] {
+        polygon_preview_matches_frame(sides, 100., radius);
+    }
+}
+
+#[test]
+fn star_drag_previews_the_outline_it_commits() {
+    for (sides, ratio, radius) in [(5, 50., 0.), (3, 25., 0.), (7, 80., 8.), (9, 1., 0.)] {
+        polygon_preview_matches_frame(sides, ratio, radius);
+    }
 }
 
 /// Dragging the Frame-target box's bottom-right corner resizes the frame as one step and creates no layer.
@@ -106,6 +223,8 @@ fn frame_content_and_both_selection_follow_clicks_and_double_clicks() {
     drag(&mut app, [20., 30.], [120., 110.]);
     let frame = selected(&app).unwrap().id;
     let original = selected(&app).unwrap().frame.clone();
+    // This click cycle starts at the frame thumbnail, independently of creation.
+    select(&mut app, frame, Target::Frame);
     click(&mut app, [65., 65.]);
     assert_eq!(app.ui.frame_tool.target, Target::Both);
     assert_eq!(app.session.active().unwrap().active_layer, Some(frame));
@@ -136,6 +255,7 @@ fn free_transform_on_the_frame_thumbnail_previews_and_commits_only_the_clip() {
     let source = add_photo(&mut app, 200, 200);
     drag(&mut app, [20., 30.], [120., 110.]);
     let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     let original = app.session.active().unwrap().doc.layer(source).unwrap().clone();
     let ctx = app.ctx().clone();
     let set_box = |app: &mut PhotocraftApp, to: KRect| {
@@ -170,6 +290,7 @@ fn frame_keyboard_nudges_change_only_the_selected_thumbnail() {
     add_photo(&mut app, 200, 200);
     drag(&mut app, [20., 30.], [120., 110.]);
     let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     let child = selected(&app).unwrap().children().unwrap()[0].clone();
     // A unit test cannot build a `ToolContext`, so the test calls the function `FramePass::key` runs.
     let shift = Mods { shift: true, ..Mods::default() };
@@ -183,6 +304,43 @@ fn frame_keyboard_nudges_change_only_the_selected_thumbnail() {
     assert_eq!(selected(&app).unwrap().frame, f);
     assert_ne!(app.session.active().unwrap().doc.layer(child.id).unwrap(), &child);
     assert!(!nudge(&mut app, 1., 0., Mods { alt: true, ..Mods::default() }, 11.0), "Alt arrows are not the tool's");
+}
+
+#[test]
+fn placing_frame_content_updates_the_tool_target_and_undo_restores_the_frame() {
+    let mut app = app();
+    drag(&mut app, [20., 30.], [120., 110.]);
+    let id = selected(&app).unwrap().id;
+    let frame = selected(&app).unwrap().frame.clone();
+    select(&mut app, id, Target::Frame);
+    assert_eq!(target(&app, selected(&app).unwrap()), Target::Frame);
+
+    let image = Document::with_background("Import", Size::new(60, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.0, 0.0, 1.0));
+    let png = photocraft_io::export(&image, "png", &Default::default()).unwrap().bytes;
+    let placed = app.place_bytes("import.png", png, None).unwrap();
+    assert_eq!(placed["frame"], id.0);
+    assert_eq!(placed["scale"], 100.0);
+    let bounds: [f64; 4] = serde_json::from_value(placed["bounds"].clone()).unwrap();
+    assert!(bounds.into_iter().zip([40.0, 50.0, 100.0, 90.0]).all(|(got, expected)| (got - expected).abs() < 1e-9), "{bounds:?}");
+    let child = LayerId(placed["layer"].as_u64().unwrap());
+    assert_eq!(app.session.active().unwrap().active_layer, Some(child));
+    assert_eq!(target(&app, selected(&app).unwrap()), Target::Content);
+
+    let original_child = app.session.active().unwrap().doc.layer(child).unwrap().clone();
+    assert!(nudge(&mut app, 1.0, 0.0, Mods::default(), 0.0));
+    assert_eq!(selected(&app).unwrap().frame, frame);
+    assert_ne!(app.session.active().unwrap().doc.layer(child).unwrap(), &original_child);
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer, Some(id));
+    assert!(selected(&app).unwrap().children().unwrap().is_empty());
+    assert_eq!(target(&app, selected(&app).unwrap()), Target::Frame);
+
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer, Some(child));
+    select(&mut app, id, Target::Both);
+    assert_eq!(app.session.active().unwrap().active_layer, Some(id));
+    assert_eq!(target(&app, selected(&app).unwrap()), Target::Both);
 }
 
 /// A frame under a hidden group is not found, and the canvas body builds no box for it.
@@ -215,6 +373,8 @@ fn cancelling_a_frame_content_drag_clears_its_auto_commit() {
     let mut app = app();
     add_photo(&mut app, 200, 200);
     drag(&mut app, [20., 30.], [120., 110.]);
+    let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     double_click(&mut app, [65., 65.]);
     tool_event(&mut app, ToolEvent::Down { x: 70., y: 75., pressure: 1.0 }, egui::Modifiers::NONE);
     assert!(app.ui.frame_tool.auto_transform, "a content drag transforms automatically");
@@ -223,11 +383,86 @@ fn cancelling_a_frame_content_drag_clears_its_auto_commit() {
     assert!(!app.ui.frame_tool.auto_transform);
 }
 
+fn filtered_frame_content_drag() -> (egui_kittest::Harness<'static, Box<PhotocraftApp>>, Pos2) {
+    use crate::dialogs::alerts::{AlertOnce, prompt_tagged};
+
+    let mut app = app();
+    let child = add_photo(&mut app, 200, 200);
+    drag(&mut app, [20., 30.], [120., 110.]);
+    let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Content);
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(child));
+    assert!(photocraft_engine::transform_cmds::smart_filtered_among(&st.doc, &[child]));
+    let mut h = harness(app);
+    let (from, to) = (screen_at(&h, 70., 75.), screen_at(&h, 95., 90.));
+    let modifiers = egui::Modifiers::NONE;
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
+    h.step();
+    h.event(egui::Event::PointerMoved(to));
+    h.step();
+    assert!(h.state().ui.transform.is_some() && h.state().ui.frame_tool.auto_transform);
+    assert!(h.state().held_notice.is_some(), "the notice waits for the release commit");
+    assert!(prompt_tagged::<AlertOnce>(h.state()).is_none(), "no notice interrupts the press");
+    (h, to)
+}
+
+#[test]
+fn filtered_frame_content_drag_commits_without_a_late_notice() {
+    use crate::dialogs::alerts::{AlertOnce, prompt_tagged};
+
+    let (mut h, to) = filtered_frame_content_drag();
+    let before = h.state().session.active().unwrap().history.past_len();
+    let mask = selected(h.state()).unwrap().frame.clone();
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let app = h.state();
+    assert!(app.ui.transform.is_none() && !app.ui.frame_tool.auto_transform);
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "the release commits exactly once");
+    assert_eq!(selected(app).unwrap().frame, mask, "the Frame mask remains in place");
+    assert!(app.held_notice.is_none());
+    assert!(prompt_tagged::<AlertOnce>(app).is_none(), "there is no notice for a transform that already committed");
+}
+
+#[test]
+fn refused_frame_content_commit_shows_the_deferred_notice() {
+    use crate::dialogs::alerts::{AlertOnce, prompt_tagged};
+    use craft::behavior::geometry::BoxState;
+    use craft::behavior::{EditEvent, GestureId, Mixed};
+    use craft::draw::ui::transform::TransformEdit;
+
+    let (mut h, to) = filtered_frame_content_drag();
+    let app = h.state_mut();
+    let steps = app.session.active().unwrap().history.past_len();
+    let transform = app.ui.transform.as_mut().unwrap();
+    let before = *transform.session.state();
+    let collapsed = BoxState::new([before.pivot; 4], before.pivot);
+    transform.edit_box(|state| *state = collapsed);
+    let release = TransformEdit::Box(EditEvent::commit(GestureId::new(1), Mixed::Same(before), collapsed));
+    assert!(crate::transform_tool::auto_commit(app, &[release]));
+    assert!(app.ui.transform.is_some() && !app.ui.frame_tool.auto_transform, "the refused box stays open");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+    assert!(app.held_notice.is_some());
+
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    assert!(h.state().ui.transform.is_some());
+    assert!(prompt_tagged::<AlertOnce>(h.state()).is_some(), "the open box still needs an explicit commit");
+    let app = h.state();
+    let shown = app.framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().unwrap().shown_message(app.framework.host());
+    assert_eq!(shown, crate::transform_tool::SMART_FILTERS_KEPT, "this preview still shows the filters, so the notice does not say they are off");
+}
+
 #[test]
 fn filled_frame_closing_border_selects_frame() {
     let mut app = app();
     add_photo(&mut app, 200, 200);
     drag(&mut app, [20., 30.], [120., 110.]);
+    let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     double_click(&mut app, [65., 65.]);
     tool_event(&mut app, ToolEvent::Down { x: 20., y: 50., pressure: 1. }, egui::Modifiers::NONE);
     assert_eq!(app.ui.frame_tool.target, Target::Frame);
@@ -240,6 +475,8 @@ fn overhanging_content_handles_start_transform_and_cancel() {
     let mut app = app();
     add_photo(&mut app, 200, 100);
     drag(&mut app, [20., 30.], [120., 110.]);
+    let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Frame);
     double_click(&mut app, [65., 65.]);
     let st = app.session.active().unwrap();
     let frame = selected(&app).unwrap();
@@ -259,4 +496,64 @@ fn overhanging_content_handles_start_transform_and_cancel() {
         tool_event(&mut app, ToolEvent::Up { x: x - 15., y: y - 15. }, egui::Modifiers::NONE);
     }
     assert_eq!(app.session.active().unwrap().history.entries(), entries);
+}
+
+/// #14291: of two custom shapes named "TriS", a custom frame takes the outline of the one the picker chose.
+#[test]
+fn a_custom_frame_takes_the_chosen_shape_of_a_shared_name() {
+    let mut app = app();
+    for knots in [json!([[10, 10], [90, 10], [50, 80]]), json!([[100, 100], [200, 100], [200, 200], [100, 200]])] {
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+        app.run("edit.defineCustomShape", json!({"name": "TriS"})).unwrap();
+    }
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let keys = crate::panels::preset_browser::shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).pop().unwrap();
+    app.ui.frame_tool.shape = "custom".into();
+    for (key, knots) in keys.into_iter().zip([3, 4]) {
+        app.ui.presets_ui.custom_shape = key;
+        let p = shape_params(&app, [0, 0, 100, 100]);
+        let path = &p["path"]["subpaths"][0]["knots"];
+        assert_eq!(path.as_array().map(Vec::len), Some(knots), "{p}");
+    }
+}
+
+/// #13864 + #13883: draw through the real canvas, then hover the new frame's handle.
+#[test]
+fn drawn_filled_and_empty_frames_keep_their_target_and_current_main_hover_cursor() {
+    for filled in [true, false] {
+        let mut app = app();
+        let photo = filled.then(|| add_photo(&mut app, 200, 200));
+        let mut h = harness(app);
+        let (from, to) = (screen_at(&h, 20., 30.), screen_at(&h, 120., 110.));
+        press_drag(&mut h, from, to);
+        let frame = selected(h.state()).unwrap().id;
+        let expected_target = if filled { Target::Content } else { Target::Frame };
+        let expected_active = photo.unwrap_or(frame);
+        assert_eq!(h.state().ui.frame_tool.target, expected_target);
+        assert_eq!(h.state().session.active().unwrap().active_layer, Some(expected_active));
+        assert_eq!(h.state().session.active().unwrap().selected_layers(), vec![expected_active]);
+        let corner = screen_at(&h, 120., 110.);
+        h.event(egui::Event::PointerMoved(corner));
+        h.run_steps(3);
+        assert_eq!(h.state().ui.frame_tool.target, expected_target, "hover preserves the creation target");
+        assert_eq!(h.state().session.active().unwrap().active_layer, Some(expected_active));
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            if filled { egui::CursorIcon::Default } else { egui::CursorIcon::ResizeNwSe },
+            "filled={filled}: the actual canvas output at the frame corner"
+        );
+        if filled {
+            assert_eq!(selected(h.state()).unwrap().children().unwrap()[0].id, photo.unwrap());
+        } else {
+            assert!(selected(h.state()).unwrap().children().unwrap().is_empty());
+            let count = h.state().session.active().unwrap().doc.layer_count();
+            let resized_corner = screen_at(&h, 145., 130.);
+            press_drag(&mut h, corner, resized_corner);
+            assert_eq!(selected(h.state()).unwrap().id, frame);
+            assert_eq!(h.state().session.active().unwrap().doc.layer_count(), count);
+            let transform = selected(h.state()).unwrap().frame.as_ref().unwrap().transform.m;
+            assert_eq!(transform, [125., 0., 0., 100., 20., 30.]);
+            assert_eq!(h.state().ui.frame_tool.target, Target::Frame, "the frame handles remain functional");
+        }
+    }
 }
