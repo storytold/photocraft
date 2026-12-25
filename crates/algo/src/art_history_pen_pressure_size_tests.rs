@@ -60,6 +60,7 @@ fn painted_extent(pressure: f32) -> (usize, usize) {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     })
     .unwrap();
     let painted = |x: usize, y: usize| dest[(y * SIDE + x) * 4 + 2] > 0.0;
@@ -110,6 +111,7 @@ fn stamped(g: &Generated, w: usize, h: usize) -> Vec<f32> {
             selection: None,
             lock_transparent: false,
             alpha: None,
+            white: None,
         },
         &g.strokes,
         None,
