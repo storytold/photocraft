@@ -4,7 +4,7 @@ use super::manage::multichannel_document;
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane, tone};
 use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source, source_spec};
 use super::targeting::{Target, is_channel_target, is_spot_target, target, target_of, target_surface};
-use super::view::{ChannelTarget, keep_view_for_undo, view_before_step};
+use super::view::{ChannelTarget, RedoView, keep_view_for_undo_and_redo, view_before_step};
 use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
 use photocraft_color::blend::blend_rgb;
 
@@ -218,13 +218,16 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
                 doc.channels.push(AlphaChannel::new(name, plane_surface(&out, area, fmt)));
                 Ok(doc.channels.len() - 1)
             })?;
-            // Undo targets and shows what was before, as after New Channel (#14683).
-            keep_view_for_undo(s, before);
             // The new channel is targeted like New Channel does, and shown on its own: unlike New
             // Channel, a layer mask shown on the canvas goes away too.
             target(s, ChannelTarget::Alpha(i));
             if let Some(st) = s.active_mut() {
                 st.channel_view.layer_mask = None;
+            }
+            // Undo targets and shows what was before, as after New Channel (#14683); redo targets and shows the new
+            // channel again, as the command left it (#29235).
+            if let Some(after) = s.active().map(|st| st.channel_view.clone()) {
+                keep_view_for_undo_and_redo(s, before, RedoView::Whole(Box::new(after)));
             }
             Ok(json!({ "channel": i }))
         }
@@ -255,3 +258,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "apply_image_reference_fallbacks_tests.rs"]
 mod apply_image_reference_fallbacks_tests;
+
+#[cfg(test)]
+#[path = "calculations_redo_view_tests.rs"]
+mod calculations_redo_view_tests;
