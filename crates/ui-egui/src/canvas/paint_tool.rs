@@ -582,6 +582,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     if from.is_some() {
         app.stylus.record_point();
     }
+    crate::panels::region_versions::stroke_begins(app);
     app.live_stroke = if strokes_live(tool) { begin_live_stroke(app, &stroke) } else { None };
     if tool == Tool::MixerBrush && app.live_stroke.is_none() {
         use photocraft_engine::brush_cmds::mixer_live::LiveMixer;
@@ -773,7 +774,7 @@ impl CanvasTool for PaintTool<'_> {
             {
                 stroke.history_params = Some(json!({"pasteboardState": false}));
             }
-            super::strokes::finish(app, stroke);
+            crate::panels::region_versions::finish_stroke(app, stroke);
             app.trail = None;
             crate::selection_brush_preview::clear(app);
         });
@@ -808,7 +809,7 @@ impl CanvasTool for PaintTool<'_> {
                             app.stylus.record_point();
                         }
                     }
-                    super::strokes::finish(app, stroke);
+                    crate::panels::region_versions::finish_stroke(app, stroke);
                     app.trail = None;
                 }
                 stroke => {
