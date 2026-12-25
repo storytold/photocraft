@@ -1,5 +1,5 @@
 //! History names of the Layers panel's thumbnail gestures (#16786), run with the params the panel sends, and the
-//! Layer and Select menus' calls of the same commands, which keep their names.
+//! Layer and Select menus' calls of the same commands.
 
 use photocraft_engine::Session;
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ fn the_menu_load_keeps_its_names() {
     assert_eq!(step(&mut s, "select.loadSelection", json!({"channel": "mask"})), "Load Layer Mask");
 }
 
-/// ⇧-click on a mask and the chain say which way they went; the Layer menu's plain toggles keep their names.
+/// ⇧-click on a mask and the chain say which way they went; the Vector Mask menu does too (#30659).
 #[test]
 fn mask_toggles_and_chains_name_their_direction() {
     let mut s = session();
@@ -79,8 +79,8 @@ fn mask_toggles_and_chains_name_their_direction() {
     let cases = [
         ("layer.layerMask.enabled", "enabled", ["Disable Layer Mask", "Enable Layer Mask"], "Enable/Disable Layer Mask"),
         ("layer.layerMask.linked", "linked", ["Unlink Mask", "Link Mask"], "Link/Unlink Layer Mask"),
-        ("layer.vectorMask.enabled", "enabled", ["Disable Vector Mask", "Enable Vector Mask"], "Edit Vector Mask"),
-        ("layer.vectorMask.linked", "linked", ["Unlink Vector Mask", "Link Vector Mask"], "Edit Vector Mask"),
+        ("layer.vectorMask.enabled", "enabled", ["Disable Vector Mask", "Enable Vector Mask"], "Disable Vector Mask"),
+        ("layer.vectorMask.linked", "linked", ["Unlink Vector Mask", "Link Vector Mask"], "Unlink Vector Mask"),
     ];
     for (cmd, key, [off, on], toggle) in cases {
         assert_eq!(step(&mut s, cmd, json!({"layer": layer, key: false})), off);

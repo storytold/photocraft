@@ -323,3 +323,19 @@ fn record_again_convert_to_frame_keeps_the_layer_the_step_names() {
     assert_eq!(frames, ["Badge"]);
     assert_eq!(app.session.actions().list.action(0).unwrap().steps[0].params["layer"], "Badge");
 }
+
+#[test]
+fn image_size_record_again_keeps_or_edits_reduce_noise_on_the_step() {
+    let mut h = harness("image.imageSize", json!({"width": 16, "height": 12, "resample": "preserveDetails", "noise": 100}));
+    for (typed, kept) in [(None, 100), (Some(30), 30)] {
+        let dialog = open(&mut h);
+        assert_eq!(number(&h, dialog, "noise"), Some(100.0), "the row opens on the recorded value");
+        if let Some(typed) = typed {
+            assert_eq!(set_field(&mut h, dialog, "noise", json!(typed))["ok"], true);
+        }
+        confirm(&mut h, dialog).unwrap();
+        let action = h.state().session.actions().list.action(0).unwrap();
+        assert_eq!(action.steps[0].params["noise"], json!(kept));
+        assert_eq!(action.steps[0].params["resample"], json!("preserveDetails"));
+    }
+}
