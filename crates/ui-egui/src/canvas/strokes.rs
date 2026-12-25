@@ -923,6 +923,11 @@ impl StrokeHistory {
 pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f64; 3]> {
     let st = app.session.active()?;
     let (doc, point) = app.last_stroke_end?;
+    // After a step back through History the Clone Stamp's next ⇧-click clones a lone dab too (#33271); what is said of
+    // the other tools below leaves it out.
+    if tool == Tool::CloneStamp && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
+    }
     if doc != st.doc.id {
         return None;
     }
@@ -1350,6 +1355,10 @@ mod brush_shift_click_undo_tests;
 #[cfg(test)]
 #[path = "eraser_history_build_up_tests.rs"]
 mod eraser_history_build_up_tests;
+
+#[cfg(test)]
+#[path = "clone_stamp_shift_click_undo_tests.rs"]
+mod clone_stamp_shift_click_undo_tests;
 
 #[cfg(test)]
 mod live_gradient_tests;
