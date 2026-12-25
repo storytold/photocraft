@@ -30,7 +30,28 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
     use craft::theme::variant::Tone;
     use craft::ui::dialog::Alert;
     use craft::ui::runtime::env::Label;
-    if result.get("pending").and_then(Value::as_bool) == Some(true) || result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+    if result.get("pending").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+    // What the written files could not hold, also of a canceled run; the notices about opening the
+    // inputs stay in the reply.
+    let files = result["files"].as_array();
+    let written = |notice: &&Value| files.is_some_and(|files| files.contains(&notice["file"]));
+    let lost: Vec<String> = result["notices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(written)
+        .flat_map(|notice| {
+            let file = notice["file"].as_str().unwrap_or_default();
+            notice["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |warning| format!("{file}: {warning}"))
+        })
+        .collect();
+    crate::notices::io_warnings(app, tl!("Batch"), &lost);
+    if result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        // The notice stays; a stop the user asked for isn't an error.
+        app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", tl!("Batch"))]);
+        app.ui.status_error = false;
         return;
     }
     if let Some(error) = result.get("errorLogError").and_then(Value::as_str) {
@@ -172,6 +193,13 @@ pub(crate) mod params {
         },
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
         ParamFamily { check: Some(merge_channels_ui::check), ..ParamFamily::new(merge_channels_ui::owns, merge_channels_ui::run) },
+        // Shadows/Highlights' Load… and Save… read and write .SHH files (#26568).
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            footer: Some(filter_dialog::shadows_highlights_presets),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == "image.adjustments.shadowsHighlights", filter_dialog::run)
+        },
         ParamFamily {
             check: Some(filter_dialog::check),
             footer: Some(color_table_ui::footer_action),
@@ -315,6 +343,7 @@ pub(crate) mod params {
         } else {
             captured
         };
+        let remembers = save.is_some();
         let canvas = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
         let dialog = HostedParamDialog::new(app.ctx(), key, fields, move |fields| {
             let mut dialog = build(fields).history(true);
@@ -329,6 +358,12 @@ pub(crate) mod params {
         let dialog = if key == "edit.assignProfile" { filter_dialog::assign_profile_host(app, dialog) } else { dialog };
         // Color Settings remembers its Preview box across opens (#14230).
         let dialog = if key == "edit.colorSettings" { filter_dialog::color_settings_host(app, dialog) } else { dialog };
+        // Shadows/Highlights remembers its Show more options box across opens, set by automation or not (#26567).
+        let dialog = if key == crate::dialogs::shadows_highlights_dialog::COMMAND {
+            crate::dialogs::shadows_highlights_dialog::remember_on_close(dialog)
+        } else {
+            dialog
+        };
         // Keep Scale Effects' and Global Light's Preview within this app run, including when the dialog is cancelled
         // (#14994, #14674). Global Light with no document has no Preview box, so it neither reads nor writes the choice.
         let dialog = if let Some(preview) = sticky_preview(key).filter(|_| !filter_dialog::global_light_without_document(app, key)) {
@@ -338,6 +373,16 @@ pub(crate) mod params {
                 ctx.data_mut(|data| data.insert_temp(preview, on));
             })
         } else {
+            dialog
+        };
+        // Diffuse opens with the Preview box of its last successful OK (#29475); a smart edit remembers nothing.
+        let dialog = if key != filter_dialog::DIFFUSE {
+            dialog
+        } else if remembers {
+            filter_dialog::diffuse_host(app, dialog)
+        } else {
+            // This form notes no box: one an earlier Diffuse dialog noted must not be stored at its OK.
+            filter_dialog::forget_diffuse_closing_preview(app.ctx());
             dialog
         };
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
@@ -740,6 +785,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     export_dialog::take,
     file_ui::take,
     format_prompts::take,
+    pdf_options_ui::take,
     pattern_fill_ui::take,
     fill_script_ui::take,
     crate::workspace_ui::take,
@@ -774,6 +820,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Shadows/Highlights' Color or Midtone typed past its range (#26567).
+    shadows_highlights_dialog::show_alert(app, ctx);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
@@ -931,7 +979,8 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 
 /// Preference entries the engine reads itself, by key: the engine has no settings store, so they cannot move.
 /// Contact Sheet II keeps its folder and font there (#13695); every Color fill keeps the Fill dialog's colour (#17471).
-/// Layer Comps to Files keeps its JPEG quality there, a row the dialog's own memory skips (#13954).
+/// Layer Comps to Files left its JPEG quality there in earlier versions (#13954). The entry is no longer read, and it stays:
+/// moved, it would replace what the dialog itself remembers.
 /// Conditional Mode Change keeps only the last converting dialog run here (#13680).
 const ENGINE_READ: &[&str] = &[
     "ui.layersPanelOptions",
@@ -1123,6 +1172,8 @@ pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
 #[cfg(test)]
+mod diffuse_preview_remembered_tests;
+#[cfg(test)]
 mod discard_close_inactive_tests;
 pub mod discard_ui;
 pub mod disk_change_prompt;
@@ -1188,9 +1239,9 @@ pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;
 #[cfg(test)]
-mod new_brush_sampled_name_tests;
-#[cfg(test)]
 mod new_brush_empty_name_tests;
+#[cfg(test)]
+mod new_brush_sampled_name_tests;
 pub mod new_doc_ui;
 #[cfg(test)]
 mod new_document_resolution_units_tests;
@@ -1231,8 +1282,10 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;
+pub(crate) mod shadows_highlights_dialog;
 pub mod shape_dialog;
 pub(crate) mod shape_fill_ui;
 pub(crate) mod shared_picture;

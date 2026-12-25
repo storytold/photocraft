@@ -18,12 +18,10 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     ..craft::update::suite::PHOTOCRAFT
 };
 
-/// Translate a string literal into the current UI language: `tl!("Image Size…")`.
-macro_rules! tl {
-    ($s:expr) => {
-        $crate::i18n::t($s)
-    };
-}
+/// `tl!("Image Size…")`: a string literal in the current UI language.
+#[macro_use(tl)]
+extern crate photocraft_ui_base;
+
 /// A string literal that stays English here because a menu translates it later; the name lets the translation
 /// coverage report list it: `tl_en!("Unlink Vector Mask")`.
 macro_rules! tl_en {
@@ -58,7 +56,13 @@ mod gpu_tests {
 }
 mod history_keys;
 pub mod home_recent_ui;
-pub mod i18n;
+/// The interface translations (`photocraft-ui-base`).
+pub mod i18n {
+    pub use photocraft_ui_base::i18n::*;
+
+    #[cfg(test)]
+    mod live_tests;
+}
 mod icon_data;
 pub mod icons;
 mod import_data_set_dialog;
@@ -67,7 +71,30 @@ pub(crate) mod last_brush;
 pub mod levels_clipping;
 pub mod links;
 pub mod memory_warning;
-pub mod menu_catalog;
+/// The menu tree (`photocraft-ui-base`), with the tests that need the live menus.
+pub mod menu_catalog {
+    pub use photocraft_ui_base::menu_catalog::*;
+
+    #[cfg(test)]
+    #[path = "../stack_mode_none_position_tests.rs"]
+    mod stack_mode_none_position_tests;
+
+    #[cfg(test)]
+    #[path = "../menus/type_menu_groups_tests.rs"]
+    mod type_menu_groups_tests;
+
+    #[cfg(test)]
+    #[path = "convert_to_frame_entry_tests.rs"]
+    mod convert_to_frame_entry_tests;
+
+    #[cfg(test)]
+    #[path = "customize_save_formats_position_tests.rs"]
+    mod customize_save_formats_position_tests;
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[path = "../edit_menu_search_entry_tests.rs"]
+    mod edit_menu_search_entry_tests;
+}
 pub mod menus;
 mod modifier_keys;
 pub mod monitor_status;
@@ -193,6 +220,7 @@ pub use dialogs::open_prompt;
 pub use dialogs::palette;
 pub use dialogs::paragraph_text_size;
 pub(crate) use dialogs::pattern_fill_ui;
+pub use dialogs::pdf_options_ui;
 pub use dialogs::preset_group_prompt;
 pub use dialogs::rasterize_prompt;
 pub use dialogs::screen_picker;
@@ -976,9 +1004,9 @@ mod cam_no_pixels_alert_tests;
 #[cfg(test)]
 mod character_styles_flyout_tests;
 #[cfg(test)]
-mod custom_pixel_aspect_layout_tests;
-#[cfg(test)]
 mod crystallize_dialog_last_size_tests;
+#[cfg(test)]
+mod custom_pixel_aspect_layout_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
@@ -1540,6 +1568,9 @@ mod options_bar_preset_picker_row_tooltip_tests;
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
+mod character_styles_redefine_tests;
+
+#[cfg(test)]
 mod type_options_style_wheel_tests;
 
 #[cfg(test)]
@@ -1690,6 +1721,8 @@ mod layer_comps_to_files_destination_tests;
 mod layer_comps_to_files_index_dialog_tests;
 #[cfg(test)]
 mod layer_comps_to_files_layout_tests;
+#[cfg(test)]
+mod layer_comps_to_files_options_dialog_tests;
 #[cfg(test)]
 mod layer_comps_to_files_remember_tests;
 #[cfg(test)]

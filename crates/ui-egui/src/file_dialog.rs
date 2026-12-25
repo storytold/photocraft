@@ -555,6 +555,33 @@ impl PhotocraftApp {
         if let Some(dir) = last_used_dir(&self.ui.recent_files) {
             request = request.directory(dir);
         }
+        self.ask_file_limited(request, max, then)
+    }
+
+    /// [`Self::pick_file_bytes_limited`] with the picker's `title` and the filter's name, as
+    /// [`Self::pick_file_bytes_titled`] gives them.
+    pub(crate) fn pick_file_bytes_limited_titled(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        title: &str,
+        filter_name: &str,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name).title(title);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file_limited(request, max, then)
+    }
+
+    /// Asks `request` for one file of at most `max` bytes: see [`Self::pick_file_bytes_limited`].
+    fn ask_file_limited(
+        &mut self,
+        request: PickRequest,
+        max: u64,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         let read = move |picked| -> Result<(String, Vec<u8>), String> {
             let (name, bytes) = match picked {
                 Picked::Paths(paths) => {
@@ -797,12 +824,17 @@ impl PhotocraftApp {
     pub(crate) fn with_document<T>(&mut self, id: DocId, run: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         let active = self.session.active().map(|d| d.doc.id);
         let used = self.session.use_order();
+        // The user doesn't visit `id`, so a view sync while it is active leaves the Eraser its last point (#28525).
+        let stroke_end = self.last_stroke_end;
         self.refocus(id)?;
         let result = run(self);
-        if let Some(active) = active
-            && self.refocus(active).is_ok()
-        {
-            self.session.restore_use_order(used);
+        if let Some(active) = active {
+            if self.refocus(active).is_ok() {
+                self.session.restore_use_order(used);
+            }
+            if active != id {
+                self.last_stroke_end = stroke_end;
+            }
         }
         result
     }

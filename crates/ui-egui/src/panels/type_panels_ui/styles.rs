@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use craft::text::ui::style_panel::{TextStyleAction, TextStyleCommand, TextStyleKind, TextStyleRow, TextStylesPanel};
+use craft::text::ui::style_panel::{RedefineUnchanged, TextStyleAction, TextStyleCommand, TextStyleKind, TextStyleRow, TextStylesPanel};
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
@@ -85,11 +85,19 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let kind = if paragraph { TextStyleKind::Paragraph } else { TextStyleKind::Character };
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
+    // Without overrides a character style is redefined from the panel menu alone, and not during a text edit (#27586).
+    let redefine_unchanged = match (paragraph, app.ui.text_edit.is_some()) {
+        (true, _) => RedefineUnchanged::Everywhere,
+        (false, false) => RedefineUnchanged::PanelMenu,
+        (false, true) => RedefineUnchanged::Nowhere,
+    };
+
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
     let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
         .layer_clicks(layer_clicks)
         .alt_click_tip(paragraph)
         .current(cur_id, overridden)
+        .redefine_unchanged(redefine_unchanged)
         .target(has_target)
         .text_selected(text_selected)
         .empty(tl!("No document"))

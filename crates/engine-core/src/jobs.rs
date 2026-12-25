@@ -1062,6 +1062,8 @@ pub fn edit_job_then<R: Send + 'static>(
     let (base, active) = (st.doc.clone(), st.active_layer);
     let label_owned = label.to_string();
     let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
+    // Meant for this edit: held until it lands, or another document's next edit would use it up.
+    let (sampler_map, symmetry_map) = (s.sampler_map.take(), s.symmetry_map.take());
     run(
         s,
         label,
@@ -1074,6 +1076,7 @@ pub fn edit_job_then<R: Send + 'static>(
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
+            (s.sampler_map, s.symmetry_map) = (sampler_map, symmetry_map);
             s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
@@ -1232,6 +1235,14 @@ impl Session {
     /// first failure.
     pub fn set_batch_failure_questions(&mut self, on: bool) {
         self.jobs.batch_failure_questions = on;
+    }
+
+    /// Runs `f` with its job-capable steps inline: a command made of several edits needs each one done before the next.
+    pub(crate) fn with_inline_jobs<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let spawn = std::mem::replace(&mut self.jobs.spawn, false);
+        let r = f(self);
+        self.jobs.spawn = spawn;
+        r
     }
 
     /// Defer sample conversions for a captured document until the caller drops its token.
@@ -1968,12 +1979,15 @@ impl Session {
         // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
         // Crystallize and Reduce Noise too, for their empty-layer refusal (#27719, #31760): `admit`
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
+        // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
+        // the canvas, which Trim then refuses (#26687).
         let requires_pixels = crate::filters::requires_pixels(id);
         // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
         let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || id == "edit.fill"
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == "image.trim"
             || requires_pixels
             || posterize
         {
@@ -1986,6 +2000,8 @@ impl Session {
         } else {
             None
         };
+        // A job's refusal arrives after this returns, too late for the checkpoint: that conversion runs inline.
+        let background = background && !(checkpoint.is_some() && id == "image.mode.indexedColor");
         // Last-resort guard (AGENTS.md, Never crash) around the rest of the dispatch: the checks
         // before `run` and the bookkeeping after it see the same untrusted params as `run`
         // (#8604). A panic there leaves no per-command flag set for the next command, and fails

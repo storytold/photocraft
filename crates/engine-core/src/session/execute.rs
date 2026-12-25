@@ -122,6 +122,10 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
+        if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
+            crate::filters::box_blur_empty_refusal(self, &run_params)?;
+        }
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
         // Shadows/Highlights likewise (#26564).
@@ -154,6 +158,10 @@ impl Session {
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // Trim based on Transparent pixels over a visible Background likewise (#26687).
+        if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
+            crate::image_cmds::trim_refusal(self, &run_params)?;
         }
         // A document with no room for another channel likewise (#29077).
         if crate::float_cmds::drops_for(self, id) {

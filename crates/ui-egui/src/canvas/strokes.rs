@@ -981,13 +981,18 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     // A live retouching preview ends here; the commit below replaces it (the Clone Stamp's,
     // History Brush's and sequential-dab tools' with the pixels it already drew).
     offer_live_retouch(app, &d);
-    if live_retouch_command(d.tool).is_some() || crate::retouch_ui::dab_params(app, d.tool).is_some() || d.tool == Tool::ColorReplacement {
+    // The Healing Brush's stays on screen until its stroke is computed.
+    let healing = d.tool == Tool::Healing;
+    if (live_retouch_command(d.tool).is_some() && !healing) || crate::retouch_ui::dab_params(app, d.tool).is_some() || d.tool == Tool::ColorReplacement {
         app.live_stroke = None;
     }
     let finished = crate::adjustment_brush::finish_stroke(app, d.tool, &d.points, d.line)
         || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line, d.background_mouse_line, crate::eraser_ui::mouse_stroke(&app.stylus, d.pen))
         || crate::retouch_ui::finish_stroke_with(app, d.tool, &d.points, d.modifiers, d.line, d.history_params.clone());
     app.session.clear_live_stroke();
+    if healing && crate::jobs_ui::healing_job(app).is_none() {
+        app.live_stroke = None;
+    }
     if finished {
         if d.tool == Tool::HistoryBrush
             && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true)
@@ -1307,6 +1312,10 @@ mod eraser_shift_click_mode_change_tests;
 #[cfg(test)]
 #[path = "eraser_block_anchor_tests.rs"]
 mod eraser_block_anchor_tests;
+
+#[cfg(test)]
+#[path = "shift_line_document_switch_tests.rs"]
+mod shift_line_document_switch_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_undo_tests.rs"]

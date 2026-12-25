@@ -184,12 +184,15 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
 }
 
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
-/// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
+/// command, Batch and Layer Comps to Files open on `values`; the other editors take theirs from
+/// [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
         crate::dialogs::conditional_mode_change_dialog::open_recorded(app, values)
     } else if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
+    } else if command == crate::menus::view_cmds::dialogs::LAYER_COMPS_TO_FILES {
+        Ok(crate::menus::view_cmds::dialogs::layer_comps_recorded_editor(app, &label_of(command), values))
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if crate::filter_dialog::has_dialog(command)
@@ -236,6 +239,12 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     }
     if id == "filter.other.custom" {
         add_custom_defaults(&mut values);
+    }
+    // A step with values for the rows Shadows/Highlights' compact form hides opens expanded, or those rows would refuse
+    // them and OK would apply their defaults.
+    if id == crate::dialogs::shadows_highlights_dialog::COMMAND && crate::dialogs::shadows_highlights_dialog::carries_hidden_rows(&values) {
+        let ctx = app.ctx().clone();
+        let _ = app.framework.dialogs.set_json_field(&ctx, dialog, crate::dialogs::shadows_highlights_dialog::SHOW_MORE, json!(true));
     }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);

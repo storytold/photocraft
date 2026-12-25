@@ -639,6 +639,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 }
                 p = rows::separate_installed(command, p);
             }
+            p = trim_based_on(app, command, p);
             // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
                 p = warp_text_styles::style_row(p);
@@ -714,6 +715,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list.insert(0, custom_shape_preview_row(app, crate::menus::targeted_custom_shape_path(app).as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
+    // Shadows/Highlights: the reference dialog's compact and expanded forms, labels and units (#26567).
+    if command == super::shadows_highlights_dialog::COMMAND {
+        list = super::shadows_highlights_dialog::rows(list);
+    }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
             if param.key == "dither" {
@@ -824,6 +829,9 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::open_values(&mut fields);
     }
+    if command == super::shadows_highlights_dialog::COMMAND {
+        super::shadows_highlights_dialog::open_values(app.ctx(), &mut fields);
+    }
     fields
 }
 
@@ -929,7 +937,7 @@ fn grid_cell(value: &Value) -> Option<i64> {
 }
 
 /// `value` as the field of `param`, when the row can hold it.
-fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
+pub(crate) fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
     let field = match &param.kind {
         ParamKind::Color { .. } => FieldValue::Color(crate::color_picker_ui::parse_hex(value.as_str()?)?),
         ParamKind::Bool { .. } => FieldValue::Bool(value.as_bool()?),
@@ -950,7 +958,7 @@ fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
 
 /// Writes the JSON `values` into `fields`: a key with a row as that row's field, any other key
 /// (a plug-in id, the formatting a warp edits) as it is, so it reaches the command.
-fn overlay(params: &[Param], values: &Map<String, Value>, fields: &mut DialogFields) {
+pub(crate) fn overlay(params: &[Param], values: &Map<String, Value>, fields: &mut DialogFields) {
     for (key, value) in values {
         let field = match params.iter().find(|p| p.key == *key) {
             Some(param) => field_for(param, value),
@@ -1044,6 +1052,72 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
+    }
+}
+
+pub(crate) const DIFFUSE: &str = "filter.stylize.diffuse";
+
+/// Where Diffuse's Preview box is remembered.
+const DIFFUSE_PREVIEW: &str = "photocraft.diffuse_preview";
+
+/// The Preview box of the Diffuse dialog that closed last, by OK or Cancel.
+fn diffuse_closing_preview() -> egui::Id {
+    egui::Id::unique("diffuse closing preview")
+}
+
+/// Diffuse's Preview box: on until an OK stored it off. The close observer cannot tell OK from Cancel, so it only
+/// notes the box; [`remember_diffuse_preview`] stores it once the confirmed filter ran.
+pub(crate) fn diffuse_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    if saved_value::<Option<bool>>(app.ctx(), &SaveKey::new(DIFFUSE_PREVIEW)) == Some(false) {
+        dialog = dialog.preview_off();
+    }
+    dialog.on_close_values(|ctx, _, preview| {
+        ctx.data_mut(|data| data.insert_temp(diffuse_closing_preview(), preview));
+    })
+}
+
+/// Drops the box a closed Diffuse dialog noted, so a form that notes nothing (a smart edit) cannot store it.
+pub(crate) fn forget_diffuse_closing_preview(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_temp::<bool>(diffuse_closing_preview()));
+}
+
+/// Takes the box the closing Diffuse dialog noted, so it is stored once and only for the OK that follows it.
+fn take_diffuse_closing_preview(ctx: &egui::Context) -> Option<bool> {
+    let preview = ctx.data(|data| data.get_temp::<bool>(diffuse_closing_preview()));
+    forget_diffuse_closing_preview(ctx);
+    preview
+}
+
+/// Stores the box of confirmation number `serial`, unless a later confirmation that succeeded already stored its own: jobs
+/// of different documents can end in another order than they were confirmed in, and the last successful OK wins.
+fn store_diffuse_preview(app: &mut PhotocraftApp, serial: u64, preview: bool) {
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    if serial > app.jobs.diffuse_stored {
+        app.jobs.diffuse_stored = serial;
+        set_saved_value(app.ctx(), &SaveKey::new(DIFFUSE_PREVIEW), Some(preview));
+    }
+}
+
+/// The confirmed Diffuse run answered with `reply`: the dialog's Preview box is stored when the run finished. A run that
+/// went to a background job waits for that job, so a job that fails or is cancelled keeps the last successful choice.
+fn remember_diffuse_preview(app: &mut PhotocraftApp, reply: &Value) {
+    let ctx = app.ctx().clone();
+    let Some(preview) = take_diffuse_closing_preview(&ctx) else { return };
+    app.jobs.diffuse_confirmed += 1;
+    let serial = app.jobs.diffuse_confirmed;
+    match crate::jobs_ui::pending_job(reply) {
+        Some(job) => app.jobs.diffuse_previews.push((job, preview, serial)),
+        None => store_diffuse_preview(app, serial, preview),
+    }
+}
+
+/// A job ended: when it was a confirmed Diffuse run, its Preview box is stored only if the run was applied.
+pub(crate) fn on_diffuse_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) {
+    let Some(i) = app.jobs.diffuse_previews.iter().position(|(job, ..)| *job == e.id) else { return };
+    let (_, preview, serial) = app.jobs.diffuse_previews.remove(i);
+    if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
+        store_diffuse_preview(app, serial, preview);
     }
 }
 
@@ -1194,6 +1268,13 @@ fn builder(
                 ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
             ]);
         }
+        // Shadows/Highlights reads and writes its settings as an .SHH file (#26568).
+        if key == SHADOWS_HIGHLIGHTS {
+            dialog = dialog.extra_buttons(vec![
+                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
+                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
+            ]);
+        }
         if !cfg!(target_arch = "wasm32") && offers_profile_load(&key) {
             dialog = dialog.extra_buttons(vec![("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true))]);
         }
@@ -1255,6 +1336,72 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         Ok(Value::Null)
     });
     if let Err(e) = load
+        && e != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::report_error(app, e);
+    }
+}
+
+/// The ten Shadows/Highlights settings an .SHH file holds.
+const SHADOWS_HIGHLIGHTS_SETTINGS: [&str; 10] =
+    ["shadowAmount", "shadowTone", "shadowRadius", "highlightAmount", "highlightTone", "highlightRadius", "blackClip", "whiteClip", "midtone", "color"];
+
+/// Whether `id` is still an open Shadows/Highlights dialog: a picker can answer after it closed.
+fn is_shadows_highlights(app: &PhotocraftApp, id: DialogId) -> bool {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(StackDialog::key) == Some(SHADOWS_HIGHLIGHTS)
+}
+
+/// Load… and Save… of the Shadows/Highlights dialog `id` (#26568): Load… reads an .SHH file through
+/// `shadowsHighlights.presets.load` and sets the ten fields; Save… writes them through
+/// `shadowsHighlights.presets.save`. A file that can't be read leaves the fields as they were and says why.
+pub(crate) fn shadows_highlights_presets(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
+    if !is_shadows_highlights(app, id) {
+        return;
+    }
+    let outcome = match action {
+        "load" => {
+            use photocraft_engine::adjust_cmds::shadows_highlights_shh::{EXT, SIZE};
+            let Some(serial) = app.framework.dialogs.open_serial(id) else { return };
+            // One byte over the file's size is read at most, so a wrong file is refused without loading it.
+            app.pick_file_bytes_limited_titled(&[EXT], SIZE as u64 + 1, tl!("Load"), tl!("Shadow Highlight Settings"), move |app, file| {
+                // The answer is for the dialog that asked: one cancelled and opened again keeps its fields.
+                if app.framework.dialogs.open_serial(id) != Some(serial) || !is_shadows_highlights(app, id) {
+                    return Ok(Value::Null);
+                }
+                let (name, bytes) = file?;
+                // The command's error names its id, not the file: say which file was refused.
+                let loaded = app
+                    .run("shadowsHighlights.presets.load", json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}))
+                    .map_err(|e| format!("{}: {e}", crate::file_open::display_name(&name)))?;
+                let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
+                for key in SHADOWS_HIGHLIGHTS_SETTINGS {
+                    if let Some(v) = loaded.get(key).and_then(Value::as_f64) {
+                        dialog.set_field(key, FieldValue::Number(v));
+                    }
+                }
+                Ok(loaded)
+            })
+        }
+        "save" => {
+            let Some(fields) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()) else { return };
+            let params = command_params(SHADOWS_HIGHLIGHTS, &fields);
+            let settings: Map<String, Value> =
+                SHADOWS_HIGHLIGHTS_SETTINGS.iter().filter_map(|key| params.get(*key).map(|v| ((*key).to_owned(), v.clone()))).collect();
+            match app.run("shadowsHighlights.presets.save", Value::Object(settings)) {
+                Err(e) => Err(e),
+                Ok(made) => match made.get("data").and_then(Value::as_str).and_then(photocraft_engine::paint::tile::b64_decode) {
+                    None => Err("the settings command returned no file".to_owned()),
+                    Some(bytes) => app.pick_save("Untitled.SHH", move |app, path| {
+                        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+                        write(&path, &bytes)?;
+                        Ok(json!({"path": path}))
+                    }),
+                },
+            }
+        }
+        _ => return,
+    };
+    if let Err(e) = outcome
         && e != crate::file_dialog::CANCELLED
     {
         crate::dialogs::alerts::report_error(app, e);
@@ -1447,6 +1594,13 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     {
         fields.set(CUSTOM_KERNEL, kernel.clone());
     }
+    // Trim opens on Top left pixel color where Transparent pixels is greyed, also when that was the remembered
+    // choice; the four sides keep their stored values (#26687).
+    if command == "image.trim" && trim_transparent_refused(app) {
+        let saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)));
+        let based = saved.as_ref().and_then(|saved| saved.text("basedOn")).filter(|based| *based != "transparent").unwrap_or("topLeft");
+        fields.set("basedOn", based.to_owned());
+    }
     // Photoshop titles the Scale Effects… dialog with the longer name (#14996).
     let title = if command == SCALE_EFFECTS {
         Label::from(tl!("Scale Layer Effects"))
@@ -1478,6 +1632,19 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         reconcile_match_color(app);
     }
     Ok(id)
+}
+
+/// Trim greys Transparent pixels while a Background layer is visible, by the engine's own rule (#26687).
+fn trim_based_on(app: &PhotocraftApp, command: &str, p: Param) -> Param {
+    if command == "image.trim" && p.key == "basedOn" && trim_transparent_refused(app) {
+        return p.disabled_options(["transparent".to_owned()]);
+    }
+    p
+}
+
+/// Whether the active document's Trim refuses Transparent pixels: a visible Background ([`photocraft_engine::image_cmds::trim_transparent_refused`]).
+fn trim_transparent_refused(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| photocraft_engine::image_cmds::trim_transparent_refused(&st.doc))
 }
 
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
@@ -1612,6 +1779,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
+    // The rows show Color and Midtone as whole numbers, so OK sends what they show.
+    if command == super::shadows_highlights_dialog::COMMAND {
+        super::shadows_highlights_dialog::whole_signed(&mut opening);
+    }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)
     {
@@ -1652,6 +1823,32 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
     }
 }
 
+/// The export-to-files options of `command`'s dialog values `map`, as [`command_params`] sends them.
+fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
+    // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy); Layer Comps to
+    // Files also for a PDF, whose JPEG encoding takes it (#13949).
+    let format = map.get("format").and_then(Value::as_str);
+    let takes_quality = if command == "file.export.layerCompsToFiles" {
+        // A recorded step may spell the type as the command also takes it (`jpeg`, `.PDF`).
+        format.is_some_and(|f| matches!(f.trim_start_matches('.').to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "pdf"))
+    } else {
+        format == Some("jpg")
+    };
+    if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && !takes_quality {
+        map.remove("quality");
+    }
+    // Layer Comps to Files sends the chosen file type's options only, its quality among them (#13949).
+    if command == "file.export.layerCompsToFiles" {
+        crate::menus::view_cmds::nest_layer_comps_export_options(map);
+    }
+    // Artboards to Files sends its Name Options only while Include Artboard Name is ticked (#13637), and the chosen
+    // file type's Export Options only while that box is ticked (#13636).
+    if command == "file.export.artboardsToFiles" {
+        crate::menus::view_cmds::strip_artboard_name_options(map);
+        crate::menus::view_cmds::nest_artboard_export_options(map);
+    }
+}
+
 /// The command parameters of the dialog values `fields`: the plain map, colours as `#rrggbb`,
 /// document choices as indices, and Radial Blur's centre as `centerX` / `centerY`. The preview and
 /// OK both build their parameters here, so they cannot differ.
@@ -1688,16 +1885,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if matches!(command, "file.automate.batch" | "file.automate.createDroplet") && map.get("set").and_then(Value::as_str) == Some("") {
         map.remove("set");
     }
-    // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
-    if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
-        map.remove("quality");
-    }
-    // Artboards to Files sends its Name Options only while Include Artboard Name is ticked (#13637), and the chosen
-    // file type's Export Options only while that box is ticked (#13636).
-    if command == "file.export.artboardsToFiles" {
-        crate::menus::view_cmds::strip_artboard_name_options(&mut map);
-        crate::menus::view_cmds::nest_artboard_export_options(&mut map);
-    }
+    export_to_files_params(command, &mut map);
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
     }
@@ -2403,10 +2591,15 @@ pub(super) fn finish(
     let running =
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
     settle_preview(app, &cmd, &params, outcome.is_ok() && running);
-    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
-    if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
-        crate::view_cmds::dialogs::keep_comps_quality(app, &result.fields);
+    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert. What a file could not hold
+    // (a PNG-8 not interlaced, spot plates a PDF with JPEG encoding leaves out) is reported as well (#13949).
+    if let Ok(r) = &outcome
+        && cmd == "file.export.layerCompsToFiles"
+    {
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
+        let label = photocraft_engine::commands::find(&cmd).map_or("Command", |c| c.label);
+        let what = crate::i18n::t(label).trim_end_matches('…').to_string();
+        crate::notices::io_result_warnings(app, r, &what);
     }
     // A finished Artboards to PDF says so, the destination on a second line (#13657); scripts get the reply and no alert.
     if cmd == "file.export.artboardsToPdf"
@@ -2455,6 +2648,11 @@ pub(super) fn finish(
             && crate::jobs_ui::pending_job(reply).is_some()
         {
             restore_field(ctx, &cmd, "cellSize", before);
+        }
+        if cmd == DIFFUSE
+            && let Ok(reply) = &outcome
+        {
+            remember_diffuse_preview(app, reply);
         }
         if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
             let pending = reply.get("pending").and_then(Value::as_bool) == Some(true);
@@ -2963,6 +3161,9 @@ mod tests;
 #[cfg(test)]
 #[path = "trim_alt_reset_tests.rs"]
 mod trim_alt_reset_tests;
+#[cfg(test)]
+#[path = "trim_background_tests.rs"]
+mod trim_background_tests;
 
 #[cfg(test)]
 #[path = "duotone_reopen_tests.rs"]
@@ -2973,6 +3174,9 @@ mod hdr_toning_reopen_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
+
+#[cfg(test)]
+mod shadows_highlights_shh_buttons_tests;
 
 #[cfg(test)]
 mod shadows_highlights_clip_fields_tests;

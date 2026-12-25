@@ -1152,7 +1152,7 @@ impl DataSetExport {
             // The shared encoder: linked-file resolution against the document, the encoder's
             // warnings and the allocation checkpoint apply as in Save As. `encode` names its format
             // (`psd: …`); the data set's name replaces it. Other errors (memory) keep their kind.
-            let (bytes, warnings) = crate::file_cmds::encode(&doc, &self.format, self.save).map_err(|e| match e {
+            let (bytes, warnings) = crate::file_cmds::encode(&doc, &self.format, self.save.clone()).map_err(|e| match e {
                 EngineError::Other(m) => EngineError::Other(format!("export `{}`: {}", set.name, m.strip_prefix(prefix.as_str()).unwrap_or(&m))),
                 other => other,
             })?;

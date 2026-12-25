@@ -25,10 +25,13 @@ mod artboard_export_options;
 pub(crate) use artboard_export_options::nest as nest_artboard_export_options;
 #[path = "artboard_name_options.rs"]
 mod artboard_name_options;
+#[path = "layer_comps_export_options.rs"]
+mod layer_comps_export_options;
 pub(crate) use artboard_name_options::strip as strip_artboard_name_options;
 #[path = "calculations_sources.rs"]
 mod calculations_sources;
 pub(crate) use calculations_sources::{nest as nest_calculations_sources, resolve as resolve_calculations_sources};
+pub(crate) use layer_comps_export_options::nest as nest_layer_comps_export_options;
 
 // ---------- dialogs and pickers in front of engine commands ----------
 
@@ -338,23 +341,6 @@ fn export_quality() -> Param {
 
 pub(crate) const LAYER_COMPS_TO_FILES: &str = "file.export.layerCompsToFiles";
 
-/// The JPEG quality the last successful run of Layer Comps to Files chose, `None` for the Custom box off (#13954). The
-/// dialog remembers its other rows itself, but not a row with a Custom check box, so the quality is kept in the
-/// preferences. A stored value that isn't a quality in range is ignored.
-fn kept_comps_quality(app: &PhotocraftApp) -> Option<f64> {
-    let kept = app.session.prefs().dialogs.get(LAYER_COMPS_TO_FILES)?.get("quality")?.as_f64()?;
-    (0.0..=12.0).contains(&kept).then_some(kept)
-}
-
-/// After a successful run of Layer Comps to Files: keeps the quality it ran with, or that it ran without one, for the
-/// next open (#13954). Cancel, Escape and a refused or failed run never get here.
-pub(crate) fn keep_comps_quality(app: &mut PhotocraftApp, fields: &DialogFields) {
-    let kept = fields.number("quality").map_or_else(|| json!({}), |quality| json!({"quality": quality}));
-    app.session.edit_prefs(|prefs| {
-        prefs.dialogs.insert(LAYER_COMPS_TO_FILES.into(), kept);
-    });
-}
-
 /// The boards Export Selected Artboards exports: the selected top-level artboards while an artboard is the active
 /// layer, else none (the checkbox is greyed and every board is exported).
 fn selected_artboards(app: &PhotocraftApp) -> Vec<u64> {
@@ -546,13 +532,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         }
         LAYER_COMPS_TO_FILES => {
             let (_, _, name) = doc?;
-            // The remembered quality seeds the opening fields once. As the row's default it would come back after the
-            // Custom box is cleared, which removes the key and lets the next pass fill the default again.
-            let mut opening = DialogFields::new();
-            if let Some(quality) = kept_comps_quality(app) {
-                opening.set("quality", FieldValue::Number(quality));
-            }
-            let rows = vec![
+            let mut rows = vec![
                 // The folder of the last successful run, as the other rows (#13954); one that is gone is dropped on open
                 // ([`lend_default_destination`]). The prefix isn't kept: it is the document's name on each open.
                 folder("dir", tl!("Destination"), comps_default_dir(app)).remember_text(),
@@ -563,12 +543,18 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("selectedOnly", tl!("Selected Layer Comps Only"), ParamKind::bool(false)),
                 // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
                 choice("format", tl!("File Type:"), artboard_formats(), "psd"),
-                export_quality(),
-                // The reference application's help line under the rows; it doesn't change with the file type (#13951).
+            ];
+            // Include ICC Profile and the chosen type's options, each type with its own settings (#13949). Their Quality
+            // rows are plain rows, so the dialog remembers them with the others (#13954).
+            rows.extend(layer_comps_export_options::rows());
+            // The reference application's help line under the rows; it doesn't change with the file type (#13951). The
+            // section end keeps it out of the last type's options, which hide with that type.
+            rows.push(Param::section_end("helpEnd"));
+            rows.push(
                 Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer comp as a file.")))
                     .full_width(),
-            ];
-            Some((rows, opening))
+            );
+            plain(rows)
         }
         "file.export.artboardsToFiles" => {
             let (_, _, name) = doc?;
@@ -1348,8 +1334,10 @@ pub(crate) fn batch_playback_params(app: &PhotocraftApp, fields: &DialogFields, 
     }
     if folder && let Some(params) = pdf_save {
         map.insert("overrideSaveAs".into(), json!(true));
-        if let Some(spot_plates) = params.get("pdfSpotPlates") {
-            map.insert("pdfSpotPlates".into(), spot_plates.clone());
+        for key in ["pdfSpotPlates", "pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert"] {
+            if let Some(choice) = params.get(key) {
+                map.insert(key.into(), choice.clone());
+            }
         }
     }
 }
@@ -1570,6 +1558,17 @@ pub(crate) fn batch_error_action(app: &mut PhotocraftApp, ctx: &egui::Context, i
     if action == BATCH_LOG_PICK && logging {
         crate::dialogs::params::start_pick(app, ctx, id, PathRequest::save("errorLog", "Untitled.txt", [PathFilter::new(tl!("Log (*.TXT)"), &["txt"])]));
     }
+}
+
+/// Layer Comps to Files' recorded step has rows for the params it holds: the schema form would send every other option
+/// at a made-up default, and can't read a Destination. It remembers nothing, so the dialog keeps its own settings.
+pub(crate) fn layer_comps_recorded_editor(app: &mut PhotocraftApp, title: &str, values: &Value) -> DialogId {
+    let step = values.as_object().cloned().unwrap_or_default();
+    let (rows, fields) = layer_comps_export_options::recorded(&step);
+    let title = crate::dialogs::filter_dialog::title_of(title);
+    open_form_values(app, LAYER_COMPS_TO_FILES, fields, Value::Null, false, move |fields: &mut DialogFields| {
+        ParamDialog::command(LAYER_COMPS_TO_FILES, title.clone(), rows.clone()).values(Bind::bound(fields))
+    })
 }
 
 /// Batch's recorded step uses the same rows as its interactive form, not the engine schema; the recorded
@@ -2948,6 +2947,11 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
                 crate::tiff_options_ui::park(app, path.clone(), true, "file.saveACopy")?;
                 return Ok(true);
             }
+            if crate::pdf_options_ui::is_pdf_path(&path) {
+                let waiting = crate::pdf_options_ui::Parked { copy_of: Some(doc.clone()), ..Default::default() };
+                crate::pdf_options_ui::park(app, path.clone(), "file.saveACopy", waiting)?;
+                return Ok(true);
+            }
             Ok(false)
         })?;
         if parked {
@@ -2966,11 +2970,16 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// path and saved state are untouched. `choices` are the Targa, DDS and JPEG answers, when there
 /// are any.
 pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, choices: crate::FormatChoices) -> Result<Value, String> {
-    let settings = choices.apply(app.save_settings());
+    let settings = app.with_pdf_choice(&choices, doc, path, choices.apply(app.save_settings()), false)?;
+    write_copy_with(app, doc, path, &settings)
+}
+
+/// [`write_copy`] with the export settings worked out.
+pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, settings: &crate::ExportSettings) -> Result<Value, String> {
     app.check_mockup_export(doc, path, false)?;
-    crate::app::ensure_memory_to_save(doc, path, &settings)?;
+    crate::app::ensure_memory_to_save(doc, path, settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-    let (bytes, warnings) = export(doc, path, &settings)?;
+    let (bytes, warnings) = export(doc, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);

@@ -979,8 +979,9 @@ pub(crate) fn export_working_profile(s: &Session, mode: ColorMode) -> Result<Arc
     Ok(s.color().working(mode))
 }
 
-/// An explicit Artboards to Files profile request for a format that can carry these colours.
-pub(crate) fn artboard_export_embeds_working_icc(p: &Value) -> bool {
+/// An explicit profile request of the export command `id` (Artboards to Files or Layer Comps to Files) for a format that
+/// can carry these colours.
+pub(crate) fn artboard_export_embeds_working_icc(id: &str, p: &Value) -> bool {
     if p.get("iccProfile").and_then(Value::as_bool) != Some(true) {
         return false;
     }
@@ -988,7 +989,8 @@ pub(crate) fn artboard_export_embeds_working_icc(p: &Value) -> bool {
     match format.as_str() {
         // The layered formats have their own writer. PNG-24 uses the ordinary PNG writer.
         "psd" | "psb" => true,
-        "pdf" | "png8" | "png-8" => false,
+        // Layer Comps to Files embeds the profile in its PNG-8 and PDF files (#13949); Artboards to Files doesn't.
+        "pdf" | "png8" | "png-8" => id == "file.export.layerCompsToFiles",
         "png24" | "png-24" => photocraft_codecs::Format::Png.caps().write,
         // FileType::of allows a plain extension, not a filename or a path.
         ext if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => photocraft_codecs::from_extension(ext).is_some_and(|format| {
@@ -1001,7 +1003,14 @@ pub(crate) fn artboard_export_embeds_working_icc(p: &Value) -> bool {
 
 /// Refuse an export's implicit profile read before dispatch drops a floating selection.
 pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if !matches!(id, "file.export.layersToFiles" | "file.export.artboardsToFiles" | "file.export.saveForWebLegacy" | "file.export.quickExport") {
+    if !matches!(
+        id,
+        "file.export.layersToFiles"
+            | "file.export.artboardsToFiles"
+            | "file.export.layerCompsToFiles"
+            | "file.export.saveForWebLegacy"
+            | "file.export.quickExport"
+    ) {
         return Ok(());
     }
     let Some(st) = s.active() else { return Ok(()) };
@@ -1011,7 +1020,7 @@ pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> 
     }
     let needed = match id {
         "file.export.layersToFiles" => p.get("iccProfile").and_then(Value::as_bool) == Some(true),
-        "file.export.artboardsToFiles" => artboard_export_embeds_working_icc(p),
+        "file.export.artboardsToFiles" | "file.export.layerCompsToFiles" => artboard_export_embeds_working_icc(id, p),
         "file.export.saveForWebLegacy" if doc.mode == ColorMode::Rgb => {
             let settings = crate::web_cmds::WebSettings::from_params(p, id)?;
             settings.embed_icc && !settings.convert_to_srgb
@@ -1053,7 +1062,7 @@ pub fn profile_from_bytes(bytes: &Arc<Vec<u8>>) -> std::result::Result<Arc<Profi
 }
 
 /// The document's embedded profile, when it parses and fits its mode.
-pub(crate) fn embedded_profile(doc: &Document) -> Option<Arc<Profile>> {
+pub fn embedded_profile(doc: &Document) -> Option<Arc<Profile>> {
     doc.icc_profile.as_ref().and_then(|b| profile_from_bytes(b).ok()).filter(|p| p.color_space == mode_space(doc.mode))
 }
 
@@ -1624,6 +1633,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         return extract_channel::run(s, source, &untagged, &dst, intent, bpc);
     }
     let label = mode_step_label(mode);
+    let reply = json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc });
     if preserve_indexed_rgb {
         s.edit(label, |doc, _| {
             clear_indexed_only_locks(doc, mode);
@@ -1632,10 +1642,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             doc.duotone = None;
             Ok(())
         })?;
+        Ok(reply)
     } else {
         // Grayscale flattens first when asked, as the menu's Flatten answer does for a layered document (#23482).
         let flatten = mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
-        s.edit(label, |doc, active| {
+        let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             clear_indexed_only_locks(doc, mode);
             if flatten {
                 flatten_for_conversion(doc, active, "image.mode.grayscale")?;
@@ -1643,9 +1654,9 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
                 crate::image_cmds::discard_mode_vibrance(doc, active);
             }
             convert_document_from(doc, &untagged, &dst, intent, bpc)
-        })?;
+        };
+        crate::jobs::edit_job(s, label, edit, |()| reply)
     }
-    Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc }))
 }
 
 /// History name of a conversion to `mode`: its Image › Mode menu item, as the reference

@@ -3,16 +3,17 @@ use super::FileDialogFn;
 use super::{Document, OsEvent, Value, dds_options_ui, jobs_ui, jpeg_options_ui, monitor_status, targa_options_ui, tiff_options_ui};
 
 /// The error a save gets while another save waits on its format prompt.
-pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS or JPEG Options before starting another save";
+pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or PDF options before starting another save";
 
 /// The format answers a save takes instead of asking: PDF spot plates (`"pdfSpotPlates"`),
 /// the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
-/// `"tiffLayers"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
+/// `"tiffLayers"`), the PDF standard, output condition and bleed (`"pdfStandard"`,
+/// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
 /// asks in Save As and takes the default in automation saves, which never prompt (Maximize
 /// Compatibility: Preferences › File Handling decides).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FormatChoices {
     pub tga_bits: Option<photocraft_io::TgaBits>,
     pub dds: Option<photocraft_io::DdsOptions>,
@@ -20,6 +21,8 @@ pub struct FormatChoices {
     pub tiff: Option<tiff_options_ui::TiffChoice>,
     pub maximize_compatibility: Option<bool>,
     pub pdf_spot_plates: Option<bool>,
+    /// Resolved against the document saved by [`PhotocraftApp::with_pdf_choice`], not by [`Self::apply`].
+    pub pdf: Option<photocraft_engine::file_cmds::PdfParams>,
 }
 
 impl FormatChoices {
@@ -29,6 +32,7 @@ impl FormatChoices {
             tga_bits: targa_options_ui::bits_param(params, cmd)?,
             dds: dds_options_ui::options_param(params, cmd)?,
             jpeg: jpeg_options_ui::choice_param(params, cmd)?,
+            pdf: crate::pdf_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
@@ -42,14 +46,15 @@ impl FormatChoices {
             tga_bits: targa_options_ui::bits_param(params, cmd)?,
             dds: dds_options_ui::options_param(params, cmd)?,
             jpeg: jpeg_options_ui::recorded_choice(params, cmd)?,
+            pdf: crate::pdf_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
     }
 
-    /// The export settings with these answers applied.
-    pub fn apply(self, settings: ExportSettings) -> ExportSettings {
+    /// The export settings with these answers applied, all but the PDF's.
+    pub fn apply(&self, settings: ExportSettings) -> ExportSettings {
         let settings = ExportSettings {
             tga_bits: self.tga_bits.or(settings.tga_bits),
             dds: self.dds.unwrap_or(settings.dds),
@@ -68,7 +73,7 @@ impl FormatChoices {
     }
 
     /// Adds the answers to a recorded save step.
-    pub(crate) fn record(self, step: &mut Value) {
+    pub(crate) fn record(&self, step: &mut Value) {
         if let Some(bits) = self.tga_bits {
             step["tgaBits"] = bits.bits().into();
         }
@@ -86,6 +91,9 @@ impl FormatChoices {
         }
         if let Some(spot_plates) = self.pdf_spot_plates {
             step["pdfSpotPlates"] = spot_plates.into();
+        }
+        if let Some(pdf) = &self.pdf {
+            pdf.record(step);
         }
     }
 }
@@ -153,6 +161,8 @@ pub struct ExportSettings {
     pub psd_maximize_compatibility: bool,
     /// PDF: include spot channels as overprinting Separation plates.
     pub pdf_spot_plates: bool,
+    /// PDF: the PDF/X standard with its output condition and bleed; a plain PDF without one.
+    pub pdf: photocraft_io::PdfOptions,
     /// `.pcraft`: also write the full-size composite (Preferences › File Handling › Save Full-Size
     /// Composite in .pcraft Files; see [`PhotocraftApp::save_settings`]). Off by default.
     pub pcraft_full_composite: bool,
@@ -197,6 +207,7 @@ impl Default for ExportSettings {
             image_previews: true,
             psd_maximize_compatibility: true,
             pdf_spot_plates: true,
+            pdf: photocraft_io::PdfOptions::default(),
             pcraft_full_composite: false,
             embed_icc: true,
             embed_metadata: true,
@@ -239,6 +250,7 @@ impl ExportSettings {
         opts.image_previews = self.image_previews;
         opts.psd_maximize_compatibility = self.psd_maximize_compatibility;
         opts.pdf_spot_plates = self.pdf_spot_plates;
+        opts.pdf = self.pdf.clone();
         opts.pcraft_full_composite = self.pcraft_full_composite;
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();
@@ -637,6 +649,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// Publish a file as the entry of its name in its folder on the desktop: a link at the path is replaced, never
+    /// written through (the files an export generates into a chosen folder).
+    pub write_entry: Option<WriteFn>,
     /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
     /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,

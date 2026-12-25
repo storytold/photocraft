@@ -20,6 +20,7 @@ use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
 mod replace_color_range;
+pub mod shadows_highlights_shh;
 
 /// Built-in Color Lookup looks `(id, label)`.
 pub use craft_cms::lutfile::BUILTIN as LOOKS;
@@ -398,34 +399,36 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn 
 }
 
 /// One history step running `f` on the active pixel layer (or targeted channel or layer mask).
-fn rgba_edit(s: &mut Session, label: &str, p: &Value, f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
+fn rgba_edit(s: &mut Session, label: &str, p: &Value, f: impl FnMut(&mut Vec<[f32; 4]>, Rect) + Send + 'static) -> Result<Value> {
     rgba_edit_in(s, label, p, true, f)
 }
 
 /// [`rgba_edit`], with `in_selection` false changing the whole pixel layer whatever the selection
 /// (Match Color's Ignore Selection when Applying Adjustment, #25767). A targeted colour channel,
 /// saved channel or layer mask still goes through the selection.
-fn rgba_edit_in(s: &mut Session, label: &str, p: &Value, in_selection: bool, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
+fn rgba_edit_in(s: &mut Session, label: &str, p: &Value, in_selection: bool, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect) + Send + 'static) -> Result<Value> {
     let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
-        return s.edit(label, |doc, _| {
+        let p = p.clone();
+        let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             let sel = doc.selection.clone();
-            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, p)? {
+            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, &p)? {
                 process_surface(surf, sel.as_ref(), &mut f)?;
                 surf.prune();
             }
-            Ok(Value::Null)
-        });
+            Ok(())
+        };
+        return crate::jobs::edit_job(s, label, edit, |()| Value::Null);
     }
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
     // A colour channel resolves to the pixel target but only that channel may change: its unselected values stay.
     let keep_selection = in_selection || crate::color_channels::target(s, p)?.is_some();
-    s.edit(label, |doc, _| {
+    let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
         let sel = doc.selection.clone().filter(|_| keep_selection);
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
-        process_surface(surf, sel.as_ref(), &mut f)?;
-        Ok(Value::Null)
-    })
+        process_surface(surf, sel.as_ref(), &mut f)
+    };
+    crate::jobs::edit_job(s, label, edit, |()| Value::Null)
 }
 
 fn has_pixels(s: &Session) -> std::result::Result<(), String> {
@@ -1244,7 +1247,7 @@ fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let sh = shadows_highlights_params(p);
-    rgba_edit(s, "Shadows/Highlights", p, |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
+    rgba_edit(s, "Shadows/Highlights", p, move |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
 }
 
 fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
@@ -1340,14 +1343,14 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let samples = crate::selection_cmds::ColorRangeSamples::new(s, &q).map_err(|e| bad(CMD, e.to_string()))?;
-        return rgba_edit(s, "Replace Color", p, |px, r| {
+        return rgba_edit(s, "Replace Color", p, move |px, r| {
             let mask = samples.coverage(px, r.width() as usize, 1.0, [r.x0 as f32, r.y0 as f32]);
             tone::replace_color_masked(px, &mask, h, sat, l);
         });
     }
     // With or without a clicked point (#26047), Localized Color Clusters matches `color` (default: foreground) by its
     // own colour rule, the same everywhere in the image (#26049).
-    rgba_edit(s, "Replace Color", p, |px, _| {
+    rgba_edit(s, "Replace Color", p, move |px, _| {
         if localized_requested {
             let mask = tone::replace_color_localized_mask(px, [c[0], c[1], c[2]], fuzz);
             tone::replace_color_masked(px, &mask, h, sat, l);
@@ -1444,7 +1447,7 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Ignore Selection when Applying Adjustment (#25767): the whole layer changes, as with no
     // selection; the statistics above still follow Use Selection in Target.
     let in_selection = !p.get("ignoreSelection").and_then(Value::as_bool).unwrap_or(false);
-    rgba_edit_in(s, "Match Color", p, in_selection, |px, r| {
+    rgba_edit_in(s, "Match Color", p, in_selection, move |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
         let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
             return;
@@ -1521,7 +1524,7 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         },
     };
     // Like Photoshop, HDR Toning flattens the image first (one history step).
-    s.edit("HDR Toning", |doc, active| {
+    let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
         let buf = photocraft_compose::flatten(doc).over_background([1.0, 1.0, 1.0]);
         let (w, hgt) = (buf.rect.width() as usize, buf.rect.height() as usize);
         let mut px = buf.into_px();
@@ -1536,8 +1539,8 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         doc.layers = vec![bg].into();
         doc.selection = None;
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, "HDR Toning", edit, |()| Value::Null)
 }
 
 /// The Color Lookup built-ins (id, label) for UIs and agents.
@@ -1552,6 +1555,7 @@ macro_rules! spec {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
+    let [save_shadows_highlights, load_shadows_highlights] = shadows_highlights_shh::specs();
     vec![
         spec!(
             "image.adjustments.shadowsHighlights",
@@ -1561,6 +1565,8 @@ pub fn specs() -> Vec<CommandSpec> {
             shadows_highlights_enabled,
             shadows_highlights
         ),
+        save_shadows_highlights,
+        load_shadows_highlights,
         spec!(
             "image.adjustments.replaceColor",
             "Replace Color…",
@@ -1742,6 +1748,9 @@ mod selective_color_rounding_tests;
 
 #[cfg(test)]
 mod shadows_highlights_availability_tests;
+
+#[cfg(test)]
+mod shadows_highlights_shh_tests;
 
 #[cfg(test)]
 #[path = "color_lookup_order_tests.rs"]

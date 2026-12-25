@@ -98,6 +98,7 @@ impl PhotocraftApp {
         let selected = crate::layer_filter_ui::settle::before_command(self, id, &params);
         let result = self.run_command_typed_with_target(id, params, target);
         crate::layer_filter_ui::settle::after_command(self, selected, result.is_ok());
+        crate::type_tool::follow_foreground(self);
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
@@ -655,7 +656,7 @@ impl PhotocraftApp {
     }
 
     /// Tells in the status bar what a successful command did that the canvas does not show.
-    fn tell_side_results(&mut self, id: &str, reply: &Value) {
+    pub(crate) fn tell_side_results(&mut self, id: &str, reply: &Value) {
         let removed = self.session.take_samplers_removed();
         if removed > 0 && !self.ui.status_error {
             // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
@@ -747,7 +748,7 @@ impl PhotocraftApp {
         {
             self.ui.view.extras = true;
         }
-        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does.
+        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
@@ -961,6 +962,12 @@ impl PhotocraftApp {
         // A document that greys the Gradient tool's mode resets it to Normal as it becomes active (#17543).
         if document.as_ref().map(|d| d.0) != self.path_document.as_ref().map(|d| d.0) {
             crate::tools::gradient_ui::reset_greyed_mode(self);
+            // The Eraser's last point ends with a visit to another document, so the next ⇧-click there is a lone mark
+            // (#28525). Lines of the other painting tools were not measured.
+            let elsewhere = self.last_stroke_end.is_some_and(|(id, _)| document.as_ref().map(|d| d.0) != Some(id));
+            if elsewhere && self.ui.tool == state::Tool::Eraser {
+                self.last_stroke_end = None;
+            }
         }
         self.path_document = document;
         vector_ui::cancel_stale_pen(self);
@@ -1122,6 +1129,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
+    use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
@@ -1139,6 +1147,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
+        BOX_BLUR_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
         CAF_LOCKED_OUTPUT,
@@ -1152,6 +1161,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     .find_map(|reason| {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
         let text = match reason {
+            BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
             LAYER_LOCKED => tl!("the layer is locked"),
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),

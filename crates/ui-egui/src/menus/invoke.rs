@@ -618,6 +618,12 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 Some(path) => app.save_as_with(Some(path.to_string()), choices),
                 None => {
                     let own = app.session.active().and_then(|d| d.path.clone().map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
+                    // Before a prompt asks about its own file: a print standard can't go there.
+                    if let (Some(pdf), Some((holds, path, d))) = (&choices.pdf, &own)
+                        && (*holds || crate::saves_flat_in_place(&d.doc, path))
+                    {
+                        pdf.check_own_file(path)?;
+                    }
                     match own {
                         Some((true, path, d)) => {
                             // Another app changed the file since it was opened or saved: ask first (#6596).
@@ -645,7 +651,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                             if app.save_options_open() {
                                 return Err(crate::SAVE_OPTIONS_OPEN.into());
                             }
-                            crate::disk_change_prompt::intercept(app, doc, &path, false, choices).unwrap_or_else(|| app.save_flat_in_place(path, choices))
+                            crate::disk_change_prompt::intercept(app, doc, &path, false, choices.clone())
+                                .unwrap_or_else(|| app.save_flat_in_place(path, choices))
                         }
                         // Any other flat file asks for its name; confirming its own file records a
                         // plain Save that writes the file an action is played on (#3531).

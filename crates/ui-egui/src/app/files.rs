@@ -6,7 +6,7 @@ use super::{
     DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, plain_raster,
     preset_files_ui, saved_revision_after_write,
 };
-use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
+use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui};
 
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
@@ -341,18 +341,50 @@ impl PhotocraftApp {
                 // Confirming the document's own file: ask first if another app changed it (#6596).
                 if plain_save
                     && own.as_deref() == Some(path.as_str())
-                    && let Some(r) = crate::disk_change_prompt::intercept(app, doc, &path, true, choices)
+                    && let Some(r) = crate::disk_change_prompt::intercept(app, doc, &path, true, choices.clone())
                 {
                     return r;
                 }
                 let from = app.session.journal.len();
-                let r = app.save_to(path.clone(), choices)?;
+                let r = app.save_picked(path.clone(), choices)?;
                 if plain_save && own.as_deref() == Some(path.as_str()) {
                     app.journal_as_plain_save(&path, from);
                 }
                 Ok(r)
             })
         })
+    }
+
+    /// [`Self::save_to`] for a path picked in the save dialog: a PDF asks for its standard first,
+    /// unless `choices` name one. A path a script names is never asked about.
+    pub(crate) fn save_picked(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
+        if choices.pdf.is_none() && pdf_options_ui::is_pdf_path(&path) {
+            let waiting = pdf_options_ui::Parked { spot_plates: choices.pdf_spot_plates, copy_of: None };
+            pdf_options_ui::park(self, path.clone(), "file.saveAs", waiting)?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
+        self.save_to(path, choices)
+    }
+
+    /// `settings` for writing `doc` to `path` with the PDF/X choice in `choices`: its output
+    /// profile is read and fitted to the document. Another format never reads the choice. An
+    /// `automated` save reads no profile file: its bytes would go into the PDF.
+    pub(crate) fn with_pdf_choice(
+        &self,
+        choices: &FormatChoices,
+        doc: &photocraft_engine::doc::Document,
+        path: &str,
+        mut settings: ExportSettings,
+        automated: bool,
+    ) -> Result<ExportSettings, String> {
+        use photocraft_engine::file_cmds::PdfRequest;
+        let resolve = if automated { PdfRequest::resolve_automated } else { PdfRequest::resolve };
+        if let Some(pdf) = choices.pdf.as_ref().filter(|_| pdf_options_ui::is_pdf_path(path))
+            && let Some(request) = resolve(self.session.color(), pdf).map_err(|e| e.to_string())?
+        {
+            settings.pdf = request.options_for(doc).map_err(|e| e.to_string())?;
+        }
+        Ok(settings)
     }
 
     /// [`Self::save_as_with`] once the path is known.
@@ -397,7 +429,10 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
-        let r = self.write_save(path, None, choices)?;
+        if let Some(pdf) = &choices.pdf {
+            pdf.check_own_file(&path)?;
+        }
+        let r = self.write_save(path, None, &choices)?;
         // JPEG Options are recorded only where they change something
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
         let mut step = jpeg_options_ui::plain_save_step(choices.jpeg);
@@ -444,7 +479,7 @@ impl PhotocraftApp {
     /// Targa, DDS or JPEG answer), so an action being recorded keeps it (#2032).
     fn save_as_step(&mut self, path: String, tiff_layers: Option<bool>, choices: FormatChoices) -> Result<Value, String> {
         let mut step = self.save_as_record(&path);
-        let r = self.write_save(path, tiff_layers, choices)?;
+        let r = self.write_save(path, tiff_layers, &choices)?;
         if let Some(layers) = tiff_layers {
             step["tiffLayers"] = layers.into();
         }
@@ -542,6 +577,10 @@ impl PhotocraftApp {
                         | "tiffCompression"
                         | "tiffTransparency"
                         | "tiffPyramid"
+                        | "pdfStandard"
+                        | "pdfOutputProfile"
+                        | "pdfBleedMm"
+                        | "pdfConvert"
                 )
             })
         {
@@ -654,7 +693,7 @@ impl PhotocraftApp {
 
     /// Whether saving the active document to `path` writes a copy. `tiff_layers` is the TIFF
     /// Options answer: `Some(false)` discards the layers and saves a copy.
-    fn saves_copy(&self, path: &str, tiff_layers: Option<bool>) -> Result<bool, String> {
+    pub(crate) fn saves_copy(&self, path: &str, tiff_layers: Option<bool>) -> Result<bool, String> {
         // A flat file that can't hold the document (its layers, or the layered file it lives in)
         // is written as a copy, as in Photoshop: the document keeps its file, so Save still
         // writes the layered original and the edits stay unsaved (#2550).
@@ -674,9 +713,10 @@ impl PhotocraftApp {
     /// `Some(false)` discards the layers and saves a copy. `choices` are the Targa bits per pixel
     /// (`None`: 32 with an alpha channel or transparency, else 24), the DDS options and the JPEG
     /// Options.
-    fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: FormatChoices) -> Result<Value, String> {
+    fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: &FormatChoices) -> Result<Value, String> {
         let copy = self.saves_copy(&path, tiff_layers)?;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
+        let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings, false)?;
         match self.write_document(path.clone(), &settings, copy)? {
             Some((path, warnings)) => Ok(serde_json::json!({"path": path, "warnings": warnings})),
             None => Ok(serde_json::json!({"path": path, "warnings": [], "pending": true, "job": self.jobs.last_started.map(|j| j.0)})),
@@ -1060,6 +1100,7 @@ impl PhotocraftApp {
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
         crate::type_tool::commit_before_reading(self);
+        let own_file = path.is_none();
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
@@ -1081,7 +1122,12 @@ impl PhotocraftApp {
         let location = self.services.automation_write_location.as_ref().and_then(|locate| locate(&target));
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
-        let mut settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        let invalid = |message: String| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message };
+        if own_file && let Some(pdf) = &choices.pdf {
+            pdf.check_own_file(&target).map_err(invalid)?;
+        }
+        let settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        let mut settings = self.with_pdf_choice(&choices, &state.doc, &target, settings, true).map_err(invalid)?;
         if let Some(quality) = quality_percent {
             settings.jpeg_quality = Some(quality);
             settings.webp_quality = Some(quality);

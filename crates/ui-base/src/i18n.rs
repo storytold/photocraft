@@ -24,7 +24,7 @@
 //!
 //! That is all: the Preferences dropdown and the system-locale match pick it up from the registry.
 //! A right-to-left language (Arabic, Hebrew, Persian, Urdu, see [`Lang::dir`]) also mirrors the
-//! window's chrome ([`crate::direction`]).
+//! window's chrome (`text/direction.rs` in `photocraft-ui-egui`).
 //!
 //! # Looking strings up
 //! - [`tr`]: a plain string. [`tr_ctx`]: when one English word needs different translations.
@@ -35,8 +35,8 @@
 
 mod system;
 
-#[cfg(test)]
-pub(crate) use system::as_on_web;
+#[cfg(any(test, feature = "testing"))]
+pub use system::{as_on_web, with_system_tags};
 pub use system::{decimal_separator, system_lang};
 
 use std::cell::Cell;
@@ -65,13 +65,13 @@ fn new_framework_i18n() -> craft::i18n::I18n {
 
 /// The same catalogs for the craft framework's components, which take their words from the
 /// framework's own craft-i18n through the `Host`.
-pub(crate) fn framework_i18n() -> &'static std::sync::Arc<craft::i18n::I18n> {
+pub fn framework_i18n() -> &'static std::sync::Arc<craft::i18n::I18n> {
     static FRAMEWORK: LazyLock<std::sync::Arc<craft::i18n::I18n>> = LazyLock::new(|| std::sync::Arc::new(new_framework_i18n()));
     &FRAMEWORK
 }
 
-#[cfg(test)]
-pub(crate) fn framework_i18n_in_number_region(tag: &str) -> craft::i18n::I18n {
+#[cfg(any(test, feature = "testing"))]
+pub fn framework_i18n_in_number_region(tag: &str) -> craft::i18n::I18n {
     let i18n = new_framework_i18n();
     i18n.set_region(&craft::i18n::Region::from_tag(tag), craft::i18n::Digits::Latin);
     i18n
@@ -303,8 +303,8 @@ impl Lang {
 impl Lang {
     /// The embedded catalog texts this language reads, the shared one then PhotoCraft's; none for
     /// English. For checks that the interface fonts draw every translation.
-    #[cfg(test)]
-    pub(crate) fn catalog_texts(self) -> impl Iterator<Item = &'static str> {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn catalog_texts(self) -> impl Iterator<Item = &'static str> {
         let code = self.code();
         CRAFT_I18N.iter().filter(move |(c, ..)| c.eq_ignore_ascii_case(code)).flat_map(|(_, shared, app)| [*shared, *app])
     }
@@ -410,8 +410,14 @@ type LangEntries<K, V> = std::collections::HashMap<(&'static str, usize, K), V>;
 
 /// Values built for a language and a caller-provided key. Catalog identity keeps test and
 /// preview catalogs separate even when they use the same language code.
-pub(crate) struct LangCache<K, V> {
+pub struct LangCache<K, V> {
     entries: std::sync::OnceLock<std::sync::Mutex<LangEntries<K, V>>>,
+}
+
+impl<K: Eq + std::hash::Hash, V: Clone> Default for LangCache<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<K: Eq + std::hash::Hash, V: Clone> LangCache<K, V> {
@@ -431,7 +437,7 @@ impl<K: Eq + std::hash::Hash, V: Clone> LangCache<K, V> {
 /// Names the language and catalog the UI is drawn in now, for a cache whose values hold translated text: equal keys
 /// mean equal text. Catalog identity keeps test and preview catalogs apart even under one language code, as
 /// [`LangCache::get_or_build`] does.
-pub(crate) fn current_key() -> (&'static str, usize) {
+pub fn current_key() -> (&'static str, usize) {
     let lang = current();
     (lang.code(), std::ptr::from_ref(lang.i18n()) as usize)
 }
@@ -460,23 +466,14 @@ pub fn language_scope(lang: Lang) -> impl Drop {
     restore
 }
 
-/// Apply a committed language to this context. Font caches are rebuilt only on a language
-/// change, so Han glyphs follow the selected script even when the previous font covered them.
-pub fn sync_context(ctx: &egui::Context, language: &str) {
-    if set_context_language(ctx, language) {
-        crate::theme::install_fonts(ctx);
-        ctx.request_repaint();
-    }
-}
-
 /// Record the language before startup installs fonts, or report a later change to the caller.
-pub(crate) fn set_context_language(ctx: &egui::Context, language: &str) -> bool {
+pub fn set_context_language(ctx: &egui::Context, language: &str) -> bool {
     set_current(Lang::from_pref(language));
     record_context_language(ctx)
 }
 
 /// Records the current language as the one `ctx`'s fonts are installed for; whether it was another one before.
-pub(crate) fn record_context_language(ctx: &egui::Context) -> bool {
+pub fn record_context_language(ctx: &egui::Context) -> bool {
     let lang = current();
     let id = egui::Id::unique("photocraft-ui-language");
     let changed = ctx.data(|data| data.get_temp::<Lang>(id) != Some(lang));
@@ -493,7 +490,7 @@ pub fn has(lang: Lang, s: &str) -> bool {
 
 /// Builds what the first frame reads from the catalogs ahead of it: the index, the rows of
 /// `language` (the `interface.language` preference) and the names the language menu lists. The
-/// desktop app runs it on a background thread while its window opens ([`crate::warm`]).
+/// desktop app runs it on a background thread while its window opens (`warm.rs` in `photocraft-ui-egui`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn warm(language: &str) {
     let lang = Lang::from_pref(language);
@@ -577,8 +574,8 @@ pub fn trn(lang: Lang, n: u64, one: &str, other: &str) -> String {
 
 /// A test language whose PhotoCraft catalog is `source` (catalog format), so tests of lookup code
 /// don't depend on the embedded catalogs' wording. `code` picks the CLDR plural rules.
-#[cfg(test)]
-pub(crate) fn fixture_lang(code: &'static str, source: &'static str) -> Lang {
+#[cfg(any(test, feature = "testing"))]
+pub fn fixture_lang(code: &'static str, source: &'static str) -> Lang {
     let embedded: &'static craft_i18n::Embedded = Box::leak(Box::new([(code, "", source)]));
     let (i18n, _) = I18n::new(embedded, &[code]);
     let i18n: &'static I18n = Box::leak(Box::new(i18n));
@@ -588,8 +585,8 @@ pub(crate) fn fixture_lang(code: &'static str, source: &'static str) -> Lang {
 
 /// For a test that needs the embedded catalogs: `false`, with a note, when none were embedded
 /// (`CRAFT_I18N_DIR` unset), so the test can skip; the interface is then English only.
-#[cfg(test)]
-pub(crate) fn needs_catalogs() -> bool {
+#[cfg(any(test, feature = "testing"))]
+pub fn needs_catalogs() -> bool {
     if !catalogs_embedded() {
         eprintln!("skipped: built without craft-i18n (set CRAFT_I18N_DIR to a craft-i18n checkout); the interface is English only");
     }
@@ -598,6 +595,3 @@ pub(crate) fn needs_catalogs() -> bool {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod live_tests;
