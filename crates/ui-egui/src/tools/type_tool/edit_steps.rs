@@ -3,6 +3,7 @@
 //! Undo goes to the history as before, which takes the whole session back. Ctrl+Backspace pressed
 //! several times in a row is one change (#28597).
 
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use craft::text::ui::editor::{EditKind, TextEditorHost as _, TextSelection};
@@ -72,6 +73,60 @@ fn run_key() -> egui::Id {
     egui::Id::unique("photocraft.type-delete-run")
 }
 
+/// What one pass of the editor's input holds around its Ctrl+Backspace presses. The editor applies the pass's events in
+/// order, so a caret move that comes back to where it was leaves no trace in the selection by the time a later press
+/// asks; the events themselves tell.
+#[derive(Clone, Default)]
+struct PassPresses {
+    /// For each press of the pass, in order: whether another key, text or click came before it since the previous
+    /// press (the start of the pass for the first).
+    broken: VecDeque<bool>,
+    /// Whether such an event came after the pass's last press (any event, when the pass has no press).
+    trailing: bool,
+}
+
+fn pass_key() -> egui::Id {
+    egui::Id::unique("photocraft.type-delete-pass")
+}
+
+/// Reads the frame's events for the editor pass that follows: where between the Ctrl+Backspace presses something else
+/// could have moved the caret. Called before the editor handles them.
+pub(super) fn note_pass(ctx: &egui::Context) {
+    let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+    let pass = ctx.input(|i| {
+        let mut pass = PassPresses::default();
+        let mut other = false;
+        for event in &i.events {
+            match event {
+                egui::Event::Key { key: egui::Key::Backspace, pressed: true, modifiers, .. } if if mac { modifiers.alt } else { modifiers.ctrl } => {
+                    pass.broken.push_back(other);
+                    other = false;
+                }
+                egui::Event::Key { pressed: true, .. }
+                | egui::Event::Text(_)
+                | egui::Event::Ime(_)
+                | egui::Event::Paste(_)
+                | egui::Event::Cut
+                | egui::Event::PointerButton { pressed: true, .. } => other = true,
+                _ => {}
+            }
+        }
+        pass.trailing = other;
+        pass
+    });
+    ctx.data_mut(|d| d.insert_temp(pass_key(), pass));
+}
+
+/// Takes the next press of the pass off its list (every press of Ctrl+Backspace the editor handles, whether or not it
+/// deletes) and ends the run when something came between it and the press before it (see [`PassPresses`]). Nothing
+/// is ended when the pass was not read.
+pub(super) fn take_press(ctx: &egui::Context) {
+    let broken = ctx.data_mut(|d| d.get_temp_mut_or_default::<PassPresses>(pass_key()).broken.pop_front()).unwrap_or(false);
+    if broken {
+        ctx.data_mut(|d| d.remove::<DeleteRun>(run_key()));
+    }
+}
+
 /// Deletes `range` for a press of Ctrl+Backspace at `selection`: presses in a row are one step for Undo. Returns the
 /// selection after it; a refused edit keeps `selection`.
 pub(super) fn delete_in_run(host: &mut LayerHost<'_>, selection: TextSelection, range: Range<usize>) -> TextSelection {
@@ -91,10 +146,12 @@ pub(super) fn delete_in_run(host: &mut LayerHost<'_>, selection: TextSelection, 
 }
 
 /// Ends the run of Ctrl+Backspace presses once the caret, the text or the edit is no longer as the last one left it,
-/// also when the caret comes back later. Called after the editor's pass, with its selection.
+/// also when the caret comes back later. A key, text or click after the pass's last press ends it too: the selection
+/// cannot show a move there and back. Called after the editor's pass, with its selection.
 pub(super) fn end_moved_run(app: &PhotocraftApp, selection: TextSelection) {
+    let pass = app.ctx().data_mut(|d| d.remove_temp::<PassPresses>(pass_key()));
     let Some(last) = app.ctx().data(|d| d.get_temp::<DeleteRun>(run_key())) else { return };
-    if !DeleteRun::now(app, selection).is_some_and(|now| last.untouched(&now)) {
+    if pass.is_some_and(|pass| pass.trailing) || !DeleteRun::now(app, selection).is_some_and(|now| last.untouched(&now)) {
         app.ctx().data_mut(|d| d.remove::<DeleteRun>(run_key()));
     }
 }

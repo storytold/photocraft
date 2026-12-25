@@ -449,6 +449,9 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn delete_word(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        if !forward {
+            super::edit_steps::take_press(self.app.ctx());
+        }
         // Off the Mac, Ctrl+Backspace at a bare caret deletes the next character and Ctrl+Delete does nothing.
         let at = selection.caret;
         let selected = selection.range();
