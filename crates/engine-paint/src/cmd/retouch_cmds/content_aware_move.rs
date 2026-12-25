@@ -668,27 +668,34 @@ pub(super) fn fill_options() -> FillOptions {
     FillOptions { seed: 0x00ca_4e00, ..FillOptions::default() }
 }
 
-/// Leave the layer's transparent pixels out of `source`, the pixels a fill of `hole` may copy
+/// How many pixels `m` marks, and how many of them are transparent. `alpha` is the coverage channel.
+fn count_clear(px: &Region, m: &[bool], alpha: usize) -> (usize, usize) {
+    let marked = px.data.chunks_exact(px.ch).zip(m).filter(|(_, m)| **m);
+    marked.fold((0, 0), |(n, clear), (v, _)| (n + 1, clear + usize::from(!is_visible(v, alpha))))
+}
+
+fn is_visible(px: &[f32], alpha: usize) -> bool {
+    px[alpha] > 0.0 && px[alpha].is_finite()
+}
+
+/// Whether `shape` lies within the visible pixels of `layer`: at most an eighth of it and less than
+/// three quarters of the pixels just outside it are transparent. Further over the layer's edge, or
+/// around an object that stands alone, an opaque fill would add content the layer never had.
+fn within_layer(layer: &Region, shape: &[bool], alpha: usize) -> bool {
+    let border = outer_ring(layer.rect.width() as usize, layer.rect.height() as usize, shape, 1);
+    let ((inside, inside_clear), (around, around_clear)) = (count_clear(layer, shape, alpha), count_clear(layer, &border, alpha));
+    inside_clear * 8 <= inside && around_clear * 4 < around * 3
+}
+
+/// Leave the transparent pixels of `px` out of `source`, the pixels a fill of `hole` may copy
 /// (#33098). Copied, they tear the hole open and pull the other copies towards the colour stored
-/// under them. `alpha` is the coverage channel of `data`, `None` without one.
-///
-/// Only where `shape` (the selection's shape, `hole` or an area around it) lies within the layer's
-/// visible pixels: at most an eighth of it and less than half of the usable pixels just outside it
-/// are transparent. Further over the layer's edge, or around an object that stands alone, an opaque
-/// fill would add content the layer never had. A source without transparent pixels stays as it is.
-fn skip_transparent(data: &Region, hole: &[bool], shape: &[bool], source: &mut [bool], alpha: Option<usize>, opts: &mut FillOptions) {
-    let Some(alpha) = alpha.filter(|a| *a < data.ch) else { return };
-    let (w, h) = (data.rect.width() as usize, data.rect.height() as usize);
-    let visible: Vec<bool> = data.data.chunks_exact(data.ch).map(|px| px[alpha] > 0.0 && px[alpha].is_finite()).collect();
-    let usable: Vec<bool> = source.iter().zip(hole).map(|(s, m)| *s && !*m).collect();
-    // How many pixels `m` marks, and how many of them are transparent.
-    let count = |m: &[bool]| m.iter().zip(&visible).filter(|(m, _)| **m).fold((0usize, 0usize), |(n, clear), (_, v)| (n + 1, clear + usize::from(!*v)));
-    let border: Vec<bool> = outer_ring(w, h, shape, 1).iter().zip(&usable).map(|(b, u)| *b && *u).collect();
-    let ((inside, inside_clear), (around, around_clear)) = (count(shape), count(&border));
-    if inside_clear * 8 > inside || around_clear * 2 >= around || count(&usable).1 == 0 {
+/// under them. A source without transparent pixels stays as it is.
+fn skip_transparent(px: &Region, hole: &[bool], source: &mut [bool], alpha: usize, opts: &mut FillOptions) {
+    let usable: Vec<bool> = source.iter().zip(hole).map(|(s, h)| *s && !*h).collect();
+    if count_clear(px, &usable, alpha).1 == 0 {
         return;
     }
-    source.iter_mut().zip(&visible).for_each(|(s, v)| *s &= *v);
+    source.iter_mut().zip(px.data.chunks_exact(px.ch)).for_each(|(s, v)| *s &= is_visible(v, alpha));
     opts.alpha_channel = Some(alpha);
 }
 
@@ -808,6 +815,14 @@ fn land_at(
     let from = pick(content);
     let to = pick(&here);
     let gb = cam_core_fit(n, &from, &to, color, alpha);
+    // The band copies visible pixels only where the layer goes on around the landing place for the
+    // 7 px a patch spans; closer to the layer's edge that leaves too little to match, and the band
+    // gets darker than with everything. Content that is partly empty keeps blending with
+    // everything too, so that the band doesn't frame the gap.
+    let opaque_band = alpha.filter(|&a| {
+        let (all, clear) = count_clear(content, selected, a);
+        clear * 8 <= all && count_clear(&here, &outer_ring(w, h, selected, 7), a).1 == 0
+    });
     let mut buf = here;
     for (i, _) in core.iter().enumerate().filter(|(_, c)| **c) {
         for (c, &(g, b)) in gb.iter().enumerate() {
@@ -823,7 +838,9 @@ fn land_at(
     if band.iter().any(|b| *b) {
         let mut allowed: Vec<bool> = avoid.iter().map(|o| !*o).collect();
         let mut opts = FillOptions { color_adaptation: if color == 0 { color_level("default") } else { color_amount(color) }, ..fill_options() };
-        skip_transparent(&buf, &band, selected, &mut allowed, alpha, &mut opts);
+        if let Some(a) = opaque_band {
+            skip_transparent(&buf, &band, &mut allowed, a, &mut opts);
+        }
         let filled =
             ctx.stage(stage.0, stage.1, label, |ctl| fill_with(w, h, n, &buf.data, &band, &allowed, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
         if structure >= 3 {
@@ -911,6 +928,14 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
         }
     };
     let old_place = mask(sel, win);
+    // The place the content leaves, judged before the content may land on part of it.
+    let opaque_hole = if plan.mode == Mode::Move {
+        let win = window_within(plan.area, plan.canvas, plan.margin);
+        let layer = read(doc, plan.target, p, win)?;
+        alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format()).filter(|&a| within_layer(&layer, &mask(sel, win), a))
+    } else {
+        None
+    };
     let mut damage =
         land_at(doc, plan.target, p, win, &moved, &content, band_colour.as_ref(), &old_place, plan.structure, plan.color, (0.0, split), ctx, label)?;
 
@@ -927,8 +952,9 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
         let hole: Vec<bool> = mask(sel, win).iter().zip(&landed).map(|(s, l)| *s && !*l).collect();
         if hole.iter().any(|h| *h) {
             let mut allowed: Vec<bool> = landed.iter().map(|l| !*l).collect();
-            let alpha = alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format());
-            skip_transparent(&img, &hole, &hole, &mut allowed, alpha, &mut opts);
+            if let Some(a) = opaque_hole {
+                skip_transparent(&img, &hole, &mut allowed, a, &mut opts);
+            }
             let data = ctx.stage(split, 1.0, label, |ctl| fill_with(w, h, img.ch, &img.data, &hole, &allowed, &opts, ctl)).map_err(cancelled)?;
             damage = damage.union(&replace(doc, plan.target, p, &Region { rect: win, ch: img.ch, data }, &hole)?);
         }
