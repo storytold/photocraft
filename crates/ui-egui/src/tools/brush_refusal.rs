@@ -62,8 +62,9 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     match tool {
         Tool::Brush => Some(tl!("brush tool")),
         // Measured on a pixel layer: its pixels while it is hidden or has Lock All (#28506), its mask with
-        // Lock All (#17708). Other Eraser targets keep their existing refusal path.
-        Tool::Eraser if eraser_hidden_pixels(app) || layer_refusal(app, tool) == Some(LOCKED) => Some(tl!("eraser")),
+        // Lock All (#17708) or, for Erase to History, while the layer is hidden (#28522). Other Eraser targets keep
+        // their existing refusal path.
+        Tool::Eraser if eraser_hidden_layer(app) || layer_refusal(app, tool) == Some(LOCKED) => Some(tl!("eraser")),
         Tool::Blur => Some(tl!("blur tool")),
         // The Magic Eraser's click (#12020).
         Tool::MagicEraser => Some(tl!("magic eraser")),
@@ -453,10 +454,12 @@ fn red_eye_target_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     }
 }
 
-/// Whether the Eraser targets the pixels of a pixel layer whose own eye is off (#28506). A layer hidden only by a group
-/// around it was not measured and keeps the status bar.
-fn eraser_hidden_pixels(app: &PhotocraftApp) -> bool {
-    pixels_target(&crate::canvas::paint_target(app))
+/// Whether the Eraser targets a pixel layer whose own eye is off: its pixels (#28506), or its mask with Erase to History
+/// on (#28522). A layer hidden only by a group around it, and a plain erase on the mask, were not measured and keep the
+/// status bar.
+fn eraser_hidden_layer(app: &PhotocraftApp) -> bool {
+    let target = crate::canvas::paint_target(app);
+    (pixels_target(&target) || (app.ui.tool_options.erase_to_history && mask_target(&target)))
         && app
             .session
             .active()
@@ -540,6 +543,10 @@ pub(super) mod brush_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../brush_locked_mask_alert_tests.rs"]
 mod brush_locked_mask_alert_tests;
+
+#[cfg(test)]
+#[path = "../eraser_history_hidden_layer_mask_alert_tests.rs"]
+mod eraser_history_hidden_layer_mask_alert_tests;
 
 #[cfg(test)]
 #[path = "../mixer_brush_refusal_alert_tests.rs"]
