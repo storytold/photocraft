@@ -136,11 +136,14 @@ impl SprayTip {
             // Fewer than one blob per dab on average for a small amount; the first dab always has one, so a click marks.
             let mean = 0.25 * (tip.spatter_amount / 10.0).powf(0.6);
             let least = usize::from(index == 0);
+            // A blob under 1 px can lie between four pixel centres (a pixel's half diagonal is 0.71 px) and paint
+            // nothing, so the first dab's blobs are never smaller.
+            let smallest = if index == 0 { 1.0 } else { 0.5 };
             blob_count = ((mean + r(0)) as usize).clamp(least, MAX_BLOBS);
             for (k, blob) in (1u64..).zip(blobs.iter_mut().take(blob_count)) {
                 let r = |n: u64| r(8 * k + n);
                 let (along, across) = spray.place([r(0), r(1), r(2)]);
-                *blob = (along, across, (tip.spatter_size * spray.size / 3.0 * (0.4 + 0.6 * r(3))).max(0.5));
+                *blob = (along, across, (tip.spatter_size * spray.size / 3.0 * (0.4 + 0.6 * r(3))).max(smallest));
             }
         }
         Self { spray, profile: TipProfile::new(spray.radius, hardness), body, blob_strength: (over / 0.05).clamp(0.0, 1.0), blobs, blob_count }

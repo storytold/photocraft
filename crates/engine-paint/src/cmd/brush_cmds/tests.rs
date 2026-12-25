@@ -2310,8 +2310,36 @@ fn an_airbrush_tip_takes_sizes_from_one_to_three_hundred_and_keeps_an_explicit_d
     s.execute("tools.setBrush", json!({"size": 100, "dualBrush": {"size": 50}})).unwrap();
     s.execute("tools.setBrush", json!({"size": 0.5})).unwrap();
     assert_eq!(s.tools.brush.size, 1.0, "an airbrush tip is at least 1 px");
-    assert!(s.tools.brush.dual_brush.size > 0.0 && s.tools.brush.dual_brush.size < 50.0);
+    assert!((s.tools.brush.dual_brush.size - 0.5).abs() < 1e-4, "the Dual Brush stays half the size: {}", s.tools.brush.dual_brush.size);
     // The final tip decides the size: a round tip keeps the 1000 px the nested patch set.
     s.execute("tools.setBrush", json!({"brush": {"size": 1000, "tip": {"airbrush": {}}}, "tip": "round"})).unwrap();
     assert_eq!(s.tools.brush.size, 1000.0);
+    // A Dual Brush size the nested `brush` sets stays when the top-level `size` changes too.
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"size": 40, "dualBrush": {"enabled": true, "size": 20}})).unwrap();
+    s.execute("tools.setBrush", json!({"brush": {"dualBrush": {"size": 9}}, "size": 50})).unwrap();
+    assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (50.0, 9.0));
+    s.execute("tools.setBrush", json!({"size": 100})).unwrap();
+    assert_eq!(s.tools.brush.dual_brush.size, 18.0, "a call without a dual size rescales it");
+}
+
+/// A value of a nested `brush` patch no airbrush tip takes is brought to the closest one, as at the top level, also when
+/// the top-level patch sets the tip or the hardness too.
+#[test]
+fn a_nested_airbrush_patch_clamps_values_before_the_top_level_patch() {
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"brush": {"hardness": 1e100, "tip": {"airbrush": {"spatterAmount": 1e100}}}, "tip": {"airbrush": {"distortion": 0.5}}}))
+        .unwrap();
+    let tip = *s.tools.brush.tip.airbrush().expect("an airbrush tip");
+    assert_eq!((tip.spatter_amount, tip.distortion, s.tools.brush.hardness), (200.0, 0.5, 1.0));
+}
+
+/// #28361: picking an airbrush preset while the tool's size is under the tip's smallest takes that size.
+#[test]
+fn a_picked_airbrush_preset_takes_at_least_one_pixel() {
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"size": 0.5})).unwrap();
+    s.execute("tools.setBrush", json!({"preset": "Spray Can"})).unwrap();
+    assert!(s.tools.brush.tip.airbrush().is_some());
+    assert_eq!(s.tools.brush.size, 1.0);
 }

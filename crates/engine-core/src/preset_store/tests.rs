@@ -244,6 +244,43 @@ fn computed_tips_survive_a_restart() {
     assert!(matches!(&*user(&t)[0].brush.tip, TipShape::Airbrush(_)));
 }
 
+/// A build that doesn't know a computed tip kind skips a group whose `brush` names it, and then
+/// deletes the tip files that group shares with a group it can read. So the group file keeps the
+/// computed tip apart and its `brush` reads as one of an older build's tips.
+#[test]
+fn a_group_with_computed_tips_stays_readable_to_an_older_build() {
+    let dir = TempDir::new("computed-old");
+    let (mut s, _) = session(&dir);
+    let shared = tip8(16, 16, 5);
+    let mut spray = sampled("Spray", "Computed", shared.clone());
+    spray.brush.tip = TipShape::Airbrush(photocraft_paint::AirbrushTip { distortion: 0.37, ..Default::default() }).into();
+    spray.brush.dual_brush.tip = TipShape::Sampled(shared.clone());
+    let mut hairs = sampled("Hairs", "Computed", shared.clone());
+    hairs.brush.tip = TipShape::Bristle(Default::default()).into();
+    hairs.brush.dual_brush.tip = TipShape::Bristle(Default::default());
+    let plain = sampled("Plain", "Plain", shared);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([spray, hairs, plain]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+
+    let file = dir.files().into_iter().find(|f| f.starts_with("Computed-")).expect("the group file");
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.0.join(&file)).unwrap()).unwrap();
+    for p in json["presets"].as_array().unwrap() {
+        let brush = p["brush"].to_string();
+        assert!(!brush.contains("airbrush") && !brush.contains("bristle"), "an older build can't read {brush}");
+    }
+    let spray = &json["presets"][0];
+    assert!(spray["tips"]["dualTip"].is_string(), "the shared tip is still referenced: {spray}");
+
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(user(&t), user(&s));
+    let spray = user(&t).into_iter().find(|p| p.name == "Spray").unwrap();
+    assert!(matches!(&*spray.brush.tip, TipShape::Airbrush(_)));
+    let hairs = user(&t).into_iter().find(|p| p.name == "Hairs").unwrap();
+    assert!(matches!(&hairs.brush.dual_brush.tip, TipShape::Bristle(_)));
+}
+
 #[test]
 fn startup_with_many_groups_loads_them_all() {
     let dir = TempDir::new("many");

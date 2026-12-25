@@ -2371,12 +2371,21 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         b = BrushSettings::default();
     }
     let mut patch = p.clone();
+    // The Dual Brush size the nested `brush` patch sets: the top-level `size` below must not rescale it.
+    let mut nested_dual = None;
     if let Some(o) = patch.as_object_mut() {
         for k in ["preset", "presetOccurrence", "reset", "coalesce", "allowZeroOpacity"] {
             o.remove(k);
         }
         if let Some(inner) = o.remove("brush") {
-            let tmp = merge_patch(&b, &inner, cmd)?;
+            let mut tmp = merge_patch(&b, &inner, cmd)?;
+            // The tip's values reach the next merge's JSON round trip when the top-level patch sets the tip or the
+            // hardness; an out-of-range one must be clamped by then, not become `null` there. The size is left for the
+            // final fit.
+            tmp.fit_tip_values();
+            if sets_dual_size(&inner) {
+                nested_dual = Some(tmp.dual_brush.size);
+            }
             // Before the second merge: a non-finite value would serialise as `null` there and be
             // reported as a type error instead of naming the value (#977).
             validate_brush(&tmp, cmd)?;
@@ -2384,9 +2393,14 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     b = merge_patch(&b, &patch, cmd)?;
+    if let Some(dual) = nested_dual
+        && !sets_dual_size(&patch)
+    {
+        b.dual_brush.size = dual;
+    }
     // Once, for the final tip: the nested `brush` merge above must not cap a size the top-level patch keeps (a later
     // round tip takes up to 5000 px), nor rescale a Dual Brush size either patch sets.
-    fit_keeping_dual(&mut b, sets_dual_size(&patch) || p.get("brush").is_some_and(sets_dual_size));
+    fit_keeping_dual(&mut b, nested_dual.is_some() || sets_dual_size(&patch));
     validate_brush(&b, cmd)?;
     // The painting tools' Opacity takes 1-100 %, as in Photoshop: a 0 % brush paints nothing (#11812).
     // The on-canvas HUD opacity drag is allowed to reach 0 % (#17618).

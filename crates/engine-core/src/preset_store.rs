@@ -6,7 +6,10 @@
 //! - `<group>-<hash>.pcbrushes`: one JSON file per preset group (folder) holding the presets'
 //!   settings with every bitmap (sampled tip, Dual Brush tip, texture tile) replaced by a
 //!   reference to a tip file, plus each tip's size and the tip file of its small preview. A
-//!   preset in a nested folder of its group records the folder path (`folder`, #1851);
+//!   preset in a nested folder of its group records the folder path (`folder`, #1851). A
+//!   computed tip (bristle, airbrush) has no bitmap: the group file keeps it in the preset's
+//!   `computed` field, and `brush` holds a round tip in its place, so a build that doesn't know
+//!   the tip kind still reads the group and the tip files it shares;
 //! - `tips/<hash>.pctip`: content-addressed bitmaps, deflated, stored at 8 bits per sample when
 //!   the tip came from 8-bit data and 16 bits otherwise. Renaming or re-grouping a preset only
 //!   rewrites a small JSON file; a tip no group references any more is deleted;
@@ -320,6 +323,37 @@ impl TipRefs {
     }
 }
 
+/// The computed tips (bristle, airbrush) of a stored preset. They have no bitmap, so they are not
+/// tip files; the group file holds them here, apart from `brush` (which has a round tip in their
+/// place). A build that doesn't know the tip kind then still reads the whole group, and so keeps
+/// counting the tip files the group shares as used, where an unknown tip variant inside `brush`
+/// would make it skip the group and delete those files.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ComputedTips {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tip: Option<TipShape>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dual_tip: Option<TipShape>,
+}
+
+impl ComputedTips {
+    fn is_empty(&self) -> bool {
+        self.tip.is_none() && self.dual_tip.is_none()
+    }
+
+    /// Put the computed tips back into `b`. Only a computed tip is taken: a bitmap here is not
+    /// where a bitmap is saved, so it is ignored.
+    fn restore(self, b: &mut BrushSettings) {
+        if let Some(t) = self.tip.filter(computed_tip) {
+            b.tip = t.into();
+        }
+        if let Some(t) = self.dual_tip.filter(computed_tip) {
+            b.dual_brush.tip = t;
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredPreset {
@@ -328,6 +362,9 @@ struct StoredPreset {
     brush: BrushSettings,
     #[serde(default)]
     tips: TipRefs,
+    /// The computed tips `brush` leaves out ([`ComputedTips`]); missing when the preset has none.
+    #[serde(default, skip_serializing_if = "ComputedTips::is_empty")]
+    computed: ComputedTips,
     /// Nested folders inside the group ([`BrushPreset::folder`]); missing in stores written
     /// before #1851, which load with every preset directly in its group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -521,16 +558,29 @@ fn tip_bitmap(t: &TipShape) -> bool {
     matches!(t, TipShape::Sampled(_) | TipShape::Stored(_))
 }
 
+/// Whether the tip is computed (bristle, airbrush): no bitmap, saved as [`ComputedTips`].
+fn computed_tip(t: &TipShape) -> bool {
+    matches!(t, TipShape::Bristle(_) | TipShape::Airbrush(_))
+}
+
 /// A copy of `b` without its bitmaps (stored as tip files): no bitmap is cloned. A computed tip
-/// (bristle, airbrush) has no bitmap and stays in the copy, as it is the only place it is saved.
-fn settings_only(b: &mut BrushSettings) -> BrushSettings {
+/// (bristle, airbrush) has no bitmap either: the copy has a round tip in its place and the
+/// computed tip comes back apart, for [`StoredPreset::computed`].
+fn settings_only(b: &mut BrushSettings) -> (BrushSettings, ComputedTips) {
     let tip = tip_bitmap(&b.tip).then(|| std::mem::take(&mut b.tip));
     let dual = tip_bitmap(&b.dual_brush.tip).then(|| std::mem::take(&mut b.dual_brush.tip));
     let texture = match b.texture.pattern {
         Pattern::Procedural { .. } => None,
         _ => Some(std::mem::take(&mut b.texture.pattern)),
     };
-    let out = b.clone();
+    let mut out = b.clone();
+    let mut computed = ComputedTips::default();
+    if computed_tip(&out.tip) {
+        computed.tip = Some(std::mem::take(&mut *out.tip));
+    }
+    if computed_tip(&out.dual_brush.tip) {
+        computed.dual_tip = Some(std::mem::take(&mut out.dual_brush.tip));
+    }
     if let Some(t) = tip {
         b.tip = t;
     }
@@ -540,7 +590,7 @@ fn settings_only(b: &mut BrushSettings) -> BrushSettings {
     if let Some(t) = texture {
         b.texture.pattern = t;
     }
-    out
+    (out, computed)
 }
 
 /// Point `b`'s bitmaps at stored tiles (`refs` in [`bitmaps`] order); a `None` leaves a slot.
@@ -923,7 +973,8 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         let mut stale = false;
         for sp in g.presets {
             match join_tips(sp.brush, &sp.tips, &tiles) {
-                Some(brush) => {
+                Some(mut brush) => {
+                    sp.computed.restore(&mut brush);
                     for h in sp.tips.hashes() {
                         stale |= regenerated.contains(h) || !g.tips.contains_key(h);
                         hashes.push(h.clone());
@@ -1494,13 +1545,8 @@ impl PresetStore {
             }
             let key = |r: &Option<StoredTile>| r.as_ref().map(|t| t.key.clone());
             let tips = TipRefs { tip: key(&refs[0]), dual_tip: key(&refs[1]), texture: key(&refs[2]) };
-            stored.push(StoredPreset {
-                name: p.name.clone(),
-                brush: settings_only(&mut p.brush),
-                tips,
-                folder: p.folder.clone(),
-                captures: p.captures.clone(),
-            });
+            let (brush, computed) = settings_only(&mut p.brush);
+            stored.push(StoredPreset { name: p.name.clone(), brush, tips, computed, folder: p.folder.clone(), captures: p.captures.clone() });
             tiles.push(refs);
         }
         let gf = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true };

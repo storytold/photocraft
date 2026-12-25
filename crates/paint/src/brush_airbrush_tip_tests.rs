@@ -96,6 +96,19 @@ fn hardness_grains_and_blobs_change_the_stroke() {
     assert!((250..350).any(|x| (150..250).any(|y| click.get(x, y) > 0.5)));
 }
 
+/// A click with the smallest tip, all blobs and no grain paints, whether it lands on a pixel's corner or its middle.
+#[test]
+fn a_one_pixel_click_marks_wherever_it_lands() {
+    let tip = AirbrushTip { spatter_size: 1.0, spatter_amount: 1.0, granularity: 0.0, ..Default::default() };
+    for seed in 0..40 {
+        let b = BrushSettings { size: 1.0, seed, ..brush(tip) };
+        for (x, y) in [(300.0, 200.0), (300.5, 200.5), (300.0, 200.5), (300.5, 200.0), (300.25, 200.75)] {
+            let click = stroke(&b, &[StrokePoint::without_pressure(x, y)]);
+            assert!((296..305).any(|px| (196..205).any(|py| click.get(px, py) > 0.1)), "seed {seed} at ({x}, {y})");
+        }
+    }
+}
+
 /// The dab's rectangle holds all of its paint, whichever way the pen leans.
 #[test]
 fn the_dab_rectangle_holds_the_whole_spray() {

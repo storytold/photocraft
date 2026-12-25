@@ -878,9 +878,10 @@ impl BrushSettings {
         self.size = new_size;
     }
 
-    /// Brings a bristle or airbrush tip's size and settings to the closest values it takes (an airbrush tip's size is 1 to 300 px). A size no brush takes is left for the
-    /// caller to refuse; other tips are unchanged.
-    pub fn fit_to_tip(&mut self) {
+    /// [`Self::fit_to_tip`] without the size: only a bristle or airbrush tip's own values and an airbrush tip's hardness
+    /// are brought to the closest ones it takes, so a value a later patch of the same call still changes cannot reach
+    /// a JSON round trip as infinity. `false` for other tips, which are unchanged.
+    pub fn fit_tip_values(&mut self) -> bool {
         let fitted = match &*self.tip {
             TipShape::Bristle(tip) => TipShape::Bristle(tip.clamped()),
             TipShape::Airbrush(tip) => {
@@ -888,11 +889,20 @@ impl BrushSettings {
                 self.hardness = self.hardness.clamp(min, max);
                 TipShape::Airbrush(tip.clamped())
             }
-            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) => return,
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) => return false,
         };
         // Written only when it changes: the tip's revision tells its readers so.
         if *self.tip != fitted {
             *self.tip = fitted;
+        }
+        true
+    }
+
+    /// Brings a bristle or airbrush tip's size and settings to the closest values it takes (an airbrush tip's size is 1 to 300 px). A size no brush takes is left for the
+    /// caller to refuse; other tips are unchanged.
+    pub fn fit_to_tip(&mut self) {
+        if !self.fit_tip_values() {
+            return;
         }
         let max = self.tip.max_size();
         if self.size > max && self.size <= MAX_BRUSH_SIZE {
@@ -1082,6 +1092,8 @@ impl BrushPreset {
         if !self.captures.size || b.tip.bristles().is_some() || b.tip.airbrush().is_some() {
             b.resize_with_dual_brush(current.size.min(b.tip.max_size()));
         }
+        // The tool's size may be below what the tip takes (an airbrush tip's smallest is 1 px).
+        b.fit_to_tip();
         // Copy the locked Dual Brush after scaling the preset's own tip.
         let mut b = b.picked_over(current);
         if !self.captures.tool_settings {
