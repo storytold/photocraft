@@ -413,7 +413,7 @@ impl<'a> ToolScope<'a> {
 
 /// Why a press with `tool` must not start: it would paint on or move a hidden target layer (the engine refuses the
 /// command; refusing the press keeps the live stroke from drawing first). `alt`: ⌥ is held, which flips the Eraser's
-/// Erase to History and makes Burn dodge.
+/// Erase to History and swaps Dodge and Burn.
 fn hidden_target(app: &PhotocraftApp, tool: Tool, alt: bool) -> Option<&'static str> {
     // A plain Eraser stroke may paint a mask inside a hidden group (#28515), so the check gets its flag and its target,
     // which a filter mask targeted in the Layers panel has in the app only. Erase to History keeps the general check.
@@ -421,10 +421,11 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool, alt: bool) -> Option<&'static 
         let params = serde_json::json!({"erase": true, "target": super::paint_target(app)});
         return photocraft_engine::hidden_target::refusal(&app.session, "paint.stroke", &params);
     }
-    // Burn has its own rule for a pixel layer in a hidden group (#33248), not for its mask.
-    if tool == Tool::Burn && !alt {
+    // Dodge and Burn have their own rule for a pixel layer in a hidden group (#33248, #33523), not for its mask.
+    if let (Tool::Dodge | Tool::Burn, false) = (tool, alt) {
+        let cmd = if tool == Tool::Dodge { "paint.dodge" } else { "paint.burn" };
         let params = serde_json::json!({"target": super::paint_target(app)});
-        return photocraft_engine::hidden_target::refusal(&app.session, "paint.burn", &params);
+        return photocraft_engine::hidden_target::refusal(&app.session, cmd, &params);
     }
     let cmd = match tool {
         Tool::Move => "layer.translate",

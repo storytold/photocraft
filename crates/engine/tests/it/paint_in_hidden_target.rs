@@ -49,9 +49,16 @@ fn a_layer_in_a_hidden_group_is_hidden() {
     assert!(s.execute("paint.stroke", json!({"points": [[10, 10]]})).unwrap_err().to_string().contains(HIDDEN));
 }
 
-/// #33248: Burn looks at the layer's own eye only. Dodge, also its Alt stroke, and a layer mask keep the refusal.
+/// #33248, #33523: Burn and Dodge look at the layer's own eye only. Their Alt strokes, the Sponge and a layer mask keep
+/// the refusal.
 #[test]
-fn burn_works_on_a_pixel_layer_in_a_hidden_group() {
+fn dodge_and_burn_work_on_a_pixel_layer_in_a_hidden_group() {
+    for cmd in ["paint.dodge", "paint.burn"] {
+        tones_a_pixel_layer_in_a_hidden_group(cmd);
+    }
+}
+
+fn tones_a_pixel_layer_in_a_hidden_group(cmd: &str) {
     let (mut s, id) = session();
     s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
@@ -61,22 +68,23 @@ fn burn_works_on_a_pixel_layer_in_a_hidden_group() {
     s.execute("layer.setProps", json!({"layer": g, "visible": false})).unwrap();
     s.execute("layer.select", json!({"layer": id})).unwrap();
     let click = |target: &str| json!({"points": [[10, 10]], "size": 9, "target": target});
-    let mut alt_dodge = click("pixels");
-    alt_dodge["altSwap"] = json!(true);
-    for (cmd, params) in [("paint.dodge", click("pixels")), ("paint.burn", click("mask")), ("paint.burn", alt_dodge)] {
-        let e = s.execute(cmd, params.clone()).unwrap_err().to_string();
-        assert!(e.contains(HIDDEN), "{cmd} {params}: {e}");
+    let mut alt_stroke = click("pixels");
+    alt_stroke["altSwap"] = json!(true);
+    for (refused, params) in [("paint.sponge", click("pixels")), (cmd, click("mask")), (cmd, alt_stroke)] {
+        let e = s.execute(refused, params.clone()).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{refused} {params}: {e}");
     }
     let steps = s.active().unwrap().history.past_len();
-    s.execute("paint.burn", click("pixels")).unwrap();
-    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    s.execute(cmd, click("pixels")).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{cmd}");
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    assert!(s.execute("paint.burn", click("pixels")).unwrap_err().to_string().contains(HIDDEN), "its own eye off");
+    assert!(s.execute(cmd, click("pixels")).unwrap_err().to_string().contains(HIDDEN), "{cmd}: its own eye off");
     for layer in [id, g] {
         s.execute("layer.setProps", json!({"layer": layer, "visible": true})).unwrap();
     }
     let after = pixel(&mut s);
-    assert!(after[0].as_f64() < before[0].as_f64(), "darker once shown: {before} -> {after}");
+    let (from, to) = (before[0].as_f64().unwrap(), after[0].as_f64().unwrap());
+    assert!(if cmd == "paint.dodge" { to > from } else { to < from }, "{cmd} shows with the group: {before} -> {after}");
 }
 
 #[test]
