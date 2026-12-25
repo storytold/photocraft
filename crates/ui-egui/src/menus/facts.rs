@@ -81,7 +81,6 @@ struct SessionFacts {
     path_components: (bool, bool),
     presets: Revision,
     no_patterns: bool,
-    type_defaults: bool,
     measurement_log: bool,
     mask_targeted: bool,
     /// The Actions library: the list, recording and playing (library edits are undone from Edit › Undo).
@@ -114,9 +113,12 @@ struct PrefFacts<'a> {
 #[derive(MemoProps)]
 struct UiRuleFacts<'a> {
     tool: u64,
-    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count, a
-    /// running commit and whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942).
-    transform: Option<(u64, bool, usize, bool, bool)>,
+    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count and a
+    /// running commit.
+    transform: Option<(u64, bool, usize, bool)>,
+    /// Whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942) and whether it is any split point
+    /// (Convert Warp Anchor Point, #28381).
+    warp_pick: (bool, bool),
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
@@ -137,6 +139,8 @@ struct UiRuleFacts<'a> {
     services: (bool, bool, bool),
     /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
     clipboard_kinds: (bool, bool),
+    /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
+    type_edit_paste: bool,
     /// Help's manual update check needs an updater for this launch.
     updates_available: bool,
     /// Window › Agent shows with the suite's AI-MCP flag.
@@ -162,6 +166,7 @@ struct ShownFacts<'a> {
     /// Transform menu ticks can change without changing the document or opening a box.
     last_transform_mode: Option<String>,
     move_transform_controls: bool,
+    point_controls: Option<(u64, bool, bool)>,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
     /// View › Pixel Aspect Ratio lists the saved ratios as items of their own (#9950).
@@ -178,6 +183,8 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
+    /// Edit › Free Transform Points and Transform Points: Direct Selection's anchors selected (#16902).
+    free_transform_points: bool,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
     free_transform_path: bool,
@@ -210,6 +217,7 @@ impl<'a> MenuFacts<'a> {
             shown: ShownFacts {
                 last_transform_mode: super::state::last_transform_mode(app),
                 move_transform_controls: ui.tool_options.move_show_transform,
+                point_controls: crate::canvas::PointBoxMemo::menu_state(app),
                 extras: ui.extras,
                 view: &ui.view,
                 custom_pars: ui.shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio.to_bits())).collect(),
@@ -221,6 +229,7 @@ impl<'a> MenuFacts<'a> {
                 ticks: window_ticks(app),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
+                free_transform_points: crate::vector_ui::free_transform_points(app),
                 free_transform_path: super::items::free_transform_reads_path(app),
                 pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
                 show_all: app.menu_show_all.full.as_deref(),
@@ -268,7 +277,6 @@ impl<'a> RuleFacts<'a> {
                 path_components: (s.path_clipboard.is_some(), photocraft_engine::path_edit_cmds::components_copied_last(s)),
                 presets: s.presets().revision(),
                 no_patterns: s.patterns.items.is_empty(),
-                type_defaults: s.type_defaults.is_some(),
                 measurement_log: s.analysis.log.is_empty(),
                 mask_targeted: s.tools.mask_targeted,
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
@@ -278,15 +286,11 @@ impl<'a> RuleFacts<'a> {
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
-                transform: ui.transform.as_ref().map(|t| {
-                    (
-                        t.session.revision(),
-                        t.content_aware.is_some(),
-                        t.layers.len(),
-                        crate::transform_tool::committing(app).is_some(),
-                        crate::transform_tool::picked_inner_anchor(app),
-                    )
-                }),
+                transform: ui
+                    .transform
+                    .as_ref()
+                    .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
+                warp_pick: (crate::transform_tool::picked_inner_anchor(app), crate::transform_tool::picked_split_point(app)),
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
@@ -305,6 +309,7 @@ impl<'a> RuleFacts<'a> {
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
+                type_edit_paste: ui.text_edit.is_some() && super::state::type_edit_paste_enabled(app),
                 updates_available: app.updates_rt.available(),
                 agent_offered: crate::agent_panel::offered(app),
                 workspaces_locked: app.workspaces.set.locked,

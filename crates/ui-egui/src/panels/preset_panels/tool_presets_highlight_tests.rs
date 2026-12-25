@@ -189,6 +189,28 @@ fn new_rename_and_delete_keep_their_selection_behavior() {
     }
 }
 
+/// The Color Picker's Eyedropper is temporary (#27037), while a tool chosen with the picker open owns the tool.
+#[test]
+fn the_color_picker_keeps_the_highlight_until_another_tool_is_chosen() {
+    for target in ["foreground", "background"] {
+        for choose in [false, true] {
+            let mut app = app(true);
+            pick(&mut app);
+            let dialog = crate::color_picker_ui::open(&mut app, target);
+            crate::dialogs::canvas_input::arm_dropper(&mut app, dialog, "sample".into());
+            assert_eq!(app.ui.tool, Tool::Eyedropper);
+            assert!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), "{target}: opening keeps it");
+            if choose {
+                crate::tool_memory::select(&mut app, Tool::Eraser);
+                assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), "{target}: a chosen tool clears it");
+            }
+            crate::dialogs::canvas_input::disarm_dropper(&mut app);
+            assert_eq!(app.ui.tool, if choose { Tool::Eraser } else { Tool::Brush });
+            assert_eq!(app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id), !choose, "{target}: closing changes nothing");
+        }
+    }
+}
+
 /// Flipping a pen is temporary, while an explicit choice during the override owns the tool.
 #[test]
 fn a_temporary_pen_eraser_keeps_the_preset_but_an_explicit_eraser_clears_it() {
