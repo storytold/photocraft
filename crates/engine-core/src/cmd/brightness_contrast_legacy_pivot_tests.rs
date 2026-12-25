@@ -244,10 +244,21 @@ fn cancelled_legacy_measurement_stops_before_applying_the_adjustment() {
     // Three tiles. Cancel on the second tile check, without timing the Rayon workers.
     ctx.cancel_at_check(2);
     s.set_inline_job_ctx(Some(ctx.clone()));
-    let result = s.execute(BC, json!({"legacy": true, "brightness": -40, "contrast": 0}));
+    let result = s.execute(BC, json!({"legacy": true, "brightness": -40, "contrast": 10}));
     s.set_inline_job_ctx(None);
     assert!(matches!(result, Err(crate::EngineError::Cancelled)));
     assert_eq!(level(&s, 0, 0), [255; 3]);
-    bc(&mut s, -40, 0);
+    // Without contrast the edit should do only the usual cancellation checks, just as
+    // with a preset pivot. A full-size measurement adds one check per tile.
+    let checks = |s: &mut Session| {
+        let ctx = crate::jobs::JobCtx::new();
+        s.set_inline_job_ctx(Some(ctx.clone()));
+        bc(s, -40, 0);
+        s.set_inline_job_ctx(None);
+        ctx.checks()
+    };
+    let brightness_only = checks(&mut s);
     assert_eq!(level(&s, 0, 0), [215; 3]);
+    s.set_preview_legacy_contrast_pivot(Some(None));
+    assert_eq!(brightness_only, checks(&mut s));
 }

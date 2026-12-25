@@ -96,7 +96,10 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
     }
     let id = layer_param(s, p)?;
     let preset = s.preview_legacy_contrast_pivot;
-    let ctx = (preset.is_none() && matches!(adj, Adjustment::BrightnessContrast { legacy: true, .. })).then(|| s.inline_edit_ctx());
+    // At zero contrast the pivot has no effect. Use the same curve as the layer preview
+    // (including fractional brightness) without scanning the full layer on OK or replay.
+    let needs_pivot = matches!(adj, Adjustment::BrightnessContrast { legacy: true, contrast, .. } if contrast != 0.0);
+    let ctx = (needs_pivot && preset.is_none()).then(|| s.inline_edit_ctx());
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
@@ -104,7 +107,7 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
         // Legacy Brightness/Contrast scales contrast about the mean luma of the pixels it
         // changes (#14346). A preview on a downscaled proxy gives the pivot measured on the
         // full-size pixels instead (`legacy_contrast_pivot_at_full_size`).
-        let pivot = if !pixels::pivots_at_mean_luma(surf, &adj, mode) {
+        let pivot = if !needs_pivot || !pixels::pivots_at_mean_luma(surf, &adj, mode) {
             None
         } else if let Some(ctx) = ctx {
             let pivot = pixels::mean_luma_pivot(surf, sel.as_ref(), &|| ctx.cancelled());
