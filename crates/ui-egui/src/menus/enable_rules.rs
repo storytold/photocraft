@@ -469,9 +469,45 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
 /// Whether the Type tool's editing session is in the active document. A session records the
 /// document it was opened in (none: the active one), so an edit left open in one document does not
 /// grey commands in another.
-fn editing_here(app: &crate::PhotocraftApp) -> bool {
+pub(crate) fn editing_here(app: &crate::PhotocraftApp) -> bool {
     let active = app.session.active().map(|st| st.doc.id.0);
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
+}
+
+/// The Layer menu rows and submenus the reference application greys while text is being edited (#32918). New, Layer
+/// Style, Create Clipping Mask, Rasterize and New Layer Based Slice stay live there; the rows below Distribute were not
+/// measured and keep their own rules. New Filter Layer, which only PhotoCraft has, goes with the other New … Layer menus.
+const GREYED_WHILE_TYPING: [&str; 25] = [
+    "layer.copyCSS",
+    "layer.copySvg",
+    "layer.duplicate",
+    "layer.delete",
+    "layer.quickExportAsPng",
+    "layer.exportAs",
+    "layer.renameLayer",
+    "layer.smartFilter",
+    "layer.newFillLayer",
+    "layer.newAdjustmentLayer",
+    "layer.newFilterLayer",
+    "layer.blendIntoScene",
+    "layer.layerContentOptions",
+    "layer.layerMask",
+    "layer.maskAllObjects",
+    "layer.vectorMask",
+    "layer.smartObjects",
+    "layer.videoLayers",
+    "layer.groupLayers",
+    "layer.ungroupLayers",
+    "layer.hideLayers",
+    "layer.arrange",
+    "layer.combineShapes",
+    "layer.align",
+    "layer.distribute",
+];
+
+/// Whether `id` is one of [`GREYED_WHILE_TYPING`] or a row of one of its submenus.
+fn greyed_while_typing(id: &str) -> bool {
+    GREYED_WHILE_TYPING.iter().any(|row| id.strip_prefix(row).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
 }
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
@@ -496,6 +532,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // enables them again by layer kind once the edit is committed or cancelled (#18339). The other
     // Type menu entries stay enabled while editing, as they do there.
     if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && editing_here(app) {
+        return true;
+    }
+    if greyed_while_typing(id) && editing_here(app) {
         return true;
     }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
