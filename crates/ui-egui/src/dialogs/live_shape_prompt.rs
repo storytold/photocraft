@@ -134,7 +134,8 @@ fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str,
 }
 
 /// The one question of the family. `params` are what `app.run` gets when Yes answers: for a
-/// Direct Selection edit the target is merged at answer time, as `edits::command` does.
+/// Direct Selection edit the target is merged at answer time, as `edits::command` does; its menu's
+/// Add and Delete Anchor Point rows name theirs already.
 fn open_dialog(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> Option<Result<DialogId, DialogId>> {
     let PathRef::Layer(layer) = r else { return None };
     let (document, revision) = app.session.active().map(|st| (st.doc.id.0, st.revision))?;
@@ -158,7 +159,7 @@ fn show(app: &mut PhotocraftApp, title: &str, ask: LiveShapeAsk) -> Result<Dialo
 }
 
 /// The `PROMPTS` entry: Yes deletes the anchor (for ⌫ / Delete every selected one) in one "Delete Anchor Point" step and keeps a ticked
-/// "Don't show again"; No changes nothing. For a transform Yes applies the box and No cancels it.
+/// "Don't show again", or runs the Direct Selection edit it asked about; No changes nothing. For a transform Yes applies the box and No cancels it.
 /// `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(ask) = answer.take_tag::<LiveShapeAsk>() else { return false };

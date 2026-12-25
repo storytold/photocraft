@@ -1411,7 +1411,8 @@ fn is_whole_path(app: &PhotocraftApp, menu: &CanvasToolMenu, subpaths: &[usize])
 
 /// #13210 was measured on a targeted saved path over an unlocked, shown RGB8 pixel layer,
 /// with no anchors selected or anchors of just one subpath selected. Other targets and selections
-/// retain their existing whole-path menu. Borrow the path rather than cloning it for each row.
+/// retain their existing whole-path menu; only the active shape layer's own path still gets a point entry
+/// ([`direct_shape_target`]). Borrow the path rather than cloning it for each row.
 fn direct_menu_selection(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<(PathRef, Option<usize>)> {
     if menu.tool != Tool::DirectSelection || app.ui.tool != Tool::DirectSelection || pen_pending(app) {
         return None;
@@ -1771,13 +1772,15 @@ fn run_point(app: &mut PhotocraftApp, menu: &CanvasToolMenu) -> Result<(), Strin
     use crate::dialogs::live_shape_prompt as question;
     let Some((command, params, _)) = &menu.point else { return Ok(()) };
     let adds = command == POINT_ADD;
-    if let Some(shape) = direct_shape_target(app, menu)
+    // The layer the entry was read from, whatever has become the target since the menu opened.
+    let shape = params.get("layer").and_then(Value::as_u64).filter(|_| menu.tool == Tool::DirectSelection).map(PathRef::Layer);
+    if let Some(shape) = shape
         && (if adds { question::ask_edit(app, shape, POINT_ADD, params) } else { question::ask(app, shape, params) })
     {
         return Ok(());
     }
-    match direct_point_target(app, menu) {
-        Some((target, _)) if adds => add_anchor(app, target, params.clone()),
+    match shape.or_else(|| direct_menu_selection(app, menu).map(|(target, _)| target)) {
+        Some(target) if adds => add_anchor(app, target, params.clone()),
         _ => app.run(command, params.clone()).map(|_| ()),
     }
 }

@@ -385,13 +385,20 @@ fn the_active_shape_offers_add_and_delete_after_the_live_shape_question() {
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     let id = app.run("shape.create", json!({"kind": "rect", "rect": [450, 100, 200, 150]})).unwrap()["layer"].as_u64().unwrap();
     app.ui.tool = Tool::DirectSelection;
-    let knots = |app: &PhotocraftApp| crate::direct_select::path_of(app, &crate::direct_select::PathRef::Layer(id)).unwrap().subpaths[0].knots.clone();
+    let shape = crate::direct_select::PathRef::Layer(id);
+    let knots = |app: &PhotocraftApp| crate::direct_select::path_of(app, &shape).unwrap().subpaths[0].knots.clone();
     let mut h = harness(app);
     let click_row = |h: &mut H, at: [f32; 2], row: &str| {
         let p = screen_of(h.state(), at);
         right_click(h, p, Modifiers::NONE);
         rows(h, row, true, false);
         menu_row(h, row).unwrap().click();
+        h.run_steps(2);
+    };
+    let answer_yes = |h: &mut H| {
+        let question = crate::dialogs::alerts::prompt_tagged::<LiveShapeAsk>(h.state()).expect("a live shape asks first");
+        let ctx = h.ctx.clone();
+        crate::dialogs::confirm(h.state_mut(), &ctx, question).unwrap();
         h.run_steps(2);
     };
 
@@ -404,21 +411,22 @@ fn the_active_shape_offers_add_and_delete_after_the_live_shape_question() {
 
     let before = steps(h.state());
     click_row(&mut h, [550.0, 100.0], "Add Anchor Point");
-    let question = crate::dialogs::alerts::prompt_tagged::<LiveShapeAsk>(h.state()).expect("a live shape asks first");
     assert_eq!((knots(h.state()).len(), steps(h.state())), (4, before), "nothing changes before the answer");
-    let ctx = h.ctx.clone();
-    crate::dialogs::confirm(h.state_mut(), &ctx, question).unwrap();
-    h.run_steps(2);
+    answer_yes(&mut h);
     let edited = knots(h.state());
     assert_eq!((edited.len(), steps(h.state())), (5, before + 1));
     let [[0, added]] = h.state().ui.direct_selection.anchors[..] else { panic!("the new anchor is selected") };
     let at = edited[added].anchor;
     assert!((at.x - 550.0).abs() < 3.0 && at.y == 100.0, "at the clicked point: {at:?}");
 
-    // A regular path now: a corner beside the selected anchor goes at once.
+    // Live again, with another corner of the shape selected.
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    super::select_right_clicked_anchor(h.state_mut(), shape, [0, 0]);
     click_row(&mut h, [650.0, 250.0], "Delete Anchor Point");
+    assert_eq!(knots(h.state()).len(), 4, "nothing changes before the answer");
+    answer_yes(&mut h);
     let left = knots(h.state());
-    assert_eq!((left.len(), steps(h.state())), (4, before + 2));
+    assert_eq!(left.len(), 3);
     assert!(!left.iter().any(|k| (k.anchor.x, k.anchor.y) == (650.0, 250.0)));
 }
 
