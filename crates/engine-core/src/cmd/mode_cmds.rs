@@ -124,8 +124,8 @@ pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
     rotate_arbitrary_with(s, &Value::Object(p), true, true)
 }
 
-/// [`rotate_arbitrary`]; `image_rotation` is true on the Image Rotation path and decides two
-/// things there: the angle rounds to hundredths of a degree and the selection is dropped, in the
+/// [`rotate_arbitrary`]; `image_rotation` is true on the Image Rotation path: there
+/// a right angle turns the pixels exactly, the angle rounds to hundredths of a degree and the selection is dropped, in the
 /// same history step, so one undo brings it back (#14507). The Crop tool's straighten turn and the
 /// Ruler's Straighten pass false: they warp the selection. Count points stay where they were on
 /// every path (#11762, #33353).
