@@ -1266,6 +1266,10 @@ pub struct Document {
     pub effects_hidden: bool,
     /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
     pub canvas_state: CanvasState,
+    /// The id a layer was first made under, for each id that Layer from Background or Background from Layer has since
+    /// put it under, so the layer's age can still be told (ids only grow). Part of the document because another
+    /// state of its history can hold a different layer under the same id. Not saved.
+    pub first_ids: std::collections::HashMap<LayerId, LayerId>,
 }
 
 /// Names the canvas changes a document has had since it was opened, 0 for none; the session that has it open keeps what
@@ -1360,6 +1364,7 @@ impl Document {
             from_artboard: Vec::new(),
             effects_hidden: false,
             canvas_state: CanvasState::default(),
+            first_ids: Default::default(),
         }
     }
 
