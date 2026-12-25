@@ -806,18 +806,20 @@ fn run_content_options(app: &mut PhotocraftApp, id: &str, params: Value) -> Engi
     app.run_typed(id, params)
 }
 
-/// What a save does first: a pending Free Transform is applied, and Save a Copy puts the path being drawn into the
-/// document (the other saves do so when they write). The display options go in here, before the engine's command writes
+/// What a save does first: a pending Free Transform is applied, and Save a Copy and Save Contents put the path being drawn
+/// into the document (the other saves do so when they write). The display options go in here, before the engine's command writes
 /// them and the drawing ends over it (#33131). `Some` ends the command with that result.
 fn before_save(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let done = crate::transform_tool::before_save(app, id, params);
-    if done.is_some() || id != "file.saveACopy" {
+    if done.is_some() || !matches!(id, "file.saveACopy" | photocraft_engine::actions_cmds::SAVE_CONTENTS) {
         return done;
     }
     if let Err(e) = crate::vector_ui::save_draft(app) {
         return Some(Err(e));
     }
-    app.own_mask_overlay();
+    if id == "file.saveACopy" {
+        app.own_mask_overlay();
+    }
     None
 }
 

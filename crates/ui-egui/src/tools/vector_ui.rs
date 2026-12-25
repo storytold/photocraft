@@ -64,7 +64,7 @@ pub(crate) use host::{VectorTools, replace_draft, replace_draft_as_moved};
 pub(crate) use path_ops::delete_key_deletes_work_path;
 #[cfg(test)]
 pub(crate) use pen::freeform_finish_owned;
-pub(crate) use pen::save_draft;
+pub(crate) use pen::{draft_adds_layer, save_draft};
 pub(crate) use pen_resume::keeping_draft;
 
 /// Copy only the selected arrow's live parameters into new-arrow defaults.

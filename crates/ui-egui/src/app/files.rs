@@ -299,16 +299,19 @@ impl PhotocraftApp {
         // Other files keep their format only when it can retain their layers. A plain raster
         // (including an unlocked transparent PNG) can keep its flat format; editable contents,
         // masks and layer appearance settings need a layered format even with just one layer.
-        let flat = plain_raster(&st.doc).is_some();
+        // A shape being drawn becomes a layer once the file is chosen (#33131).
+        let adds_layer = crate::vector_ui::draft_adds_layer(self);
+        let flat = !adds_layer && plain_raster(&st.doc).is_some();
         let source_name = st.path.as_deref().or(st.source_filename.as_deref());
         let ext = source_name.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
         // An OpenRaster file only when it holds the whole document (#3806): else PSD is offered.
-        let holds_ora = source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
+        let holds_ora = !adds_layer && source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
         // PSD, PSB and layered TIFF have no block for some layers: .pcraft is offered then.
         let holds_psd = photocraft_engine::file_cmds::holds(&st.doc, "psd");
         // A JPEG whose lone layer has transparency it can't keep is offered as a PNG, as
         // Photoshop's Save does once pixels are deleted (#2223).
-        let transparent_jpeg = ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
+        let transparent_jpeg = !adds_layer
+            && ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
             && plain_raster(&st.doc).is_some_and(|l| !crate::opaque_layer(&st.doc, l));
         let writable = ext.is_some_and(|e| {
             e == photocraft_format::EXTENSION
@@ -565,8 +568,11 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
-        // The file holds the path being drawn too, also where its own file is asked whether it can (#33131).
-        crate::vector_ui::save_draft(self)?;
+        // The file holds the path being drawn too, also where its own file is asked whether it can (#33131). An export
+        // is no save and leaves the drawing alone.
+        if id != crate::export_dialog::COMMAND {
+            crate::vector_ui::save_draft(self)?;
+        }
         if id == "file.save" {
             // The file the action is played on: one that holds the whole document, or a flat
             // file a recorded Save confirmed in the dialog while the document is still a plain

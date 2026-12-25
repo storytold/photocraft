@@ -119,7 +119,12 @@ pub(super) fn shown_paths(app: &PhotocraftApp, doc: &Document, mods: Mods) -> Ve
         // The draft stands for the subpath it carries on, as in `direct_select::edit_paths`: a Curvature Pen's next anchor
         // bends the curve again, and the subpath's old outline would show beside it (#33131).
         if let Some((target, index)) = crate::direct_select::drafted_subpath(app)
-            && let Some((_, path)) = out.iter_mut().find(|(r, _)| *r == target)
+            && let Some((_, path)) = {
+                // A shape layer's own path and its targeted mask have the same ref, the mask last.
+                let mut same = out.iter_mut().filter(|(r, _)| *r == target);
+                let mask = pen.owner.as_ref().is_some_and(|o| matches!(o.target, super::PenTarget::VectorMask(_)));
+                if mask { same.next_back() } else { same.next() }
+            }
             && let Some(sub) = path.subpaths.get_mut(index)
         {
             *sub = EditSubpath::default();

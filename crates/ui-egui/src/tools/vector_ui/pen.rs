@@ -534,6 +534,13 @@ pub(crate) fn save_draft(app: &mut PhotocraftApp) -> Result<(), String> {
     Ok(())
 }
 
+/// Will [`save_draft`] add a shape layer to the document?
+pub(crate) fn draft_adds_layer(app: &PhotocraftApp) -> bool {
+    app.ui.pen.as_ref().is_some_and(|p| {
+        p.resumes.is_none() && p.draft.knots.len() >= 2 && p.owner.as_ref().is_some_and(|o| o.valid(app) && matches!(o.target, super::PenTarget::Shape { .. }))
+    })
+}
+
 /// Where the commit that just ran put `pen`'s draft: the last subpath with its anchors in the path it went into.
 fn written_at(app: &PhotocraftApp, pen: &PenPath) -> Option<Resumed> {
     let st = app.session.active()?;

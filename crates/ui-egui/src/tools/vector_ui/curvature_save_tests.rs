@@ -159,3 +159,21 @@ fn a_shape_being_drawn_stays_one_layer_across_a_save() {
     let photocraft_doc::LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("no shape layer") };
     assert_eq!(shape.path.subpaths.iter().map(|s| (s.closed, s.knots.len())).collect::<Vec<_>>(), [(true, 3)]);
 }
+
+/// Saving the contents of a smart object, by Save or by Save Contents, holds the path and keeps it being drawn.
+#[test]
+fn saving_smart_object_contents_keeps_the_path_being_drawn() {
+    for id in ["file.save", photocraft_engine::actions_cmds::SAVE_CONTENTS] {
+        let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
+        menu(&mut app, "layer.smartObjects.convertToSmartObject", json!({}));
+        app.session.execute("layer.smartObjects.editContents", json!({})).unwrap();
+        app.sync_views();
+        three_anchors(&mut app);
+        assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3));
+        menu(&mut app, id, json!({}));
+        assert_eq!(counts(&work(&app)), [3], "{id}");
+        click(&mut app, 55.0, 15.0);
+        testing::key(&mut app, Key::Escape, Modifiers::NONE);
+        assert_eq!(counts(&work(&app)), [4], "{id}");
+    }
+}
