@@ -3,7 +3,9 @@
 //!
 //! The mode only shows: it stands on the Hand and Zoom tools, holds every command that edits back ([`blocks`]) and
 //! adds no history state. It ends by the menu entry, the options bar's button, Enter, Esc, another tool, another
-//! document or a press in the Layers panel, and gives the tool in use before it back unless another one was picked.
+//! document or a press in the Layers panel, and gives the tool in use before it back unless another one was picked. A
+//! save, a closed document or an opened one ends it first when Script Events has a script for that event, as the script
+//! runs past [`blocks`] ([`end_before_scripts`]).
 //!
 //! "Before" is [`DocState::before_image`](photocraft_engine::DocState::before_image), drawn by a second
 //! [`RasterDisplay`] over the canvas picture and clipped at the line. The display reads the canvas's own view, so
@@ -159,6 +161,8 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     if !available(app) {
         return Err("Compare with Original is not available for a document with artboards, while an edit is open or while a task runs on it".into());
     }
+    // The mode starts only when the opened image can be made: else the canvas would end it again at once.
+    app.session.before_image().map_err(|error| error.to_string())?;
     // A left-over of a mode another tool or document ended goes first.
     settle(app);
     let tool_before = crate::tool_memory::selected(app);
@@ -201,11 +205,25 @@ pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
 }
 
 /// Ends the mode before command `id` closes its document, which may ask to save first; it stays ended when the answer is
-/// Cancel. A Close the engine refuses for its `save` changes nothing.
+/// Cancel. A Close of another document ends it only when a Close Document script is bound, as that script runs on the
+/// shown document. A Close the engine refuses for its `save` or for a parameter it does not document changes nothing.
 pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) {
     let own = params.get("document").and_then(Value::as_u64).is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
     let runs = params.get("save").is_none_or(|save| save.is_null() || save == false || save == "discard" || save == "ask");
-    if id == "file.close" && own && runs {
+    if id == "file.close" && runs && photocraft_engine::check_command_parameter_keys(id, params).is_ok() {
+        if own {
+            end(app);
+        } else {
+            end_before_scripts(app, "closeDocument");
+        }
+    }
+}
+
+/// Ends the mode before the shell fires Script Events `event` (a save, an opened document, a closed one): the scripts
+/// bound to it run through the engine, past [`blocks`], and could edit the document the mode shows. Without a script
+/// bound to it the mode stays, so a save leaves the comparison alone.
+pub(crate) fn end_before_scripts(app: &mut PhotocraftApp, event: &str) {
+    if on(app) && photocraft_engine::automate_cmds::event_has_scripts(&app.session, event) {
         end(app);
     }
 }
@@ -229,9 +247,10 @@ fn menu_of(id: &str) -> Option<&'static str> {
 }
 
 /// Whether command `id` runs while the mode is on: what changes the view, saves or closes the document, picks a tool
-/// or only reads. Everything that edits waits, and so do the entries the reference application greys.
+/// or only reads. Everything that edits waits, and so do the entries the reference application greys. Save in an Edit
+/// Contents document is Save Contents, which writes into its parent document and leaves the compared one as it is.
 fn runs_while_on(id: &str) -> bool {
-    if id == COMMAND || crate::tool_shortcuts::tool(id).is_some() {
+    if id == COMMAND || id == photocraft_engine::actions_cmds::SAVE_CONTENTS || crate::tool_shortcuts::tool(id).is_some() {
         return true;
     }
     match menu_of(id) {

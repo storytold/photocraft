@@ -318,7 +318,15 @@ fn rasterize_fill(
     let inks = fmt.mode == ColorMode::Cmyk && !matches!(fill, Fill::Pattern { .. });
     // A band of the compositor's buffer with the samples of it; of inks also the surface they come in, and its conversion.
     let band_bytes = if inks { 20 + 2 * 20 + channels * 4 } else { 16 + channels * 4 };
-    crate::memory_gate::ensure("show the opened image", pixels.saturating_mul(channels * 4).saturating_add(band.saturating_mul(band_bytes)))?;
+    // The surface stores whole tiles, so a thin canvas takes far more than its pixels: count the tiles it touches.
+    let tile = i64::from(photocraft_geom::TILE_SIZE);
+    let touched = |from: i32, to: i32| (i64::from(to - 1).div_euclid(tile) - i64::from(from).div_euclid(tile) + 1) as u64;
+    let stored = touched(canvas.x0, canvas.x1)
+        .saturating_mul(touched(canvas.y0, canvas.y1))
+        .saturating_mul((tile * tile) as u64)
+        .saturating_mul(fmt.bytes_per_pixel() as u64);
+    let need = stored.saturating_add(pixels.saturating_mul(channels * 4)).saturating_add(band.saturating_mul(band_bytes));
+    crate::memory_gate::ensure("show the opened image", need)?;
     let mut px = Surface::new(fmt);
     let mut values: Vec<f32> = Vec::new();
     if inks {

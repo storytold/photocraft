@@ -864,7 +864,11 @@ impl PhotocraftApp {
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
-                // "Save Document" script events and File › Generate › Image Assets.
+                // "Save Document" script events and File › Generate › Image Assets. Their scripts may edit the document, so
+                // a comparison with the opened image of it ends first.
+                if hooks {
+                    crate::canvas::compare_split::end_before_scripts(app, "saveDocument");
+                }
                 if hooks && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, doc) {
                     let files = r["files"].as_array().map_or(0, Vec::len);
                     asset_ok = files;
