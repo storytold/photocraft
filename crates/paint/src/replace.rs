@@ -39,7 +39,7 @@ pub enum Limits {
     /// Matching pixels anywhere under the brush.
     Discontiguous,
     /// Matching pixels connected to the brush centre, each replaced at most as strongly as the
-    /// weakest pixel on the best way to it.
+    /// weakest pixel on the best way to it. The pixel under the brush centre limits nothing.
     #[default]
     Contiguous,
     /// Contiguous, and stop at edges (no soft tolerance falloff).
@@ -175,7 +175,8 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         ToleranceControl::Off | ToleranceControl::StylusWheel => full_tol,
     };
     let match_w = move |d: f32, tol: f32| -> f32 {
-        if d > tol {
+        // A pixel without a colour (NaN in a 32-bit document) matches nothing.
+        if d.is_nan() || d > tol {
             0.0
         } else if soft && tol > 0.0 {
             // Soft across the whole tolerance, as the reference measures (#11916): each dab
@@ -437,23 +438,25 @@ mod tests {
     fn contiguous_replaces_behind_a_partly_matching_line_only_as_strongly_as_the_line() {
         let fmt = PixelFormat::RGBA8;
         let rgb = |r: f32| photocraft_raster::from_rgba(&fmt, [r / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0]);
-        // (red of the line, limits, blue on the line, blue behind it).
-        for (line, limits, on_line, behind) in [
-            (160.0, Limits::Contiguous, 82.0, 82.0),
-            (190.0, Limits::Contiguous, 175.0, 175.0),
-            (200.0, Limits::Contiguous, 206.0, 206.0),
-            (210.0, Limits::Contiguous, 236.0, 236.0),
-            (190.0, Limits::Discontiguous, 175.0, 255.0),
+        // (red of the line, y where it ends, limits, blue on the line, blue behind it). The line
+        // that ends under the tip leaves a way around it, so it limits nothing.
+        for (line, end, limits, on_line, behind) in [
+            (160.0, 40, Limits::Contiguous, 82.0, 82.0),
+            (190.0, 40, Limits::Contiguous, 175.0, 175.0),
+            (200.0, 40, Limits::Contiguous, 206.0, 206.0),
+            (210.0, 40, Limits::Contiguous, 236.0, 236.0),
+            (190.0, 25, Limits::Contiguous, 175.0, 255.0),
+            (190.0, 40, Limits::Discontiguous, 175.0, 255.0),
         ] {
             let mut s = Surface::new(fmt);
             s.fill_rect(Rect::new(0, 0, 60, 40), &rgb(220.0));
-            s.fill_rect(Rect::new(28, 0, 32, 40), &rgb(line));
+            s.fill_rect(Rect::new(28, 0, 32, end), &rgb(line));
             let st = Stroke { points: vec![StrokePoint::new(20.0, 20.0, 1.0)], ..stroke() };
             let rs = ReplaceSettings { limits, color: [0.0, 0.0, 1.0, 1.0], ..Default::default() };
             apply_color_replacement(&mut s, &st, &rs, None, false).unwrap();
             for (x, want) in [(12, 255.0), (20, 255.0), (30, on_line), (33, behind)] {
                 let blue = s.rgba(x, 20)[2] * 255.0;
-                assert!((blue - want).abs() <= 6.0, "line {line}, {limits:?}, x {x}: blue {blue}, measured {want}");
+                assert!((blue - want).abs() <= 6.0, "line {line} to y {end}, {limits:?}, x {x}: blue {blue}, measured {want}");
             }
         }
     }
