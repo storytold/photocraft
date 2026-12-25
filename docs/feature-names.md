@@ -81,3 +81,11 @@ Check of 2026-12-22 (standards/naming.md rule 4): the names list marks "AI Fill"
 2026-11-16 (the owner's trademark list and a US register search). The WIPO Global Brand Database
 search the list still asks for was not run: its result page could not be read without a browser. This
 is a naming record, not a legal determination.
+
+## Wearing brush tips (brush.sharpenTip)
+
+Brush tips that wear down while they paint are named **Wearing Point**, Flat, Round, Square and Triangle, and the
+button that makes them new again is **Sharpen** (#28360). The words describe what the tip does. Code and commands
+call the tip `erodible`, after the key in the `.abr` format.
+
+The registers were not searched. This is a naming record, not a legal determination.

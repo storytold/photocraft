@@ -504,6 +504,8 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
 
     app.trail = None;
     crate::selection_brush_preview::clear(app);
+    // A point tip prints a mouse's stroke like the lightest pen's (#28360).
+    app.stylus.no_pen = app.session.tools.brush.tip.erodible().is_some() && crate::eraser_ui::mouse_stroke(&app.stylus, stroke.pen);
     app.stylus.begin_stroke();
     if from.is_some() {
         app.stylus.record_point();

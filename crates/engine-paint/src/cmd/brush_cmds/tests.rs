@@ -2277,3 +2277,47 @@ fn other_tips_keep_the_stored_transfer_check_with_pressure_for_opacity() {
     let painted = click_alphas(&mut s, "paint.stroke", &json!({"brush": {"aliased": true, "hardness": 1.0}}));
     assert!(alpha_spread(&painted) < 1e-4, "an aliased Brush preset: every click paints alike: {painted:?}");
 }
+
+/// #28360: the wear of an erodible tip belongs to the tool, not to the document.
+#[test]
+fn an_erodible_tip_wears_until_it_is_sharpened_or_picked_again() {
+    let mut s = session(400, 60);
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000}})).unwrap();
+    s.execute("tools.setBrush", json!({"preset": "Wearing Pencil"})).unwrap();
+    assert_eq!(s.tools.brush.size, photocraft_paint::MAX_ERODIBLE_SIZE, "the tool's size, up to what the tip can have");
+    let wear = |s: &Session| s.tools.brush.tip.erodible().unwrap().wear;
+    let fresh = json!({"size": 60, "texture": {"enabled": false}, "tip": {"erodible": {"shape": "point", "softness": 1.0}}});
+    s.execute("tools.setBrush", json!({"brush": fresh})).unwrap();
+    let stroke = |s: &mut Session| {
+        s.execute("paint.stroke", json!({"points": [[20, 30], [380, 30]]})).unwrap();
+        let painted = surface(s);
+        let worn = wear(s);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(wear(s), worn, "Undo takes the stroke back, not the wear");
+        painted
+    };
+    let area = Rect::new(0, 0, 400, 60);
+    let first = stroke(&mut s);
+    assert!(wear(&s) > 0.0);
+    assert!(!same_pixels(&first, &stroke(&mut s), area), "a worn tip paints wider");
+    let states = s.active().unwrap().history.entries().len();
+    s.execute("brush.sharpenTip", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().history.entries().len(), states, "sharpening is no history state");
+    assert!(same_pixels(&first, &stroke(&mut s), area), "a sharpened tip paints like a new one");
+    // The History Brush sends the tool's own tip along; another tip and a tool without a tip leave it as it is.
+    let worn = wear(&s);
+    let points = json!([[20, 30], [380, 30]]);
+    s.execute("paint.redEye", json!({"points": points})).unwrap();
+    s.execute("paint.stroke", json!({"points": points, "brush": {"tip": {"erodible": {"shape": "round"}}}})).unwrap();
+    assert_eq!(wear(&s), worn);
+    let own = json!({"tip": &*s.tools.brush.tip});
+    s.execute("paint.historyBrush", json!({"points": points, "brush": own})).unwrap();
+    assert!(wear(&s) > worn);
+    s.execute("brush.presets.save", json!({"name": "Worn"})).unwrap();
+    s.execute("tools.setBrush", json!({"preset": "Worn"})).unwrap();
+    assert_eq!(wear(&s), 0.0, "picking a tip brings a new one, however worn it was saved");
+    s.execute("tools.setBrush", json!({"size": 0.5})).unwrap();
+    assert_eq!(s.tools.brush.size, 1.0);
+    s.execute("tools.setBrush", json!({"preset": "Hard Round"})).unwrap();
+    assert!(s.execute("brush.sharpenTip", json!({})).is_err());
+}

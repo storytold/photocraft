@@ -317,6 +317,9 @@ fn a_tip_that_is_not_loaded_is_refused() {
     let b = BrushSettings { tip: TipShape::Stored(stored).into(), ..Default::default() };
     let e = AbrWriter::default().add(&preset("Big", b), Vec::new()).unwrap_err();
     assert!(e.contains("\"Big\"") && e.contains("loaded"), "{e}");
+    let b = BrushSettings { tip: TipShape::Erodible(Default::default()).into(), ..Default::default() };
+    let e = AbrWriter::default().add(&preset("Worn", b), Vec::new()).unwrap_err();
+    assert!(e.contains("\"Worn\"") && e.contains("erodible"), "{e}");
 }
 
 /// A tip without a name comes back without one, not with a name the export made up.

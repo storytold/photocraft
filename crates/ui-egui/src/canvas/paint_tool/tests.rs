@@ -99,6 +99,22 @@ fn smoothing_preview_redraws_the_tail_each_step() {
     assert!((0..120).all(|y| (0..200).all(|x| a.rgba(x, y) == b.rgba(x, y))), "no stale tails in the preview");
 }
 
+/// #28360: the canvas gives a mouse a full-pressure reading, but a point tip is not pressed down by a mouse.
+#[test]
+fn a_mouse_paints_a_thin_line_with_a_point_tip() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 120, "height": 60, "background": "transparent"})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 60, "spacing": 0.02, "tip": {"erodible": {"shape": "point", "softness": 0.0}}}})).unwrap();
+    app.ui.tool = Tool::Brush;
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 30.0, pressure: 1.0 }, M);
+    tool_event(&mut app, ToolEvent::Move { x: 100.0, y: 30.0, pressure: 1.0 }, M);
+    tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 30.0 }, M);
+    let drawn = app.session.documents()[0].doc.layers[0].surface().unwrap().clone();
+    // At the press: the tool's Smoothing leaves a quick stroke short of its end.
+    let [middle, side] = [30, 33].map(|y| drawn.rgba(20, y)[3]);
+    assert!(middle > 0.9 && side < 0.1, "{middle} {side}");
+}
+
 #[test]
 fn retouch_drags_show_the_footprint_without_wedges() {
     // The retouching tools' trail is a mask of the footprint, with nothing outside it, however

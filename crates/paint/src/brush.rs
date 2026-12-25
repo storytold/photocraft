@@ -12,6 +12,7 @@ use photocraft_color::BlendMode;
 use serde::{Deserialize, Serialize};
 
 use crate::curve::ResponseCurve;
+use crate::erodible_tip::{ErodibleShape, ErodibleTip, MAX_ERODIBLE_SIZE};
 use crate::mixer::MixerSettings;
 use crate::tile::{GrayTile, StoredTile};
 
@@ -91,6 +92,8 @@ pub enum TipShape {
     Sampled(GrayTile),
     /// A sampled tip its owner (the preset store) keeps outside the settings and loads on demand.
     Stored(StoredTile),
+    /// A tip that wears down while it paints.
+    Erodible(ErodibleTip),
 }
 
 #[derive(Serialize)]
@@ -99,6 +102,7 @@ enum TipShapeOut<'a> {
     Round,
     Sampled(&'a GrayTile),
     Stored(&'a StoredTile),
+    Erodible(&'a ErodibleTip),
 }
 
 impl Serialize for TipShape {
@@ -110,6 +114,7 @@ impl Serialize for TipShape {
                 Some(g) => TipShapeOut::Sampled(g),
                 None => TipShapeOut::Stored(r),
             },
+            TipShape::Erodible(e) => TipShapeOut::Erodible(e),
         }
         .serialize(s)
     }
@@ -117,25 +122,33 @@ impl Serialize for TipShape {
 
 impl TipShape {
     /// The bitmap a sampled tip paints with (a stored tip's full bitmap, or its preview while it
-    /// isn't loaded); `None` for a computed tip.
+    /// isn't loaded) or the outline of an erodible tip with corners; `None` for a computed tip.
     pub fn bitmap(&self) -> Option<&GrayTile> {
         match self {
             TipShape::Round => None,
             TipShape::Sampled(g) => Some(g),
             TipShape::Stored(r) => Some(r.bitmap()),
+            TipShape::Erodible(e) => e.bitmap(),
+        }
+    }
+    /// The erodible tip, if it is one.
+    pub fn erodible(&self) -> Option<&ErodibleTip> {
+        match self {
+            TipShape::Erodible(e) => Some(e),
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Stored(_) => None,
         }
     }
     /// Whether the tip paints with its full bitmap: false only for a stored tip whose bitmap isn't loaded.
     pub fn is_loaded(&self) -> bool {
         match self {
             TipShape::Stored(r) => r.is_loaded(),
-            TipShape::Round | TipShape::Sampled(_) => true,
+            TipShape::Round | TipShape::Sampled(_) | TipShape::Erodible(_) => true,
         }
     }
     /// The tip's real pixel size (a stored tip's, not its preview's); `None` for a computed tip.
     pub fn bitmap_size(&self) -> Option<(u32, u32)> {
         match self {
-            TipShape::Round => None,
+            TipShape::Round | TipShape::Erodible(_) => None,
             TipShape::Sampled(g) => Some((g.width, g.height)),
             TipShape::Stored(r) => Some((r.width, r.height)),
         }
@@ -793,15 +806,32 @@ impl BrushSettings {
                 (false, true) => "Soft Elliptical",
             },
             TipShape::Sampled(_) | TipShape::Stored(_) => self.tip_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Sampled Brush"),
+            TipShape::Erodible(e) => match e.shape {
+                ErodibleShape::Point => "Wearing Point",
+                ErodibleShape::Flat => "Wearing Flat",
+                ErodibleShape::Round => "Wearing Round",
+                ErodibleShape::Square => "Wearing Square",
+                ErodibleShape::Triangle => "Wearing Triangle",
+            },
         }
     }
 
     /// Forget the tip's name once a patch gave the brush another tip without one (`replaced`). A
     /// computed tip never keeps a name: it goes by its settings.
     pub fn drop_stale_tip_name(&mut self, replaced: bool) {
-        if replaced || matches!(*self.tip, TipShape::Round) {
+        if replaced || matches!(*self.tip, TipShape::Round | TipShape::Erodible(_)) {
             self.tip_name = None;
         }
+    }
+
+    /// The largest size the brush's tip can have.
+    pub fn max_size(&self) -> f32 {
+        if self.tip.erodible().is_some() { MAX_ERODIBLE_SIZE } else { MAX_BRUSH_SIZE }
+    }
+
+    /// `size` within what the brush's tip can have: an erodible tip is at least 1 px across.
+    pub fn fit_size(&self, size: f32) -> f32 {
+        if self.tip.erodible().is_some() { size.clamp(1.0, MAX_ERODIBLE_SIZE) } else { size.min(MAX_BRUSH_SIZE) }
     }
 
     /// Resize the primary tip and keep an enabled Dual Brush tip at the same relative size.
@@ -836,7 +866,11 @@ impl BrushSettings {
         // NaN scatters nothing (as before: it never passed the `> 0` check); infinity is the maximum.
         let safe_scatter = |amount: f32| if amount.is_nan() { 0.0 } else { amount.clamp(0.0, MAX_SCATTER) };
         let mut brush = self.clone();
-        brush.size = safe_size(brush.size);
+        brush.size = safe_size(brush.size).min(self.max_size());
+        if brush.tip.erodible().is_some() {
+            // These tips have no Hardness: their print has a hard edge.
+            brush.hardness = 1.0;
+        }
         brush.dual_brush.size = safe_size(brush.dual_brush.size);
         brush.scattering.scatter.jitter = safe_scatter(brush.scattering.scatter.jitter);
         brush.dual_brush.scatter = safe_scatter(brush.dual_brush.scatter);
@@ -989,8 +1023,13 @@ impl BrushPreset {
     /// capture left as they were.
     pub fn picked_over(&self, current: &BrushSettings) -> BrushSettings {
         let mut b = self.brush.clone();
-        if !self.captures.size {
-            b.resize_with_dual_brush(current.size);
+        // An erodible tip takes the tool's size too, up to its own maximum (#28360).
+        if !self.captures.size || b.tip.erodible().is_some() {
+            b.resize_with_dual_brush(b.fit_size(current.size));
+        }
+        // Picking a tip brings a new one, however worn it was saved.
+        if let Some(tip) = b.tip.erodible().map(|t| t.sharpened()) {
+            b.tip = TipShape::Erodible(tip).into();
         }
         // Copy the locked Dual Brush after scaling the preset's own tip.
         let mut b = b.picked_over(current);

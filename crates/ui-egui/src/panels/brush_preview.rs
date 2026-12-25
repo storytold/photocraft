@@ -35,6 +35,8 @@ fn tip_shape_sig(h: &mut DefaultHasher, t: &TipShape) {
         TipShape::Round => 0u8.hash(h),
         TipShape::Sampled(g) => tile_sig(h, g),
         TipShape::Stored(r) => stored_sig(h, r),
+        // The pictures of a brush show a new tip, so its wear does not count.
+        TipShape::Erodible(e) => (1u8, e.shape, e.softness.to_bits()).hash(h),
     }
 }
 
@@ -112,6 +114,9 @@ pub fn preview_pixels(b: &BrushSettings, w: u32, h: u32, color: [f32; 4]) -> Vec
     use photocraft_color::{ColorMode, PixelFormat, SampleType};
     let shape = PreviewStroke::new(w, h);
     let mut brush = b.clone();
+    if let Some(tip) = b.tip.erodible() {
+        brush.tip = TipShape::Erodible(tip.sharpened()).into();
+    }
     let k = shape.fit(f64::from(brush.size)) as f32;
     brush.size = (brush.size * k).max(1.0);
     brush.dual_brush.size = (brush.dual_brush.size * k).max(1.0);
@@ -176,6 +181,8 @@ pub fn tip_alpha(tip: &TipShape, hardness: f32, angle: f32, roundness: f32, flip
     let (sin, cos) = angle.to_radians().sin_cos();
     let round = roundness.clamp(0.01, 1.0);
     // A stored tip draws from its saved preview unless loaded (#1843).
+    // An erodible tip shows its solid seen from above, which has a hard edge.
+    let hardness = if tip.erodible().is_some() { 1.0 } else { hardness };
     let sampled = tip.bitmap().map(|g| shrink(g, n * 2));
     let mut out = vec![0.0f32; (n * n) as usize];
     // 2×2 supersampling keeps small thumbnails smooth.

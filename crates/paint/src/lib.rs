@@ -22,6 +22,7 @@ pub mod bg_erase;
 pub mod brush;
 pub mod curve;
 pub mod dynamics;
+pub mod erodible_tip;
 mod mip_cache;
 pub mod mixer;
 pub mod outline;
@@ -41,6 +42,7 @@ pub use brush::{
     Scattering, SectionLocks, ShapeDynamics, Smoothing, TargetColor, Texture, TipShape, Transfer,
 };
 pub use curve::ResponseCurve;
+pub use erodible_tip::{ErodibleShape, ErodibleTip, MAX_ERODIBLE_SIZE};
 pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
 pub use mixer::MixerSettings;
 pub use render::{
@@ -254,6 +256,17 @@ impl Dab {
 /// All primary dabs of a stroke (smoothing, pose, spacing, build-up and dynamics applied).
 pub fn dabs(stroke: &Stroke) -> Vec<Dab> {
     dabs_with(stroke, dynamics::DabGenerator::new(&stroke.brush, 1.0))
+}
+
+/// The erodible tip of the stroke's brush as worn after the stroke, `None` for another tip. The tip wears by the way
+/// the brush went, which Smoothing makes another one than the pointer's.
+pub fn worn_tip(stroke: &Stroke, zoom: f32) -> Option<ErodibleTip> {
+    stroke.brush.tip.erodible()?;
+    let mut g = dynamics::DabGenerator::new(&stroke.brush, zoom);
+    let (mut out, mut dual) = (Vec::new(), Vec::new());
+    g.push(&stroke.points, &mut out, &mut dual);
+    g.finish(&mut out, &mut dual);
+    g.worn_tip()
 }
 
 fn dabs_with(stroke: &Stroke, mut g: dynamics::DabGenerator) -> Vec<Dab> {
@@ -565,6 +578,8 @@ mod mixer_wet_mix_tests;
 #[cfg(test)]
 mod smoothing_catch_up_default_tests;
 
+#[cfg(test)]
+mod brush_erodible_tip_tests;
 #[cfg(test)]
 mod brush_texture_hard_mix_tests;
 
