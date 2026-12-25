@@ -11,7 +11,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::delete_anchor_menu_tests::{assert_top_entry, right_clicked, saved, setup, steps};
-use super::tests::{harness, menu_row, right_click, screen_of};
+use super::tests::{confirm_hosted, harness, menu_row, right_click, screen_of};
 use super::{PEN_MENU, rows};
 use crate::PhotocraftApp;
 use crate::canvas::testing;
@@ -124,6 +124,29 @@ fn with_anchors_of_one_subpath_selected_the_rows_name_the_subpath() {
 fn with_anchors_of_two_subpaths_selected_the_rows_name_the_subpaths() {
     let h = right_click_at(with_selected(&[[100.0, 300.0], [400.0, 300.0]]), [300.0, 400.0]);
     assert_rows(&h, ["Fill Subpaths…", "Stroke Subpaths…", "Free Transform Points"]);
+}
+
+/// #33081: with a corner of the square selected, Fill Subpath… and Stroke Subpath… paint the square and leave the
+/// path's line and curve alone.
+#[test]
+fn fill_and_stroke_subpath_act_on_the_selected_subpath_only() {
+    // The row, a point of the square it paints, and the points of the line and the curve the whole path would paint.
+    let cases = [("Fill Subpath…", (200, 400), [(465, 435), (630, 465)]), ("Stroke Subpath…", (100, 400), [(550, 300), (401, 450)])];
+    for (row, painted, untouched) in cases {
+        let mut app = with_selected(&[[300.0, 300.0]]);
+        app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+        let mut h = right_click_at(app, [300.0, 300.0]);
+        menu_row(&h, row).unwrap().click();
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        confirm_hosted(h.state_mut(), &ctx);
+        let st = h.state().session.active().unwrap();
+        let paint = st.doc.layers.iter().find(|l| l.name == "Paint").unwrap().surface().unwrap();
+        assert!(paint.rgba(painted.0, painted.1)[3] > 0.5, "{row}: the square is painted");
+        for (x, y) in untouched {
+            assert_eq!(paint.rgba(x, y)[3], 0.0, "{row}: ({x},{y}) is on another subpath");
+        }
+    }
 }
 
 /// The anchor a right-click selects counts too: the menu on (100,300) reads Subpath…
