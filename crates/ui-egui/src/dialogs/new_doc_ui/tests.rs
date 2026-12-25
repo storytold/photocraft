@@ -224,14 +224,14 @@ fn create_gives_the_new_document_the_picked_pixel_aspect() {
     assert_eq!(h.state().ui.view.pixel_aspect, SQUARE_PIXELS);
 }
 
-/// #14040: on the installed dialog, the Art & Illustration grids keep their pixels and take the Print Resolution
-/// preference, while a print card there keeps its inches at that resolution.
+/// #14040, #26008: on the installed dialog, the Art & Illustration grids and print cards create their listed pixels at
+/// their own resolution, whatever the Print Resolution preference is.
 #[test]
-fn a_pixel_grid_creates_its_pixels_at_the_print_resolution() {
+fn a_pixel_grid_creates_its_pixels_at_its_own_resolution() {
     let mut app = app();
     app.session.edit_prefs(|prefs| prefs.units_and_rulers.print_resolution = 200.0);
     let mut h = harness(app);
-    for (card, size) in [("1000 pixel grid", (1000, 1000)), ("Postcard", (800, 1200))] {
+    for (card, size) in [("1000 pixel grid", (1000, 1000)), ("Postcard", (1200, 1800))] {
         let id = open(&mut h);
         h.get_by_label("Art & Illustration").click();
         h.run_steps(3);
@@ -239,7 +239,7 @@ fn a_pixel_grid_creates_its_pixels_at_the_print_resolution() {
         h.run_steps(3);
         assert!(press_create(&mut h, id), "{card}: Create is enabled");
         let doc = &h.state().session.active().expect("a document was created").doc;
-        assert_eq!(((doc.size.width, doc.size.height), doc.resolution_dpi), (size, 200.0), "{card}");
+        assert_eq!(((doc.size.width, doc.size.height), doc.resolution_dpi), (size, 300.0), "{card}");
     }
 }
 
