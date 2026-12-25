@@ -60,15 +60,18 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     assert!(h.state().session.tools.presets.iter().any(|p| p.name == "Chalk"), "the preset it came from is still there");
     assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 40 1"));
 
-    // Again: still the Chalk tip at its size, with the next free number (#20457); and a name in use greys OK out.
+    // Again: still the Chalk tip at its size, with the next free number (#20457); and a name in use adds a second preset (#28233).
     let id = open(h.state_mut(), None);
     h.run_steps(3);
     assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 2"), "the tip of the current brush, Chalk 40 1, and the next number");
     set(h.state_mut(), id, "name", json!("chalk")).unwrap();
     h.run_steps(2);
-    let before = h.state().session.tools.presets.len();
-    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "Chalk exists, so OK is greyed and automation can't overwrite it");
-    assert_eq!(h.state().session.tools.presets.len(), before);
+    let before = h.state().session.tools.presets.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    let tools = &h.state().session.tools;
+    assert_eq!(&tools.presets[..before.len()], before.as_slice(), "the Chalk that was there is unchanged");
+    assert_eq!(tools.current_preset_index(), Some(before.len()), "the added one is selected");
 }
 
 #[test]
@@ -147,22 +150,19 @@ fn rejected_confirm_keeps_the_draft() {
     assert!(params::captured(h.state(), KEY)["brush"].is_object(), "the supplied brush is kept");
 }
 
-/// A confirm refused because the name was taken in the meantime keeps the form; after the name is corrected the
-/// next OK saves exactly one preset and closes the dialog.
+/// A confirm refused for a missing name keeps the form; after the name is corrected the next OK saves
+/// exactly one preset and closes the dialog.
 #[test]
 fn corrected_retry_saves_one_preset_and_closes() {
     let mut h = harness();
     let ctx = h.ctx.clone();
     let id = open(h.state_mut(), None);
     h.run_steps(3);
-    set(h.state_mut(), id, "name", json!("Mine")).unwrap();
+    set(h.state_mut(), id, "name", json!(" ")).unwrap();
     set(h.state_mut(), id, "captureSize", json!(true)).unwrap();
     h.run_steps(2);
-    // The name is taken by another route while the dialog is open.
-    h.state_mut().run("brush.presets.save", json!({"name": "mine"})).unwrap();
-    h.run_steps(2);
     let before = h.state().session.tools.presets.len();
-    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "the name is taken now");
+    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "a name is needed");
     h.run_steps(3);
     assert_eq!(dialog(h.state()), Some(id), "the form stays open");
     assert_eq!(h.state().session.tools.presets.len(), before, "nothing was saved");
