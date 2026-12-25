@@ -442,7 +442,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
 
 /// Each of the dialog's four operations is the History step Selection Change (#12917, #29288). Only a
 /// step this run added is renamed: `revision` is from before it.
-fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
+pub(crate) fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
     if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Selection Change");
     }
