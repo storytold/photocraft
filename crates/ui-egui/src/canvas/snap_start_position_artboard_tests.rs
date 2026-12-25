@@ -136,7 +136,8 @@ fn another_zoom_a_mask_or_a_second_board_draws_none() {
         assert_eq!(two.session.active().unwrap().selected_layers().len(), 2, "both boards are selected");
         for (case, mut app) in [("zoom", zoomed), ("mask", masked), ("two boards", two)] {
             let lines = drag_only(&mut app, [0, 37]);
-            assert_eq!(app.session.active().unwrap().doc.layer(first).unwrap().artboard().unwrap().rect.y0, START[1] + 37, "{case} moves");
+            let moved = app.session.active().unwrap().doc.artboards().iter().any(|(_, _, b)| [b.rect.x0, b.rect.y0] == [START[0], START[1] + 37]);
+            assert!(moved, "{case}, snap {snap}: the board moves");
             for x in [START[0], (START[0] + START[2]) / 2, START[2]] {
                 assert_eq!(span(&lines, Axis::Y, x), None, "{case}, snap {snap}: {lines:?}");
             }
