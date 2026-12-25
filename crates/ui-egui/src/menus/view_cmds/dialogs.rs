@@ -19,6 +19,7 @@ use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::value_drag::SliderScale;
+use photocraft_engine::EngineError;
 use photocraft_engine::actions_cmds::ActionsExt;
 
 #[path = "artboard_export_options.rs"]
@@ -72,6 +73,13 @@ pub(crate) fn is_form(key: &str) -> bool {
 /// The reply of a command that opened a dialog.
 fn opened(id: DialogId) -> Value {
     json!({"dialog": id.value().to_string()})
+}
+
+/// Refuses a chosen `path` that can't be opened as a file. The command would first end an empty Type Mask, wait on
+/// a named pipe and import a folder as an image sequence.
+fn check_footage_file(path: &str) -> Result<(), EngineError> {
+    let opened = photocraft_format::read::open_regular_file(std::path::Path::new(path));
+    opened.map(drop).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
 /// After a footage command: its warnings and the Timeline panel, when it worked.
@@ -2786,11 +2794,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e)),
             };
             let cmd = id.to_string();
-            // The engine reads the file, so every read error comes back from the command.
             Some(app.pick_file_filtered_with_path(&[], move |app, file| {
                 let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
                 app.with_document(doc, |app| {
-                    let r = app.run_typed(&cmd, json!({"path": path}));
+                    let r = check_footage_file(&path).and_then(|()| app.run_typed(&cmd, json!({"path": path})));
                     footage_imported(app, &path, r.as_ref().ok());
                     r.map_err(|e| app.footage_read_failed(&path, &e))
                 })

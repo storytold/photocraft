@@ -5,9 +5,12 @@ use std::sync::Arc;
 
 use craft::host::{Picked, ScriptedFiles};
 use egui_kittest::kittest::Queryable;
+use photocraft_doc::{LayerContent, LayerId};
 use photocraft_engine::{EngineError, Session};
 use serde_json::json;
 
+use crate::canvas::testing::{self, ToolEvent, tool_event};
+use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
 const COMMAND: &str = "layer.videoLayers.newVideoLayerFromFile";
@@ -99,6 +102,68 @@ fn other_read_errors_keep_their_reason_without_the_path() {
         assert!(!reason.is_empty() && !reason.contains(name) && !reason.contains('`'), "{reason}");
         assert_eq!(state(&app), before);
     }
+}
+
+/// Opens a Type Mask edit and deletes its placeholder.
+fn open_empty_type_mask(app: &mut PhotocraftApp) {
+    app.sync_views();
+    app.ui.tool = Tool::HorizontalTypeMask;
+    tool_event(app, ToolEvent::Down { x: 2.0, y: 4.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(app, ToolEvent::Up { x: 2.0, y: 4.0 }, egui::Modifiers::NONE);
+    testing::frame(app);
+    if mask_text(app).is_some_and(|text| !text.is_empty()) {
+        testing::key(app, egui::Key::Backspace, egui::Modifiers::NONE);
+    }
+    assert_eq!(mask_text(app).as_deref(), Some(""));
+}
+
+/// The text of the open Type Mask edit.
+fn mask_text(app: &PhotocraftApp) -> Option<String> {
+    let edit = app.ui.text_edit.as_ref().filter(|edit| edit.mask)?;
+    let LayerContent::Text(text) = &app.session.active()?.doc.layer(LayerId(edit.layer))?.content else { return None };
+    Some(text.text.clone())
+}
+
+/// Picks `path` while an empty Type Mask is open: one alert, and the mask, layers and history stay.
+fn refused_with_the_mask_open(path: &Path) {
+    let mut app = app_picking(vec![picked(path)]);
+    open_empty_type_mask(&mut app);
+    let before = state(&app);
+    pick(&mut app, COMMAND);
+    let name = path.file_name().unwrap().to_string_lossy();
+    let shown = alerts(&app);
+    assert!(matches!(shown.as_slice(), [message] if message.starts_with(&format!("PhotoCraft cannot read \"{name}\" as footage: "))), "{shown:?}");
+    assert_eq!(mask_text(&app).as_deref(), Some(""), "{name}: the mask stays open");
+    assert_eq!(state(&app), before, "{name}");
+}
+
+#[test]
+fn a_missing_file_leaves_an_empty_type_mask_open() {
+    let dir = tempfile::tempdir().unwrap();
+    refused_with_the_mask_open(&dir.path().join("gone.png"));
+}
+
+/// The command itself still takes a folder, as an image sequence.
+#[test]
+fn a_folder_is_refused_though_it_holds_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("frames");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("frame.png"), png()).unwrap();
+    refused_with_the_mask_open(&folder);
+    let mut app = app_picking(vec![]);
+    let ctx = app.ctx().clone();
+    super::invoke(&mut app, &ctx, COMMAND, json!({"path": folder.to_string_lossy()})).unwrap();
+}
+
+/// Opening a pipe that nothing writes to would never return.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_without_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pipe.png");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success(), "mkfifo");
+    refused_with_the_mask_open(&pipe);
 }
 
 #[test]
