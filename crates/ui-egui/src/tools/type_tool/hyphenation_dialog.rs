@@ -4,7 +4,8 @@
 //! selected type layers, in one history state; without a type layer to the Type tool's own options, which new text
 //! takes.
 //!
-//! A value the paragraphs do not share shows as mixed, and OK leaves it alone unless it was changed. Preview works
+//! A value the paragraphs do not share shows as mixed, and OK leaves it alone unless it was changed; so does a value
+//! the field shows differently from how it is stored (no limit of hyphens in a row shows as 2). Preview works
 //! while text is edited: the canvas shows the paragraphs with the dialog's values and the document stays as it is until
 //! OK. With only layers selected it is greyed, as in the reference application.
 
@@ -103,9 +104,14 @@ impl Limit {
         shown.round().clamp(self.range[0], self.range[1])
     }
 
-    /// The number the field shows for the value of `p`. A paragraph without a hyphen limit shows the smallest one.
+    /// The number the field shows for the stored value `value`. No hyphen limit shows the smallest one.
+    fn shown_of(&self, value: f64) -> f64 {
+        self.whole((value - self.more) / self.scale)
+    }
+
+    /// The number the field shows for the value of `p`.
     fn shown(&self, p: &ParagraphStyle) -> f64 {
-        self.whole(((self.get)(p) - self.more) / self.scale)
+        self.shown_of((self.get)(p))
     }
 
     /// The value to store for the number `shown`.
@@ -138,22 +144,42 @@ fn fields_of(paragraphs: &[ParagraphStyle]) -> DialogFields {
     };
     put(HYPHENATE, shared(paragraphs, |p| p.hyphenate).map(FieldValue::Bool));
     for limit in &LIMITS {
-        put(limit.key, shared(paragraphs, |p| limit.shown(p)).map(FieldValue::Number));
+        // Mixed is decided on the stored values: two that show alike (no limit, and 2) still differ.
+        put(limit.key, shared(paragraphs, |p| (limit.get)(p)).map(|value| FieldValue::Number(limit.shown_of(value))));
     }
     put(CAPITALIZED, shared(paragraphs, |p| p.hyphenate_capitalized).map(FieldValue::Bool));
     fields
 }
 
-/// The `type.setStyle` keys `fields` stands for. A value still mixed is not among them.
-fn props(fields: &DialogFields) -> Map<String, Value> {
-    let mut props = Map::new();
+/// The values the dialog opened with, as it shows them (a mixed one is left out), to tell what was edited.
+fn opened_values(fields: &DialogFields) -> Value {
+    let mut opened = Map::new();
     for key in [HYPHENATE, CAPITALIZED] {
         if let Some(on) = fields.bool(key) {
-            props.insert(key.to_owned(), json!(on));
+            opened.insert(key.to_owned(), json!(on));
         }
     }
     for limit in &LIMITS {
         if let Some(shown) = fields.number(limit.key) {
+            opened.insert(limit.key.to_owned(), json!(shown));
+        }
+    }
+    Value::Object(opened)
+}
+
+/// The `type.setStyle` keys for what was edited since the dialog opened on `opened`: a value still mixed or left as it
+/// was is not among them, so a stored value the field shows differently (no limit as 2, a zone of a fraction of a
+/// pica) stays as it is.
+fn props(fields: &DialogFields, opened: &Value) -> Map<String, Value> {
+    let mut props = Map::new();
+    for key in [HYPHENATE, CAPITALIZED] {
+        if let Some(on) = fields.bool(key).filter(|on| opened.get(key).and_then(Value::as_bool) != Some(*on)) {
+            props.insert(key.to_owned(), json!(on));
+        }
+    }
+    for limit in &LIMITS {
+        let edited = |shown: &f64| opened.get(limit.key).and_then(Value::as_f64) != Some(limit.whole(*shown));
+        if let Some(shown) = fields.number(limit.key).filter(edited) {
             props.insert(limit.key.to_owned(), json!(limit.stored(shown)));
         }
     }
@@ -205,7 +231,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let editing = app.ui.text_edit.is_some();
     let fields = fields_of(&values::target_paragraphs(app));
     let mixed_head = fields.is_mixed(HYPHENATE);
-    let captured = json!({"document": app.session.active().map(|st| st.doc.id.0), "target": target(app)});
+    let captured = json!({"document": app.session.active().map(|st| st.doc.id.0), "target": target(app), "opened": opened_values(&fields)});
     Ok(params::open_param_unsaved(app, KEY, fields, captured, move |fields: &mut DialogFields| {
         let rows = rows(fields, mixed_head);
         ParamDialog::new(KEY, tl!("Hyphenation"), rows).values(Bind::bound(fields)).previews(editing).shaped(move |dialog| {
@@ -220,14 +246,14 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     }))
 }
 
-/// OK: gives the paragraphs the dialog opened on its values.
+/// OK: gives the paragraphs the dialog opened on the values edited in it.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let captured = params::captured(app, &result.key);
     if document(&captured) != app.session.active().map(|st| st.doc.id) {
         alerts::report_error(app, "the document the dialog was opened in is no longer the active one");
         return;
     }
-    let props = props(&result.fields);
+    let props = props(&result.fields, captured.get("opened").unwrap_or(&Value::Null));
     let Some(Value::Object(mut target)) = captured.get("target").cloned() else {
         defaults::apply_defaults(app, &Value::Object(props));
         return;
@@ -244,14 +270,15 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
 
 /// Keeps the canvas on the open dialog's values while its Preview is on, and ends the preview with the dialog.
 pub(crate) fn follow(app: &mut PhotocraftApp) {
-    let shown = app
+    let previewing = app
         .framework
         .dialogs
         .get::<HostedParamDialog>()
         .filter(|dialog| dialog.key() == Some(KEY) && dialog.is_previewing() && !dialog.is_comparing())
-        .map(|dialog| props(dialog.fields()));
-    let target = shown.as_ref().and_then(|_| {
-        let captured = params::captured(app, KEY);
+        .map(|dialog| dialog.fields().clone());
+    let captured = previewing.as_ref().map(|_| params::captured(app, KEY));
+    let shown = previewing.zip(captured.as_ref()).map(|(fields, captured)| props(&fields, captured.get("opened").unwrap_or(&Value::Null)));
+    let target = captured.as_ref().and_then(|captured| {
         let target = captured.get("target")?;
         let range = target.get("range")?;
         let at = |i: usize| range.get(i).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());

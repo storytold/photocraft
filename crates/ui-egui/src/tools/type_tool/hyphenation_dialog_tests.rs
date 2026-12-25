@@ -42,11 +42,10 @@ fn ok(app: &mut PhotocraftApp, id: DialogId) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
 }
 
-/// Each paragraph's hyphenation switch, word length and zone.
-fn stored(app: &PhotocraftApp, id: LayerId) -> Vec<(bool, f64, f64)> {
+/// What `get` says of each paragraph.
+fn each<T>(app: &PhotocraftApp, id: LayerId, get: impl Fn(&ParagraphStyle) -> T) -> Vec<T> {
     let t = text_layer(&app.session.active().unwrap().doc, id).unwrap();
     let runs = t.paragraph_runs();
-    let of = |p: &ParagraphStyle| (p.hyphenate, (LIMITS[0].get)(p), (LIMITS[4].get)(p));
     photocraft_text::layout::split_paragraphs(&t.text)
         .into_iter()
         .map(|p| {
@@ -55,9 +54,14 @@ fn stored(app: &PhotocraftApp, id: LayerId) -> Vec<(bool, f64, f64)> {
                 end += r.len;
                 p.start < end
             });
-            of(&run.unwrap().style)
+            get(&run.unwrap().style)
         })
         .collect()
+}
+
+/// Each paragraph's hyphenation switch, word length and zone.
+fn stored(app: &PhotocraftApp, id: LayerId) -> Vec<(bool, f64, f64)> {
+    each(app, id, |p| (p.hyphenate, (LIMITS[0].get)(p), (LIMITS[4].get)(p)))
 }
 
 fn steps(app: &PhotocraftApp) -> usize {
@@ -133,4 +137,27 @@ fn without_a_type_layer_it_sets_the_next_types_values() {
     crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
     let new = defaults::default_style_params(&app, &app.ui.tool_options);
     assert_eq!((&new["hyphenate"], &new["hyphenateWordSize"]), (&Value::from(true), &json!(9.0)), "a word needs more letters than the stored length");
+}
+
+#[test]
+fn values_the_fields_show_differently_are_mixed_and_stay_as_stored_unless_edited() {
+    let mut app = new_app();
+    let id = text(&mut app);
+    // No limit (0) and a limit of 2 show alike; a zone of 40 points is not a whole number of picas.
+    app.run("type.setStyle", json!({"layer": id.0, "hyphenationZone": 40})).unwrap();
+    app.run("type.setStyle", json!({"layer": id.0, "range": [0, 1], "hyphenateLimit": 2})).unwrap();
+    app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+    let limits = |app: &PhotocraftApp| each(app, id, |p| (p.hyphenate_limit, p.hyphenation_zone));
+    assert_eq!(limits(&app), [(2, 40.0), (0, 40.0)]);
+
+    let dialog = open_dialog(&mut app);
+    assert!(fields(&app, dialog).is_mixed("hyphenateLimit"), "stored 0 and 2 are not one value");
+    set(&mut app, dialog, "hyphenate", json!(true)).unwrap();
+    ok(&mut app, dialog);
+    assert_eq!(limits(&app), [(2, 40.0), (0, 40.0)], "what was not edited stays as stored");
+
+    let dialog = open_dialog(&mut app);
+    set(&mut app, dialog, "hyphenationZone", json!(4)).unwrap();
+    ok(&mut app, dialog);
+    assert_eq!(limits(&app), [(2, 48.0), (0, 48.0)], "an edited value is stored");
 }

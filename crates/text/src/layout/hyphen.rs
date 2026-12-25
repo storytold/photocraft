@@ -157,8 +157,19 @@ pub(super) fn points<'a>(content: &str, start: usize, ps: &ParagraphStyle, langu
             }
             if has_rules(lang) {
                 let at: Vec<usize> = content[part..b].char_indices().map(|(c, _)| c).collect();
+                // A part that continues a capitalized word begun in another language's run is
+                // still that word: its letters up to the next non-letter get no points while
+                // capitalized words don't hyphenate.
+                let held = if ps.hyphenate_capitalized {
+                    0
+                } else {
+                    let before = &content[ws..part];
+                    let begun = before.chars().rev().take_while(|c| c.is_alphabetic()).last();
+                    if begun.is_some_and(char::is_uppercase) { content[part..b].chars().take_while(|c| c.is_alphabetic()).count() } else { 0 }
+                };
                 // A point that would add letters before its hyphen can't be drawn.
-                let breaks = hyphen_opportunities_including_all_caps(&content[part..b], &limits, lang).into_iter().filter(|o| o.suffix.is_empty());
+                let breaks =
+                    hyphen_opportunities_including_all_caps(&content[part..b], &limits, lang).into_iter().filter(|o| o.suffix.is_empty() && o.at >= held);
                 out.extend(breaks.filter_map(|o| at.get(o.at).copied()).map(|c| start + part + c));
             }
             part = b;
@@ -196,6 +207,23 @@ mod tests {
         }
         let mixed = points("hyphenation", 0, |at| [None, Some("en-US")][at / 3 % 2]);
         assert_eq!(mixed, whole);
+    }
+
+    /// A capitalized word split into language runs is one word: without capitalized words, the
+    /// lowercase part in another run gets no points either.
+    #[test]
+    fn a_capitalized_word_split_by_language_stays_whole() {
+        let on = photocraft_doc::text::ParagraphStyle::default();
+        let off = photocraft_doc::text::ParagraphStyle { hyphenate_capitalized: false, ..on.clone() };
+        let tag = |at: usize| (at == 0).then_some("pl-PL");
+        if super::points("Atypography", 0, &on, tag).is_empty() {
+            eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+            return;
+        }
+        assert!(super::points("Atypography", 0, &off, tag).is_empty());
+        assert!(!super::points("atypography", 0, &off, tag).is_empty());
+        // A later word in the same text is its own word.
+        assert!(!super::points("Aa typography", 0, &off, |at| (at == 0).then_some("pl-PL")).is_empty());
     }
 
     /// Words in a language craft-proof has no hyphenation rules for (it would use the English
