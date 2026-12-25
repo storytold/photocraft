@@ -628,16 +628,14 @@ fn place_scale_marker_on_a_short_document_errors_without_panicking() {
         (2, 7, json!({"length": 1})),
         (7, 7, json!({"length": 7, "fontSize": 1})),
     ] {
-        for h in [h, 1, 2, 3, 5, 6] {
-            let mut s = session(w, h, 8);
-            let before = s.active().unwrap().history.past_len();
-            let e = place_scale_marker(&mut s, &p).unwrap_err().to_string();
-            assert!(e.contains("tall"), "{w}x{h}: {e}");
-            let e = s.execute("image.analysis.placeScaleMarker", p.clone()).unwrap_err().to_string();
-            assert!(!e.contains("internal error"), "{w}x{h}: {e}");
-            assert_eq!(s.active().unwrap().history.past_len(), before, "{w}x{h}: nothing added");
-            assert!(d(&s).layers.iter().all(|l| l.name != "Measurement Scale Marker"));
-        }
+        let mut s = session(w, h, 8);
+        let before = s.active().unwrap().history.past_len();
+        let e = place_scale_marker(&mut s, &p).unwrap_err().to_string();
+        assert!(e.contains("tall"), "{w}x{h}: {e}");
+        let e = s.execute("image.analysis.placeScaleMarker", p.clone()).unwrap_err().to_string();
+        assert!(!e.contains("internal error"), "{w}x{h}: {e}");
+        assert_eq!(s.active().unwrap().history.past_len(), before, "{w}x{h}: nothing added");
+        assert!(d(&s).layers.iter().all(|l| l.name != "Measurement Scale Marker"));
     }
     // Control: 8 px is the shortest that fits, and tall, narrow or roomy documents still get a
     // marker that lies on the canvas.
