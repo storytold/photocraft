@@ -135,10 +135,8 @@ fn erases(params: &Value) -> bool {
 /// Eraser stroke the hidden ordinary alpha channel (#17707). The other tools were not measured there and keep painting.
 fn hidden_channel_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let fill = id == "edit.fill" || crate::channel_cmds::FILL_KEY_IDS.contains(&id);
-    // One command over every ink is not a stroke on a single hidden one, and neither is a plate step of it recorded
-    // in an action (its history key tells), which is played one plate at a time.
-    let plate_step = s.recording.playing > 0 && params.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::jobs::INK_RUN_KEY));
-    if s.on_each_ink || plate_step || !(fill || matches!(id, "paint.stroke" | "paint.pencil")) {
+    // One command over every ink is not a stroke on a single hidden one.
+    if s.on_each_ink || !(fill || matches!(id, "paint.stroke" | "paint.pencil")) {
         return None;
     }
     let params = crate::channel_cmds::inject_target(s, id, params.clone());
@@ -146,6 +144,17 @@ fn hidden_channel_refusal(s: &Session, id: &str, params: &Value) -> Option<&'sta
     let st = s.active()?;
     if !hidden_spot(st, index) {
         return (!fill && erases(&params) && hidden_alpha(st, index)).then_some(ERASER_ALPHA_HIDDEN);
+    }
+    // Neither is a plate step of it recorded in an action (its history key tells), which is played one plate at a
+    // time. Only a Brush stroke on an ink of a Multichannel document is one: a spot channel of another mode, a fill and
+    // an erasing stroke are refused whatever their key.
+    let plate_step = s.recording.playing > 0
+        && st.doc.mode == photocraft_doc::ColorMode::Multichannel
+        && !fill
+        && !erases(&params)
+        && params.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::jobs::INK_RUN_KEY));
+    if plate_step {
+        return None;
     }
     match id {
         _ if fill => Some(FILL_CHANNEL_HIDDEN),
