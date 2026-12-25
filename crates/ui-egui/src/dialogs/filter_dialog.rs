@@ -1695,6 +1695,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == super::auto_align_ui::COMMAND {
         super::auto_align_ui::command_params(&mut map, fields);
     }
+    adapt_calculations_sources(command, &mut map);
     // After dialog keys have been reshaped into command keys (Image Processor's jpeg/width
     // becomes jpeg.width, and so on). Doing this earlier dropped those rows.
     // Drop display-only and other keys a closed schema does not take (Bitmap's Input row is
@@ -1708,6 +1709,13 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.retain(|key, _| key.starts_with('_') || KEEP.contains(&key.as_str()) || schema.has_key(key));
     }
     params_of(&map)
+}
+
+/// Nest the Calculations picker fields before command-schema filtering.
+fn adapt_calculations_sources(command: &str, map: &mut Map<String, Value>) {
+    if command == super::calculations_ui::COMMAND {
+        crate::menus::view_cmds::dialogs::nest_calculations_sources(map);
+    }
 }
 
 /// The dialog values as the plain JSON map.
@@ -1759,7 +1767,10 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     let fields = fields_map(&result.fields);
     crate::dialogs::define_name::check(app, &result.key, &fields)?;
     validate_match_color_destination(app, &result.key, &destination, &fields).map_err(Label::from)?;
-    let params = command_params(&result.key, &result.fields);
+    let mut params = command_params(&result.key, &result.fields);
+    if result.key == super::calculations_ui::COMMAND {
+        crate::view_cmds::dialogs::resolve_calculations_sources(app, &destination, &mut params).map_err(Label::from)?;
+    }
     validate_lens_blur_document(app, &result.key, &destination, params.get("depthMap").and_then(Value::as_str)).map_err(Label::from)?;
     validate_match_color_source_layer(app, &result.key, &fields).map_err(Label::from)
 }
@@ -2254,6 +2265,13 @@ pub(super) fn finish(
     token: Option<u64>,
 ) -> Result<Value, String> {
     let mut params = params;
+    if command == super::calculations_ui::COMMAND
+        && let Err(error) = crate::view_cmds::dialogs::resolve_calculations_sources(app, captured, &mut params)
+    {
+        app.filter_preview = None;
+        abandon(app, token);
+        return Err(error);
+    }
     if let Err(error) = crate::view_cmds::dialogs::add_selected_comp(app, command, &mut params) {
         app.filter_preview = None;
         abandon(app, token);
@@ -2300,7 +2318,7 @@ pub(super) fn finish(
         && cmd == "image.calculations"
         && let Some(doc) = opened_on
     {
-        crate::view_cmds::dialogs::calculations_confirmed(app, doc, &result.fields);
+        crate::view_cmds::dialogs::calculations_confirmed(app, doc, captured, &result.fields);
     }
     // Apply Image keeps the Source document of the last OK on the target it ran on (#14487).
     if outcome.is_ok()
@@ -2750,6 +2768,13 @@ fn add_source_documents(s: &mut photocraft_engine::Session, doc_id: photocraft_d
             remap(v);
         }
     }
+    if command == crate::dialogs::calculations_ui::COMMAND {
+        for source in ["source1", "source2"] {
+            if let Some(document) = o.get_mut(source).and_then(|source| source.get_mut("document")) {
+                remap(document);
+            }
+        }
+    }
     // A smart filter being edited carries its filter's params one level down: Displace's
     // `mapDocument` there names an open document too.
     if command == SMART_FILTER_SET_PARAMS
@@ -2766,6 +2791,9 @@ fn add_source_documents(s: &mut photocraft_engine::Session, doc_id: photocraft_d
 pub(crate) fn preview_source_revisions(session: &photocraft_engine::Session, command: &str, params: &Value) -> Vec<(photocraft_doc::DocId, u64)> {
     let Some(spec) = photocraft_engine::commands::find(command) else { return Vec::new() };
     let mut indices: Vec<_> = document_keys(spec.params).into_iter().filter_map(|key| params.get(&key)?.as_u64()).collect();
+    if command == crate::dialogs::calculations_ui::COMMAND {
+        indices.extend(["source1", "source2"].into_iter().filter_map(|key| params.get(key)?.get("document")?.as_u64()));
+    }
     // Smart-filter Displace has its map document one level down, as in add_source_documents.
     if command == SMART_FILTER_SET_PARAMS
         && let Some(index) = params.get("params").and_then(|p| p.get("mapDocument")).and_then(Value::as_u64)
