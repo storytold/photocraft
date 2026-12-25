@@ -248,6 +248,11 @@ impl Session {
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
         }
+        // Merge Down naming its layer (a script or an action) is not refused for the state of the pair; only the menu
+        // entry and a call without `layer` are (#27146).
+        if spec.id == "layer.mergeDown" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::active_layer_of(self).map(|_| ());
+        }
         // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
         // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
         // two-layer rule.
