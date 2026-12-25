@@ -1391,6 +1391,43 @@ fn save_as_openraster_of_what_it_cannot_hold_is_a_copy() {
     assert_eq!(written.borrow().len(), 1);
 }
 
+/// A PSD keeps one frame of a video layer, so File › Save on the document's own PSD doesn't
+/// overwrite it: a notice says what the file can't keep and Save As opens on a .pcraft file. A
+/// save to a PSD or PSB path, given with the command or by an automation save, writes a copy: the document
+/// keeps its file and its unsaved state. An automation save without a path is refused.
+#[test]
+fn a_psd_save_never_counts_as_saving_the_frames_of_video_layers() {
+    let (mut app, files, written) = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/clip.psd".into());
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/clip.psd"], "without a video layer the PSD holds the document");
+    app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let notices = app.ui.notices.len();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(written.borrow().len(), 1, "the PSD is not overwritten");
+    assert_eq!(asked_save(&files), "/pics/clip.pcraft", "Save As offers the format that keeps the frames");
+    assert_eq!(app.ui.notices.len(), notices + 1);
+    assert!(app.ui.notices.last().unwrap().lines.len() > 1, "the notice names what the PSD can't keep: {:?}", app.ui.notices.last().unwrap().lines);
+    cancel(&files);
+    app.poll_file_dialog();
+    assert!(app.save_automation(None).is_err(), "an automation save without a path is refused");
+    assert_eq!(written.borrow().len(), 1);
+
+    let automation = written.clone();
+    app.services.automation_write = Some(Box::new(move |path: &str, _: &[u8]| {
+        automation.borrow_mut().push(path.to_string());
+        Ok(())
+    }));
+    menus::invoke(&mut app, &ctx, "file.save", json!({"path": "/pics/copy.psd"})).unwrap();
+    app.save_automation(Some("/pics/automation.psb".into())).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/clip.psd", "/pics/copy.psd", "/pics/automation.psb"]);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.path.as_deref(), Some("/pics/clip.psd"), "the document keeps its file");
+    assert!(st.is_dirty(), "the frames are still unsaved");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn render_video_menu_asks_for_directory_and_writes_frames_only_after_confirmation() {

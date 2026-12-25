@@ -81,6 +81,37 @@ fn a_flat_export_is_a_copy_and_leaves_the_document_dirty() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A PSD or PSB keeps one frame of a video layer. Once the document has one, a pathless save
+/// refuses to overwrite its file, and a save to a PSD or PSB path writes a copy and warns: the
+/// document keeps its file and stays unsaved.
+#[test]
+fn a_psd_or_psb_save_never_counts_as_saving_the_frames_of_video_layers() {
+    let dir = tmp("video");
+    for ext in ["psd", "psb"] {
+        let path = dir.join(format!("clip.{ext}"));
+        let mut headless = Headless::trusted_local();
+        headless.handle("doc.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+        let plain = headless.handle("doc.save", json!({"path": path.to_str().unwrap()})).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        headless.handle("engine.execute", json!({"command": "layer.videoLayers.newBlankVideoLayer", "params": {}})).unwrap();
+        assert!(headless.session.active().unwrap().is_dirty(), "{ext}: the new layer dirties");
+
+        let refused = headless.handle("doc.save", json!({}));
+        assert!(refused.is_err(), "{ext}: {refused:?}");
+        assert!(std::fs::read(&path).unwrap() == original, "{ext}: the file is left as it was");
+
+        let copy = dir.join(format!("copy.{ext}"));
+        let saved = headless.handle("doc.save", json!({"path": copy.to_str().unwrap()})).unwrap();
+        assert!(copy.is_file(), "{ext}: the copy was written");
+        let warnings = |reply: &serde_json::Value| reply["warnings"].as_array().map_or(0, Vec::len);
+        assert!(warnings(&saved) > warnings(&plain), "{ext}: the save says what the file leaves out: {saved}");
+        let state = headless.session.active().unwrap();
+        assert!(state.is_dirty(), "{ext}: a copy leaves the frames unsaved");
+        assert_eq!(state.path.as_deref(), path.to_str(), "{ext}: the document keeps its file");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The control channel's `doc.save` takes the TIFF Options (#8827): compression, Save
 /// Transparency and Save Image Pyramid; a bad value is an error and writes nothing.
 #[test]

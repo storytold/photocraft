@@ -352,6 +352,10 @@ fn add_format_warnings(doc: &Document, opts: &PsdExportOptions, fmt: PixelFormat
     if fmt.mode != doc.mode && !has_duotone {
         warnings.push(format!("{:?} document written as {:?}", doc.mode, fmt.mode));
     }
+    // A layer record holds one image: the frame a video layer shows. The timeline is still written.
+    if doc.walk().iter().any(|(_, _, l)| l.video.is_some()) {
+        warnings.push("video layers are saved as their current frame; save as .pcraft to keep every frame".into());
+    }
 }
 
 struct MergedExport<'a> {

@@ -148,10 +148,10 @@ pub fn layered_extension(ext: &str) -> bool {
 
 /// Whether a file in format `ext` (lower-case) holds the whole of `doc`, so it can be the
 /// document's own file: .pcraft always; PSD and PSB unless they drop a layer kind only .pcraft
-/// keeps (surface mockups, Clarity and dehaze layers); OpenRaster only when it drops nothing (no
-/// adjustment layers, styles, masks…, [`photocraft_io::ora_losses`]). A save to a format that
-/// doesn't hold the document is a copy, and File › Save goes through Save As, so an editable
-/// original is never overwritten with less than it had (#3806).
+/// keeps (surface mockups, Clarity and dehaze layers, video layers); OpenRaster only when it
+/// drops nothing (no adjustment layers, styles, masks…, [`photocraft_io::ora_losses`]). A save
+/// to a format that doesn't hold the document is a copy, and File › Save goes through Save As,
+/// so an editable original is never overwritten with less than it had (#3806).
 pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
     match ext {
         "pcraft" => true,
@@ -188,6 +188,10 @@ fn layered_losses(doc: &photocraft_doc::Document) -> Vec<String> {
     if lost.clarity_dehaze {
         out.push("Clarity and dehaze adjustment layers".into());
     }
+    // A layer record holds one image. The timeline itself is the file's to keep.
+    if lost.video_frames {
+        out.push("the frames of video layers".into());
+    }
     if lost.too_deep {
         out.push(format!("smart objects nested more than {NESTED_CONTENTS} deep"));
     }
@@ -203,6 +207,8 @@ struct NestedLoss {
     clarity_dehaze: bool,
     /// Contents nested past [`NESTED_CONTENTS`], which are written as pixels.
     too_deep: bool,
+    /// A video layer, which is written as the one frame it shows.
+    video_frames: bool,
 }
 
 /// Looks for [`NestedLoss`]es. A PSD holds native smart object contents converted, so they lose
@@ -219,6 +225,7 @@ impl ContentsScan {
         use photocraft_doc::{Adjustment, LayerContent, SmartSource};
         let mut lost = NestedLoss::default();
         for (_, _, l) in doc.walk() {
+            lost.video_frames |= l.video.is_some();
             match &l.content {
                 LayerContent::Adjustment(Adjustment::ClarityDehaze { .. }) => lost.clarity_dehaze = true,
                 LayerContent::Smart(sm) => {
@@ -228,6 +235,7 @@ impl ContentsScan {
                         let inside = self.contents(bytes, depth);
                         lost.clarity_dehaze |= inside.clarity_dehaze;
                         lost.too_deep |= inside.too_deep;
+                        lost.video_frames |= inside.video_frames;
                     }
                 }
                 _ => {}
@@ -253,14 +261,15 @@ impl ContentsScan {
     /// From the manifest; the file is loaded only when it holds smart objects of its own.
     fn read_contents(&mut self, bytes: &[u8], depth: u32) -> NestedLoss {
         use photocraft_format::manifest::{ContentM, LayerM, SmartSourceM};
-        fn any(layers: &[LayerM], test: fn(&ContentM) -> bool) -> bool {
-            layers.iter().any(|l| test(&l.content) || matches!(&l.content, ContentM::Group { children, .. } if any(children, test)))
+        fn any(layers: &[LayerM], test: fn(&LayerM) -> bool) -> bool {
+            layers.iter().any(|l| test(l) || matches!(&l.content, ContentM::Group { children, .. } if any(children, test)))
         }
         let Ok(manifest) = photocraft_format::read_manifest(bytes) else { return NestedLoss::default() };
         let layers = &manifest.document.layers;
-        let clarity_dehaze = any(layers, |c| matches!(c, ContentM::Adjustment { adjustment: photocraft_doc::Adjustment::ClarityDehaze { .. } }));
-        let own = NestedLoss { clarity_dehaze, ..Default::default() };
-        if !any(layers, |c| matches!(c, ContentM::Smart { source: SmartSourceM::Embedded { .. }, .. })) {
+        let clarity_dehaze = any(layers, |l| matches!(&l.content, ContentM::Adjustment { adjustment: photocraft_doc::Adjustment::ClarityDehaze { .. } }));
+        let video_frames = any(layers, |l| l.video.is_some());
+        let own = NestedLoss { clarity_dehaze, video_frames, ..Default::default() };
+        if !any(layers, |l| matches!(&l.content, ContentM::Smart { source: SmartSourceM::Embedded { .. }, .. })) {
             return own;
         }
         photocraft_format::load_from_bytes(bytes).map_or(own, |d| self.document(&d, depth - 1))
