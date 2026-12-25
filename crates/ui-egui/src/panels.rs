@@ -20,6 +20,8 @@ pub mod adjust_ui;
 pub(crate) mod adjustment_bottom_row;
 #[cfg(test)]
 mod adjustment_bottom_row_tests;
+#[cfg(test)]
+mod adjustments_panel_disabled_tests;
 pub mod apply_color;
 pub mod apply_data_set_ui;
 pub(crate) mod blend_preview;
