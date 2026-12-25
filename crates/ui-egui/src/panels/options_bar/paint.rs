@@ -172,6 +172,8 @@ fn paint_values(app: &PhotocraftApp, tool: Tool, b: &BrushSettings) -> PaintValu
     v.opacity = fraction(b.opacity.max(0.01));
     v.flow = fraction(b.flow);
     let mut smoothing = Smoothing::default();
+    // #27463: measured for the Brush only; the other tools' fields stay usable while their smoothing is off.
+    smoothing.enabled = tool != Tool::Brush || b.smoothing.enabled;
     smoothing.amount = fraction(b.smoothing.amount);
     smoothing.pulled_string = b.smoothing.pulled_string;
     smoothing.catch_up = b.smoothing.catch_up;
