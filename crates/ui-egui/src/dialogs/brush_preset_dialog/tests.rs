@@ -56,7 +56,7 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     h.run_steps(3);
     assert!(dialog(h.state()).is_none());
     let p = h.state().session.tools.presets.iter().find(|p| p.name == "Chalk 40 1").expect("saved");
-    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: true, tool_settings: true, color: true });
+    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: true, tool_settings: true, color: true, pattern: None });
     assert!(h.state().session.tools.presets.iter().any(|p| p.name == "Chalk"), "the preset it came from is still there");
     assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 40 1"));
 
@@ -121,7 +121,7 @@ fn include_color_needs_include_tool_settings() {
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let p = app.session.tools.presets.iter().find(|p| p.name == "Mine").unwrap();
     // Capture Brush Size starts off (#19843) and stays as it is.
-    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: false, tool_settings: false, color: false });
+    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: false, tool_settings: false, color: false, pattern: None });
 }
 
 /// A refused confirm (a supplied brush `brush.presets.save` would reject) keeps the form with the name and the boxes,

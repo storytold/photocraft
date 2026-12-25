@@ -429,7 +429,7 @@ fn tool_options(b: &BrushSettings, flow: f32) -> Descriptor {
 fn unsupported(p: &BrushPreset) -> Vec<&'static str> {
     let b = &p.brush;
     // Keeping the tool's size is the file's `useBrushSize`.
-    let PresetCaptures { size: _, tool_settings, color } = p.captures;
+    let PresetCaptures { size: _, tool_settings, color, ref pattern } = p.captures;
     let curved = |on: bool, all: &[&Dynamic]| on && all.iter().any(|d| d.control != Control::Off && d.curve != ResponseCurve::LINEAR);
     let (shape, transfer) = (&b.shape_dynamics, &b.transfer);
     // What the file gets: a curve that went into the Flow is not lost.
@@ -444,6 +444,7 @@ fn unsupported(p: &BrushPreset) -> Vec<&'static str> {
     let mixer = b.mixer != MixerSettings::default() && b.mixer != MixerSettings { flow, ..mixer };
     [
         (color, "The brush's color"),
+        (pattern.is_some(), "The Pattern Stamp's pattern"),
         (b.behind, "The Behind paint mode"),
         (tool_settings && !blend_has_id(b.mode), "The blend mode"),
         (tool_settings && mixer, "Some Mixer Brush options"),
