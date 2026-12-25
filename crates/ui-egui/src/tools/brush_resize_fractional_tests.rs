@@ -11,7 +11,6 @@ use serde_json::json;
 
 use super::*;
 use crate::canvas::testing;
-use photocraft_engine::paint::MAX_BRUSH_SIZE;
 
 const ALT: Mods = Mods { cmd: false, ctrl: false, alt: true, shift: false };
 
