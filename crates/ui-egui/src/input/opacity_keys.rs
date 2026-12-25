@@ -5,7 +5,8 @@
 //! Opacity; with tools that have no opacity of their own (Move, the selection tools, Type…) the
 //! selected layers' Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907); with Color
 //! Replacement its Tolerance (#11927); with the Mixer Brush its Wet (⇧: Flow, without the Airbrush
-//! swap; #11956); with Magic Eraser its Opacity (#11999). Tools whose number is a strength or exposure are left alone.
+//! swap; #11956); with Magic Eraser its Opacity (#11999); with the Adjustment Brush the
+//! brush's Opacity (⇧: Flow; #31673). Tools whose number is a strength or exposure are left alone.
 //! The `tools.smoothing.N` commands (⌥+digit) set Smoothing for tools that show it (Brush, Pencil, Eraser; Mixer Brush #11956).
 //!
 //! The keys arrive as fired commands: the framework's `OpacityDigit` set (pair timing in `DigitKeys`) and the app
@@ -47,7 +48,7 @@ enum Target {
 
 fn target(tool: Tool) -> Target {
     match tool {
-        Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::HistoryBrush => Target::Brush { flow: true },
+        Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::HistoryBrush | Tool::AdjustmentBrush => Target::Brush { flow: true },
         Tool::Pencil => Target::Brush { flow: false },
         Tool::Gradient | Tool::PaintBucket => Target::ToolOpacity,
         Tool::BackgroundEraser => Target::BgTolerance,
@@ -147,6 +148,8 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
             let params = match st.selected_layers() {
                 [] => return,
                 [id] if st.doc.is_background(*id) => return,
+                // Nor does a Lock All layer take one: its greyed Layers panel fields leave the digits to these keys (#31168).
+                [id] if st.doc.layer(*id).is_some_and(|l| l.locks.all) => return,
                 [id] => json!({ "layer": id.0, key: v }),
                 // Actions must resolve the selection on the document where the step plays.
                 _ => json!({ "layers": "selectedNonBackground", key: v }),

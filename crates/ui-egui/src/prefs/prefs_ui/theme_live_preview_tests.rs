@@ -147,10 +147,15 @@ fn assert_a_choice_starts_from_the_saved_theme(choose: impl FnOnce(&mut Photocra
     assert_shows(&h, chosen);
 }
 
-/// From the saved Medium Gray, Darken Interface goes to the darkest theme.
+/// From the saved Medium Gray, Darken Interface goes to the darkest theme, and its reply names that one, not the pick on
+/// screen.
 #[test]
 fn darken_interface_during_a_preview_steps_from_the_saved_theme() {
-    assert_a_choice_starts_from_the_saved_theme(|app, ctx| crate::prefs_ui::step_brightness(app, ctx, false).unwrap(), &AppTheme::pro());
+    let darken = |app: &mut PhotocraftApp, ctx: &egui::Context| {
+        let reply = crate::menus::invoke(app, ctx, "view.darkenInterface", json!({})).unwrap();
+        assert_eq!(reply["theme"], AppTheme::pro().id().as_str());
+    };
+    assert_a_choice_starts_from_the_saved_theme(darken, &AppTheme::pro());
 }
 
 #[test]
@@ -239,6 +244,29 @@ fn a_saved_pick_stays_while_the_next_theme_loads() {
     h.state_mut().pick_theme(&ctx, &sample, false);
     assert_loading(&h, &sample);
     crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
+    assert_shows(&h, &light_gray);
+}
+
+/// OK hands the look on screen over to the saved appearance at once: a theme chosen right after it, before a frame
+/// starts, that the suite is still loading finds the saved look on screen and keeps it.
+#[test]
+fn a_theme_chosen_right_after_ok_keeps_the_saved_look_while_it_loads() {
+    let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+    let ctx = h.ctx.clone();
+    crate::dialogs::testing::confirm(h.state_mut(), preferences()).unwrap();
+    h.state_mut().pick_theme(&ctx, &sample, false);
+    assert_loading(&h, &sample);
+    assert_shows(&h, &light_gray);
+}
+
+/// Apply hands the look over as OK does, with the window still open.
+#[test]
+fn a_theme_chosen_right_after_apply_keeps_the_saved_look_while_it_loads() {
+    let (mut h, light_gray, sample) = light_gray_picked_beside_an_installed_theme();
+    let ctx = h.ctx.clone();
+    apply_window(h.state_mut()).unwrap();
+    h.state_mut().pick_theme(&ctx, &sample, false);
+    assert_loading(&h, &sample);
     assert_shows(&h, &light_gray);
 }
 
