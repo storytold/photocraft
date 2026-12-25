@@ -855,15 +855,16 @@ fn darker_lighter_color_stay_on_the_cpu_with_half_float_accumulation() {
     }
 }
 
-/// An undithered Gradient Fill layer or Gradient Overlay holds fractional colours. (79.4, 140.4,
-/// 201.4) compares as (79, 140, 201), a tie with grey 128 that keeps the base, as the Gradient tool
-/// paints it (#24444 review).
-fn fractional_gradient_layers_compare_as_bytes() {
+const FRACTIONAL_GRADIENT_GREY: f32 = 128.0 / 255.0;
+
+/// A grey base under a one-colour Lighter Color gradient of (79.4, 140.4, 201.4): as a Gradient
+/// Fill layer, and as a Gradient Overlay on the base.
+fn fractional_gradient_docs() -> [Document; 2] {
     let colour = Color::rgb(79.4 / 255.0, 140.4 / 255.0, 201.4 / 255.0);
     let stops = vec![(0.0, colour), (1.0, colour)];
     let mut fill = Document::new("fill", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
     let mut base = Layer::raster("grey", fill.pixel_format());
-    let grey = 128.0 / 255.0;
+    let grey = FRACTIONAL_GRADIENT_GREY;
     base.surface_mut().unwrap().fill_rect(fill.bounds(), &[grey, grey, grey, 1.0]);
     fill.layers.push(base);
     let mut overlay = fill.clone();
@@ -890,10 +891,23 @@ fn fractional_gradient_layers_compare_as_bytes() {
         dither: false,
         interpolation: None,
     }];
-    for d in [&fill, &overlay] {
-        let px = photocraft_compose::render(d, d.bounds()).px[5];
-        assert!((px[0] - grey).abs() < 0.5 / 255.0, "{}: the tie keeps the base, got {px:?}", d.name);
+    [fill, overlay]
+}
+
+/// An undithered Gradient Fill layer or Gradient Overlay holds fractional colours. (79.4, 140.4,
+/// 201.4) compares as (79, 140, 201), a tie with grey 128 that keeps the base, as the Gradient tool
+/// paints it (#24444 review). Its own test: it runs where there is no GPU.
+#[test]
+fn fractional_gradient_layers_compare_as_bytes_on_the_cpu() {
+    for d in fractional_gradient_docs() {
+        let px = photocraft_compose::render(&d, d.bounds()).px[5];
+        assert!((px[0] - FRACTIONAL_GRADIENT_GREY).abs() < 0.5 / 255.0, "{}: the tie keeps the base, got {px:?}", d.name);
     }
+}
+
+/// The GPU matches the CPU on the fractional gradients of [`fractional_gradient_docs`].
+fn fractional_gradient_layers_compare_as_bytes() {
+    let [fill, overlay] = fractional_gradient_docs();
     let Some(mut g) = gpu() else { return };
     check(&mut g, &fill, "fractional gradient fill");
     check(&mut g, &overlay, "fractional gradient overlay");
