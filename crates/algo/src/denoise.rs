@@ -22,10 +22,83 @@ pub(crate) struct DenoiseSpec {
 
 const MAX_LUMA_R: usize = 5;
 const MAX_CHROMA_R: usize = 9;
+/// Pixels Sharpen Details and Remove JPEG Artifact read around each one.
+const SHARPEN_R: usize = 3;
+const BLOCKS_R: usize = 8;
 
-/// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening).
+/// The blocks of a JPEG file are this wide and high.
+const BLOCK: i32 = 8;
+/// Remove JPEG Artifact spreads a step in luma at the border of a block completely up to this size, and not at all from
+/// twice the size on, where it belongs to the picture.
+const BLOCK_STEP: f32 = 12.0 / 255.0;
+/// How much of such a step the pixels on either side take, from the border on.
+const BLOCK_SPREAD: [f32; 4] = [0.5, 0.375, 0.25, 0.125];
+/// A neighbour whose luma differs by this much is on the other side of an edge.
+const SAME_AREA: f32 = 45.0 / 255.0;
+
+/// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening and the borders of blocks).
 pub(crate) fn reach() -> f32 {
-    (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + 6) as f32
+    (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + SHARPEN_R + BLOCKS_R) as f32
+}
+
+/// Spreads the step between the pixels before `behind` and those from there on, `stride` apart, of which `before` and `after`
+/// exist. Only what the step has on top of the slopes beside it counts, so a smooth ramp stays.
+fn spread_step(luma: &mut [f32], behind: usize, stride: usize, before: usize, after: usize) {
+    if before < 2 || after < 2 {
+        return;
+    }
+    let ahead = |i: usize| behind - (i + 1) * stride;
+    let [p0, p1, q0, q1] = [ahead(0), ahead(1), behind, behind + stride].map(|at| luma[at]);
+    let extra = (q0 - p0) - ((p0 - p1) + (q1 - q0)) / 2.0;
+    let size = extra.abs();
+    let step = extra.signum() * (size - 2.0 * (size - BLOCK_STEP).max(0.0)).max(0.0);
+    for (i, share) in BLOCK_SPREAD.into_iter().enumerate() {
+        if i < before {
+            luma[ahead(i)] += step * share;
+        }
+        if i < after {
+            luma[behind + i * stride] -= step * share;
+        }
+    }
+}
+
+/// The value halfway between the one at `at` and the mean of its 3 x 3 pixels of about the same luma.
+fn soften_within_area(luma: &[f32], at: usize, width: usize) -> f32 {
+    let own = luma[at];
+    let (mut sum, mut weights) = (0.0, 0.0);
+    for row in [at - width, at, at + width] {
+        for v in &luma[row - 1..=row + 1] {
+            let weight = (1.0 - ((v - own) / SAME_AREA).powi(2)).max(0.0);
+            sum += weight * v;
+            weights += weight;
+        }
+    }
+    (own + sum / weights) / 2.0
+}
+
+/// Remove JPEG Artifact: makes the borders of the 8 x 8 blocks weaker, which are counted from the document's corner, and
+/// keeps edges. `luma` holds the pixels of `win`.
+fn remove_blocks(luma: &mut [f32], win: Rect) {
+    let (w, h) = (win.width() as usize, win.height() as usize);
+    let borders = |from: i32, to: i32| (from..to).filter(|at| at.rem_euclid(BLOCK) == 0).map(move |at| (at - from) as usize);
+    for row in luma.chunks_exact_mut(w) {
+        for x in borders(win.x0, win.x1) {
+            spread_step(row, x, 1, x, w - x);
+        }
+    }
+    for y in borders(win.y0, win.y1) {
+        for x in 0..w {
+            spread_step(luma, y * w + x, w, y, h - y);
+        }
+    }
+    let beside_border = |at: i32| matches!(at.rem_euclid(BLOCK), 0 | 7);
+    let spread = luma.to_vec();
+    for y in 1..h.saturating_sub(1) {
+        let whole_row = beside_border(win.y0 + y as i32);
+        for x in (1..w.saturating_sub(1)).filter(|x| whole_row || beside_border(win.x0 + *x as i32)) {
+            luma[y * w + x] = soften_within_area(&spread, y * w + x, w);
+        }
+    }
 }
 
 /// Shared first and second moments of a guide (two filtered channels).
@@ -131,23 +204,8 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
             }
         }
     }
-    // JPEG deblocking: soften luma across the 8×8 grid lines (document-anchored).
     if spec.jpeg {
-        let orig = yv.clone();
-        for yy in 1..wh.saturating_sub(1) {
-            for xx in 1..ww - 1 {
-                let (dx, dy) = ((win.x0 + xx as i32).rem_euclid(8), (win.y0 + yy as i32).rem_euclid(8));
-                if dx == 0 || dx == 7 || dy == 0 || dy == 7 {
-                    let mut a = 0.0;
-                    for j in 0..3 {
-                        for k in 0..3 {
-                            a += orig[(yy + j - 1) * ww + xx + k - 1];
-                        }
-                    }
-                    yv[yy * ww + xx] = 0.5 * orig[yy * ww + xx] + 0.5 * a / 9.0;
-                }
-            }
-        }
+        remove_blocks(&mut yv, win);
     }
     // Luminance: edge-preserving smoothing; Preserve Details shrinks the regularisation.
     if s > 0.0 {
