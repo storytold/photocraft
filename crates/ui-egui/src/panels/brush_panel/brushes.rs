@@ -572,8 +572,9 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
     }
     match app.run(id, params) {
         Ok(reply) => {
-            // The panel's own selection holds the deleted row by name and occurrence, which a same-named preset takes over.
-            if id == "brush.presets.delete" {
+            // The panel's own selection holds a deleted row by name and occurrence, which a same-named preset takes over.
+            // A top-level group is deleted by its prompt, which resets it too.
+            if matches!(id, "brush.presets.delete" | "brush.presets.deleteGroup") {
                 reset_selection(app);
             }
             if id == "brush.presets.move" {

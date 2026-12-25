@@ -129,7 +129,9 @@ fn offers_color(tool: Tool) -> bool {
 /// Open the dialog for the tool's brush, or for `brush` (the Brush Settings panel's copy, which
 /// may be ahead of the tool's by a frame). The preset goes after the current one. Returns the dialog's id.
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
-    let current = current_key(&app.session.tools);
+    let tools = &app.session.tools;
+    // A remembered preset that has not loaded yet is no place: a visible preset may only share its name.
+    let current = tools.current_preset_index().and_then(|_| current_key(tools));
     open_at(app, brush, current)
 }
 

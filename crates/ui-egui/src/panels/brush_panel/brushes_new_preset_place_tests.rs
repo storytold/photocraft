@@ -107,12 +107,16 @@ fn a_new_preset_that_keeps_the_current_key_takes_the_outline_and_the_next_one_go
     let selected = |h: &Harness<'_, Box<PhotocraftApp>>, label: &str| {
         h.query_all(egui_kittest::kittest::by().label(label))
             .filter(|node| panel.contains(node.rect().center()))
-            .any(|node| node.accesskit_node().is_selected() == Some(true))
+            .map(|node| (node.rect().top(), node.accesskit_node().is_selected() == Some(true)))
+            .collect::<Vec<_>>()
     };
-    assert!(!selected(&h, "Bee, 20 px"), "the row right-clicked is not outlined any more");
-    assert!(selected(&h, "Ay, 20 px"), "the current preset is");
+    assert!(selected(&h, "Bee, 20 px").iter().all(|(_, on)| !on), "the row right-clicked is not outlined any more");
+    let mut ays = selected(&h, "Ay, 20 px");
+    ays.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(ays.iter().map(|(_, on)| *on).collect::<Vec<_>>(), [true, false], "the new Ay is, not the old one below it");
     // The next New goes after the one just made.
     let (group, before) = new_preset(&mut h);
     assert_eq!(group, "Kit");
     assert_eq!(before, "Ay", "after the preset just made, not after Bee");
+    assert_eq!(h.state().session.tools.current_preset_index(), Some(2), "between the new Ay and the old one");
 }
