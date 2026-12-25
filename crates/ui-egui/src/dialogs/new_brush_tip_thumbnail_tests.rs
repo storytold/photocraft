@@ -58,15 +58,15 @@ fn a_tip_that_fits_is_drawn_at_its_size_and_a_larger_one_is_scaled_down() {
     assert_eq!(large, huge, "every larger tip fits the same way");
 }
 
-/// A thin sampled tip shows in the 3 and 4 texel pictures of a 1 and a 2 px brush.
+/// A thin sampled tip shows in the pictures of a 1, a 2 and a 40 px brush, flattened by its roundness as well.
 #[test]
 fn a_thin_sampled_tip_is_not_blank_at_the_smallest_sizes() {
     for (width, height) in [(100, 1), (1, 100), (100, 20)] {
         let tile = GrayTile::from_fn(width, height, |_, _| 1.0);
         let tip = TipShape::Sampled(tile);
-        for side in [3, 4] {
-            let picture = crate::brush_preview::tip_image(&tip, (1.0, 0.0, 1.0), side, egui::Color32::WHITE);
-            assert!(picture.pixels.iter().any(|p| p.a() > 0), "{width}x{height} in {side} texels");
+        for (side, roundness) in [(3, 1.0), (4, 1.0), (4, 0.5), (42, 0.1)] {
+            let picture = crate::brush_preview::small_tip_image(&tip, (1.0, 0.0, roundness), side, egui::Color32::WHITE);
+            assert!(picture.pixels.iter().any(|p| p.a() > 0), "{width}x{height} in {side} texels at roundness {roundness}");
         }
     }
 }

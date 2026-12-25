@@ -219,7 +219,7 @@ fn tip_row(ui: &mut egui::Ui, brush: &BrushSettings) -> egui::Response {
     // A flat tip stays at least a texel thick: thinner, it falls between the samples and nothing shows.
     let roundness = brush.roundness.max(1.0 / across);
     let texture = TextureCache::texture(ui.ctx(), ("new-preset-tip", sig, colour, side as u32), || {
-        crate::brush_preview::tip_image(&brush.tip, (brush.hardness, brush.angle, roundness), side as u32, colour)
+        crate::brush_preview::small_tip_image(&brush.tip, (brush.hardness, brush.angle, roundness), side as u32, colour)
     });
     let size = egui::Vec2::splat(side / ppp);
     let centre = pos2(r.center().x, r.top() + 8.0 + (PREVIEW - 30.0) / 2.0);
