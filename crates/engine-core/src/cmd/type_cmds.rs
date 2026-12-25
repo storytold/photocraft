@@ -93,6 +93,122 @@ pub const TRACKING_MAX: f64 = 10_000.0;
 /// Photoshop's horizontal and vertical scale range, in percent.
 pub const SCALE_MAX_PERCENT: f64 = 1000.0;
 
+// Input bounds for commands a plug-in panel may run with host-granted document access. They are
+// enforced here, in the engine, rather than relying only on the plug-in ABI's 64 KiB command cap.
+const MAX_TYPE_TEXT_CHARS: usize = 65_536;
+const MAX_EXPLICIT_LAYER_NAME_CHARS: usize = 256;
+const MAX_FORMAT_TARGETS: usize = 1_024;
+const MAX_STYLE_RUNS: usize = 4_096;
+const MAX_STYLE_RUN_BYTES: usize = 16 << 10;
+const MAX_LIST_MARKER_CHARS: usize = 256;
+
+fn check_input_text(cmd: &str, what: &str, text: &str) -> Result<()> {
+    if text.len() > MAX_TYPE_TEXT_CHARS.saturating_mul(4) || text.chars().count() > MAX_TYPE_TEXT_CHARS {
+        return Err(bad(cmd, format!("{what} is longer than {MAX_TYPE_TEXT_CHARS} characters")));
+    }
+    Ok(())
+}
+
+fn check_explicit_layer_name(cmd: &str, name: &str) -> Result<()> {
+    if name.len() > MAX_EXPLICIT_LAYER_NAME_CHARS.saturating_mul(4) || name.chars().count() > MAX_EXPLICIT_LAYER_NAME_CHARS {
+        return Err(bad(cmd, format!("layer name is longer than {MAX_EXPLICIT_LAYER_NAME_CHARS} characters")));
+    }
+    Ok(())
+}
+
+/// The character length [`norm_text`] would store, without allocating the normalized copy.
+fn normalized_char_count(text: &str) -> usize {
+    let mut chars = text.chars().peekable();
+    let mut count = 0;
+    while let Some(ch) = chars.next() {
+        if ch == '\r' && chars.peek() == Some(&'\n') {
+            chars.next();
+        }
+        count += 1;
+    }
+    count
+}
+
+fn character_offset(value: Option<&Value>, default: usize) -> usize {
+    value.and_then(Value::as_u64).map_or(default, |n| usize::try_from(n).unwrap_or(usize::MAX))
+}
+
+fn check_replacement_text(cmd: &str, old: &str, start: usize, end: usize, new: &str) -> Result<()> {
+    let a = byte_at(old, start);
+    let b = byte_at(old, end).max(a);
+    let len = old[..a].chars().count() + old[b..].chars().count() + normalized_char_count(new);
+    if len > MAX_TYPE_TEXT_CHARS {
+        return Err(bad(cmd, format!("the edit would make the text longer than {MAX_TYPE_TEXT_CHARS} characters")));
+    }
+    Ok(())
+}
+
+fn check_edit_text_length(cmd: &str, old: &str, p: &Value) -> Result<()> {
+    let mut chars = p.get("text").and_then(Value::as_str).map_or_else(|| old.chars().count(), normalized_char_count);
+    if let Some(replacement) = p.get("replace") {
+        let start = character_offset(replacement.get("start"), 0).min(chars);
+        let end = character_offset(replacement.get("end"), usize::MAX).min(chars).max(start);
+        let new = replacement.get("text").and_then(Value::as_str).unwrap_or("");
+        chars = chars.saturating_sub(end - start).saturating_add(normalized_char_count(new));
+    }
+    if chars > MAX_TYPE_TEXT_CHARS {
+        return Err(bad(cmd, format!("the edit would make the text longer than {MAX_TYPE_TEXT_CHARS} characters")));
+    }
+    Ok(())
+}
+
+fn layer_text(s: &Session, id: LayerId) -> Option<&str> {
+    s.active().and_then(|st| st.doc.layer(id)).and_then(|layer| match &layer.content {
+        LayerContent::Text(text) => Some(text.text.as_str()),
+        _ => None,
+    })
+}
+
+fn explicit_format_target_limit_error(p: &Value) -> Option<String> {
+    let Some(Value::Array(layers)) = p.get("layers") else { return None };
+    (layers.len() > MAX_FORMAT_TARGETS).then(|| format!("layers has {} entries; at most {MAX_FORMAT_TARGETS} may be formatted at once", layers.len()))
+}
+
+struct BoundedJsonWriter {
+    written: usize,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedJsonWriter {
+    fn new(limit: usize) -> Self {
+        Self { written: 0, limit, exceeded: false }
+    }
+}
+
+impl std::io::Write for BoundedJsonWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self.written.checked_add(bytes.len()) {
+            Some(next) if next <= self.limit => {
+                self.written = next;
+                Ok(bytes.len())
+            }
+            _ => {
+                self.exceeded = true;
+                Err(std::io::Error::other("JSON size limit exceeded"))
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn check_style_run_json(cmd: &str, index: usize, run: &Value) -> Result<()> {
+    let mut writer = BoundedJsonWriter::new(MAX_STYLE_RUN_BYTES);
+    match serde_json::to_writer(&mut writer, run) {
+        Ok(()) => Ok(()),
+        Err(_) if writer.exceeded => Err(bad(cmd, format!("runs[{index}] is larger than {MAX_STYLE_RUN_BYTES} bytes"))),
+        Err(error) => Err(bad(cmd, format!("runs[{index}] could not be serialized: {error}"))),
+    }
+}
+
 /// Validates the `kerning` key of character params: a number in [`KERN_MIN`]..=[`KERN_MAX`] or
 /// `"metrics"`, `"optical"`, `"off"` (`"none"`, `"0"`).
 pub fn check_kerning(p: &Value) -> std::result::Result<(), String> {
@@ -700,8 +816,14 @@ pub fn check_list_marker(list: &ListStyle) -> std::result::Result<(), String> {
     match &list.marker {
         ListMarker::Bullet { marker } if marker.is_empty() || marker.contains(LINE_BREAKS) => Err(BULLET_ONE_LINE.into()),
         ListMarker::Bullet { marker } if marker.contains(char::is_control) => Err(BULLET_CONTROL.into()),
+        ListMarker::Bullet { marker } if marker.chars().count() > MAX_LIST_MARKER_CHARS => {
+            Err(format!("list bullet must be at most {MAX_LIST_MARKER_CHARS} characters"))
+        }
         ListMarker::Numbered { suffix, .. } if suffix.contains(LINE_BREAKS) => Err(SUFFIX_ONE_LINE.into()),
         ListMarker::Numbered { suffix, .. } if suffix.contains(char::is_control) => Err(SUFFIX_CONTROL.into()),
+        ListMarker::Numbered { suffix, .. } if suffix.chars().count() > MAX_LIST_MARKER_CHARS => {
+            Err(format!("list suffix must be at most {MAX_LIST_MARKER_CHARS} characters"))
+        }
         _ => Ok(()),
     }
 }
@@ -1037,6 +1159,9 @@ pub(crate) fn rasterize_type_layers(s: &mut Session, ids: &[LayerId]) -> Result<
 /// range keeps its single-layer scope. Selected groups are not expanded.
 pub(crate) fn format_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
+    if let Some(message) = explicit_format_target_limit_error(p) {
+        return Err(EngineError::Other(message));
+    }
     let single = p.get("layer").is_some() || (p.get("range").is_some() && p.get("layers").is_none());
     let ids = if single {
         vec![layer_id(s, p)?]
@@ -1296,7 +1421,9 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     check_kerning(p).map_err(|m| bad(cmd, m))?;
     check_size_tracking(p).map_err(|m| bad(cmd, m))?;
     check_list(p).map_err(|m| bad(cmd, m))?;
-    let text = norm_text(p.get("text").and_then(Value::as_str).unwrap_or(""));
+    let raw_text = p.get("text").and_then(Value::as_str).unwrap_or("");
+    check_input_text(cmd, "text", raw_text)?;
+    let text = norm_text(raw_text);
     let mut style = CharStyle { font_family: photocraft_text::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
     let mut para = ParagraphStyle::default();
     let fg = s.tools.foreground;
@@ -1416,8 +1543,11 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
-                let mut t = new_text_layer(s, p, "type.create")?;
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
+                if let Some(name) = &given {
+                    check_explicit_layer_name("type.create", name)?;
+                }
+                let mut t = new_text_layer(s, p, "type.create")?;
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
                 // The reference application names new vertical text after its tool (#12058).
                 let label = if t.orientation == Orientation::Vertical { "New Vertical Type Layer" } else { NEW_TYPE_LAYER_LABEL };
@@ -1471,6 +1601,7 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| {
                 let command = "edit.pasteSpecial.pasteWithoutFormatting";
                 let text = p.get("text").and_then(Value::as_str).ok_or_else(|| bad(command, "text is required"))?;
+                check_input_text(command, "text", text)?;
                 if text.is_empty() { return Err(bad(command, "text is empty")); }
                 let offset = |key| p.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(command, "start and end must be character offsets"));
                 let (start, end) = (offset("start")?, offset("end")?);
@@ -1481,6 +1612,18 @@ pub fn specs() -> Vec<CommandSpec> {
                     None | Some(Value::Null) => None,
                     Some(value) => Some(value.as_array().ok_or_else(|| bad(command, "runs must be an array"))?),
                 };
+                if let Some(runs) = runs {
+                    if runs.len() > MAX_STYLE_RUNS {
+                        return Err(bad(command, format!("runs has {} entries; at most {MAX_STYLE_RUNS} may be styled at once", runs.len())));
+                    }
+                    for (i, run) in runs.iter().enumerate() {
+                        check_style_run_json(command, i, run)?;
+                    }
+                }
+                let id = layer_id(s, p)?;
+                if let Some(old) = layer_text(s, id) {
+                    check_replacement_text(command, old, start, end, text)?;
+                }
                 let label = if p.get("coalesce").and_then(Value::as_str).is_some() { "Edit Type Layer" } else { "Paste Text with no Formatting" };
                 let caret = with_text_layer(s, p, label, |t, _, _| {
                     if end > t.text.chars().count() {
@@ -1526,15 +1669,28 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| {
                 let id = layer_id(s, p)?;
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+                if let Some(name) = &name {
+                    check_explicit_layer_name("type.edit", name)?;
+                }
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
                 check_size_tracking(p).map_err(|m| bad("type.edit", m))?;
+                if let Some(text) = p.get("text").and_then(Value::as_str) {
+                    check_input_text("type.edit", "text", text)?;
+                }
+                if let Some(text) = p.get("replace").and_then(|replace| replace.get("text")).and_then(Value::as_str) {
+                    check_input_text("type.edit", "replace.text", text)?;
+                }
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                 }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
+                    if runs.len() > MAX_STYLE_RUNS {
+                        return Err(bad("type.edit", format!("runs has {} entries; at most {MAX_STYLE_RUNS} may be styled at once", runs.len())));
+                    }
                     let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles.character;
                     for (i, r) in runs.iter().enumerate() {
+                        check_style_run_json("type.edit", i, r)?;
                         check_kerning(r).map_err(|m| bad("type.edit", m))?;
                         // Checked before anything changes, so a bad run leaves the layer untouched (#714).
                         let start = r.get("start").and_then(Value::as_u64).unwrap_or(0);
@@ -1558,6 +1714,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         });
                         pasted_styles.push((pasted, sheet));
                     }
+                }
+                if let Some(old) = layer_text(s, id) {
+                    check_edit_text_length("type.edit", old, p)?;
                 }
                 let kern_pair = match p.get("kernPair") {
                     None => None,
@@ -1689,6 +1848,9 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: has_doc,
             journal: true,
             run: |s, p| {
+                if let Some(message) = explicit_format_target_limit_error(p) {
+                    return Err(bad("type.setStyle", message));
+                }
                 check_kerning(p).map_err(|m| bad("type.setStyle", m))?;
                 check_steps(p).map_err(|m| bad("type.setStyle", m))?;
                 check_list(p).map_err(|m| bad("type.setStyle", m))?;

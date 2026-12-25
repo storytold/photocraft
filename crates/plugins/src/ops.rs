@@ -13,8 +13,13 @@ use crate::{Error, Result};
 
 /// Most operations one `pc_event` may return.
 pub const MAX_OPS: usize = 64;
-/// Largest operations array accepted from one `pc_event` (and the largest event sent to it).
-pub const MAX_OPS_BYTES: usize = 1 << 20;
+/// Largest operations array accepted from one `pc_event`.
+pub const MAX_REPLY_BYTES: usize = 1 << 20;
+/// Compatibility name for the reply cap.
+pub const MAX_OPS_BYTES: usize = MAX_REPLY_BYTES;
+/// Largest event the host sends to a panel. Host-built events carry values and document state, so
+/// their bound is larger than a reply's.
+pub const MAX_EVENT_BYTES: usize = 5 << 20;
 /// Longest text in a `ui.notice` or `ui.progress`.
 pub const MAX_TEXT: usize = 4_000;
 /// Most layers one `doc.commit` may add.
@@ -382,7 +387,7 @@ impl Operation {
                 if !(params.is_object() || params.is_null()) {
                     return Err(Error::Ops(format!("`doc.command` params for {command} must be a JSON object")));
                 }
-                // The reply itself is bounded (`MAX_OPS_BYTES`); this caps what one command is told
+                // The reply itself is bounded (`MAX_REPLY_BYTES`); this caps what one command is told
                 // to do independently of that, and the host sends the same bytes on.
                 if serde_json::to_vec(params).map(|b| b.len()).unwrap_or(usize::MAX) > MAX_COMMAND_PARAMS_BYTES {
                     return Err(Error::Limit(format!("`doc.command` params for {command} are larger than {MAX_COMMAND_PARAMS_BYTES} bytes")));
@@ -496,8 +501,8 @@ impl Operation {
 /// Parses the operations array a `pc_event` returned and checks every operation. An empty (or
 /// whitespace-only) reply means "no operations".
 pub fn parse(bytes: &[u8]) -> Result<Vec<Operation>> {
-    if bytes.len() > MAX_OPS_BYTES {
-        return Err(Error::Limit(format!("operations are {} bytes (limit {MAX_OPS_BYTES})", bytes.len())));
+    if bytes.len() > MAX_REPLY_BYTES {
+        return Err(Error::Limit(format!("operations are {} bytes (limit {MAX_REPLY_BYTES})", bytes.len())));
     }
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(Vec::new());
@@ -549,8 +554,13 @@ fn command_id(id: &str) -> Result<()> {
 }
 
 fn bounded(text: Option<&str>, what: &str) -> Result<()> {
-    if text.is_some_and(|t| t.chars().count() > MAX_TEXT) {
-        return Err(Error::Ops(format!("{what} is longer than {MAX_TEXT} characters")));
+    if let Some(text) = text {
+        if text.chars().count() > MAX_TEXT {
+            return Err(Error::Ops(format!("{what} is longer than {MAX_TEXT} characters")));
+        }
+        if !crate::view::plain_text(text, true) {
+            return Err(Error::Ops(format!("{what} contains a control, separator, hidden format or bidirectional character")));
+        }
     }
     Ok(())
 }
@@ -590,9 +600,10 @@ pub fn panel_visible(now_ms: u64, visible: bool) -> Value {
     event("panel.visible", now_ms, json!({"visible": visible}))
 }
 
-/// The active document changed or was closed (`doc` is `null` then).
-pub fn doc_changed(now_ms: u64, doc: &Value, revision: u64) -> Value {
-    event("doc.changed", now_ms, json!({"doc": doc, "revision": revision}))
+/// The active document changed or was closed (`doc` is `null` then). When the full document view
+/// is too large to send, `truncated` is true and the panel is directed to `doc.info`.
+pub fn doc_changed(now_ms: u64, doc: &Value, revision: u64, truncated: bool) -> Value {
+    event("doc.changed", now_ms, json!({"doc": doc, "revision": revision, "truncated": truncated}))
 }
 
 /// An operation with an `id` finished. `fields` carries its result, or `error`.
@@ -715,7 +726,7 @@ mod tests {
         {
             assert!(parse_str(bad).is_err(), "case {i}: {bad}");
         }
-        assert!(parse(&vec![b'x'; MAX_OPS_BYTES + 1]).is_err());
+        assert!(parse(&vec![b'x'; MAX_REPLY_BYTES + 1]).is_err());
         // One operation past the cap.
         let many = format!("[{}]", vec![r#"{"op":"ui.notice","level":"info","text":"x"}"#; MAX_OPS + 1].join(","));
         assert!(matches!(parse_str(&many), Err(Error::Limit(_))));
@@ -780,8 +791,8 @@ mod tests {
         let change = ui_change(9, "size", &json!(12), &values);
         assert_eq!(change["value"], 12);
         assert_eq!(panel_visible(9, false)["visible"], false);
-        assert_eq!(doc_changed(9, &Value::Null, 4)["doc"], Value::Null);
-        assert_eq!(doc_changed(9, &json!(3), 4)["revision"], 4);
+        assert_eq!(doc_changed(9, &Value::Null, 4, false)["doc"], Value::Null);
+        assert_eq!(doc_changed(9, &json!(3), 4, true)["truncated"], true);
         assert_eq!(cancel(9)["type"], "cancel");
 
         let r = result(9, &OpId::Text("c1".into()), false, json!({"error": "no document"}));

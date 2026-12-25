@@ -66,6 +66,7 @@ pub use variables_cmds::{
 pub use video_cmds::render_video_with;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use photocraft_doc::{Document, LayerId};
 use photocraft_ops::{History, LayerTarget};
@@ -217,8 +218,33 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
 /// A package folder's name for a document name ([`Session::package_folder_name`]).
 pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
 
+/// Process-unique, nonzero session identity. Panel instances belong to the session that opened
+/// them, so control-channel or test sessions cannot drive another session's panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionId(u64);
+
+impl SessionId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            if id != 0 {
+                return Self(id);
+            }
+        }
+    }
+}
+
+impl Default for SessionId {
+    fn default() -> Self {
+        Self::next()
+    }
+}
+
 #[derive(Default)]
 pub struct Session {
+    /// Unique identity used to bind panel instances to the session that opened them.
+    id: SessionId,
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
     docs: Vec<craft_tracked::Tracked<DocState>>,
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.

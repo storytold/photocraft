@@ -4,12 +4,10 @@
 //! The panel under test is the real artifact from `examples/plugins/panel-rs` — the one a person
 //! installs — not a fixture written to match this code.
 //!
-//! Two things about writing this test are worth knowing. The installed plug-ins *and* the open panels
-//! are process-wide, so every other test in this binary drives this panel too: each of their frames
-//! ticks it, and their sessions announce their own documents to it. Assertions are therefore about
-//! what the panel does in answer to *this* test's events, never about text another test's document
-//! could have moved. And the panel is stopped and removed at the end, so nothing is left ticking
-//! behind the other 2,900 tests.
+//! Installed plug-ins are process-wide, while each open panel belongs to the session that opened it.
+//! The registry guard below therefore serializes tests that install or remove this plug-in, but the
+//! panel's frames, events and documents belong to this test's own session. The panel is stopped and
+//! removed at the end, so nothing is left installed for the other tests.
 
 use egui::vec2;
 use egui_kittest::Harness;
@@ -27,8 +25,8 @@ const NOTE: &str = "chapter 1";
 const TAIL: &str = " continued";
 
 /// The whole app, with the example panel installed and optionally a 40 × 28 document open. Tests
-/// hold the registry guard: the registry and open panels are process-wide, so concurrent harnesses
-/// would test each other.
+/// hold the registry guard: the registry is process-wide, so concurrent harnesses installing or
+/// removing the same plug-in would test each other.
 fn harness(new_document: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1100.0, 760.0)).with_max_steps(96).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -107,16 +105,13 @@ fn type_and_commit_panel_note(h: &mut Harness<'static, Box<PhotocraftApp>>) -> S
     h.run_steps(3);
     assert_eq!(inspected(h)["storage"]["note"], NOTE, "the committed edit was stored");
     assert_eq!(widget(h, 1)["value"], NOTE, "and the plug-in sent it back in the field");
-    // The panel says so in its status line as well ("Note saved to plug-in storage"), but that line
-    // belongs to the document and any other test's session can rewrite it between two frames, so the
-    // acknowledgement is left to the engine test: the note above is what proves the commit happened.
+    // The panel says so in its status line as well ("Note saved to plug-in storage"); the stored
+    // note above is what proves the commit happened.
 
     // Clicking elsewhere in the panel ends the edit too, and that click must not lose it: a letterer
     // pastes a chapter into a script box and presses a button, and what they typed has to reach the
-    // plug-in. What the panel then *says* is not asserted: its status line follows the document, and
-    // another test's session announces its own (or none) to this panel between frames — with three
-    // thousand tests in one binary, that line is not this test's to read. That a click sees the edit
-    // it overtook is asserted below, directly on `flush_typing`, where no other test can interfere.
+    // plug-in. The stored tail below proves the click saw the edit it overtook; `flush_typing` is also
+    // driven directly below with a click and an edit collected in the same frame.
     assert!(focus_note_field(h));
     h.run_steps(1);
     h.event(egui::Event::Text(TAIL.into()));
@@ -206,17 +201,14 @@ fn a_panel_gets_a_window_row_that_opens_into_the_view_it_sent() {
     h.get_by_label("Read Document").click();
     h.run_steps(3);
     assert_eq!(text(&mut h, 4), "Reads 1, ticks 0", "the click reached the plug-in");
-    // What the host answered is drawn in the panel's first label, but *which* document is in it is not
-    // this test's to pin down: the panels are process-wide, so every other test's session announces its
-    // own document while this one runs, and the last frame to arrive wins. The exact text —
-    // `Document 40 x 28` — is asserted in the engine test, where one session owns the panel. What can
-    // be read here is that the read came back answered rather than refused.
+    // The panel belongs to this session, so what the host answered is this test's own document. The
+    // read came back answered rather than refused.
     let status = text(&mut h, 0);
     assert!(!status.contains("would not read"), "the host answered the read: {status}");
 
     // A panel can act, not only look: New Type Layer asks the host to run `type.create` (`doc.command`)
     // and the host answers with the command's own result. What is asserted here is the *document* — the
-    // layer the host made — and not the panel's status line, which another test's document can move.
+    // layer the host made — and not the panel's status line.
     h.get_by_label("New Type Layer").click();
     h.run_steps(3);
     let doc = h.state_mut().run("document.inspect", json!({})).unwrap();
@@ -274,11 +266,11 @@ fn a_panel_gets_a_window_row_that_opens_into_the_view_it_sent() {
     h.run_steps(2);
     assert_eq!(inspected(&mut h)["storage"]["note"], "half-typed", "a click delivers the edit it overtook");
 
-    // Leave nothing behind: the panel is process-wide, and the tests after this one should not have to
-    // share a running plug-in.
+    // Leave nothing behind: the installed plug-in is process-wide, and the tests after this one should
+    // not have to share it.
     h.state_mut().run("plugin.panel.close", json!({"id": PANEL, "stop": true})).unwrap();
     h.state_mut().run("plugin.remove", json!({"id": PANEL})).unwrap();
-    assert!(photocraft_engine::plugin_panel_cmds::open_ids().is_empty(), "no panel is left open");
+    assert!(photocraft_engine::plugin_panel_cmds::open_ids(h.state().session.id()).is_empty(), "no panel is left open");
 }
 
 /// The lettering page of a real panel, as the ABI lets a plug-in draw it: its page switcher (a
@@ -496,7 +488,8 @@ fn body_extent(view: Value, width: f32) -> f32 {
                 ui.set_min_width(width);
                 ui.set_max_width(width);
                 let mut pending = Pending::default();
-                body(ui, &t, &panel, view, &mut pending);
+                let mut path = Vec::new();
+                body(ui, &t, &panel, view, &mut pending, &mut path);
                 extent = ui.min_rect().width();
             });
         });

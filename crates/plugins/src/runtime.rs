@@ -40,8 +40,7 @@ pub struct Limits {
     pub fuel_per_sample: u64,
     /// Deepest call nesting.
     pub max_recursion_depth: usize,
-    /// Wall-clock budget for one filter run (all bands), in milliseconds. Native builds only:
-    /// the web build has no monotonic clock in `std`, so the fuel budget alone bounds it there.
+    /// Wall-clock budget for one filter run (all bands), in milliseconds.
     pub wall_time_ms: u64,
     /// Wall-clock budget for one host call driving a panel, in milliseconds.
     pub panel_wall_time_ms: u64,
@@ -90,19 +89,26 @@ pub struct Plugin {
     limits: Limits,
     size: usize,
     source: Option<String>,
+    fingerprint: [u8; 32],
 }
 
 impl std::fmt::Debug for Plugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Plugin").field("manifest", &self.manifest).field("abi", &self.abi).field("size", &self.size).field("source", &self.source).finish()
+        f.debug_struct("Plugin")
+            .field("manifest", &self.manifest)
+            .field("abi", &self.abi)
+            .field("size", &self.size)
+            .field("source", &self.source)
+            .field("fingerprint", &self.fingerprint)
+            .finish()
     }
 }
 
-/// When a run must stop: a wall-clock deadline (native) and a flag shared by parallel bands.
+/// When a run must stop: a wall-clock deadline and a flag shared by parallel bands. Native builds
+/// use `std::time::Instant`; wasm builds use the same `web-time` clock as the panel host.
 #[derive(Clone)]
 pub struct Deadline {
-    #[cfg(not(target_arch = "wasm32"))]
-    at: Option<std::time::Instant>,
+    at: Option<web_time::Instant>,
     abort: Arc<Mutex<Option<Error>>>,
 }
 
@@ -110,15 +116,9 @@ impl Deadline {
     pub(crate) fn new(limits: &Limits) -> Self {
         Self::after_ms(limits.wall_time_ms)
     }
-    /// Starts a wall-clock budget in milliseconds. WebAssembly builds rely on fuel limits.
+    /// Starts a wall-clock budget in milliseconds.
     pub fn after_ms(ms: u64) -> Self {
-        #[cfg(target_arch = "wasm32")]
-        let _ = ms;
-        Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            at: std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms)),
-            abort: Arc::new(Mutex::new(None)),
-        }
+        Self { at: web_time::Instant::now().checked_add(std::time::Duration::from_millis(ms)), abort: Arc::new(Mutex::new(None)) }
     }
     pub(crate) fn abort(&self, error: Error) {
         // Publish the cause with the cancellation state so siblings cannot replace it with a
@@ -130,8 +130,7 @@ impl Deadline {
         if let Some(error) = self.abort.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
             return Err(error);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.at.is_some_and(|at| std::time::Instant::now() >= at) {
+        if self.at.is_some_and(|at| web_time::Instant::now() >= at) {
             let error = Error::Limit("time budget".into());
             self.abort(error.clone());
             return Err(error);
@@ -232,7 +231,8 @@ impl Plugin {
                 imp.name()
             )));
         }
-        let mut p = Plugin { manifest: placeholder_manifest(), abi: 0, engine, module, limits, size: bytes.len(), source: None };
+        let fingerprint = *blake3::hash(bytes).as_bytes();
+        let mut p = Plugin { manifest: placeholder_manifest(), abi: 0, engine, module, limits, size: bytes.len(), source: None, fingerprint };
         let deadline = Deadline::new(&p.limits);
         let mut live = p.instantiate(&deadline)?;
         let version: TypedFunc<(), i32> = live.func("pc_abi_version")?;
@@ -293,6 +293,10 @@ impl Plugin {
     /// Module size in bytes.
     pub fn size(&self) -> usize {
         self.size
+    }
+    /// BLAKE3 fingerprint of the exact module bytes loaded.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
     }
     /// Where the module was loaded from, if it came from a file.
     pub fn source(&self) -> Option<&str> {
@@ -389,8 +393,8 @@ impl Plugin {
     /// The host owns both buffers: it allocates the event block, writes the event into it, calls
     /// `pc_event`, and hands both blocks back through `pc_free` once it has read the reply.
     pub(crate) fn send_event(&self, live: &mut Live, event: &[u8], deadline: &Deadline) -> Result<Vec<u8>> {
-        if event.len() > crate::ops::MAX_OPS_BYTES {
-            return Err(Error::Limit(format!("event is {} bytes (limit {})", event.len(), crate::ops::MAX_OPS_BYTES)));
+        if event.len() > crate::ops::MAX_EVENT_BYTES {
+            return Err(Error::Limit(format!("event is {} bytes (limit {})", event.len(), crate::ops::MAX_EVENT_BYTES)));
         }
         // A zero-byte allocation is not portable: always ask for at least one byte.
         let len = event.len().max(1);
@@ -418,8 +422,8 @@ impl Plugin {
             return Ok(Vec::new());
         }
         let (rptr, rlen) = ((packed & 0xffff_ffff) as usize, (packed >> 32) as usize);
-        if rlen > crate::ops::MAX_OPS_BYTES {
-            return Err(Error::Limit(format!("pc_event returned {rlen} bytes of operations (limit {})", crate::ops::MAX_OPS_BYTES)));
+        if rlen > crate::ops::MAX_REPLY_BYTES {
+            return Err(Error::Limit(format!("pc_event returned {rlen} bytes of operations (limit {})", crate::ops::MAX_REPLY_BYTES)));
         }
         let reply = {
             let outside = || Error::Abi("pc_event returned a block outside memory".into());

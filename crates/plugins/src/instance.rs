@@ -18,9 +18,9 @@ use crate::{Error, Kind, Result};
 pub const MAX_QUEUE: usize = 1024;
 /// Most timers one instance may have pending.
 pub const MAX_TIMERS: usize = 32;
-/// Failures inside [`FAILURE_WINDOW_MS`] that stop automatic recovery.
+/// Failures inside the rolling [`FAILURE_WINDOW_MS`] window that stop automatic recovery.
 pub const MAX_FAILURES: usize = 3;
-/// The window those failures are counted in.
+/// The rolling window those failures are counted in.
 pub const FAILURE_WINDOW_MS: u64 = 60_000;
 
 /// The event queue. `doc.changed` and `panel.visible` describe a state, so a newer one replaces the
@@ -112,26 +112,32 @@ impl Timers {
     }
 }
 
-/// The failure window: three failures inside a minute stop automatic recovery.
+/// The failure window: three failures inside a rolling minute stop automatic recovery.
 ///
 /// The host owns one of these per panel plug-in, not per instance: it has to survive a restart for
-/// a crash-looping plug-in to be recognisable as one.
+/// a crash-looping plug-in to be recognisable as one. Failures age out at exactly
+/// [`FAILURE_WINDOW_MS`], matching the document-command rate window.
 #[derive(Debug, Default, Clone)]
 pub struct Failures {
     at: VecDeque<u64>,
 }
 
 impl Failures {
-    /// Records a failure and says whether the window is now tripped.
-    pub fn record(&mut self, now: u64) -> bool {
-        self.at.push_back(now);
-        while self.at.front().is_some_and(|t| now.saturating_sub(*t) > FAILURE_WINDOW_MS) {
+    /// Drops failures at or outside the trailing window.
+    pub fn prune(&mut self, now: u64) {
+        while self.at.front().is_some_and(|t| now.saturating_sub(*t) >= FAILURE_WINDOW_MS) {
             self.at.pop_front();
         }
-        self.tripped()
     }
-    pub fn tripped(&self) -> bool {
-        self.at.len() >= MAX_FAILURES
+    /// Records a failure and says whether the window is now tripped.
+    pub fn record(&mut self, now: u64) -> bool {
+        self.prune(now);
+        self.at.push_back(now);
+        self.tripped_at(now)
+    }
+    /// Whether at least [`MAX_FAILURES`] failures fall inside the trailing window at `now`.
+    pub fn tripped_at(&self, now: u64) -> bool {
+        self.at.iter().filter(|at| now.saturating_sub(**at) < FAILURE_WINDOW_MS).count() >= MAX_FAILURES
     }
     pub fn len(&self) -> usize {
         self.at.len()
@@ -144,10 +150,15 @@ impl Failures {
     }
 }
 
+enum EventTransfer {
+    HostRejected(Error),
+    Ready(Vec<u8>),
+}
+
 /// A running panel plug-in. Dropping it ends the instance and releases its blobs.
 pub struct Instance {
     plugin: Arc<Plugin>,
-    live: Live,
+    live: Option<Live>,
     blobs: Blobs,
     queue: Queue,
     timers: Timers,
@@ -184,12 +195,26 @@ impl Instance {
         let (max_blob_bytes, max_blob_total_bytes) = (plugin.limits().max_blob_bytes, plugin.limits().max_blob_total_bytes);
         Ok(Instance {
             plugin,
-            live,
+            live: Some(live),
             blobs: Blobs::with_caps(max_blob_bytes, max_blob_total_bytes),
             queue: Queue::default(),
             timers: Timers::default(),
             stopped: None,
         })
+    }
+
+    /// Builds a retained stopped panel when instantiation itself failed, so the UI can show the
+    /// reason and offer Restart without keeping a Wasmi store alive.
+    pub fn stopped(plugin: Arc<Plugin>, error: Error) -> Instance {
+        let (max_blob_bytes, max_blob_total_bytes) = (plugin.limits().max_blob_bytes, plugin.limits().max_blob_total_bytes);
+        Instance {
+            plugin,
+            live: None,
+            blobs: Blobs::with_caps(max_blob_bytes, max_blob_total_bytes),
+            queue: Queue::default(),
+            timers: Timers::default(),
+            stopped: Some(error),
+        }
     }
 
     pub fn plugin(&self) -> &Plugin {
@@ -211,27 +236,70 @@ impl Instance {
         if let Some(error) = &self.stopped {
             return Err(error.clone());
         }
-        match self.send_inner(event, deadline) {
-            Ok(ops) => Ok(ops),
-            Err(error) => {
-                self.stop(error.clone());
-                Err(error)
+        let transfer = self.prepare_event(event)?;
+        match transfer {
+            EventTransfer::HostRejected(error) => Err(error),
+            EventTransfer::Ready(bytes) => {
+                let result = self.send_inner(&bytes, deadline);
+                if let Err(error) = result {
+                    self.stop(error.clone());
+                    return Err(error);
+                }
+                result
             }
         }
     }
 
-    fn send_inner(&mut self, event: &Value, deadline: &Deadline) -> Result<Vec<Operation>> {
+    /// Sends an event whose JSON serialization and byte limit the host has already checked. Only
+    /// failures from the Wasmi instance or its reply stop this instance; a host-side event refusal
+    /// leaves it running so the caller can distinguish host work from plug-in failure.
+    pub fn send_prepared(&mut self, bytes: &[u8], deadline: &Deadline) -> Result<Vec<Operation>> {
+        if let Some(error) = &self.stopped {
+            return Err(error.clone());
+        }
+        if bytes.len() > ops::MAX_EVENT_BYTES {
+            return Err(Error::Limit(format!("event is {} bytes (limit {})", bytes.len(), ops::MAX_EVENT_BYTES)));
+        }
+        if self.live.is_none() {
+            let error = Error::Failed("the panel instance is unavailable".into());
+            self.stop(error.clone());
+            return Err(error);
+        }
+        let result = self.send_inner(bytes, deadline);
+        if let Err(error) = result {
+            self.stop(error.clone());
+            return Err(error);
+        }
+        result
+    }
+
+    fn prepare_event(&self, event: &Value) -> Result<EventTransfer> {
+        let bytes = match serde_json::to_vec(event) {
+            Ok(bytes) => bytes,
+            Err(error) => return Ok(EventTransfer::HostRejected(Error::Ops(format!("could not serialize an event: {error}")))),
+        };
+        if bytes.len() > ops::MAX_EVENT_BYTES {
+            return Ok(EventTransfer::HostRejected(Error::Limit(format!("event is {} bytes (limit {})", bytes.len(), ops::MAX_EVENT_BYTES))));
+        }
+        Ok(EventTransfer::Ready(bytes))
+    }
+
+    fn send_inner(&mut self, bytes: &[u8], deadline: &Deadline) -> Result<Vec<Operation>> {
         deadline.check()?;
-        let bytes = serde_json::to_vec(event).map_err(|e| Error::Ops(format!("could not serialize an event: {e}")))?;
-        let reply = self.plugin.send_event(&mut self.live, &bytes, deadline)?;
+        let Some(live) = self.live.as_mut() else {
+            return Err(Error::Failed("the panel instance is unavailable".into()));
+        };
+        let reply = self.plugin.send_event(live, bytes, deadline)?;
         let operations = ops::parse(&reply)?;
         deadline.check()?;
         Ok(operations)
     }
 
-    /// Stops the instance and drops everything it held.
+    /// Stops the instance and drops everything it held, including the Wasmi store and linear memory.
+    /// The first stopping reason is kept; later calls do not replace it.
     pub fn stop(&mut self, error: Error) {
-        self.stopped = Some(error);
+        self.stopped.get_or_insert(error);
+        self.live = None;
         self.queue.clear();
         self.timers.clear_all();
         self.blobs.clear();
@@ -339,13 +407,14 @@ mod tests {
         assert!(!f.record(0));
         assert!(!f.record(1_000));
         assert!(f.record(2_000));
-        assert!(f.tripped());
+        assert!(f.tripped_at(59_999));
+        assert!(!f.tripped_at(FAILURE_WINDOW_MS), "an age of exactly 60 seconds leaves the window");
         // Failures older than the window fall out of it, so an old crash spree does not count
         // against a plug-in that has since been fine.
         let mut g = Failures::default();
         g.record(0);
         g.record(1);
-        assert!(!g.record(FAILURE_WINDOW_MS + 5), "the first two are outside the window");
+        assert!(!g.record(FAILURE_WINDOW_MS + 1), "the first two are outside the window");
         assert_eq!(g.len(), 1, "both old failures aged out");
     }
 }

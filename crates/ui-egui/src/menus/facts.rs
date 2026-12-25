@@ -226,7 +226,7 @@ impl<'a> MenuFacts<'a> {
                 theme: (ui.theme.id().as_str(), ui.theme.is_dark()),
                 arrangement: ui.document_windows.arrangement,
                 ticks: window_ticks(app),
-                visible_plugin_panels: photocraft_engine::plugin_panel_cmds::visible_ids(),
+                visible_plugin_panels: photocraft_engine::plugin_panel_cmds::visible_ids(app.session.id()),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
                 free_transform_points: crate::vector_ui::free_transform_points(app),

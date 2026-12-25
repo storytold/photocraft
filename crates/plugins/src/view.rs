@@ -19,7 +19,7 @@ pub const MAX_OPTIONS: usize = 256;
 /// Longest text a `text` widget may hold.
 ///
 /// A whole chapter of a lettering script goes in one `text` field, so this is generous — a page of
-/// dialogue is a few kilobytes and the ABI already bounds one reply to 1 MiB (`ops::MAX_OPS_BYTES`),
+/// dialogue is a few kilobytes and the ABI already bounds one reply to 1 MiB (`ops::MAX_REPLY_BYTES`),
 /// which is what keeps a panel from filling memory with widgets rather than this.
 pub const MAX_TEXT_LENGTH: usize = 65_536;
 /// Longest label, title or placeholder.
@@ -208,13 +208,16 @@ fn walk(w: &Widget, depth: usize, count: &mut usize, seen: &mut BTreeSet<String>
     match w {
         Widget::Section { title, .. } => short_text("section title", Some(title))?,
         Widget::Label { text, .. } => short_text("label text", Some(text))?,
-        Widget::Text { value, placeholder, max_length, .. } => {
+        Widget::Text { value, placeholder, multiline, max_length, .. } => {
             let cap = max_length.unwrap_or(MAX_TEXT_LENGTH);
             if cap > MAX_TEXT_LENGTH {
                 return Err(Error::Ops(format!("`maxLength` {cap} exceeds {MAX_TEXT_LENGTH}")));
             }
             if value.chars().count() > cap {
                 return Err(Error::Ops(format!("a `text` value is longer ({}) than its `maxLength` ({cap})", value.chars().count())));
+            }
+            if !plain_text(value, *multiline) {
+                return Err(Error::Ops("a `text` value contains a control, separator, hidden format or bidirectional character".into()));
             }
             short_text("placeholder", placeholder.as_deref())?;
         }
@@ -264,10 +267,22 @@ fn walk(w: &Widget, depth: usize, count: &mut usize, seen: &mut BTreeSet<String>
 }
 
 fn short_text(what: &str, text: Option<&str>) -> Result<()> {
-    if text.is_some_and(|t| t.chars().count() > MAX_LABEL) {
-        return Err(Error::Ops(format!("a {what} is longer than {MAX_LABEL} characters")));
+    if let Some(text) = text {
+        if text.chars().count() > MAX_LABEL {
+            return Err(Error::Ops(format!("a {what} is longer than {MAX_LABEL} characters")));
+        }
+        if !plain_text(text, false) {
+            return Err(Error::Ops(format!("a {what} contains a control, separator, hidden format or bidirectional character")));
+        }
     }
     Ok(())
+}
+
+/// Printable host-rendered panel text. Single-line labels refuse every control, line/paragraph
+/// separator, hidden format character and bidirectional control. Multiline text permits an ordinary
+/// newline and refuses everything else in those sets.
+pub(crate) fn plain_text(text: &str, multiline: bool) -> bool {
+    text.chars().all(|c| (multiline && c == '\n') || (!c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}') && !crate::manifest::hidden_format(c)))
 }
 
 #[cfg(test)]

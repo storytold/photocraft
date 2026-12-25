@@ -1305,3 +1305,90 @@ fn size_keys_at_the_limits_add_no_history_step() {
         assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, size as f32);
     }
 }
+
+fn assert_bad_params(s: &mut Session, command: &str, params: Value) {
+    match s.execute(command, params) {
+        Err(EngineError::BadParams { cmd, .. }) => assert_eq!(cmd, command),
+        other => panic!("{command}: expected BadParams, got {other:?}"),
+    }
+}
+
+#[test]
+fn type_create_rejects_oversized_inputs_without_changing_the_document() {
+    let mut s = session();
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.entries().len();
+    for params in [
+        json!({"text": "x".repeat(MAX_TYPE_TEXT_CHARS + 1)}),
+        json!({"text": "ok", "name": "n".repeat(MAX_EXPLICIT_LAYER_NAME_CHARS + 1)}),
+        json!({"text": "ok", "list": {"bullet": "b".repeat(MAX_LIST_MARKER_CHARS + 1)}}),
+        json!({"text": "ok", "list": {"numbering": "decimal", "suffix": "s".repeat(MAX_LIST_MARKER_CHARS + 1)}}),
+    ] {
+        assert_bad_params(&mut s, "type.create", params);
+    }
+    assert_eq!(s.active().unwrap().doc, before);
+    assert_eq!(s.active().unwrap().history.entries().len(), steps);
+}
+
+#[test]
+fn type_edit_rejects_oversized_inputs_without_changing_the_layer() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Hello", "name": "Keep"})).unwrap()["layer"].as_u64().unwrap();
+    let before = text_layer(&s, id);
+    let steps = s.active().unwrap().history.entries().len();
+    let too_many_runs = vec![json!({"start": 0, "end": 1}); MAX_STYLE_RUNS + 1];
+    for params in [
+        json!({"layer": id, "text": "x".repeat(MAX_TYPE_TEXT_CHARS + 1)}),
+        json!({"layer": id, "name": "n".repeat(MAX_EXPLICIT_LAYER_NAME_CHARS + 1)}),
+        json!({"layer": id, "replace": {"start": 0, "end": 0, "text": "x".repeat(MAX_TYPE_TEXT_CHARS + 1)}}),
+        json!({"layer": id, "runs": too_many_runs}),
+        json!({"layer": id, "runs": [{"start": 0, "end": 1, "font": "x".repeat(MAX_STYLE_RUN_BYTES)}]}),
+        json!({"layer": id, "runs": [{"start": 0, "end": 1, "pastedStyle": {"attrs": "x".repeat(MAX_STYLE_RUN_BYTES)}}]}),
+        json!({"layer": id, "replace": {"start": 0, "end": 0, "text": "x".repeat(MAX_TYPE_TEXT_CHARS)}}),
+        json!({"layer": id, "text": "x".repeat(MAX_TYPE_TEXT_CHARS), "replace": {"start": 0, "end": 0, "text": "y"}}),
+    ] {
+        assert_bad_params(&mut s, "type.edit", params);
+    }
+    assert_eq!(text_layer(&s, id), before);
+    assert_eq!(layer_name_of(&s, id), "Keep");
+    assert_eq!(s.active().unwrap().history.entries().len(), steps);
+}
+
+#[test]
+fn paste_without_formatting_rejects_oversized_inputs_without_changing_the_layer() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Hello"})).unwrap()["layer"].as_u64().unwrap();
+    let before = text_layer(&s, id);
+    let steps = s.active().unwrap().history.entries().len();
+    let command = "edit.pasteSpecial.pasteWithoutFormatting";
+    let too_many_runs = vec![json!({"start": 0, "end": 1}); MAX_STYLE_RUNS + 1];
+    for params in [
+        json!({"layer": id, "start": 0, "end": 0, "text": "x".repeat(MAX_TYPE_TEXT_CHARS + 1)}),
+        json!({"layer": id, "start": 0, "end": 0, "text": "x", "runs": too_many_runs}),
+        json!({"layer": id, "start": 0, "end": 0, "text": "x", "runs": [{"start": 0, "end": 1, "font": "x".repeat(MAX_STYLE_RUN_BYTES)}]}),
+        json!({"layer": id, "start": 0, "end": 0, "text": "x".repeat(MAX_TYPE_TEXT_CHARS)}),
+    ] {
+        assert_bad_params(&mut s, command, params);
+    }
+    assert_eq!(text_layer(&s, id), before);
+    assert_eq!(s.active().unwrap().history.entries().len(), steps);
+}
+
+#[test]
+fn type_set_style_rejects_oversized_targets_and_markers_without_changing_the_layer() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Hello"})).unwrap()["layer"].as_u64().unwrap();
+    let before = text_layer(&s, id);
+    let steps = s.active().unwrap().history.entries().len();
+    let too_many_layers = vec![json!(id); MAX_FORMAT_TARGETS + 1];
+    for params in [
+        json!({"layers": too_many_layers, "tracking": 10}),
+        json!({"layers": too_many_layers, "verticalScale": 0}),
+        json!({"layer": id, "list": {"bullet": "b".repeat(MAX_LIST_MARKER_CHARS + 1)}}),
+        json!({"layer": id, "list": {"numbering": "decimal", "suffix": "s".repeat(MAX_LIST_MARKER_CHARS + 1)}}),
+    ] {
+        assert_bad_params(&mut s, "type.setStyle", params);
+    }
+    assert_eq!(text_layer(&s, id), before);
+    assert_eq!(s.active().unwrap().history.entries().len(), steps);
+}

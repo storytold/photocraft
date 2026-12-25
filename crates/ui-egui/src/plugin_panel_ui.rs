@@ -50,8 +50,8 @@ fn plugin_id(item: &str) -> Option<&str> {
 }
 
 /// Adds a row per installed panel under Window › Plug-ins.
-pub fn rows(rows: &mut Vec<Row>) {
-    let visible = photocraft_engine::plugin_panel_cmds::visible_ids();
+pub fn rows(owner: photocraft_engine::SessionId, rows: &mut Vec<Row>) {
+    let visible = photocraft_engine::plugin_panel_cmds::visible_ids(owner);
     let panels = photocraft_plugins::registry::list().into_iter().filter(|p| p.is_panel()).map(|p| {
         let manifest = p.manifest();
         let title = manifest.panel.as_ref().map_or(manifest.name.as_str(), |panel| panel.title.as_str());
@@ -72,9 +72,9 @@ pub fn is_enabled(_app: &PhotocraftApp, id: &str) -> Option<bool> {
 /// On screen, not merely instantiated: a closed window keeps its plug-in running (the panel is told
 /// with `panel.visible`), so a checkmark that followed the instance would stay on after the user
 /// closed the window — and picking the row again would then close it a second time.
-pub fn checked(_app: &PhotocraftApp, id: &str) -> Option<bool> {
+pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let plugin = plugin_id(id)?;
-    Some(photocraft_engine::plugin_panel_cmds::visible_ids().contains(&plugin.to_string()))
+    Some(photocraft_engine::plugin_panel_cmds::visible_ids(app.session.id()).contains(&plugin.to_string()))
 }
 
 /// Window › Plug-ins › *panel*: shows or hides it. `params.show` forces one or the other, and
@@ -84,7 +84,7 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     if params.get("restart").and_then(Value::as_bool) == Some(true) {
         return Some(app.run("plugin.panel.restart", json!({"id": plugin})));
     }
-    let open = photocraft_engine::plugin_panel_cmds::visible_ids().contains(&plugin);
+    let open = photocraft_engine::plugin_panel_cmds::visible_ids(app.session.id()).contains(&plugin);
     let show = params.get("show").and_then(Value::as_bool).unwrap_or(!open);
     let cmd = if show { "plugin.panel.open" } else { "plugin.panel.close" };
     Some(app.run(cmd, json!({"id": plugin})))
@@ -92,7 +92,8 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 
 /// Draws every open panel, and advances the plug-ins' clocks by one frame.
 pub fn windows(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if !photocraft_engine::plugin_panel_cmds::any_open() {
+    let owner = app.session.id();
+    if !photocraft_engine::plugin_panel_cmds::any_visible(owner) {
         return;
     }
     // Once a frame, for every panel at once: this fires the timers that came due and tells a panel the
@@ -104,12 +105,12 @@ pub fn windows(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Timers are the one thing a panel asks for that happens without the user. The tick above fired
     // the ones already due, so this asks for a frame when the nearest remaining one is — and at most
     // ~60 frames a second, so a panel that re-arms a zero timer cannot spin the editor.
-    if let Some(ms) = photocraft_engine::plugin_panel_cmds::next_timer_in() {
+    if let Some(ms) = photocraft_engine::plugin_panel_cmds::next_timer_in(owner) {
         ctx.request_repaint_after(std::time::Duration::from_millis(ms.clamp(16, 60_000)));
     }
     let t = Tokens::get(ctx);
     let canvas = app.last_canvas_rect;
-    let panels = photocraft_engine::plugin_panel_cmds::draw_list();
+    let panels = photocraft_engine::plugin_panel_cmds::draw_list(owner);
     let mut closed: Vec<String> = Vec::new();
     let mut restarted: Vec<String> = Vec::new();
     let mut cancelled: Vec<String> = Vec::new();
@@ -234,7 +235,10 @@ fn window(ctx: &egui::Context, t: &Tokens, panel: &PanelDraw, index: usize, canv
                                     // Everything the plug-in sent is drawn inside the panel's own width (see
                                     // `at_panel_width`): a window is sized from its content every frame, so a
                                     // body that sticks out makes it wider, and wider again the next frame.
-                                    Some(view) => at_panel_width(ui, |ui| body(ui, t, panel, view, pending)),
+                                    Some(view) => {
+                                        let mut path = Vec::new();
+                                        at_panel_width(ui, |ui| body(ui, t, panel, view, pending, &mut path));
+                                    }
                                     // A panel that has not answered `init` yet, or answered with no view.
                                     None => {
                                         ui.label(RichText::new(tl!("This plug-in has not drawn anything yet.")).color(t.text_faint).size(11.5));
@@ -356,14 +360,19 @@ fn footer(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, asked: &mut AskedFor
     ui.add_space(4.0);
     Divider::horizontal().show(ui);
     // In the order the panel raised them; the host keeps the last few, not every one ever raised.
-    for notice in &panel.notices {
-        let colour = match notice.level {
-            NoticeLevel::Info => t.text_dim,
-            NoticeLevel::Warning => t.warning,
-            NoticeLevel::Error => t.danger,
-        };
-        ui.label(RichText::new(&notice.text).color(colour).size(11.5));
-    }
+    // A panel can raise dozens of long notices, so they scroll inside a fixed height instead of
+    // pushing the body out of the window. The progress row above stays outside the scroll area, so
+    // its Cancel button is always visible and reachable from the keyboard.
+    egui::ScrollArea::vertical().id_salt(("plugin-panel-notices", panel.id.as_str())).max_height(120.0).auto_shrink([false, true]).show(ui, |ui| {
+        for notice in &panel.notices {
+            let colour = match notice.level {
+                NoticeLevel::Info => t.text_dim,
+                NoticeLevel::Warning => t.warning,
+                NoticeLevel::Error => t.danger,
+            };
+            ui.label(RichText::new(&notice.text).color(colour).size(11.5));
+        }
+    });
 }
 
 fn progress_row(ui: &mut egui::Ui, t: &Tokens, progress: &Progress, asked: &mut AskedFor) {
@@ -383,7 +392,7 @@ fn progress_row(ui: &mut egui::Ui, t: &Tokens, progress: &Progress, asked: &mut 
 
 /// Draws one widget tree, collecting every interaction into `pending` — `(panel, widget, value)`,
 /// where a `null` value is a click and anything else is a committed value.
-fn body(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, widget: &Widget, pending: &mut Pending) {
+fn body(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, widget: &Widget, pending: &mut Pending, path: &mut Vec<usize>) {
     // The room left on this line, not `ui.available_width()`: inside a `row` — a *wrapping* layout,
     // where a widget is allowed to take a whole line of its own — egui answers that with the whole
     // row's width. A dropdown or a field drawn after a label was therefore handed the label's width
@@ -394,27 +403,35 @@ fn body(ui: &mut egui::Ui, t: &Tokens, panel: &PanelDraw, widget: &Widget, pendi
     match widget {
         Widget::Column { children } => {
             ui.vertical(|ui| {
-                for child in children {
-                    body(ui, t, panel, child, pending);
+                for (i, child) in children.iter().enumerate() {
+                    path.push(i);
+                    body(ui, t, panel, child, pending, path);
+                    path.pop();
                 }
             });
         }
         Widget::Row { children } => {
             ui.horizontal_wrapped(|ui| {
-                for child in children {
-                    body(ui, t, panel, child, pending);
+                for (i, child) in children.iter().enumerate() {
+                    path.push(i);
+                    body(ui, t, panel, child, pending, path);
+                    path.pop();
                 }
             });
         }
         Widget::Section { title, collapsed, children } => {
             // Open/closed is egui's, remembered by id, so it survives redraws; `collapsed` is only
-            // what the plug-in asks for before anyone has touched it.
+            // what the plug-in asks for before anyone has touched it. The id is the section's position
+            // in the tree, not its title: a title with a count in it would otherwise grow egui's saved
+            // state (and `ui.ron`) without end.
             egui::CollapsingHeader::new(RichText::new(title).color(t.text_dim).size(11.5))
-                .id_salt(("plugin-panel-section", panel.id.as_str(), title.as_str()))
+                .id_salt(("plugin-panel-section", panel.id.as_str(), path.as_slice()))
                 .default_open(!collapsed)
                 .show(ui, |ui| {
-                    for child in children {
-                        body(ui, t, panel, child, pending);
+                    for (i, child) in children.iter().enumerate() {
+                        path.push(i);
+                        body(ui, t, panel, child, pending, path);
+                        path.pop();
                     }
                 });
         }

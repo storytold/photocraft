@@ -93,41 +93,46 @@ everything else has the v1 rules in [`docs/plugins.md`](plugins.md).
 
 - `kind`: `"filter"` or `"panel"`. A panel **must** declare the `panel` block; a `panel` block on a
   filter is rejected ("`panel` is only for a `panel` plug-in").
-- `panel.title`: the dock-tab label (1–64 printable characters; `name`'s rule, including the ban on
-  control characters and Unicode format characters, applies). It is what the user sees, in the
+- `panel.title`: the window title (1–64 printable characters; `name`'s rule, including the ban on
+  control characters and Unicode format characters, applies). It is what the user sees in the
   window title and the Window › Plug-ins row.
 - `panel.minWidth`: the narrowest the user may drag the panel, in points. Default `260`, and it
   must be in `160..=640`.
 - `capabilities.document`: `[]` (default), `["read"]` or `["read", "addLayers"]`. `"read"` covers
-  `doc.info`, `doc.capture` and the reading commands `doc.command` may run; `"addLayers"` covers
-  `doc.commit` and the commands that change the document (see [`doc.command`](#doccommand)).
-- `capabilities.network`: loopback HTTP access. `hosts` lists 1–16 `host` or `host:port` entries;
-  only `127.0.0.0/8`, `[::1]` and `localhost` pass, with an optional port or `:*` for any port
-  (`"127.0.0.1:*"`, `"localhost:8188"`). `userCanEdit` (default `false`) is the ABI's intent that
-  the user may edit the list in Preferences.
+  `doc.info`, the validated `doc.capture`, and the allow-listed reading commands `type.info` and
+  `type.fonts`. `"addLayers"` covers the validated `doc.commit` and the allow-listed commands that
+  change type: `type.create`, `type.edit` and `type.setStyle`. In this version `type.edit` and
+  `type.setStyle` are governed by `addLayers`, not by a separate capability.
+- `capabilities.network`: a request for loopback HTTP access. `hosts` lists 1–16 `host` or
+  `host:port` entries; only `127.0.0.0/8`, `[::1]` and `localhost` pass, with an optional port or
+  `:*` for any port (`"127.0.0.1:*"`, `"localhost:8188"`). `userCanEdit` (default `false`) is the
+  ABI's intent that the user may edit the list in Preferences.
 - `capabilities.storage`: a per-plug-in key/value store (default `false`).
 - `overlap` and `area` describe pixels and mean nothing to a panel. They still parse (a panel
   carries no pixel declaration in practice).
 
 Unknown capability keys are ignored rather than fatal, so a manifest from a host that grew a
-capability still installs. Everything is off unless declared.
+capability still installs. Everything is off unless declared. A declaration is only a request:
+there is no interactive consent dialog. The host grants only the capabilities and operations this
+build implements or allow-lists, and reports that narrower result in `init.grants`.
 
 Installing a module with the same id replaces the old one (the v1 rule); this also ends the running
 panel instance, and the old module's storage survives (it is an upgrade of the same plug-in).
 
 ## Lifecycle and events
 
-The host starts one instance when the panel is first opened (`plugin.panel.open`) or restarted
-(`plugin.panel.restart`), sends it `init`, and keeps it for the life of the process. Every event is
-a JSON object with a `"type"` and a `"now"` (milliseconds since the Unix epoch; `0` in the web
-build, which has no clock in `std`). A plug-in may reply to any event with any operations; a reply
+The host keeps at most one instance per plug-in id, owned by the session that opened it. It starts
+when the panel is first opened (`plugin.panel.open`) or restarted (`plugin.panel.restart`), receives
+`init`, and remains until an explicit stop, replacement, removal or failure. Every event is a JSON
+object with a `"type"` and a `"now"` in milliseconds since the Unix epoch. `web_time` supplies the
+clock in both native and web builds. A plug-in may reply to any event with any operations; a reply
 may carry several operations, and they are applied in order.
 
 | Event | Shape | When |
 |---|---|---|
 | `init` | `{"type":"init","now":…,"host":{…},"locale":"en-US","storage":{…},"entropy":"<hex>","grants":{…}}` | Once, when the instance starts. `host` is `{"name":"PhotoCraft","version":…,"build":…,"platform":…,"arch":…}`. `storage` contains saved values when `grants.storage` is true and is `{}` otherwise. `entropy` is 32 bytes of hex from the clock and a counter, for seeding a PRNG. `grants` is `{"storage": <declared>, "document": […], "network": null, "commands": […]}`, where `commands` lists the engine commands this panel may ask for with `doc.command` (empty when the manifest asks for no document capability). |
-| `panel.visible` | `{"type":"panel.visible","now":…,"visible":bool}` | The panel was shown or hidden. A plug-in may pause polling while hidden. |
-| `doc.changed` | `{"type":"doc.changed","now":…,"doc":<document or null>,"revision":n}` | The active document changed (id or revision), or was closed (`doc` is `null`), since the panel last heard. Sent from `plugin.panel.tick`. The document is carried in full only when the manifest asks for the `read` capability; without it `revision` still says a change happened, and `doc` is `null` — a capability is not granted by an event that merely arrives. |
+| `panel.visible` | `{"type":"panel.visible","now":…,"visible":bool}` | The panel was shown or hidden. Hiding keeps its state, timers and blobs, but timers, `doc.changed`, document commands and UI wakeups stay dormant until it is shown again. |
+| `doc.changed` | `{"type":"doc.changed","now":…,"doc":<document or null>,"revision":n,"truncated":bool}` | The active document changed (id or revision), or was closed (`doc` is `null`), since the panel last heard. Sent from `plugin.panel.tick` to a visible panel. The document is carried in full only when the manifest asks for `read` and the view fits within 256 KiB. Otherwise `doc` is a compact summary with `"truncated": true` and a hint to call `doc.info`, or `null` without `read`. `revision` still says a change happened when `doc` is absent. |
 | `ui.click` | `{"type":"ui.click","now":…,"id":"<widget>","values":{…}}` | A button was pressed. `values` is every input's current value: what `ui.set` last set or the UI committed, plus the values the view declares for inputs the plug-in has not set itself. |
 | `ui.change` | `{"type":"ui.change","now":…,"id":"<widget>","value":…,"values":{…}}` | An input was committed: Enter, focus lost, slider released, choice picked. Not sent per keystroke. |
 | `result` | `{"type":"result","now":…,"id":…,"ok":bool, …fields}` | An operation that carried an `id` finished, or a timer came due. On success the operation's fields are merged in; on failure the event carries `"error": "<message>"`. |
@@ -224,10 +229,12 @@ read or write the user's disk), no `plugin.*` (no self-install), no `edit.prefer
 `script.*`, and nothing from the shell's own `view.*`/`window.*`.
 
 A panel that asks for a command from inside the answer to that command — or that asks for one on
-every answer — never settles. After 64 round trips the host stops it with
-`"the panel asked for more than 64 commands without settling"` and the state `stopped`, rather than
-run engine commands for it forever. Commands are run **outside** the panel lock, one panel at a
-time, so a granted command that touches a panel cannot wait for itself.
+every answer — cannot run engine commands without limit. Each host call accepts at most 64
+document commands across all replies, and exceeding that stops the panel with
+`"document command budget (64 per host call)"`. Across host calls, at most 64 commands may be
+dispatched in a rolling minute, and exceeding that stops the panel with
+`"document command rate (64 per minute)"`. Commands are run **outside** the panel lock, one panel
+at a time, so a granted command that touches a panel cannot wait for itself.
 
 ### `doc.capture`
 
@@ -366,10 +373,10 @@ Limits (`photocraft_plugins::Limits`, defaults):
 | Module size | 32 MiB | rejected |
 | Linear memory | 512 MiB per instance | `memory.grow` returns -1; oversized initial memory fails |
 | Instructions (fuel) | 50 M per call, on `pc_event`, `pc_alloc` and `pc_free` alike | `Limit("instruction budget")` |
-| Wall clock per host call | 2 s (`panel_wall_time_ms`) per panel on native builds | `Limit("time budget")` stops the panel |
-| Document commands per host call | 64 accepted `doc.command` operations per panel, including those requested in result replies | `Limit` stops the panel and discards pending commands |
+| Wall clock | 2 s (`panel_wall_time_ms`) for Wasm execution and a separate 2 s for engine-command dispatch on native builds | A Wasm overrun stops the panel. An engine-command deadline drops only commands not yet started and leaves the panel running. |
+| Document commands | 64 per host call, including those requested in result replies, and 64 dispatched per rolling minute | `Limit` stops the panel and discards pending commands |
 | Call depth | 1,024 frames | trap |
-| Event and reply size | 1 MiB each, and at most 64 operations per reply | `Limit` |
+| Host event and reply size | 5 MiB per host event, 1 MiB per reply, and at most 64 operations per reply | An oversized host event is returned as a host-call error without stopping the panel. A reply violation stops it. |
 | Input values (`ui.set` and what views declare) | 512 keys, 4 MiB as JSON | `Limit`; the panel is stopped |
 | Timers | 32 pending, `16..=600000` ms | `Limit` |
 | Notices kept | 32, each ≤ 4000 characters | older ones dropped |
@@ -378,10 +385,13 @@ Limits (`photocraft_plugins::Limits`, defaults):
 | Blobs | 256 MiB each, 1 GiB total | `Limit` (no path produces one yet) |
 
 Notices, timers, blobs and the queue are **per-instance** and are dropped when the instance stops.
-Two counters are deliberately **per-plug-in** and outlive the instance: the storage map (above) and
-the failure window — **three failures inside 60 seconds** trip it, after which `plugin.panel.open`
-refuses with "failed repeatedly; start it again with `plugin.panel.restart`", and only an explicit
-`plugin.panel.restart` (which clears the window) starts it again.
+Two records are deliberately **per-plug-in** and outlive the instance: the storage map (above) and
+the failure window. A failed open or restart counts as a failure, including failure to instantiate
+the module. **Three failures inside a rolling 60 seconds** trip the window, after which
+`plugin.panel.open` refuses with "failed repeatedly; start it again with `plugin.panel.restart`".
+An explicit `plugin.panel.restart` bypasses a tripped window and clears it only after initialization
+and every queued command complete. A failed restart records a failure and keeps a stopped panel for
+the UI to show.
 
 **Failure behaviour.** Any failure — a trap, an exhausted budget, an unparsable or invalid reply, a
 bad pointer, an operation that passed validation but cannot be carried out (a store or value map over
@@ -389,8 +399,10 @@ its cap) — stops the instance and counts towards the failure window. A reply i
 before any of it is applied; an operation that fails while being carried out stops the panel partway
 through that reply instead, so what came before it stands and the panel is stopped rather than left
 running on the rest of a batch it cannot see. Its queue, timers and blobs are dropped and it stays
-stopped, reporting the same reason on every later event until restarted. The user sees the panel's
-window replaced by "This plug-in stopped.", the reason, and a **Restart Plug-in** button.
+stopped, reporting the same reason on every later event until restarted. The retained stopped panel
+remains visible to inspection and the UI, and its failures still count toward the rolling window.
+The user sees the panel's window replaced by "This plug-in stopped.", the reason, and a **Restart
+Plug-in** button.
 
 A failure is not an undo, and the document is not off limits: **a panel does change the document.**
 `doc.command` runs the allow-listed `type.*` commands for real (see [`doc.command`](#doccommand)) —
@@ -407,33 +419,45 @@ stand, what follows it is dropped, and **the commands it had queued are dropped 
 stopped panel runs nothing, however its commands reached it — `plugin.panel.close` on a stopped panel's
 window closes the window and changes nothing.
 
-**Panels are process-wide.** There is one instance per plug-in id for the whole process, shared by
-every session. A native host call shares one deadline across a panel's startup, events, operation
-handling and document command dispatch. A tick shares the deadline across that panel's due timers,
-document change notice and command results. The runtime checks the deadline before Wasm calls and
-between fuel slices. The host dispatches each engine command outside the panel lock after checking
-the deadline. A command already dispatched can finish. The web build uses fuel, queue and command
-limits.
+**Ownership and scheduling.** There is at most one panel instance per plug-in id in the process, and
+it belongs to the session that opened it. Another session cannot inspect, drive, restart or close
+that instance: `plugin.panel.open` reports that it is already open in another session, and the
+other `plugin.panel.*` commands report that it is not open in the calling session. Process-wide
+`plugin.install`, `plugin.reload` and `plugin.remove` can still replace or remove the module, which
+retires the instance. UI lists and inspection show only the calling session's panels.
 
-`plugin.panel.tick` announces the active document of the calling session. The UI calls it once a
-frame and requests a frame when the nearest timer of a visible panel is due.
+Panels execute synchronously on the calling thread. When the egui UI drives a panel, that is the UI
+thread. The UI's `run_background` wrapper only preserves the status bar and does not move panel
+work off-thread. Hidden panels keep their state, timers and blobs, but timers, `doc.changed`,
+document commands and UI wakeups stay dormant until they are shown again.
+
+A native host call gives Wasm execution and engine-command dispatch separate deadlines. The runtime
+checks the Wasm deadline before calls and at fuel boundaries. The host checks the command deadline
+before dispatching each engine command outside the panel lock. A command already dispatched can
+finish, while commands not yet started are dropped when the command deadline expires without
+stopping the panel. The web build uses fuel, queue and command limits.
+
+`plugin.panel.tick` announces the active document of the calling session to its visible, running
+panels. The UI calls it once a frame and requests a frame when the nearest timer of a visible,
+running panel is due.
 
 ## Host commands
 
-The `plugin.panel.*` commands drive a panel. Every one of them builds an event, pumps the queue,
-carries out the operations that come back, and repeats until the panel settles, so a click in the
-UI and the same command from a test or an agent are one code path. A `doc.command` a panel asks for
-is run on the way, between pumping its reply and handing it the answer; none of these commands
-returns until the panel has settled or been stopped.
+The `plugin.panel.*` commands drive a panel. Commands that deliver an event pump the queue, carry
+out the operations that come back, and repeat until the panel settles, so a click in the UI and the
+same command from a test or an agent are one code path. `plugin.panel.inspect` reads a snapshot
+without sending an event. A `doc.command` a panel asks for is run on the way, between pumping its
+reply and handing it the answer. Commands that deliver an event return after the panel has settled
+or been stopped.
 
 | Command | Params | Returns |
 |---|---|---|
-| `plugin.panel.open` | `{"id":text,"doc":index?}` | The panel's inspection JSON (below). Starts the instance with `init` if it is not open; if it is, only sends `panel.visible` true. Refuses if the plug-in is a filter, or was stopped. |
-| `plugin.panel.close` | `{"id":text,"stop":bool=false}` | `{"id","visible":false,"open":bool}`; with `stop` true, `open` is `false` and a `stopped` field says whether it had an instance. Default: hide it and send `panel.visible` false, keeping the instance. With `stop` true: end the instance and drop everything it held. |
-| `plugin.panel.inspect` | `{"id":text}` | The panel's inspection JSON, or `{"id","state":"closed","open":false}` if it has no instance. |
-| `plugin.panel.event` | `{"id":text,"event":{"type":"ui.click"\|"ui.change"\|"cancel","id":text?,"value":json?}}` | The panel's inspection JSON after it settles. The host supplies `now` and the panel's own values; a caller names a widget and a value and nothing else. An event the ABI does not have is rejected. |
-| `plugin.panel.tick` | `{"id":text?}` | `{"id","timers":n,"revision":n,"panels":n,"errors":[…]}`, where `timers` is how many fired. Fires the timers that came due and tells each panel the document changed; one panel's failure is reported in `errors` and does not stop the others. |
-| `plugin.panel.restart` | `{"id":text}` | The panel's inspection JSON. Starts a fresh instance at `init` and clears the failure window. |
+| `plugin.panel.open` | `{"id":text,"doc":index?}` | The panel's inspection JSON (below). Starts an instance owned by this session with `init` if none exists. If this session already owns a running instance, it shows the panel and sends `panel.visible` true. Refuses a filter, a panel owned by another session, a stopped panel, or a tripped failure window. A failed start retains a stopped panel and counts as a failure. |
+| `plugin.panel.close` | `{"id":text,"stop":bool=false}` | `{"id","visible":false,"open":bool}`. Default: hide the panel, send `panel.visible` false, and keep its instance dormant. With `stop` true: end the instance, release its runtime state and clear its failure window. With `stop` true the result has `open: false` and a `stopped` field saying whether this session had an instance. |
+| `plugin.panel.inspect` | `{"id":text}` | The panel's inspection JSON, including a retained stopped panel, or `{"id","state":"closed","open":false}` if this session has no instance. |
+| `plugin.panel.event` | `{"id":text,"event":{"type":"ui.click"\|"ui.change"\|"cancel","id":text?,"value":json?}}` | The panel's inspection JSON after it settles. Requires a visible, running panel owned by this session. The host supplies `now` and the panel's own values; a caller names a widget and a value and nothing else. An event the ABI does not have is rejected. |
+| `plugin.panel.tick` | `{"id":text?}` | `{"id","timers":n,"revision":n,"panels":n,"errors":[…]}`. `panels` counts every panel open in this session, while only visible running panels execute. `timers` is how many fired. Fires due timers and announces document changes. One panel's failure is reported in `errors` and does not stop the others. |
+| `plugin.panel.restart` | `{"id":text}` | The panel's inspection JSON. Explicitly starts a fresh instance owned by this session even when the failure window is tripped. Clears the window only after initialization and every queued command complete. A failed restart counts as a failure and retains the stopped panel. |
 
 The inspection JSON is what a UI or an agent needs about one panel: `id`, `name`, `abi`, `state`
 (`"running"` or `"stopped"`), `error`, `visible`, `view`, `values`, `progress`, `notices`, `storage`,
@@ -446,7 +470,7 @@ too:
 | Command | Params | Notes |
 |---|---|---|
 | `plugin.install` | `{"path": "/x/y.wasm"}` (native) or `{"data": "<base64>"}`, `"replace": bool = true` | Validates and installs; returns its description. Replacing an id ends its running panel instance. |
-| `plugin.list` | `{}` | `{"plugins": [ … ], "folder": report}`. Each plug-in carries `kind` and `abi` (2 for a panel), plus `panel` and `capabilities`; a panel also carries `open` (whether it has an instance), so a UI can put each in the right menu. |
+| `plugin.list` | `{}` | `{"plugins": [ … ], "folder": report}`. Each plug-in carries `kind` and `abi` (2 for a panel), plus `panel` and `capabilities`; a panel also carries `open` (whether this session has an instance), so a UI can put each in the right menu. |
 | `plugin.remove` | `{"id": …}` | Uninstalls; ends the instance and forgets the plug-in's storage. |
 | `plugin.reload` | `{"path": "folder"}` (default: the preference folder) | Loads every `*.wasm` in a folder; a bad module is reported and skipped. |
 
@@ -458,14 +482,15 @@ Installed panels appear under **Window › Plug-ins**, one row per panel, labell
 - The row's **checkmark means the panel is on screen** (`visible`), not merely that it has an
   instance. Picking the row shows a hidden panel or hides a visible one.
 - **Closing the window** (its Close box, or picking the row again) hides the panel and tells it so
-  with `panel.visible` false; its instance keeps running, with its state, timers and blobs intact.
-  The same row brings it back as it was left.
+  with `panel.visible` false. Its state, timers and blobs remain, while timers, `doc.changed`,
+  document commands and UI wakeups stay dormant. The same row brings it back as it was left.
 - **Restarting a stopped panel** is the **Restart Plug-in** button that replaces the body of its
   window, which runs `plugin.panel.restart`.
-- The UI ticks every open panel once a frame (`plugin.panel.tick`, run in the background so it does
-  not clear the status bar), which fires due timers and announces document changes.
-- Errors surface in the **status bar**: opening a panel that traps at `init`, sending an event to a
-  stopped panel, and the like.
+- The UI ticks visible panels once a frame with `plugin.panel.tick`, which fires due timers and
+  announces document changes. This executes synchronously on the UI thread. `run_background` only
+  keeps the tick from clearing the status bar and does not move work off-thread.
+- A panel that fails keeps its stopped window on screen with the reason and a **Restart Plug-in**
+  button. Explicit open, restart and event errors also surface in the **status bar**.
 
 ## Writing a panel in Rust
 
@@ -475,7 +500,7 @@ Build it with:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-examples/plugins/panel-rs/build.sh      # cargo build --release --target wasm32-unknown-unknown
+examples/plugins/panel-rs/build.sh      # cargo build --locked --release --target wasm32-unknown-unknown
 ```
 
 The script also refreshes `crates/plugins/tests/fixtures/panel.wasm`, the artifact the host's tests
@@ -489,32 +514,30 @@ runs a timer while its Watch button is on — re-arming the one-shot timer from 
 fired it. Nothing in the ABI prefers its approach: a real plug-in in a language with an allocator
 and a JSON parser would use those.
 
-The other end of that range is the workflow this ABI was designed for: TyperTools/TypeR 1.4.9, the
-manga and comic lettering panel for Photoshop, as a native panel — a Rust port of some 6,500 lines,
-carrying the original's MIT licence (© 2017 Swirt), with its own script parser, its own style library
-and that library's JSON format, lettering a page through those five commands and nothing else. It is
-not part of this repository: it is kept in its own repository, with attribution to the original
-authors, and installs here as one `.wasm` module like any other panel. What it did shape is everything
-above — the allow-list was cut down to what it emits, the widget set to what it draws, and the ABI's
-rough edges are the ones it hit: a panel follows the document rather than being told about its own
-edits, and an action it cannot take is refused on screen rather than attempted.
+The workflow this ABI was designed for is TyperTools/TypeR 1.4.9, the manga and comic lettering
+panel for Photoshop: a native panel with its own script parser, its own style library and that
+library's JSON format, lettering a page through those five commands and nothing else.
+TyperTools/TypeR is not part of this repository. Its external Rust port, about 6,500 lines under the
+original MIT licence (© 2017 Swirt), lives in its own repository, outside this repository and
+outside PR #6733, with attribution to the original authors. That external port is separate from
+this repository's clean-room implementation and installs here as one `.wasm` module like any other
+panel. Its workflow shaped the contract above: the allow-list covers what it emits, the widget set
+covers what it draws, a panel follows the document rather than being told about its own edits, and
+an action it cannot take is refused on screen rather than attempted.
 
 ## Not in v2 (yet)
 
 - **The pixel and network paths.** `doc.capture`, `doc.commit` and `http.request` are validated and
-  then refused with an `ok: false` result; no blob is ever handed out, so the `image` widget draws a
-  placeholder and there is no document-image path in flight at all.
+  then refused with an `ok: false` result. No blob is ever handed out, so the `image` widget draws a
+  placeholder and there is no document-image path in flight. `capabilities.network` is reported in
+  `plugin.list`, but `grants.network` is always `null` and `http.request` refuses to run.
 - **Persistent storage.** The store is in memory only; it is not written to a file, and it is lost
   when the process ends.
-- **`doc.capture`, `doc.commit` and the network.** The document capability is real for reading and
-  for the commands in the allow-list, and `capabilities.network` is reported back in `plugin.list`,
-  but `grants.network` is always `null`: no blob is ever handed out, so a panel cannot read or add
-  pixels, and `http.request` refuses to run.
 - **Panels acting through anything but `doc.command`.** A panel reaches the application through the
   short, reviewed allow-list of engine commands (see [`doc.command`](#doccommand)); a document
   capability on its own grants nothing beyond `doc.info`.
-- **Per-instance worker threads.** Instances are driven on the calling thread under one process-wide
-  lock.
+- **Per-instance worker threads.** Each instance has its own lock, so one panel does not block
+  another session's panel, but execution stays synchronous on the calling thread.
 - **`ui.set` deleting an input.** Assigning a widget id `null` overwrites the value as `null`; there
   is no "reset to the declared value" operation.
 - **Panel-provided menu items and file formats.** A panel draws into its own window only.

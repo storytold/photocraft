@@ -23,6 +23,11 @@ impl Session {
         Self::default()
     }
 
+    /// This session's unique identity, used to isolate panel plug-in instances.
+    pub fn id(&self) -> crate::SessionId {
+        self.id
+    }
+
     pub fn documents(&self) -> &[craft_tracked::Tracked<DocState>] {
         &self.docs
     }

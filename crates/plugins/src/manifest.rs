@@ -43,8 +43,9 @@ fn default_panel_min_width() -> u32 {
     260
 }
 
-/// What a panel asks for. Everything is off unless declared, and a declared capability is still only
-/// granted when the user allows it (the documented ABI v2 consent dialog).
+/// What a panel requests. Everything is off unless declared. A declaration is only a request: the
+/// host grants only the fixed operations and capabilities it implements and allow-lists, and reports
+/// that narrower grant in `init.grants`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
@@ -66,7 +67,9 @@ pub struct Capabilities {
 pub enum DocumentCap {
     /// `doc.info` and `doc.capture`: see the canvas and the layer stack.
     Read,
-    /// `doc.commit`: add layers to the document (one undo step).
+    /// `doc.commit`: add layers to the document (one undo step). In this build the same capability also
+    /// governs the allow-listed `type.edit` and `type.setStyle` commands, which modify existing type
+    /// layers. It does not split those operations into a separate ABI capability.
     AddLayers,
 }
 
@@ -536,7 +539,7 @@ fn in_ranges(c: char, ranges: &[(char, char)]) -> bool {
 /// A format character a menu label must not carry: it hides in the label or reorders it. The zero-width
 /// non-joiner and joiner stay allowed, since Persian, Indic scripts and emoji sequences need them and they
 /// cannot reorder text.
-fn hidden_format(c: char) -> bool {
+pub(crate) fn hidden_format(c: char) -> bool {
     !matches!(c, '\u{200C}' | '\u{200D}') && in_ranges(c, FORMAT)
 }
 

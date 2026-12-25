@@ -3,34 +3,12 @@
 //!
 //! Each fixture's `pc_event` answers with a fixed script, and then **echoes the event it is given**
 //! straight back inside a `storage.set`. That makes the event the host delivered readable from a
-//! test, byte for byte — which is how the timer fires and the refusals are checked. The one event a
-//! scripted fixture does not treat that way is a tick's `doc.changed`, which another test's session
-//! can deliver at any moment: see [`tick_guard`].
+//! test, byte for byte — which is how the timer fires and the refusals are checked.
 //!
-//! The installed plug-ins *and* the open panels are process-wide, so one id belongs to one test: a
-//! second test using it installs over the first one's instance, and the panel it is clicking becomes
-//! someone else's. A tick reaches every panel in the process too, so the tests that tick take
-//! [`ticking`] first.
+//! The installed plug-ins are process-wide, while open panels are scoped to the session that opened
+//! them. Each test therefore uses its own plug-in id and its own session.
 
 use super::*;
-
-/// Held by the tests that call `plugin.panel.tick`, for the length of the test.
-///
-/// `tick` advances *every* open panel in the process, so one test's tick lands in the middle of
-/// another test's assertions: it fires the other panel's timers, re-points the document the panel
-/// believes it is showing and grows its event counter. That is the host as it is, and it has no owner
-/// to appeal to — the application itself holds one session, and the tick *is* its frame — so a panel
-/// being ticked by a session that did not open it is a thing these tests have to live with rather
-/// than a bug to fix here. Taking this lock is how they live with it deterministically: two tests
-/// that tick cannot interleave, so each one's own ticks are the only ones inside its assertions.
-/// (Whatever a test's own tick does to a panel another test owns is still its own doing — which is
-/// why no assertion here speaks for the whole process, only for the panel it opened.)
-static TICKING: Mutex<()> = Mutex::new(());
-
-/// See [`TICKING`]: held for the length of a test that ticks.
-fn ticking() -> MutexGuard<'static, ()> {
-    TICKING.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// Where the fixture's pieces live. The echo buffer sits high in the initial eight pages, below
 /// where `pc_alloc` starts handing out blocks (8 pages = 524,288).
@@ -88,24 +66,6 @@ fn echo_body() -> String {
     )
 }
 
-/// The reply a scripted fixture answers a `doc.changed` with: the view it already sent.
-///
-/// Panels are process-wide, so while one test runs, every other test in this binary ticks *its* panel
-/// too, and each of their frames delivers a `doc.changed` naming their session's document. A fixture
-/// that answered every call from one counter would have the reply meant for a click eaten by a tick,
-/// and the click would hear the echo of its own event instead — a flake no assertion can repair,
-/// because the test cannot see which call it got, nor when another session ticked past it. A tick
-/// gets the view back instead, which is idempotent (it is what the panel already sent) and writes
-/// nothing: the script then lines up with the events *this* test sends, and `storage["last"]` is only
-/// ever written by its own.
-fn tick_guard() -> String {
-    format!(
-        "(if (call $is_doc_changed (local.get $p) (local.get $len))
-           (then (return (i64.or (i64.shl (i64.const {}) (i64.const 32)) (i64.const {REPLIES_AT})))))",
-        VIEW.len()
-    )
-}
-
 /// A panel module for `id`: `pc_event` answers with `replies` in order and echoes the event back
 /// once the script runs out. A reply of [`TRAP`] traps instead of answering.
 fn panel(id: &str, replies: &[&str]) -> Vec<u8> {
@@ -115,9 +75,8 @@ fn panel(id: &str, replies: &[&str]) -> Vec<u8> {
 /// [`panel`] with a manifest of its own, for the tests that vary what a panel asks for: what it may
 /// run follows from `capabilities`, so a panel that asks for nothing must be able to do nothing.
 fn panel_with(manifest: &str, replies: &[&str]) -> Vec<u8> {
-    // The first reply is the view the panel sends on `init`, and it is also what a tick is answered
-    // with (see [`tick_guard`]) — so it is not one of the scripted answers below, and it is never a
-    // trap.
+    // The first reply is the view the panel sends on `init`, so it is not one of the scripted
+    // answers below and is never a trap.
     assert!(replies.first().is_some_and(|r| r.contains("ui.view")), "a fixture's script starts with the view its panel sends");
     let mut data = String::new();
     for (i, reply) in replies.iter().enumerate() {
@@ -137,11 +96,7 @@ fn panel_with(manifest: &str, replies: &[&str]) -> Vec<u8> {
         };
         body = format!("(if (result i64) (i32.eq (local.get $n) (i32.const {i})) (then {then}) (else {body}))");
     }
-    module_with(
-        manifest,
-        &format!("(local.set $n (global.get $calls))\n  {}\n  (global.set $calls (i32.add (local.get $n) (i32.const 1)))\n  {body}", tick_guard()),
-        &data,
-    )
+    module_with(manifest, &format!("(local.set $n (global.get $calls))\n  (global.set $calls (i32.add (local.get $n) (i32.const 1)))\n  {body}"), &data)
 }
 
 /// What the fixtures' panels declare: reading the document and adding layers to it, and a store.
@@ -163,8 +118,7 @@ fn closed_manifest(id: &str) -> String {
 }
 
 /// A fixture that echoes **every** event back into its store, `doc.changed` included — unlike
-/// [`panel`], whose script answers a tick with its view so a test can read the events it sent.
-/// A test using one holds [`ticking`], so no other test's tick writes into the same store.
+/// [`panel`], whose script answers a fixed sequence so a test can read the events it sent.
 fn echoing_panel(manifest: &str) -> Vec<u8> {
     let mut data = format!("(data (i32.const {ECHO_AT}) \"{}\")\n", escape(ECHO_PREFIX));
     data.push_str(&format!("(data (i32.const {SUFFIX_AT}) \"{}\")\n", escape(ECHO_SUFFIX)));
@@ -361,7 +315,6 @@ fn a_click_reaches_the_panel_and_its_operations_are_carried_out() {
 
 #[test]
 fn a_click_carries_the_values_the_view_declares() {
-    let _tick = ticking();
     let id = "test.panel.declaredvalues";
     let mut s = app(id, &panel_with(&panel_manifest(id), &[VIEW_WITH_VALUES]));
     open(&mut s, id);
@@ -375,7 +328,6 @@ fn a_click_carries_the_values_the_view_declares() {
 
 #[test]
 fn a_committed_change_is_the_value_the_next_click_carries() {
-    let _tick = ticking();
     let id = "test.panel.change";
     let mut s = app(id, &panel_with(&panel_manifest(id), &[VIEW_WITH_VALUES]));
     open(&mut s, id);
@@ -403,44 +355,45 @@ fn input_values_are_capped_and_a_panel_that_overflows_them_is_stopped() {
     cleanup(&mut s, id);
 }
 
-/// Another session's tick must not eat this panel's answers.
-///
-/// Panels are process-wide and `tick` announces the *calling* session's document to all of them, so a
-/// second session in the same process — another test in this binary, or a client on the control
-/// channel while the user works — hands this panel a `doc.changed` naming *its* document at any
-/// moment. The script answers the events this test sends, so the click still hears the reply written
-/// for it, and the document in it is the one the panel's own session holds.
+/// Panels belong to the session that opened them. Another session sees none of them and receives
+/// ownership errors for every command that names one.
 #[test]
-fn another_sessions_tick_does_not_eat_a_panels_answers() {
-    let _ticking = ticking();
+fn another_session_cannot_inspect_drive_or_close_this_panels_instance() {
     let id = "test.panel.shared";
     let mut s = app(id, &panel(id, &[VIEW, r#"[{"op": "doc.info", "id": "d1"}]"#]));
     open(&mut s, id);
-    // A second session, with a document of its own, ticks every panel in the process — including
-    // this one, which is not its own. (`panels` is that count, not one: the other tests' panels are
-    // open too, and one tick reaches all of them.)
     let mut other = crate::session();
     other.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+
     let ticked = other.execute("plugin.panel.tick", json!({})).unwrap();
-    assert!(ticked["panels"].as_u64().unwrap_or(0) >= 1, "{ticked}");
-    // It answers for the panels it was told about and no more: the `errors` of a process-wide tick
-    // are the whole process's, and a panel of another test's that fails on its own is not this one's
-    // to answer for — only this id's own entries would be.
-    let errors = ticked["errors"].as_array().cloned().unwrap_or_default();
-    assert!(!errors.iter().any(|e| e["id"] == id), "ticking this panel from another session is not an error: {ticked}");
-    // The click is answered by the script's reply for it, not by the echo of its own event.
+    assert_eq!(ticked["panels"], 0, "another session owns no panels: {ticked}");
+    assert_eq!(ticked["errors"], json!([]), "{ticked}");
+
+    for (cmd, params) in [
+        ("plugin.panel.inspect", json!({"id": id})),
+        ("plugin.panel.tick", json!({"id": id})),
+        ("plugin.panel.open", json!({"id": id})),
+        ("plugin.panel.event", json!({"id": id, "event": {"type": "ui.click", "id": "go"}})),
+        ("plugin.panel.restart", json!({"id": id})),
+        ("plugin.panel.close", json!({"id": id})),
+        ("plugin.panel.close", json!({"id": id, "stop": true})),
+    ] {
+        let error = other.execute(cmd, params).expect_err("another session must not reach the panel");
+        assert!(error.to_string().contains("session") || error.to_string().contains("another session"), "{cmd}: {error}");
+    }
+
+    // The owner's panel was never driven by the other session, and still answers its own clicks.
     click(&mut s, id, "go").unwrap();
     let answer = last_event(&mut s, id);
-    assert_eq!(answer["type"], "result", "the click heard the reply the script holds for it: {answer}");
+    assert_eq!(answer["type"], "result", "{answer}");
     assert_eq!(answer["id"], "d1");
     assert_eq!(answer["ok"], true, "{answer}");
-    assert_eq!(answer["width"], 40, "and `doc.info` read the panel's own session's document: {answer}");
+    assert_eq!(answer["width"], 40, "the panel read its own session's document: {answer}");
     cleanup(&mut s, id);
 }
 
 #[test]
 fn a_panel_without_read_is_told_the_document_changed_without_its_contents() {
-    let _tick = ticking();
     let id = "test.panel.docchanged.noread";
     let mut s = app(id, &echoing_panel(&closed_manifest(id)));
     open(&mut s, id);
@@ -457,7 +410,6 @@ fn a_panel_without_read_is_told_the_document_changed_without_its_contents() {
 
 #[test]
 fn a_panel_with_read_is_told_the_document_changed_with_its_contents() {
-    let _tick = ticking();
     let id = "test.panel.docchanged.read";
     let mut s = app(id, &echoing_panel(&panel_manifest(id)));
     open(&mut s, id);
@@ -472,7 +424,6 @@ fn a_panel_with_read_is_told_the_document_changed_with_its_contents() {
 
 #[test]
 fn a_timer_fires_as_the_result_of_the_operation_that_armed_it() {
-    let _ticking = ticking();
     let id = "test.panel.timer";
 
     let mut s = app(id, &panel(id, &[VIEW, r#"[{"op": "timer.set", "id": "poll", "ms": 16}]"#]));
@@ -489,6 +440,35 @@ fn a_timer_fires_as_the_result_of_the_operation_that_armed_it() {
     assert_eq!(fired["type"], "result");
     assert_eq!(fired["id"], "poll");
     assert_eq!(fired["ok"], true);
+    cleanup(&mut s, id);
+}
+
+#[test]
+fn a_hidden_panel_is_dormant_until_shown_again() {
+    let id = "test.panel.hidden";
+    let arm = r#"[{"op": "timer.set", "id": "poll", "ms": 16}]"#;
+    let mut s = app(id, &panel(id, &[VIEW, arm]));
+    open(&mut s, id);
+    click(&mut s, id, "go").unwrap();
+    assert_eq!(inspect(&mut s, id)["timers"], 1);
+
+    s.execute("plugin.panel.close", json!({"id": id})).unwrap();
+    assert_eq!(last_event(&mut s, id)["type"], "panel.visible");
+    assert_eq!(last_event(&mut s, id)["visible"], false);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+
+    // A due timer does not fire and a changed document is not announced while the panel is hidden.
+    let ticked = s.execute("plugin.panel.tick", json!({"id": id})).unwrap();
+    assert_eq!(ticked["timers"], 0, "a hidden panel's timer waits: {ticked}");
+    assert_eq!(inspect(&mut s, id)["timers"], 1, "and stays armed: {ticked}");
+    s.execute("file.new", json!({"width": 64, "height": 32})).unwrap();
+    s.execute("plugin.panel.tick", json!({"id": id})).unwrap();
+    assert_eq!(last_event(&mut s, id)["type"], "panel.visible", "no doc.changed while hidden");
+
+    // Showing it again lets the overdue timer run.
+    s.execute("plugin.panel.open", json!({"id": id})).unwrap();
+    let ticked = s.execute("plugin.panel.tick", json!({"id": id})).unwrap();
+    assert_eq!(ticked["timers"], 1, "the timer that waited fires once shown: {ticked}");
     cleanup(&mut s, id);
 }
 
@@ -562,17 +542,17 @@ fn a_bad_operation_stops_the_panel_instead_of_leaving_half_the_batch_applied() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn one_host_call_gets_one_wall_clock_budget_not_one_per_event() {
-    // The web build has no monotonic clock in `std`, so there is nothing to expire; fuel bounds it.
+    // The host clock comes from `web_time` in both native and web builds.
     let id = "test.panel.budget";
     let mut s = app(id, &panel(id, &[VIEW]));
     open(&mut s, id);
     // A budget that has already run out stops the panel instead of pumping it event by event, each
     // with a fresh 2 s deadline of its own.
     {
-        let mut all = panels();
-        let panel = all.get_mut(id).expect("the panel was just opened");
+        let handle = panels().get(id).cloned().expect("the panel was just opened");
+        let mut panel = lock_panel(&handle);
         let ctx = HostCtx { now: now_ms(), doc: None };
-        let error = drive(panel, ops::panel_visible(ctx.now, true), &ctx, &mut Budget::after_ms(0)).expect_err("an expired budget must stop the panel");
+        let error = drive(&mut panel, ops::panel_visible(ctx.now, true), &ctx, &mut Budget::after_ms(0)).expect_err("an expired budget must stop the panel");
         assert!(error.to_string().contains("time budget"), "{error}");
         assert!(panel.stopped().is_some());
     }
@@ -605,22 +585,71 @@ fn a_panel_that_traps_stops_and_keeps_its_reason_until_restarted() {
 }
 
 #[test]
-fn a_panel_that_fails_at_init_three_times_stays_down_until_restarted() {
+fn a_panel_that_fails_at_init_is_retained_stopped_until_restarted() {
     let id = "test.panel.init";
     let mut s = app(id, &panel_always(id, TRAP));
-    for i in 0..photocraft_plugins::instance::MAX_FAILURES {
-        let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("a trapping init must fail");
-        assert!(error.to_string().contains("trap"), "attempt {i}: {error}");
-    }
-    let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("three failures leave it stopped");
-    assert!(error.to_string().contains("repeatedly"), "{error}");
-    // The explicit restart clears the window — and fails here, because this module always traps.
-    assert!(s.execute("plugin.panel.restart", json!({"id": id})).is_err());
-    let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("this module always traps");
-    assert!(!error.to_string().contains("repeatedly"), "the restart cleared the window: {error}");
+    let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("a trapping init must fail");
+    assert!(error.to_string().contains("trap"), "{error}");
+
+    // The stopped instance stays visible so its window shows the reason and a Restart button.
+    let st = inspect(&mut s, id);
+    assert_eq!(st["state"], "stopped", "{st}");
+    assert_eq!(st["visible"], true, "{st}");
+    assert!(st["error"].as_str().unwrap_or_default().contains("trap"), "{st}");
+
+    let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("a stopped panel is not retried silently");
+    assert!(error.to_string().contains("stopped") && error.to_string().contains("plugin.panel.restart"), "{error}");
+    assert!(s.execute("plugin.panel.restart", json!({"id": id})).is_err(), "this module always traps");
+    let st = inspect(&mut s, id);
+    assert_eq!(st["state"], "stopped", "the failed restart is retained too: {st}");
+    assert_eq!(st["visible"], true, "and its window stays up to offer Restart again: {st}");
+
     // Reinstalling the same id runs new code from a clean slate: the old module is gone.
     s.execute("plugin.install", json!({"data": b64(&panel_always(id, VIEW))})).unwrap();
     assert_eq!(open(&mut s, id)["state"], "running");
+    cleanup(&mut s, id);
+}
+
+#[test]
+fn a_panel_that_keeps_failing_across_reinstalls_trips_the_failure_window() {
+    let id = "test.panel.crashloop";
+    let mut s = app(id, &panel_always(id, TRAP));
+    for attempt in 0..photocraft_plugins::instance::MAX_FAILURES {
+        let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("a trapping init must fail");
+        assert!(error.to_string().contains("trap"), "attempt {attempt}: {error}");
+        // Replacing the module retires the stopped instance but keeps the failure window.
+        s.execute("plugin.install", json!({"data": b64(&panel_always(id, TRAP))})).unwrap();
+        assert_eq!(inspect(&mut s, id)["state"], "closed");
+    }
+    let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("three failures trip the window");
+    assert!(error.to_string().contains("failed repeatedly"), "{error}");
+
+    // `restart` overrides a tripped window; when it fails too, the stopped panel is retained and
+    // the failure is counted again.
+    let error = s.execute("plugin.panel.restart", json!({"id": id})).expect_err("restart runs the module even when tripped");
+    assert!(error.to_string().contains("trap"), "{error}");
+    assert_eq!(inspect(&mut s, id)["state"], "stopped");
+
+    // A working module restarted explicitly succeeds and clears the window.
+    s.execute("plugin.install", json!({"data": b64(&panel_always(id, VIEW))})).unwrap();
+    assert_eq!(s.execute("plugin.panel.restart", json!({"id": id})).unwrap()["state"], "running");
+    assert!(failures().get(id).is_none_or(Failures::is_empty), "a successful restart cleared the window");
+    cleanup(&mut s, id);
+}
+
+#[test]
+fn a_failure_window_trips_only_within_its_rolling_minute() {
+    let id = "test.panel.failwindow";
+    let mut s = app(id, &panel_always(id, TRAP));
+    let now = now_ms();
+    // Three failures recorded exactly a minute ago are old enough to have left the window.
+    let mut old = Failures::default();
+    for _ in 0..photocraft_plugins::instance::MAX_FAILURES {
+        old.record(now.saturating_sub(photocraft_plugins::instance::FAILURE_WINDOW_MS));
+    }
+    failures().insert(id.to_string(), old);
+    let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("the panel still traps");
+    assert!(error.to_string().contains("trap"), "an expired window does not refuse the open: {error}");
     cleanup(&mut s, id);
 }
 
@@ -768,22 +797,22 @@ fn a_panel_that_asks_for_a_command_forever_is_stopped() {
     let id = "test.panel.commandloop";
     let ask = r#"[{"op": "doc.command", "id": "again", "command": "type.info"}]"#;
     let mut s = app(id, &panel_always(id, ask));
-    // The fixture asks again on *every* event, so it never settles on `init` either: the very first
-    // event is enough to stop it.
+    // The fixture asks again for every answer, including the result of its own command, so after
+    // `init` succeeds it never settles.
     let error = s.execute("plugin.panel.open", json!({"id": id})).expect_err("a panel that never settles must fail");
     assert!(error.to_string().contains("document command budget"), "{error}");
     let st = inspect(&mut s, id);
-    assert_eq!(st["state"], "stopped");
+    assert_eq!(st["state"], "stopped", "the initialized instance is retained stopped: {st}");
     assert!(st["error"].as_str().unwrap().contains("document command budget"), "{st}");
     cleanup(&mut s, id);
 }
 
 fn queue_click_commands(id: &str, ctx: &HostCtx) -> Budget {
-    let mut all = panels();
-    let panel = all.get_mut(id).unwrap();
-    let mut budget = Budget::of(panel);
+    let handle = panels().get(id).cloned().unwrap();
+    let mut panel = lock_panel(&handle);
+    let mut budget = Budget::of(&panel);
     let event = ops::ui_click(ctx.now, "go", &panel.view.values);
-    drive(panel, event, ctx, &mut budget).unwrap();
+    drive(&mut panel, event, ctx, &mut budget).unwrap();
     assert_eq!(budget.asked.len(), 1, "the fixture queued an edit");
     budget
 }
@@ -804,17 +833,17 @@ fn the_document_command_budget_carries_over_to_result_replies() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn an_expired_host_call_drops_queued_document_commands() {
+fn an_expired_command_deadline_drops_queued_commands_without_stopping_the_panel() {
     let id = "test.panel.commandtime";
     let add = r#"[{"op":"doc.command","id":"add","command":"type.create","params":{"x":4,"y":8,"text":"Label","size":12}}]"#;
     let mut s = app(id, &panel(id, &[VIEW, add]));
     open(&mut s, id);
     let ctx = HostCtx { now: now_ms(), doc: None };
     let mut budget = queue_click_commands(id, &ctx);
-    budget.deadline = Deadline::after_ms(0);
-    let error = run_asked(&mut s, id, &ctx, &mut budget).expect_err("dispatch must check the shared deadline");
-    assert!(error.to_string().contains("time budget"), "{error}");
-    assert_eq!(inspect(&mut s, id)["state"], "stopped");
+    budget.command_deadline = Deadline::after_ms(0);
+    let owner = s.id();
+    run_asked(&mut s, id, owner, &ctx, &mut budget).unwrap();
+    assert_eq!(inspect(&mut s, id)["state"], "running", "host work does not count as a plug-in failure");
     assert_eq!(s.active().unwrap().doc.layers.len(), 1, "the queued edit did not run");
     cleanup(&mut s, id);
 }
@@ -828,7 +857,8 @@ fn restarting_a_panel_discards_commands_from_its_previous_instance() {
     let ctx = HostCtx { now: now_ms(), doc: None };
     let mut budget = queue_click_commands(id, &ctx);
     s.execute("plugin.panel.restart", json!({"id": id})).unwrap();
-    run_asked(&mut s, id, &ctx, &mut budget).unwrap();
+    let owner = s.id();
+    run_asked(&mut s, id, owner, &ctx, &mut budget).unwrap();
     assert_eq!(inspect(&mut s, id)["state"], "running");
     assert_eq!(s.active().unwrap().doc.layers.len(), 1, "the previous instance's edit did not run");
     cleanup(&mut s, id);
@@ -864,7 +894,6 @@ fn removing_or_replacing_a_plug_in_ends_its_instance() {
 /// type into its field, and read back what the host was told.
 #[test]
 fn the_example_panel_plug_in_works_end_to_end() {
-    let _ticking = ticking();
     let id = EXAMPLE_ID;
     let mut s = app(id, EXAMPLE);
     let st = open(&mut s, id);
@@ -960,20 +989,20 @@ fn the_store_is_capped_at_one_mib_and_a_refused_value_is_not_kept() {
     open(&mut s, id);
     let ctx = HostCtx { now: now_ms(), doc: None };
     {
-        let mut all = panels();
-        let panel = all.get_mut(id).unwrap();
-        let mut budget = Budget::of(panel);
+        let handle = panels().get(id).cloned().unwrap();
+        let mut panel = lock_panel(&handle);
+        let mut budget = Budget::of(&panel);
         // Each value is under the 1 MiB reply cap, so the store's own cap is what refuses the second.
         let big = "x".repeat(600 * 1024);
-        apply(panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::String(big.clone()) }, &mut budget).unwrap();
-        let e = apply(panel, &ctx, Operation::StorageSet { key: "b".into(), value: Value::String(big) }, &mut budget).unwrap_err();
+        apply(&mut panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::String(big.clone()) }, &mut budget).unwrap();
+        let e = apply(&mut panel, &ctx, Operation::StorageSet { key: "b".into(), value: Value::String(big) }, &mut budget).unwrap_err();
         assert!(e.to_string().contains("stored values"), "{e}");
         assert_eq!(panel.storage.len(), 1, "the refused value was not kept");
         assert_eq!(storages().get(id).map(Map::len), Some(1), "and the written-through store matches");
         // Replacing a key is measured by the difference, not by the sum of old and new.
-        apply(panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::String("small".into()) }, &mut budget).unwrap();
+        apply(&mut panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::String("small".into()) }, &mut budget).unwrap();
         assert_eq!(storages().get(id).unwrap().get("a"), Some(&json!("small")));
-        apply(panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::Null }, &mut budget).unwrap();
+        apply(&mut panel, &ctx, Operation::StorageSet { key: "a".into(), value: Value::Null }, &mut budget).unwrap();
         assert!(panel.storage.is_empty());
         assert!(storages().get(id).is_none_or(|m| !m.contains_key("a")), "a delete reaches the store too");
     }
@@ -982,16 +1011,15 @@ fn the_store_is_capped_at_one_mib_and_a_refused_value_is_not_kept() {
 
 #[test]
 fn an_armed_timer_tells_the_ui_when_to_draw_again() {
-    let _ticking = ticking();
     let id = "test.panel.nexttimer";
     let mut s = app(id, &panel(id, &[VIEW, r#"[{"op": "timer.set", "id": "poll", "ms": 60000}]"#]));
     open(&mut s, id);
-    assert_eq!(next_timer_in(), None, "no timer is armed, so there is nothing to wake for");
+    assert_eq!(next_timer_in(s.id()), None, "no timer is armed, so there is nothing to wake for");
     click(&mut s, id, "go").unwrap();
-    let wait = next_timer_in().expect("a visible panel armed a timer");
+    let wait = next_timer_in(s.id()).expect("a visible panel armed a timer");
     assert!(wait <= 60_000, "the nearest timer is 60 s away, not {wait} ms");
     // A closed panel has no window to repaint for: its timers wait until it is shown again.
     s.execute("plugin.panel.close", json!({"id": id})).unwrap();
-    assert_eq!(next_timer_in(), None);
+    assert_eq!(next_timer_in(s.id()), None);
     cleanup(&mut s, id);
 }
