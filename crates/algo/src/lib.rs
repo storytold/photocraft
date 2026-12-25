@@ -1507,7 +1507,15 @@ fn apply_tiled_with_impl(
     }
     // The public tile override must not create a zero-step loop or an
     // unbounded scratch buffer for these checked filters. Automatic tiles are unchanged.
-    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::SmartSharpen { .. });
+    let checked_sharpen = matches!(
+        params,
+        FilterParams::UnsharpMask { .. }
+            | FilterParams::SmartSharpen { .. }
+            | FilterParams::Sharpen
+            | FilterParams::SharpenMore
+            | FilterParams::SharpenEdges
+            | FilterParams::Despeckle
+    );
     let tile =
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();

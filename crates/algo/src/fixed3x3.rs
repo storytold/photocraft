@@ -49,6 +49,10 @@ fn mix(src: &Image, out: Rect, ctx: &Ctx, limit: bool, filter: impl Fn(&Window, 
     // One more pixel on every side.
     let source = src.crop(out.inflate(1));
     let row = (w + 2) * n;
+    if source.len() < row * (h + 2) {
+        // Coordinates end here, so there is no such pixel.
+        return src.crop(out);
+    }
     let total: f32 = BLUR_MORE.iter().sum();
     let limited = |v: f32| if limit { v.clamp(0.0, 1.0) } else { v };
     let mut res = Vec::with_capacity(w * h * n);
