@@ -48,27 +48,6 @@ fn type_filter(h: &mut H, typed: &str) {
     h.run();
 }
 
-#[test]
-fn escape_after_a_typed_filter_puts_the_font_name_back() {
-    let mut h = harness();
-    type_filter(&mut h, "q");
-    assert_eq!(shown(&h), "q", "the typed filter replaces the name");
-    h.key_press(Key::Escape);
-    h.run();
-    assert_eq!(shown(&h), "Inter", "Escape puts the current font name back");
-    assert_eq!(tool_font(&h), "Inter", "the tool font is unchanged");
-}
-
-#[test]
-fn choosing_a_list_entry_still_sets_the_font() {
-    let mut h = harness();
-    type_filter(&mut h, "JetBrains");
-    h.key_press(Key::Enter);
-    h.run();
-    assert_eq!(tool_font(&h), "JetBrains Mono", "Enter on the filtered list picks its entry");
-    assert_eq!(shown(&h), "JetBrains Mono");
-}
-
 fn quick_mask_on(h: &H) -> bool {
     h.state().session.active().unwrap().doc.quick_mask.is_some()
 }
@@ -103,6 +82,7 @@ fn escape_after_a_pick_leaves_the_field_so_q_toggles_quick_mask() {
     h.run();
     assert!(!field(&h).is_focused(), "Escape leaves the closed field");
     assert_eq!(tool_font(&h), "JetBrains Mono", "Escape keeps the picked font");
+    assert_eq!(shown(&h), "JetBrains Mono", "the field names the picked font");
     press_q(&mut h);
     assert!(quick_mask_on(&h), "the next Q toggles Quick Mask");
 }

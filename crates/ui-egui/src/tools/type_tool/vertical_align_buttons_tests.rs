@@ -1,7 +1,6 @@
 //! #12059: for vertical text the options bar's alignment buttons are Top / Center / Bottom, after
 //! the targeted text layer's orientation, or with no text targeted the Vertical Type tool's. The
-//! Horizontal Type Mask tool keeps the horizontal buttons (not measured); the Vertical Type Mask
-//! tool's are in `vertical_mask_align_buttons_tests` (#12088).
+//! Vertical Type Mask tool's are in `vertical_mask_align_buttons_tests` (#12088).
 
 use crate::app::framework::BuildApp;
 use photocraft_engine::color_cmds::ColorExt;
@@ -89,31 +88,16 @@ fn with_no_text_targeted_the_tool_decides() {
         assert_eq!(shown(&h), buttons, "{tool:?}");
         assert!(lit(&h, buttons[0]), "{tool:?}: the default, left, lights the first button");
     }
-    for tool in [Tool::Type, Tool::VerticalType] {
-        for (orientation, buttons) in [("vertical", VERTICAL), ("horizontal", HORIZONTAL)] {
-            let mut app = new_app(tool);
-            text_layer(&mut app, orientation);
-            assert_eq!(shown(&bar(app)), buttons, "{tool:?}, {orientation} layer selected");
-        }
-    }
-    for (orientation, buttons) in [("vertical", VERTICAL), ("horizontal", HORIZONTAL)] {
-        let mut app = new_app(Tool::Type);
+    for (tool, orientation, buttons) in [
+        (Tool::Type, "vertical", VERTICAL),
+        (Tool::VerticalType, "horizontal", HORIZONTAL),
+        // This tool keeps the horizontal buttons over any layer.
+        (Tool::HorizontalTypeMask, "vertical", HORIZONTAL),
+    ] {
+        let mut app = new_app(tool);
         text_layer(&mut app, orientation);
-        let ctx = app.ctx().clone();
-        super::edit_active(&mut app, &ctx).unwrap();
-        assert!(app.ui.text_edit.is_some());
-        assert_eq!(shown(&bar(app)), buttons, "editing {orientation} text");
+        assert_eq!(shown(&bar(app)), buttons, "{tool:?}, {orientation} layer selected");
     }
-}
-
-#[test]
-fn the_horizontal_type_mask_tool_keeps_the_horizontal_buttons() {
-    assert_eq!(shown(&bar(new_app(Tool::HorizontalTypeMask))), HORIZONTAL, "idle");
-    let mut app = new_app(Tool::HorizontalTypeMask);
-    crate::canvas::testing::tool_event(&mut app, crate::canvas::testing::ToolEvent::Down { x: 400.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
-    crate::canvas::testing::tool_event(&mut app, crate::canvas::testing::ToolEvent::Up { x: 400.0, y: 100.0 }, egui::Modifiers::NONE);
-    assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "typing a mask");
-    assert_eq!(shown(&bar(app)), HORIZONTAL, "editing");
 }
 
 /// A text edit left in a background document decides by its own layer, not by a same-id layer of

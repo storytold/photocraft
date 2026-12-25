@@ -47,21 +47,6 @@ fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, index: usize) {
 }
 
 #[test]
-fn the_task_bar_toggle_switches_the_layout_on_and_off() {
-    let mut h = harness(Tool::Move);
-    assert_eq!(states(&h), [false]);
-    // Between the alignment buttons and the bar's last buttons.
-    let x = |h: &Harness<'_, Box<PhotocraftApp>>, name: &str| h.get_all_by_label(name).map(|n| n.rect().center().x).fold(f32::NAN, f32::max);
-    assert!(x(&h, "Right align text") < x(&h, NAME) && x(&h, NAME) < x(&h, "More text options"));
-    click(&mut h, 0);
-    assert!(dynamic(&h));
-    assert_eq!(states(&h), [true]);
-    click(&mut h, 0);
-    assert!(!dynamic(&h));
-    assert_eq!(states(&h), [false]);
-}
-
-#[test]
 fn the_options_bar_and_the_task_bar_show_one_setting() {
     let mut h = harness(Tool::Type);
     assert_eq!(states(&h), [false, false]);

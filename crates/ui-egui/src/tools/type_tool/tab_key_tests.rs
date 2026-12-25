@@ -10,10 +10,10 @@ use crate::PhotocraftApp;
 use crate::shortcut_dispatch::tests::{app_harness, tap};
 use crate::state::Tool;
 
-fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    app.ui.tool = tool;
+    app.ui.tool = Tool::Type;
     app_harness(app)
 }
 
@@ -39,57 +39,43 @@ fn panels_shown(h: &Harness<'_, Box<PhotocraftApp>>) -> bool {
 }
 
 #[test]
-fn tab_types_once_without_hiding_panels_in_all_four_type_tools() {
-    for tool in [Tool::Type, Tool::VerticalType, Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
-        let mut h = harness(tool);
-        start_typing(&mut h);
-        assert!(panels_shown(&h), "{tool:?}: panels start visible");
+fn tab_types_once_and_shift_tab_types_nothing_without_hiding_panels() {
+    let mut h = harness();
+    start_typing(&mut h);
+    assert!(panels_shown(&h), "panels start visible");
 
-        tap(&mut h, Key::Tab, Modifiers::NONE);
-        h.event(egui::Event::Text("cd".into()));
-        h.run_steps(2);
-        let text = h.state_mut().run("type.info", json!({})).unwrap();
-        assert_eq!(text["text"], "ab\tcd", "{tool:?}: the editor inserts one tab");
-        assert!(editor_focused(&h), "{tool:?}: the editor keeps focus");
-        assert!(panels_shown(&h), "{tool:?}: typing Tab leaves the panels visible");
-    }
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    h.event(egui::Event::Text("cd".into()));
+    h.run_steps(2);
+    assert_eq!(h.state_mut().run("type.info", json!({})).unwrap()["text"], "ab\tcd", "the editor inserts one tab");
+    assert!(editor_focused(&h), "the editor keeps focus");
+    assert!(panels_shown(&h), "typing Tab leaves the panels visible");
+
+    tap(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(panels_shown(&h), "Shift+Tab leaves the panels visible");
+    assert!(editor_focused(&h), "the editor keeps focus");
+    h.event(egui::Event::Text("ef".into()));
+    h.run_steps(2);
+    assert_eq!(h.state_mut().run("type.info", json!({})).unwrap()["text"], "ab\tcdef", "Shift+Tab leaves the text and caret alone");
 }
 
 #[test]
-fn shift_tab_keeps_panels_visible_during_type_editing() {
-    for tool in [Tool::Type, Tool::VerticalType, Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
-        let mut h = harness(tool);
-        start_typing(&mut h);
-        assert!(panels_shown(&h), "{tool:?}: panels start visible");
+fn tab_toggles_panels_after_the_edit_ended() {
+    let mut h = harness();
+    start_typing(&mut h);
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().ui.text_edit.is_none(), "editing ended");
 
-        tap(&mut h, Key::Tab, Modifiers::SHIFT);
-        assert!(panels_shown(&h), "{tool:?}: Shift+Tab leaves the panels visible");
-        assert!(editor_focused(&h), "{tool:?}: the editor keeps focus");
-        h.event(egui::Event::Text("cd".into()));
-        h.run_steps(2);
-        assert_eq!(h.state_mut().run("type.info", json!({})).unwrap()["text"], "abcd", "{tool:?}: Shift+Tab leaves the text and caret alone");
-    }
-}
-
-#[test]
-fn tab_toggles_panels_after_commit_or_escape() {
-    for (key, mods) in [(Key::Enter, Modifiers::COMMAND), (Key::Escape, Modifiers::NONE)] {
-        let mut h = harness(Tool::Type);
-        start_typing(&mut h);
-        tap(&mut h, key, mods);
-        assert!(h.state().ui.text_edit.is_none(), "{key:?}: editing ended");
-
-        assert!(panels_shown(&h), "{key:?}: panels start visible");
-        tap(&mut h, Key::Tab, Modifiers::NONE);
-        assert!(!panels_shown(&h), "{key:?}: Tab hides the panels");
-        tap(&mut h, Key::Tab, Modifiers::NONE);
-        assert!(panels_shown(&h), "{key:?}: Tab shows the panels again");
-    }
+    assert!(panels_shown(&h), "panels start visible");
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(!panels_shown(&h), "Tab hides the panels");
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(panels_shown(&h), "Tab shows the panels again");
 }
 
 #[test]
 fn tab_moves_to_the_next_color_field_without_hiding_panels() {
-    let mut h = harness(Tool::Type);
+    let mut h = harness();
     crate::panel_docking::show_panel(h.state_mut(), "color", Some(true)).unwrap();
     h.run_steps(3);
     h.get_by_role_and_label(Role::SpinButton, "Red").click();

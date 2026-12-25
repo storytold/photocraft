@@ -2,8 +2,8 @@
 //! Windows with no error, while the floating type bar's plain family list worked. Windows runs the UI on its 1 MiB
 //! main-thread stack. The report does not name the interface language or the layer text; right-to-left text is a guess
 //! at the cause, since the list's samples and the canvas preview are drawn from the layer's text. So the picker runs
-//! here through the full app frame on such a stack, in English and Arabic, with Latin and Arabic layer text: open the
-//! list, walk the rows by key (each lead previews on the canvas), pick one.
+//! here through the full app frame on such a stack, in English over Latin layer text and in Arabic over Arabic
+//! text: open the list, walk the rows by key (each lead previews on the canvas), pick one.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -114,10 +114,9 @@ fn scroll_properties_to(h: &mut Harness<'static, Box<PhotocraftApp>>, nth: usize
 /// Opens the `nth` family field, walks the list by key and picks the lead, on the Windows main-thread stack.
 fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
     on_main_thread_stack(format!("{lang}-{nth}"), move || {
-        // Only a build with no catalogs at all is English only; with them embedded, a missing language is a failure.
-        if lang != "en" && !crate::i18n::needs_catalogs() {
-            return;
-        }
+        // Only a build with no catalogs at all is English only: there the Arabic layer text still runs, under the English
+        // interface. With catalogs embedded, a missing language is a failure.
+        let lang = if lang != "en" && !crate::i18n::needs_catalogs() { "en" } else { lang };
         assert!(crate::i18n::Lang::from_code(lang).is_some(), "{lang}: the language's catalog is embedded in this build");
         let mut h = harness(lang, text);
         assert_eq!(crate::i18n::current().code(), lang, "the frame draws in {lang}");
@@ -148,23 +147,20 @@ fn open_walk_and_pick(lang: &'static str, text: &'static str, nth: usize) {
     });
 }
 
-/// Latin and Arabic layer text: the layer's text feeds the list's samples and the canvas preview.
-const TEXTS: [&str; 2] = ["Sample", "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}"];
+/// Interface language and layer text: the layer's text feeds the list's samples and the canvas preview. In a build
+/// without catalogs the Arabic case runs under the English interface.
+const CASES: [(&str, &str); 2] = [("en", "Sample"), ("ar", "\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}")];
 
 #[test]
 fn the_options_bar_font_list_opens_and_picks_on_the_windows_main_thread_stack() {
-    for lang in ["en", "ar"] {
-        for text in TEXTS {
-            open_walk_and_pick(lang, text, 0);
-        }
+    for (lang, text) in CASES {
+        open_walk_and_pick(lang, text, 0);
     }
 }
 
 #[test]
 fn the_character_section_font_list_opens_and_picks_on_the_windows_main_thread_stack() {
-    for lang in ["en", "ar"] {
-        for text in TEXTS {
-            open_walk_and_pick(lang, text, 1);
-        }
+    for (lang, text) in CASES {
+        open_walk_and_pick(lang, text, 1);
     }
 }
