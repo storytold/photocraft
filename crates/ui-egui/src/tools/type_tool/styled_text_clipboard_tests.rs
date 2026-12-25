@@ -406,3 +406,107 @@ fn only_the_original_clipboard_item_pastes_with_its_runs() {
         assert!(!result.char_runs()[0].style.underline && result.char_runs()[0].len >= 3);
     }
 }
+
+/// Copy and Cut sent as `ui.key` keep the character styles, as real key presses do, and only while the copy stays on
+/// the clipboard; a refused styled write leaves the window's plain copy (#27109).
+#[test]
+fn copies_made_by_automation_input_keep_their_styles() {
+    use crate::canvas_tool_menu::{self, MenuKind, PASTE_TEXT_ATTRIBUTES};
+    use crate::state::Tool;
+    use std::{cell::RefCell, rc::Rc};
+
+    /// The clipboard's text, and whether the Type editor's own write put it there.
+    #[derive(Default)]
+    struct Os {
+        text: Option<String>,
+        owned: bool,
+    }
+    struct Clipboard {
+        os: Rc<RefCell<Os>>,
+        writable: bool,
+    }
+    impl crate::TypeClipboard for Clipboard {
+        fn copy(&mut self, text: &str) -> bool {
+            if self.writable {
+                *self.os.borrow_mut() = Os { text: Some(text.into()), owned: true };
+            }
+            self.writable
+        }
+        fn owns_paste(&mut self) -> bool {
+            self.os.borrow().owned
+        }
+    }
+    fn edit(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, params: serde_json::Value, selection: (usize, usize)) -> LayerId {
+        let id = h.state_mut().run("type.create", params).unwrap()["layer"].as_u64().unwrap();
+        if h.state().session.active().unwrap().doc.layers.len() == 2 {
+            h.state_mut().run("type.setStyle", json!({"layer": id, "range": [0, 1], "size": 36, "underline": true})).unwrap();
+        }
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "type.editText", json!({})).unwrap();
+        h.run_steps(8);
+        let ed = h.state_mut().ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = selection;
+        h.run_steps(2);
+        LayerId(id)
+    }
+
+    // The styled write is refused, or another program puts the same text on the clipboard before the paste.
+    for (key, writable, replaced) in [("C", true, false), ("X", true, false), ("C", false, false), ("C", true, true)] {
+        let case = format!("{key}, writable {writable}, replaced {replaced}");
+        let os = Rc::new(RefCell::new(Os::default()));
+        let read = os.clone();
+        let services = Services {
+            type_clipboard: Some(Box::new(Clipboard { os: os.clone(), writable })),
+            clipboard_get_text: Some(Box::new(move || Ok(read.borrow().text.clone()))),
+            ..Services::default()
+        };
+        let (mut h, transport) = crate::lifecycle_tests::app_harness(services, 1);
+        h.state_mut().ui.tool = Tool::Type;
+        // The "H" is styled and the "i" is not.
+        let source = edit(&mut h, json!({"text": "Hi!", "size": 18, "x": 4, "y": 12}), (0, 2));
+
+        let (request, reply) = crate::ControlRequest::new("ui.key", json!({"key": key, "command": true}));
+        transport.send(request).unwrap();
+        let mut answer = None;
+        for _ in 0..16 {
+            h.step();
+            answer = answer.or_else(|| reply.try_recv().ok());
+            // The window's part: a plain copy left in the output goes to the clipboard.
+            for command in &h.output().platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    *os.borrow_mut() = Os { text: Some(text.clone()), owned: false };
+                }
+            }
+        }
+        assert_eq!(answer.expect("ui.key was answered")["ok"], true, "{case}");
+        assert_eq!(os.borrow().text.as_deref(), Some("Hi"), "{case}: the text is on the clipboard");
+        assert_eq!(text_of(h.state(), source).text, if key == "X" { "!" } else { "Hi!" }, "{case}");
+        if replaced {
+            os.borrow_mut().owned = false;
+        }
+
+        crate::type_tool::commit(h.state_mut());
+        let target = edit(&mut h, json!({"text": "Base", "size": 18, "x": 4, "y": 24}), (4, 4));
+        let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.key", json!({"key": "V", "command": true}));
+        assert_eq!(reply["ok"], true, "{case}: {reply}");
+        h.run_steps(2);
+
+        let kept = writable && !replaced;
+        let styled = |app: &PhotocraftApp| -> Vec<bool> {
+            text_of(app, target).char_runs().iter().flat_map(|r| vec![r.style.underline && r.style.size_pt == 36.0; r.len]).collect()
+        };
+        assert_eq!(text_of(h.state(), target).text, "BaseHi", "{case}");
+        assert_eq!(styled(h.state()), [false, false, false, false, kept, false], "{case}: styled characters");
+        if !kept {
+            continue;
+        }
+
+        // Paste Text Attributes gives the copied style to the selected "Base".
+        let ed = h.state_mut().ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = (0, 4);
+        assert!(canvas_tool_menu::open(h.state_mut(), Tool::Type, MenuKind::TypeEdit { spelling: None }, egui::pos2(300.0, 300.0), [4.0, 24.0], None));
+        let ctx = h.ctx.clone();
+        canvas_tool_menu::choose(h.state_mut(), &ctx, PASTE_TEXT_ATTRIBUTES);
+        assert_eq!(styled(h.state()), [true, true, true, true, true, false], "{case}: Paste Text Attributes");
+    }
+}
