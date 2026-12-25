@@ -101,13 +101,16 @@ fn vectors_allowed(doc: &Document, embed_icc: bool) -> bool {
 /// indices of the layers they replace, and the selection font covering their text (plus, when a
 /// lower candidate is rejected during emission, that layer's unused characters).
 /// Hidden and blocked layers contribute no characters, so they cannot exhaust the font's codes.
-fn collect_vectors(doc: &Document, embed_icc: bool) -> (Vec<(usize, Vec<ContentOp>)>, SelectionFont) {
+///
+/// With `allowed` false (the embedded profile rules vectors out, [`vectors_allowed`]) nothing is
+/// collected.
+fn collect_vectors(doc: &Document, allowed: bool) -> (Vec<(usize, Vec<ContentOp>)>, SelectionFont) {
     enum Candidate<'a> {
         Ops(Vec<ContentOp>),
         Text(Box<text::PreparedText<'a>>),
     }
     let mut candidates = Vec::new();
-    if vectors_allowed(doc, embed_icc) {
+    if allowed {
         let mut repertoire = std::collections::BTreeSet::new();
         for (index, layer) in doc.layers.iter().enumerate().rev() {
             if !layer.visible {
@@ -333,7 +336,17 @@ fn export_with_artboard_budget(
         // changing compositing. Stop at the first unsupported visible layer, since it may depend
         // on the backdrop (adjustments, blend modes, masks, effects, or clipping). A Multichannel
         // document has no composite for them to sit on: it is its plates alone.
-        let (vector_layers, selection_font) = if device.is_some() { collect_vectors(doc, embed_icc) } else { (Vec::new(), SelectionFont::default()) };
+        let profile_allows_vectors = vectors_allowed(doc, embed_icc);
+        let (vector_layers, selection_font) =
+            if device.is_some() { collect_vectors(doc, profile_allows_vectors) } else { (Vec::new(), SelectionFont::default()) };
+        if device.is_some() && !profile_allows_vectors && !collect_vectors(doc, true).0.is_empty() {
+            // The same layers would have stayed vectors without the profile: say what the
+            // embedded profile costs, and how to keep them.
+            warnings.push(
+                "the document's text and shapes were rasterised because its colour profile is embedded in the PDF; turn off Embed Color Profile to keep them as vectors with selectable text"
+                    .into(),
+            );
+        }
         let image = device.map(|device| {
             let mut backdrop = doc.clone();
             for (index, _) in &vector_layers {

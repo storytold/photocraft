@@ -599,7 +599,20 @@ fn text_stays_selectable_with_the_default_profile_or_without_embedding() {
         assert_eq!(found.trim() == "Hi", selectable, "{profile:?} embed {embed}: {found:?}");
         assert_eq!(has(&out.bytes, "/ICCBased"), !selectable, "{profile:?} embed {embed}");
         assert_eq!(out.warnings.iter().any(|w| w.contains("not embedded")), selectable && embed, "{:?}", out.warnings);
+        // Text kept out of the vectors by the embedded profile is reported, with the way to keep it.
+        let said = out.warnings.iter().any(|w| w.contains("rasterised") && w.contains("Embed Color Profile"));
+        assert_eq!(said, !selectable, "{profile:?} embed {embed}: {:?}", out.warnings);
     }
+}
+
+/// A document with another profile and nothing that could have stayed a vector gets no such warning.
+#[test]
+fn the_profile_rasterising_warning_needs_vector_text_or_shapes() {
+    use craft_cms::Builtin;
+    let mut d = doc(ColorMode::Rgb);
+    d.icc_profile = Some(Builtin::DisplayP3.profile().to_bytes());
+    let out = export_with_icc(&d, true, None, true, &Interrupt::NONE).unwrap();
+    assert!(!out.warnings.iter().any(|w| w.contains("rasterised")), "{:?}", out.warnings);
 }
 
 #[test]
