@@ -142,7 +142,8 @@ pub struct History {
     /// Use Legacy Undo Shortcuts: the run of Step Backward / Step Forward moves ⌘Z treats as one
     /// state change ([`History::set_step_run`]). Any change to the list ends it.
     step_run: Option<StepRun>,
-    /// Edit › Undo or Redo made the last change to the list ([`History::note_undo_or_redo`]). Any other change ends it.
+    /// Edit › Undo or Redo made the last move ([`History::note_undo_or_redo`]). A new step or any other move ends it;
+    /// dropping states (memory budget, the kept source) is neither and leaves it.
     undo_or_redo_last: bool,
     /// The state a caller asked to follow ([`History::watch`]) and whether History has stepped back since, from it
     /// or from a later state: a redo, or a later step in non-linear history, can put the rows back as they were, so
@@ -795,7 +796,7 @@ impl History {
         self.undo_or_redo_last = true;
     }
 
-    /// Whether Edit › Undo or Redo made the last change to the list: there is no last state to toggle until a new step.
+    /// Whether Edit › Undo or Redo made the last move: there is no last state to toggle until a new step.
     pub fn undo_or_redo_last(&self) -> bool {
         self.undo_or_redo_last
     }

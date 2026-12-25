@@ -481,6 +481,7 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
         open_cam(app, kind, doc, layer_id, drop, Some(why));
         return Err(why.to_owned());
     }
+    let toggle_greyed = app.session.active().is_some_and(|st| st.history.undo_or_redo_last());
     let rasterized = app.run(kind.command(), json!({ "layer": layer }))?;
     app.ui.tool = Tool::ContentAwareMove;
     let before = app.session.active().map(|st| st.history.past_len());
@@ -489,7 +490,12 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     if !app.ui.tool_options.cam_transform_on_drop && !painted && app.ui.status_error {
         let err = app.ui.status.clone();
         // Taking back the rasterize step is not an Edit › Undo: Toggle Last State stays as it was.
-        app.session.step_back();
+        if app.session.step_back()
+            && toggle_greyed
+            && let Some(st) = app.session.active_mut()
+        {
+            st.history.note_undo_or_redo();
+        }
         app.ui.status = err.clone();
         app.ui.status_error = true;
         return Err(err);
