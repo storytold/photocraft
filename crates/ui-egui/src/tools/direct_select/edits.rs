@@ -192,6 +192,35 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
     }
 }
 
+/// ⌫ / Delete on the selected segment: `path.deleteSegment` with `params`. The anchors of the subpath it was on, in both
+/// halves of an open one that split, are selected then and only those show, so the next Delete removes the rest of that
+/// subpath and not the whole path (#33483). Nothing is selected when that is all there is of a path that can't be
+/// emptied (only a saved path can).
+pub(crate) fn delete_segment(app: &mut PhotocraftApp, params: Value) {
+    let selected = app.ui.direct_selection.target.zip(app.ui.direct_selection.segment);
+    let subpaths = |app: &PhotocraftApp, path: PathRef| super::path_of(app, &path).map_or(0, |path| path.subpaths.len());
+    let before = selected.map_or(0, |(path, _)| subpaths(app, path));
+    if let Err(e) = app.run("path.deleteSegment", params) {
+        fail(app, e);
+        return;
+    }
+    let Some((path, [subpath, _])) = selected.filter(|_| app.ui.tool == Tool::DirectSelection) else { return };
+    let split = subpaths(app, path) > before;
+    let rest = if split { vec![subpath, subpath.saturating_add(1)] } else { vec![subpath] };
+    let all = rest.len() >= subpaths(app, path);
+    let anchors: Vec<[usize; 2]> = match super::path_of(app, &path) {
+        Some(current) if !all || matches!(path, PathRef::Saved(_)) => {
+            rest.iter().flat_map(|s| photocraft_vector::edit::subpath_anchors(&current, *s)).collect()
+        }
+        _ => Vec::new(),
+    };
+    app.ui.direct_selection = if anchors.is_empty() {
+        DirectSelection { target: Some(path), ..Default::default() }
+    } else {
+        DirectSelection { target: Some(path), anchors, shown: Some(rest), owner: Owner::current(app), ..Default::default() }
+    };
+}
+
 /// A closed subpath that loses an anchor with its segments opens there and starts at the next anchor, which renumbers
 /// the others (#27026): the rest of `order` (highest first) in that subpath gets the indices they have by then. The
 /// subpath is open from then on, so the later deletions, still highest first, renumber nothing that is left.

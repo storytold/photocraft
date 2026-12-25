@@ -108,6 +108,33 @@ fn delete_on_a_selected_segment_removes_only_that_segment() {
     }
 }
 
+/// #33483: Delete pressed again takes the rest of the subpath the segment was on, in both halves of an open one that
+/// split, and only then the path.
+#[test]
+fn delete_again_after_a_segment_removes_the_rest_of_its_subpath_and_then_the_path() {
+    for (subpath, at) in [(0, [100.0, 400.0]), (1, [475.0, 300.0])] {
+        let mut app = app();
+        let path = json!({"subpaths": [
+            {"closed": true, "op": "exclude", "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+            {"closed": false, "op": "exclude", "knots": [[400, 300], [550, 300], [700, 300]]},
+            {"closed": false, "op": "exclude", "knots": [[400, 450], [700, 450]]},
+        ]});
+        app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+        let (mut others, n, layers_before) = (path1(&app).unwrap().subpaths, steps(&app), app.session.active().unwrap().doc.layers.clone());
+        others.remove(subpath);
+        click(&mut app, at);
+        assert_eq!(app.ui.direct_selection.segment.map(|[s, _]| s), Some(subpath));
+        press(&mut app, egui::Key::Delete);
+        press(&mut app, egui::Key::Delete);
+        assert_eq!(path1(&app).map(|p| p.subpaths), Some(others), "subpath {subpath}: only the rest of it goes");
+        assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 2, Some("Delete Selection")), "subpath {subpath}");
+        press(&mut app, egui::Key::Delete);
+        assert!(path1(&app).is_none(), "subpath {subpath}: the third Delete takes the path");
+        assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 3, Some("Delete Path")), "subpath {subpath}");
+        assert_eq!(app.session.active().unwrap().doc.layers, layers_before, "subpath {subpath}: no layer changes");
+    }
+}
+
 /// #13606: an open subpath that intersects splits into halves the reference may fold in
 /// differently, so its segment's Delete is refused with an alert, and still never deletes the layer.
 #[test]
