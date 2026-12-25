@@ -73,7 +73,7 @@ mod custom_rows;
 mod customize_toolbar;
 mod dialogs;
 mod fields;
-mod presets;
+pub(crate) mod presets;
 mod save;
 pub(crate) mod shortcuts;
 mod startup;
