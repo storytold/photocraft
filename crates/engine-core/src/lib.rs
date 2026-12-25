@@ -456,6 +456,8 @@ mod extrude_script_values_tests;
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wave_script_clamp_tests;
 
 #[cfg(test)]
 mod dense_budget_tests;
