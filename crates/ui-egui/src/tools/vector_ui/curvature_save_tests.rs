@@ -126,6 +126,17 @@ fn a_save_that_does_not_happen_and_a_removed_path_leave_nothing_behind() {
     assert_eq!(counts(&work(&app)), Vec::<usize>::new());
 }
 
+/// A path the document refuses stops the save: no file is written without it.
+#[test]
+fn a_refused_path_stops_the_save_and_stays_with_the_pen() {
+    let (mut app, file) = app(craft::draw::ui::VectorMode::Path);
+    three_anchors(&mut app);
+    app.ui.pen.as_mut().unwrap().draft.knots[1].anchor.x = 1e40;
+    assert!(app.save_automation(Some("x.psd".into())).is_err());
+    assert!(file.borrow().is_empty());
+    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3));
+}
+
 /// In Shape mode the drawn path is a shape layer in the file, and closing it later changes that layer.
 #[test]
 fn a_shape_being_drawn_stays_one_layer_across_a_save() {
