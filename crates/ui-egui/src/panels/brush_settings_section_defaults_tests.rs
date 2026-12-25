@@ -9,6 +9,7 @@ use egui_kittest::{
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_cmds::{merge_brush, remembered_settings, resolve_brush, restored_settings};
 use photocraft_engine::paint::{Control, MaskMode, Pattern, PatternStyle, Texture};
+use photocraft_engine::prefs::SavedPrefsExt;
 use photocraft_engine::preset_store::PresetStoreExt;
 use serde_json::json;
 
@@ -170,6 +171,61 @@ fn a_tool_first_picked_after_the_brush_takes_over_a_picked_pattern() {
         assert_eq!((first_use.each_tip, first_use.pattern_id), (true, None));
         assert_eq!(first_pick(&mut app, tool), BrushSettings::default().texture, "{tool:?}");
     }
+}
+
+fn pick_tool(app: &mut PhotocraftApp, tool: Tool) {
+    crate::tool_memory::select(app, tool);
+    crate::paint_mouse::sync_tool_brush(app);
+}
+
+/// Picks the library's pattern `at` as the Brush's Texture page does, with Texture off.
+fn pick_library_pattern(app: &mut PhotocraftApp, at: usize) -> Texture {
+    let before = (*app.session.tools.brush).clone();
+    let mut after = before.clone();
+    let picked = &app.session.patterns.items[at];
+    (after.texture.pattern, after.texture.pattern_id) =
+        (Pattern::Tile(photocraft_engine::pattern_cmds::library_brush_tile(&app.session, picked)), Some(picked.id.clone()));
+    crate::brush_panel::commit(app, &before, &after);
+    after.texture
+}
+
+/// Quits, then starts a new app from the preferences that were written.
+fn restart(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    let mut session = photocraft_engine::Session::new();
+    session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
+    PhotocraftApp::new(session, crate::Services::default())
+}
+
+/// The pattern a reset gave is still no change after a restart, whether or not the Brush was the tool at the quit.
+#[test]
+fn a_restart_does_not_make_the_reset_pattern_a_change() {
+    for tool in START_WITH_THE_BRUSH {
+        for at_the_quit in [Tool::Brush, Tool::Eraser] {
+            let mut app = app(Tool::Brush);
+            reset(&mut app);
+            pick_tool(&mut app, at_the_quit);
+            let mut app = restart(app);
+            pick_tool(&mut app, Tool::Brush);
+            assert!(app.session.tools.brush.texture.pattern_id.is_some(), "the Brush's texture came back");
+            pick_tool(&mut app, tool);
+            assert_eq!(app.session.tools.brush.texture, BrushSettings::default().texture, "{tool:?}, {at_the_quit:?} at the quit");
+        }
+    }
+}
+
+/// Another pattern was picked before the quit: the one the reset gave no longer counts, so picking it again is a
+/// change, also after one more restart.
+#[test]
+fn a_restart_forgets_the_reset_pattern_of_a_brush_with_another() {
+    let mut app = app(Tool::Brush);
+    reset(&mut app);
+    pick_library_pattern(&mut app, 1);
+    let mut app = restart(app);
+    let picked = pick_library_pattern(&mut app, 0);
+    let mut app = restart(app);
+    pick_tool(&mut app, Tool::MixerBrush);
+    assert_eq!(app.session.tools.brush.texture, picked);
 }
 
 /// A saved brush without these values reads them from the general defaults, which stay as they were.
