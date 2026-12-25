@@ -497,9 +497,10 @@ impl Pane<'_> {
     }
 
     /// The tip grid: every tip the presets use, once, as a locked grid. With `frame`, the brush's own entry shows as
-    /// picked ([`brush_entry`]). Returns the clicked entry. With `right_click_picks` a right-click picks the tip as a left
-    /// click does and there is no menu (#27464). With `pencil` the tips are drawn as the Pencil stamps them (#28356).
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, frame: bool, right_click_picks: bool, pencil: bool) -> Option<TipKey> {
+    /// picked ([`brush_entry`]). With `reveal` it scrolls to the entry of that preset's tip. Returns
+    /// the clicked entry. With `right_click_picks` a right-click picks the tip as a left click does and there is no menu
+    /// (#27464). With `pencil` the tips are drawn as the Pencil stamps them (#28356).
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, frame: bool, reveal: Option<BrushKey>, right_click_picks: bool, pencil: bool) -> Option<TipKey> {
         let tools = &self.app.session.tools;
         let source = PresetSource::new((&tools.presets, pencil), PresetFns::new(tip_rows));
         let picked_id = picked_dual_id(self.app.ui.tool);
@@ -531,6 +532,11 @@ impl Pane<'_> {
                 })
             })
         });
+        // The preset's tip can be listed under an earlier preset that has the same one.
+        let reveal = reveal.as_ref().and_then(|key| key.preset_in(&tools.presets)).and_then(|picked| {
+            let keys: Vec<TipKey> = source.rows(ui.ctx(), &Env::of(ui)).iter().map(|row| row.key).collect();
+            brush_entry(&keys, &tools.presets, &picked.brush, None)
+        });
         let mut state = PresetState::<TipKey>::new();
         state.zoom = TIP_ZOOM;
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
@@ -544,6 +550,9 @@ impl Pane<'_> {
         }
         if let Some(key) = selected.flatten() {
             browser = browser.selection(Bind::given(Selection::single(key)));
+        }
+        if let Some(key) = reveal {
+            browser = browser.reveal(key);
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
             PresetEvent::Select { key, .. } => Some(key),
@@ -752,7 +761,8 @@ impl Pane<'_> {
     /// mark it current, unless the current preset has the tip too; the fields are also copied into the working brush so
     /// this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings, tool: Tool) {
-        let clicked = self.tip_grid(ui, "brush-tip-grid", true, true, tool == Tool::Pencil);
+        let reveal = newly_picked(self.app, ui);
+        let clicked = self.tip_grid(ui, "brush-tip-grid", true, reveal, true, tool == Tool::Pencil);
         let tools = &self.app.session.tools;
         if let Some(key) = clicked
             && let Some(tip) = key.tip_in(&tools.presets)
@@ -900,7 +910,7 @@ impl Pane<'_> {
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
         // Its right-click is not measured in the reference and keeps the menu.
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", false, false, false)
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", false, None, false, false)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = key.tip_in(&self.app.session.tools.presets)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip.clone(), size, hardness, angle, roundness, spacing);
@@ -975,6 +985,45 @@ impl Pane<'_> {
     }
 }
 
+/// Files the current preset for the Brush Tip Shape grid to scroll to (#28355) when it differs from the one last seen,
+/// or was picked on a tool that had none. It runs every frame, whichever page or panel shows, so a pick made while the
+/// grid was away is kept even when the preset is back to the one the grid last showed. A switch to another tool's brush
+/// with no preset is not a pick: what was seen stays, so switching back leaves the grid where it was scrolled. The grid
+/// takes the preset with [`newly_picked`]. The brushes the performance report takes up are not the user's picks.
+pub(crate) fn note_preset_change(app: &mut PhotocraftApp) {
+    if crate::shortcuts::measuring(app) {
+        return;
+    }
+    let tool = app.ui.brush_tool;
+    let Some(key) = current_key(&app.session.tools) else {
+        if app.ui.brush_tip_seen.as_ref().is_some_and(|(owner, _)| *owner != tool) {
+            app.ui.brush_tip_bare = Some(tool);
+        } else {
+            // Cleared on the tool that had it (Reset Tool): picking it again scrolls the grid.
+            app.ui.brush_tip_seen = None;
+            app.ui.brush_tip_reveal = None;
+        }
+        return;
+    };
+    let picked_on_bare_tool = app.ui.brush_tip_bare.take() == Some(tool);
+    if picked_on_bare_tool || app.ui.brush_tip_seen.as_ref().is_none_or(|(_, seen)| *seen != key) {
+        app.ui.brush_tip_reveal = Some(key.clone());
+    }
+    app.ui.brush_tip_seen = Some((tool, key));
+}
+
+/// The preset the Brush Tip Shape grid has yet to scroll to (#28355): the grid shows it once, and scrolling by hand
+/// afterwards stays. A measuring run draws nothing, so it leaves the request to the real one. All tools share
+/// this grid and its scroll position, so it takes the request even while the tool shown has no preset: kept for later, it
+/// would undo a scroll by hand made in between.
+fn newly_picked(app: &mut PhotocraftApp, ui: &Ui) -> Option<BrushKey> {
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
+        return None;
+    }
+    note_preset_change(app);
+    app.ui.brush_tip_reveal.take()
+}
+
 /// Whether the options bar pressure toggles take over the Control rows of `tool` (#17767, #25342).
 pub(super) fn pressure_toggles_shown(tool: Tool) -> bool {
     matches!(tool, Tool::Pencil | Tool::Brush)
@@ -1047,6 +1096,10 @@ mod brush_pressure_toggles_brush_tests;
 #[cfg(test)]
 #[path = "brush_sections_sampled_hardness_tests.rs"]
 mod brush_sections_sampled_hardness_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_tip_grid_reveal_tests.rs"]
+mod brush_settings_tip_grid_reveal_tests;
 
 #[cfg(test)]
 #[path = "brush_settings_tip_grid_entries_tests.rs"]
