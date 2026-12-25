@@ -4,7 +4,7 @@
 //! Nothing is saved until OK.
 use craft::draw::ui::brush_presets::tip_thumb_scale;
 use craft::ui::contract::Bind;
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{Alert, DialogId};
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::runtime::env::Label;
@@ -125,7 +125,8 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
     params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         // Before the first pass opens the values the name is the suggestion.
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.trim().to_string() };
-        let why = problem(&names, &typed);
+        // OK stays clickable without a name: `check` then says that one is needed (#28231).
+        let why = if typed.trim().is_empty() { None } else { problem(&names, &typed) };
         let tip = shown.clone();
         // As the reference leaves the boxes (#19843): Capture Brush Size off, Include Tool Settings on.
         let rows = vec![
@@ -175,7 +176,7 @@ fn name(f: &DialogFields) -> &str {
     f.text("name").unwrap_or("").trim()
 }
 
-/// Why OK is greyed out, if it is.
+/// Why OK is refused, if it is.
 fn problem(names: &[String], typed: &str) -> Option<&'static str> {
     if typed.trim().is_empty() {
         Some(tl!("Enter a name for the brush preset"))
@@ -199,7 +200,11 @@ fn pending_brush(app: &PhotocraftApp) -> Result<BrushSettings, String> {
 /// Refuses an OK that `brush.presets.save` would refuse, so the dialog stays open with the reason and keeps the name,
 /// the boxes and the supplied brush for a correction. The form closes only once the preset can be saved.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    if let Some(why) = problem(&preset_names(app), name(&result.fields)) {
+    let typed = name(&result.fields);
+    if let Some(why) = problem(&preset_names(app), typed) {
+        if typed.is_empty() {
+            super::alerts::show(app, Alert::new(tl!("New Brush"), why));
+        }
         return Err(Label::from(why));
     }
     let brush = pending_brush(app).map_err(Label::from)?;
