@@ -838,12 +838,15 @@ so a following `ui.inspect` observes their effect.
 `craft-psd` reads Photoshop Actions files (`atn`, versions 12 and 16) and writes version 16
 (Photoshop 6 and later); `photocraft-engine`'s `atn_cmds` maps their events onto commands (`actions.load`,
 `actions.save`; the Actions panel menu's Load/Save Actions…; `photocraft-cli batch --actions
-set.atn`). To see what a set holds (event ids, panel names, the parameter keys Photoshop
-recorded) when adding an event to the table:
+set.atn`). To inspect event ids, panel names and parameter keys when adding an event, use
+the examples in [storytold/craft-libs](https://github.com/storytold/craft-libs). Check out the
+`rev` listed for `craft-psd` in PhotoCraft's `Cargo.toml`. From the **craft-libs workspace root**,
+run `atn_dump` to list the steps and `atn_roundtrip` to compare the rewritten bytes with the
+original. Replace the bundled fixture path with your own action set as needed.
 
 ```sh
-cargo run -p craft-psd --example atn_dump -- "Default Actions.atn"
-cargo run -p craft-psd --example atn_roundtrip -- "Default Actions.atn"   # parse, write, diff
+cargo run -p craft-psd --example atn_dump -- crates/psd/tests/fixtures/atn/metadata.atn
+cargo run -p craft-psd --example atn_roundtrip -- crates/psd/tests/fixtures/atn/metadata.atn
 ```
 
 The Classic Actions panel asks before clearing, resetting, or replacing the library. Reset
@@ -877,9 +880,15 @@ background, and other integer flags give white. The group's bounds are retained.
 Background-only `editArtboardEvent` uses the existing Artboard edit command; its
 recorded rectangle/preset are retained for saving, without resizing the target.
 
-`crates/psd/tests/it/atn_contract.rs` checks the parser's public API against small, independently
-encoded version-16 fixtures (the version-12 ones are read by `atn_v12::`) in `crates/psd/tests/fixtures/atn/` (provenance and checksums in
-its README): `cargo test -p craft-psd --test it atn_contract::`.
+In the same craft-libs checkout, `crates/psd/tests/it/atn_contract.rs` checks the parser's
+public API against independently encoded version-16 fixtures. The `atn_v12` module covers
+version 12. See `crates/psd/tests/fixtures/atn/README.md` for provenance and checksums.
+Run both from the craft-libs workspace root.
+
+```sh
+cargo test -p craft-psd --test it -- atn_contract:: atn_v12::
+```
+
 Recorded layer indexes and ordinals resolve against the full stack, including collapsed children
 and hidden group-end positions. Indexed moves use the stack before the move. Recorded document
 indexes are one-based opening order; a native numeric `document` parameter remains a zero-based
