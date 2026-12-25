@@ -1,4 +1,4 @@
-//! #29249: Fill Path's Anti-aliased checkbox is greyed and off in Indexed Color and Bitmap documents, and OK there
+//! #29249: Fill Path's Anti-alias checkbox is greyed and off in Indexed Color and Bitmap documents, and OK there
 //! sends `antiAlias: false`. In other modes it is enabled and starts on.
 
 use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog};
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::tests::{confirm_hosted, dialog_open, hosted};
 use crate::PhotocraftApp;
 
-const ROW: &str = "Anti-aliased";
+const ROW: &str = "Anti-alias";
 
 fn app(mode: ColorMode) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

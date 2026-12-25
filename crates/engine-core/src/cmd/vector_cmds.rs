@@ -284,7 +284,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.fill",
             "Fill Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (pixel layer, default active),"color":"#rrggbb"=foreground,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","feather":px=0,"antiAlias":bool=true}"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (pixel layer, default active),"contents":"foreground|background|color|history|black|gray|white"="color","color":"#rrggbb"=foreground (contents color),"state":int? (contents history: a History panel row),"snapshot":int? (contents history: a snapshot; else the History panel's source),"opacity":0..100=100,"mode":"normal|multiply|…"="normal","preserveTransparency":bool=false,"feather":px=0,"antiAlias":bool=true}"##,
             has_layer,
             path_fill
         ),
