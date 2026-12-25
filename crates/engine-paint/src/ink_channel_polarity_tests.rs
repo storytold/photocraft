@@ -95,14 +95,15 @@ fn opacity_and_blend_modes_work_on_the_tone() {
             assert!((tone(&s) - want).abs() <= 2.0, "{cmd} {extra}: {} for {want}", tone(&s));
             assert_eq!(tone_of(&live.doc, 0), tone(&s), "{cmd} {extra}: the live stroke");
         }
-        let mut s = session("rgb", 8, 153);
-        let mut p = json!({"contents": "color", "color": "#dc1e1e"});
-        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        if extra.get("opacity").is_some() {
-            p["opacity"] = json!(50);
+        for (cmd, mut p) in [("edit.fill", json!({"contents": "color", "color": "#dc1e1e"})), ("paint.bucket", json!({"x": 12, "y": 12, "color": "#dc1e1e"}))] {
+            let mut s = session("rgb", 8, 153);
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            if extra.get("opacity").is_some() {
+                p["opacity"] = json!(50);
+            }
+            s.execute(cmd, p).unwrap();
+            assert!((tone(&s) - want).abs() <= 2.0, "{cmd} {extra}: {} for {want}", tone(&s));
         }
-        s.execute("edit.fill", p).unwrap();
-        assert!((tone(&s) - want).abs() <= 2.0, "edit.fill {extra}: {} for {want}", tone(&s));
     }
 }
 

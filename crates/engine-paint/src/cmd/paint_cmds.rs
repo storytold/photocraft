@@ -126,8 +126,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         .active()
         .filter(|_| source != "pattern" && (opacity <= 0.49 || opacity >= 0.5))
         .and_then(|d| indexed_fill_color(&d.doc, p, c).map(|entry| (entry, d.doc.color_table.clone())));
-    // One grey for the inks of a Multichannel document, as Edit › Fill paints it (#28466).
-    let c = if s.active().is_some_and(|d| crate::channel_cmds::is_multichannel_ink(&d.doc, p)) { crate::channel_cmds::multichannel_grey(s, c) } else { c };
+    // One grey on an ink or spot channel, as Edit › Fill paints it (#28466).
+    let c = crate::brush_cmds::ink_grey(s, p, c).unwrap_or(c);
     let (c, aa, table) = match indexed {
         Some((entry, table)) => (entry, false, table),
         None => (c, aa, None),
@@ -402,11 +402,8 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         (c, inks)
     };
     let (sc, stroke_inks) = stroke_paint.unwrap_or((c, inks));
-    let (c, sc) = if !new_layer && crate::channel_cmds::is_multichannel_ink(doc, p) {
-        (crate::channel_cmds::multichannel_grey(s, c), crate::channel_cmds::multichannel_grey(s, sc))
-    } else {
-        (c, sc)
-    };
+    let grey = |c| if new_layer { c } else { crate::brush_cmds::ink_grey(s, p, c).unwrap_or(c) };
+    let (c, sc) = (grey(c), grey(sc));
     // Behind skips every pixel that is already opaque (and every pixel when transparency is locked). A region
     // paints only with its own paint's alpha, so a transparent fill leaves an opaque stroke eligible. An outline
     // that can only skip pixels must not count as an Undo step.

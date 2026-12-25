@@ -795,7 +795,7 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     s.execute("image.mode.multichannel", json!({})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     let before_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
-    let replacement = if before_inks[0] < 0.5 { 1.0 } else { 0.0 };
+    let replacement = if before_inks[0] < 0.5 { 0.0 } else { 1.0 };
     s.tools.background = [replacement, replacement, replacement, 1.0];
 
     assert!(!s.is_enabled("edit.clear"), "the composite keeps the empty Background's Clear refusal");
@@ -807,7 +807,8 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
 
     s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
     s.execute("edit.clear", json!({})).unwrap();
-    assert_eq!(chan(&s, 0, 2, 2), replacement, "Clear still changes an individually targeted ink");
+    // The channel stores ink: black clears to full ink (#28466).
+    assert_eq!(chan(&s, 0, 2, 2), 1.0 - replacement, "Clear still changes an individually targeted ink");
 }
 
 #[test]

@@ -308,6 +308,22 @@ fn mask_rgb_gray_deep(c: [f32; 4]) -> [f32; 4] {
     [g, g, g, c[3]]
 }
 
+/// The one grey a fill of `c` paints on the spot channel or ink that `p` targets (#28466), taken before it blends, as the
+/// Brush does: the working gray on a Multichannel ink and the RGB weights on a spot channel of an RGB document. `None`,
+/// the colour stays, on other targets and on the spot channels of other modes, which were not measured.
+pub(crate) fn ink_grey(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let doc = &s.active()?.doc;
+    if !crate::channel_cmds::is_spot_target(doc, p) {
+        return None;
+    }
+    match doc.mode {
+        photocraft_color::ColorMode::Multichannel => Some(crate::channel_cmds::multichannel_grey(s, c)),
+        photocraft_color::ColorMode::Rgb if doc.depth == photocraft_color::SampleType::U8 => Some(mask_rgb_gray(c)),
+        photocraft_color::ColorMode::Rgb => Some(mask_rgb_gray_deep(c)),
+        _ => None,
+    }
+}
+
 /// The conversion into the grey level a Pencil stroke of `p` paints on an [`is_measured_mask_target`]: by the
 /// RGB formula in an RGB document ([`mask_rgb_gray`] in 8 bit, else [`mask_rgb_gray_deep`]) and by colour
 /// management ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one and on a Multichannel ink.

@@ -353,19 +353,15 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
     // The reference writes a colour's one grey into every ink channel; it is not split into inks. One ink
-    // takes the same grey (#28466).
-    let one_grey = inks || s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, p));
+    // or spot channel takes one grey too (#28466).
+    let ink_grey = |c| if inks { Some(crate::channel_cmds::multichannel_grey(s, c)) } else { crate::brush_cmds::ink_grey(s, p, c) };
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
     // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
     let source = match source {
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if one_grey && matches!(contents, "foreground" | "background" | "color") => {
-            Source::Color(crate::channel_cmds::multichannel_grey(s, c))
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => {
+            ink_grey(c).or_else(|| quick_mask_gray(s, p, c)).map_or(source, Source::Color)
         }
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
-            Some(g) => Source::Color(g),
-            None => source,
-        },
         source => source,
     };
     // One colour fills as its nearest table entry, uniform over the area, with no dither.
