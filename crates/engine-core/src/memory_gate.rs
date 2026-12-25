@@ -310,7 +310,7 @@ mod tests {
         let one = need(vec![a.clone()]);
         assert!(one >= 4000 * 3000 * 4, "at least the decoded source: {one}");
         assert!(need(vec![a.clone(), b]) >= 2 * one, "each source counts");
-        assert_eq!(need(vec![a.clone(), a]), one, "duplicates share one render");
+        assert_eq!(need(vec![a.duplicate(), a]), one, "duplicates share one render");
     }
 
     #[test]
