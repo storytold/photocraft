@@ -197,7 +197,8 @@ fn a_new_segment_on_a_large_document_redraws_only_near_itself() {
     down(&mut app, (1000.0, 1000.0), Modifiers::NONE);
     move_to(&mut app, (1010.0, 1000.0), Modifiers::NONE);
     let mut x = 1010.0;
-    for _ in 0..3 {
+    // More segments than the preview's damage log holds (16), so the eviction is exercised too.
+    for _ in 0..20 {
         let since = live(&app, doc_id(&app)).unwrap().source(SelectionOverlayColor::Magenta).revision();
         x += 25.0;
         move_to(&mut app, (x, 1000.0), Modifiers::NONE);

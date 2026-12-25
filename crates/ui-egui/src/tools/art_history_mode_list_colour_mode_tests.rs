@@ -176,11 +176,14 @@ fn other_depths_keep_no_mode_list() {
 }
 
 /// Neighbours: another tool's Mode list is unchanged by this rule. The History Brush in the same
-/// Grayscale document keeps every row enabled (its own rule only greys in Indexed and Bitmap).
+/// Grayscale document keeps every row enabled (its own rule only greys in Indexed and Bitmap), and
+/// the Clone Stamp's list, which is built by another function, is untouched too.
 #[test]
 fn other_tools_keep_their_own_mode_lists() {
-    let list = open_list(Tool::HistoryBrush, "grayscale");
-    assert!(greyed(&list).is_empty(), "the History Brush in Grayscale keeps every row enabled: {:?}", greyed(&list));
+    for tool in [Tool::HistoryBrush, Tool::CloneStamp] {
+        let list = open_list(tool, "grayscale");
+        assert!(greyed(&list).is_empty(), "{tool:?} in Grayscale keeps every row enabled: {:?}", greyed(&list));
+    }
 }
 
 /// The brush's Mode list is the Art History Brush's own: the list an 8-bit Grayscale document gets
