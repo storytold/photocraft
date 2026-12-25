@@ -926,6 +926,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
         || match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
+            "file.revert" if crate::menus::revert_changes_nothing(app) => "the document has no changes since it was opened or saved".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
@@ -1635,8 +1636,13 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let outcome = if missing || !crate::menus::can_run(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         // With no document, Paste is quiet. A focused text editor handles its own Paste. With one document, Close
-        // Others has nothing to close and is quiet too (#29985).
-        let quiet = (command_id == "edit.paste" && app.session.active().is_none()) || (command_id == "file.closeOthers" && app.session.documents().len() == 1);
+        // Others has nothing to close and is quiet too (#29985). So is Revert without a change to take back.
+        let quiet = match command_id {
+            "edit.paste" => app.session.active().is_none(),
+            "file.closeOthers" => app.session.documents().len() == 1,
+            "file.revert" => app.session.is_enabled(command_id) && crate::menus::revert_changes_nothing(app),
+            _ => false,
+        };
         if !quiet {
             let template = "{label} is not available: {reason}";
             app.ui.status = crate::i18n::fmt(

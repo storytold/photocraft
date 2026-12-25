@@ -23,6 +23,8 @@ mod items;
 pub mod native_menu;
 pub mod parity;
 pub mod plugin_ui;
+#[cfg(test)]
+mod revert_unchanged_file_tests;
 mod state;
 #[cfg(test)]
 mod type_convert_editing_greyed_tests;
@@ -42,6 +44,7 @@ pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
+pub(crate) use state::revert_changes_nothing;
 #[cfg(test)]
 use state::translated_menu_label;
 pub(crate) use state::{can_run, is_enabled_after_transform};
