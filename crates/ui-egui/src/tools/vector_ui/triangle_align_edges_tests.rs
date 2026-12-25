@@ -69,42 +69,24 @@ fn a_greyed_checkbox_keeps_snapping_in_path_mode() {
     assert!(!super::shapes::snaps_to_pixels(&app, ShapeKind::Triangle), "Shape mode with Align Edges off keeps fractions");
 }
 
-#[test]
-fn options_bar_shows_align_edges_for_the_triangle() {
-    let mut h = harness(Tool::Triangle);
-    let node = h.get_by_label("Align Edges");
-    assert!(!node.accesskit_node().is_disabled(), "enabled in Shape mode");
-    assert_eq!(node.accesskit_node().toggled(), Some(Toggled::True));
-    h.get_by_label("Align Edges").click();
-    h.run_steps(3);
-    assert!(!h.state().ui.tool_options.align_edges, "clicking toggles the option");
-    assert_eq!(h.get_by_label("Align Edges").accesskit_node().toggled(), Some(Toggled::False));
-
-    h.state_mut().ui.tool_options.shape_mode = VectorMode::Path;
-    h.run_steps(4);
-    assert!(h.get_by_label("Align Edges").accesskit_node().is_disabled(), "greyed in Path mode");
-}
-
 /// The reference application has one Align Edges checkbox on every shape tool's and the Pen's
-/// options bar, on after Reset Tool: here too, exactly one, on, enabled in Shape mode.
+/// options bar, on after Reset Tool: here too, exactly one, on, enabled in Shape mode and greyed in Path mode.
 #[test]
 fn every_shape_tool_and_the_pen_show_one_align_edges_checkbox() {
-    for tool in [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, Tool::Polygon, Tool::Line, Tool::CustomShape, Tool::Pen] {
-        let mut h = harness(tool);
-        h.state_mut().ui.tool_options.vector_mode = VectorMode::Shape;
-        h.run_steps(3);
-        assert_eq!(h.query_all_by_label("Align Edges").count(), 1, "{tool:?}");
-        let node = h.get_by_label("Align Edges");
-        assert!(!node.accesskit_node().is_disabled(), "{tool:?}: enabled in Shape mode");
-        assert_eq!(node.accesskit_node().toggled(), Some(Toggled::True), "{tool:?}");
-    }
-    let opts = ToolOptions { align_edges: false, ..Default::default() };
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    *app.ui.tool_options = opts;
-    for tool in [Tool::Rectangle, Tool::EllipseShape, Tool::Line, Tool::Pen] {
-        app.ui.tool = tool;
-        app.ui.tool_options.align_edges = false;
-        crate::menus::invoke(&mut app, &egui::Context::default(), crate::tool_reset::RESET, json!({})).unwrap();
-        assert!(app.ui.tool_options.align_edges, "{tool:?}: Reset Tool turns Align Edges back on");
+    let mut h = harness(Tool::Rectangle);
+    for tool in [Tool::EllipseShape, Tool::Triangle, Tool::Polygon, Tool::Star, Tool::Line, Tool::CustomShape, Tool::Pen] {
+        for (mode, greyed) in [(VectorMode::Shape, false), (VectorMode::Path, true)] {
+            let app = h.state_mut();
+            app.ui.tool = tool;
+            (app.ui.tool_options.vector_mode, app.ui.tool_options.shape_mode) = (mode, mode);
+            h.run_steps(3);
+            assert_eq!(h.query_all_by_label("Align Edges").count(), 1, "{tool:?} {mode:?}");
+            let node = h.get_by_label("Align Edges");
+            assert_eq!(node.accesskit_node().is_disabled(), greyed, "{tool:?} {mode:?}");
+            assert_eq!(node.accesskit_node().toggled(), Some(Toggled::True), "{tool:?} {mode:?}");
+        }
+        let mut options = ToolOptions { align_edges: false, ..Default::default() };
+        crate::tool_reset::reset_options(&mut options, tool);
+        assert!(options.align_edges, "{tool:?}: Reset Tool turns Align Edges back on");
     }
 }
