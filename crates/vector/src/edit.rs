@@ -294,7 +294,11 @@ pub fn delete_anchor_allow_empty(path: &mut Path, [s, k]: [usize; 2]) -> Result<
     knot_mut(path, [s, k])?;
     let sp = path.subpaths.get_mut(s).ok_or_else(|| format!("no subpath {s}"))?;
     if sp.knots.len() <= 1 {
-        path.subpaths.remove(s);
+        // The first contour carries the operation for the whole component.
+        let op = path.subpaths.remove(s).op;
+        if let Some(next) = path.subpaths.get_mut(s).filter(|sp| sp.op == PathOp::Join) {
+            next.op = op;
+        }
         return Ok(true);
     }
     sp.knots.remove(k);
@@ -995,6 +999,21 @@ mod tests {
             assert!(delete_anchor_and_segments(&mut p, k).is_err(), "{k:?}");
         }
         assert_eq!(p, tri());
+    }
+
+    #[test]
+    fn deleting_the_first_contour_of_a_subtraction_keeps_the_other_hole() {
+        let square = |a, b| Subpath::polygon(&[(a, a), (b, a), (b, b), (a, b)]);
+        let mut p = Path::new(vec![square(0.0, 100.0), square(10.0, 30.0).with_op(PathOp::Subtract), square(50.0, 70.0).with_op(PathOp::Join)]);
+        let coverage = |p: &Path, x| crate::path_coverage(p, photocraft_geom::Rect::new(x, x, x + 1, x + 1))[0];
+        assert_eq!(coverage(&p, 15), 0.0);
+        assert_eq!(coverage(&p, 55), 0.0);
+
+        for _ in 0..4 {
+            delete_anchor(&mut p, [1, 0]).unwrap();
+        }
+        assert_eq!(coverage(&p, 15), 1.0);
+        assert_eq!(coverage(&p, 55), 0.0, "the remaining contour still subtracts");
     }
 
     #[test]
