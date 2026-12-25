@@ -5,7 +5,8 @@
 //! writes a *marker* (`gpu-starting.json` in the config directory: backend and, once chosen, the
 //! adapter) and holds an OS file lock on it; it clears the marker once the first frames have
 //! rendered. If the next launch finds a marker that no running process holds, the previous start
-//! died inside the driver, and this one retries with the next safer backend:
+//! died inside the driver, and this one retries with the next safer backend (while the app's own code
+//! keeps the window waiting, the marker is taken back: [`AppWork`]):
 //!
 //! - Windows: Vulkan → DX12 → CPU
 //! - Linux and other Unix: Vulkan → GL → CPU
@@ -719,13 +720,18 @@ impl Sentinel {
 
     /// Replace the marker's contents with `m`.
     pub fn write(&mut self, m: Marker) -> std::io::Result<()> {
+        self.replace(&m.to_json())?;
+        self.marker = m;
+        Ok(())
+    }
+
+    /// Replace the file's contents only: `marker` stays this start's.
+    fn replace(&mut self, text: &str) -> std::io::Result<()> {
         let f = self.file.as_mut().ok_or_else(|| std::io::Error::other("marker closed"))?;
         f.set_len(0)?;
         f.seek(SeekFrom::Start(0))?;
-        f.write_all(m.to_json().as_bytes())?;
-        f.flush()?;
-        self.marker = m;
-        Ok(())
+        f.write_all(text.as_bytes())?;
+        f.flush()
     }
 
     /// The start succeeded: clear the marker and release the lock.
@@ -763,6 +769,80 @@ pub fn release_without_crash(sentinel: &SharedSentinel, previous: Option<&Marker
         }
         None => s.finish(),
     }
+}
+
+/// How long the app's own code may run before the marker is taken back: shorter than the time after
+/// which a desktop offers to end a window that doesn't answer (5 s on Windows), long enough that a
+/// driver crash on another thread (shaders compile beside the first frames) is still recorded.
+const APP_WORK_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The app's own code, not the graphics driver, holds the UI thread until this is dropped. Ending a
+/// start that waits there for something else (a recent file on a server that is off) is no driver
+/// crash (#14027): past the limit the file holds what the previous start left, and this start's
+/// marker again once the wait is over.
+struct AppWork {
+    sentinel: SharedSentinel,
+    /// Dropped to end the watch; the thread returns whether it took the marker back.
+    watch: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<bool>)>,
+}
+
+impl AppWork {
+    fn begin(sentinel: &SharedSentinel, previous: Option<&Marker>, limit: std::time::Duration) -> Self {
+        // Nothing to watch once the start has succeeded.
+        let starting = sentinel.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+        let watch = starting.then(|| {
+            let (done, ended) = std::sync::mpsc::channel::<()>();
+            let (sentinel, text) = (sentinel.clone(), previous.map(Marker::to_json).unwrap_or_default());
+            let thread = std::thread::Builder::new().name("photocraft-start-watch".into()).spawn(move || {
+                let waiting = ended.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+                if waiting {
+                    replace_marker(&sentinel, |_| text);
+                }
+                waiting
+            });
+            thread.ok().map(|thread| (done, thread))
+        });
+        AppWork { sentinel: sentinel.clone(), watch: watch.flatten() }
+    }
+}
+
+impl Drop for AppWork {
+    fn drop(&mut self) {
+        let Some((done, thread)) = self.watch.take() else { return };
+        drop(done);
+        if thread.join().unwrap_or(true) {
+            replace_marker(&self.sentinel, |s| s.marker.to_json());
+        }
+    }
+}
+
+/// Replace the marker file's contents, unless the start has ended meanwhile.
+fn replace_marker(sentinel: &SharedSentinel, text: impl FnOnce(&Sentinel) -> String) {
+    if let Some(s) = sentinel.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        let text = text(s);
+        if let Err(e) = s.replace(&text) {
+            log::warn!("GPU startup marker: {e}");
+        }
+    }
+}
+
+/// Watch the app's part of each frame of the main window ([`AppWork`]); eframe paints after the pass.
+pub fn watch_passes(ctx: &eframe::egui::Context, sentinel: &SharedSentinel, previous: Option<Marker>) {
+    let is_main = |ui: &eframe::egui::Ui| ui.ctx().viewport_id() == eframe::egui::ViewportId::ROOT;
+    let work: Arc<Mutex<Option<AppWork>>> = Arc::default();
+    let (sentinel, ended) = (sentinel.clone(), work.clone());
+    let begin = move |ui: &mut eframe::egui::Ui| {
+        if is_main(ui) {
+            *work.lock().unwrap_or_else(PoisonError::into_inner) = Some(AppWork::begin(&sentinel, previous.as_ref(), APP_WORK_LIMIT));
+        }
+    };
+    let end = move |ui: &mut eframe::egui::Ui| {
+        if is_main(ui) {
+            *ended.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+    };
+    ctx.on_begin_pass("startup marker", Arc::new(begin));
+    ctx.on_end_pass("startup marker", Arc::new(end));
 }
 
 /// Signals that end the process on purpose: `kill`, `systemctl stop`, logout and shutdown send

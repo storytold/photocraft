@@ -764,6 +764,7 @@ fn main() -> eframe::Result {
     let window_shown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shown_in_hook = window_shown.clone();
     let started_sentinel = sentinel.clone();
+    let crashed_before = previous.crashed().cloned();
     // After primary IPC claim, before entering the window loop. Stable and secondaries do not
     // own a Nightly record. No document names, paths or diagnostic payload is collected.
     let (nightly_session, session_health_warning) = match nightly_session::Session::begin_with_health(
@@ -796,6 +797,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+            gpu_startup::watch_passes(&cc.egui_ctx, &started_sentinel, crashed_before);
             let automation = control.as_ref().map(|(_, _, workspace)| workspace.clone());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
