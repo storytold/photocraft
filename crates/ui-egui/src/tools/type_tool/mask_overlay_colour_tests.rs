@@ -39,6 +39,8 @@ mod gpu_tests {
         }
         app.sync_views();
         app.ui.extras.snap = false;
+        // The Contextual Task Bar would cover the open white the tint is read from.
+        app.ui.panels.context_task_bar = false;
         app.ui.tool_options.type_size = 72.0;
         app.ui.tool = Tool::HorizontalTypeMask;
         app
