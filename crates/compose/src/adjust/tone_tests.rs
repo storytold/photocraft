@@ -1155,6 +1155,16 @@ fn legacy_contrast_100_threshold_rounds_a_fractional_brightness() {
 }
 
 #[test]
+fn legacy_pivoted_fractional_contrast_below_100_keeps_the_pivot_gray() {
+    for (level, expected) in [(127.0, 0.0), (128.0, 128.0), (129.0, 255.0)] {
+        let v = level / 255.0;
+        let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [v, v, v, 1.0]);
+        apply_legacy_brightness_contrast_pivoted(&mut buf, 0.0, 99.5, 128.0 / 255.0);
+        assert_eq!((buf.px[0][0] * 255.0).round(), expected, "level {level}");
+    }
+}
+
+#[test]
 fn legacy_pivoted_negative_contrast_applies_brightness_first() {
     for (contrast, expected) in [(-50.0, 44.0), (-100.0, 38.0)] {
         let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [0.0, 0.0, 0.0, 1.0]);

@@ -77,7 +77,7 @@ pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32,
     let threshold = contrast >= 100.0;
     // Brightness is whole levels: a fractional one (from JSON) rounds, so the threshold and the curve agree.
     let brightness = brightness.round();
-    let gain = legacy_gain(contrast.clamp(-100.0, 99.0));
+    let gain = if threshold { 0.0 } else { legacy_gain(contrast.max(-100.0)) };
     let offset = brightness / 255.0;
     // The threshold compares whole levels: the same level on both sides is white, whatever
     // rounding the division by 255 left on each.
