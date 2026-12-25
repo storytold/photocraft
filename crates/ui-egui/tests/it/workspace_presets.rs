@@ -9,13 +9,14 @@ use serde_json::{Value, json};
 /// The panels the presets differ in, in the order [`shown`] reports them.
 const PANELS: [&str; 6] = ["color", "properties", "navigator", "history", "character", "layers"];
 
-const PRESETS: [(&str, &str, &[&str], bool); 6] = [
+const PRESETS: [(&str, &str, &[&str], bool); 7] = [
     ("essentials", "Essentials", &["color", "properties", "navigator", "history", "layers"], false),
     ("photography", "Photography", &["properties", "navigator", "history", "layers"], false),
     ("painting", "Painting", &["color", "layers"], false),
     ("graphicAndWeb", "Graphic and Web", &["properties", "character", "layers"], false),
     ("pixelArt", "Pixel Art", &["color", "navigator", "layers"], false),
     ("motion", "Motion", &["properties", "layers"], true),
+    ("coreTools", "Core Tools", &["properties", "history", "layers"], false),
 ];
 
 fn app() -> Box<PhotocraftApp> {
