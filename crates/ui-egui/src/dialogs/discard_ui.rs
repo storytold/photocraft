@@ -331,7 +331,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
     if let Err(e) = invoke_after_prompt(app, ctx, &id, params, original_active) {
-        app.ui.status = e;
+        app.ui.status = crate::app::refusal_status(&e);
         app.ui.status_error = true;
     }
 }
