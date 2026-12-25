@@ -15,7 +15,8 @@ use crate::shortcut_dispatch::tests::tap;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The whole app with an opaque block on the layer "Paint" and a selection inside it, Puppet Warp started from the
-/// menu bar. With `from_layers` the layer's row was clicked first, so it has the keyboard.
+/// menu bar with a tool whose idle Escape deselects. With `from_layers` the layer's row was clicked first, so it has the
+/// keyboard.
 fn session(from_layers: bool) -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -26,6 +27,7 @@ fn session(from_layers: bool) -> H {
         app.run("select.rect", json!({"x": 50, "y": 50, "width": 300, "height": 200})).unwrap();
         app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
         app.run("select.rect", json!({"x": 60, "y": 60, "width": 80, "height": 40})).unwrap();
+        app.ui.tool = crate::state::Tool::RectMarquee;
         app
     });
     h.run_steps(6);
