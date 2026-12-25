@@ -1791,6 +1791,51 @@ fn a_snapshot_is_placed_in_the_navigator_box_like_on_the_canvas() {
     assert!((right - left) > navigator.width() * 0.9, "the band spans the document: {left}..{right}");
 }
 
+/// The Navigator's body is a memoized view: while a drag's picture is drawn over it, its version holds the picture's
+/// state (it appears, its texture, the offset) so the body runs and draws it at the pointer; a plain hover and a drag
+/// with no picture shown leave the version alone.
+#[test]
+fn the_navigator_version_follows_the_drag_picture() {
+    let nav = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "navigator");
+    let m = egui::Modifiers::NONE;
+    let mut app = banded();
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2148.0, y: 94.0, pressure: 1.0 }, m);
+    let _ = super::display_doc(&mut app, 0);
+    assert!(app.move_preview.as_ref().is_some_and(|p| p.snapshot.is_some()), "a snapshot drag");
+    let before = nav(&app);
+    assert!(super::picture_key(&app).is_none(), "its render has not arrived");
+    // The pointer moves with no picture to show: the Navigator replays.
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2158.0, y: 94.0, pressure: 1.0 }, m);
+    assert_eq!(nav(&app), before, "no picture, no change");
+    // The picture appears.
+    let px = photocraft_raster::scratch::take(1, [1.0, 0.0, 0.0, 1.0]);
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").picture =
+        Some(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px });
+    let appeared = nav(&app);
+    assert_ne!(appeared, before, "the picture appears");
+    // The canvas hides the layers and the Navigator's call makes the texture, which is in the version.
+    let ctx = egui::Context::default();
+    let _ = super::display_doc(&mut app, 0).expect("the canvas hides the layers");
+    let to_box = |p: Point| egui::pos2(p.x as f32 / 20.0, p.y as f32 / 20.0);
+    assert!(super::snapshot_mesh(&mut app, &ctx, 0, to_box).is_some(), "the Navigator draws it");
+    ctx.tex_manager().write().take_delta().clear();
+    let textured = nav(&app);
+    assert_ne!(textured, appeared, "its texture");
+    assert_eq!(nav(&app), textured, "the same state settles");
+    // The offset changes.
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2250.0, y: 120.0, pressure: 1.0 }, m);
+    let moved = nav(&app);
+    assert_ne!(moved, textured, "the picture follows the pointer");
+    // A plain hover.
+    app.hover_doc = Some([10.0, 20.0]);
+    assert_eq!(nav(&app), moved, "a hover runs no Navigator");
+    // The drag ends.
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 2250.0, y: 120.0 }, m);
+    assert!(super::picture_key(&app).is_none(), "no picture once the drag ends");
+    assert_ne!(nav(&app), moved, "the end of the drag");
+}
+
 /// In the running window, every frame of a drag shows the layer once: the frame that hides it on the
 /// canvas draws the snapshot, whether that arrives while the pointer rests at the press or later.
 #[cfg(not(target_arch = "wasm32"))]

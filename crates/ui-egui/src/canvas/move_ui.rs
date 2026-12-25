@@ -481,6 +481,8 @@ pub(crate) fn snapshot_mesh(
             drop(s.textures.remove(0));
         }
         s.textures.push((key, ctx.load_texture("move-drag-snapshot", image, egui::TextureOptions::LINEAR)));
+        // A panel that shows the picture (the Navigator) holds its texture in its version: it runs again with it.
+        ctx.request_repaint();
     }
     // Until the canvas hides the layers (`display_doc`: not while the pointer rests where it pressed),
     // the picture would show them twice.
@@ -498,6 +500,24 @@ pub(crate) fn snapshot_mesh(
     }
     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
     Some(egui::Shape::mesh(mesh))
+}
+
+/// What a panel that draws the drag's picture ([`snapshot_mesh`], the Navigator) shows of it, for the panel's version:
+/// the textures the picture has and the drag's offset it is drawn at. `None` unless the active document's drag has a
+/// picture that is shown, so a hover, or a drag with no picture, leaves the version as it is. The canvas hides the
+/// layers (`display_doc`) once the render has arrived and the pointer has moved, and not for an ⌥-drag's copy
+/// that is yet to be made.
+pub(crate) fn picture_key(app: &PhotocraftApp) -> Option<(Vec<egui::TextureId>, (i32, i32))> {
+    let p = app.move_preview.as_ref()?;
+    if !app.session.active().is_some_and(|st| st.doc.id == p.doc) {
+        return None;
+    }
+    let s = p.snapshot.as_ref().filter(|s| s.picture.is_some())?;
+    let offset = drag_offset(app)?;
+    if offset == (0, 0) && p.offsets.is_empty() || crate::move_mods::copy_pending(app) {
+        return None;
+    }
+    Some((s.textures.iter().map(|(_, t)| t.id()).collect(), offset))
 }
 
 /// The part of a snapshot drawn at `full` that lies on `clip` (the canvas, or the artboard holding
