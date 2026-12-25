@@ -1840,3 +1840,36 @@ fn path_delete_named_layer_without_a_layer_key_is_a_saved_path() {
     s.execute("path.delete", json!({"name": "layer"})).unwrap();
     assert!(doc(&s).paths.iter().all(|p| p.name != "layer"));
 }
+
+/// #33468: with several layers selected a new shape goes above the topmost of them, whichever is
+/// active, at the root and inside a group; with one selected it goes directly above that one.
+#[test]
+fn a_new_shape_goes_above_the_topmost_selected_layer() {
+    fn draw(s: &mut Session, name: &str) -> u64 {
+        s.execute("shape.create", json!({"name": name, "rect": [20, 20, 30, 30]})).unwrap()["layer"].as_u64().unwrap()
+    }
+    for grouped in [false, true] {
+        for selected in [&["Low", "High"][..], &["High", "Low"], &["Low"]] {
+            let mut s = session(100, 80, 8);
+            for name in ["Low", "High", "Top"] {
+                draw(&mut s, name);
+            }
+            if grouped {
+                s.execute("layer.select", json!({"name": "Low"})).unwrap();
+                s.execute("layer.select", json!({"name": "High", "mode": "add"})).unwrap();
+                s.execute("layer.select", json!({"name": "Top", "mode": "add"})).unwrap();
+                s.execute("layer.groupLayers", json!({})).unwrap();
+            }
+            for (i, name) in selected.iter().enumerate() {
+                s.execute("layer.select", json!({"name": name, "mode": if i == 0 { "replace" } else { "add" }})).unwrap();
+            }
+            let new = LayerId(draw(&mut s, "New"));
+            let st = s.active().unwrap();
+            assert_eq!(st.selected_layers(), &[new]);
+            let siblings = if grouped { st.doc.layers.iter().find_map(|l| l.children()).unwrap() } else { &st.doc.layers };
+            let below = siblings.iter().position(|l| l.id == new).and_then(|i| siblings.get(i.checked_sub(1)?)).unwrap();
+            let expected = if selected.len() > 1 { "High" } else { "Low" };
+            assert_eq!(below.name, expected, "grouped {grouped}, selected {selected:?}");
+        }
+    }
+}
