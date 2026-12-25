@@ -1160,7 +1160,8 @@ fn gray_channel_stops(s: &Session, classic: bool, target: crate::channel_cmds::T
     if !gray {
         return (false, stops);
     }
-    // Without a measured tone (another gray profile), the luma the document stores an RGB pixel with.
+    // With another gray profile, which has no measured tones, colours blend here in every method, as the luma the
+    // document stores an RGB pixel with.
     let grey = |(t, c): (f32, [f32; 4])| {
         let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]);
         (t, [g, g, g, c[3]])

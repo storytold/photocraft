@@ -38,9 +38,9 @@ impl DocTones {
         self.stops_except(stops, &[])
     }
 
-    /// [`Self::stops`], with the colours in `kept` as they are.
-    fn stops_except(&self, stops: Vec<(f32, Color)>, kept: &[Color]) -> Vec<(f32, Color)> {
-        stops.into_iter().map(|(t, c)| (t, if kept.contains(&c) { c } else { self.color(c) })).collect()
+    /// [`Self::stops`], with the colours in `kept` ([`shown`]) as they are.
+    fn stops_except(&self, stops: Vec<(f32, Color)>, kept: &[[u8; 3]]) -> Vec<(f32, Color)> {
+        stops.into_iter().map(|(t, c)| (t, if kept.contains(&shown(&c)) { c } else { self.color(c) })).collect()
     }
 
     /// A gradient fill with its colours converted; one that keeps its own stops ([`source_view`]) has those converted
@@ -49,7 +49,7 @@ impl DocTones {
         self.fill_except(f, &[])
     }
 
-    fn fill_except(&self, mut f: Fill, kept: &[Color]) -> Fill {
+    fn fill_except(&self, mut f: Fill, kept: &[[u8; 3]]) -> Fill {
         if self.0.is_none() {
             return f;
         }
@@ -67,12 +67,13 @@ impl DocTones {
         f
     }
 
-    /// [`Self::fill`] for `new`, an edit of `old`. The colours `old` has stay as they are: moving a stop or recolouring
-    /// another one keeps its tone, also in a file whose stops were converted differently. An edit that comes out as
+    /// [`Self::fill`] for `new`, an edit of `old`. The colours `old` has stay as they are: moving a stop, fading it or
+    /// recolouring another one keeps its tone, also in a file whose stops were converted differently, and one colour
+    /// has one tone in the whole gradient. An edit that comes out as
     /// `old`, such as setting the colours it was made with again, is `old` itself.
     pub fn edited(&self, new: Fill, old: &Fill) -> Fill {
         let colors = |f: &Fill| match source_view(f) {
-            Fill::Gradient { stops, .. } => stops.into_iter().map(|(_, c)| c).collect(),
+            Fill::Gradient { stops, .. } => stops.iter().map(|(_, c)| shown(c)).collect(),
             _ => Vec::new(),
         };
         let kept = colors(old);
@@ -82,4 +83,10 @@ impl DocTones {
         let new = self.fill_except(new, &kept);
         if fill_in_mode(new.clone(), ColorMode::Grayscale) == *old { old.clone() } else { new }
     }
+}
+
+/// A colour as the stop editors show it and send it back: its 8-bit RGB, without the alpha.
+fn shown(c: &Color) -> [u8; 3] {
+    let [r, g, b, _] = c.to_rgba8();
+    [r, g, b]
 }

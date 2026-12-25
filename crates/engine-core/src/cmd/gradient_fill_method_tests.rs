@@ -162,6 +162,11 @@ fn an_edit_keeps_the_tones_of_the_colours_a_gray_layer_has() {
     let old = red(&s.active().unwrap().doc, 100);
     s.execute(SET, json!({"layer": id.0, "stops": [[0, "#ff0000"], [0.8, "#0000ff"]]})).unwrap();
     assert_eq!(red(&s.active().unwrap().doc, 100), old, "a moved blue leaves red alone");
-    s.execute(SET, json!({"layer": id.0, "stops": [[0, "#ff0000"], [0.8, "#00ff00"]]})).unwrap();
-    assert_eq!(red(&s.active().unwrap().doc, 100), old, "a new second colour leaves red alone");
+    s.execute(super::STOP, json!({"layer": id.0, "action": "color", "index": 1, "color": "#00ff00"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(red(doc, 100), old, "a new second colour leaves red alone");
+    let mut filled = crate::session();
+    filled.execute("file.new", json!({"width": 8, "height": 8, "mode": "gray", "background": "white"})).unwrap();
+    let green = crate::color_cmds::swatch_in_doc(&filled, [0.0, 1.0, 0.0, 1.0])[0] * 255.0;
+    assert!((red(doc, 640) - green).abs() <= 1.0, "green is {}, Edit > Fill's {green}", red(doc, 640));
 }
