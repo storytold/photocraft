@@ -8,6 +8,7 @@ use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
     Smoothing, Texture, TipShape, Transfer,
 };
+use crate::curve::ResponseCurve;
 use crate::procedural::{
     bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, ragged_disc_tip, rake_tip, salt_tip, spatter_tip, sponge_tip, star_tip, wet_blot_tip,
 };
@@ -54,6 +55,18 @@ fn size_dyn(size: Dynamic) -> ShapeDynamics {
 
 fn transfer(opacity: Dynamic, flow: Dynamic) -> Transfer {
     Transfer { enabled: true, opacity, flow, ..Default::default() }
+}
+
+/// Every dab at `amount` of the tool's flow, for a preset that paints faintly: picking a built-in
+/// keeps the tool's own Flow, so the preset's strength is in its Transfer section instead (#27094).
+/// A Fade whose response stays at zero holds the Minimum from the first dab on.
+fn faint_flow(amount: f32) -> Dynamic {
+    Dynamic { fade_steps: 1, minimum: amount, curve: ResponseCurve::new(&[[0.0, 0.0], [1.0, 0.0]]), ..Dynamic::controlled(Control::Fade) }
+}
+
+/// Pen pressure sets the flow, up to `amount` of the tool's at full pressure (see [`faint_flow`]).
+fn faint_pressure_flow(amount: f32) -> Dynamic {
+    Dynamic { curve: ResponseCurve::new(&[[0.0, 0.0], [1.0, amount]]), ..pressure() }
 }
 
 fn paper(seed: u32, depth: f32) -> Texture {
@@ -137,17 +150,27 @@ fn general(base: &BrushSettings) -> Vec<BrushPreset> {
         // Our other General presets stay in this group after the measured pairs.
         round("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
         round("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
-        g("Airbrush Soft", BrushSettings { size: 80.0, hardness: 0.0, flow: 0.1, spacing: 0.1, build_up: true, build_up_rate: 25.0, ..base.clone() }),
+        g(
+            "Airbrush Soft",
+            BrushSettings {
+                size: 80.0,
+                hardness: 0.0,
+                spacing: 0.1,
+                build_up: true,
+                build_up_rate: 25.0,
+                transfer: transfer(Dynamic::default(), faint_flow(0.1)),
+                ..base.clone()
+            },
+        ),
         g(
             "Airbrush Pressure Flow",
             BrushSettings {
                 size: 120.0,
                 hardness: 0.0,
-                flow: 0.15,
                 spacing: 0.1,
                 build_up: true,
                 build_up_rate: 30.0,
-                transfer: transfer(Dynamic::default(), pressure()),
+                transfer: transfer(Dynamic::default(), faint_pressure_flow(0.15)),
                 ..base.clone()
             },
         ),
@@ -351,8 +374,8 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
                 size: 70.0,
                 tip: TipShape::Sampled(sponge_tip(96, 8)).into(),
                 spacing: 0.3,
-                flow: 0.6,
                 wet_edges: true,
+                transfer: transfer(Dynamic::default(), faint_flow(0.6)),
                 shape_dynamics: ShapeDynamics { enabled: true, angle: Dynamic::jitter(1.0), size: Dynamic::jitter(0.2), ..Default::default() },
                 ..base.clone()
             },
@@ -568,6 +591,10 @@ mod round_presets_keep_size_tests;
 #[cfg(test)]
 #[path = "presets_default_groups_tests.rs"]
 mod presets_default_groups_tests;
+
+#[cfg(test)]
+#[path = "presets_low_flow_look_tests.rs"]
+mod presets_low_flow_look_tests;
 
 #[cfg(test)]
 mod tests {
