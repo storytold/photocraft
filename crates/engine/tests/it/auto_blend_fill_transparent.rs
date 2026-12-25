@@ -9,11 +9,11 @@ use serde_json::json;
 const W: i32 = 120;
 const H: i32 = 90;
 
-/// A textured scene (blocks on grey), `dy` px lower, written over x `x0..x1`.
-fn paint(s: &mut Session, id: LayerId, x0: i32, x1: i32, dy: i32) {
+/// A textured scene (blocks on grey) on a canvas `h` high, `dy` px lower, written over x `x0..x1`.
+fn paint(s: &mut Session, id: LayerId, x0: i32, x1: i32, dy: i32, h: i32) {
     s.edit("scene", |doc, _| {
         let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
-        for y in dy..H {
+        for y in dy..h {
             for x in x0..x1 {
                 let (sx, sy) = (x, y - dy);
                 let c = if (sx / 12 + sy / 12) % 2 == 0 { [0.8, 0.3, 0.2] } else { [0.3, 0.6, 0.8] };
@@ -29,14 +29,19 @@ fn paint(s: &mut Session, id: LayerId, x0: i32, x1: i32, dy: i32) {
 /// "Left" (x 0..72) and "Right" (x 48..120), both selected. `drop` shifts Right down, so the
 /// top strip of its columns holds nothing on any layer.
 fn pair(drop: i32) -> (Session, LayerId, LayerId) {
+    sized_pair(W, H, 72, 48, drop)
+}
+
+/// Like `pair` on a `w` x `h` canvas: "Left" is x `0..left_end`, "Right" is x `right_start..w`.
+fn sized_pair(w: i32, h: i32, left_end: i32, right_start: i32, drop: i32) -> (Session, LayerId, LayerId) {
     let mut s = Session::new();
-    s.execute("file.new", json!({"width": W, "height": H, "depth": 8, "background": "transparent"})).unwrap();
+    s.execute("file.new", json!({"width": w, "height": h, "depth": 8, "background": "transparent"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Left"})).unwrap();
     let left = s.active().unwrap().active_layer.unwrap();
-    paint(&mut s, left, 0, 72, 0);
+    paint(&mut s, left, 0, left_end, 0, h);
     s.execute("layer.new.layer", json!({"name": "Right"})).unwrap();
     let right = s.active().unwrap().active_layer.unwrap();
-    paint(&mut s, right, 48, W, drop);
+    paint(&mut s, right, right_start, w, drop, h);
     s.execute("layer.select", json!({"layers": [left.0, right.0]})).unwrap();
     (s, left, right)
 }
@@ -76,6 +81,21 @@ fn transparent_pixels_are_filled_into_a_merged_layer() {
     s.undo();
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Load Selection"));
     assert!(alpha_at(&s, merged, 90, 3) <= 0.0, "undoing the Fill leaves the strip empty");
+}
+
+/// The canvas is wider than one raster tile (256 px), so the empty strip of the Right layer reaches
+/// into the second tile column.
+#[test]
+fn transparent_pixels_in_a_later_tile_are_filled() {
+    const TILE_W: i32 = 300;
+    const TILE_H: i32 = 24;
+    let (mut s, left, right) = sized_pair(TILE_W, TILE_H, 180, 120, 6);
+    assert!(alpha_at(&s, right, 290, 3) <= 0.0 && alpha_at(&s, left, 290, 3) <= 0.0);
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama", "seamlessTones": false, "contentAwareFill": true})).unwrap();
+    let merged = merged_id(&s, "Right (merged)");
+    for (x, y) in [(290, 3), (TILE_W - 1, 0), (256, 0), (255, 0)] {
+        assert!(alpha_at(&s, merged, x, y) >= 1.0, "({x}, {y}) is opaque");
+    }
 }
 
 #[test]
