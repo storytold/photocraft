@@ -214,8 +214,7 @@ fn a_size_that_fits_is_found_when_the_smallest_does_not() {
     assert_eq!(lifted["fit"]["fits"], true);
     // Limits closer together than the sizes tried: 12.01 pt would fit, but is above the largest allowed.
     let narrow = json!({"text": "A", "box": [20, 20, 500, 100], "fitBox": true, "baselineShift": 4.2028, "minSize": 12.001, "maxSize": 12.006});
-    let size = s.execute("type.create", narrow).unwrap()["fit"]["size"].as_f64().unwrap();
-    assert!(size <= 12.006, "{size}");
+    assert_eq!(s.execute("type.create", narrow).unwrap()["fit"], json!({"size": 12.001, "fits": false}));
 }
 
 #[test]
@@ -232,8 +231,11 @@ fn a_box_holds_warped_letters() {
 #[test]
 fn transparent_text_has_no_width_to_fit() {
     let mut s = session();
-    let made = s.execute("type.create", json!({"text": LONG, "x": 20, "y": 200, "color": [1, 0, 0, 0], "fitWidth": 5, "maxSize": 40})).unwrap();
-    assert_eq!(made["fit"], json!({"size": 40.0, "width": 0, "fits": true}));
+    // The second is too faint to draw at 8 bit.
+    for alpha in [0.0, 0.001] {
+        let made = s.execute("type.create", json!({"text": LONG, "x": 20, "y": 200, "color": [1, 0, 0, alpha], "fitWidth": 5, "maxSize": 40})).unwrap();
+        assert_eq!(made["fit"], json!({"size": 40.0, "width": 0, "fits": true}));
+    }
 }
 
 /// A float colour can be bright enough to show through almost no alpha.

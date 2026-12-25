@@ -829,15 +829,17 @@ fn checked_ink_rect(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>
 
 /// How many pixel columns the ink of `layout` reaches over, 0 without ink: as wide as the bounds of the
 /// rendered layer, or a pixel more where its edge is too faint to draw. `None` for ink without a finite size.
-pub(crate) fn ink_width(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Option<f64> {
-    let Some([x0, _, x1, _]) = drawn_bounds(layout, transform, warp) else { return Some(0.0) };
+pub(crate) fn ink_width(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>, sample: SampleType) -> Option<f64> {
+    let Some([x0, _, x1, _]) = drawn_bounds(layout, transform, warp, sample) else { return Some(0.0) };
     Some(x1.ceil() - x0.floor()).filter(|w| w.is_finite())
 }
 
-/// The box around what `layout` draws through `transform`, `None` when it draws nothing. Fully
-/// transparent text is not drawn ([`visible_color_passes`]), so it does not count.
-pub(crate) fn drawn_bounds(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Option<[f64; 4]> {
-    let shown = |style: u32| layout.styles.get(style as usize).is_some_and(|s| s.color.alpha.is_finite() && s.color.alpha > 0.0);
+/// The box around what `layout` draws through `transform`, `None` when it draws nothing. Text that is
+/// fully transparent, or too faint to draw at the depth `sample`, does not count.
+pub(crate) fn drawn_bounds(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>, sample: SampleType) -> Option<[f64; 4]> {
+    let shown = |style: u32| {
+        layout.styles.get(style as usize).is_some_and(|s| s.color.alpha.is_finite() && s.color.alpha > 0.0 && s.color.alpha >= faintest_alpha(sample))
+    };
     let mut b = Bounds::default();
     if layout.glyphs.iter().all(|g| shown(g.style)) && layout.decorations.iter().all(|d| shown(d.style)) {
         draw(layout, &Xform(transform.m), &mut b, None, warp, &[]);
@@ -1019,15 +1021,20 @@ fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usiz
     acc.chunks_mut(width * stride).skip(y0).take(sh).zip(cov.chunks(sw)).for_each(|(a, c)| row(a, c));
 }
 
-/// Divides the premultiplied accumulator back to straight colour. Each pixel stands alone. One too faint
-/// to draw at this depth stays empty: with a colour in it, it would count towards the layer's bounds.
-fn unpremultiply(acc: &mut [f32], width: usize, n: usize, stride: usize, sample: SampleType, dirty_rows: &[bool]) {
-    let faintest = match sample {
+/// The least alpha that does not round to 0 at the depth `sample`.
+fn faintest_alpha(sample: SampleType) -> f32 {
+    match sample {
         SampleType::U8 => 0.5 / 255.0,
         SampleType::U16 => 0.5 / 65535.0,
         // Float pixels hold any alpha, and a colour bright enough to show through it.
         SampleType::F32 => 0.0,
-    };
+    }
+}
+
+/// Divides the premultiplied accumulator back to straight colour. Each pixel stands alone. One too faint
+/// to draw at this depth stays empty: with a colour in it, it would count towards the layer's bounds.
+fn unpremultiply(acc: &mut [f32], width: usize, n: usize, stride: usize, sample: SampleType, dirty_rows: &[bool]) {
+    let faintest = faintest_alpha(sample);
     let one = |px: &mut [f32]| {
         let a = px[n];
         if a <= 0.0 || a < faintest {

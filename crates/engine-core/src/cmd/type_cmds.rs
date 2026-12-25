@@ -1453,9 +1453,10 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
             run: |s, p| {
                 let mut t = new_text_layer(s, p, "type.create")?;
-                let dpi = s.active().ok_or(EngineError::NoDocument)?.doc.resolution_dpi;
+                let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                let (dpi, sample) = (doc.resolution_dpi, doc.pixel_format().sample);
                 let fitted = match fit::parse(p).map_err(|m| bad("type.create", m))? {
-                    Some(fit) => Some(fit.apply(&mut t, dpi).map_err(|m| bad("type.create", m))?),
+                    Some(fit) => Some(fit.apply(&mut t, dpi, sample).map_err(|m| bad("type.create", m))?),
                     None => None,
                 };
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
@@ -1756,7 +1757,8 @@ pub fn specs() -> Vec<CommandSpec> {
                         return Err(bad("type.setStyle", "fitWidth and fitBox size one layer at a time; name it with layer"));
                     }
                 }
-                let dpi = s.active().ok_or(EngineError::NoDocument)?.doc.resolution_dpi;
+                let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                let (dpi, sample) = (doc.resolution_dpi, doc.pixel_format().sample);
                 let mut fitted = None;
                 let ids = with_text_targets(s, p, style_label(p), |t, (a, b)| {
                     let props = shown_style_params(t, p)?;
@@ -1775,7 +1777,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         });
                     }
                     if let Some(fit) = &fit {
-                        fitted = Some(fit.apply(t, dpi).map_err(|m| bad("type.setStyle", m))?);
+                        fitted = Some(fit.apply(t, dpi, sample).map_err(|m| bad("type.setStyle", m))?);
                     }
                     Ok(())
                 })?;

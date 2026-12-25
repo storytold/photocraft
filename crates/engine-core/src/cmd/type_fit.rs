@@ -1,5 +1,6 @@
 //! `fitWidth` and `fitBox` of `type.create` and `type.setStyle`: text as large as fits a width or its box (#27732).
 
+use photocraft_color::SampleType;
 use photocraft_doc::{Document, LayerId, TextLayer, text::TextShape};
 use photocraft_text::{FitSize, FitTo};
 use serde_json::{Value, json};
@@ -68,7 +69,7 @@ pub(crate) fn is_asked(p: &Value) -> bool {
 
 impl Fit {
     /// Sets all of `t`'s text in the size chosen. Refused for text of the wrong kind.
-    pub(super) fn apply(&self, t: &mut TextLayer, dpi: f32) -> Result<Fitted, String> {
+    pub(super) fn apply(&self, t: &mut TextLayer, dpi: f32, sample: SampleType) -> Result<Fitted, String> {
         match (self.to, &t.shape) {
             (FitTo::Width(_), TextShape::Point) => {}
             (FitTo::Width(_), TextShape::Box { .. }) => {
@@ -93,7 +94,7 @@ impl Fit {
         }
         let stored = |size: f64| size.clamp(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT) as f32;
         let FitSize { size_pt, fits } =
-            photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).largest_size(t, dpi, self.to, stored(min), stored(max));
+            photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).largest_size(t, dpi, sample, self.to, [stored(min), stored(max)]);
         style_range(t, 0, t.text.len(), &|style| style.size_pt = size_pt);
         // Without the binary noise of the stored `f32`.
         let size = (f64::from(size_pt) * scale * 1e3).round() / 1e3;

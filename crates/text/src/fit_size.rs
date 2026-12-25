@@ -3,6 +3,7 @@
 //! One size for the whole text. Dynamic Text (`layout::block`) is something else: it gives every line
 //! a size of its own so that each one spans the box.
 
+use photocraft_color::SampleType;
 use photocraft_doc::{TextLayer, text::TextShape};
 use photocraft_geom::Affine;
 
@@ -38,21 +39,21 @@ const OVERHANG: f32 = 0.35;
 
 impl TextEngine {
     /// The largest size from `min` to `max` (pt) at which all of `layer`'s text, set in that one
-    /// size, fits `to`. Everything else about the layer stays as it is, a fixed leading included.
-    pub fn largest_size(&mut self, layer: &TextLayer, dpi: f32, to: FitTo, min: f32, max: f32) -> FitSize {
+    /// size, fits `to` as drawn in a document of depth `sample`. Everything else about the layer stays as it is, a fixed leading included.
+    pub fn largest_size(&mut self, layer: &TextLayer, dpi: f32, sample: SampleType, to: FitTo, [min, max]: [f32; 2]) -> FitSize {
         let mut probe = TextLayer { cache: None, psd_raw: None, runs: layer.char_runs(), ..layer.clone() };
         let mut fits = |size: f32| {
             for run in &mut probe.runs {
                 run.style.size_pt = size;
             }
             probe.sync_summary();
-            self.fits(&probe, dpi, to)
+            self.fits(&probe, dpi, sample, to)
         };
         if fits(max) {
             return FitSize { size_pt: max, fits: true };
         }
         let steps = |size: f32| (size * STEPS_PER_PT).round() as u32;
-        let (mut best, mut low, mut high) = (min, steps(min), steps(max));
+        let (mut best, mut low, mut high) = (min, (min * STEPS_PER_PT).floor() as u32, (max * STEPS_PER_PT).ceil() as u32);
         if !fits(min) {
             // A shift in points can carry small letters out of a box that larger ones, whose lines
             // start further in, stay inside of: look for such a size from the top.
@@ -82,11 +83,11 @@ impl TextEngine {
         FitSize { size_pt: best, fits: true }
     }
 
-    fn fits(&mut self, layer: &TextLayer, dpi: f32, to: FitTo) -> bool {
+    fn fits(&mut self, layer: &TextLayer, dpi: f32, sample: SampleType, to: FitTo) -> bool {
         let laid = self.layout(layer, dpi);
         let warp = render::layout_deform(&laid, layer);
         match to {
-            FitTo::Width(width) => render::ink_width(&laid, &layer.transform, warp.as_ref()).is_some_and(|ink| ink <= f64::from(width)),
+            FitTo::Width(width) => render::ink_width(&laid, &layer.transform, warp.as_ref(), sample).is_some_and(|ink| ink <= f64::from(width)),
             FitTo::Box => {
                 let TextShape::Box { x, y, width, height } = layer.shape else { return false };
                 if laid.breaks_word || laid.overflows(&layer.text) {
@@ -99,7 +100,7 @@ impl TextEngine {
                 if starts_above || x0 < x - BOX_EPS || x1 > right + BOX_EPS || y1 > bottom + BOX_EPS {
                     return false;
                 }
-                let Some(ink) = render::drawn_bounds(&laid, &Affine::IDENTITY, warp.as_ref()) else { return true };
+                let Some(ink) = render::drawn_bounds(&laid, &Affine::IDENTITY, warp.as_ref(), sample) else { return true };
                 let [x0, y0, x1, y1] = ink.map(|v| v as f32);
                 let over = OVERHANG * layer.size_pt * laid.px_per_pt;
                 // Lines stack down from the box's top, columns left from its right edge: nothing passes the far side.
