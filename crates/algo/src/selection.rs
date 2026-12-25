@@ -1884,7 +1884,7 @@ impl ColorMatcher {
         // Colors taken from the iterator at a time, however long it is.
         const BLOCK: usize = 16 * PART;
         let mut set = color_set::ColorSet::new(budget / COLOR_INDEX_BYTES);
-        let mut colors = selected_colors.into_iter();
+        let mut colors = selected_colors.into_iter().fuse();
         let mut block = Vec::new();
         loop {
             block.clear();
