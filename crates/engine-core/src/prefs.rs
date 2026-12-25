@@ -2039,8 +2039,8 @@ impl Default for HistoryOptions {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SearchOptions {
-    /// Location coach marks: holding the pointer over a result points at the tool or menu in the window. Saved for
-    /// the callouts of #26896.
+    /// Location coach marks: holding the pointer over a result shows a callout at the tool or menu in the window
+    /// (#26896).
     pub location_coach_marks: bool,
     /// Quick select: Enter in the search field takes the best match instead of showing all results.
     pub quick_select: bool,
