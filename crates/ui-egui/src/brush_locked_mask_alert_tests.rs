@@ -3,7 +3,7 @@
 use egui::Modifiers;
 use serde_json::json;
 
-use super::brush_refusal_alert_tests::{alerts, app, steps};
+use super::brush_refusal_alert_tests::{alerts, app, refused, steps};
 use crate::canvas::{ToolEvent, tool_event};
 use crate::{PhotocraftApp, state::Tool};
 
@@ -61,5 +61,29 @@ fn pixel_transparency_and_position_locks_allow_brushing_the_mask() -> Result<(),
         assert_eq!(mask_level(&app)?, 0.0, "{lock} must not block painting the mask");
         assert_eq!(steps(&app), before + 1);
     }
+    Ok(())
+}
+
+/// #32950: the Pencil says why on a locked or hidden layer, on its pixels and on its mask. Lock Image Pixels leaves the
+/// mask paintable.
+#[test]
+fn the_pencil_alerts_on_a_locked_or_hidden_layer_and_its_mask() -> Result<(), String> {
+    const LOCKED: &str = "Could not use the pencil because the layer is locked.";
+    let mut app = scene("all")?;
+    app.ui.tool = Tool::Pencil;
+    refused(&mut app, LOCKED);
+    assert_eq!(mask_level(&app)?, 1.0);
+    app.run("channel.target.composite", json!({}))?;
+    assert_eq!(crate::canvas::paint_target(&app), json!("pixels"));
+    refused(&mut app, LOCKED);
+
+    let mut app = scene("pixels")?;
+    app.ui.tool = Tool::Pencil;
+    let before = steps(&app);
+    click(&mut app);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!((mask_level(&app)?, steps(&app)), (0.0, before + 1), "the mask is painted");
+    app.run("layer.setProps", json!({"visible": false}))?;
+    refused(&mut app, "Could not use the pencil because the target layer is hidden.");
     Ok(())
 }
