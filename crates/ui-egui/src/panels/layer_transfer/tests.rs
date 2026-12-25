@@ -14,7 +14,7 @@ use crate::state::Tool;
 
 /// Document `d`'s view of `rect` (the canvas area, or a tile of it), as the transfer maps the pointer.
 fn view_of(app: &PhotocraftApp, d: usize, rect: Rect) -> craft::behavior::CanvasView {
-    app.ui.views[d].canvas_view(rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect())
+    app.ui.views[d].canvas_view(rect, app.canvas_ppp(), app.ui.views[d].flip_horizontal, app.ui.view.display_aspect())
 }
 
 /// The active document's view of the canvas area.

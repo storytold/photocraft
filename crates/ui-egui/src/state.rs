@@ -143,6 +143,9 @@ pub struct View {
     /// Canvas camera rotation in degrees, wrapped to (−180, 180]. Turns the view, not the pixels.
     #[serde(default)]
     pub rotation: f32,
+    /// View › Flip Horizontal: this view is drawn mirrored; the document and its other views are untouched (#8461).
+    #[serde(default)]
+    pub flip_horizontal: bool,
     /// A discrete zoom command asks the canvas to ease to the camera above; never persisted.
     #[serde(skip)]
     pub(crate) zoom_animating: bool,
@@ -209,6 +212,7 @@ impl Default for View {
             pending: View::first_fit(),
             doc_size: [0, 0],
             rotation: 0.0,
+            flip_horizontal: false,
             zoom_animating: false,
             zoom_jumping: false,
             zoom_anchor: None,
