@@ -182,7 +182,7 @@ fn inactive_tile_picks_native_inks_and_masks_without_changing_focus() {
             let expected = match case {
                 "layer mask" => 0.25,
                 "quick mask" => 0.75,
-                "color channel" => photocraft_color::convert::rgb_to_gray([1.0, 0.0, 0.0]),
+                "color channel" => 1.0, // the red channel of pure red, not its luminance (#32967)
                 _ => 0.5,
             };
             let [r, g, b, a] = app.session.tools.foreground;
