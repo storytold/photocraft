@@ -64,7 +64,8 @@ fn lens_params_with_profile(
         vertical: num(p, "vertical", 0.0).clamp(-100.0, 100.0),
         horizontal: num(p, "horizontal", 0.0).clamp(-100.0, 100.0),
         angle: num(p, "angle", 0.0),
-        scale: num(p, "scale", 100.0).clamp(50.0, 150.0),
+        // A command takes 50 to 150. A smart filter also holds what Auto Scale found, up to 500 (#30697).
+        scale: num(p, "scale", 100.0).clamp(50.0, 500.0),
         ..Default::default()
     };
     lc.edge = match p.get("edge").and_then(Value::as_str).unwrap_or("transparency") {
@@ -1245,6 +1246,17 @@ mod tests {
         assert!((r["angle"].as_f64().unwrap() + 2.862).abs() < 0.01, "{r}");
         assert!(s.execute(LENS, json!({"edge": "rainbow"})).is_err());
         assert!(s.execute(LENS, json!({"profile": "zeiss"})).is_err());
+    }
+
+    /// Strong distortion needs more than the 150 % the Scale field goes to.
+    #[test]
+    fn a_smart_filter_keeps_the_scale_that_auto_scale_found() {
+        let mut s = session(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let r = s.execute(LENS, json!({"distortion": 100, "autoScale": true})).unwrap();
+        assert!(r["scale"].as_f64().unwrap() > 150.0, "{r}");
+        let px = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
+        assert!(px.iter().all(|px| px[3] > 0.99), "no uncovered edge");
     }
 
     #[test]

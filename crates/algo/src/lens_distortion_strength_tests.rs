@@ -35,15 +35,27 @@ fn the_corners_stay_at_every_value() {
     }
 }
 
+/// The lowest alpha in a grey picture of the size of `frame` after `lc`.
+fn lowest_alpha(frame: Rect, lc: &LensCorrection) -> f32 {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    s.fill_rect(frame, &[0.5, 0.5, 0.5]);
+    correct(&s, frame, lc).read_region(frame).as_chunks::<4>().0.iter().map(|px| px[3]).fold(1.0f32, f32::min)
+}
+
 #[test]
 fn auto_scale_leaves_no_uncovered_edge() {
     let frame = Rect::new(0, 0, 200, 150);
-    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
-    s.fill_rect(frame, &[0.5, 0.5, 0.5]);
     let lc = slider(50.0);
-    let lowest = |lc: &LensCorrection| correct(&s, frame, lc).read_region(frame).as_chunks::<4>().0.iter().map(|px| px[3]).fold(1.0f32, f32::min);
-    assert!(lowest(&lc) < 0.01, "without it the sides are uncovered");
-    assert!(lowest(&LensCorrection { scale: auto_scale(&lc, frame), ..lc.clone() }) > 0.998);
+    assert!(lowest_alpha(frame, &lc) < 0.01, "without it the sides are uncovered");
+    assert!(lowest_alpha(frame, &LensCorrection { scale: auto_scale(&lc, frame), ..lc.clone() }) > 0.998);
+}
+
+/// Scaled down to 50 %, the border of this picture samples inside it again, but a ring within does not.
+#[test]
+fn auto_scale_covers_the_inside_too() {
+    let frame = Rect::new(0, 0, 200, 200);
+    let lc = LensCorrection { scale: 50.0, angle: 30.0, ..slider(46.0) };
+    assert!(lowest_alpha(frame, &LensCorrection { scale: auto_scale(&lc, frame), ..lc.clone() }) > 0.998);
 }
 
 /// At 0 the slider adds nothing to a lens profile.

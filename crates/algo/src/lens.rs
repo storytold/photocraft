@@ -244,6 +244,9 @@ impl LensMap {
     }
 }
 
+/// How many steps each side of the frame has in the grid that Auto Scale checks inside of it.
+const COVER_GRID: i32 = 64;
+
 /// Smallest scale (percent) at which every output pixel samples fully inside the frame (Auto Scale).
 pub fn auto_scale(lc: &LensCorrection, frame: Rect) -> f64 {
     // Under 2 px a side no pixel centre can sample half a pixel inside, so no scale would do.
@@ -258,13 +261,16 @@ pub fn auto_scale(lc: &LensCorrection, frame: Rect) -> f64 {
         // points.
         let (x0, y0, x1, y1) = (frame.x0 as f64 + 0.5, frame.y0 as f64 + 0.5, frame.x1 as f64 - 0.5, frame.y1 as f64 - 0.5);
         let inside = |x: f64, y: f64| m.sample(x, y).is_some_and(|s| (x0..=x1).contains(&s.p[0]) && (y0..=y1).contains(&s.p[1]));
+        // Far out, strong distortion turns back towards the centre: the border can sample inside while a ring within it
+        // does not. The grid finds that ring.
+        let at = |step: i32| f64::from(step) / f64::from(COVER_GRID);
         (0..frame.width()).all(|i| {
             let x = x0 + i as f64;
             inside(x, y0) && inside(x, y1)
         }) && (0..frame.height()).all(|j| {
             let y = y0 + j as f64;
             inside(x0, y) && inside(x1, y)
-        })
+        }) && (1..COVER_GRID).all(|j| (1..COVER_GRID).all(|i| inside(x0 + (x1 - x0) * at(i), y0 + (y1 - y0) * at(j))))
     };
     if covers(lc.scale) {
         // Already covered at the user's scale: Auto Scale only enlarges.
