@@ -524,9 +524,9 @@ fn draft_language(doc: &Doc) -> Option<String> {
 /// The language `code` stands for, `host`'s own where it names none.
 fn language_of(host: &Host, code: &str) -> Lang {
     let Some(i18n) = host.i18n_shared() else { return host.lang() };
-    // Auto as the interface resolves it, which on the web leaves out languages it has no font for.
-    let code = if code == "auto" { crate::i18n::system_lang().code() } else { code };
-    i18n.from_code(code).unwrap_or_else(|| host.lang())
+    // As the interface resolves it, which on the web leaves out languages it has no font for.
+    let lang = if code == "auto" { Some(crate::i18n::system_lang()) } else { crate::i18n::Lang::from_code(code) };
+    lang.and_then(|lang| i18n.from_code(lang.code())).unwrap_or_else(|| host.lang())
 }
 
 /// Writes the keys Apply or OK changed through the engine, and returns the `prefs.set` reply. Only these keys go,
@@ -844,6 +844,20 @@ mod language_preview_tests {
         assert_eq!(doc.draft().get::<bool>("interface.showTooltips"), Some(false));
         assert_eq!(app.session.prefs().interface.language, "en");
         assert!(app.session.prefs().general.auto_show_home_screen);
+    }
+
+    /// The window's labels follow the interface: on the web not into a saved language that has no font there.
+    #[test]
+    fn the_labels_keep_to_the_offered_languages() {
+        if !crate::i18n::needs_catalogs() {
+            return;
+        }
+        let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let host = app.framework.host();
+        let labels = || crate::i18n::framework_i18n().code(language_of(host, "gu"));
+        assert_eq!(labels(), "gu", "the desktop");
+        crate::i18n::as_on_web(|| assert_eq!(labels(), crate::i18n::framework_i18n().code(host.lang())));
+        assert_ne!(crate::i18n::framework_i18n().code(host.lang()), "gu");
     }
 
     /// On the web a font the host serves can be listed while the window is open: its language joins the picker and
