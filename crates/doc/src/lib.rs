@@ -677,6 +677,9 @@ pub struct SmartObject {
     /// The smart filter mask (one per smart object, as in Photoshop): where the
     /// filter stack's result shows over the unfiltered content.
     pub filter_mask: Option<LayerMask>,
+    /// The filter mask was deleted from these smart filters, rather than never painted (a mask is stored only once it
+    /// is painted). Erase to History reads it from its source. Not saved: a reopened document reads as never painted.
+    pub filter_mask_deleted: bool,
     /// Edit › Transform › Warp on the smart object, in source-image coordinates; applied before
     /// `transform` when re-rendering from the source, so warping stays lossless.
     pub warp: Option<photocraft_geom::warp::Warp>,
@@ -712,12 +715,19 @@ impl SmartObject {
             psd_raw: None,
             filters_enabled: true,
             filter_mask: None,
+            filter_mask_deleted: false,
             warp: None,
             stack_mode: None,
             interpolation: None,
             drawn_interpolation: None,
             perspective: None,
         }
+    }
+
+    /// Drops the filter mask, noting the deletion while the object still has the smart filters it belonged to.
+    pub fn drop_filter_mask(&mut self) {
+        let had = self.filter_mask.take().is_some();
+        self.filter_mask_deleted = !self.smart_filters.is_empty() && (had || self.filter_mask_deleted);
     }
 
     /// Resampling used to render the placement: the explicit choice, else the preference it was last drawn with,
