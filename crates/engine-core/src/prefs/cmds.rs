@@ -44,6 +44,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "symmetry.unsupportedTool",
     "toolPresets.new.brushPreset",
     "image.mode.grayscale.discard",
+    "image.mode.grayscale.discardChannels",
     "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
     "edit.menus.switchSet",
