@@ -32,6 +32,11 @@ pub struct ChannelView {
     pub color_hidden: Vec<bool>,
     /// Visible alpha channels (missing entries are hidden).
     pub alpha_visible: Vec<bool>,
+    /// Alpha channels whose eye the user switched off (Channel Visibility) since the last Undo. Redo
+    /// of Delete Channel leaves such a lone ink hidden instead of switching it on again; an eye
+    /// that is off for another reason (a row click) does not count.
+    #[serde(skip)]
+    pub alpha_hidden_by_user: Vec<bool>,
     pub quick_mask_hidden: bool,
     /// Every ink of a Multichannel document is targeted together, as every colour channel is while
     /// the composite is targeted in RGB (#19850). `target` is then the first ink, and pixel commands
@@ -91,6 +96,15 @@ impl ChannelView {
         }
         self.alpha_visible[i] = v;
     }
+    /// The user switched alpha channel `i`'s eye on or off: an eye switched off stays so through the
+    /// redo of a Delete Channel (see [`Self::alpha_hidden_by_user`]).
+    pub(crate) fn set_alpha_visible_by_user(&mut self, i: usize, v: bool) {
+        self.set_alpha_visible(i, v);
+        if self.alpha_hidden_by_user.len() <= i {
+            self.alpha_hidden_by_user.resize(i + 1, false);
+        }
+        self.alpha_hidden_by_user[i] = !v;
+    }
     /// Number of visible colour channels out of `colors`.
     pub fn visible_colors(&self, colors: usize) -> usize {
         (0..colors).filter(|k| self.color_visible(*k)).count()
@@ -109,6 +123,9 @@ impl ChannelView {
         if i < self.alpha_visible.len() {
             self.alpha_visible.remove(i);
         }
+        if i < self.alpha_hidden_by_user.len() {
+            self.alpha_hidden_by_user.remove(i);
+        }
         self.target = match self.target {
             ChannelTarget::Alpha(t) if t == i => {
                 self.color_hidden.clear();
@@ -124,14 +141,14 @@ impl ChannelView {
         };
     }
     /// Delete Channel left `doc` with one ink: that ink is the picture now, so its eye comes on
-    /// (#28410); the canvas could not tell it from an ink hidden in Quick Mask otherwise. Returns
-    /// whether it switched the eye on, i.e. the ink's eye was off.
-    pub(crate) fn show_lone_ink(&mut self, doc: &Document) -> bool {
-        let switch = is_lone_ink(doc) && !self.alpha_shown(0);
-        if switch {
-            self.set_alpha_visible(0, true);
+    /// (#28410); the canvas could not tell it from an ink hidden in Quick Mask otherwise. A redo
+    /// (`redo`) leaves it off when the user switched it off since the undo.
+    pub(crate) fn show_lone_ink(&mut self, doc: &Document, redo: bool) {
+        if !is_lone_ink(doc) || (redo && self.alpha_hidden_by_user.first().copied().unwrap_or(false)) {
+            return;
         }
-        switch
+        self.set_alpha_visible(0, true);
+        self.alpha_hidden_by_user.clear();
     }
     /// Channel Order moved alpha channel `from` to `to` among `n`: its eye and the indices move
     /// with it.
@@ -139,6 +156,9 @@ impl ChannelView {
         self.alpha_visible.resize(n, false);
         let vis = self.alpha_visible.remove(from);
         self.alpha_visible.insert(to, vis);
+        self.alpha_hidden_by_user.resize(n, false);
+        let hidden = self.alpha_hidden_by_user.remove(from);
+        self.alpha_hidden_by_user.insert(to, hidden);
         let remap = |t: usize| {
             if t == from {
                 to
@@ -301,10 +321,9 @@ pub(crate) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelVi
 /// then, so a target or eye set after the undo stays (#20748).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub(crate) enum RedoView {
-    /// Delete Channel: [`ChannelView::remove_alpha`]. `show_ink` is set when the delete switched
-    /// on the eye of the ink it left ([`ChannelView::show_lone_ink`]); a redo switches it on again
-    /// only then, so an eye the user chose after the undo stays.
-    DeleteAlpha { i: usize, show_ink: bool },
+    /// Delete Channel: [`ChannelView::remove_alpha`], then the eye of a lone ink comes on again
+    /// ([`ChannelView::show_lone_ink`]) unless the user switched it off after the undo.
+    DeleteAlpha(usize),
     /// Channel Order: [`ChannelView::move_alpha`].
     MoveAlpha { from: usize, to: usize, n: usize },
     /// Enter Quick Mask in Multichannel: a targeted ink is saved and the Quick Mask targeted.
@@ -322,11 +341,9 @@ pub(crate) enum RedoView {
 impl RedoView {
     fn apply(&self, v: &mut ChannelView, doc: &Document) {
         match *self {
-            Self::DeleteAlpha { i, show_ink } => {
+            Self::DeleteAlpha(i) => {
                 v.remove_alpha(i);
-                if show_ink {
-                    v.show_lone_ink(doc);
-                }
+                v.show_lone_ink(doc, true);
             }
             Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
             Self::EnterQuickMask => {
@@ -395,6 +412,8 @@ pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
     let Some((_, _, view, _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
     st.channel_view = view.clone();
+    // An eye switched off from here on is the user's choice, which the redo keeps.
+    st.channel_view.alpha_hidden_by_user.clear();
     fix_view(st);
 }
 

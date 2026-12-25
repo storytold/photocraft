@@ -162,6 +162,40 @@ fn redoing_the_delete_keeps_an_eye_chosen_after_the_undo() {
     assert_eq!(halves(&app).0, Color32::WHITE, "the hidden ink stays hidden: the mask alone");
 }
 
+/// An eye that is off after the undo for another reason than the user hiding the ink (a click on
+/// another ink's row leaves only that eye on) does not stay off through the redo.
+#[test]
+fn redoing_the_delete_switches_the_ink_on_after_a_row_click() {
+    let mut app = three_inks();
+    quick_mask(&mut app, true);
+    for _ in 0..2 {
+        app.run("channel.delete", json!({"channel": 1})).unwrap();
+    }
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": 1})).unwrap();
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(halves(&app).0, Color32::TRANSPARENT, "the ink's colour shows, not the mask alone");
+}
+
+/// Two undos and two redos with nothing in between give the view the deletes made.
+#[test]
+fn redoing_both_deletes_switches_the_ink_on() {
+    let doc = Document::clone(&three_inks().session.active().unwrap().doc);
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.session.open_document(doc, None);
+    quick_mask(&mut app, true);
+    app.run("channel.delete", json!({"channel": 1})).unwrap();
+    eye(&mut app, json!(0), true);
+    app.run("channel.delete", json!({"channel": 1})).unwrap();
+    for _ in 0..2 {
+        app.run("edit.undo", json!({})).unwrap();
+    }
+    for _ in 0..2 {
+        app.run("edit.redo", json!({})).unwrap();
+    }
+    assert_eq!(halves(&app).0, Color32::TRANSPARENT, "the ink's colour shows, not the mask alone");
+}
+
 /// Two inks print in colour, one is gray, and undoing the deletes brings the colour print back.
 #[test]
 fn several_inks_keep_the_colour_print() {

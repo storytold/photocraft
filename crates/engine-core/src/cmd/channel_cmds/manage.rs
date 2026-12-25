@@ -231,15 +231,14 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
         doc.channels.remove(i);
         Ok(())
     })?;
-    let mut show_ink = false;
     if let Some(st) = s.active_mut() {
         st.channel_view = view;
         let doc = st.doc.clone();
         st.channel_view.remove_alpha(i);
-        show_ink = st.channel_view.show_lone_ink(&doc);
+        st.channel_view.show_lone_ink(&doc, false);
         fix_view_now(st);
     }
-    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha { i, show_ink });
+    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
     Ok(Value::Null)
 }
 
@@ -304,7 +303,7 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
         }
         ChanRef::Alpha(i) if i < n => {
             let on = visible(v.alpha_shown(i));
-            v.set_alpha_visible(i, on);
+            v.set_alpha_visible_by_user(i, on);
         }
         ChanRef::QuickMask => v.quick_mask_hidden = !visible(!v.quick_mask_hidden),
         _ => return Err(bad(cmd, "that channel has no visibility")),
