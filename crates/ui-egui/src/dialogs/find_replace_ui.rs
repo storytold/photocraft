@@ -302,6 +302,11 @@ fn has_match(app: &PhotocraftApp, window: &Open) -> bool {
     })
 }
 
+/// Whether the window is open, over whatever document.
+pub(crate) fn is_open(app: &PhotocraftApp) -> bool {
+    app.ui.find_replace.open.is_some()
+}
+
 pub(crate) fn close(app: &mut PhotocraftApp) -> Result<Value, String> {
     let window = app.ui.find_replace.open.take().ok_or("Find and Replace Text is closed")?;
     if owns_edit(app, &window) {

@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use craft::ui::dialog::dialog_id;
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use egui::{Color32, ColorImage};
 use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
@@ -57,6 +58,20 @@ impl Distort {
             "perspective": self.perspective.as_ref().map(|p| p.describe()),
         })
     }
+}
+
+/// Takes the Escape that no pin or corner of an open warp had, for the session to end with (#31185). The canvas is drawn
+/// before the windows in front of it, so one of those keeps an Escape it has not read yet: a dialog, the Keyboard
+/// Shortcuts window, the command palette, Find and Replace, Match Font, a menu or a list. A focused text field keeps its
+/// own too (`with_window_intents`).
+pub(crate) fn take_escape(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    let covered = app.dialog_open()
+        || ctx.any_popup_open()
+        || !overlay::open_popups(ctx).is_empty()
+        || overlay::any_open(ctx, OpenFilter::AnyModal)
+        || crate::dialogs::find_replace_ui::is_open(app)
+        || crate::dialogs::match_font_ui::is_open(app);
+    !covered && crate::window_keys::take_escape(ctx)
 }
 
 /// The active layer's pixels (a pixel layer, or a smart object's rendering) and its id.
