@@ -1560,7 +1560,7 @@ fn in_group(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() {
-    let live: [(&str, Setup); 12] = [
+    let live: [(&str, Setup); 15] = [
         ("under a layer that stays put", |app| {
             add_above(app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(9, 9, 99, 99), &[0.0, 0.0, 1.0, 1.0]));
         }),
@@ -1592,6 +1592,54 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
                     sh.fill =
                         Some(photocraft_doc::Fill::Pattern { name: "p".into(), scale: 1.0, id: String::new(), angle: 0.0, link: false, phase: (0.0, 0.0) });
                 }
+            });
+        }),
+        ("a shape painted with a gradient laid out on the canvas", |app| {
+            app.session.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 3050, 2028], "fill": "#0000ff"})).unwrap();
+            edit_active(app, |l| {
+                if let photocraft_doc::LayerContent::Shape(sh) = &mut l.content {
+                    let mut gradient = photocraft_doc::Fill::gradient(
+                        vec![(0.0, photocraft_color::Color::BLACK), (1.0, photocraft_color::Color::WHITE)],
+                        0.0,
+                        1.0,
+                        photocraft_doc::GradientStyle::Linear,
+                        false,
+                    );
+                    if let photocraft_doc::Fill::Gradient { align, .. } = &mut gradient {
+                        *align = false;
+                    }
+                    sh.fill = Some(gradient);
+                }
+            });
+        }),
+        ("an artboard holding a gradient fill layer", |app| {
+            app.ui.tool_options.move_auto_select = false;
+            let gradient = photocraft_doc::Fill::gradient(
+                vec![(0.0, photocraft_color::Color::BLACK), (1.0, photocraft_color::Color::WHITE)],
+                0.0,
+                1.0,
+                photocraft_doc::GradientStyle::Linear,
+                false,
+            );
+            let fill = photocraft_doc::Layer::new("Gradient", photocraft_doc::LayerContent::Fill(gradient));
+            let mut board = photocraft_doc::Layer::group("Board", vec![fill]);
+            if let photocraft_doc::LayerContent::Group(g) = &mut board.content {
+                g.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 0, 3072, 2048)));
+            }
+            let id = board.id;
+            app.session
+                .edit("board", move |doc, _| {
+                    doc.layers.push(board);
+                    Ok(())
+                })
+                .unwrap();
+            app.session.execute("layer.select", json!({"layer": id.0})).unwrap();
+        }),
+        ("with a feathered linked mask", |app| {
+            edit_active(app, |l| {
+                let mut mask = photocraft_doc::LayerMask::reveal_all();
+                mask.feather = 4.0;
+                l.mask = Some(mask);
             });
         }),
         ("holding three small patches far apart only", |app| {

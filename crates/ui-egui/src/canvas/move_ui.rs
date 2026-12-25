@@ -799,8 +799,10 @@ const SNAPSHOT_AREA_PX: u64 = 6_000_000;
 /// uploads all their tiles again. Stricter than for a drag too costly to show live, as this one can
 /// stay live: nothing that stays put shows above them (the snapshot covers it), nothing in them
 /// depends on what lies below or on a mask that stays put, no shape among them is drawn again at
-/// each offset ([`shape_renders_again`]), no group fades them together with layers that stay put,
-/// and the document's views suit it ([`views_suit_snapshot`]).
+/// each offset ([`shape_renders_again`]), no fill among them is a gradient or pattern (laid out on
+/// the canvas, which stays put), no moving layer has a feathered mask (the picture is a reduced
+/// copy, and its mask is built over the canvas only), no group fades them together with layers
+/// that stay put, and the document's views suit it ([`views_suit_snapshot`]).
 fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds: Option<Rect>, moving: &[LayerId]) -> bool {
     use photocraft_doc::{Layer, LayerContent};
     let Some(b) = bounds else { return false };
@@ -840,12 +842,14 @@ fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds:
             return !above || photocraft_compose::change_bounds(l, doc.bounds()).is_some_and(|r| r.is_empty());
         }
         !matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))
+            && !(moves && matches!(&l.content, LayerContent::Fill(f) if !matches!(f, photocraft_doc::Fill::Solid(_))))
             && !(moves && shape_renders_again(l, canvas))
             && (moves || l.opacity >= 1.0 && l.fill_opacity >= 1.0)
             && l.excluded_channels == 0
             && l.blend_if.is_default()
             && l.advanced.is_default()
             && !photocraft_compose::effects::has_effects(l)
+            && !photocraft_compose::masks::has_feather(l)
             && l.mask.as_ref().is_none_or(|m| !m.enabled || moves && m.linked)
             && l.vector_mask.as_ref().is_none_or(|m| !m.enabled || moves && m.linked)
     })
@@ -984,13 +988,17 @@ fn shape_reach(l: &photocraft_doc::Layer, canvas: Rect) -> Option<Rect> {
 /// Whether the live drag renders shape layer `l` again at every offset (`shift_shape`) instead of
 /// shifting the pixels it stores: it reaches the canvas edge or past it (the stored pixels are cut
 /// there, and a snapshot made from them would show a straight edge where the rest comes into
-/// view), or it is painted with a pattern that is not linked to it (the pattern stays where the
-/// document tiles it while the shape moves over it, which a snapshot carrying the pattern along
-/// can't show). `false` for other layers.
+/// view), or its fill or stroke is a pattern, or a gradient not aligned with the layer (an
+/// unlinked pattern and such a gradient stay where the canvas lays them out while the shape moves
+/// over them, and a linked pattern starts from the path's bounds cut at the canvas once the shape
+/// crosses its edge, which a snapshot carrying the paint along can't show). `false` for other layers.
 fn shape_renders_again(l: &photocraft_doc::Layer, canvas: Rect) -> bool {
     let photocraft_doc::LayerContent::Shape(sh) = &l.content else { return false };
-    let unlinked = |f: &photocraft_doc::Fill| matches!(f, photocraft_doc::Fill::Pattern { link: false, .. });
-    if sh.fill.as_ref().is_some_and(unlinked) || sh.stroke.as_ref().is_some_and(|s| unlinked(&s.paint)) {
+    use photocraft_doc::Fill;
+    // Laid out on the canvas (a gradient not aligned with the layer), or from a start that the
+    // render cuts at the canvas (a pattern, linked or not).
+    let on_canvas = |f: &Fill| matches!(f, Fill::Gradient { align: false, .. } | Fill::Pattern { .. });
+    if sh.fill.as_ref().is_some_and(on_canvas) || sh.stroke.as_ref().is_some_and(|s| on_canvas(&s.paint)) {
         return true;
     }
     let inside = |r: Rect| !r.is_empty() && r.x0 > canvas.x0 && r.y0 > canvas.y0 && r.x1 < canvas.x1 && r.y1 < canvas.y1;
