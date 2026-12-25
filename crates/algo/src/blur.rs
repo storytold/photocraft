@@ -68,6 +68,34 @@ pub(crate) fn gaussian_blur_kernel(radius: f32) -> Vec<f32> {
     sampled(0.5 * (lo + hi))
 }
 
+/// The blur measured in the reference application at small radii (#30321): each radius with its weights from the middle
+/// outward, in 1/256. Those of 0.2 and 2.5 are worked out from the High Pass results at these radii.
+const MEASURED_KERNELS: [(f32, &[f32]); 9] = [
+    (0.1, &[256.0]),
+    (0.2, &[238.0, 9.0]),
+    (0.3, &[184.0, 36.0]),
+    (0.5, &[146.0, 55.0]),
+    (0.7, &[122.0, 60.0, 7.0]),
+    (1.0, &[96.0, 60.0, 18.0, 2.0]),
+    (1.5, &[72.0, 52.0, 28.0, 10.0, 2.0]),
+    (2.0, &[58.0, 43.0, 30.0, 17.0, 7.0, 2.0]),
+    (2.5, &[44.4, 39.3, 28.3, 18.9, 10.8, 5.3, 2.2, 0.8, 0.2]),
+];
+
+/// The kernel for `radius` as measured. Between two measured radii the weights change evenly, so a larger radius always
+/// blurs more. It meets [`gaussian_kernel`] at 3 and is the same from there on.
+pub(crate) fn measured_kernel(radius: f32) -> Vec<f32> {
+    let wide = gaussian_kernel(3.0);
+    let wide: Vec<f32> = wide[wide.len() / 2..].iter().map(|weight| weight * 256.0).collect();
+    let kernels: Vec<(f32, &[f32])> = MEASURED_KERNELS.into_iter().chain([(3.0, &wide[..])]).collect();
+    let pair = kernels.windows(2).find(|pair| radius < pair[1].0);
+    let Some(&[(from, near), (to, far)]) = pair else { return gaussian_kernel(radius) };
+    let share = ((radius - from) / (to - from)).max(0.0);
+    let reach = if share > 0.0 { far.len() } else { near.len() } - 1;
+    let weight = |kernel: &[f32], i: usize| kernel.get(i).map_or(0.0, |weight| weight / 256.0);
+    (0..=2 * reach).map(|i| i.abs_diff(reach)).map(|i| weight(near, i) * (1.0 - share) + weight(far, i) * share).collect()
+}
+
 /// Separable convolution of `src` (premultiplied internally) for `out`.
 /// Samples outside `src` are transparent.
 pub(crate) fn conv_sep(src: &Image, out: Rect, kx: &[f32], ky: &[f32], alpha: bool) -> Vec<f32> {
