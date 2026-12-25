@@ -425,7 +425,7 @@ fn apply_footer(app: &mut PhotocraftApp, ctx: &egui::Context, button: ChannelsFo
             report(app, asked)
         }
         ChannelsFooterButton::New => {
-            let _ = app.run("channel.new", json!({}));
+            let _ = app.run("channel.new", crate::channel_options_ui::last_new_channel_params(ctx));
         }
         ChannelsFooterButton::SaveSelection if mods.alt => {
             let asked = crate::channel_options_ui::open_save_selection(app);
@@ -726,6 +726,10 @@ mod channels_multichannel_rows_tests;
 #[cfg(test)]
 #[path = "channels_multichannel_thumbnail_tests.rs"]
 mod channels_multichannel_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "new_channel_last_choice_tests.rs"]
+mod new_channel_last_choice_tests;
 
 #[cfg(test)]
 #[path = "channels_footer_modifiers_tests.rs"]
