@@ -668,6 +668,25 @@ pub(super) fn fill_options() -> FillOptions {
     FillOptions { seed: 0x00ca_4e00, ..FillOptions::default() }
 }
 
+/// Leave the layer's transparent pixels out of `source`, the pixels a fill of `hole` may copy
+/// (#33098). Copied, they tear the hole open and pull the other copies towards the colour stored
+/// under them. `alpha` is the coverage channel of `data`, `None` without one. Nothing changes
+/// unless every usable pixel of `border`, just outside the selection's shape, is visible: at the
+/// layer's own edge, or around an object that stands alone, an opaque fill would add new content.
+/// Nor does it when the source has no transparent pixels.
+fn skip_transparent(ch: usize, data: &[f32], hole: &[bool], border: &[bool], source: &mut [bool], alpha: Option<usize>, opts: &mut FillOptions) {
+    let Some(alpha) = alpha.filter(|a| *a < ch) else { return };
+    let visible: Vec<bool> = data.chunks_exact(ch).map(|px| px[alpha] > 0.0 && px[alpha].is_finite()).collect();
+    let donor = |i: usize| source[i] && !hole[i];
+    let mut around = border.iter().enumerate().filter(|(i, b)| **b && donor(*i)).map(|(i, _)| visible[i]).peekable();
+    let surrounded = around.peek().is_some() && around.all(|v| v);
+    if !surrounded || (0..source.len()).all(|i| !donor(i) || visible[i]) {
+        return;
+    }
+    source.iter_mut().zip(&visible).for_each(|(s, v)| *s &= *v);
+    opts.alpha_channel = Some(alpha);
+}
+
 /// A ring of `w` pixels just outside `m` (within the grid).
 fn outer_ring(gw: usize, gh: usize, m: &[bool], w: usize) -> Vec<bool> {
     let inside: Vec<bool> = m.iter().map(|v| !*v).collect();
@@ -797,8 +816,9 @@ fn land_at(
     // surroundings and the kept core, never from what `avoid` marks.
     let band: Vec<bool> = selected.iter().zip(&core).map(|(m, c)| *m && !*c).collect();
     if band.iter().any(|b| *b) {
-        let allowed: Vec<bool> = avoid.iter().map(|o| !*o).collect();
-        let opts = FillOptions { color_adaptation: if color == 0 { color_level("default") } else { color_amount(color) }, ..fill_options() };
+        let mut allowed: Vec<bool> = avoid.iter().map(|o| !*o).collect();
+        let mut opts = FillOptions { color_adaptation: if color == 0 { color_level("default") } else { color_amount(color) }, ..fill_options() };
+        skip_transparent(n, &buf.data, &band, &outer_ring(w, h, selected, 1), &mut allowed, alpha, &mut opts);
         let filled =
             ctx.stage(stage.0, stage.1, label, |ctl| fill_with(w, h, n, &buf.data, &band, &allowed, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
         if structure >= 3 {
@@ -849,7 +869,7 @@ fn blend_band(kept: f32, filled: f32, depth: usize, content_alpha: f32) -> f32 {
 /// a copy of the document.
 fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &crate::jobs::JobCtx, label: &str) -> Result<(Surface, Rect, Option<Surface>)> {
     let (dx, dy) = plan.offset;
-    let opts = fill_options();
+    let mut opts = fill_options();
     let split = if plan.mode == Mode::Move { 0.4 } else { 1.0 };
     let cancelled = |_| EngineError::Cancelled;
     let inv = match &plan.map {
@@ -901,7 +921,9 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
         };
         let hole: Vec<bool> = mask(sel, win).iter().zip(&landed).map(|(s, l)| *s && !*l).collect();
         if hole.iter().any(|h| *h) {
-            let allowed: Vec<bool> = landed.iter().map(|l| !*l).collect();
+            let mut allowed: Vec<bool> = landed.iter().map(|l| !*l).collect();
+            let alpha = alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format());
+            skip_transparent(img.ch, &img.data, &hole, &outer_ring(w, h, &hole, 1), &mut allowed, alpha, &mut opts);
             let data = ctx.stage(split, 1.0, label, |ctl| fill_with(w, h, img.ch, &img.data, &hole, &allowed, &opts, ctl)).map_err(cancelled)?;
             damage = damage.union(&replace(doc, plan.target, p, &Region { rect: win, ch: img.ch, data }, &hole)?);
         }
@@ -1166,6 +1188,10 @@ fn run_scaled(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, scale: 
 #[cfg(test)]
 #[path = "content_aware_move_refusal_tests.rs"]
 mod refusal_tests;
+
+#[cfg(test)]
+#[path = "content_aware_move_transparency_tests.rs"]
+mod transparency_tests;
 
 #[cfg(test)]
 mod tests {
