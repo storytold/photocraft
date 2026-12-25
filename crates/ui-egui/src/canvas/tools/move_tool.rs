@@ -16,7 +16,7 @@ use crate::move_ui::inside_selection;
 use crate::state::Tool;
 use craft::behavior::geometry::{ConstrainStyle, Directions, EqualGap, MoveGesture, SnapKinds, SnapLine, SnapTargets, across_axis};
 use craft::behavior::kurbo::{self, Point};
-use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
+use craft::behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, Snap, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::canvas_controls::Measure;
@@ -138,15 +138,17 @@ pub(crate) struct MoveLayerDrag {
 #[derive(Default)]
 pub(crate) struct MoveTool {
     run: Option<Run>,
-    /// A press handed over and waiting for its drag: Rotate View's drags, and the Artboard tool's press on an empty
-    /// part of a board.
+    /// A press handed over and waiting for its drag: Rotate View's drags, and the Artboard tool's press inside a
+    /// board.
     pending_drag: Option<PendingDrag>,
     /// A locked drag's guides on the canvas it ran on (its document and window, which a tab opened before it does not
     /// change), shown there until its alert closes (#19855).
     held: Option<(CanvasKey, DialogId, Vec<SnapLine>)>,
 }
 
-/// A handed-over press that becomes the Move tool's own press at its first drag.
+/// A handed-over press that becomes the Move tool's own press at its first drag, for Rotate View's press. The Artboard
+/// tool's press stays pending through any drag that has not left the press ([`leaves_press`]) and becomes the Move
+/// tool's own press only once the pointer has left it.
 struct PendingDrag {
     /// The press, in document units.
     at: [f64; 2],
@@ -172,8 +174,9 @@ impl MoveTool {
         self.run.is_some()
     }
 
-    /// Takes over a press another tool handed over at `at` with `mods` held (the Artboard tool's press on an empty part
-    /// of a board, #19827): its drag starts the Move tool's press there, and a release with no drag does nothing.
+    /// Takes over a press another tool handed over at `at` with `mods` held (the Artboard tool's press inside a
+    /// board, #19827): a drag that leaves the press ([`leaves_press`]) starts the Move tool's press there, and a release
+    /// with no such drag is a click ([`click_handed_over`]).
     pub(crate) fn take_over(&mut self, at: [f64; 2], mods: Mods) {
         self.run = None;
         self.pending_drag = Some(PendingDrag { at, mods, resets_rotation: false });
@@ -311,6 +314,148 @@ fn moving_type_guides(app: &PhotocraftApp) -> Option<PointTypeGuides> {
     point_type_guides(&st.doc, st.doc.layer(*id)?)
 }
 
+/// Picks the layer under `p` as Auto-Select does, and says whether another layer became the active one and whether the
+/// Layers panel filter refused the pick, which leaves nothing selected.
+fn pick_under(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, mode: &str, auto: bool) -> (bool, bool) {
+    let target = app.ui.tool_options.move_target.clone();
+    let active_before = app.session.active().and_then(|st| st.active_layer);
+    let revealed = crate::layer_reveal::mark(app);
+    // After Show Previous / Next Layer Boundary a plain Auto-Select click picks the layer the outline shows (#18432).
+    let plain_auto = app.ui.tool_options.move_auto_select && !mods.cmd && mode == "replace" && target == "layer";
+    let pick = match plain_auto.then(|| crate::move_hover::cycled_layer(app, p)).flatten() {
+        Some(layer) => app.run("layer.select", json!({"layer": layer.0, "mode": "replace"})),
+        None => app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "mode": mode, "moveAutoSelect": auto})),
+    };
+    let refused = pick.is_ok() && crate::layer_filter_ui::settle::refuse_hidden_pick(app);
+    let picked = app.session.active().and_then(|st| st.active_layer) != active_before;
+    note_move_pick(app, active_before);
+    crate::layer_reveal::file(app, revealed);
+    (picked, refused)
+}
+
+/// A press the Artboard tool handed over at `p` and that ended without a drag: Auto-Select picks the layer there, as a
+/// click of the Move tool does (#33046). An empty part of the board picks nothing and keeps the layer selection.
+pub(crate) fn click_handed_over(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods) {
+    if app.ui.tool_options.move_auto_select == mods.cmd || crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
+        return;
+    }
+    let target = app.ui.tool_options.move_target.clone();
+    let probe = app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "select": false, "moveAutoSelect": true}));
+    if probe.is_ok_and(|v| !v["layer"].is_null()) {
+        pick_under(app, p, mods, if mods.shift { "toggle" } else { "replace" }, true);
+    }
+}
+
+/// Whether a pointer that went down at `press` and is now at `to` has left its press, by the Move gesture's own rule
+/// ([`MoveGesture::left_press`]): half a document pixel or more on either axis, at any zoom. `slop` (the pointer's, in
+/// screen points) sets the gesture's other distances, not this one. A press the pointer has not left is a click.
+fn leaves_press(press: [f64; 2], to: [f64; 2], mods: Mods, zoom: f64, slop: f64) -> bool {
+    let style = ConstrainStyle::new(slop, slop);
+    let mut gesture = MoveGesture::press(&style, Point::new(press[0], press[1]), mods, Directions::Eight);
+    gesture.follow(Point::new(to[0], to[1]), mods, zoom);
+    gesture.left_press()
+}
+
+/// The offset Snap To adds to a drag of `run` by `delta` that ended in one pass, found as the host's pass finds it
+/// for a held drag (`follow`): the moving box or the type's guides onto the targets within the snap reach of `view`,
+/// with the modifiers `mods` held at the release. Zero where the drag snaps to nothing, and with Snap off or suspended.
+fn snap_at_release(app: &PhotocraftApp, run: &Run, view: &CanvasView, delta: kurbo::Vec2, mods: Mods) -> kurbo::Vec2 {
+    if let Some(guides) = &run.type_guides {
+        return snap_moving_type(app, view, guides, run.box_rect, delta, mods).0;
+    }
+    let (Some(idx), Some(b)) = (app.session.active_index(), run.box_rect.filter(|_| !run.unsnapped)) else { return kurbo::Vec2::ZERO };
+    let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
+    let reach = craft::ui::canvas::snap_tolerance(view, mods, craft::keymap::Platform::current(), options.suspend, false).filter(|_| options.on);
+    let Some(reach) = reach else { return kurbo::Vec2::ZERO };
+    // The live drag of one layer also snaps to the box it started from.
+    let start = (run.kind == Kind::Layers).then_some(b);
+    let targets = snap_ui::move_snap_targets(app, idx, options, run.kind == Kind::Pixels, start);
+    targets.snap_rect_of(kurbo::Rect::new(b[0], b[1], b[2], b[3]) + delta, reach, SnapKinds::ALL).0
+}
+
+/// A press the Artboard tool handed over at `press` that the host ended, in the pass that handed it over, at `to`
+/// away from it: the drag and the release the Move tool never saw. `mods` are the modifiers of the press, which pick
+/// and copy, and `release_mods` those of the release, which lock the drag and suspend its snapping. A release that has
+/// not left the press ([`leaves_press`]) is a click ([`click_handed_over`]), and leaves floating pixels as they are. Else
+/// the press starts the Move tool's own press, and the drag to `to` ends as the release of a held one does
+/// (`MoveRun::release`): one Move step by the offset, snapped to the targets within reach of `view` as the held drag
+/// is, a marquee, or the lock's message. The smart guides and measures of the host's pass are not drawn: nothing shows
+/// a drag that is over.
+pub(crate) fn drag_handed_over(app: &mut PhotocraftApp, press: [f64; 2], to: [f64; 2], mods: Mods, release_mods: Mods, view: &CanvasView, slop: f64) {
+    let zoom = view.zoom;
+    if !leaves_press(press, to, release_mods, zoom, slop) {
+        click_handed_over(app, press, mods);
+        return;
+    }
+    let style = ConstrainStyle::new(slop, slop);
+    let press_zoom = (zoom * f64::from(app.canvas_ppp())) as f32;
+    let (_, run) = press_at(app, view, press, press_zoom, mods, style);
+    let Some(mut run) = run else { return };
+    let (left_press, delta) = match run.gesture.as_mut() {
+        Some(gesture) => {
+            gesture.follow(Point::new(to[0], to[1]), release_mods, zoom);
+            (gesture.left_press(), gesture.value().delta)
+        }
+        None => (false, kurbo::Vec2::ZERO),
+    };
+    match run.kind {
+        Kind::Marquee => {
+            crate::move_box::drag_to(app, to, false);
+            crate::move_box::release(app, to, false);
+        }
+        Kind::Refused => {
+            if run.whole_layers {
+                crate::move_lock::prompt_whole_layers(app);
+            } else {
+                crate::move_lock::prompt(app);
+            }
+        }
+        // A locked drag with no guides moves nothing and shows its message once the pointer has left the press.
+        Kind::LockedDrag => {
+            if left_press || run.gesture.is_none() {
+                if run.whole_layers {
+                    crate::move_lock::prompt_whole_layers(app);
+                } else {
+                    crate::move_lock::prompt(app);
+                }
+            }
+        }
+        Kind::Background(target) => {
+            if left_press && crate::move_lock::background_target(app) == Some(target) {
+                crate::dialogs::move_background_prompt::open(app, target);
+            }
+        }
+        Kind::Layers | Kind::Pixels => {
+            let whole = |v: f64| v.round().clamp(-1e7, 1e7) as i32;
+            let delta = if left_press { delta + snap_at_release(app, &run, view, delta, release_mods) } else { delta };
+            let (dx, dy) = if left_press { (whole(delta.x), whole(delta.y)) } else { (0, 0) };
+            if left_press && run.kind == Kind::Layers {
+                crate::move_mods::moved(app, delta.hypot() * zoom);
+            }
+            // Asked before the move is recorded, after the ⌥ copy of `moved`.
+            let copy_on_top = crate::move_mods::copy_on_top(app);
+            if run.kind == Kind::Layers {
+                if left_press {
+                    crate::move_ui::finish(app, f64::from(dx), f64::from(dy));
+                } else {
+                    app.move_preview = None;
+                }
+            } else if !left_press {
+                let _ = app.run("select.drop", json!({}));
+            } else if (dx, dy) != (0, 0)
+                && let Err(e) = app.run("select.float", json!({"dx": dx, "dy": dy}))
+            {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+            if run.kind == Kind::Pixels {
+                app.move_preview = None;
+            }
+            crate::move_mods::finish(app, copy_on_top);
+        }
+    }
+}
+
 /// The zoom of the canvas `cx` is in this pass, as the app keeps a view's zoom (`1.0` is 100 %): the view that was
 /// pressed, which is not the front view until the pass ends.
 fn pressed_zoom(cx: &ToolContext<'_>) -> f32 {
@@ -404,18 +549,8 @@ fn press_at(
                         locks.position || locks.all || st.doc.is_background(id)
                     })
                 });
-            let active_before = app.session.active().and_then(|st| st.active_layer);
-            let revealed = crate::layer_reveal::mark(app);
-            // After Show Previous / Next Layer Boundary a plain Auto-Select click picks the layer the outline shows (#18432).
-            let plain_auto = app.ui.tool_options.move_auto_select && !mods.cmd && mode == "replace" && target == "layer";
-            let pick = match plain_auto.then(|| crate::move_hover::cycled_layer(app, p)).flatten() {
-                Some(layer) => app.run("layer.select", json!({"layer": layer.0, "mode": "replace"})),
-                None => app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "mode": mode, "moveAutoSelect": auto})),
-            };
-            let refused = pick.is_ok() && crate::layer_filter_ui::settle::refuse_hidden_pick(app);
-            picked = app.session.active().and_then(|st| st.active_layer) != active_before;
-            note_move_pick(app, active_before);
-            crate::layer_reveal::file(app, revealed);
+            let (now, refused) = pick_under(app, p, mods, mode, auto);
+            picked = now;
             if refused {
                 return (ToolAction::Done, None);
             }
@@ -649,22 +784,22 @@ type AcrossAxis = (Axis, fn(kurbo::Vec2) -> f64);
 
 /// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
 /// The same target set, view-scaled reach and suspend key as the ordinary Move drag apply. Returns the pull and the
-/// lines it drew.
+/// lines it drew, for the caller to hand to the host.
 fn snap_moving_type(
     app: &PhotocraftApp,
-    cx: &mut ToolContext<'_>,
+    view: &CanvasView,
     guides: &PointTypeGuides,
     box_rect: Option<[f64; 4]>,
     delta: kurbo::Vec2,
     mods: Mods,
 ) -> (kurbo::Vec2, Vec<SnapLine>) {
     let none = (kurbo::Vec2::ZERO, Vec::new());
-    let (Some(idx), Some(space)) = (app.session.active_index(), cx.space()) else { return none };
+    let Some(idx) = app.session.active_index() else { return none };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if !(options.on || options.smart_guides) {
         return none;
     }
-    let Some(reach) = craft::ui::canvas::snap_tolerance(&space.view, mods, craft::keymap::Platform::current(), options.suspend, false) else {
+    let Some(reach) = craft::ui::canvas::snap_tolerance(view, mods, craft::keymap::Platform::current(), options.suspend, false) else {
         return none;
     };
     let (delta, reach) = if options.on { (delta, reach) } else { (kurbo::Vec2::new(delta.x.round(), delta.y.round()), EXACT) };
@@ -773,7 +908,6 @@ fn snap_moving_type(
         }
         break offset;
     };
-    cx.add_snapped(drawn.iter().copied());
     (if options.on { offset } else { kurbo::Vec2::ZERO }, drawn)
 }
 
@@ -804,8 +938,9 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     let mut delta = gesture.value().delta;
     let mut type_lines = Vec::new();
     if let Some(guides) = &run.type_guides {
-        let (pull, drawn) = snap_moving_type(app, cx, guides, run.box_rect, delta, pointer.mods);
+        let (pull, drawn) = snap_moving_type(app, &space.view, guides, run.box_rect, delta, pointer.mods);
         delta += pull;
+        cx.add_snapped(drawn.iter().copied());
         type_lines = drawn;
     } else if let Some(b) = run.box_rect.filter(|_| !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + delta;
@@ -917,6 +1052,18 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        // A handed-over press starts the Move tool's own press once the pointer has left it. Until then it is still a
+        // click, which adds no step and keeps floating pixels, however many moves the pass brings.
+        let still_on_press = self.state.pending_drag.as_ref().is_some_and(|pending| {
+            !pending.resets_rotation
+                && !cx.space().is_some_and(|space| {
+                    let at = space.view.to_doc(pointer.pos);
+                    leaves_press(pending.at, [at.x, at.y], pointer.mods, space.view.zoom, f64::from(cx.slop))
+                })
+        });
+        if still_on_press {
+            return;
+        }
         let Some(space) = cx.space() else { return };
         if let Some(PendingDrag { at, mods, .. }) = self.state.pending_drag.take() {
             let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
@@ -950,16 +1097,10 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        // A handed-over press released away from where it was pressed moved in the pass that handed it over (the
-        // other tool took that move): it is a drag from the press to here, which the run below ends.
-        let moved_away = self.state.pending_drag.as_ref().is_some_and(|pending| {
-            !pending.resets_rotation
-                && cx.space().is_some_and(|space| {
-                    let at = space.view.to_doc(pointer.pos);
-                    (at.x - pending.at[0]).abs() > 0.0 || (at.y - pending.at[1]).abs() > 0.0
-                })
-        });
-        if moved_away {
+        // A handed-over press released away from where it was pressed may have moved in the pass that handed it over
+        // (the other tool took that move): it is a drag from the press to here, which the run below ends. `drag` leaves
+        // a press the pointer has not left pending, and that one is a click.
+        if self.state.pending_drag.as_ref().is_some_and(|pending| !pending.resets_rotation) {
             self.drag(pointer, cx);
         }
         if let Some(pending) = self.state.pending_drag.take() {
@@ -971,6 +1112,9 @@ impl CanvasTool for MoveRun<'_> {
                 let mut view = space.view;
                 view.rotation = 0.0;
                 cx.set_view(view);
+            }
+            if !pending.resets_rotation {
+                self.scope.with_app(|app| click_handed_over(app, pending.at, pending.mods));
             }
             return;
         }
@@ -1179,8 +1323,8 @@ impl CanvasTool for MoveRun<'_> {
     /// A layer or pixel move takes every move from the press, so a move of a few pixels moves; its click is decided by
     /// [`MoveGesture::left_press`] alone.
     fn takes_every_move(&self) -> bool {
-        // A press another tool handed over (the Artboard tool's) is the Move tool's own press waiting for its first
-        // move, so it takes every move too; Rotate View's pending press keeps the host's drag threshold.
+        // A press another tool handed over (the Artboard tool's) is the Move tool's own press waiting for the pointer to
+        // leave it, so it takes every move too; Rotate View's pending press keeps the host's drag threshold.
         let handed_over = self.state.pending_drag.as_ref().is_some_and(|pending| !pending.resets_rotation);
         handed_over
             || self.state.run.as_ref().is_some_and(|run| {

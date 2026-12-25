@@ -1321,7 +1321,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     crate::type_tool::drain(&mut tools.type_tool, type_gesture);
     crate::gradient_ui::tool::drain(&mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
-    crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);
+    crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, host, response);
     crate::frame_tool::drain(app, &mut tools.frame, response);
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
