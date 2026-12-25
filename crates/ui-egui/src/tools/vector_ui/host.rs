@@ -485,7 +485,8 @@ pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
         && pen.kept > 0
         && pen.draft.knots.len() <= pen.kept
         && app.session.active().is_some_and(|st| st.history.row_id(st.history.past_len()).is_some_and(|id| pen.live_steps.first() == Some(&id)));
-    if (pen.live_layer || pen.live_path) && !pen::live_anchors_pending(app) {
+    // A path the Curvature Pen picked up and has not written to has no step of its own either: Undo ends it below.
+    if (pen.live_layer || pen.live_path) && !pen::live_anchors_pending(app) && !pen::before_the_carry_on(app) {
         let undone = pen::undo_live_step(app);
         if only_the_pick_up {
             // Past the anchors its clicks added, Undo takes the "Pick-up Path" step back too and the draft goes with
