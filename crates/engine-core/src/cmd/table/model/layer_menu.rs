@@ -168,6 +168,7 @@ fn duplication() -> Vec<CommandSpec> {
 /// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
+/// A layer that was alone in its group leaves that group active (#32055).
 fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let group_only = p.get("groupOnly").and_then(Value::as_bool).unwrap_or(false);
     if crate::layer_multi_cmds::multi(s, p) {
@@ -213,7 +214,8 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
         if top.is_some() {
             *active = top;
         } else if active.is_some_and(|current| doc.layer(current).is_none()) {
-            *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
+            let emptied = path.split_last().and_then(|(_, parent)| doc.layer_at(parent)).filter(|g| g.children().is_some_and(|c| c.is_empty())).map(|g| g.id);
+            *active = emptied.or_else(|| neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some()));
         }
         Ok(())
     })?;
