@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::*;
 use crate::Services;
 use crate::dialogs::alerts;
-use crate::panels::preset_panels::tool_preset_sets::{ReplaceQuestion, SUGGESTED_FILE, SaveQuestion};
+use crate::panels::preset_panels::tool_preset_sets::{ReplaceQuestion, SUGGESTED_FILE, SaveQuestion, last_read};
 
 fn mine() -> Vec<ToolPreset> {
     [("Mine brush", "brush"), ("Mine crop", "crop")]
@@ -95,7 +95,10 @@ fn the_set_entries_follow_the_preset_manager_and_saved_sets_come_last_by_name() 
         .map(String::from),
         "no saved sets yet: the bundled sets end the menu"
     );
-    for path in ["/sets/b set.pcpresets", "/sets/A set.pcpresets"] {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["b set.pcpresets", "A set.pcpresets"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "a saved set").unwrap();
         app.run("tool.presets.save", json!({"path": path, "listOnly": true})).unwrap();
     }
     let rows = row_labels(&app);
@@ -223,4 +226,97 @@ fn replace_asks_to_save_and_then_loads_in_place_of_the_list() {
     assert_eq!(presets(&app), mine(), "nothing changes before a file is chosen");
     choose(&mut app, &files, Picked::Contents(vec![("/sets/Defaults.pcpresets".into(), bytes)]));
     assert_eq!(presets(&app), builtin(), "the file's presets take the list's place");
+}
+
+/// #28404: the open panel menu shows the set files in the tool presets folder, also one another program wrote, and drops
+/// a deleted one. The app gets no input meanwhile and draws only the frames it asks for itself; until the panel is shown
+/// it reads nothing.
+#[test]
+fn the_menu_follows_the_files_in_the_tool_presets_folder() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    type H = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    app.session.presets_mut().tool_presets_folder = Some(dir.path().to_path_buf());
+    // Panels are shown beside a document.
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    // Tall enough for the whole menu.
+    h.set_size(egui::vec2(1440.0, 1800.0));
+    h.run_steps(8);
+    assert_eq!(last_read(&h.ctx), None, "a closed panel reads no disk");
+
+    let app = h.state_mut();
+    crate::panels::panel_docking::show_panel(app, TOOL_PRESETS.id, Some(true)).unwrap();
+    app.run("window.panel.move", json!({"panel": TOOL_PRESETS.id, "anchor": "layers", "zone": "tab"})).unwrap();
+    app.run("window.panel.activate", json!({"panel": TOOL_PRESETS.id})).unwrap();
+    h.run_steps(8);
+
+    let at = h.get_by_role_and_label(Role::TabPanel, "Tool Presets").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(12);
+    assert!(h.query_by_label("Type Size Presets").is_some(), "the menu is open");
+
+    // Draws the frames the app asks for, each at its time, until the menu shows the copied-in set or shows it no more.
+    let follow = |h: &mut H, shown: bool| {
+        for _ in 0..1000 {
+            if h.query_by_label("Copied in").is_some() == shown {
+                return;
+            }
+            let wait = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(wait < std::time::Duration::MAX, "an idle app with the menu open asks for its next frame");
+            let time = h.ctx.input(|i| i.time) + wait.as_secs_f64().max(1.0 / 60.0);
+            h.input_mut().time = Some(time);
+            h.step();
+            h.input_mut().time = None;
+        }
+        panic!("the menu never followed the folder (shown: {shown})");
+    };
+    let copied = dir.path().join("Copied in.pcpresets");
+    std::fs::write(&copied, "a set another program wrote").unwrap();
+    follow(&mut h, true);
+    std::fs::remove_file(&copied).unwrap();
+    follow(&mut h, false);
+    let rows = row_labels(h.state());
+    assert_eq!(rows[rows.len() - 2..], ["Print Size Presets", "Type Size Presets"], "no saved sets: no group");
+}
+
+/// #28404: Load, Save and Replace start in the tool presets folder; a set saved there is listed at once, and the open
+/// document's own folder stays what it was.
+#[test]
+fn the_dialogs_start_in_the_tool_presets_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Tools");
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
+    app.session.presets_mut().tool_presets_folder = Some(folder.clone());
+    *app.ui.recent_files = vec!["/documents/a.psd".into()];
+
+    pick(&mut app, ToolPresetsCommand::LoadPresets.into());
+    assert_eq!(files.requests().pop().unwrap().directory.as_ref(), Some(&folder), "Load");
+    choose(&mut app, &files, Picked::Cancelled);
+
+    pick(&mut app, ToolPresetsCommand::ReplacePresets.into());
+    answer::<SaveQuestion>(&mut app, "alternate");
+    assert_eq!(files.requests().pop().unwrap().directory.as_ref(), Some(&folder), "Replace");
+    choose(&mut app, &files, Picked::Cancelled);
+
+    // The menu was read just before the save, so the new row shows that Save has it read again.
+    assert!(!row_labels(&app).contains(&"Mine".to_owned()));
+    pick(&mut app, ToolPresetsCommand::SavePresets.into());
+    let asked = files.requests().pop().unwrap();
+    assert_eq!((asked.directory.as_ref(), asked.file_name.as_deref()), (Some(&folder), Some(SUGGESTED_FILE)), "Save");
+    choose(&mut app, &files, Picked::Saved { path: folder.join("Mine.pcpresets"), file_type: None });
+    assert_eq!(row_labels(&app).last().map(String::as_str), Some("Mine"), "listed at once");
+    assert!(app.save_dirs.is_empty(), "the document's next Save does not start among the tool presets");
 }

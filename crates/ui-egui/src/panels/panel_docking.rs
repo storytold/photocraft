@@ -753,21 +753,12 @@ fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String,
             "properties" => super::properties::masks_flyout::shortcut_rows(),
             "layers" => super::layers_panel_ui::shortcut_rows(app),
             "actions" => super::actions::menu::shortcut_rows(),
+            // A saved set's row is a file-specific UI action that opens a replace prompt, not an engine command: it
+            // stays in the live flyout and the Menus tab, and this list never reads the sets from disk.
+            id if id == super::preset_browser::TOOL_PRESETS.id => super::preset_browser::tool_presets_fixed_rows(),
             _ => (entry.rows)(app),
         };
-        let first = rows.len();
         walk(&items, entry.id, &(entry.label)(), "", app, &mut rows);
-        if entry.id == super::preset_browser::TOOL_PRESETS.id {
-            // SavedSet is a file-specific UI action that opens a replace prompt,
-            // not an engine command. Keep it in the live flyout and Menus tab.
-            use super::preset_browser::ToolPresetsCommand;
-            use craft::ui::runtime::commands::CommandSet as _;
-            rows.drain(first..)
-                .filter(|(_, _, _, command)| ToolPresetsCommand::from_ref(command) != Some(ToolPresetsCommand::SavedSet))
-                .collect::<Vec<_>>()
-                .into_iter()
-                .for_each(|row| rows.push(row));
-        }
     }
     rows
 }

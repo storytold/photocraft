@@ -10,8 +10,13 @@
 //! Every change runs an engine command (`tool.presets.reset`, `tool.presets.loadSet`, `tool.presets.load`,
 //! `tool.presets.save`), so the control channel and MCP do the same without the questions.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use craft::host::PickRequest;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
-use photocraft_engine::presets::tools::{SET_EXTENSION, TYPE_SET, saved_set_name};
+use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::presets::tools::{SET_EXTENSION, TYPE_SET, dialog_folder, saved_set_name, saved_sets};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -19,6 +24,61 @@ use crate::dialogs::alerts;
 
 /// The file name Save Tool Presets… suggests.
 pub(crate) const SUGGESTED_FILE: &str = "Untitled Tool Presets.pcpresets";
+
+/// How long the menu shows one reading of the saved sets, in seconds: the dock asks for its rows in every frame that
+/// shows the panel, so a file another program adds or deletes shows up this much later.
+const READING_LASTS: f64 = 1.0;
+
+/// A reading that took long (a remembered set on a network drive that is gone) lasts this many times as long as it took.
+const SLOW_READING_LASTS: f64 = 50.0;
+
+/// The saved sets as last read from disk, and what they were read for.
+#[derive(Clone)]
+struct Reading {
+    until: f64,
+    folder: Option<PathBuf>,
+    remembered: Vec<String>,
+    sets: Arc<Vec<(String, String)>>,
+}
+
+fn reading_id() -> egui::Id {
+    egui::Id::unique("photocraft-tool-preset-sets")
+}
+
+/// The saved sets the panel menu lists, as (name, path), by name: `tool.presets.list`'s sets, read again when the last
+/// reading is over. Asks for a frame at that time, so a shown panel follows the files without any input.
+pub(crate) fn listed(app: &PhotocraftApp) -> Arc<Vec<(String, String)>> {
+    let presets = app.session.presets();
+    let ctx = app.ctx();
+    let now = ctx.input(|i| i.time);
+    let kept = ctx.data(|data| data.get_temp::<Reading>(reading_id()));
+    if let Some(kept) = kept.filter(|r| now < r.until && r.folder == presets.tool_presets_folder && r.remembered == presets.tool_preset_sets) {
+        ask_for_frame(ctx, kept.until - now);
+        return kept.sets;
+    }
+    let started = web_time::Instant::now();
+    let sets = Arc::new(saved_sets(&app.session));
+    let lasts = READING_LASTS.max(started.elapsed().as_secs_f64() * SLOW_READING_LASTS);
+    let reading =
+        Reading { until: now + lasts, folder: presets.tool_presets_folder.clone(), remembered: presets.tool_preset_sets.clone(), sets: Arc::clone(&sets) };
+    ctx.data_mut(|data| data.insert_temp(reading_id(), reading));
+    ask_for_frame(ctx, lasts);
+    sets
+}
+
+/// Asks for a frame in `seconds`. A frame drawn earlier can drop the request, so every use of a reading asks again.
+fn ask_for_frame(ctx: &egui::Context, seconds: f64) {
+    if let Ok(wait) = std::time::Duration::try_from_secs_f64(seconds) {
+        ctx.request_repaint_after(wait);
+    }
+}
+
+/// The names of the last reading, without reading the disk; `None` when nothing was read yet.
+#[cfg(test)]
+pub(crate) fn last_read(ctx: &egui::Context) -> Option<Vec<String>> {
+    let kept = ctx.data(|data| data.get_temp::<Reading>(reading_id()))?;
+    Some(kept.sets.iter().map(|(name, _)| name.clone()).collect())
+}
 
 /// What a Replace / Append question puts into the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,7 +190,11 @@ fn take_in(app: &mut PhotocraftApp, source: &Source, mode: &str) {
 /// Load Tool Presets… (`mode` "append") and the Load dialog of Replace Tool Presets… (`mode` "replace"): the chosen
 /// file's tool presets; a file that is not one is refused in an alert and changes nothing.
 pub(crate) fn load(app: &mut PhotocraftApp, mode: &'static str) {
-    let picked = app.pick_file_bytes_filtered(&[SET_EXTENSION], move |app, name, bytes| {
+    let start = match dialog_folder(&app.session) {
+        Some(folder) => Some(folder.to_string_lossy().into_owned()),
+        None => crate::file_dialog::last_used_dir(&app.ui.recent_files),
+    };
+    let picked = app.pick_file_bytes_titled(&[SET_EXTENSION], start, None, None, None, move |app, name, bytes| {
         let data = photocraft_engine::paint::tile::b64_encode(&bytes);
         match app.run("tool.presets.load", json!({"data": data, "mode": mode})) {
             Ok(reply) => {
@@ -162,12 +226,14 @@ pub(crate) fn save(app: &mut PhotocraftApp, then: Option<Then>) {
         alerts::report_error(app, tl!("The tool presets could not be saved."));
         return;
     };
-    let picked = app.pick_save(SUGGESTED_FILE, move |app, path| {
+    let write_to = move |app: &mut PhotocraftApp, path: String| {
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         // A browser download is no file the app can load again: only a file on disk is listed.
         if !app.services.write_unconfirmed {
             app.run("tool.presets.save", json!({"path": path, "listOnly": true}))?;
+            // The menu lists the new file at once.
+            app.ctx().data_mut(|data| data.remove::<Reading>(reading_id()));
         }
         app.ui.status_error = false;
         app.ui.status = crate::i18n::fmt(tl!("Saved tool presets to {file}"), &[("file", &crate::file_open::display_name(&path))]);
@@ -175,7 +241,22 @@ pub(crate) fn save(app: &mut PhotocraftApp, then: Option<Then>) {
             go_on(app, then);
         }
         Ok(json!({"path": path}))
-    });
+    };
+    let picked = match dialog_folder(&app.session) {
+        // Not `pick_save`, which takes the chosen folder for the open document's own.
+        Some(folder) => {
+            let request = PickRequest::save("toolPresets")
+                .directory(folder)
+                .file_name(SUGGESTED_FILE)
+                .suggested_extension(SET_EXTENSION)
+                .filter(tl!("Tool Presets"), &[SET_EXTENSION]);
+            app.ask_file(request, move |app, picked| {
+                let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or(crate::file_dialog::UNEXPECTED)?;
+                write_to(app, path)
+            })
+        }
+        None => app.pick_save(SUGGESTED_FILE, write_to),
+    };
     report_pick(app, picked);
 }
 

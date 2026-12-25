@@ -137,6 +137,7 @@ fn the_saved_sets_survive_a_restart_and_listing_one_does_not_write_it() {
     let listed = dir.path().join("A set.pcpresets").to_string_lossy().into_owned();
     s.execute("tool.presets.save", json!({"path": listed, "listOnly": true})).unwrap();
     assert!(!std::path::Path::new(&listed).exists(), "listOnly writes nothing");
+    std::fs::write(&listed, "written by the app").unwrap();
     // Saving one again lists it once.
     s.execute("tool.presets.save", json!({"path": written})).unwrap();
     let sets = saved_sets(&mut s);

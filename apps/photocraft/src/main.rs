@@ -70,6 +70,7 @@ mod ui_state;
 mod window_frame;
 
 use photocraft_engine::Session;
+use photocraft_engine::presets::PresetsExt;
 #[cfg(target_os = "linux")]
 use photocraft_engine::print_cmds::PrintExt;
 use photocraft_ui_egui::PhotocraftApp;
@@ -821,14 +822,12 @@ fn main() -> eframe::Result {
                         services::xwayland_command(var("FLATPAK_ID").as_deref(), var("APPIMAGE").as_deref(), std::env::var_os("DISPLAY").is_some());
                 }
             }
+            let mut session = Session::new();
+            session.presets_mut().tool_presets_folder = services::tool_presets_dir();
             #[cfg(target_os = "linux")]
-            let session = {
-                let mut session = Session::new();
+            {
                 *session.print_spooler_mut() = print_portal::spooler();
-                session
-            };
-            #[cfg(not(target_os = "linux"))]
-            let session = Session::new();
+            }
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context. Its window system lists the
             // connected monitors through winit, so menus and dialogs stay on the monitor that
