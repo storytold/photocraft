@@ -137,6 +137,7 @@ struct UiRuleFacts<'a> {
     modal: (usize, bool, Option<&'static str>, bool, bool, bool),
     selected_guide: bool,
     zoom_out_at_minimum: bool,
+    zoom_in_at_maximum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
     /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
@@ -314,6 +315,7 @@ impl<'a> RuleFacts<'a> {
                 ),
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
+                zoom_in_at_maximum: super::state::zoom_in_at_maximum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
                 type_edit_paste: ui.text_edit.is_some() && super::state::type_edit_paste_enabled(app),

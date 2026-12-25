@@ -123,6 +123,11 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
 }
 
+/// Whether View › Zoom In has stopped at the greatest zoom, the same for every document (#32393).
+pub(crate) fn zoom_in_at_maximum(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some() && app.current_zoom() >= ZoomScheme::PHOTOSHOP.max as f32
+}
+
 /// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
 pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
@@ -400,6 +405,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // and of the Selection Brush's own tip (#20341).
         "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike() || app.ui.tool == crate::state::Tool::SelectionBrush,
         "view.zoomOut" => app.session.active().is_some() && !zoom_out_at_minimum(app),
+        "view.zoomIn" => app.session.active().is_some() && !zoom_in_at_maximum(app),
         i if (i.starts_with("view.zoom") || (i.starts_with("view.") && crate::shortcut_dispatch::is_bridged(i))) || i == "window.newWindowForDocument" => {
             app.session.active().is_some()
         }

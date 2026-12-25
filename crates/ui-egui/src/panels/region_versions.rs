@@ -198,7 +198,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
             crate::i18n::current().code(),
             app.services.native_menu.is_none().then(|| crate::menus::holdings(app)),
             keys,
-            crate::menus::zoom_out_at_minimum(app),
+            (crate::menus::zoom_out_at_minimum(app), crate::menus::zoom_in_at_maximum(app)),
             rows,
             // A menu shown whole, and its reopen after Show All Menu Items (#14333).
             (app.menu_show_all.full.as_deref(), app.menu_show_all.reopen.is_some()),
