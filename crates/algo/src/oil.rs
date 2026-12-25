@@ -67,11 +67,13 @@ fn stroke_direction([e, f, g]: [f32; 3]) -> (f32, f32) {
     }
 }
 
-/// How much edges of different directions meet in a smoothed structure tensor: 0 along a straight edge and in a flat
-/// area, 1 where no direction leads.
+/// How much edges of different directions meet in a smoothed structure tensor: near 0 along a straight edge, 1 where no
+/// direction leads. That includes a place without edges, which may be a texture of colours with the same intensity.
 fn mixed_directions([e, f, g]: [f32; 3]) -> f32 {
+    /// Far below what an edge of a few levels adds up to.
+    const FAINT: f32 = 1e-4;
     let l1 = larger_eigenvalue([e, f, g]);
-    if l1 < 1e-6 { 0.0 } else { ((e + g - l1) / l1).clamp(0.0, 1.0) }
+    ((e + g - l1 + FAINT) / (l1 + FAINT)).clamp(0.0, 1.0)
 }
 
 fn larger_eigenvalue([e, f, g]: [f32; 3]) -> f32 {

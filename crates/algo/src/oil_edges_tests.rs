@@ -79,6 +79,20 @@ fn a_checker_is_smeared_more_with_higher_stylization_and_cleanliness() {
     assert!(grows(cleanliness), "{cleanliness:?}");
 }
 
+/// The intensity of this checker is the same everywhere, so no edge shows in it.
+#[test]
+fn cleanliness_smears_a_checker_of_equally_bright_colours() {
+    let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    for (x, y) in (CANVAS.y0..CANVAS.y1).flat_map(|y| (CANVAS.x0..CANVAS.x1).map(move |x| (x, y))) {
+        surface.write_pixel(x, y, if (x / 8 + y / 8) % 2 == 0 { &[1.0, 0.0, 0.0, 1.0] } else { &[0.0, 1.0, 0.0, 1.0] });
+    }
+    let red_in_the_middle_of_a_cell = [0.0, 5.0, 10.0].map(|cleanliness| {
+        let params = FilterParams::OilPaint { stylization: 0.1, cleanliness, scale: 0.8, bristle_detail: 10.0, lighting: false, angle: -60.0, shine: 1.3 };
+        apply_tiled(&surface, &params, CANVAS, CANVAS, None, 256, Some(CANVAS)).pixel(100, 100)[0]
+    });
+    assert!(red_in_the_middle_of_a_cell.is_sorted_by(|a, b| a - b > 0.02), "{red_in_the_middle_of_a_cell:?}");
+}
+
 #[test]
 fn tiles_join_without_a_seam_at_the_highest_values() {
     let (whole, tiles) = (painted(10.0, 10.0, 256), painted(10.0, 10.0, 32));
