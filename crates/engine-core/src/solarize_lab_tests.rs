@@ -1,0 +1,69 @@
+//! #30264: Solarize is refused in a Lab document, as in the reference, with a reason that names the colour mode, and so
+//! is Last Filter when it would repeat Solarize there. Find Edges stays available in Lab, Solarize in RGB, Grayscale and
+//! CMYK and again after converting to RGB, and a targeted alpha channel in Lab is filtered as before.
+
+use serde_json::json;
+
+use crate::Session;
+
+const SOLARIZE: &str = "filter.stylize.solarize";
+
+fn session(mode: &str) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 16, "mode": mode, "background": "white"})).unwrap();
+    s
+}
+
+/// `id` is greyed and refused with a reason naming Lab, and the document and its history are unchanged.
+fn refused_in_lab(s: &mut Session, id: &str) {
+    assert!(!s.is_enabled(id), "{id} is greyed");
+    let (doc, past) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    let err = s.execute(id, json!({})).expect_err("refused").to_string();
+    assert!(err.contains("Lab"), "{id}: {err}");
+    assert!(s.active().unwrap().doc == doc, "{id}: the document is unchanged");
+    assert_eq!(s.active().unwrap().history.past_len(), past, "{id}: no history state");
+}
+
+#[test]
+fn solarize_is_refused_in_lab() {
+    let mut s = session("lab");
+    refused_in_lab(&mut s, SOLARIZE);
+}
+
+#[test]
+fn last_filter_repeating_solarize_is_refused_in_lab() {
+    let mut s = session("rgb");
+    s.execute(SOLARIZE, json!({})).unwrap();
+    s.execute("file.new", json!({"width": 24, "height": 16, "mode": "lab", "background": "white"})).unwrap();
+    refused_in_lab(&mut s, "filter.lastFilter");
+    // After another filter, Last Filter repeats that one as before.
+    s.execute("filter.stylize.findEdges", json!({})).unwrap();
+    assert!(s.is_enabled("filter.lastFilter"), "Last Filter repeats Find Edges");
+    s.execute("filter.lastFilter", json!({})).unwrap();
+}
+
+#[test]
+fn find_edges_stays_available_in_lab() {
+    let s = session("lab");
+    assert!(s.is_enabled("filter.stylize.findEdges"));
+}
+
+#[test]
+fn solarize_stays_available_in_other_modes_and_after_converting_to_rgb() {
+    for mode in ["rgb", "grayscale", "cmyk"] {
+        let mut s = session(mode);
+        assert!(s.is_enabled(SOLARIZE), "{mode}");
+        s.execute(SOLARIZE, json!({})).unwrap_or_else(|e| panic!("{mode}: {e}"));
+    }
+    let mut s = session("lab");
+    s.execute("image.mode.rgb", json!({"profile": "srgb"})).unwrap();
+    assert!(s.is_enabled(SOLARIZE), "after converting to RGB");
+}
+
+#[test]
+fn a_targeted_alpha_channel_in_lab_is_filtered_as_before() {
+    let mut s = session("lab");
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    assert!(s.is_enabled(SOLARIZE), "an alpha channel is not the colour channels");
+    s.execute(SOLARIZE, json!({})).unwrap();
+}
