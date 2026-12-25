@@ -1,4 +1,4 @@
-//! Tests that run paint commands, moved from the engine-core `hidden_target` tests: 4 test(s).
+//! Tests that run paint commands, moved from the engine-core `hidden_target` tests: 5 test(s).
 
 use serde_json::json;
 
@@ -47,6 +47,36 @@ fn a_layer_in_a_hidden_group_is_hidden() {
     s.execute("layer.setProps", json!({"layer": g, "visible": false})).unwrap();
     s.execute("layer.select", json!({"layer": id})).unwrap();
     assert!(s.execute("paint.stroke", json!({"points": [[10, 10]]})).unwrap_err().to_string().contains(HIDDEN));
+}
+
+/// #33248: Burn looks at the layer's own eye only. Dodge, also its Alt stroke, and a layer mask keep the refusal.
+#[test]
+fn burn_works_on_a_pixel_layer_in_a_hidden_group() {
+    let (mut s, id) = session();
+    s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let g = s.active().unwrap().active_layer.unwrap().0;
+    let before = pixel(&mut s);
+    s.execute("layer.setProps", json!({"layer": g, "visible": false})).unwrap();
+    s.execute("layer.select", json!({"layer": id})).unwrap();
+    let click = |target: &str| json!({"points": [[10, 10]], "size": 9, "target": target});
+    let mut alt_dodge = click("pixels");
+    alt_dodge["altSwap"] = json!(true);
+    for (cmd, params) in [("paint.dodge", click("pixels")), ("paint.burn", click("mask")), ("paint.burn", alt_dodge)] {
+        let e = s.execute(cmd, params.clone()).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{cmd} {params}: {e}");
+    }
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("paint.burn", click("pixels")).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    assert!(s.execute("paint.burn", click("pixels")).unwrap_err().to_string().contains(HIDDEN), "its own eye off");
+    for layer in [id, g] {
+        s.execute("layer.setProps", json!({"layer": layer, "visible": true})).unwrap();
+    }
+    let after = pixel(&mut s);
+    assert!(after[0].as_f64() < before[0].as_f64(), "darker once shown: {before} -> {after}");
 }
 
 #[test]
