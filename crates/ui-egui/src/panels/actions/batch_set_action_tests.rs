@@ -371,3 +371,6 @@ fn record_again_stores_the_batch_action_by_name_and_set() {
 
 #[path = "batch_step_memory_tests.rs"]
 mod batch_step_memory_tests;
+
+#[path = "shape_blur_step_memory_tests.rs"]
+mod shape_blur_step_memory_tests;
