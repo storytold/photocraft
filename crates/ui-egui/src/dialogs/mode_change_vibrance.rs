@@ -1,5 +1,7 @@
 //! Image › Mode confirmation for conversions that cannot keep a Vibrance layer.
 
+use std::cell::Cell;
+
 use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::DocId;
@@ -12,7 +14,8 @@ use crate::PhotocraftApp;
 
 struct ModeChange {
     document: DocId,
-    revision: u64,
+    /// Moved on by [`control_answer`] when it applies a held Type box.
+    revision: Cell<u64>,
     command: String,
 }
 
@@ -27,7 +30,7 @@ pub(crate) fn ask(app: &mut PhotocraftApp, command: &str) -> Option<Result<Dialo
         .button(PromptChoice::Proceed, tl!("OK"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .button(PromptChoice::Alternate, tl!("Flatten"))
-        .tag(ModeChange { document: state.doc.id, revision: state.revision, command: command.into() });
+        .tag(ModeChange { document: state.doc.id, revision: Cell::new(state.revision), command: command.into() });
     Some(alerts::open_prompt(app, prompt).map_err(|_| tl!("Close the current confirmation before changing modes.").into()))
 }
 
@@ -38,14 +41,15 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         PromptChoice::Alternate => json!({"flatten": true}),
         _ => return true,
     };
-    if let Err(error) = unchanged(app, change.document, change.revision) {
+    let revision = change.revision.get();
+    if let Err(error) = unchanged(app, change.document, revision) {
         alerts::report_error(app, error);
         return true;
     }
     // Grayscale then asks whether to discard the colour, as without a Vibrance layer (#23482).
     if change.command == grayscale_mode_prompt::COMMAND {
         let flatten = answer.choice == PromptChoice::Alternate;
-        grayscale_mode_prompt::after_vibrance(app, change.document, change.revision, flatten);
+        grayscale_mode_prompt::after_vibrance(app, change.document, revision, flatten);
         return true;
     }
 
@@ -98,7 +102,7 @@ pub(crate) fn control_answer(app: &mut PhotocraftApp, id: DialogId, fields: &Val
         let change = alerts::prompt_tag::<ModeChange>(app)?;
         Accepted {
             document: change.document,
-            revision: change.revision,
+            revision: change.revision.get(),
             command: change.command.clone(),
             params: if choice == PromptChoice::Alternate { json!({"flatten": true}) } else { json!({}) },
             asks_next: change.command == grayscale_mode_prompt::COMMAND && !alerts::dismissed(app, grayscale_mode_prompt::PREF),
@@ -113,11 +117,24 @@ pub(crate) fn control_answer(app: &mut PhotocraftApp, id: DialogId, fields: &Val
     if accepted.asks_next {
         return Some(Ok(None));
     }
+    // A held Type box applies its box before the conversion. The question then stands for the document with that box,
+    // so a conversion that fails can still be answered again.
+    crate::type_box_preview::end_drag(app);
+    follow(app);
     let result = convert(app, &accepted.command, accepted.params);
     if let (Ok(_), Some(pref)) = (&result, accepted.remember) {
         alerts::remember_skip(app, pref);
     }
     Some(result.map(Some))
+}
+
+/// Moves the open question on to the active document as it is now.
+fn follow(app: &PhotocraftApp) {
+    let Some(revision) = app.session.active().map(|state| state.revision) else { return };
+    match alerts::prompt_tag::<ModeChange>(app) {
+        Some(change) => change.revision.set(revision),
+        None => grayscale_mode_prompt::follow(app, revision),
+    }
 }
 
 /// The Image › Mode question open now, for the reply to the answer that led to it.
@@ -235,6 +252,34 @@ mod tests {
         let reply = control(app, "ui.menu.invoke", json!({"id": command}));
         assert!(reply["result"]["dialog"].is_string(), "{command} asks: {reply}");
         reply["result"]["dialog"].clone()
+    }
+
+    #[test]
+    fn a_failed_control_answer_can_be_repeated_after_a_held_type_box_applied() {
+        let mut session = Session::new();
+        session.add_document(document("Held box").0, None);
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
+        app.background_jobs = true;
+
+        for command in ["image.mode.cmyk", "image.mode.grayscale"] {
+            let created = app.run("type.create", json!({"text": "Box", "x": 1, "y": 1, "box": [0, 0, 6, 4]})).unwrap();
+            let layer = photocraft_doc::LayerId(created["layer"].as_u64().unwrap());
+            crate::type_box_preview::begin(&mut app, layer, "resize".into());
+            assert!(crate::type_box_preview::want(&mut app, layer, [0.0, 0.0, 9.0, 6.0]));
+            let mut question = ask_over_control(&mut app, command);
+            if command == "image.mode.grayscale" {
+                question = control(&mut app, "ui.dialog.confirm", json!({"dialog": question}))["result"]["dialog"].clone();
+            }
+            let revision = app.session.active().unwrap().revision;
+            app.services.automation_authorize =
+                Some(|command, _| if command.starts_with("image.mode.") { Err(EngineError::Other("refused".into())) } else { Ok(()) });
+            assert_eq!(control(&mut app, "ui.dialog.confirm", json!({"dialog": question}))["ok"], false, "{command}");
+            assert_ne!(app.session.active().unwrap().revision, revision, "{command}: the held box applied");
+            app.services.automation_authorize = None;
+            let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": question}));
+            assert_eq!(reply["ok"], true, "{command}: {reply}");
+            app.run("edit.undo", json!({})).unwrap();
+        }
     }
 
     #[test]

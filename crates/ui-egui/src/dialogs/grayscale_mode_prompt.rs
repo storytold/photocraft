@@ -7,6 +7,8 @@
 //! the flatten question's place and the colour question follows it. The menu and the Properties panel's Mode dropdown
 //! ask; `image.mode.grayscale` run with params (scripts, actions, agents, the control channel) never does.
 
+use std::cell::Cell;
+
 use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::{ColorMode, DocId, Document};
@@ -28,7 +30,7 @@ const DISCARD_QUESTION: &str = "Discard the color information?";
 /// The question open and the document it was asked for.
 struct GrayscaleAsk {
     document: DocId,
-    revision: u64,
+    revision: Cell<u64>,
     step: Step,
 }
 
@@ -64,7 +66,7 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
             .button(PromptChoice::Proceed, tl!("Flatten"))
             .button(PromptChoice::Cancel, tl!("Cancel"))
             .button(PromptChoice::Alternate, tl!("Don't Flatten"))
-            .tag(GrayscaleAsk { document, revision, step: Step::Flatten });
+            .tag(GrayscaleAsk { document, revision: Cell::new(revision), step: Step::Flatten });
         return Some(open(app, prompt));
     }
     ask_discard(app, document, revision, false)
@@ -83,7 +85,7 @@ fn ask_discard(app: &mut PhotocraftApp, document: DocId, revision: u64, flatten:
     };
     let prompt = prompt.title(tl!("PhotoCraft")).button(PromptChoice::Cancel, tl!("Cancel")).dont_show_again().tag(GrayscaleAsk {
         document,
-        revision,
+        revision: Cell::new(revision),
         step: Step::Discard { flatten },
     });
     Some(open(app, prompt))
@@ -108,8 +110,15 @@ pub(super) fn accepted(app: &PhotocraftApp, id: DialogId, choice: PromptChoice, 
         Step::Flatten => (choice == PromptChoice::Proceed, !alerts::dismissed(app, PREF), None),
         Step::Discard { flatten } => (flatten, false, skip.then_some(PREF)),
     };
-    let (document, revision) = (ask.document, ask.revision);
+    let (document, revision) = (ask.document, ask.revision.get());
     Some(mode_change_vibrance::Accepted { document, revision, command: COMMAND.into(), params: json!({"flatten": flatten}), asks_next, remember })
+}
+
+/// Moves the open question on to `revision` of its document.
+pub(super) fn follow(app: &PhotocraftApp, revision: u64) {
+    if let Some(ask) = alerts::prompt_tag::<GrayscaleAsk>(app) {
+        ask.revision.set(revision);
+    }
 }
 
 /// The open question's id.
@@ -142,12 +151,13 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         }
         _ => return true,
     };
-    if let Err(error) = mode_change_vibrance::unchanged(app, ask.document, ask.revision) {
+    let revision = ask.revision.get();
+    if let Err(error) = mode_change_vibrance::unchanged(app, ask.document, revision) {
         alerts::report_error(app, error);
         return true;
     }
     if let Step::Flatten = ask.step
-        && let Some(opened) = ask_discard(app, ask.document, ask.revision, flatten)
+        && let Some(opened) = ask_discard(app, ask.document, revision, flatten)
     {
         if let Err(error) = opened {
             alerts::report_error(app, error);

@@ -238,6 +238,8 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&st
         crate::channel_cmds::admit_mode(doc, mode)?;
         if let Some(command) = flatten {
             crate::file_cmds::check_flattenable(doc, command)?;
+            // As before any flatten: a placed layer with no stored pixels is rendered, not left out.
+            crate::color_cmds::prepare_profile_smart_layers(doc, false)?;
         }
         let (inks, others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
         let canvas = doc.bounds();
