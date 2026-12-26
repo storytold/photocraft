@@ -935,7 +935,8 @@ by ID or label, and `onto` is accepted for `anchor`.
   target group. `zone` is `tab` (default), `center`, `left`, `right`, `top`, `bottom`, `above`
   or `below`; `before` reorders tabs by panel ID; `group: true` moves the panel's whole group.
   `placement: {"Edge":"Start"}` or `"End"` puts a panel in a dock column at that side of the documents. While a split
-  saved by an earlier version stands beside the documents, the same placement makes another split there, not a column.
+  stands between that edge and the dock beside it, the same placement makes another split there, not a column. A split
+  stands there when an earlier version saved one, and after `zone: "left"` or `"right"` with the documents as `anchor`.
 - `window.panel.float {panel, x?, y?, width?, height?, group?, column?}` detaches a panel (at
   400, 140 and 300x400 by default) or its group.
 - `window.panel.dock {panel, anchor?, zone?, before?, group?, side?}` returns a floating panel to
