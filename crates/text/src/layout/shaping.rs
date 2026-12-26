@@ -636,11 +636,12 @@ impl<'a> Para<'a> {
         &self.env.styles[self.si0]
     }
 
-    /// The style of line `index` of `nlines` when it has no letters: only the first line or, after
-    /// a line break at the paragraph's end, the last one.
-    pub(super) fn empty_line_style(&self, index: usize, nlines: usize) -> &'a CharStyle {
-        let last = self.env.styles.get(self.si_end.saturating_sub(1)).filter(|_| self.env.top_to_top && index > 0 && index + 1 == nlines);
-        last.unwrap_or(self.first_style())
+    /// The metrics of `line`, line `index` of `nlines`.
+    pub(super) fn metrics(&self, line: &parley::Line<'_, RunBrush>, index: usize, nlines: usize) -> LineMetrics {
+        let (env, first) = (self.env, self.first_style());
+        // A last line without letters follows a line break and has that break's style.
+        let own = env.styles.get(self.si_end.saturating_sub(1)).filter(|_| index > 0 && index + 1 == nlines).unwrap_or(first);
+        super::area::line_metrics(line, env.styles, &self.ps, env.k, (first, own), env)
     }
 
     /// Where the layer's text starts in the paragraph text: after the direction mark and the
@@ -783,7 +784,7 @@ impl<'a> Para<'a> {
     pub(super) fn line_step(&self, m: LineMetrics, flow: &Flow) -> f32 {
         match self.ps.leading_reference {
             LeadingReference::BottomToBottom => m.leading,
-            LeadingReference::TopToTop => flow.prev_metrics.leading - flow.prev_metrics.top + m.top,
+            LeadingReference::TopToTop => flow.prev_metrics.below - flow.prev_metrics.top + m.top,
         }
     }
 
@@ -864,7 +865,7 @@ impl<'a> Para<'a> {
         // largest leading, measured on the unwrapped paragraph), so no wrapped line comes
         // out taller than the row it was planned in and no second plan is needed.
         layout.break_all_lines(None);
-        let m = area_metrics(layout, env.styles, &self.ps, env.k, self.first_style(), env);
+        let m = area_metrics(layout, self);
         let from = self.area_origin(m, flow);
         let first_px = self.first_style().size_pt * env.k;
         break_area(layout, a, from, m, (self.indent_start, self.indent_end), first_px, self.break_scale, AreaPasses { budget: &self.area_budget, tight })

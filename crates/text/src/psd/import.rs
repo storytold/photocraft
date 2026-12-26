@@ -26,7 +26,8 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// with `/0` the text (`\r` breaks, trailing `\r`), `/6 /0` its style runs, each
 /// `<< /0 << /0 << … /6 <<style>> >> >> /1 utf16-length >>`, and `/9 /0` its glyph alternates,
 /// each `<< /0 <<alternate>> /1 utf16-length >>`; style key `/11` is the auto-kern mode of the
-/// pair after each character: 0 manual, 1 metrics, 2 optical.
+/// pair after each character: 0 manual, 1 metrics, 2 optical. `/5 /0` holds the paragraph runs the
+/// same way; a paragraph's leading type (`/5 /8` of its settings) counts over EngineData's.
 pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     let Some(index) = parse_tysh(tysh).and_then(|t| match t.text.get("TextIndex") {
         Some(D::Integer(i)) => usize::try_from(*i).ok(),
@@ -34,6 +35,13 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     }) else {
         return;
     };
+    let holds = |layer: &TextLayer, text: &str| text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") == layer.text;
+    if let Some(model) = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.get("0"))
+        && let Some(text) = model.get("0").and_then(E::as_str)
+        && holds(layer, text)
+    {
+        apply_leading_types(layer, &super::edit::txt2_leading_types(model, text));
+    }
     // The numbered object, else the older Photoshop's at `/DocumentObjects /TextObjects` (named
     // keys: run lengths under `Length`, the style under `RunData /StyleSheet /Features`, the
     // auto-kern mode under `AutoKern`).
@@ -51,11 +59,8 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
             (text, runs, None, false)
         }
     };
-    if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") != layer.text {
+    if !holds(layer, text) {
         return;
-    }
-    if is_numbered && let Some(model) = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.get("0")) {
-        apply_leading_types(layer, &super::edit::txt2_leading_types(model, text));
     }
     let (len_key, style_path, kern_key): (&str, &[&str], &str) =
         if is_numbered { ("1", &["0", "0", "6"], "11") } else { ("Length", &["RunData", "StyleSheet", "Features"], "AutoKern") };
@@ -93,9 +98,6 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
 /// Gives each paragraph of `layer` the leading type `types` has for it. Measured (#31473): where
 /// `Txt2` and EngineData differ, the reference application goes by `Txt2`.
 fn apply_leading_types(layer: &mut TextLayer, types: &[Option<i64>]) {
-    if layer.text.is_empty() {
-        return;
-    }
     let old = layer.paragraph_runs();
     let (mut run, mut run_end, mut at, mut changed) = (0, old.first().map_or(0, |r| r.len), 0usize, false);
     let mut out = Vec::new();

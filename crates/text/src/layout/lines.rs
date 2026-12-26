@@ -7,7 +7,7 @@ use parley::{PositionedLayoutItem, Run};
 use photocraft_doc::text::{CharStyle, Kerning, LeadingReference, TextAlign};
 use skrifa::instance::NormalizedCoord;
 
-use super::area::{LineMetrics, line_metrics};
+use super::area::LineMetrics;
 use super::shaping::Para;
 use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
 use super::vertical::{VGlyph, VMetrics};
@@ -866,7 +866,7 @@ impl Para<'_> {
     /// Where line `index` of `nlines` goes, advancing `flow` past it; `None` if a box clips it.
     pub(super) fn frame_line(&self, line: &Line<'_>, index: usize, nlines: usize, rtl: bool, slot: Option<Slot>, flow: &mut Flow) -> Option<LineFrame> {
         let env = self.env;
-        let m = line_metrics(line, env.styles, &self.ps, env.k, self.empty_line_style(index, nlines), env);
+        let m = self.metrics(line, index, nlines);
         let LineMetrics { ascent, descent, .. } = m;
         let (box_x, box_y, box_w, box_h) = env.box_rect;
         let baseline = match (slot, flow.prev_baseline) {
