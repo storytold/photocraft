@@ -88,7 +88,7 @@ fn a_locked_or_hidden_name_menu_drops_only_the_inapplicable_actions() {
     assert_eq!(entry(&rows, MERGE_VISIBLE), None, "Merge Visible does not apply to the hidden row");
     assert_eq!(entry(&rows, FLATTEN), Some(true), "Flatten Image applies to the document");
     let main_menu = crate::menus::menu_rows(&app);
-    assert!(main_menu.iter().any(|row| row.command.id == MERGE_VISIBLE && row.enabled), "the main menu still offers Merge Visible");
+    assert!(main_menu.iter().any(|row| row.command.id == MERGE_VISIBLE && !row.enabled), "the main menu greys Merge Visible (#30581)");
     assert_clean(&rows);
 }
 

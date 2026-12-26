@@ -287,6 +287,11 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
         return true;
     }
+    // Merge Visible is greyed while the one selected layer is hidden (#30581). Several hidden layers and a visible layer
+    // in a hidden group aren't measured and keep it.
+    if id == "layer.mergeVisible" && matches!(selected, [one] if doc.layer(*one).is_some_and(|l| !l.visible)) {
+        return true;
+    }
     let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else { return disabled_for(doc, active, id) };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
     let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || l.mask.is_none());
@@ -614,7 +619,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return true;
     }
     // Only these commands depend on the selection; skip walking the layers for the rest.
-    if selection_targets(id).is_some() || id == "layer.new.groupFromLayers" {
+    if selection_targets(id).is_some() || matches!(id, "layer.new.groupFromLayers" | "layer.mergeVisible") {
         return disabled_for_selection(&st.doc, st.selected_layers(), active, id);
     }
     disabled_for(&st.doc, active, id)
@@ -961,6 +966,10 @@ mod select_menu_multichannel_tests;
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
 mod locked_layer_filter_enable_tests;
+
+#[cfg(test)]
+#[path = "merge_visible_hidden_tests.rs"]
+mod merge_visible_hidden_tests;
 
 #[cfg(test)]
 #[path = "fill_several_layers_greyed_tests.rs"]
