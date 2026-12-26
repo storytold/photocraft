@@ -1,6 +1,6 @@
-//! #31188: the Name of New Channel, Channel Options and New Spot Channel takes at most 255 characters. A longer
-//! paste keeps the first 255 and a character typed at the limit is ignored. `channel.new` / `channel.options` from
-//! automation are not limited by the dialog.
+//! #31188: the Name of New Channel and Channel Options takes at most 255 characters. A longer paste keeps the
+//! first 255 and a character typed at the limit is ignored. New Spot Channel is not limited, and neither are
+//! `channel.new` / `channel.options` from automation.
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -89,6 +89,7 @@ fn ok_in_channel_options_keeps_a_name_longer_than_the_limit() {
     assert_eq!(name(&h), long, "the dialog shows the whole name");
     h.get_by_label("OK").click();
     h.run_steps(3);
+    assert!(h.state().framework.dialogs.is_empty(), "OK closes the dialog");
     let channels = &h.state().session.active().unwrap().doc.channels;
     assert_eq!(channels.first().map(|c| c.name.clone()), Some(long), "OK without touching the name keeps it");
     assert_eq!(channels.len(), 1);
