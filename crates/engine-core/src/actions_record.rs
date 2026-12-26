@@ -148,6 +148,14 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         object.remove("target");
     }
+    // "Resize" only names the History step of Properties' W and H (#31694). It changes nothing the transform does, and
+    // an engine from before it refuses the name, which would stop the Action at that step; a replay gets the default name.
+    if id == "edit.transform"
+        && params.get("stepName").is_some_and(|name| name.as_str() == Some(crate::transform_cmds::RESIZE))
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("stepName");
+    }
     let Some(doc) = before.doc.as_deref() else { return params };
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()

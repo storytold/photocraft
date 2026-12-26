@@ -374,3 +374,16 @@ fn workspace_filters_on_pixels_record_no_target() {
     let other = json!({"target": "pixels"});
     assert_eq!(super::portable(&s, "edit.fill", other.clone(), &before), other, "other commands keep theirs");
 }
+
+/// The "Resize" name of Properties' W and H is a History label only: a recorded step leaves it out, so an engine that
+/// does not know the name still plays the step. The other names stay.
+#[test]
+fn a_recorded_transform_leaves_out_the_resize_step_name() {
+    let s = session();
+    let before = super::Before::capture(&s);
+    let step = |name: &str| json!({"layer": 3, "scaleX": 150.0, "stepName": name});
+    assert_eq!(super::portable(&s, "edit.transform", step("Resize"), &before), json!({"layer": 3, "scaleX": 150.0}));
+    assert_eq!(super::portable(&s, "edit.transform", step("Rotate"), &before), step("Rotate"));
+    let other = step("Resize");
+    assert_eq!(super::portable(&s, "edit.fill", other.clone(), &before), other, "other commands keep theirs");
+}
