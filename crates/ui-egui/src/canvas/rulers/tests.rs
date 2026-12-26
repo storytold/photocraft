@@ -369,7 +369,14 @@ fn a_guide_placed_by_a_double_press_snaps_to_the_selection_under_a_box_marquee()
     v.clear_pending();
     h.run_steps(2);
     // The top ruler's strip lies just above the view, and a double press there puts a horizontal guide at the
-    // document row under the pointer: three rows below the selection's top edge.
+    // document row under the pointer. The view is moved so that this is three rows below the selection's top edge, at
+    // whatever height the tab bar leaves the canvas.
+    let at = ruler_at(&h, true, 300.0, 0.0);
+    let row = testing::view(h.state()).expect("the canvas showed").to_doc(at).y;
+    let v = &mut h.state_mut().ui.views[0];
+    v.center[1] += (103.0 - row) as f32;
+    v.clear_pending();
+    h.run_steps(2);
     let at = ruler_at(&h, true, 300.0, 0.0);
     let row = testing::view(h.state()).expect("the canvas showed").to_doc(at).y;
     assert!((row - 103.0).abs() < 1.0, "the strip is level with row {row}");
