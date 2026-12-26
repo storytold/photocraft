@@ -697,8 +697,10 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let name = tl!("Untitled").to_string();
     let fields = DialogFields::from_pairs([("name", FieldValue::Text(name)), ("ratio", FieldValue::Number(1.0))]);
+    // No factor holds OK back: one past the range is its nearest end, and text that is no number is the lowest.
     let factor = ParamKind::number(Some(0.1), Some(10.0), 1.0, 0.1, 3);
-    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), Param::new("ratio", tl!("Factor:"), factor)];
+    let factor = Param::new("ratio", tl!("Factor:"), factor).refuse_letters().clamp_quietly().unreadable_as(0.1);
+    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), factor];
     let build = form_builder(CUSTOM_PAR, "Save Pixel Aspect Ratio", params);
     // Unsaved, so every open starts from the defaults, with the name selected to be typed over.
     let id = crate::dialogs::params::open_param_unsaved(app, CUSTOM_PAR, fields, Value::Null, move |fields| build(fields).opens_on_field(true));
@@ -860,7 +862,11 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let c = if let Some(n) = p.get("select").and_then(Value::as_str) {
         s.custom_pars.iter().find(|c| c.name == n).cloned().ok_or_else(|| format!("no custom pixel aspect ratio \"{n}\""))?
     } else {
-        let c = parse_custom_par(p)?;
+        let mut c = parse_custom_par(p)?;
+        // Three decimals are kept. Only here: a list saved with more loads as it was, so a view that uses one still matches.
+        if let Some(ratio) = p.get("ratio").and_then(Value::as_f64) {
+            c.ratio = ((ratio * 1000.0).round() / 1000.0) as f32;
+        }
         match s.custom_pars.iter_mut().find(|x| x.name == c.name) {
             Some(x) => *x = c.clone(),
             None => s.custom_pars.push(c.clone()),
