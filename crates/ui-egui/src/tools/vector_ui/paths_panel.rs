@@ -376,7 +376,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     run(app, "layer.vectorMask.fromPath", base);
                 }
                 PathsFooterButton::New => {
-                    run(app, "path.set", json!({"name": free_path_name(&doc), "path": {"subpaths": []}}));
+                    let params = json!({"name": free_path_name(&doc), "path": {"subpaths": []}, "historyName": "New Path"});
+                    if run(app, "path.set", params).is_some() {
+                        // A fresh name appends a saved row after the existing ones.
+                        apply(app, PathsEvent::Select(Some(PathRef::Saved(doc.paths.len()))));
+                    }
                 }
                 PathsFooterButton::Delete => {
                     let targets = if rows.is_empty() { vec![selected] } else { rows };
