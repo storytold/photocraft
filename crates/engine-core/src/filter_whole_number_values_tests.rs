@@ -60,15 +60,17 @@ fn a_fraction_runs_as_the_number_next_to_it() {
 #[test]
 fn a_filter_layer_holds_the_whole_number() {
     let mut s = session();
-    let angle = |s: &Session| {
+    let held = |s: &Session, key: &str| {
         let st = s.active().unwrap();
         let LayerContent::Filter(filter) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a filter layer") };
-        filter.params["angle"].as_f64()
+        filter.params[key].as_f64()
     };
-    s.execute("layer.newFilterLayer.distort.twirl", json!({"angle": 12.5})).unwrap();
-    assert_eq!(angle(&s), Some(13.0));
-    s.execute("layer.setFilterLayer", json!({"params": {"angle": -20.4}})).unwrap();
-    assert_eq!(angle(&s), Some(-20.0));
+    s.execute("layer.newFilterLayer.sharpen.unsharpMask", json!({"amount": 120.6, "radius": 1.6, "threshold": 3.4})).unwrap();
+    assert_eq!(["amount", "radius", "threshold"].map(|key| held(&s, key)), [Some(121.0), Some(1.6), Some(3.0)]);
+    s.execute("layer.setFilterLayer", json!({"params": {"amount": 80.2, "radius": 1.6, "threshold": 0}})).unwrap();
+    assert_eq!(held(&s, "amount"), Some(80.0));
+    s.execute("layer.newFilterLayer.noise.median", json!({"radius": 2.6})).unwrap();
+    assert_eq!(held(&s, "radius"), Some(2.0));
 }
 
 #[test]
