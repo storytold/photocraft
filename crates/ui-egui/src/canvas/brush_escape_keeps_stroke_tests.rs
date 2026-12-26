@@ -288,7 +288,11 @@ fn escape_keeps_the_clone_stamp_stroke_like_a_release_there() {
         move_to(&mut app, [90.0, 90.0], NONE);
         app
     };
-    let pixels = |app: &PhotocraftApp| (0..150).flat_map(|y| row(app, y)).collect::<Vec<_>>();
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface();
+        (0..150).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| surface.map_or([0.0; 4], |s| s.rgba(x, y))).collect::<Vec<_>>()
+    };
     let mut released = cloning();
     release(&mut released, [90.0, 90.0], NONE);
 
