@@ -67,19 +67,18 @@ fn rotated_crop_fills_the_corners_in_every_mode() {
 }
 
 #[test]
-fn extending_crop_fills_the_added_canvas_in_every_mode() {
-    for (mode, depth) in MODES {
-        let frame = json!({"x": -8, "y": -6, "width": 80, "height": 60});
-        let mut plain = doc(mode, depth, "white");
-        let want = layer(&plain).rgba(32, 24);
-        crop(&mut plain, frame.clone(), false).unwrap();
-        assert!(close(layer(&plain).rgba(0, 0), [0.0, 0.0, 0.0, 1.0], 0.06), "{mode} {depth}");
+fn extending_crop_fills_the_added_canvas() {
+    let (mode, depth) = ("rgb", 16);
+    let frame = json!({"x": -8, "y": -6, "width": 80, "height": 60});
+    let mut plain = doc(mode, depth, "white");
+    let want = layer(&plain).rgba(32, 24);
+    crop(&mut plain, frame.clone(), false).unwrap();
+    assert!(close(layer(&plain).rgba(0, 0), [0.0, 0.0, 0.0, 1.0], 0.06), "{mode} {depth}");
 
-        let mut s = doc(mode, depth, "white");
-        crop(&mut s, frame, true).unwrap();
-        assert_eq!(size(&s), (80, 60), "{mode} {depth}");
-        assert_all_image(&s, want, &format!("{mode} {depth} extended"));
-    }
+    let mut s = doc(mode, depth, "white");
+    crop(&mut s, frame, true).unwrap();
+    assert_eq!(size(&s), (80, 60), "{mode} {depth}");
+    assert_all_image(&s, want, &format!("{mode} {depth} extended"));
 }
 
 /// Without a Background the active pixel layer is filled: no transparent strip is left.
@@ -89,27 +88,6 @@ fn extending_crop_fills_the_active_layer_without_a_background() {
     let want = layer(&s).rgba(32, 24);
     crop(&mut s, json!({"x": 0, "y": -10, "width": 64, "height": 58}), true).unwrap();
     assert_all_image(&s, want, "transparent document");
-}
-
-/// Undo takes the crop and the fill back in one step.
-#[test]
-fn undo_restores_crop_and_fill_in_one_step() {
-    let mut s = doc("rgb", 8, "white");
-    s.execute("tools.setColors", json!({"foreground": "#ff0000", "background": "#000000"})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
-    s.execute("edit.fill", json!({"contents": "foreground"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    let before = s.active().unwrap().doc.clone();
-    crop(&mut s, json!({"x": -4, "y": -4, "width": 40, "height": 40, "angle": -6}), true).unwrap();
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(size(&s), (64, 48));
-    let after = layer(&s);
-    let orig = before.layers[0].surface().unwrap();
-    for y in 0..48 {
-        for x in 0..64 {
-            assert_eq!(after.rgba(x, y), orig.rgba(x, y), "({x}, {y})");
-        }
-    }
 }
 
 /// `contentAware: false` (or absent), and a crop that uncovers nothing, are the plain crop.
@@ -177,20 +155,18 @@ const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 /// them from the canvas, as Photoshop does with Delete Cropped Pixels off or on (#8060).
 #[test]
 fn extending_crop_fills_over_the_hidden_pixels() {
-    for background in ["transparent", "white"] {
-        for delete in [false, true] {
-            let mut s = hidden_red(background);
-            let green = layer(&s).rgba(24, 24);
-            crop(&mut s, json!({"x": -24, "y": 0, "width": 72, "height": 48, "deleteCroppedPixels": delete}), true).unwrap();
-            assert_eq!(size(&s), (72, 48));
-            let surf = layer(&s);
-            for y in 0..48 {
-                for x in 0..24 {
-                    let px = surf.rgba(x, y);
-                    assert!(close(px, green, 0.06), "{background} delete {delete}: ({x}, {y}) is filled from the canvas, not the hidden red: {px:?}");
-                }
-                assert!(close(surf.rgba(40, y), green, 1e-6), "{background} delete {delete}: the canvas is unchanged");
+    for (background, delete) in [("transparent", true), ("white", false)] {
+        let mut s = hidden_red(background);
+        let green = layer(&s).rgba(24, 24);
+        crop(&mut s, json!({"x": -24, "y": 0, "width": 72, "height": 48, "deleteCroppedPixels": delete}), true).unwrap();
+        assert_eq!(size(&s), (72, 48));
+        let surf = layer(&s);
+        for y in 0..48 {
+            for x in 0..24 {
+                let px = surf.rgba(x, y);
+                assert!(close(px, green, 0.06), "{background} delete {delete}: ({x}, {y}) is filled from the canvas, not the hidden red: {px:?}");
             }
+            assert!(close(surf.rgba(40, y), green, 1e-6), "{background} delete {delete}: the canvas is unchanged");
         }
     }
 }

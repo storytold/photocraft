@@ -7,7 +7,7 @@ use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_
 use super::{
     BlendMode, BrushSettings, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface,
     Value, apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke,
-    restore_coverage, run_stroke, run_stroke_then, string,
+    restore_coverage, run_stroke_job, run_stroke_then, string,
 };
 use photocraft_doc::ColorIndices;
 
@@ -122,16 +122,29 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
         // A pattern stroke maps nothing: the tile repeats across the whole canvas.
         HealedSource::Pattern(..) => (0, 0),
     };
-    let dmg = run_stroke(s, "Healing Brush", id, p, |pre, surf, sel, lock| {
+    // Only a sampled stroke pairs a destination with a source; a pattern stroke leaves the
+    // Clone Source slot alone (#12104).
+    let sampled = match &healed_from {
+        HealedSource::Sampled(map) => Some(*map),
+        HealedSource::Pattern(..) => None,
+    };
+    let (params, result_stroke) = (p.clone(), stroke.clone());
+    let finish = move |s: &mut Session, dmg: Rect| {
+        if let Some(map) = &sampled {
+            crate::presets::clone_source::remember_mapping(s, &params, map);
+        }
+        clone_result(dmg, off, aligned, &params, &result_stroke)
+    };
+    let wrap = flag(p, "wrap", false);
+    let work = move |pre: &Document, surf: &mut Surface, sel: Option<&Surface>, lock: bool| {
         // Pattern Preview: source and destination repeat across the canvas edges, so a stroke over
         // a seam heals as one patch and goes on wherever it repeats.
-        let wrap = flag(p, "wrap", false);
         let (bounds, cov) = coverage(CMD, &stroke)?;
         let (g, cov) = pad_coverage(bounds, &cov, 2);
         let fmt = source.sample_format(surf);
         // The stroke's source texture: the pattern tile laid at its placement, or the sampled
         // clone read. Both arrive in the sampling format, with a coverage channel for pixels.
-        let src = match &healed_from {
+        let mut src = match &healed_from {
             HealedSource::Pattern(tile, phase) => paint_region(tile, &pattern_placement(*phase), &fmt, g),
             HealedSource::Sampled(map) => clone_sample(pre, id, surf, which, &source, g, map, wrap, CMD)?,
         };
@@ -149,10 +162,21 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
             // source, so healing onto an empty layer matches that composite.
             let dst = if wrap { periodic::sample(pre, id, surf, which, g, CMD)? } else { super::sample(pre, id, surf, which, g) };
             let dst = if fmt.alpha && !surf.format().alpha { super::clone_sampling::opaque_alpha(dst, surf.format()) } else { dst };
-            let mask: Vec<bool> = cov.iter().zip(src.data.chunks_exact(fmt.channels())).map(|(c, pixel)| *c > 0.0 && has_source(pixel)).collect();
+            let has_src: Vec<bool> = src.data.chunks_exact(fmt.channels()).map(has_source).collect();
+            // Pixels without a sampled source bound the solve. They take the destination's colour, so
+            // the source passes unshifted there as in the reference, not pulled bright by a 0 (#33232).
+            // Transparent parts of a pattern are not measured and stay as they were.
+            if let (HealedSource::Sampled(_), Some(a)) = (&healed_from, alpha) {
+                for ((pixel, ground), has) in src.data.chunks_exact_mut(fmt.channels()).zip(dst.data.chunks_exact(fmt.channels())).zip(&has_src) {
+                    if !has {
+                        pixel[..a].copy_from_slice(&ground[..a]);
+                    }
+                }
+            }
+            let mask: Vec<bool> = cov.iter().zip(&has_src).map(|(c, has)| *c > 0.0 && *has).collect();
             let mut healed = heal_region(&fmt, &src, &dst, &mask);
-            for (pixel, sample) in healed.data.chunks_exact_mut(fmt.channels()).zip(src.data.chunks_exact(fmt.channels())) {
-                if !has_source(sample) {
+            for (pixel, has) in healed.data.chunks_exact_mut(fmt.channels()).zip(&has_src) {
+                if !has {
                     pixel.fill(0.0);
                 }
             }
@@ -165,13 +189,8 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
         Ok(apply_clone_coverage(surf, g, &cov, stroke.brush.opacity, sel, lock, &healed, mode))
-    })?;
-    // Only a sampled stroke pairs a destination with a source; a pattern stroke leaves the
-    // Clone Source slot alone (#12104).
-    if let HealedSource::Sampled(map) = &healed_from {
-        crate::presets::clone_source::remember_mapping(s, p, map);
-    }
-    Ok(clone_result(dmg, off, aligned, p, &stroke))
+    };
+    run_stroke_job(s, "Healing Brush", id, p, work, finish)
 }
 
 /// The regular History Brush cannot find the masked layer in its selected history state.
@@ -561,16 +580,30 @@ pub(super) fn history_brush_scatters(mode: BlendMode, p: &Value, doc_mode: photo
     mode == BlendMode::Dissolve && super::targets_pixels(p) && matches!(doc_mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
 }
 
+/// Whether a History Brush stroke with params `p` (not Erase to History) paints a mask whose locked
+/// alert was measured (#28462), outside Indexed and Bitmap documents.
+fn history_brush_mask_target(st: &crate::DocState, layer: &photocraft_doc::Layer, p: &Value) -> bool {
+    use crate::channel_cmds::{Target, target_of};
+    target_of(p) == Target::Mask
+        && !flag(p, "eraseToHistory", false)
+        && !matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+        && photocraft_engine_core::hidden_target::history_brush_mask_measured(layer)
+}
+
 /// The History Brush's group and locks on a layer's pixels, with the reference application's alert
-/// texts (#12850). A mask or channel target keeps the shared refusals (not measured).
+/// texts (#12850), and Lock All on a pixel layer's mask (#28462); the other locks let the mask be
+/// painted. A channel target and the other masks keep the shared refusals (not measured).
 fn refuse_history_brush_layer(s: &Session, id: Option<LayerId>, p: &Value) -> Result<()> {
-    // Erase to History, a mask or channel target and Indexed or Bitmap documents keep the shared
+    // Erase to History, a channel target and Indexed or Bitmap documents keep the shared
     // refusals; the measured texts are the History Brush's alone (#12850).
     let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
+    let Some(layer) = st.doc.layer(id) else { return Ok(()) };
+    if history_brush_mask_target(st, layer, p) {
+        return if st.doc.effective_locks(id).all { Err(EngineError::Other(HISTORY_BRUSH_LOCKED.into())) } else { Ok(()) };
+    }
     if !history_brush_measured(st, "paint.historyBrush", p) {
         return Ok(());
     }
-    let Some(layer) = st.doc.layer(id) else { return Ok(()) };
     if layer.is_group() {
         return Err(EngineError::Other(HISTORY_BRUSH_GROUP.into()));
     }
@@ -602,24 +635,31 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let behind = !erase && history_behind(p);
     // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
     // aliased disc regardless of hardness, opacity < 50 % changes nothing while still recording
-    // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
-    // A drag of low-flow dabs was not measured and keeps today's blended restore.
+    // "History Brush", >= 50 % copies full source pixels. Flow is ignored, on a click as on a
+    // drag (#27100).
     let doc_mode = s.active().map(|st| st.doc.mode);
-    let threshold = threshold_eligible(s, p, mode) && (stroke.points.len() == 1 || stroke.brush.flow >= 1.0);
+    let threshold = threshold_eligible(s, p, mode);
     // The live preview of a Threshold stroke paints through `restore_threshold` too (#20096), but
     // the stroke renders itself here rather than taking the previewed pixels.
     let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
     let from_live = live.is_some();
-    // The stroke a Threshold restore paints: a hard aliased disc, full Flow for a click. Its dab
+    // The stroke a Threshold restore paints: a hard aliased disc at full Flow. Its dab
     // spacing can differ from the brush's, so the source region below comes from it too.
-    let threshold_stroke = threshold.then(|| Stroke { brush: threshold_brush(&stroke.brush, stroke.points.len() == 1), points: stroke.points.clone() });
+    let threshold_stroke = threshold.then(|| Stroke { brush: threshold_brush(&stroke.brush), points: stroke.points.clone() });
     let painted = threshold_stroke.as_ref().unwrap_or(&stroke);
     // A stroke reads only its own region of the source, so an Indexed source is repainted there only.
     let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
         .then(|| photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS).map(|(bounds, _)| bounds.inflate(2)))
         .flatten();
+    // A mask's lock is refused before the source (#28462), a layer's pixels after it (#12850).
+    let mask = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
+    if mask {
+        refuse_history_brush_layer(s, id, p)?;
+    }
     let HistorySource { surface: src_surface, past_end, indices: source_indices } = history_source_indexed(s, id, p, CMD, within)?;
-    refuse_history_brush_layer(s, id, p)?;
+    if !mask {
+        refuse_history_brush_layer(s, id, p)?;
+    }
     let label = if erase { "History Eraser" } else { "History Brush" };
     // What the painted pixels' indices are read from.
     let repainted = source_indices.map(|indices| (src_surface.clone(), indices));
@@ -675,8 +715,8 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Whether a History Brush stroke with params `p` in the active document paints as Threshold
-/// (#17837) when it is a single click or at Flow 100 %: a pixel stroke, not Erase to History or
-/// Dissolve, in an Indexed Color or Bitmap document.
+/// (#17837), at any Flow (#27100): a pixel stroke, not Erase to History or Dissolve, in an
+/// Indexed Color or Bitmap document.
 pub(super) fn threshold_eligible(s: &Session, p: &Value, mode: BlendMode) -> bool {
     !flag(p, "eraseToHistory", false)
         && super::targets_pixels(p)
@@ -684,15 +724,13 @@ pub(super) fn threshold_eligible(s: &Session, p: &Value, mode: BlendMode) -> boo
         && s.active().is_some_and(|st| matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
 }
 
-/// The brush a Threshold History Brush stroke renders its coverage with: a hard aliased tip, and
-/// full Flow for a single click.
-pub(super) fn threshold_brush(brush: &BrushSettings, click: bool) -> BrushSettings {
+/// The brush a Threshold History Brush stroke renders its coverage with: a hard aliased tip at
+/// full Flow, so overlapping dabs never leave part of the source's weight (#27100).
+pub(super) fn threshold_brush(brush: &BrushSettings) -> BrushSettings {
     let mut b = brush.clone();
     b.aliased = true;
     b.hardness = 1.0;
-    if click {
-        b.flow = 1.0;
-    }
+    b.flow = 1.0;
     b
 }
 
@@ -915,9 +953,39 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, option
     let domain = dilate(w, h, &hole, 2);
     let content_aware =
         |img: &[f32]| inpaint::complete(w, h, ch, img, &domain, &CompleteParams::default()).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain));
+    let mut reconstructed = false;
     let filled = match options.kind {
-        SpotType::ContentAware if stroke.points.len() == 1 => repeating_patch(&img, &hole, bounds, &fmt).unwrap_or_else(|| content_aware(&img.data)),
-        SpotType::ContentAware => content_aware(&img.data),
+        SpotType::ContentAware => {
+            if let Some(tile) = (stroke.points.len() == 1).then(|| repeating_patch(&img, &hole, bounds, &fmt)).flatten() {
+                tile
+            } else {
+                // Only a small, fully supported flat boundary opts into geometric continuation.
+                // Texture, ambiguous junctions and missing/transparent evidence use the old fill.
+                let area = bounds.inflate(2).intersect(&region_rect);
+                let local = Rect::new(
+                    area.x0.saturating_sub(region_rect.x0),
+                    area.y0.saturating_sub(region_rect.y0),
+                    area.x1.saturating_sub(region_rect.x0),
+                    area.y1.saturating_sub(region_rect.y0),
+                );
+                let input = inpaint::FlatEdgeInput {
+                    width: w,
+                    height: h,
+                    channels: ch,
+                    pixels: &img.data,
+                    mask: &domain,
+                    bounds: local,
+                    alpha: photocraft_paint::retouch::alpha_index(&fmt),
+                };
+                match flat_spot_region(&input, &hole) {
+                    Some(flat) => {
+                        reconstructed = true;
+                        flat
+                    }
+                    None => content_aware(&img.data),
+                }
+            }
+        }
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
         SpotType::ProximityMatch => {
             let ring = (size / 8.0).clamp(3.0, 16.0) as usize;
@@ -928,7 +996,12 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, option
         }
     };
     let src = Region { rect: region_rect, ch, data: filled };
+    // The supported flat model already reconstructs the native colours. A membrane that
+    // matches the still-present blemish beyond an end cap would add that colour back inside.
+    // Texture completion keeps its original gradient-domain blend; both paths still paint
+    // only through the exact brush/selection coverage below.
     let (paint, blend) = match options.mode {
+        SpotMode::Blend(blend) if reconstructed => (src, blend),
         SpotMode::Blend(blend) => (heal_region(&fmt, &src, &img, &dilate(w, h, &hole, 1)), blend),
         // As with the Healing Brush, Replace copies the source patch without the healing solve.
         SpotMode::Replace => (src, BlendMode::Normal),
@@ -936,6 +1009,15 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, option
     let dmg = bounds.intersect(&region_rect);
     let dmg_cov: Vec<f32> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| stroke_cov[img.index(x, y)]).collect();
     Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &paint, blend))
+}
+
+/// The original stroke must support the model: dilation must not turn separate dabs into
+/// a connected occlusion. The halo remains the synthesis mask, and refusal keeps legacy healing.
+fn flat_spot_region(input: &inpaint::FlatEdgeInput<'_>, hole: &[bool]) -> Option<Vec<f32>> {
+    if !inpaint::flat_edge_mask_supported(input.width, input.height, hole, input.bounds) {
+        return None;
+    }
+    inpaint::flat_edge_fill(input, &photocraft_raster::Interrupt::NONE).ok().flatten()
 }
 
 /// The reference's alert for the Spot Healing Brush in an Indexed Color document (#12582). Bitmap, Duotone and
@@ -992,8 +1074,14 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
         o => return Err(bad(CMD, format!("unknown type `{o}` (contentAware|createTexture|proximityMatch)"))),
     };
     let options = SpotOptions { kind, mode, sample_all: sample_all_layers(p) };
-    let dmg = run_stroke(s, "Spot Healing Brush", id, p, |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, options, sel, lock))?;
-    Ok(json!({ "damage": damage_json(dmg) }))
+    run_stroke_job(
+        s,
+        "Spot Healing Brush",
+        id,
+        p,
+        move |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, options, sel, lock),
+        |_, dmg| json!({ "damage": damage_json(dmg) }),
+    )
 }
 
 #[cfg(test)]
@@ -1019,6 +1107,10 @@ mod history_brush_transparency_tests;
 #[cfg(test)]
 #[path = "heal_pattern_tests.rs"]
 mod heal_pattern_tests;
+
+#[cfg(test)]
+#[path = "heal_source_edge_tests.rs"]
+mod heal_source_edge_tests;
 
 #[cfg(test)]
 #[path = "heal_replace_tests.rs"]
@@ -1051,3 +1143,7 @@ mod history_brush_airbrush_hold_tests;
 #[cfg(test)]
 #[path = "history_brush_behind_tests.rs"]
 mod history_brush_behind_tests;
+
+#[cfg(test)]
+#[path = "spot_healing_edge_tests.rs"]
+mod spot_healing_edge_tests;

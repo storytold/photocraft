@@ -1,11 +1,13 @@
 //! Number keys set opacity (#352): 1 = 10% … 9 = 90%, 0 = 100%; two digits
-//! typed quickly set an exact value (4 then 5 = 45%; 0 then 0 = 100% for the Brush and the Pencil, #11812). With the Brush, Pencil or
-//! Eraser they set the brush's Opacity (⇧: Flow, swapped while airbrush build-up is on; the Pencil has no Flow, so its ⇧
-//! digits set Opacity too, #11967); with the Gradient or Paint Bucket their
+//! typed quickly set an exact value (4 then 5 = 45%; 0 then 0 = 100% for the Brush, the Pencil and the Art
+//! History Brush, #11812, #31978). With the Brush, Pencil or
+//! Eraser they set the brush's Opacity (⇧: Flow, swapped while airbrush build-up is on; the Pencil and the Art
+//! History Brush have no Flow, so their ⇧ digits set Opacity too, #11967, #31978); with the Gradient or Paint Bucket their
 //! Opacity; with tools that have no opacity of their own (Move, the selection tools, Type…) the
 //! selected layers' Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907); with Color
 //! Replacement its Tolerance (#11927); with the Mixer Brush its Wet (⇧: Flow, without the Airbrush
-//! swap; #11956); with Magic Eraser its Opacity (#11999). Tools whose number is a strength or exposure are left alone.
+//! swap; #11956); with Magic Eraser its Opacity (#11999); with the Adjustment Brush the
+//! brush's Opacity (⇧: Flow; #31673). Tools whose number is a strength or exposure are left alone.
 //! The `tools.smoothing.N` commands (⌥+digit) set Smoothing for tools that show it (Brush, Pencil, Eraser; Mixer Brush #11956).
 //!
 //! The keys arrive as fired commands: the framework's `OpacityDigit` set (pair timing in `DigitKeys`) and the app
@@ -47,13 +49,15 @@ enum Target {
 
 fn target(tool: Tool) -> Target {
     match tool {
-        Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::HistoryBrush => Target::Brush { flow: true },
+        Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::HistoryBrush | Tool::AdjustmentBrush => Target::Brush { flow: true },
         Tool::Pencil => Target::Brush { flow: false },
         Tool::Gradient | Tool::PaintBucket => Target::ToolOpacity,
         Tool::BackgroundEraser => Target::BgTolerance,
         Tool::ColorReplacement => Target::CrTolerance,
         Tool::MixerBrush => Target::MixerBrush,
         Tool::MagicEraser => Target::MagicEraserOpacity,
+        // No Flow, like the Pencil (#31978).
+        Tool::ArtHistoryBrush => Target::Brush { flow: false },
         // Their options-bar number is a strength, exposure or tolerance, not this opacity.
         t if t.is_brushlike() => Target::None,
         _ => Target::Layer,
@@ -105,13 +109,13 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
     // The Paint Bucket has no Flow: its ⇧ digits set Opacity like the plain ones (#17743).
     let shift = shift && tool != Tool::PaintBucket;
     match (target(app.ui.tool), shift) {
-        // The Pencil has no Flow: its ⇧ digits set Opacity like the plain ones (#11967).
+        // The Pencil and the Art History Brush have no Flow: their ⇧ digits set Opacity like the plain ones (#11967, #31978).
         (Target::Brush { flow: false }, _) | (Target::Brush { flow: true }, false) => {
             // The painting tools' Opacity fields (and `tools.setBrush`) start at 1%, so `00` sets the
-            // 1% they actually paint with rather than a 0% they can't do. The Brush's and the
-            // Pencil's `00` is 100%, as in Photoshop (#11812); only `00` gives 0 here.
+            // 1% they actually paint with rather than a 0% they can't do. The Brush's, the Pencil's
+            // and the Art History Brush's `00` is 100%, as measured (#11812, #31978); only `00` gives 0 here.
             let v = match tool {
-                Tool::Brush | Tool::Pencil if v <= 0.0 => 1.0,
+                Tool::Brush | Tool::Pencil | Tool::ArtHistoryBrush if v <= 0.0 => 1.0,
                 _ => v.max(0.01),
             };
             let _ = app.run("tools.setBrush", json!({ "brush": { "opacity": v } }));
@@ -147,6 +151,8 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
             let params = match st.selected_layers() {
                 [] => return,
                 [id] if st.doc.is_background(*id) => return,
+                // Nor does a Lock All layer take one: its greyed Layers panel fields leave the digits to these keys (#31168).
+                [id] if st.doc.layer(*id).is_some_and(|l| l.locks.all) => return,
                 [id] => json!({ "layer": id.0, key: v }),
                 // Actions must resolve the selection on the document where the step plays.
                 _ => json!({ "layers": "selectedNonBackground", key: v }),
@@ -156,6 +162,10 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "art_history_digit_keys_tests.rs"]
+mod art_history_digit_keys_tests;
 
 #[cfg(test)]
 #[path = "opacity_keys_bucket_double_zero_tests.rs"]

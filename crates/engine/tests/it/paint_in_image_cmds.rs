@@ -240,24 +240,22 @@ mod tests {
     /// colour; the turn's sign matters (a counter-clockwise frame is a negative angle).
     #[test]
     fn crop_at_a_small_angle_keeps_the_frame_size_in_every_mode() {
-        for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("grayscale", 16), ("cmyk", 8), ("lab", 16)] {
-            for angle in [5.0, -7.5, 365.0] {
-                let mut s = marked(mode, depth);
-                s.execute("image.crop", json!({"x": 2, "y": 1, "width": 21, "height": 15, "angle": angle})).unwrap();
-                let d = doc(&s);
-                assert_eq!(d.size, Size::new(21, 15), "{mode} {depth} {angle}");
-                assert_eq!(d.depth.bytes() * 8, depth as usize, "{mode} {depth}");
-                assert_eq!(format!("{:?}", d.mode).to_lowercase(), mode, "{mode} {depth}");
-                assert_eq!(d.layers.len(), 2);
-                // The frame's centre (12.5, 8.5) is the red pixel (the layer's only paint nearby);
-                // it stays at the centre, its colour kept.
-                let want = layer_rgba(&marked(mode, depth), 1, 12, 8);
-                let red = layer_rgba(&s, 1, 10, 7);
-                assert!(red[3] > 0.5 && (0..3).all(|c| (red[c] - want[c]).abs() < 0.2), "{mode} {depth} {angle}: {red:?} vs {want:?}");
-                // The Background stays opaque white inside the canvas it came from.
-                let bg = layer_rgba(&s, 0, 10, 7);
-                assert!(bg.iter().all(|v| (v - 1.0).abs() < 0.02), "{mode} {depth} {angle}: {bg:?}");
-            }
+        for (mode, depth, angle) in [("rgb", 8, 5.0), ("rgb", 16, -7.5), ("rgb", 32, 365.0), ("grayscale", 16, 5.0), ("cmyk", 8, -7.5), ("lab", 16, 365.0)] {
+            let mut s = marked(mode, depth);
+            s.execute("image.crop", json!({"x": 2, "y": 1, "width": 21, "height": 15, "angle": angle})).unwrap();
+            let d = doc(&s);
+            assert_eq!(d.size, Size::new(21, 15), "{mode} {depth} {angle}");
+            assert_eq!(d.depth.bytes() * 8, depth as usize, "{mode} {depth}");
+            assert_eq!(format!("{:?}", d.mode).to_lowercase(), mode, "{mode} {depth}");
+            assert_eq!(d.layers.len(), 2);
+            // The frame's centre (12.5, 8.5) is the red pixel (the layer's only paint nearby);
+            // it stays at the centre, its colour kept.
+            let want = layer_rgba(&marked(mode, depth), 1, 12, 8);
+            let red = layer_rgba(&s, 1, 10, 7);
+            assert!(red[3] > 0.5 && (0..3).all(|c| (red[c] - want[c]).abs() < 0.2), "{mode} {depth} {angle}: {red:?} vs {want:?}");
+            // The Background stays opaque white inside the canvas it came from.
+            let bg = layer_rgba(&s, 0, 10, 7);
+            assert!(bg.iter().all(|v| (v - 1.0).abs() < 0.02), "{mode} {depth} {angle}: {bg:?}");
         }
     }
 

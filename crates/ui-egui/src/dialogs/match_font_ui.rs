@@ -12,9 +12,10 @@
 use std::collections::HashMap;
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{Cursor, CursorIcon};
+use craft::behavior::{Cursor, CursorIcon, IconId};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::canvas::ToolContext;
-use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
@@ -753,9 +754,15 @@ fn results(ui: &mut egui::Ui, t: &Tokens, open: &Open, asked: &mut Asked) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (i, row) in open.rows.iter().flatten().enumerate() {
                 ui.horizontal(|ui| {
-                    let star = ui.add(egui::Button::new(if row.favorite { "★" } else { "☆" }).frame(false));
-                    star.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, row.favorite, tl!("Favorite")));
-                    if star.clicked() {
+                    let label = format!("{}: {}", tl!("Favorite"), row.name);
+                    let icon = if row.favorite { "star_filled" } else { "star" };
+                    let star = ToggleButton::new(label.clone(), Bind::given(row.favorite))
+                        .id_salt(("favorite", &row.name))
+                        .icon(IconId::new(icon))
+                        .icon_only()
+                        .tooltip(label)
+                        .show(ui);
+                    if star.value().is_some_and(|&favorite| favorite != row.favorite) {
                         asked.star = Some(i);
                     }
                     if ui.selectable_label(open.selected == Some(i), row.name.as_str()).clicked() {

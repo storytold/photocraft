@@ -183,7 +183,7 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
-    /// Edit › Free Transform Points and Transform Points: Direct Selection's anchors selected (#16902).
+    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902) or Add Anchor Point.
     free_transform_points: bool,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
@@ -282,7 +282,7 @@ impl<'a> RuleFacts<'a> {
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
-                fonts: (photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
+                fonts: (photocraft_text::shared_if_built().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,

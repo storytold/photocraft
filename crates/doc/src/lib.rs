@@ -683,9 +683,14 @@ pub struct SmartObject {
     /// Layer › Smart Objects › Stack Mode: when set, the source's top-level layers are combined
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
-    /// Explicit resampling choice for the placement. An imported PSD has no saved sampler,
-    /// so its original filter cache can be reused until a sampler is chosen.
+    /// Explicit resampling choice for the placement (the Properties panel's Interpolation menu). It wins over
+    /// General › Image Interpolation. An imported PSD has no saved sampler, so its original filter cache can be
+    /// reused until a sampler is chosen or the placement is drawn anew.
     pub interpolation: Option<photocraft_geom::Interpolation>,
+    /// The Image Interpolation preference the placement was last drawn anew with (a transform, a move, saved
+    /// contents). Redraws that keep the placement, such as adding a smart filter, repeat it, so a later change of
+    /// the preference leaves the pixels alone. `None` until the first of those.
+    pub drawn_interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
@@ -710,13 +715,15 @@ impl SmartObject {
             warp: None,
             stack_mode: None,
             interpolation: None,
+            drawn_interpolation: None,
             perspective: None,
         }
     }
 
-    /// Resampling used to render the placement, including imported PSDs with no known sampler.
+    /// Resampling used to render the placement: the explicit choice, else the preference it was last drawn with,
+    /// else Bicubic (including imported PSDs with no known sampler).
     pub fn sampling(&self) -> photocraft_geom::Interpolation {
-        self.interpolation.unwrap_or_default()
+        self.interpolation.or(self.drawn_interpolation).unwrap_or_default()
     }
 
     /// Where the placed source lands (transform, perspective and warp), as JSON: the placement a
@@ -1646,20 +1653,31 @@ impl Document {
     }
 
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then
-    /// "Layer 1 copy 2", "Layer 1 copy 3"… A name that already ends in "copy" (or "copy N") is
-    /// numbered from its root rather than growing another "copy".
+    /// "Layer 1 copy 2", "Layer 1 copy 3"… A name that already ends in "copy" is numbered from its
+    /// root rather than growing another "copy", and one that ends in "copy N" counts on from N, also
+    /// when a lower number is free (#32914).
     pub fn copy_name(&self, name: &str) -> String {
-        let root = match name.rsplit_once(" copy") {
-            Some((root, rest)) if rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => root,
-            _ => name,
+        let (root, number) = match name.rsplit_once(" copy") {
+            Some((root, "")) => (root, None),
+            Some((root, rest)) => match rest.strip_prefix(' ') {
+                Some(n) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (root, n.parse::<u64>().ok()),
+                _ => (name, None),
+            },
+            None => (name, None),
         };
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
         let first = format!("{root} copy");
+        // At most `names.len() + 1` candidates are needed, fewer only where the numbers run out at `u64::MAX`.
+        let free = |from: u64| (from..=from.saturating_add(names.len() as u64)).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str()));
+        if let Some(counted_on) = number.and_then(|n| n.checked_add(1)).and_then(free) {
+            return counted_on;
+        }
+        // No number to count on from, or none left above it: start over at "copy".
         if !names.contains(first.as_str()) {
             return first;
         }
-        // At most `names.len() + 1` candidates are needed, so the search always succeeds.
-        (2..=names.len() + 2).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str())).unwrap_or(first)
+        // The search from 2 has all its candidates, so it always succeeds.
+        free(2).unwrap_or(first)
     }
 
     /// Top-most layer id, useful as the default active layer.
