@@ -60,12 +60,24 @@ fn lines_stand_where_the_reference_puts_them() {
     mixed.runs.swap(1, 2);
     mixed.runs[1].len = 1;
     mixed.runs[2].len = 2;
+    let small = mixed.runs[1].style.clone();
+    mixed.runs.push(TextRun { len: 1, style: small });
     measured(&mixed, &[55.25, 24.75]);
     // A small line steps back up under a large one, but not above the box; the first line stays.
     let tight = |choice| baselines(&layer(&[(100.0, 10.0, choice), (10.0, 10.0, choice), (10.0, 20.0, choice)]));
     let (top, bottom) = (tight(T), tight(B));
     assert_eq!(top[0], bottom[0]);
     assert!((top[1] - 8.5).abs() < 0.3 && (top[2] - 18.5).abs() < 0.3, "{top:?}, measured 8.5 and 18.5");
+    // The caret goes to the small line that is clicked, not the large one around it.
+    let mut e = TextEngine::new();
+    e.register_font_data_as(crate::first_baseline_tests::face_without_d(0.716), "Cap");
+    let laid = e.layout(&layer(&[(100.0, 10.0, T), (10.0, 10.0, T), (10.0, 20.0, T)]), 72.0);
+    assert!((2..4).contains(&laid.hit_test_line(1.0, top[1] - 4.0)), "the second line");
+    // Auto leading of a superscript line counts from its type size.
+    let mut auto = layer(&[(50.0, 0.0, T), (50.0, 0.0, T)]);
+    auto.runs.iter_mut().for_each(|r| r.style.leading_pt = None);
+    auto.runs[0].style.baseline = FontBaseline::Superscript;
+    measured(&auto, &[60.0]);
     // The lower line's leading, from baseline to baseline.
     measured(&layer(&[(18.0, 20.0, B), (18.0, 30.0, B), (18.0, 50.0, B), (18.0, 25.0, B)]), &[30.0, 50.0, 25.0]);
     // Where the choice changes, the lower line's paragraph decides.
@@ -89,14 +101,24 @@ fn a_saved_psd_keeps_the_choice() {
 fn an_edited_choice_reaches_the_files_text_block() {
     use crate::engine_data::Value as E;
     let settings = "/0 << /0 << /0 () /5 << /0 2 /8 0 >> >> >>";
-    let block = format!("/1 << /1 [ << /0 << /0 (H\\rH\\r) /5 << /0 [ << {settings} /1 4 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> >> ] >>");
-    let written = |second| {
-        let out = crate::psd::build_txt2(&[(0, &layer(&[(18.0, 20.0, B), (18.0, 30.0, second)]))], Some(block.as_bytes()));
+    let block = format!(
+        "/1 << /1 [ << /0 << /0 (H\\rH\\r) /5 << /0 [ << {settings} /1 4 >> ] >> /6 << /0 [ << /0 << >> /1 4 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> >> ] >>"
+    );
+    let choice = |second| layer(&[(18.0, 20.0, B), (18.0, 30.0, second)]);
+    let written = |second: TextLayer| {
+        let out = crate::psd::build_txt2(&[(0, &second)], Some(block.as_bytes()));
         let object = crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).and_then(E::as_array).unwrap()[0].clone();
         let number = |r: &E, path: &[&str]| r.path(path).and_then(E::as_i64).unwrap();
         let runs = object.path(&["0", "5", "0"]).and_then(E::as_array).unwrap().to_vec();
         runs.iter().map(|r| (number(r, &["1"]), number(r, &["0", "0", "5", "8"]), number(r, &["0", "0", "5", "0"]))).collect::<Vec<_>>()
     };
-    assert_eq!(written(B), [(4, 0, 2)], "nothing to change");
-    assert_eq!(written(T), [(2, 0, 2), (2, 1, 2)], "(length, choice, alignment kept)");
+    assert_eq!(written(choice(B)), [(4, 0, 2)], "nothing to change");
+    assert_eq!(written(choice(T)), [(2, 0, 2), (2, 1, 2)], "(length, choice, alignment kept)");
+    // Opening goes by the block too, and an untouched layer whose record differs changes nothing.
+    let record = crate::psd::set_text_index(&crate::psd::build_tysh(&choice(T), 72.0, None).unwrap(), 0).unwrap();
+    let mut opened = crate::psd::text_layer_from_tysh(&record, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut opened, &record, &crate::psd::parse_txt2(block.as_bytes()).unwrap());
+    assert_eq!(opened.paragraph_runs().iter().map(|p| p.style.leading_reference).collect::<Vec<_>>(), [B, B]);
+    let untouched = TextLayer { psd_raw: Some(std::sync::Arc::new(crate::psd::build_tysh(&choice(B), 72.0, None).unwrap())), ..choice(T) };
+    assert_eq!(written(untouched), [(4, 0, 2)], "not edited since its record was made");
 }

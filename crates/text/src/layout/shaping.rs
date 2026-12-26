@@ -636,6 +636,13 @@ impl<'a> Para<'a> {
         &self.env.styles[self.si0]
     }
 
+    /// The style of line `index` of `nlines` when it has no letters: only the first line or, after
+    /// a line break at the paragraph's end, the last one.
+    pub(super) fn empty_line_style(&self, index: usize, nlines: usize) -> &'a CharStyle {
+        let last = self.env.styles.get(self.si_end.saturating_sub(1)).filter(|_| self.env.top_to_top && index > 0 && index + 1 == nlines);
+        last.unwrap_or(self.first_style())
+    }
+
     /// Where the layer's text starts in the paragraph text: after the direction mark and the
     /// list marker, which are ours.
     pub(super) fn lead(&self) -> usize {
@@ -780,12 +787,30 @@ impl<'a> Para<'a> {
         }
     }
 
+    /// `baseline` of a line with metrics `m`, lowered where a Top-to-Top line would start above its
+    /// box or shape. Measured (#31473): a small line under a large one with little leading steps
+    /// back up, but its top never goes above the box, paragraph spacing or not.
+    pub(super) fn below_top(&self, baseline: f32, m: LineMetrics) -> f32 {
+        let env = self.env;
+        let (box_x, box_y, box_w, _) = env.box_rect;
+        let start = match &env.area {
+            Some(a) => a.bounds[1],
+            None if env.is_box && env.vertical => -(box_x + box_w),
+            None if env.is_box => box_y,
+            None => return baseline,
+        };
+        match self.ps.leading_reference {
+            LeadingReference::TopToTop => baseline.max(start + m.top),
+            LeadingReference::BottomToBottom => baseline,
+        }
+    }
+
     /// Where an area paragraph's first row goes: no higher than one [`Self::line_step`] (plus
     /// paragraph spacing) below the previous paragraph's last line.
     fn area_origin(&self, m: LineMetrics, flow: &Flow) -> f32 {
         let space_before = if flow.prev_baseline.is_some() { self.ps.space_before_pt * self.env.k } else { 0.0 };
         match (&self.env.area, flow.prev_baseline) {
-            (Some(_), Some(b)) => b + self.line_step(m, flow) + flow.pending_space + space_before,
+            (Some(_), Some(b)) => self.below_top(b + self.line_step(m, flow) + flow.pending_space + space_before, m),
             (Some(a), None) => a.bounds[1] + m.ascent,
             (None, _) => 0.0,
         }

@@ -183,41 +183,67 @@ pub(super) fn edited_object(object: &E, text: &str) -> Option<E> {
     Some(object)
 }
 
-/// Writes each paragraph's leading type (its length in UTF-16 units, then the value) into the
-/// paragraph runs (`/5`) of the `Txt2` text model `model`, one run per paragraph, each kept from the
-/// run its text starts in. Measured (#31473): the reference application takes paragraph settings
-/// from these runs, not from EngineData. Whether anything changed: runs that already agree stay as
-/// the file has them, as do runs without paragraph settings.
-pub(super) fn set_leading_types(model: &mut E, paragraphs: &[(usize, i64)]) -> bool {
-    let Some(runs) = model.path(&["5", "0"]).and_then(E::as_array).filter(|r| !r.is_empty()) else { return false };
+/// The paragraph runs (`/5`) of the `Txt2` text model `model` with each paragraph's leading type
+/// (its length in UTF-16 units, then the value) written into them, one run per paragraph, each kept
+/// from the run its text starts in. Measured (#31473): the reference application takes paragraph
+/// settings from these runs, not from EngineData. `None` when every run already agrees (one that
+/// says nothing is Bottom-to-Bottom) or the model has no paragraph runs.
+pub(super) fn with_leading_types(model: &E, paragraphs: &[(usize, i64)]) -> Option<Vec<E>> {
+    let runs = model.path(&["5", "0"]).and_then(E::as_array).filter(|r| !r.is_empty())?;
     let len = |i: usize| runs.get(i).and_then(|r| r.get("1")).and_then(E::as_i64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
     let (mut nodes, mut bytes) = (MAX_REFIT_RUN_NODES, MAX_REFIT_RUN_BYTES);
-    let (mut run, mut run_end, mut at, mut changed) = (0, len(0), 0usize, false);
+    let (mut run, mut run_end, mut at, mut changed, mut copied) = (0, len(0), 0usize, false, None);
     let mut out = Vec::new();
     for &(n, value) in paragraphs {
         while run_end <= at && run + 1 < runs.len() {
             run += 1;
             run_end = run_end.saturating_add(len(run));
         }
-        let (Some(source), Ok(length)) = (runs.get(run), i64::try_from(n)) else { return false };
-        if !fits_budget(source, &mut nodes, &mut bytes) {
-            return false;
+        let source = runs.get(run)?;
+        // Each run once is no more than the file holds; only more copies of one can grow it.
+        if copied == Some(run) && !fits_budget(source, &mut nodes, &mut bytes) {
+            return None;
         }
+        copied = Some(run);
         let mut r = source.clone();
-        r.set("1", E::Int(length));
-        if let Some(settings @ E::Dict(_)) = r.get_mut("0").and_then(|s| s.get_mut("0")).and_then(|s| s.get_mut("5"))
-            && settings.get("8").and_then(E::as_i64).unwrap_or(0) != value
-        {
-            settings.set("8", E::Int(value));
+        r.set("1", E::Int(i64::try_from(n).ok()?));
+        if r.path(LEADING_TYPE).and_then(E::as_i64).unwrap_or(0) != value {
+            if let Some(settings @ E::Dict(_)) = r.get_mut("0").and_then(|s| s.get_mut("0")).and_then(|s| s.get_mut("5")) {
+                settings.set("8", E::Int(value));
+            } else {
+                // The runs of a block PhotoCraft made hold no settings.
+                let settings = E::Dict(vec![("8".into(), E::Int(value))]);
+                r.set("0", E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String(String::new())), ("5".into(), settings)]))]));
+            }
             changed = true;
         }
         out.push(r);
         at = at.saturating_add(n);
     }
-    if changed && let Some(list) = model.get_mut("5") {
-        list.set("0", E::Array(out));
-    }
-    changed
+    changed.then_some(out)
+}
+
+/// Where a paragraph run of a `Txt2` text model holds its leading type.
+const LEADING_TYPE: &[&str] = &["0", "0", "5", "8"];
+
+/// The leading type each paragraph of `text` (`\r` breaks) has in the paragraph runs of the `Txt2`
+/// text model `model`; `None` for one whose run holds none.
+pub(super) fn txt2_leading_types(model: &E, text: &str) -> Vec<Option<i64>> {
+    let runs = model.path(&["5", "0"]).and_then(E::as_array).unwrap_or(&[]);
+    let mut ends = runs.iter().scan(0usize, |end, r| {
+        *end = end.saturating_add(r.get("1").and_then(E::as_i64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
+        Some((*end, r.path(LEADING_TYPE).and_then(E::as_i64)))
+    });
+    let (mut current, mut at) = (ends.next(), 0usize);
+    text.split_inclusive('\r')
+        .map(|p| {
+            while current.is_some_and(|(end, _)| end <= at) {
+                current = ends.next();
+            }
+            at += p.encode_utf16().count();
+            current.and_then(|(_, value)| value)
+        })
+        .collect()
 }
 
 /// The older Photoshop's `Txt2` text object `object` (`<< /Model << /Text … /ParagraphRun … >>

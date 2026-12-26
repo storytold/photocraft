@@ -54,6 +54,9 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") != layer.text {
         return;
     }
+    if is_numbered && let Some(model) = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.get("0")) {
+        apply_leading_types(layer, &super::edit::txt2_leading_types(model, text));
+    }
     let (len_key, style_path, kern_key): (&str, &[&str], &str) =
         if is_numbered { ("1", &["0", "0", "6"], "11") } else { ("Length", &["RunData", "StyleSheet", "Features"], "AutoKern") };
     let styles: Vec<(f64, Option<&E>)> = style_runs.iter().map(|r| (r.get(len_key).and_then(E::as_f64).unwrap_or(0.0), r.path(style_path))).collect();
@@ -85,6 +88,36 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     }
     layer.runs = runs;
     layer.sync_summary();
+}
+
+/// Gives each paragraph of `layer` the leading type `types` has for it. Measured (#31473): where
+/// `Txt2` and EngineData differ, the reference application goes by `Txt2`.
+fn apply_leading_types(layer: &mut TextLayer, types: &[Option<i64>]) {
+    if layer.text.is_empty() {
+        return;
+    }
+    let old = layer.paragraph_runs();
+    let (mut run, mut run_end, mut at, mut changed) = (0, old.first().map_or(0, |r| r.len), 0usize, false);
+    let mut out = Vec::new();
+    for (i, p) in layer.text.split('\n').enumerate() {
+        while run_end <= at && run + 1 < old.len() {
+            run += 1;
+            run_end = run_end.saturating_add(old.get(run).map_or(0, |r| r.len));
+        }
+        let mut style = old.get(run).map(|r| r.style.clone()).unwrap_or_default();
+        if let Some(value) = types.get(i).copied().flatten() {
+            let choice = if value == 1 { LeadingReference::TopToTop } else { LeadingReference::BottomToBottom };
+            changed |= style.leading_reference != choice;
+            style.leading_reference = choice;
+        }
+        // The last paragraph has no line break of its own.
+        let len = (p.len() + 1).min(layer.text.len().saturating_sub(at));
+        out.push(ParagraphRun { len, style });
+        at += len;
+    }
+    if changed {
+        layer.paragraphs = out;
+    }
 }
 
 /// `runs` split where the `Txt2` runs `segs` of `text` (UTF-16 length, value) change, each piece

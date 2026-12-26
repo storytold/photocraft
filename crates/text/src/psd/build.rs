@@ -4,7 +4,7 @@ use super::edit::{
 };
 use super::import::{
     DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
-    pair_runs, parse_txt2, postscript_for, real,
+    pair_runs, parse_txt2, postscript_for, real, text_layer_from_tysh,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, LeadingReference, Orientation, ParagraphStyle, TextAlign,
@@ -983,11 +983,21 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 })
                 .collect()
         });
-        if super::edit::set_leading_types(&mut model, &leading_types(layer, &text))
-            && let E::Dict(items) = &mut object
+        let leading = leading_types(layer, &text);
+        // A layer nobody edited whose own record says something else than the model (a document
+        // saved before the model held the choice) keeps what the file says.
+        let record_agrees =
+            |l: &TextLayer| l.psd_raw.as_deref().and_then(|raw| text_layer_from_tysh(raw, dpi)).is_none_or(|r| leading_types(&r, &text) == leading);
+        if let Some(paragraphs) = super::edit::with_leading_types(&model, &leading)
+            && (!unchanged || record_agrees(layer))
         {
+            if let Some(list) = model.get_mut("5") {
+                list.set("0", E::Array(paragraphs));
+            }
             // The glyph pen positions belong to the old line places.
-            items.retain(|(key, _)| key != "21");
+            if let E::Dict(items) = &mut object {
+                items.retain(|(key, _)| key != "21");
+            }
         }
         model.set("0", E::String(text));
         match model.get_mut("6") {

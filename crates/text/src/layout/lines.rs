@@ -866,7 +866,7 @@ impl Para<'_> {
     /// Where line `index` of `nlines` goes, advancing `flow` past it; `None` if a box clips it.
     pub(super) fn frame_line(&self, line: &Line<'_>, index: usize, nlines: usize, rtl: bool, slot: Option<Slot>, flow: &mut Flow) -> Option<LineFrame> {
         let env = self.env;
-        let m = line_metrics(line, env.styles, &self.ps, env.k, self.first_style(), env);
+        let m = line_metrics(line, env.styles, &self.ps, env.k, self.empty_line_style(index, nlines), env);
         let LineMetrics { ascent, descent, .. } = m;
         let (box_x, box_y, box_w, box_h) = env.box_rect;
         let baseline = match (slot, flow.prev_baseline) {
@@ -878,18 +878,9 @@ impl Para<'_> {
             // font's hhea ascent. See `first_line_height` for a font without a 'd'.
             (None, None) if env.is_box => box_y + first_ascent(line).unwrap_or(ascent),
             (None, None) => 0.0,
-            (None, Some(b)) => {
-                let next = b + self.line_step(m, flow) + flow.pending_space;
-                // Measured (#31473): a small line under a large one with little leading can step
-                // back up, but its top never goes above the box.
-                if env.is_box && !env.vertical && self.ps.leading_reference == LeadingReference::TopToTop { next.max(box_y + m.top) } else { next }
-            }
+            (None, Some(b)) => self.below_top(b + self.line_step(m, flow) + flow.pending_space, m),
         };
         flow.pending_space = 0.0;
-        // Photoshop keeps a horizontal line whose baseline is inside the box and lets
-        // its descenders hang below the bottom edge (#1317: three 35 pt lines in a
-        // 91.3 pt box, the last baseline at 88). Requiring the descent to fit dropped
-        // that line.
         // Photoshop keeps a horizontal line whose baseline is inside the box and lets its
         // descenders hang below the bottom edge (#1317: three 35 pt lines in a 91.3 pt box, the
         // last baseline at 88). Requiring the descent to fit dropped that line.

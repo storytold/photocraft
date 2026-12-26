@@ -219,6 +219,7 @@ impl TextLayout {
     /// The visual line nearest to a line-space ordinate, including its ascent and descent.
     /// Pointer hit testing uses this even where adjacent lines share a caret byte offset.
     fn closest_line(&self, y: f32) -> Option<(usize, &LineInfo)> {
+        let stepped_back = self.lines.iter().zip(self.lines.iter().skip(1)).any(|(a, b)| b.baseline < a.baseline);
         self.lines.iter().enumerate().min_by(|a, b| {
             let d = |l: &LineInfo| {
                 if y < l.baseline - l.ascent {
@@ -230,9 +231,10 @@ impl TextLayout {
                 }
             };
             // A large fitted line reaches into the small one below it: the line whose middle is
-            // nearer, for its height, takes a point both cover.
+            // nearer, for its height, takes a point both cover. So does a large line whose next line
+            // stands higher (Top-to-Top leading).
             let off = |l: &LineInfo| {
-                if !self.fitted.is_empty() { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 }
+                if !self.fitted.is_empty() || stepped_back { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 }
             };
             d(a.1).total_cmp(&d(b.1)).then_with(|| off(a.1).total_cmp(&off(b.1)))
         })

@@ -241,8 +241,10 @@ pub(super) fn line_metrics(
         if let PositionedLayoutItem::GlyphRun(gr) = item {
             let px = gr.run().font_size();
             half = half.max(px * 0.5);
-            let lp = styles.get(gr.style().brush.0 as usize).and_then(|st| st.leading_pt);
-            leading = leading.max(lp.map_or(ps.auto_leading * px, |l| l * k));
+            let st = styles.get(gr.style().brush.0 as usize);
+            // Measured (#31473): a superscript line's auto leading counts from its type size.
+            let auto_px = st.filter(|_| env.top_to_top && !vertical).map_or(px, |st| super::style::type_size(st) * k);
+            leading = leading.max(st.and_then(|st| st.leading_pt).map_or(ps.auto_leading * auto_px, |l| l * k));
         }
     }
     if leading == 0.0 {
