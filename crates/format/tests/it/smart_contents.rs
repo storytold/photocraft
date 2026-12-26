@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Size, SmartContentsId, SmartObject, SmartSource};
-use photocraft_format::{LoadOptions, SaveOptions, load_from_bytes, load_from_bytes_with, save_to_bytes, zip};
+use photocraft_format::{FormatError, LoadOptions, SaveOptions, load_from_bytes, load_from_bytes_with, save_to_bytes, zip};
 use photocraft_geom::Affine;
 
 fn embedded(bytes: &Arc<Vec<u8>>) -> Layer {
@@ -194,5 +194,26 @@ fn a_bundle_opens_even_when_optional_link_size_metadata_is_invalid() {
         assert_eq!(reopened.layers.len(), doc.layers.len());
         let LayerContent::Smart(smart) = &reopened.layers[2].content else { panic!("linked smart object missing") };
         assert_eq!(smart.source_size, expected);
+    }
+}
+
+/// One contents id is one contents: a bundle that gives it two different sources would let
+/// replacing one instance's contents silently overwrite the other, so it is refused.
+#[test]
+fn shared_contents_id_with_different_sources_is_refused() {
+    let mut doc = Document::new("conflicting contents", Size::new(1, 1), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(embedded(&Arc::new(vec![1, 2, 3])));
+    doc.layers.push(embedded(&Arc::new(vec![4, 5, 6])));
+    doc.layers.push(linked("/tmp/source.psd"));
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    for claimant in [1, 2] {
+        let damaged = rewrite_manifest(&bytes, |m| {
+            let layers = m["document"]["layers"].as_array_mut().unwrap();
+            let shared = layers[0]["content"]["contents_id"].clone();
+            layers[claimant]["content"]["contents_id"] = shared;
+        });
+        let err = load_from_bytes(&damaged).unwrap_err();
+        assert!(matches!(err, FormatError::Corrupt(_)), "layer {claimant}: {err}");
+        assert!(err.to_string().contains("different sources"), "layer {claimant}: {err}");
     }
 }

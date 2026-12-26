@@ -752,6 +752,39 @@ impl Loader<'_> {
             max_ids(&m.layers, 0, &mut max)?;
             self.preserve_ids = reserve_ids_through(max);
         }
+        // Instances sharing a contents id are one contents: replacing it rewrites every
+        // instance, so a bundle that gives that id two different sources would let an edit
+        // to one layer silently overwrite the other. A save cannot write that (shared
+        // instances always carry the same source), so refuse it as corrupt. An embedded
+        // file name is a label, not contents, so only the blob counts.
+        fn check_shared_contents(layers: &[LayerM], depth: usize, seen: &mut std::collections::HashMap<u64, SmartSourceM>) -> Result<()> {
+            if depth > MAX_GROUP_DEPTH && !layers.is_empty() {
+                return Err(too_deep());
+            }
+            for l in layers {
+                match &l.content {
+                    ContentM::Group { children, .. } => check_shared_contents(children, depth + 1, seen)?,
+                    ContentM::Smart { contents_id: Some(id), source, .. } => {
+                        let source = match source {
+                            SmartSourceM::Embedded { blob, .. } => SmartSourceM::Embedded { file_name: String::new(), blob: blob.clone() },
+                            SmartSourceM::Linked { path } => SmartSourceM::Linked { path: path.clone() },
+                        };
+                        match seen.get(id) {
+                            Some(first) if *first != source => {
+                                return Err(FormatError::corrupt(format!("smart object contents {id} is shared by layers with different sources")));
+                            }
+                            Some(_) => {}
+                            None => {
+                                seen.insert(*id, source);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        check_shared_contents(&m.layers, 0, &mut std::collections::HashMap::new())?;
         let layers = m.layers.iter().map(|l| self.layer(l, 0)).collect::<Result<Vec<_>>>()?;
         let mut channels = Vec::with_capacity(m.channels.len());
         for c in &m.channels {
