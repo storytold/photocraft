@@ -450,6 +450,10 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 let channel = &doc(&s).channels.last().unwrap().surface;
                 assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
                 if depth == 8 && default == 0.0 {
+                    // #15980: a tile inside the canvas is shared with the selection, not converted through a plane the
+                    // size of the canvas, which took a second on a large document.
+                    let tile = |s: &Surface| s.tiles().find(|(c, _)| c.rect().contains(500, 252)).map(|(_, t)| t.clone()).unwrap();
+                    assert!(std::sync::Arc::ptr_eq(&tile(channel), &tile(doc(&s).selection.as_ref().unwrap())), "{command}");
                     // Mutating the new channel must not change the selection it was made from.
                     let patch = Rect::new(500, 252, 501, 253);
                     s.edit("Edit channel", |doc, _| {
