@@ -16,7 +16,7 @@ fn distribute_entries_show_the_options_bar_icons() {
     });
     h.run_steps(4);
     // The menu rows and the bar's buttons both draw the icon their command resolves with.
-    let icon = |id: &str| resolve(&h.ctx, CommandRef::new(id)).icon;
+    let icon = |id: &str| resolve(&h.ctx, CommandRef::new(id)).icon.clone();
     for action in AlignAction::DISTRIBUTE {
         let entry = crate::tools::align_bar::command_id(action).expect("an engine command");
         let shown = icon(entry);
