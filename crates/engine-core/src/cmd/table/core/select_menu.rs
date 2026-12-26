@@ -142,7 +142,7 @@ fn has_on_canvas_pixels(mask: &Surface, canvas: Rect) -> bool {
 }
 
 /// The final selection is nonempty but has no GRAY8 level at least 128 (#18107).
-/// Called once after a marquee command or a channel load (#18436), never while painting its preview. Selections produced
+/// Called once after a marquee or lasso command (#34064) or a channel load (#18436), never while painting its preview. Selections produced
 /// here are GRAY8 regardless of document depth; other mask formats keep their existing behavior.
 pub(crate) fn no_pixels_above_half(mask: &Surface, canvas: Rect) -> bool {
     if mask.format() != photocraft_color::PixelFormat::GRAY8 || canvas.is_empty() {
