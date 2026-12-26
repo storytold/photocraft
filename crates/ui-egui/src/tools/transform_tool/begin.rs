@@ -1558,13 +1558,16 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         app.ui.status = "Could not warp: the text has no visible type to warp".into();
         return Err(app.ui.status.clone());
     };
-    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(text, doc.resolution_dpi);
-    let paragraph = photocraft_text::render::warped_paragraph_box(&layout, text).is_some();
+    let paragraph = matches!(text.shape, photocraft_doc::text::TextShape::Box { .. }) && {
+        let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(text, doc.resolution_dpi);
+        photocraft_text::render::warped_paragraph_box(&layout, text).is_some()
+    };
     let b = if paragraph { photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) } else { ink };
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     // Texels read over another area (a paragraph's box, letters outside it) are read again over `b`,
-    // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]).
-    let reframed = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
+    // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]). A paragraph's box is its frame, but its
+    // texels here are without its Warp Text and end at the box.
+    let reframed = paragraph || photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
     // Warp mode shows no composite to clip the texels with an unlinked mask or a group's: they carry it.
     let masked = plain.layer(id).is_some_and(crate::transform_fx::has_placed_mask) || crate::transform_fx::in_masked_group(&plain, id);
     if (current.is_some() || reframed || masked || app.transform_preview.as_ref().is_some_and(|pv| pv.texture_rect.is_some()))

@@ -613,7 +613,7 @@ pub(super) fn drawn_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<(kurbo
     let t = text_layer(&app.session.active()?.doc, id)?;
     if Warp::on_path(&t.shape).is_none()
         && let Some(warp) = photocraft_text::render::layout_warp(&l, t)
-        && let Some(b) = photocraft_text::render::warp_box(&l, t)
+        && let Some(b) = l.bounds()
     {
         let [x0, y0, x1, y1] = b.map(f64::from);
         // Sampled inside as well as along the edges: a bulging style bends the middle out.

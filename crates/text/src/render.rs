@@ -780,12 +780,13 @@ pub fn warp_box(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Optio
 }
 
 /// The paragraph box (x0, y0, x1, y1), text space, of paragraph text that Warp Text bends as a whole, however little of
-/// it the letters fill, as measured in the reference application (#32424). `None` for text that overflows its box,
-/// vertical type and Dynamic Text, which were not measured, and for any other shape.
+/// it the letters fill, as measured in the reference application (#32424). `None` for text that overflows its box
+/// (blank ends don't count: dropping them hides nothing), vertical type and Dynamic Text, which were not measured, and
+/// for any other shape.
 pub fn warped_paragraph_box(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<[f32; 4]> {
     let photocraft_doc::text::TextShape::Box { x, y, width, height } = layer.shape else { return None };
     let b = [x, y, x + width, y + height];
-    let measured = !layout.vertical && layer.dynamic.is_none() && !layout.overflows(&layer.text);
+    let measured = !layout.vertical && layer.dynamic.is_none() && !layout.overflows(layer.text.trim_end());
     (measured && width > 0.0 && height > 0.0 && b.iter().all(|v| v.is_finite())).then_some(b)
 }
 

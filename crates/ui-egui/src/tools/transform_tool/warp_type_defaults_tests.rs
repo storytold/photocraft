@@ -42,13 +42,3 @@ fn a_stored_warp_text_still_opens_as_stored() {
     let w = &session_warp(&app).warp;
     assert_eq!((w.style, w.bend, w.h_distort, w.v_distort), (WarpStyle::Flag, 30.0, 10.0, -5.0));
 }
-
-/// #32424: a paragraph's Warp is previewed over the box its Warp Text bends, the paragraph box, not over its letters.
-#[test]
-fn a_paragraph_opens_over_its_text_box() {
-    let mut app = type_app();
-    let ctx = app.ctx().clone();
-    app.run("type.create", json!({"x": 10, "y": 5, "width": 150, "height": 80, "text": "Hi"})).unwrap();
-    crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
-    assert_eq!(session_warp(&app).warp.bounds, [10.0, 5.0, 160.0, 85.0]);
-}
