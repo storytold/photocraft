@@ -331,6 +331,9 @@ mod move_readout_ruler_unit_tests;
 mod transformation_values_position_tests;
 
 #[cfg(test)]
+mod transform_skew_readout_tests;
+
+#[cfg(test)]
 #[path = "canvas/transform_readout_format_tests.rs"]
 mod transform_readout_format_tests;
 
