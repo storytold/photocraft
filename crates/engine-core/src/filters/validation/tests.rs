@@ -111,8 +111,14 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         let mut s = session(depth);
         for (suffix, key, min, max) in cases {
             let id = format!("filter.{suffix}");
-            for value in [json!("big"), json!(true), Value::Null, json!([]), json!({}), json!(min - 0.01), json!(max + 0.01)] {
+            for value in [json!("big"), json!(true), Value::Null, json!([]), json!({})] {
                 rejected(&mut s, &id, key, value);
+            }
+            // A Wave value past its range runs with the closest allowed one (#32483).
+            if suffix != "distort.wave" {
+                for value in [min - 0.01, max + 0.01] {
+                    rejected(&mut s, &id, key, json!(value));
+                }
             }
             // Large limits are validated without allocating a large blur kernel.
             for value in [min, max] {
