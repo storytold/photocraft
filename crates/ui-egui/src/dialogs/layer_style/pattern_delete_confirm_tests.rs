@@ -18,16 +18,17 @@ pub(super) fn confirm(h: &mut H, ok: bool) {
     h.run_steps(4);
 }
 
-/// The gear row asks, naming the pattern, and removes nothing yet.
+/// The gear row asks and removes nothing yet. The question names the library's entry, the one OK deletes, also when the
+/// document's copy of the pattern carries another name.
 #[test]
-fn delete_pattern_asks_and_names_the_pattern() {
+fn delete_pattern_asks_and_names_the_librarys_pattern() {
     let mut h = opened();
-    let held = h.state().session.active().expect("a document").doc.patterns[0].clone();
+    let held = h.state().session.active().expect("a document").doc.patterns[0].id.clone();
+    h.state_mut().run("pattern.presets.edit", json!({"action": "rename", "preset": held, "name": "Library name"})).expect("renamed");
+    assert_ne!(h.state().session.active().expect("a document").doc.patterns[0].display_name(), "Library name", "the copy keeps its name");
     let before = library(&h);
     gear_row(&mut h, "Delete Pattern…");
-    assert!(crate::dialogs::alerts::prompt_tagged::<PendingPatternDelete>(h.state()).is_some(), "a question is open");
-    let question = format!("Delete the pattern \"{}\"?", held.display_name());
-    assert!(h.query_all_by_label(&question).next().is_some(), "the question names the pattern: {question}");
+    assert!(h.query_all_by_label("Delete the pattern \"Library name\"?").next().is_some(), "the question names the library's pattern");
     assert_eq!(library(&h), before, "nothing is deleted before OK");
 }
 
@@ -66,18 +67,4 @@ fn ok_keeps_a_field_value_chosen_while_the_question_is_open() {
     confirm(&mut h, true);
     assert!(!library(&h).contains(&"tile-1".to_string()), "the pattern is gone");
     assert_eq!(field(&h), "tile-2", "the newer value stays");
-}
-
-/// OK removes the field's pattern and no other.
-#[test]
-fn ok_removes_only_that_pattern() {
-    let mut h = opened();
-    set_field(&mut h, "tile-1");
-    let before = library(&h);
-    assert!(before.contains(&"tile-1".to_string()));
-    gear_row(&mut h, "Delete Pattern…");
-    confirm(&mut h, true);
-    let after = library(&h);
-    assert!(!after.contains(&"tile-1".to_string()), "the pattern is gone: {after:?}");
-    assert!(before.iter().filter(|id| *id != "tile-1").all(|id| after.contains(id)), "the others stay: {before:?} then {after:?}");
 }

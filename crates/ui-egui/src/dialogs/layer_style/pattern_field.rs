@@ -243,8 +243,8 @@ fn ask_to_delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, 
         // Not in the library: the command deletes nothing and says why, so there is nothing to ask.
         return run(app, "pattern.presets.edit", json!({"action": "delete", "preset": key}));
     };
-    let shown = super::picker_patterns(app).into_iter().find(|held| held.id == pattern.id).unwrap_or(&pattern);
-    let name = shown.display_name().to_string();
+    // The library's own name: a copy the document holds can carry another one, and OK leaves that copy alone.
+    let name = pattern.display_name().to_string();
     let prompt = StandardPrompt::custom(crate::i18n::fmt(tl!("Delete the pattern \"{name}\"?"), &[("name", &name)]))
         .title(tl!("Delete Pattern").to_owned())
         .icon(IconId::new("warning"))
