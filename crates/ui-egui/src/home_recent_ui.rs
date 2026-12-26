@@ -285,6 +285,18 @@ fn kept_file(dir: &Path, path: &str) -> PathBuf {
     dir.join(format!("{:016x}.thumb", hasher.finish()))
 }
 
+/// Create `dir` and its missing parents. On Unix every folder made here is owner-only (`0o700`): the kept pictures
+/// are copies of private photos, and with the default mode other accounts on the machine could read them. A folder
+/// that already exists keeps its mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_owner_only(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
 /// The picture of the recent file at `path`: the one kept in `dir` when the file's time and size are still the ones it
 /// was made from, else made by `make` and kept (not for a folder: its time does not follow its files). A kept file is those two numbers and a PNG of the premultiplied pixels.
 #[cfg(not(target_arch = "wasm32"))]
@@ -310,7 +322,7 @@ fn kept_or_made(dir: &Path, path: &str, make: impl FnOnce() -> Option<ColorImage
     let png = Image::from_raw(made.width() as u32, made.height() as u32, ChannelLayout::Rgba, SampleType::U8, pixels)
         .and_then(|img| photocraft_codecs::encode(&img, Format::Png, &Default::default()));
     if let Ok(png) = png
-        && std::fs::create_dir_all(dir).is_ok()
+        && create_owner_only(dir).is_ok()
         && let Err(e) = photocraft_format::atomic_write(&file, &[stamp, png].concat())
     {
         log::warn!("a recent file's picture was not kept: {e}");
@@ -832,7 +844,7 @@ mod tests {
     #[test]
     fn a_kept_picture_follows_its_file() {
         let dir = tempfile::tempdir().unwrap();
-        let kept = dir.path().join("kept");
+        let kept = dir.path().join("state").join("kept");
         let path = dir.path().join("photo.png").to_string_lossy().into_owned();
         // Zeros after the image make both files the same size.
         let photo = |rgba| {
@@ -843,6 +855,14 @@ mod tests {
         photo([200, 100, 50, 128]);
         let load = || load_thumbnail_image_bounded(&path, std::fs::metadata(&path).unwrap().len());
         let made = kept_or_made(&kept, &path, load).expect("a picture");
+        // The kept pictures are copies of private photos: on Unix the folder made for them, and the parent made with
+        // it, are for the owner only.
+        #[cfg(unix)]
+        for folder in [kept.as_path(), kept.parent().unwrap()] {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(folder).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
+        }
         let again = kept_or_made(&kept, &path, || panic!("the photo was decoded again")).expect("the kept picture");
         assert_eq!((again.size, &again.pixels), (made.size, &made.pixels));
 
