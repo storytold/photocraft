@@ -95,6 +95,13 @@ pub(crate) fn set_resolution(doc: &mut Document, dpi: f32) {
     let grow = Affine::scale(k);
     crate::image_cmds::for_each_layer(&mut doc.layers, &mut |l| {
         let LayerContent::Text(t) = &mut l.content else { return };
+        if keeps_imported_warp_pixels(t) {
+            // Its imported TySh warp bounds and EngineData are in text-space pixels. Keep that
+            // coordinate system and express the same glyph/paragraph sizes in the new DPI's
+            // points, rather than rebuilding the original warp data from our layout.
+            scale_type_points(t, 1.0 / k);
+            return;
+        }
         t.transform = t.transform.mul(&Affine::scale(1.0 / k));
         match &mut t.shape {
             photocraft_doc::text::TextShape::Box { x, y, width, height } => {
@@ -129,19 +136,7 @@ pub(crate) fn retarget_type_resolution(doc: &mut Document, dpi: f32) {
     }
     crate::image_cmds::for_each_layer(&mut doc.layers, &mut |l| {
         let LayerContent::Text(t) = &mut l.content else { return };
-        t.size_pt = point_size(t.size_pt, k);
-        for r in &mut t.runs {
-            let st = &mut r.style;
-            st.size_pt = point_size(st.size_pt, k);
-            st.leading_pt = st.leading_pt.map(|v| point_size(v, k));
-            st.baseline_shift_pt = grown(st.baseline_shift_pt, k);
-        }
-        for p in &mut t.paragraphs {
-            let st = &mut p.style;
-            for v in [&mut st.first_line_indent_pt, &mut st.start_indent_pt, &mut st.end_indent_pt, &mut st.space_before_pt, &mut st.space_after_pt] {
-                *v = grown(*v, k);
-            }
-        }
+        scale_type_points(t, k);
         retag_text(dpi, t);
     });
     // The styles travelling with the copies scale the same way: a style a copy brings to a
@@ -162,6 +157,23 @@ pub(crate) fn retarget_type_resolution(doc: &mut Document, dpi: f32) {
                 _ => continue,
             };
             *v = serde_json::json!(scaled);
+        }
+    }
+}
+
+/// Scale point-valued type metrics without changing its text-space geometry or descriptor.
+fn scale_type_points(t: &mut TextLayer, k: f64) {
+    t.size_pt = point_size(t.size_pt, k);
+    for r in &mut t.runs {
+        let st = &mut r.style;
+        st.size_pt = point_size(st.size_pt, k);
+        st.leading_pt = st.leading_pt.map(|v| point_size(v, k));
+        st.baseline_shift_pt = grown(st.baseline_shift_pt, k);
+    }
+    for p in &mut t.paragraphs {
+        let st = &mut p.style;
+        for v in [&mut st.first_line_indent_pt, &mut st.start_indent_pt, &mut st.end_indent_pt, &mut st.space_before_pt, &mut st.space_after_pt] {
+            *v = grown(*v, k);
         }
     }
 }
@@ -224,7 +236,15 @@ fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: b
         }
         LayerContent::Text(t) if content => {
             t.transform = a.mul(&t.transform);
-            retag_text(dpi, t);
+            if keeps_imported_warp_pixels(t)
+                && let Some(raw) = t.psd_raw.as_deref().and_then(|data| photocraft_text::psd::transform_tysh(data, a))
+            {
+                // The saved record has its own text-space origin and warp bounds. Only its
+                // document-space transform follows the image; the original deformation stays.
+                t.psd_raw = Some(Arc::new(raw));
+            } else {
+                retag_text(dpi, t);
+            }
         }
         LayerContent::Smart(sm) if content => crate::smart_cmds::transform_placement(sm, a),
         LayerContent::Group(g) => {
@@ -396,6 +416,12 @@ pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
     t.cache.is_some() && t.cache_from_file != Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
 }
 
+/// A stored warp's original appearance can differ from the editable warp model's redraw. Keep
+/// the file's pixels and its editable PSD record together during document-space resampling.
+fn keeps_imported_warp_pixels(t: &TextLayer) -> bool {
+    t.warp.is_some() && t.cache.is_some() && t.cache_from_file != Some(false) && t.psd_raw.is_some()
+}
+
 /// Clip a shape cache without materializing the rectangle between sparse tiles.
 pub(crate) fn crop_shape_cache(cache: &Surface, keep: Rect) -> Surface {
     let mut out = Surface::with_default(cache.format(), &cache.default_pixel());
@@ -418,15 +444,17 @@ pub fn refresh(doc: &mut Document, what: Refresh) {
     refresh_layers(doc, what, false);
 }
 
+/// After document resizing all pixel caches have already been resampled. Keep imported warped
+/// text's mapped cache, and leave mockups for the following dependency-ordered refresh.
 pub(crate) fn refresh_before_mockups(doc: &mut Document) {
     refresh_layers(doc, Refresh::All, true);
 }
 
-fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
-    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh, defer_mockups: bool) {
+fn refresh_layers(doc: &mut Document, what: Refresh, document_resize: bool) {
+    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh, document_resize: bool) {
         for l in layers {
             match &mut l.content {
-                LayerContent::Group(g) => rec(snapshot, &mut g.children, what, defer_mockups),
+                LayerContent::Group(g) => rec(snapshot, &mut g.children, what, document_resize),
                 LayerContent::Shape(sh) => match what {
                     Refresh::CropShapes { translated_old_canvas, dx, dy }
                         if photocraft_compose::shape_paint::crop_changes_paint_layout(sh, translated_old_canvas, snapshot.bounds(), dx, dy) =>
@@ -442,10 +470,12 @@ fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
                     }
                     Refresh::Shapes | Refresh::All => crate::vector_cmds::refresh_shape(snapshot, sh),
                 },
-                LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
+                LayerContent::Text(t) if what == Refresh::All && !(document_resize && keeps_imported_warp_pixels(t)) && !keeps_own_pixels(t) => {
+                    crate::type_cmds::refresh(snapshot, t);
+                }
                 LayerContent::Smart(sm)
                     if what == Refresh::All
-                        && !(defer_mockups && sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.params["__mockupSurface"] == true)) =>
+                        && !(document_resize && sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.params["__mockupSurface"] == true)) =>
                 {
                     let _ = crate::smart_cmds::refresh_layer(snapshot, l);
                 }
@@ -454,7 +484,7 @@ fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
         }
     }
     let snapshot = doc.clone();
-    rec(&snapshot, &mut doc.layers, what, defer_mockups);
+    rec(&snapshot, &mut doc.layers, what, document_resize);
 }
 
 /// Image › Image Rotation by a right angle or a flip.
