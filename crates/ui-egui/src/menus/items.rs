@@ -494,7 +494,8 @@ fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
 }
 
 /// Edit › Undo names the most recent change, a document's or the Actions library's, and Redo the next one (#31826).
-/// Only in the menus: the Menus tab of Keyboard Shortcuts and Menus lists the commands, so it keeps plain Undo and Redo.
+/// Only in the menus: the Menus tab of Keyboard Shortcuts and Menus lists the commands, so it keeps plain Undo and Redo
+/// (with legacy undo shortcuts on, its one entry is [`legacy_undo_block`]'s).
 fn name_undo_redo(app: &PhotocraftApp, rows: &mut [Row]) {
     for (id, label) in [("edit.undo", super::state::undo_menu_label(app)), ("edit.redo", super::state::redo_menu_label(app))] {
         if let Some(label) = label

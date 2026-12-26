@@ -85,7 +85,7 @@ struct SessionFacts {
     mask_targeted: bool,
     /// The Actions library: the list, recording and playing (library edits are undone from Edit › Undo).
     actions: (u64, Option<(usize, usize)>, u8),
-    /// Edit › Undo's Actions-library or layer-opacity label, including the tool-history routing it follows.
+    /// Edit › Undo's label, which names the current state or the last Actions library change (#31826).
     undo_label: Option<String>,
     /// Edit › Redo's label, which names the next state (#31826).
     redo_label: Option<String>,

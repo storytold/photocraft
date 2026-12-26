@@ -125,8 +125,9 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
 
 /// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
 /// So does every other step's, as in the reference application (#31826): "Undo " and the History name of the current
-/// state. The Actions library's and Paste without Formatting's own labels come first. Plain while nothing can be
-/// undone, while [`history_labels_held`], and while text is edited (not measured there).
+/// state. The Actions library's and a text paste's own labels come first. Plain while nothing can be undone, while
+/// [`history_labels_held`], while a moved piece floats (Undo then only puts it back), and while text is edited (not
+/// measured there).
 pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<String> {
     if history_labels_held(app, "edit.undo") {
         return None;
@@ -140,13 +141,18 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<String> {
     if app.ui.text_edit.is_some() {
         return None;
     }
-    Some(format!("Undo {}", app.session.active()?.history.undo_label()?))
+    let st = app.session.active()?;
+    if photocraft_engine::float_cmds::floating(st).is_some() {
+        return None;
+    }
+    Some(format!("Undo {}", st.history.undo_label()?))
 }
 
 /// Edit › Redo names the state it brings back (#31826): "Redo " and the next state's History name, never the source
-/// state a step only kept in the list. Plain where [`undo_menu_label`] is, and while the Actions library holds Undo.
+/// state a step only kept in the list. Plain while nothing can be redone, while [`history_labels_held`] and while text
+/// is edited. A change of the Actions library takes only Undo, so Redo keeps its name then.
 pub(super) fn redo_menu_label(app: &PhotocraftApp) -> Option<String> {
-    if history_labels_held(app, "edit.redo") || app.ui.text_edit.is_some() || crate::actions::library::edit_undo_label(app).is_some() {
+    if history_labels_held(app, "edit.redo") || app.ui.text_edit.is_some() {
         return None;
     }
     let history = &app.session.active()?.history;
@@ -665,8 +671,11 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
         "edit.undo" => label.strip_prefix("Undo ").map(|step| ("Undo", step)),
         "edit.redo" => label.strip_prefix("Redo ").map(|step| ("Redo", step)),
         _ => None,
-    } && (step == "Master Opacity Change" || crate::i18n::tr(lang, label) == label)
-    {
+    } {
+        let whole = crate::i18n::tr(lang, label);
+        if step != "Master Opacity Change" && whole != label {
+            return whole.to_string();
+        }
         return format!("{} {}", crate::i18n::tr_id(lang, id, verb), crate::i18n::tr(lang, step));
     }
     crate::i18n::tr_id(lang, id, label).to_string()

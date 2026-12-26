@@ -47,6 +47,33 @@ fn nothing_to_undo_or_redo_leaves_them_plain() {
     assert_eq!(labels(&mut app), ("Undo".into(), "Redo New Layer".into()), "the first state still names the next one");
 }
 
+/// A step made after going back keeps the History Brush's source in the list; Redo can't step to it.
+#[test]
+fn a_kept_source_state_is_not_named_by_redo() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    let source = app.session.active().unwrap().history.past_len();
+    app.run("history.setSource", json!({"state": source})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "white"})).unwrap();
+    assert_eq!(app.session.active().unwrap().history.redo_label(), Some("Fill"), "the source is still listed");
+    assert_eq!(labels(&mut app).1, "Redo");
+}
+
+/// Undo only puts a floating piece back, so it doesn't name the step before the move.
+#[test]
+fn a_floating_piece_keeps_undo_plain() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("select.float", json!({"dx": 2})).unwrap();
+    assert_eq!(labels(&mut app).0, "Undo");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_ne!(labels(&mut app).0, "Undo", "the piece is back: Undo names the step again");
+}
+
 #[test]
 fn an_open_free_transform_keeps_both_plain() {
     let mut app = app();
@@ -67,8 +94,12 @@ fn the_verb_and_the_step_translate_and_an_untranslated_step_stays_english() {
     app.run("edit.fill", json!({"contents": "black"})).unwrap();
     app.run("filter.distort.ripple", json!({})).unwrap();
     app.run("edit.undo", json!({})).unwrap();
-    let language = crate::i18n::fixture_lang("fr", "@id\tedit.undo\tAnnuler\n@id\tedit.redo\tRétablir\n\tRipple\tOndulation\n");
+    let language = crate::i18n::fixture_lang(
+        "fr",
+        "@id\tedit.undo\tAnnuler\n@id\tedit.redo\tRétablir\n\tRipple\tOndulation\n\tUndo Clear All Actions\tAnnuler Tout effacer\n",
+    );
     crate::i18n::with_language(language, || {
         assert_eq!(labels(&mut app), ("Annuler Fill".into(), "Rétablir Ondulation".into()));
     });
+    assert_eq!(super::translated_menu_label(language, "edit.undo", "Undo Clear All Actions"), "Annuler Tout effacer");
 }
