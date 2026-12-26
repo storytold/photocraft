@@ -467,8 +467,8 @@ impl Session {
         self.sync_mask_overlays();
     }
 
-    /// Writes the Layer Mask Display Options of each document that holds its own
-    /// ([`DocState::mask_overlay_own`]) into its current document, also where undo or a history step
+    /// Writes the Color Sampler points of each document, and its Layer Mask Display Options when it
+    /// holds its own ([`DocState::mask_overlay_own`]), into its current document, also where undo or a history step
     /// brought back an older value, so a save keeps the live one. Runs before and after every
     /// command; a comparison per document when nothing changed.
     pub(crate) fn sync_mask_overlays(&mut self) {
@@ -482,6 +482,10 @@ impl Session {
             let o = st.mask_overlay;
             if st.mask_overlay_own && st.doc.mask_overlay != Some(o) {
                 std::sync::Arc::make_mut(st.doc_mut()).mask_overlay = Some(o);
+            }
+            if st.doc.color_samplers != st.color_samplers {
+                let points = st.color_samplers.clone();
+                std::sync::Arc::make_mut(st.doc_mut()).color_samplers = points;
             }
         }
     }

@@ -42,6 +42,7 @@ pub mod asl_map;
 pub mod blocks;
 pub mod camera_raw_xmp;
 mod channel_map;
+mod color_samplers;
 pub mod comps_map;
 pub mod doc_path;
 pub mod effects_map;
@@ -350,7 +351,8 @@ pub(crate) fn unequal_resolution_warning(x: f64, y: f64) -> Option<String> {
 
 /// Warnings about a loaded document's layers that render without their stored effect, for
 /// sources that carry no import warnings of their own (a crafted `.pcraft`): a Color Lookup
-/// whose table can't be applied silently renders as the identity instead (#1763).
+/// whose table can't be applied silently renders as the identity instead (#1763), and Color
+/// Sampler records kept unread that leave the document without points (#11742).
 pub fn open_warnings(doc: &Document) -> Vec<String> {
     let mut out = Vec::new();
     // Iterative, so no document's nesting can make this recurse.
@@ -373,6 +375,7 @@ pub fn open_warnings(doc: &Document) -> Vec<String> {
             stack.extend(children.iter().rev());
         }
     }
+    out.extend(color_samplers::unread_warning(doc));
     out
 }
 

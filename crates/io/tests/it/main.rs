@@ -15,6 +15,7 @@ mod cmyk_channel_mixer;
 mod cmyk_composite_export;
 mod cmyk_export;
 mod color;
+mod color_sampler_resources;
 mod common;
 mod composite;
 mod comps_artboards;

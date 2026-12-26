@@ -1689,6 +1689,7 @@ fn read_initial_metadata(
         doc.measurement.scale = scale;
     }
     crate::annotations_map::import_count_resource(doc);
+    warnings.extend(crate::color_samplers::import(&file.resources, doc));
     let _ = layered;
     (damaged, alloc_error)
 }

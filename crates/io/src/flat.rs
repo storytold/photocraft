@@ -1215,6 +1215,9 @@ fn flat_document(
     if let Some(g) = guides.as_ref().and_then(|(res, _)| res.iter().find(|r| r.id == 1032)) {
         crate::psd_import::parse_guides(&g.data, &mut doc);
     }
+    if let Some((resources, _)) = &guides {
+        warnings.extend(crate::color_samplers::import(resources, &mut doc));
+    }
     Ok(ImportResult { document: doc, warnings, source_read_only: false, preview_only: false })
 }
 
@@ -1520,6 +1523,9 @@ fn single_layer_document(
     let guides = meta.photoshop_resources.as_deref().and_then(|r| craft_psd::tiff::resources_from_bytes(r).ok());
     if let Some(g) = guides.as_ref().and_then(|(res, _)| res.iter().find(|r| r.id == 1032)) {
         crate::psd_import::parse_guides(&g.data, &mut doc);
+    }
+    if let Some((resources, _)) = &guides {
+        warnings.extend(crate::color_samplers::import(resources, &mut doc));
     }
     ImportResult { document: doc, warnings, source_read_only: false, preview_only: false }
 }
@@ -2172,6 +2178,7 @@ pub fn export_flat_with_renderer(
                 if format == Format::Tiff {
                     warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
                 }
+                crate::color_samplers::write_flat(doc, &mut img.meta, format, opts)?;
                 strip_exif(&mut img, format, opts, &mut warnings);
                 // Drain only once encoding succeeded: if it fails, the queued diagnostics stay
                 // with the renderer for the caller to report alongside the error.
@@ -2226,6 +2233,7 @@ pub fn export_flat_with_renderer(
     if format == Format::Tiff {
         warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
     }
+    crate::color_samplers::write_flat(doc, &mut img.meta, format, opts)?;
     strip_exif(&mut img, format, opts, &mut warnings);
     encode_image(&img, format, opts, warnings)
 }

@@ -15,7 +15,7 @@ use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
 /// Photoshop's Color Sampler limit: at most 10 points per document.
-pub const MAX_SAMPLERS: usize = 10;
+pub const MAX_SAMPLERS: usize = photocraft_doc::MAX_COLOR_SAMPLERS;
 
 /// The refusal `view.colorSamplers.add` gives at [`MAX_SAMPLERS`], so a caller can tell it from
 /// other failures.
@@ -282,3 +282,6 @@ mod non_rgb_converter_tests;
 
 #[cfg(test)]
 mod history_tests;
+
+#[cfg(test)]
+mod saved_in_files_tests;
