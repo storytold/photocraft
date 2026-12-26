@@ -88,7 +88,7 @@ fn bracket(levels: &[Level], brightness: f32) -> Option<(&Level, &Level, f32)> {
     Some((lo, hi, if span > 0.0 { (brightness - lo.brightness) / span } else { 0.0 }))
 }
 
-/// The light of a channel between the levels at 200 and 300 %, at `t` from 0 to 1 of the way, from its light at the level
+/// The light of a channel between the levels at 200 and 300 %, the last two of every lens, at `t` from 0 to 1 of the way, from its light at the level
 /// `before` the two and at the two. It goes on growing as it does up to 200 %, and faster and faster: half of the picture is
 /// white long before 300 %. Fitted to the image measured at 230 % (#30723). It is never less than the even blend of the two
 /// levels and never passes its light at 300 %. Where that has less light than 200 %, as beyond the edge of its largest disc,
@@ -288,6 +288,13 @@ pub(crate) fn lens_flare(src: &Image, out: Rect, ctx: &Ctx, brightness: f32, cen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_above_white_stays_white_until_it_has_faded_below() {
+        // From 1.5 at 200 % to 0.5 at 300 %: still above white at 230 %, below it at 270 %.
+        assert!(flood(0.3, 1.5, 1.5, 0.5) >= 1.0);
+        assert!(flood(0.7, 1.5, 1.5, 0.5) < 1.0);
+    }
 
     #[test]
     fn brightness_between_levels_blends_the_two_around_it() {

@@ -1,4 +1,5 @@
 //! #30723: between 200 and 300 % a lens flare floods the picture as strongly as the reference application's.
+//! The means below were measured there on the picture of `flare`.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
