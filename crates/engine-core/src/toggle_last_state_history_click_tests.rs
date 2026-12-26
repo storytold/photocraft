@@ -1,0 +1,107 @@
+//! #30339: Edit › Toggle Last State after a click on a History state swaps the clicked state with the state the document
+//! was on before the click, and again. Cases not measured (several clicks in a row, a snapshot) and Use Legacy Undo
+//! Shortcuts keep their behaviour.
+
+use serde_json::json;
+
+use crate::Session;
+use crate::prefs::SavedPrefsExt;
+
+const TOGGLE: &str = "edit.toggleLastState";
+
+fn session(legacy: bool) -> Session {
+    let mut s = crate::session();
+    s.load_prefs_json(&json!({"useLegacyUndoShortcuts": legacy}).to_string()).unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    for id in ["layer.new.layer", "select.all", "select.deselect", "layer.new.layer", "select.all", "select.deselect"] {
+        s.execute(id, json!({})).unwrap();
+    }
+    s
+}
+
+fn at(s: &Session) -> usize {
+    s.active().unwrap().history.past_len()
+}
+
+fn click(s: &mut Session, row: usize) {
+    s.execute("history.selectState", json!({"state": row})).unwrap();
+}
+
+fn toggle(s: &mut Session) {
+    s.execute(TOGGLE, json!({})).unwrap();
+}
+
+#[test]
+fn after_a_click_it_swaps_the_clicked_state_and_the_one_before() {
+    let mut s = session(false);
+    let newest = at(&s);
+    click(&mut s, 2);
+    for want in [newest, 2, newest, 2] {
+        toggle(&mut s);
+        assert_eq!(at(&s), want);
+    }
+}
+
+#[test]
+fn it_works_for_a_click_on_a_later_state_too() {
+    let mut s = session(false);
+    for _ in 0..4 {
+        s.execute("history.stepBackward", json!({})).unwrap();
+    }
+    assert_eq!(at(&s), 2);
+    click(&mut s, 5);
+    for want in [2, 5, 2] {
+        toggle(&mut s);
+        assert_eq!(at(&s), want);
+    }
+}
+
+#[test]
+fn several_clicks_in_a_row_keep_todays_behaviour() {
+    let mut s = session(false);
+    click(&mut s, 5);
+    click(&mut s, 2);
+    toggle(&mut s);
+    assert_eq!(at(&s), 3, "redoes one step");
+}
+
+#[test]
+fn a_new_step_ends_it() {
+    let mut s = session(false);
+    click(&mut s, 2);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let newest = at(&s);
+    toggle(&mut s);
+    assert_eq!(at(&s), newest - 1, "undoes the new step");
+    toggle(&mut s);
+    assert_eq!(at(&s), newest);
+}
+
+#[test]
+fn undo_after_a_click_ends_it() {
+    let mut s = session(false);
+    click(&mut s, 3);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(at(&s), 2);
+    // Greyed after Undo (#29663): nothing moves.
+    assert!(!s.is_enabled(TOGGLE));
+}
+
+#[test]
+fn a_click_on_the_current_state_arms_nothing() {
+    let mut s = session(false);
+    let newest = at(&s);
+    click(&mut s, newest);
+    toggle(&mut s);
+    assert_eq!(at(&s), newest - 1);
+}
+
+#[test]
+fn with_legacy_undo_shortcuts_it_is_unchanged() {
+    let mut s = session(true);
+    click(&mut s, 2);
+    toggle(&mut s);
+    assert_eq!(at(&s), 3, "the legacy toggle redoes one step, as before");
+    toggle(&mut s);
+    assert_eq!(at(&s), 4, "and goes on redoing");
+}

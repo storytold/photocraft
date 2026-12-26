@@ -64,6 +64,8 @@ pub struct DocState {
     damage_log: std::collections::VecDeque<(u64, u64, Option<photocraft_geom::Rect>)>,
     /// Coalescing key of the latest history step (see [`Session::execute`]'s `coalesce` param).
     pub coalesce: Option<String>,
+    /// The click in the History panel that last moved the document, for Toggle Last State (#30339).
+    pub(crate) click_return: Option<ClickReturn>,
     /// The open type editing session's changes inside its one history state, for Undo and Redo
     /// while it is open (`type.editStep`, #16374). Not history.
     pub type_steps: crate::type_edit_steps::TypeSteps,
@@ -288,6 +290,7 @@ impl DocState {
             damage_span: None,
             damage_log: Default::default(),
             coalesce: None,
+            click_return: None,
             type_steps: Default::default(),
             channel_view,
             undo_channel_views: Vec::new(),
@@ -510,6 +513,17 @@ impl DocState {
     pub(crate) fn layer_target(&self) -> LayerTarget {
         LayerTarget { active: self.active_layer, selected: self.selected_layers.clone() }
     }
+}
+
+/// A click on a History state, which Toggle Last State swaps with the state it left. It holds only while
+/// [`History::generation`] is the one the click or the toggle after it left: any other change to the history ends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
+pub(crate) struct ClickReturn {
+    pub(crate) generation: u64,
+    /// [`History::current_id`] before the click.
+    pub(crate) before: u64,
+    /// [`History::current_id`] the click reached.
+    pub(crate) clicked: u64,
 }
 
 fn next_snapshots_generation() -> u64 {

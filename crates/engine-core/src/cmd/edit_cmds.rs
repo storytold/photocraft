@@ -1372,6 +1372,19 @@ fn toggle_last_state(s: &mut Session) -> Result<Value> {
     if s.prefs().legacy_undo_keys {
         return Ok(json!(s.legacy_toggle()));
     }
+    // Right after a click on a History state it swaps the clicked state with the one before the click (#30339).
+    if let Some(c) = st.click_return.filter(|c| c.generation == st.history.generation()) {
+        let to = if st.history.current_id() == c.clicked { c.before } else { c.clicked };
+        if (st.history.current_id() == c.clicked || st.history.current_id() == c.before)
+            && let Some(row) = st.history.row_of(to)
+        {
+            super::history_select_cmds::move_to_state(s, row)?;
+            if let Some(st) = s.active_mut() {
+                st.click_return = Some(crate::ClickReturn { generation: st.history.generation(), ..c });
+            }
+            return Ok(json!(true));
+        }
+    }
     let redo = st.history.can_redo();
     Ok(json!(if redo { s.step_forward() } else { s.step_back() }))
 }
