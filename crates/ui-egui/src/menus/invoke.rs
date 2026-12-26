@@ -1079,6 +1079,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         // Photoshop's "Select and Mask…" is the engine's select.refineEdge.
         // Select › Color Range… from the menu: the dialog (with params: the engine directly).
         "select.colorRange" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            if let Some(why) = app.session.disabled_reason(id) {
+                return Err(disabled(why));
+            }
             crate::color_range_ui::open(app).map(dialog_reply).map_err(EngineError::Other)
         }
         // Layer › New Fill Layer › Pattern… from the menu: the Pattern Fill dialog (with params:
