@@ -171,6 +171,7 @@ const DIACRITIC_PRESETS: [i32; 9] = [-100, -50, -20, -10, 0, 10, 20, 50, 100];
 /// The Character panel's horizontal and vertical diacritic positions, its last row with Middle Eastern Features
 /// (#32331): whole thousandths of an em.
 fn diacritic_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, shown: &CharacterValues) {
+    const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
     let words = Env::of(ui).words::<CharacterWords>();
     let presets: Vec<Entry<NumberPick>> = DIACRITIC_PRESETS.iter().map(|&v| Entry::new(NumberPick::Number(f64::from(v)), v.to_string())).collect();
     let range = -photocraft_engine::type_cmds::DIACRITIC_MAX..=photocraft_engine::type_cmds::DIACRITIC_MAX;
@@ -185,8 +186,8 @@ fn diacritic_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, shown: &Characte
     ];
     let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
     let mut alert = None;
-    Grid::new(&[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)]).fill_width().show(ui, |ui, _| {
-        for (label, mark, value, change) in fields {
+    Grid::new(&COLUMNS).fill_width().show(ui, |ui, _| {
+        for &(ref label, mark, value, change) in &fields {
             let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(mark)));
             let value = value.map_or(Mixed::Mixed, |v| Mixed::Same(Some(f64::from(v))));
             let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {

@@ -81,6 +81,9 @@ pub(super) fn offset(kind: Mark, style: &CharStyle, size_px: f32) -> (f32, f32) 
     (position(style.diacritic_x, 0.0) * em * effective_horizontal_scale(style), down)
 }
 
+/// A character of the text: its byte offset, the character and the index of its style.
+type StyledChar = (usize, char, usize);
+
 /// A mark in the text: its character, how it moves and the index of its style.
 type StyledMark = (char, Mark, usize);
 
@@ -97,7 +100,7 @@ pub(super) fn glyph_marks<'t>(
     }
     // A letter and its marks are shaped together: the glyphs belong to one cluster and the other characters' clusters,
     // which follow it in visual order, have none.
-    let mut groups: Vec<(Vec<u32>, Vec<(usize, char, usize)>, bool)> = Vec::new();
+    let mut groups: Vec<(Vec<u32>, Vec<StyledChar>, bool)> = Vec::new();
     for c in run.visual_clusters() {
         let glyphs: Vec<u32> = c.glyphs().map(|g| g.id).collect();
         let range = c.text_range();
@@ -125,10 +128,10 @@ pub(super) fn glyph_marks<'t>(
         .collect()
 }
 
-/// The marks of `chars` (offset, character, style; in text order) that have a glyph, in the order the shaper draws
+/// The marks of `chars` (in text order) that have a glyph, in the order the shaper draws
 /// them: after each letter the hamza marks, then shadda, then the others. A mark the letter is composed with (`has`: the
 /// font has that letter) is part of the letter.
-fn drawn_marks(chars: &[(usize, char, usize)], has: impl Fn(char) -> bool) -> Vec<StyledMark> {
+fn drawn_marks(chars: &[StyledChar], has: impl Fn(char) -> bool) -> Vec<StyledMark> {
     let mut marks: Vec<(usize, u8, StyledMark)> = Vec::new();
     let (mut letters, mut letter) = (0, None);
     for &(_, ch, style) in chars {
