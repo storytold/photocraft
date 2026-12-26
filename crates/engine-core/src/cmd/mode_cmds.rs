@@ -943,7 +943,7 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
     s.set_canvas_step(CanvasStep::Resize {
         cmd: CMD,
         resolution: Some(dpi),
-        resample: Some((Size::new(nw, nh), Resample::Bicubic)),
+        resample: Some((Size::new(nw, nh), Resample::Nearest)),
         scale_styles: true,
         noise: None,
     });
@@ -954,7 +954,8 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
             doc.selection = None;
         }
         if (nw, nh) != (doc.size.width, doc.size.height) {
-            crate::image_cmds::resample_doc(doc, CMD, nw, nh, Resample::Bicubic)?;
+            // Whole pixels repeat or drop out: smoothing first would leave hard edges ragged.
+            crate::image_cmds::resample_doc(doc, CMD, nw, nh, Resample::Nearest)?;
         }
         doc.resolution_dpi = dpi;
         let w = doc.size.width as usize;
@@ -1081,7 +1082,10 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     }
     inks.truncate(n);
     let names: Vec<String> = inks.iter().map(|i| i.name.clone()).collect();
-    s.edit("Duotone", |doc, _| {
+    // Converting is "Duotone"; changing the inks of a document that is already Duotone is "Duotone Options", as the
+    // reference names them (#29021).
+    let already = s.active().is_some_and(|st| st.doc.mode == ColorMode::Duotone);
+    s.edit(if already { "Duotone Options" } else { "Duotone" }, |doc, _| {
         doc.mode = ColorMode::Duotone;
         doc.duotone = Some(Duotone { inks, psd_raw });
         doc.color_table = None;
@@ -1160,6 +1164,9 @@ pub fn display_document(doc: &Document) -> Option<Document> {
 }
 
 #[cfg(test)]
+#[path = "bitmap_resample_tests.rs"]
+mod bitmap_resample_tests;
+#[cfg(test)]
 #[path = "bitmap_selection_tests.rs"]
 mod bitmap_selection_tests;
 #[cfg(test)]
@@ -1198,6 +1205,10 @@ mod mode_indexed_web_uniform_order_tests;
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
 mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "duotone_history_name_tests.rs"]
+mod duotone_history_name_tests;
 
 #[cfg(test)]
 #[path = "mode_indexed_matte_none_tests.rs"]

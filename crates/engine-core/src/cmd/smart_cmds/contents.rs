@@ -343,7 +343,10 @@ fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4], units_on
     match w.style {
         WarpStyle::None => Some(Warp::none(box_new)),
         WarpStyle::Custom => match w.mesh.as_ref() {
-            Some(m) => Some(Warp::custom(m.map_points(|p| by(rebase, p)), rebased).with_corners(&w.corners)),
+            // The corner points are positions over the source box, not always knots of the mesh
+            // (a placed warp stores them where they lie): the rebase is axis-aligned with positive
+            // scales and keeps the knots, so they stay valid over `rebased` as they are.
+            Some(m) => Some(Warp { corners: w.corners.clone(), ..Warp::custom(m.map_points(|p| by(rebase, p)), rebased) }),
             None => Some(Warp { bounds: rebased, ..w.clone() }),
         },
         WarpStyle::Cylinder => crate::warp_cmds::cylinder_in_source(w, &affine_homography(rebase), rebased),
