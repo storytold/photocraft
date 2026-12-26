@@ -39,13 +39,34 @@ fn round_index(v: f32, n: usize) -> usize {
     round_i32(v).clamp(0, n as i32 - 1) as usize
 }
 
-fn tensor_sigma(scale: f32) -> f32 {
-    0.8 + scale.clamp(0.1, 10.0) * 0.6
-}
+/// The smoothing that decides the direction of the strokes: what the default Scale of 1.0 gave when Scale still set it,
+/// so the strokes at default settings keep their directions.
+const TENSOR_SIGMA: f32 = 1.4;
 
 /// Pixels read beyond an output tile.
-pub(crate) fn reach(stylization: f32, scale: f32) -> f32 {
-    stroke_len(stylization) + 3.0 * tensor_sigma(scale) + 3.0 * 2.5 + 4.0
+pub(crate) fn reach(stylization: f32) -> f32 {
+    stroke_len(stylization) + 3.0 * TENSOR_SIGMA + 3.0 * 2.5 + 4.0
+}
+
+/// The bristles before the strokes smear them: smooth noise around 0 for every pixel of `win`. Scale sets how coarse it
+/// is, and nothing else in the filter (#31304).
+fn bristle_noise(win: Rect, scale: f32) -> Vec<f32> {
+    let cell = 1.0 + scale.clamp(0.1, 10.0) * 0.4;
+    // Coarser noise has gentler slopes; this keeps the relief about as strong at every scale.
+    let strength = 2.3 * cell.powf(-0.2);
+    let split = |at: i32| {
+        let at = f64::from(at) / f64::from(cell);
+        let t = (at - at.floor()) as f32;
+        (at.floor() as i32, t * t * (3.0 - 2.0 * t))
+    };
+    let mut noise = Vec::with_capacity(win.width() as usize * win.height() as usize);
+    for (j, t) in (win.y0..win.y1).map(split) {
+        for (i, s) in (win.x0..win.x1).map(split) {
+            let row = |j: i32| hash01(i, j, 71, 0) * (1.0 - s) + hash01(i + 1, j, 71, 0) * s;
+            noise.push((row(j) * (1.0 - t) + row(j + 1) * t - 0.5) * strength);
+        }
+    }
+    noise
 }
 
 pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Vec<f32> {
@@ -77,7 +98,7 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
             efg[o + 2] = gy * gy;
         }
     }
-    gauss_blur_n(&mut efg, ww, wh, 3, tensor_sigma(spec.scale));
+    gauss_blur_n(&mut efg, ww, wh, 3, TENSOR_SIGMA);
     // 4. Stroke direction = minor eigenvector (along edges).
     let tangent: Vec<(f32, f32)> = efg
         .as_chunks::<3>()
@@ -97,6 +118,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
             }
         })
         .collect();
+    drop(efg);
+    let noise = if LIGHTING { bristle_noise(win, spec.scale) } else { Vec::new() };
     // 5. Only relief lighting needs the neighbouring strokes for its height gradient.
     let r1 = if LIGHTING { out.inflate(1).intersect(&win) } else { out };
     let (rw, rh) = (r1.width() as usize, r1.height() as usize);
@@ -105,7 +128,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
     let steps = (len / h).ceil() as i32;
     let mut col = vec![0.0f32; rw * rh * n];
     let mut bristle = if LIGHTING { vec![0.0f32; rw * rh] } else { Vec::new() };
-    let sample = |x: f32, y: f32, acc: &mut [f32], k: f32| {
+    // Adds the colour at a place times `k` to `acc`, and gives the bristle there times `k`.
+    let sample = |x: f32, y: f32, acc: &mut [f32], k: f32| -> f32 {
         let x = x.clamp(0.0, (ww - 1) as f32);
         let y = y.clamp(0.0, (wh - 1) as f32);
         let (x0, y0) = (x as usize, y as usize);
@@ -119,6 +143,7 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
         for c in 0..acc.len() {
             acc[c] += p[i00 + c] * w00 + p[i10 + c] * w10 + p[i01 + c] * w01 + p[i11 + c] * w11;
         }
+        if LIGHTING { noise[i00 / n] * w00 + noise[i10 / n] * w10 + noise[i01 / n] * w01 + noise[i11 / n] * w11 } else { 0.0 }
     };
     let mut acc = [0.0f32; MAXC];
     for ry in 0..rh {
@@ -126,12 +151,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
             let (dx, dy) = ((r1.x0 - win.x0) as f32 + rx as f32, (r1.y0 - win.y0) as f32 + ry as f32);
             acc[..n].fill(0.0);
             let mut wsum = 0.0;
-            let mut nsum = 0.0;
-            sample(dx, dy, &mut acc[..n], 1.0);
+            let mut nsum = sample(dx, dy, &mut acc[..n], 1.0);
             wsum += 1.0;
-            if LIGHTING {
-                nsum += hash01(win.x0 + dx as i32, win.y0 + dy as i32, 71, 0);
-            }
             for dir in [1.0f32, -1.0] {
                 let (mut qx, mut qy) = (dx, dy);
                 let (mut px, mut py) = (0.0f32, 0.0f32);
@@ -150,11 +171,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
                     qx += tx * h;
                     qy += ty * h;
                     let wk = 1.0 - k as f32 / (steps + 1) as f32;
-                    sample(qx, qy, &mut acc[..n], wk);
+                    nsum += sample(qx, qy, &mut acc[..n], wk);
                     wsum += wk;
-                    if LIGHTING {
-                        nsum += wk * hash01(win.x0 + round_i32(qx), win.y0 + round_i32(qy), 71, 0);
-                    }
                 }
             }
             let o = (ry * rw + rx) * n;
@@ -162,7 +180,7 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
                 col[o + c] = acc[c] / wsum;
             }
             if LIGHTING {
-                bristle[ry * rw + rx] = nsum / wsum - 0.5;
+                bristle[ry * rw + rx] = nsum / wsum;
             }
         }
     }
