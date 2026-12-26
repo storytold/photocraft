@@ -161,7 +161,8 @@ fn shift_keeps_the_crosshair_alt_shows_the_eyedropper_and_ctrl_the_move_pointer(
 fn shift_keeps_the_hover_tint_and_alt_and_ctrl_show_none() {
     let mut app = app();
     choose(&mut app);
-    for (mods, tints) in [(Modifiers::NONE, true), (SHIFT, true), (ALT, false), (CTRL, false)] {
+    // ⌥ and ⌃ each follow a hover that tints, so each has a preview to take away.
+    for (mods, tints) in [(Modifiers::NONE, true), (SHIFT, true), (ALT, false), (Modifiers::NONE, true), (CTRL, false)] {
         assert_eq!(hover_holding(&mut app, [100.0, 80.0], mods).shown.is_some(), tints, "{mods:?}");
     }
 }
