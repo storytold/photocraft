@@ -38,10 +38,17 @@ pub struct HistoryState {
     /// state from the one before it in the list must apply it; see [`History::current_visibility`].
     pub visibility: Vec<LayerId>,
     color_samplers: Option<ColorSamplerChange>,
-    /// See [`History::stroke_end`].
-    stroke_end: Option<[f64; 3]>,
+    /// See [`History::stroke_ends`].
+    stroke_ends: StrokeEnds,
     /// Stable while the state is held: indices shift when older states fall off, ids don't.
     pub id: u64,
+}
+
+/// Where the last stroke of each tool that goes on from it after an Undo ended (x, y, pressure).
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+pub struct StrokeEnds {
+    pub brush: Option<[f64; 3]>,
+    pub history_brush: Option<[f64; 3]>,
 }
 
 /// The sampler lists on either side of a History step that edits Color Samplers.
@@ -104,8 +111,8 @@ pub struct History {
     /// The sampler edit producing the current state, if any. Ordinary pixel/geometry steps
     /// leave the live sampler list alone when stepped through.
     current_color_samplers: Option<ColorSamplerChange>,
-    /// See [`History::stroke_end`].
-    current_stroke_end: Option<[f64; 3]>,
+    /// See [`History::stroke_ends`].
+    current_stroke_ends: StrokeEnds,
     /// Counts sampler edits and history moves over those edits for action consolidation.
     color_sampler_history_revision: u64,
     /// Optional compound-operation accumulator; snapshots and rollback carry it with the history.
@@ -268,7 +275,7 @@ impl History {
             current_layers: LayerTarget::default(),
             current_visibility: Vec::new(),
             current_color_samplers: None,
-            current_stroke_end: None,
+            current_stroke_ends: StrokeEnds::default(),
             color_sampler_history_revision: 0,
             visibility_capture: None,
             purge_generation: 0,
@@ -359,7 +366,7 @@ impl History {
             visibility: prev_visibility,
             color_samplers: self.current_color_samplers.take(),
             // The new step keeps it: a step that is no Brush stroke moves no end.
-            stroke_end: self.current_stroke_end,
+            stroke_ends: self.current_stroke_ends,
             id: prev_id,
         });
         let mut moved = 0;
@@ -502,17 +509,17 @@ impl History {
         self.current_layers = layers;
     }
 
-    /// Where the last Brush stroke in the current document ended (x, y, pressure), as
-    /// [`History::set_stroke_end`] noted it. Each step keeps the end of the state it was made from, and
-    /// moving through History brings back the one of the state it reaches (#31941).
-    pub fn stroke_end(&self) -> Option<[f64; 3]> {
-        self.current_stroke_end
+    /// Where the last Brush and the last History Brush stroke in the current document ended, as
+    /// [`History::set_stroke_ends`] noted them. Each step keeps the ends of the state it was made from, and
+    /// moving through History brings back those of the state it reaches (#31941, #33985).
+    pub fn stroke_ends(&self) -> StrokeEnds {
+        self.current_stroke_ends
     }
 
-    /// Note where the Brush stroke that made the current state ended.
-    pub fn set_stroke_end(&mut self, end: Option<[f64; 3]>) {
+    /// Note where the strokes up to the current state ended.
+    pub fn set_stroke_ends(&mut self, ends: StrokeEnds) {
         self.changed();
-        self.current_stroke_end = end;
+        self.current_stroke_ends = ends;
     }
 
     /// The sampler edit made by the step at the current History position.
@@ -710,8 +717,8 @@ impl History {
         let id = std::mem::replace(&mut self.current_id, prev.id);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
-        let stroke_end = std::mem::replace(&mut self.current_stroke_end, prev.stroke_end);
-        Some((HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_end, id }, prev.doc, prev.layers))
+        let stroke_ends = std::mem::replace(&mut self.current_stroke_ends, prev.stroke_ends);
+        Some((HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_ends, id }, prev.doc, prev.layers))
     }
 
     /// `next` becomes current and `current` the last past state: returns the document to make
@@ -736,8 +743,8 @@ impl History {
         let id = std::mem::replace(&mut self.current_id, next.id);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, next.color_samplers);
         self.note_color_sampler_change(self.current_color_samplers.is_some());
-        let stroke_end = std::mem::replace(&mut self.current_stroke_end, next.stroke_end);
-        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_end, id });
+        let stroke_ends = std::mem::replace(&mut self.current_stroke_ends, next.stroke_ends);
+        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_ends, id });
         (next.doc, next.layers)
     }
 
@@ -1051,7 +1058,7 @@ impl History {
         let dropped = std::mem::replace(&mut self.current_visibility, prev.visibility);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
-        self.current_stroke_end = prev.stroke_end;
+        self.current_stroke_ends = prev.stroke_ends;
         // The next later state now follows `prev`.
         if let Some(next) = self.redo.last_mut() {
             merge_ids(&mut next.visibility, &dropped);
@@ -1117,7 +1124,7 @@ impl History {
         self.current_label = prev.label;
         self.current_layers = prev.layers.clone();
         self.current_visibility = prev.visibility;
-        self.current_stroke_end = prev.stroke_end;
+        self.current_stroke_ends = prev.stroke_ends;
         self.current_color_samplers = prev.color_samplers;
         // Taking back a later step that failed is no move: only the followed state's own rollback leaves it.
         self.watched_left |= self.watched == Some(self.current_id);

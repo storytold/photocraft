@@ -503,8 +503,9 @@ pub struct PhotocraftApp {
     /// The keyboard's Alt as the window that has the keyboard last had it, every injected change included.
     block_eraser_keyboard_alt: bool,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
-    /// `History::stroke_end` as the last Brush stroke left it: another one now means that Undo or Redo moved it (#31941).
-    brush_history_end: Option<[f64; 3]>,
+    /// `History::stroke_ends` as the last stroke of each tool left its own: another one now means that Undo or Redo
+    /// moved it (#31941, #33985).
+    history_stroke_ends: photocraft_engine::StrokeEnds,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
     /// The layer a canvas click picked the Move tool way (its Auto-Select, or a ⌘-click from another
