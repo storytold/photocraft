@@ -184,6 +184,26 @@ fn the_box_goes_round_the_component_a_drag_added_and_scales_it_alone() {
 }
 
 #[test]
+fn a_level_line_without_weight_added_to_a_shape_keeps_its_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "ellipse", "rect": [400, 300, 200, 100]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("shape.create", json!({"kind": "line", "from": [100, 500], "to": [300, 500], "weight": 0, "addTo": id, "op": "combine"})).unwrap();
+    app.ui.added_component = super::AddedComponent::last_in(&app, id, 1);
+    app.ui.panels.context_task_bar = false;
+    app.ui.tool = Tool::Line;
+    app.run("view.actualPixels", json!({})).unwrap();
+    testing::frame(&mut app);
+    // Both ends of the line are handles, and the ellipse stays.
+    drag(&mut app, [300.0, 500.0], [350.0, 500.0]);
+    assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
+    near(bounds(&app, id), [100.0, 300.0, 600.0, 500.0]);
+    drag(&mut app, [100.0, 500.0], [50.0, 500.0]);
+    near(bounds(&app, id), [50.0, 300.0, 600.0, 500.0]);
+}
+
+#[test]
 fn hidden_paths_hide_the_box_and_its_handles_take_no_press() {
     // View › Extras off, or View › Show › Target Path off. The Rectangle tool draws where the box would scale.
     for (extras, target_path) in [(false, true), (true, false)] {

@@ -157,8 +157,8 @@ fn boxed_anchors(app: &PhotocraftApp, layers: &[u64]) -> Option<Vec<[usize; 2]>>
 
 /// The selected shape layers and the box round their paths `[x0, y0, x1, y1]`. `None` unless at least
 /// one layer is selected and all are shape layers. A box with no extent along one axis counts only
-/// when `flat_ok` (a level or upright live line).
-fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])> {
+/// when `flat_ok` (a level or upright live line), or when it is an added component's (such a line without weight).
+fn selection(app: &PhotocraftApp, mut flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])> {
     let st = app.session.active()?;
     let ids = st.selected_layers();
     if ids.is_empty() {
@@ -180,7 +180,10 @@ fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])>
         let l = st.doc.layer(id)?;
         let LayerContent::Shape(sh) = &l.content else { return None };
         let (x0, y0, x1, y1) = match boxed_component(app, id, &sh.path) {
-            Some(subpaths) => Path { subpaths: sh.path.subpaths.get(subpaths)?.to_vec(), ..Default::default() }.control_bounds()?,
+            Some(subpaths) => {
+                flat_ok = true;
+                Path { subpaths: sh.path.subpaths.get(subpaths)?.to_vec(), ..Default::default() }.control_bounds()?
+            }
             None => sh.path.control_bounds()?,
         };
         rect = Some(rect.map_or([x0, y0, x1, y1], |r| [r[0].min(x0), r[1].min(y0), r[2].max(x1), r[3].max(y1)]));
