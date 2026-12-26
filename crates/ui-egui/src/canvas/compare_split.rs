@@ -107,7 +107,9 @@ impl SingleOnly {
     /// What holds for the active document; `None`: it has all three views.
     fn of(app: &PhotocraftApp) -> Option<Self> {
         let state = app.session.active()?;
-        let (mode, depth) = (state.opened_document().mode, state.opened_document().depth);
+        // Once the history released the opened document, there is nothing to compare the document's own with.
+        let opened = state.opened_document().unwrap_or(&state.doc);
+        let (mode, depth) = (opened.mode, opened.depth);
         if state.doc.mode != mode {
             Some(SingleOnly::ColorModeChanged)
         } else if state.doc.depth != depth {
@@ -180,10 +182,16 @@ pub(crate) fn view(app: &PhotocraftApp) -> Option<CompareView> {
     on(app).then(|| view_now(app))
 }
 
+/// Where the opened document is in memory, 0 once the history released it: the canvas then draws again, which ends the
+/// mode with the reason.
+fn opened_address(state: &photocraft_engine::DocState) -> usize {
+    state.opened_document().map_or(0, |opened| Arc::as_ptr(opened) as usize)
+}
+
 /// The part of the canvas's version the mode holds: whether it shows, how, where its line is, and the opened document,
 /// which a late font draws again without a change of the current one.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>, usize)> {
-    let opened = Arc::as_ptr(app.session.active()?.opened_document()) as usize;
+    let opened = opened_address(app.session.active()?);
     shown(app).map(|compare| (view_now(app), compare.position.map(f64::to_bits), opened))
 }
 
@@ -720,7 +728,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     let (sampled, on_white) = (app.ui.view.pixel_art_preview, !canvas.grid);
     // The opened document is in it as in [`canvas_key`]: a late font draws it again at the same canvas state, and the
     // image made from it may come at the address the last one had.
-    let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize, Arc::as_ptr(state.opened_document()) as usize);
+    let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize, opened_address(state));
     // The views the current image is seen through: a difference across the line is always an edit.
     let look = canvas.gpu.then(|| ShaderLook::of(app, &before, canvas.output, hdr_preview(app, &state.doc))).flatten();
     let doc = displayed(ui.ctx(), before);
