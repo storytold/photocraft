@@ -267,8 +267,8 @@ fn mixer_overlapping_dabs_resample_the_evolving_composite() {
     let id = s.active().unwrap().active_layer.unwrap();
     let pixel = live.doc.layer(id).unwrap().surface().unwrap().rgba(50, 48);
     // A pickup that saw only the red under the stroke would lay down the load's own share of the colour and no more:
-    // about 18 % blue at Mix 50 (#33481). Blue deposited by the earlier dabs and picked up again raises it.
-    let load_share = 0.185;
+    // about 17 % blue at Mix 50 (#33481). Blue deposited by the earlier dabs and picked up again raises it.
+    let load_share = 0.173;
     assert!(pixel[2] > load_share + 0.02, "deposited blue feeds back into later pickups: {pixel:?}");
 }
 

@@ -120,9 +120,7 @@ fn every_wet_blend_combination_mixes_with_the_canvas_as_measured() {
         apply_mixer_stroke(&mut s, None, &stroke, &m, &mut black_load(), None, false).unwrap();
         for (x, want) in [105, 195, 240, 300, 330].into_iter().zip(reference) {
             let got = rgb8(&s, x, 400);
-            // Moist right before the edge is the one point the model misses by more.
-            let tolerance = if (wet, mix, x) == (10, 50, 195) { 15 } else { TOLERANCE };
-            assert!(off_by(got, want) <= tolerance, "{wet}/{load}/{mix} x {x}: {got:?}, the reference {want:?}");
+            assert!(off_by(got, want) <= TOLERANCE, "{wet}/{load}/{mix} x {x}: {got:?}, the reference {want:?}");
         }
     }
 }

@@ -31,7 +31,7 @@ pub const PICKUP_WET: f32 = 1.26;
 /// The load's share of a wet dab's colour at Mix 0 % (see [`load_share`]).
 pub const LOAD_SHARE: f32 = 0.39;
 /// The power of `1 − Mix` in the load's share (see [`load_share`]).
-pub const LOAD_SHARE_EXPONENT: f32 = 1.08;
+pub const LOAD_SHARE_EXPONENT: f32 = 1.17;
 /// From this Wet on the load's share depends on Mix alone (the lowest wet blend measured); below it the share runs
 /// up to the whole colour at Wet 0, so a pen-controlled Wetness has no jump.
 pub const FULL_MIX_WET: f32 = 0.1;
@@ -254,8 +254,10 @@ pub(crate) fn pickup_step(wet: f32, mix: f32) -> f32 {
 }
 
 /// The full load's share of the colour of a dab over canvas paint; the canvas paint has the rest. It depends on Mix
-/// alone from Wet 10 % on (39 % at Mix 0, 18 % at Mix 50, none at Mix 100), as the reference application measures
-/// (#33481). A dry brush (`wet = 0`) paints the load alone.
+/// alone from Wet 10 % on (39 % at Mix 0, 17 % at Mix 50, none at Mix 100), as the reference application's strokes do
+/// (#33481). These are per-dab shares: overlapping dabs pick the stroke's own paint up again, so the load builds up along
+/// a stroke (at Mix 0 over plain red from about 40 % to about half of the colour). A dry brush (`wet = 0`) paints the
+/// load alone.
 #[inline]
 pub(crate) fn load_share(wet: f32, mix: f32) -> f32 {
     let mixed = (wet / FULL_MIX_WET).clamp(0.0, 1.0);
