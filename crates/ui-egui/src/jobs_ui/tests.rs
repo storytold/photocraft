@@ -1223,6 +1223,54 @@ fn esc_cancels_a_background_free_transform_commit() {
     assert_eq!(st.doc.layers.len(), before.layers.len());
 }
 
+/// Warp the active layer into an arc, then ↩.
+fn warp_and_commit(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(app, &ctx).unwrap();
+    let session = &mut app.ui.transform.as_mut().unwrap().session;
+    let rect = session.rect();
+    let warp = photocraft_geom::warp::Warp::preset(photocraft_geom::warp::WarpStyle::Arc, 40.0, [rect.x0, rect.y0, rect.x1, rect.y1]);
+    session.apply(TransformEdit::Warp(crate::state::SessionWarp::new(warp, false)), 0.0);
+    crate::transform_tool::commit(app);
+}
+
+#[test]
+fn a_warp_commit_runs_in_the_background_and_keeps_its_preview() {
+    let mut app = windowless();
+    let steps = app.session.active().unwrap().history.past_len();
+    warp_and_commit(&mut app);
+    let job = crate::transform_tool::committing(&app).expect("the commit runs as a job");
+    assert!(app.session.job(job).is_some_and(|j| j.label == "Warp"));
+    assert!(app.ui.transform.is_some() && app.transform_preview.is_some());
+    assert_eq!(app.run("edit.undo", json!({})).err().as_deref(), Some("Warp is still being applied"));
+    tick_until(&mut app, |app| !app.session.has_jobs());
+    assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "the session ends with the job");
+    let st = app.session.active().unwrap();
+    assert_eq!(st.history.past_len(), steps + 1);
+    assert_eq!(st.history.undo_label(), Some("Warp"));
+    // The arc bulges the layer past its old edges.
+    let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    assert_ne!(b, photocraft_geom::Rect::new(0, 0, 320, 240), "the layer was warped");
+}
+
+#[test]
+fn esc_cancels_a_background_warp_commit() {
+    let mut app = windowless();
+    let steps = app.session.active().unwrap().history.past_len();
+    let before = app.session.active().unwrap().doc.clone();
+    warp_and_commit(&mut app);
+    let job = crate::transform_tool::committing(&app).expect("the commit runs as a job");
+    crate::transform_tool::cancel(&mut app);
+    tick_until(&mut app, |app| !app.session.has_jobs());
+    assert!(app.session.job(job).is_none());
+    assert!(app.ui.transform.is_none() && app.transform_preview.is_none());
+    let st = app.session.active().unwrap();
+    assert_eq!(st.history.past_len(), steps);
+    let id = st.active_layer.unwrap();
+    let px = |d: &photocraft_doc::Document| d.layer(id).unwrap().surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 320, 240));
+    assert_eq!(px(&st.doc), px(&before), "the layer is untouched");
+}
+
 /// #4559: a background open (the desktop app's) also warns, when its document arrives, about
 /// type in a font that isn't installed.
 #[test]
