@@ -1333,12 +1333,14 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Target statistics: the layer itself, restricted to the selection when asked.
     let target_sel = p.get("useSelectionInTarget").and_then(Value::as_bool).unwrap_or(false);
     let sel = s.active().and_then(|d| d.doc.selection.clone());
-    // Color Intensity was also measured without a selection only; everything else keeps the plain
-    // Lab multiply.
-    let transfer = if eight_bit_rgb && sel.is_none() && !source_sel { tone::match_color } else { tone::match_color_unmeasured };
     // Ignore Selection when Applying Adjustment (#25767): the whole layer changes, as with no
     // selection; the statistics above still follow Use Selection in Target.
     let in_selection = !p.get("ignoreSelection").and_then(Value::as_bool).unwrap_or(false);
+    // Color Intensity was also measured without a selection only; everything else keeps the plain
+    // Lab multiply. The target selection counts only where it is used: it limits which pixels
+    // change (unless ignored) or it supplies the target statistics.
+    let target_selected = sel.is_some() && (in_selection || target_sel);
+    let transfer = if eight_bit_rgb && !target_selected && !source_sel { tone::match_color } else { tone::match_color_unmeasured };
     rgba_edit_in(s, "Match Color", p, in_selection, |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
         let Some(target) = tone::lab_stats(px, mask.as_deref()) else {

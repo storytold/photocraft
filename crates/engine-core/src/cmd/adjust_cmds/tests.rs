@@ -204,6 +204,25 @@ fn match_color_intensity_keeps_the_plain_multiply_where_it_was_not_measured() {
     assert!(red < 0.85, "Red alone should move toward gray, got {red}");
 }
 
+/// A selection in the source document used for the statistics also keeps the plain Lab multiply.
+#[test]
+fn match_color_intensity_keeps_the_plain_multiply_with_a_source_selection() {
+    let spread = |q: [f32; 4]| q[0].max(q[1]).max(q[2]) - q[0].min(q[1]).min(q[2]);
+    let run = |use_selection_in_source: bool| {
+        let mut s = session(8, "rgb");
+        paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+        s.execute("file.new", json!({"width": 16, "height": 16, "background": "#e05010"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let before = rgba(&s, 5, 5);
+        s.execute("image.adjustments.matchColor", json!({"source": 1, "intensity": 50, "useSelectionInSource": use_selection_in_source})).unwrap();
+        (spread(before), spread(rgba(&s, 5, 5)))
+    };
+    let (before, measured) = run(false);
+    let (_, plain) = run(true);
+    assert!(plain < measured, "the source selection selects the plain multiply: {before} -> {plain} against {measured}");
+}
+
 #[test]
 fn hdr_toning_rejects_unknown_keys_before_flattening() {
     let mut s = session(16, "rgb");
