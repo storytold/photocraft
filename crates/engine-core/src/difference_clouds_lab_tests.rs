@@ -1,0 +1,65 @@
+//! #30233: Difference Clouds is not available in a Lab document, nor is a Last Filter that would repeat it.
+
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const CLOUDS: &str = "filter.render.clouds";
+const DIFFERENCE: &str = "filter.render.differenceClouds";
+const LAST: &str = "filter.lastFilter";
+const REASON: &str = "not available in Lab mode";
+
+fn session(mode: &str, depth: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+    s
+}
+
+/// Greyed and refused with the reason, and the document and its history stay as they were.
+fn refused(s: &mut Session, id: &str, params: Value) {
+    let state = |s: &Session| {
+        let st = s.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        (st.history.entries(), surface.read_region(st.doc.bounds()))
+    };
+    let before = state(s);
+    assert_eq!(s.disabled_reason(id).as_deref(), Some(REASON), "{id}");
+    let error = s.execute(id, params).unwrap_err().to_string();
+    assert!(error.contains(REASON), "{id}: {error}");
+    assert!(state(s) == before, "{id} changed the document");
+}
+
+#[test]
+fn a_lab_document_refuses_difference_clouds_but_not_clouds() {
+    for depth in [8, 16] {
+        let mut s = session("lab", depth);
+        refused(&mut s, DIFFERENCE, json!({"seed": 1}));
+        s.execute(CLOUDS, json!({"seed": 1})).unwrap();
+        assert!(s.is_enabled(LAST), "Last Filter repeats Clouds");
+        s.execute(LAST, json!({})).unwrap();
+    }
+}
+
+#[test]
+fn last_filter_follows_the_filter_it_repeats_and_the_mode() {
+    let mut s = session("rgb", 8);
+    s.execute(DIFFERENCE, json!({"seed": 1})).unwrap();
+    assert!(s.is_enabled(LAST));
+    s.execute("image.mode.lab", json!({})).unwrap();
+    refused(&mut s, LAST, json!({}));
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    assert!(s.is_enabled(DIFFERENCE) && s.is_enabled(LAST));
+    s.execute(LAST, json!({})).unwrap();
+}
+
+#[test]
+fn a_targeted_layer_mask_and_the_other_modes_keep_it() {
+    let mut s = session("lab", 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute(DIFFERENCE, json!({"seed": 1, "target": "mask"})).unwrap();
+    for mode in ["rgb", "cmyk", "grayscale"] {
+        let mut s = session(mode, 8);
+        s.execute(DIFFERENCE, json!({"seed": 1})).unwrap_or_else(|e| panic!("{mode}: {e}"));
+    }
+}

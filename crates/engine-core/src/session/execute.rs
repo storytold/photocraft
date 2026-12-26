@@ -337,6 +337,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if difference_clouds_refused(self, spec.id, params) {
+            return Err("not available in Lab mode".into());
+        }
         if sharpen_edges_refused(self, spec.id, params) {
             return Err("not available in 32-bit documents".into());
         }
@@ -763,6 +766,16 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// Difference Clouds is not available in a Lab document, nor is a Last Filter that would repeat it (#30233). A targeted
+/// mask, alpha channel or Quick Mask keeps taking it: the reference was not measured there.
+fn difference_clouds_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const DIFFERENCE_CLOUDS: &str = "filter.render.differenceClouds";
+    matches!(id, DIFFERENCE_CLOUDS | "filter.lastFilter")
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab)
+        && channel_cmds::gray_target(params).is_none()
+        && (id == DIFFERENCE_CLOUDS || crate::filters::last_filter(s).is_some_and(|(last, _)| last == DIFFERENCE_CLOUDS))
 }
 
 #[cfg(test)]
