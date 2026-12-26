@@ -321,7 +321,12 @@ pub fn preview_glyph(engine: &mut crate::TextEngine, style: &CharStyle, id: u32,
         .chain(mapped_chars(&font).map(|(c, _)| c).filter(|&c| c != ' ' && is_listed(c)).take(8))
         .chain(std::iter::once('A'));
     let mut layout = None;
+    let mut tried = Vec::new();
     for probe in probes {
+        if tried.contains(&probe) {
+            continue;
+        }
+        tried.push(probe);
         let candidate = char_layout(engine, style, probe, px as f32);
         if !candidate.glyphs.is_empty() {
             layout = Some(candidate);
