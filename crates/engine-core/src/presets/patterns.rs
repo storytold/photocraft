@@ -114,11 +114,42 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     super::call(s, "layer.newFillLayer.pattern", q)
 }
 
+/// Put `id` right after `after` in `after`'s group (the Patterns panel's New with a pattern selected, #31578). False,
+/// changing nothing, when `id` is `after` or no group holds `after`.
+fn insert_after(groups: &mut [Group<String>], id: &str, after: &str) -> bool {
+    if id.is_empty() || id == after || !groups.iter().any(|g| g.items.iter().any(|x| x == after)) {
+        return false;
+    }
+    for g in groups.iter_mut() {
+        g.items.retain(|x| x != id);
+    }
+    for g in groups.iter_mut() {
+        if let Some(i) = g.items.iter().position(|x| x == after) {
+            g.items.insert(i + 1, id.to_string());
+            return true;
+        }
+    }
+    false
+}
+
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    // `after` is a row of the library (a document's own pattern is none), looked up before Define Pattern adds a
+    // pattern that could take its name.
+    let after = str_param(p, "after").and_then(|key| photocraft_doc::pattern::find(&s.patterns.items, key, key).map(|q| q.id.clone()));
+    // With the ids the library has now: Define Pattern gives back one of them for a capture it already holds.
+    let after = after.map(|after| {
+        // A library pattern not yet in a group shows in the trailing one: put it there, so it can be followed.
+        sync(s);
+        (after, s.patterns.items.iter().map(|q| q.id.clone()).collect::<Vec<_>>())
+    });
     let r = super::call(s, "edit.definePattern", p.clone())?;
     let id = r.get("pattern").and_then(Value::as_str).unwrap_or_default().to_string();
+    // Placed before the sync, which would otherwise make a trailing group for it. An `after` that names no library
+    // pattern places it as if it were left out. One that does wins over `group`: a new pattern goes after it, and one
+    // the library already had keeps its place.
+    let placed = after.is_some_and(|(after, had)| had.contains(&id) || insert_after(&mut s.presets_mut().pattern_groups, &id, &after));
     sync(s);
-    if let Some(g) = str_param(p, "group") {
+    if !placed && let Some(g) = str_param(p, "group") {
         for gr in &mut s.presets_mut().pattern_groups {
             gr.items.retain(|x| *x != id);
         }
@@ -225,7 +256,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Pattern Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str?,"group":name?,"rect":[x0,y0,x1,y1]?} (Define Pattern from the selection/canvas into a group)"##,
+            params: r##"{"name":str?,"group":name?,"after":id|name?,"rect":[x0,y0,x1,y1]?} (Define Pattern from the selection/canvas into a group; after: a new pattern goes right after that library pattern in its group (the Patterns panel passes its selection) and one the library already has stays where it is, both whatever group says; one naming no library pattern is ignored)"##,
             enabled: super::has_doc,
             run: new_preset,
             journal: true,
@@ -242,3 +273,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "pattern_insert_position_tests.rs"]
+mod pattern_insert_position_tests;
