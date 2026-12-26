@@ -125,3 +125,22 @@ fn a_line_at_the_minimum_length_still_draws_after_a_concavity_edit() {
     let edited = LiveShape::ArrowLine { from, to, weight, start, end, width, length, concavity: 20.0 };
     assert!(!vector::shapes::live_path(&edited).subpaths.is_empty(), "{edited:?}");
 }
+
+/// #25882: at its 1 px minimum, a line far from the origin given a very large H keeps its length: every H at or
+/// above the minimum applies, keeps the line live and still draws it, however large the edit's translation.
+#[test]
+fn a_very_large_height_at_the_minimum_length_still_applies_and_draws() {
+    let live = LiveShape::ArrowLine { from: [400.0, 300.0], to: [400.6, 300.8], weight: 4.0, start: false, end: true, width: 5.0, length: 1.0, concavity: 0.0 };
+    let (min_w, min_h) = line_frame_min_size(&live).unwrap();
+    let (w, _) = line_frame_size(&live).unwrap();
+    assert!(w >= min_w);
+    for i in 0..=300 {
+        let h = 16.0 + (300000.0 - 16.0) * f64::from(i) / 300.0;
+        assert!(h >= min_h);
+        let m = line_frame_scale(&live, w, h).unwrap_or_else(|| panic!("H {h} is refused"));
+        let mut sh = ShapeLayer { path: vector::shapes::live_path(&live), live: Some(live.clone()), ..ShapeLayer::default() };
+        transform_shape(&mut sh, &m);
+        let Some(edited) = sh.live.clone() else { panic!("H {h} drops the live line") };
+        assert!(!vector::shapes::live_path(&edited).subpaths.is_empty(), "H {h}: {edited:?} still draws");
+    }
+}

@@ -218,6 +218,15 @@ fn arrow_axis_scales(a: &Affine, from: [f64; 2], to: [f64; 2]) -> Option<(f64, f
     (dot.abs() <= 1e-10 * axial * perpendicular).then_some((axial, perpendicular))
 }
 
+/// A live arrow line's ends under `a`: the start mapped, the end the start plus the mapped direction. Mapping both
+/// ends through a large translation (a very large H, #25882) would round the line's length under its 1 px minimum.
+fn arrow_ends(a: &Affine, from: [f64; 2], to: [f64; 2]) -> ([f64; 2], [f64; 2]) {
+    let [m0, m1, m2, m3, tx, ty] = a.m;
+    let start = [m0 * from[0] + m2 * from[1] + tx, m1 * from[0] + m3 * from[1] + ty];
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    (start, [start[0] + m0 * dx + m2 * dy, start[1] + m1 * dx + m3 * dy])
+}
+
 /// A live line's own frame.
 struct LineFrame {
     /// The start.
@@ -398,9 +407,10 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
                     let old_len = dx.hypot(dy);
                     let new_len = (dx * m0).hypot(dy * m3);
                     let perpendicular_scale = if old_len > 0.0 && new_len > 0.0 { m0 * m3 * old_len / new_len } else { m0.min(m3) };
+                    let (from, to) = arrow_ends(a, from, to);
                     LiveShape::ArrowLine {
-                        from: pt(from),
-                        to: pt(to),
+                        from,
+                        to,
                         weight: weight * perpendicular_scale,
                         start,
                         end,
@@ -441,9 +451,10 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
                     // Flips and quarter-turns can have different axial and perpendicular
                     // scales; using the smaller axis for both loses arrowhead length.
                     let (axial_scale, perpendicular_scale) = arrow_axis_scales(a, from, to).unwrap_or((k, k));
+                    let (from, to) = arrow_ends(a, from, to);
                     Some(LiveShape::ArrowLine {
-                        from: pt(from),
-                        to: pt(to),
+                        from,
+                        to,
                         weight: weight * perpendicular_scale,
                         start,
                         end,
@@ -459,10 +470,10 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         // preserve arrow geometry and should keep their editable live parameters.
         (Some(LiveShape::ArrowLine { from, to, weight, start, end, width, length, concavity }), false) => {
             arrow_axis_scales(a, from, to).map(|(axial_scale, perpendicular_scale)| {
-                let pt = |p: [f64; 2]| [m0 * p[0] + m2 * p[1] + tx, m1 * p[0] + m3 * p[1] + ty];
+                let (from, to) = arrow_ends(a, from, to);
                 LiveShape::ArrowLine {
-                    from: pt(from),
-                    to: pt(to),
+                    from,
+                    to,
                     weight: weight * perpendicular_scale,
                     start,
                     end,
