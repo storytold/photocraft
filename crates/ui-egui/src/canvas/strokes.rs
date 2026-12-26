@@ -1058,10 +1058,10 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     };
     let end = brush_end(app, d, smoothing).or_else(released).unwrap_or_else(|| photocraft_paint::StrokePoint::new(d.start[0], d.start[1], 1.0));
     let (x, y) = snap_aliased_tip(app, d.tool, end.x, end.y);
-    let pressure = d.tap_end_pressure.unwrap_or(f64::from(end.pressure));
     if let Some(st) = app.session.active() {
-        app.last_stroke_end = Some((st.doc.id, [x, y, pressure]));
+        app.last_stroke_end = Some((st.doc.id, [x, y, f64::from(end.pressure)]));
         app.stylus.stroke_end_tilt = [end.tilt_x, end.tilt_y];
+        app.stylus.stroke_end_tap_pressure = d.tap_end_pressure;
     }
 }
 

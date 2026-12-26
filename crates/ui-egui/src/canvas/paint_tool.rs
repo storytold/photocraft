@@ -71,8 +71,8 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
-    /// The pressure an Eraser tap ended with, set at its release: the next ⇧-click line starts from it, while the tap's
-    /// dab has the peak pressure (#28526).
+    /// The pressure an Eraser tap ended with, set at its release: the next erasing ⇧-click line starts from it, while the
+    /// tap's dab has the peak pressure (#28526).
     pub(super) tap_end_pressure: Option<f64>,
     /// The press was injected by automation: its live preview renders under the automation gate,
     /// also when it restarts in a later pass that carries no injected input.
@@ -547,9 +547,12 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // snaps with that size, though the tool is still the Eraser here.
     let history = tool == Tool::Eraser && crate::eraser_ui::planned_drag_tool(app, tool, mods.alt, previous.is_some()) == Some(Tool::HistoryBrush);
     let (x, y) = snap_press_tip(app, tool, history, at[0], at[1]);
+    // An erasing line after an Eraser tap starts from the pressure the tap ended with (#28526); Erase to History keeps
+    // the tap's peak.
+    let tap_end = app.stylus.stroke_end_tap_pressure.filter(|_| tool == Tool::Eraser && !history);
     let from = previous.map(|p| {
         let (sx, sy) = snap_press_tip(app, tool, history, p[0], p[1]);
-        [sx, sy, p[2]]
+        [sx, sy, tap_end.unwrap_or(p[2])]
     });
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.

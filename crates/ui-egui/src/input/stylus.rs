@@ -199,6 +199,9 @@ pub struct Stylus {
     /// Tilt X, tilt Y where the last stroke ended (0, 0 for a mouse), recorded with `PhotocraftApp::last_stroke_end`
     /// and read only while that holds a point.
     pub(crate) stroke_end_tilt: [f32; 2],
+    /// The pressure an Eraser tap ended with, when the last stroke was one: only a line that erases starts from it
+    /// (#28526). Recorded and read as [`Self::stroke_end_tilt`] is.
+    pub(crate) stroke_end_tap_pressure: Option<f64>,
 }
 
 impl Default for Stylus {
@@ -228,6 +231,7 @@ impl Stylus {
             rotation_available: Vec::new(),
             times: Vec::new(),
             stroke_end_tilt: [0.0; 2],
+            stroke_end_tap_pressure: None,
         }
     }
 }
