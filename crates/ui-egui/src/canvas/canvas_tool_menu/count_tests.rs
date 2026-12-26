@@ -1,6 +1,7 @@
 //! #11772: a right-click on the canvas with the Count tool, on a marker or off one, opens
-//! Photoshop's generic layer menu. Its rows are enabled as the Layers panel menu enables them for
-//! the active layer, and the right-click itself adds no marker and no history step.
+//! the generic layer menu, or the selection menu when there is a selection (#33357). The layer
+//! menu's rows are enabled as the Layers panel menu enables them for the active layer, and the
+//! right-click itself adds no marker and no history step.
 
 use serde_json::{Value, json};
 
@@ -72,13 +73,22 @@ const WANT: [&str; 17] = [
 
 #[test]
 fn the_right_click_adds_no_marker_and_no_history_step() {
-    for (x, y) in [(50.0, 40.0), (20.0, 20.0)] {
+    // Off a marker and on one; with a selection (#33357) outside it and inside it.
+    for (x, y, selected) in [(50.0, 40.0, false), (20.0, 20.0, false), (50.0, 40.0, true), (8.0, 8.0, true)] {
         let (mut app, _ctx) = app();
+        // The floating task bar sits under the selection and would take the click at (50, 40).
+        app.ui.panels.context_task_bar = false;
+        if selected {
+            app.run("select.rect", json!({"x": 4, "y": 4, "width": 10, "height": 10})).unwrap();
+        }
         let (before, steps) = (markers(&app), app.session.active().unwrap().history.past_len());
         right_click(&mut app, x, y);
         assert_eq!(markers(&app), before, "({x}, {y}): no marker added or moved");
         assert_eq!(app.session.active().unwrap().history.past_len(), steps, "({x}, {y}): no history step");
-        assert!(app.ui.canvas_tool_menu.is_some(), "({x}, {y}): the menu is open");
+        let menu = app.ui.canvas_tool_menu.clone().unwrap_or_else(|| panic!("({x}, {y}), selection {selected}: no menu"));
+        let offers = |id: &str| rows(&menu).iter().flatten().any(|(_, row)| *row == id);
+        assert_eq!(offers("select.deselect"), selected, "({x}, {y}): the selection menu only with a selection");
+        assert_eq!(offers("layer.delete"), !selected, "({x}, {y}): the layer menu only without one");
     }
 }
 

@@ -390,19 +390,6 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
                     Some(LiveShape::ArrowLine { start, end, width, length, concavity, .. }) => (*start, *end, *width, *length, *concavity),
                     _ => (false, false, 52.0, 50.0, 0.0),
                 };
-                let dim = |key: &str, fallback: f64, min: f64, max: f64| -> Result<f64> {
-                    let value = match p.get(key) {
-                        Some(v) => v.as_f64().ok_or_else(|| bad(cmd, format!("`{key}` must be numeric")))?,
-                        None => fallback,
-                    };
-                    // Preserve scaled arrowhead dimensions when editing other properties.
-                    let preserved_scaled_size = p.get(key).is_none() && matches!(key, "arrowWidth" | "arrowLength") && value.is_finite();
-                    let value = if preserved_scaled_size { value.max(min) } else { value };
-                    if !value.is_finite() || (!preserved_scaled_size && !(min..=max).contains(&value)) {
-                        return Err(bad(cmd, format!("`{key}` must be within {min}..={max}")));
-                    }
-                    Ok(value)
-                };
                 // Reject invalid flag types rather than silently using defaults.
                 let flag = |key: &str, fallback: bool| -> Result<bool> {
                     match p.get(key) {
@@ -410,12 +397,27 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
                         None => Ok(fallback),
                     }
                 };
+                let (arrow_start, arrow_end) = (flag("arrowStart", ps)?, flag("arrowEnd", pe)?);
+                let dim = |key: &str, fallback: f64, min: f64, max: f64| -> Result<f64> {
+                    let value = match p.get(key) {
+                        Some(v) => v.as_f64().ok_or_else(|| bad(cmd, format!("`{key}` must be numeric")))?,
+                        None => fallback,
+                    };
+                    // Preserve scaled arrowhead dimensions when editing other properties. With both arrowheads off the
+                    // size is not drawn, so a scaled one below the minimum stays as it is, not raised to it.
+                    let preserved_scaled_size = p.get(key).is_none() && matches!(key, "arrowWidth" | "arrowLength") && value.is_finite();
+                    let value = if preserved_scaled_size && (arrow_start || arrow_end) { value.max(min) } else { value };
+                    if !value.is_finite() || (!preserved_scaled_size && !(min..=max).contains(&value)) {
+                        return Err(bad(cmd, format!("`{key}` must be within {min}..={max}")));
+                    }
+                    Ok(value)
+                };
                 LiveShape::ArrowLine {
                     from,
                     to,
                     weight,
-                    start: flag("arrowStart", ps)?,
-                    end: flag("arrowEnd", pe)?,
+                    start: arrow_start,
+                    end: arrow_end,
                     width: dim("arrowWidth", pwidth, 0.1, 10_000.0)?,
                     length: dim("arrowLength", plen, 0.1, 50_000.0)?,
                     // A whole -50..50 % as in Photoshop (#13258); a shape saved with the old 0..100

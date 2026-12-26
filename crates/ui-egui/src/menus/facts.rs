@@ -126,6 +126,8 @@ struct UiRuleFacts<'a> {
     crop: (Option<bool>, Option<bool>, bool),
     /// Perspective Crop blocks File and Window rows once a complete quad exists.
     perspective_crop: bool,
+    /// Remove strokes waiting for Apply grey most rows.
+    remove_strokes: bool,
     /// Mask targets the rules fill into a command's target, and a multi-channel colour target.
     targets: (bool, bool, bool, bool),
     /// Symmetry › Transform.
@@ -152,8 +154,9 @@ struct UiRuleFacts<'a> {
     document_windows: (usize, usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
-    /// Edit › Copy: path components are selected, so it copies them.
-    components_selected: bool,
+    /// Edit › Copy and Cut, in this order: anchors or components of a path are selected, so they act on it. A
+    /// selected segment counts for Cut alone.
+    path_selected: (bool, bool),
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
@@ -169,6 +172,8 @@ struct ShownFacts<'a> {
     point_controls: Option<(u64, bool, bool)>,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    /// View › Show › Selection Edges keeps its check while a selection made with Extras off shows (#21684).
+    selection_over_extras: bool,
     /// View › Pixel Aspect Ratio lists the saved ratios as items of their own (#9950).
     /// Each saved ratio's name and the bits of its factor.
     custom_pars: Vec<(&'a str, u32)>,
@@ -183,7 +188,7 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
-    /// Edit › Free Transform Points and Transform Points: Direct Selection's anchors selected (#16902).
+    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902) or Add Anchor Point.
     free_transform_points: bool,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
@@ -220,6 +225,7 @@ impl<'a> MenuFacts<'a> {
                 point_controls: crate::canvas::PointBoxMemo::menu_state(app),
                 extras: ui.extras,
                 view: &ui.view,
+                selection_over_extras: app.active_show().selection_over_extras,
                 custom_pars: ui.shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio.to_bits())).collect(),
                 artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
@@ -282,7 +288,7 @@ impl<'a> RuleFacts<'a> {
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
-                fonts: (photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
+                fonts: (photocraft_text::shared_if_built().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
@@ -295,6 +301,7 @@ impl<'a> RuleFacts<'a> {
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),
+                remove_strokes: crate::retouch_ui::bar::strokes_wait(app),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),
                 symmetry: crate::symmetry_ui::can_transform(app),
                 modal: (
@@ -315,7 +322,7 @@ impl<'a> RuleFacts<'a> {
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len(), crate::canvas::tabs::view_count(app)),
                 batch_action: crate::actions::selected_action(app).is_some(),
-                components_selected: crate::path_components::copies(app),
+                path_selected: crate::path_components::copies_and_cuts(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
                 pin_warp: app.distort.puppet.is_some(),
             },

@@ -1,5 +1,6 @@
 //! #27445: Brush Settings greys the rows the active tool, or the Brush in a Bitmap document, cannot use. With the Move
-//! tool the page and its values are empty too, and so is the stroke preview. The stored settings stay.
+//! tool, Color Replacement and Spot Healing (#28358) the page and its values are empty too, and so is the stroke
+//! preview. The stored settings stay.
 
 use egui::accesskit::{Role, Toggled};
 use egui::vec2;
@@ -140,23 +141,28 @@ fn a_bitmap_document_greys_the_brushs_wet_edges_and_32_bit_greys_nothing() {
     assert_eq!(h.state().session.tools.brush, stored);
 }
 
+/// The tools that use none of the settings (#27445, #28358).
+const UNUSED: [Tool; 3] = [Tool::Move, Tool::ColorReplacement, Tool::SpotHealing];
+
 #[test]
-fn the_move_tool_greys_and_clears_every_row() {
+fn a_tool_without_brush_settings_greys_and_clears_every_row() {
     let mut h = panel(Tool::Brush);
     let stored = h.state().session.tools.brush.clone();
-    pick(&mut h, Tool::Move);
-    assert_eq!(greyed(&h), pages().collect::<Vec<_>>());
-    assert!(ticked(&h).is_empty(), "every check box is clear");
-    press_all(&mut h, &pages().collect::<Vec<_>>());
-    assert_eq!(h.state().session.tools.brush, stored, "presses on greyed rows change nothing");
-    pick(&mut h, Tool::Brush);
-    assert!(greyed(&h).is_empty());
-    assert_eq!(ticked(&h), pages().collect::<Vec<_>>(), "the Brush shows the stored settings again");
+    for tool in UNUSED {
+        pick(&mut h, tool);
+        assert_eq!(greyed(&h), pages().collect::<Vec<_>>(), "{tool:?}");
+        assert!(ticked(&h).is_empty(), "{tool:?}: every check box is clear");
+        press_all(&mut h, &pages().collect::<Vec<_>>());
+        assert_eq!(h.state().session.tools.brush, stored, "{tool:?}: presses on greyed rows change nothing");
+        pick(&mut h, Tool::Brush);
+        assert!(greyed(&h).is_empty());
+        assert_eq!(ticked(&h), pages().collect::<Vec<_>>(), "the Brush shows the stored settings again");
+    }
 }
 
 /// Every page, with Fade controls, which add the Fade steps field and the response curve toggle, except on Angle Jitter.
 #[test]
-fn the_move_tool_shows_every_page_greyed_with_empty_value_fields() {
+fn a_tool_without_brush_settings_shows_every_page_greyed_with_empty_value_fields() {
     let mut h = panel(Tool::Brush);
     let brush = &mut h.state_mut().session.tools.brush;
     brush.spacing_enabled = true;
@@ -184,9 +190,19 @@ fn the_move_tool_shows_every_page_greyed_with_empty_value_fields() {
         let live = fields(&h);
         assert!(live.iter().any(|(greyed, value)| !greyed && value.is_some()), "page {page}: the Brush shows its values: {live:?}");
         let toggles = curve_toggles(&h).len();
-        pick(&mut h, Tool::Move);
-        assert_eq!(fields(&h), vec![(true, None); live.len()], "page {page}: the Move tool's fields are greyed and empty");
-        assert_eq!(curve_toggles(&h), vec![true; toggles], "page {page}: the Move tool keeps the curve toggles, greyed");
+        // One rule decides for all of them, so the other two tools show it on Brush Tip Shape only.
+        for tool in if page == 0 { &UNUSED[..] } else { &UNUSED[..1] } {
+            pick(&mut h, *tool);
+            assert_eq!(fields(&h), vec![(true, None); live.len()], "page {page}: {tool:?}'s fields are greyed and empty");
+            assert_eq!(curve_toggles(&h), vec![true; toggles], "page {page}: {tool:?} keeps the curve toggles, greyed");
+            if page == 0 {
+                let tip = h.get_all_by_label_contains("Hard Round").next().expect("a tip in the grid");
+                assert!(tip.accesskit_node().is_disabled(), "{tool:?}: the tip grid is greyed");
+                tip.click();
+                h.run_steps(2);
+                assert_eq!(h.state().session.tools.brush, stored, "{tool:?}: a press on a greyed tip picks nothing");
+            }
+        }
     }
     assert_eq!(h.state().session.tools.brush, stored, "a greyed page keeps the stored settings");
 }
