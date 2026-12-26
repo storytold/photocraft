@@ -544,8 +544,8 @@ fn source_board(d: &crate::DocState, merged: bool, bounds: Rect) -> Option<(Laye
 /// dragged between boards does. Copying a design from one board and pasting it with another
 /// board's layer selected puts it at the same spot there, instead of where it was on the first
 /// board (outside the second, which hid it) or in the middle of the view. Only within one
-/// document, and not for Paste Into / Outside (`"clampToCanvas": false`), which centre on the
-/// selection. `active` is the layer the paste lands beside; the board is its board. Returns the
+/// document, and not for Paste Into / Outside (`"clampToCanvas": false` in a document with
+/// artboards), which centre on the selection. `active` is the layer the paste lands beside; the board is its board. Returns the
 /// shift and that board, which the pasted layer then joins ([`join_board`]).
 pub(crate) fn board_shift(clip: &Clip, doc: &Document, active: Option<LayerId>, p: &Value, new_layer: bool) -> Option<(i32, i32, LayerId)> {
     if p.get("clampToCanvas").and_then(Value::as_bool) == Some(false) || clip.source != Some(doc.id) {
@@ -860,7 +860,8 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
 /// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
 /// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
-/// skips that, for Paste Into / Outside, which centre on the selection.
+/// skips that, for Paste Into / Outside a selection with a mask or channel targeted, around an
+/// explicit `center` or in a document with artboards.
 ///
 /// With a `selection` the paste is centred on it; `painted` then measures the clip by its painted
 /// pixels instead of the whole copied area.
@@ -991,15 +992,22 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = active_id(s)?;
     let has_sel = d.doc.selection.is_some();
-    let multi = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
-    if !has_sel && multi {
+    let several = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
+    let label = if cut {
+        "Layer Via Cut"
+    } else if several || d.doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none()) {
+        "Duplicate Layer"
+    } else {
+        "Layer Via Copy"
+    };
+    if !has_sel && several {
         // No selection, several layers selected: copy every one of them (Photoshop, #2777).
-        return crate::layer_multi_cmds::duplicate_selected(s, true, "Layer Via Copy");
+        return crate::layer_multi_cmds::duplicate_selected(s, true, label);
     }
     // One shape layer with a selection: the whole shape is copied, still editable, and the selection stays.
-    let whole_shape = has_sel && !cut && !multi && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
+    let whole_shape = has_sel && !cut && !several && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
     if !cut && (!has_sel || whole_shape) {
-        let label = if whole_shape { "Shape Layer Via Copy" } else { "Layer Via Copy" };
+        let label = if whole_shape { "Shape Layer Via Copy" } else { label };
         let nid = s.edit(label, |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let mut dup = src.duplicate();
@@ -1013,13 +1021,16 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
         })?;
         return Ok(json!({"layer": nid.0}));
     }
+    // Copying a selection checks only the layer's own Lock All, not a parent group's lock.
+    if !cut && d.doc.layer(id).is_some_and(|layer| layer.locks.all) {
+        crate::commands::check_all_unlocked(&d.doc, id)?;
+    }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     let clip = lift(surf, d.doc.selection.as_ref(), d.doc.bounds())?;
     if clip.bounds.is_empty() {
         return Err(EngineError::Other("Could not complete the command: the selected area is empty".into()));
     }
     let bg = s.tools.background;
-    let label = if cut { "Layer Via Cut" } else { "Layer Via Copy" };
     let nid = s.edit(label, |doc, active| {
         if cut {
             clear_selected(doc, id, bg)?;
@@ -1925,6 +1936,10 @@ mod edit_cut_channel_tests;
 mod flatten_history_match_tests;
 
 #[cfg(test)]
+#[path = "layer_via_copy_locked_tests.rs"]
+mod layer_via_copy_locked_tests;
+
+#[cfg(test)]
 #[path = "shape_layer_via_copy_tests.rs"]
 mod shape_layer_via_copy_tests;
 
@@ -1963,6 +1978,10 @@ mod layer_new_special_modes_tests;
 #[cfg(test)]
 #[path = "edit_paste_special_history_tests.rs"]
 mod edit_paste_special_history_tests;
+
+#[cfg(test)]
+#[path = "layer_via_copy_history_tests.rs"]
+mod layer_via_copy_history_tests;
 
 #[cfg(test)]
 #[path = "layer_via_appearance_tests.rs"]

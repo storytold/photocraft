@@ -1686,6 +1686,7 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "path.deleteSegment"
             | "path.deleteComponents"
             | "path.copyComponents"
+            | "path.cutAnchors"
             | "path.pasteComponents"
             | "path.mergeShapeComponents"
             | "path.setOperation"

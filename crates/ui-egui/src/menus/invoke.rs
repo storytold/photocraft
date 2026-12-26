@@ -625,6 +625,24 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             match params.get("path").and_then(Value::as_str) {
                 Some(path) => app.save_as_with(Some(path.to_string()), choices),
                 None => {
+                    // Whether its own file can hold the document counts the path being drawn (#33131). With no file
+                    // yet the save dialog comes first, and cancelling it must change nothing. With a file, the path
+                    // goes in before the prompt or dialog below opens, so cancelling the changed-on-disk prompt,
+                    // the format options or the Save dialog leaves that History step (Undo takes it back). A shape being
+                    // drawn adds a layer, which its own file can't hold if it doesn't hold the document now: the Save
+                    // dialog then comes first, as with no file, and the shape goes in once a file is chosen.
+                    let mut defer = false;
+                    if app.session.active().is_some_and(|d| d.path.is_some()) {
+                        // Another save waiting on its format options refuses this one: before the drawing goes in.
+                        if app.save_options_open() {
+                            return Err(crate::SAVE_OPTIONS_OPEN.into());
+                        }
+                        defer = crate::vector_ui::draft_adds_layer(app)
+                            && app.session.active().is_some_and(|d| d.path.as_deref().is_some_and(|p| !photocraft_engine::file_cmds::holds_at(&d.doc, p)));
+                        if !defer {
+                            crate::vector_ui::save_draft(app)?;
+                        }
+                    }
                     let own = app.session.active().and_then(|d| d.path.clone().map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
                     // Before a prompt asks about its own file: a print standard can't go there.
                     if let (Some(pdf), Some((holds, path, d))) = (&choices.pdf, &own)
@@ -654,7 +672,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         // asking first if another app changed it (#6596), then JPEG Options for a
                         // JPEG (#2223), or TIFF, Targa or DDS Options for those. Cancel in either writes
                         // nothing.
-                        Some((false, path, d)) if crate::saves_flat_in_place(&d.doc, &path) => {
+                        Some((false, path, d)) if !defer && crate::saves_flat_in_place(&d.doc, &path) => {
                             let doc = d.doc.id;
                             if app.save_options_open() {
                                 return Err(crate::SAVE_OPTIONS_OPEN.into());
@@ -840,6 +858,36 @@ fn run_content_options(app: &mut PhotocraftApp, id: &str, params: Value) -> Engi
     app.run_typed(id, params)
 }
 
+/// What a save does first: a pending Free Transform is applied, and Save a Copy and Save Contents put the path being drawn
+/// into the document (the other saves do so when they write). The display options go in here, before the engine's command writes
+/// them and the drawing ends over it (#33131). `Some` ends the command with that result.
+fn before_save(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let done = crate::transform_tool::before_save(app, id, params);
+    if done.is_some() {
+        return done;
+    }
+    draft_before_save(app, id)
+}
+
+/// Save a Copy and Save Contents put the path being drawn into the document before the engine's command writes (#33131),
+/// whichever route runs them: the menu, a script, an action or `engine.execute`. `Some` ends the command with that result.
+pub(crate) fn draft_before_save(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
+    if !matches!(id, "file.saveACopy" | photocraft_engine::actions_cmds::SAVE_CONTENTS) {
+        return None;
+    }
+    // On a document that is no smart object's contents Save Contents is refused whatever is drawn.
+    if id == photocraft_engine::actions_cmds::SAVE_CONTENTS && !app.session.is_enabled(id) {
+        return None;
+    }
+    if let Err(e) = crate::vector_ui::save_draft(app) {
+        return Some(Err(e));
+    }
+    if id == "file.saveACopy" {
+        app.own_mask_overlay();
+    }
+    None
+}
+
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
     #[cfg(test)]
     DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
@@ -847,7 +895,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     // File › Save and the unsaved-changes prompt's Save write from here without `run`: they must
     // not write Apply Data Set's Preview either. The dialog shows it again on the next frame.
     crate::panels::apply_data_set_ui::end_preview(app);
-    if let Some(result) = crate::transform_tool::before_save(app, id, &params) {
+    if let Some(result) = before_save(app, id, &params) {
         return result.map_err(EngineError::Other);
     }
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
@@ -1055,8 +1103,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         "select.transformSelection" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app)).map_err(EngineError::Other)
         }
-        // With path components selected, Copy copies them, not the layer (#7321).
-        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
+        // With path components or anchors selected, Copy and Cut take them, not the layer (#7321, #33233).
+        "edit.copy" | "edit.cut" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::takes(app, id) => {
+            crate::path_components::copy_or_cut(app, id)
+        }
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             // An image copied in another app since the path components is newer: it is read first.
             let read = app.import_os_clipboard();
