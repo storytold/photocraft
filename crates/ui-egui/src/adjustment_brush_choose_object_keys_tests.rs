@@ -147,6 +147,7 @@ fn shift_keeps_the_crosshair_alt_shows_the_eyedropper_and_ctrl_the_move_pointer(
     assert!(eyedropper.is_some() && move_pointer.is_some() && eyedropper != move_pointer, "the Brush's stand-ins name their pointers");
     crate::tool_memory::select(h.state_mut(), Tool::AdjustmentBrush);
     let tip = pointer(&mut h, Modifiers::NONE);
+    assert!(tip.is_some(), "off: the tool's own brush-tip cursor");
     h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
     let crosshair = Some(Cursor::Painted(craft::behavior::PaintedCursor::strokes(crate::canvas::cursor_policy::object_selection_rings())));
     assert_eq!(pointer(&mut h, Modifiers::NONE), crosshair, "the crosshair with the small dotted square at its lower right");
@@ -252,6 +253,7 @@ fn with_the_button_off_no_key_gives_the_eyedropper_or_hides_the_tip() {
     // tool's own pointer, as today, and the finder never runs for this tool at all.
     let mut h = stage(Tool::AdjustmentBrush);
     let tip = pointer(&mut h, Modifiers::NONE);
+    assert!(tip.is_some(), "off: the tool's own brush-tip cursor");
     assert_eq!(pointer(&mut h, ALT), tip, "off: ⌥ keeps the tool's own pointer");
     let mut app = app();
     assert!(hover(&mut app, [100.0, 80.0]).shown.is_none(), "off: the finder does not run at all");

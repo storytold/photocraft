@@ -1,8 +1,7 @@
 //! #17619: the Adjustment Brush options bar's "Choose an object" toggle in the shell. Driven the way
 //! the tool's own tests drive it: the bar through a Harness, the canvas through `tool_event`, the
-//! hover through the finder's own `update`. It checks the state (default off, kept by Reset Tool and
-//! across a new document, one-shot after an object), the hover tint over the object and the click
-//! that applies it.
+//! hover through the finder's own `update`. It checks the state (kept by Reset Tool, one-shot after
+//! an object), the hover tint over the object and the click that applies it.
 
 use egui::Modifiers;
 use egui::vec2;
