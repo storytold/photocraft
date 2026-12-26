@@ -36,6 +36,14 @@ fn bad_values_are_refused_and_change_nothing() {
     // Auto leading (#29173).
     bad_values.extend([-1.0, 501.0].map(|v| ("autoLeading", json!(v), "between 0 and 500 %")));
     bad_values.extend([-0.1, 5.1].map(|v| ("auto_leading", json!(v), "between 0 and 5")));
+    // Spacing out of its range, and out of order.
+    let row = |minimum: f64, desired: f64, maximum: f64| json!({"minimum": minimum, "desired": desired, "maximum": maximum});
+    bad_values.extend([
+        ("wordSpacing", row(80.0, 100.0, 1001.0), "between 0 and 1000 %"),
+        ("letterSpacing", row(-101.0, 0.0, 0.0), "between -100 and 500 %"),
+        ("glyphScaling", row(100.0, 90.0, 100.0), "minimum <= desired <= maximum"),
+        ("word_spacing", row(0.8, 1.0, 10.1), "between 0 and 10"),
+    ]);
     for cmd in COMMANDS {
         let id = if cmd.starts_with("type.paragraphStyle") { p } else { c };
         for (key, value, hint) in &bad_values {
