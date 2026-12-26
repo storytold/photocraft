@@ -62,7 +62,7 @@ fn batch_structured_names_keep_image_format_and_refuse_unsupported_save_routing(
     assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "typed extension must not change the encoded image format");
     // Override on with no Save step now plays the action and saves nothing (#23111), so it is no
     // longer a refusal; batch_override_no_save_tests.rs covers that behaviour. A recorded Save
-    // without Override Save As is still a refusal.
+    // without a destination and without Override Save As is still a refusal.
     assert!(
         s.execute(
             "file.automate.batch",
@@ -3422,6 +3422,189 @@ fn batch_keeps_automations_gate_on_actions_automation_wrote() {
     assert_eq!(r["errors"], json!([]), "{r}");
 }
 
+#[test]
+fn batch_save_as_keeps_recorded_jpeg_options_and_routes_the_saved_snapshot() {
+    let dir = tmp("batch-recorded-jpeg");
+    let source = png(&dir, "source.png", 24, 32, "#ff0000");
+    let output = join(&dir, "batch");
+    let recorded = join(&dir, "recorded");
+    let params = json!({"folder": recorded, "extension": "jpg", "quality": 3, "jpegFormat": "progressive"});
+    let mut s = crate::session();
+    let mut request = json!({
+        "input": [source], "output": output, "naming": "copy-{serial:2}{ext}",
+        "steps": [["file.saveAs", params], ["file.close", {"save": "ask"}]]
+    });
+    // An older command with no routing choice keeps the ordinary Batch destination and format.
+    let legacy = s.execute("file.automate.batch", request.clone()).unwrap();
+    assert_eq!(legacy["files"], json!([join(&output, "copy-01.png")]), "{legacy}");
+    assert!(!std::path::Path::new(&recorded).exists());
+
+    let document = photocraft_io::import("source.png", &std::fs::read(&source).unwrap()).unwrap().document;
+    let options = SaveOpts::from_params(&s, &params, "file.saveAs").unwrap();
+    let (expected, _) = encode(&document, "jpg", options).unwrap();
+    for (redirect, path) in [(false, join(&recorded, "source.jpg")), (true, join(&output, "copy-01.jpg"))] {
+        request["overrideSaveAs"] = json!(redirect);
+        let result = s.execute("file.automate.batch", request.clone()).unwrap();
+        assert_eq!(result["files"], json!([path]), "{result}");
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"\xff\xd8") && bytes.windows(2).any(|pair| pair == [0xff, 0xc2]));
+        assert_eq!(bytes, expected, "the action's progressive encoding and quality survive both routes");
+    }
+
+    request["quality"] = json!(11);
+    let result = s.execute("file.automate.batch", request).unwrap();
+    let expected = encode(&document, "jpg", SaveOpts { quality: Some(11.0), ..options }).unwrap().0;
+    assert_eq!(std::fs::read(join(&output, "copy-01.jpg")).unwrap(), expected, "Batch overrides quality but keeps progressive encoding: {result}");
+}
+
+#[test]
+fn same_as_source_only_parses_recorded_options_for_matching_inputs() {
+    let dir = tmp("batch-unused-jpeg-options");
+    let source = png(&dir, "photo.png", 8, 6, "#ff0000");
+    let output = join(&dir, "copies");
+    let mut s = crate::session();
+    let mut request = json!({
+        "input": [source], "output": output, "format": "same", "overrideSaveAs": true,
+        "steps": [["file.saveAs", {"extension": "jpg", "jpegFormat": "unsupported"}]]
+    });
+    let result = s.execute("file.automate.batch", request.clone()).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert!(std::fs::read(join(&output, "photo.png")).unwrap().starts_with(b"\x89PNG"));
+    request["format"] = json!("jpg");
+    let error = s.execute("file.automate.batch", request).unwrap_err().to_string();
+    assert!(error.contains("jpegFormat"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn recorded_batch_folder_ending_in_a_backslash_keeps_the_file_inside_it() {
+    let dir = tmp("batch-recorded-backslash");
+    let source = png(&dir, "source.png", 8, 6, "#ff0000");
+    let folder = format!("{dir}/exports\\");
+    std::fs::create_dir(&folder).unwrap();
+    let mut s = crate::session();
+    let request = json!({
+        "input": [source], "output": dir, "overrideSaveAs": false,
+        "steps": [["file.saveAs", {"folder": folder, "extension": "jpg"}]]
+    });
+    let result = s.execute("file.automate.batch", request).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert!(std::path::Path::new(&folder).join("source.jpg").is_file());
+    assert!(!std::path::Path::new(&format!("{folder}source.jpg")).exists());
+}
+
+#[test]
+fn recursive_batch_skips_the_recorded_destination_instead_of_the_unused_output() {
+    let dir = tmp("batch-recorded-recursion");
+    let output = join(&dir, "batch");
+    let recorded = join(&dir, "recorded");
+    std::fs::create_dir(&output).unwrap();
+    std::fs::create_dir(&recorded).unwrap();
+    png(&output, "source.png", 8, 6, "#ff0000");
+    png(&recorded, "prior.png", 12, 9, "#0000ff");
+    let mut s = crate::session();
+    let fixed = join(&recorded, "fixed.jpg");
+    for (params, expected) in [(json!({"folder": recorded, "extension": "jpg"}), join(&recorded, "source.jpg")), (json!({"path": fixed}), fixed)] {
+        let result = s
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "input": dir, "includeSubfolders": true, "output": output,
+                    "overrideSaveAs": false, "steps": [["file.saveAs", params]]
+                }),
+            )
+            .unwrap();
+        assert_eq!(result["errors"], json!([]), "{result}");
+        assert_eq!(result["files"], json!([expected]), "{result}");
+        let doc = photocraft_io::import("result.jpg", &std::fs::read(expected).unwrap()).unwrap().document;
+        assert_eq!(doc.size.width, 8, "only the file in the unused Batch folder is an input");
+    }
+}
+
+#[test]
+fn recorded_batch_preserves_case_distinct_results_where_supported() {
+    let dir = tmp("batch-recorded-case");
+    let recorded = join(&dir, "recorded");
+    let other = join(&dir, "other");
+    std::fs::create_dir(&other).unwrap();
+    let first = png(&dir, "A.png", 8, 6, "#ff0000");
+    let second = png(&other, "a.png", 12, 9, "#0000ff");
+    let mut s = crate::session();
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "input": [first, second], "output": dir, "overrideSaveAs": false,
+                "steps": [["file.saveAs", {"folder": recorded, "extension": "jpg"}]]
+            }),
+        )
+        .unwrap();
+    let upper = join(&recorded, "A.jpg");
+    let lower = join(&recorded, "a.jpg");
+    let width = |path: &str| photocraft_io::import("result.jpg", &std::fs::read(path).unwrap()).unwrap().document.size.width;
+    assert_eq!(width(&upper), 8);
+    if same_file(&upper, &lower) {
+        assert_eq!(result["files"], json!([upper]), "{result}");
+        assert_eq!(result["errors"][0]["file"], second, "{result}");
+    } else {
+        assert_eq!(result["files"], json!([upper, lower]), "{result}");
+        assert_eq!(width(&lower), 12);
+    }
+}
+
+#[test]
+fn batch_checks_the_recorded_save_as_destination_with_the_actions_gate() {
+    fn deny_save_as(id: &str, params: &Value) -> Result<()> {
+        if id == "file.saveAs" && params.get("path").is_some() { Err(EngineError::Other("recorded save denied".into())) } else { Ok(()) }
+    }
+    let dir = tmp("batch-recorded-gate");
+    let input = png(&dir, "first.png", 24, 32, "#ff0000");
+    let path = join(&dir, "fixed.jpg");
+    let mut s = crate::session();
+    s.automation_gate = Some(deny_save_as);
+    let mut action = crate::actions_cmds::Action::new("Planted", vec![ActionStep::new("file.saveAs", json!({"path": path}))]);
+    action.automation = true;
+    s.actions_mut().list.push(action).unwrap();
+    let request = json!({"action": "Planted", "input": [input], "output": dir, "overrideSaveAs": false});
+    let error = s.execute("file.automate.batch", request).unwrap_err();
+    assert!(error.to_string().contains("recorded save denied"), "{error}");
+    assert!(!std::path::Path::new(&path).exists());
+}
+
+#[test]
+fn batch_recorded_destination_protects_inputs_existing_files_and_the_first_result() {
+    let dir = tmp("batch-recorded-destination");
+    let first = png(&dir, "first.png", 24, 32, "#ff0000");
+    let second = png(&dir, "second.png", 12, 16, "#0000ff");
+    let original = std::fs::read(&first).unwrap();
+    let output = join(&dir, "out");
+    let recorded = join(&dir, "fixed.jpg");
+    let mut s = crate::session();
+    let request = |path: &str| json!({"steps": [["file.saveAs", {"path": path}]], "input": [first], "output": output, "overrideSaveAs": false});
+    let mut incomplete = request(&recorded);
+    incomplete["steps"][0][1] = json!({"folder": "", "extension": "jpg"});
+    assert!(s.execute("file.automate.batch", incomplete).is_err(), "an empty recorded folder must not write to the working directory");
+    let mut conflict = request(&recorded);
+    conflict["errorLog"] = json!(recorded);
+    assert!(s.execute("file.automate.batch", conflict).is_err());
+    assert!(!std::path::Path::new(&recorded).exists());
+    let result = s.execute("file.automate.batch", request(&first)).unwrap();
+    assert_eq!(result["files"], json!([]), "{result}");
+    assert_eq!(std::fs::read(&first).unwrap(), original);
+
+    let mut both = request(&recorded);
+    both["input"] = json!([first, second]);
+    let result = s.execute("file.automate.batch", both).unwrap();
+    assert_eq!(result["files"], json!([recorded]), "{result}");
+    assert_eq!(result["errors"][0]["file"], second, "{result}");
+    let bytes = std::fs::read(&recorded).unwrap();
+    assert_eq!(photocraft_io::import("fixed.jpg", &bytes).unwrap().document.size.width, 24);
+    std::fs::write(&recorded, b"existing file").unwrap();
+    let result = s.execute("file.automate.batch", request(&recorded)).unwrap();
+    assert_eq!(result["files"], json!([]), "{result}");
+    assert_eq!(std::fs::read(&recorded).unwrap(), b"existing file");
+}
+
 /// Folder Batch redirects the sole recorded PDF Save As to its output folder, keeps its PDF
 /// options, and still honors an explicit Batch File Type choice.
 #[test]
@@ -3439,7 +3622,7 @@ fn batch_recorded_pdf_save_as_writes_valid_pdf_and_keeps_explicit_format_overrid
         .push(crate::actions_cmds::Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
         .unwrap();
 
-    // This is the parameter set submitted by a fresh Batch form with its untouched Action-derived PDF default.
+    // A fresh Batch form with its Action-derived PDF default and Override checked.
     let output = join(&dir, "batch-pdf");
     let result = s
         .execute(
@@ -3459,6 +3642,18 @@ fn batch_recorded_pdf_save_as_writes_valid_pdf_and_keeps_explicit_format_overrid
     assert_eq!((batch_doc.size.width, batch_doc.size.height), (8, 6));
     let has_spot_plate = |bytes: &[u8]| bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation");
     assert!(!has_spot_plate(&batch_bytes), "the Action's PDF option is retained by Batch");
+
+    let explicit = join(&dir, "explicit-plates");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "steps": [["file.saveAs", {"path": "recorded.pdf", "pdfSpotPlates": true}]],
+                "input": input, "output": explicit, "overrideSaveAs": true, "pdfSpotPlates": false
+            }),
+        )
+        .unwrap();
+    assert!(!has_spot_plate(&std::fs::read(join(&explicit, "source.pdf")).unwrap()), "explicit Batch false overrides the recorded true: {result}");
 
     // An explicitly selected Batch File Type continues to override the Action's format.
     let output = join(&dir, "batch-explicit-png");

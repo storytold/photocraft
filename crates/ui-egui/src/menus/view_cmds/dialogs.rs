@@ -1261,6 +1261,7 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         && explicit_format
         && let Some(format) = stored_format
     {
+        fields.set(BATCH_PREFERRED_FORMAT, FieldValue::Text(format.clone()));
         fields.set("format", FieldValue::Text(format));
     }
     if recorded.is_some() {
@@ -1282,9 +1283,12 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     // memory key and keeps the folder stored in the step.
     let output = folder("output", tl!("Output Folder"), format!("{dir}/batch"));
     let output = if recorded.is_none() { output.remember_text() } else { output };
+    rows.push(output);
+    if recorded.is_none() {
+        rows.push(batch_check_row("overrideSaveAs", "Override Action \"Save As\" Commands").opens_with(FieldValue::Bool(false)));
+    }
     rows.extend([
-        output,
-        batch_format_row(batch_pdf_action_options(app, recorded.is_none())),
+        batch_format_row(batch_action_options(app, recorded.is_none())),
         Param::new("naming", tl!("File Naming"), ParamKind::text("")).hint("{name}").tooltip("{name} · {serial} · {date} (UTC)"),
         Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(1), None, 1)),
         // Off sends no quality, which keeps the command's JPEG and lossless WebP defaults.
@@ -1308,6 +1312,7 @@ const NO_SET: &str = "";
 /// The Batch form sends no `set` for its None choice (#20048).
 pub(crate) fn batch_set_params(map: &mut serde_json::Map<String, Value>) {
     map.remove(BATCH_FORMAT_EXPLICIT);
+    map.remove(BATCH_PREFERRED_FORMAT);
     map.remove(BATCH_RECORDED_FORMAT);
     if map.get("set").and_then(Value::as_str) == Some(NO_SET) {
         map.remove("set");
@@ -1320,6 +1325,14 @@ pub(crate) fn batch_playback_params(app: &PhotocraftApp, fields: &DialogFields, 
     if fields.bool(BATCH_RECORDED_FORMAT).unwrap_or(false) {
         return;
     }
+    // A fresh form opens with an explicit false. Legacy requests without this row
+    // must not acquire permission to use a destination from the action.
+    let folder = fields.text("source").unwrap_or("folder") == "folder";
+    let redirect = match fields.bool("overrideSaveAs") {
+        Some(value) => value,
+        None if folder => return,
+        None => false,
+    };
     let set = fields.text("set").unwrap_or_default();
     let action_name = map.get("action").and_then(Value::as_str);
     let Some(action) = action_name
@@ -1327,15 +1340,24 @@ pub(crate) fn batch_playback_params(app: &PhotocraftApp, fields: &DialogFields, 
     else {
         return;
     };
-    let pdf_save = batch_action_pdf_save(action);
-    let folder = fields.text("source").unwrap_or("folder") == "folder";
-    if !fields.bool(BATCH_FORMAT_EXPLICIT).unwrap_or(true) {
-        map.insert("format".into(), json!(if folder && pdf_save.is_some() { "pdf" } else { "same" }));
+    let save_as = batch_action_save_as(action).filter(|_| folder);
+    if let Some(format) = batch_effective_format(fields, save_as.as_ref().map(|(ext, _)| ext.as_str())) {
+        map.insert("format".into(), json!(format));
     }
-    if folder && let Some(params) = pdf_save {
-        map.insert("overrideSaveAs".into(), json!(true));
+    // An untouched box on other actions keeps ordinary Batch behavior. In particular a
+    // plain Save still marks the result, and Opened Files never receives a Folder tick.
+    map.remove("overrideSaveAs");
+    if folder && (redirect || save_as.is_some()) {
+        map.insert("overrideSaveAs".into(), json!(redirect));
+    }
+    if let Some((ext, params)) = save_as
+        && ext == "pdf"
+        && matches!(map.get("format").and_then(Value::as_str), None | Some("same" | "pdf"))
+    {
         for key in ["pdfSpotPlates", "pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert"] {
-            if let Some(choice) = params.get(key) {
+            if let Some(choice) = params.get(key)
+                && map.get(key).is_none_or(Value::is_null)
+            {
                 map.insert(key.into(), choice.clone());
             }
         }
@@ -1346,7 +1368,7 @@ pub(crate) fn batch_playback_params(app: &PhotocraftApp, fields: &DialogFields, 
 pub(crate) fn batch_format_confirmed(ctx: &egui::Context, fields: &DialogFields) {
     if !fields.bool(BATCH_RECORDED_FORMAT).unwrap_or(false) && fields.bool(BATCH_FORMAT_EXPLICIT) == Some(true) {
         set_saved_value(ctx, &BATCH_FORMAT_EXPLICIT_MEMORY, Some(true));
-        if let Some(format) = fields.text("format") {
+        if let Some(format) = fields.text(BATCH_PREFERRED_FORMAT).or_else(|| fields.text("format")) {
             set_saved_value(ctx, &BATCH_FORMAT_VALUE_MEMORY, Some(format.to_owned()));
         }
     }
@@ -1373,35 +1395,18 @@ const BATCH_ERRORS: &str = "__batchErrors";
 const BATCH_LOG_PICK: &str = "batch.errorLog";
 const BATCH_RECORDED_ERRORS: &str = "__batchRecordedErrors";
 const BATCH_FORMAT_EXPLICIT: &str = "__batchFormatExplicit";
+const BATCH_PREFERRED_FORMAT: &str = "__batchPreferredFormat";
 const BATCH_RECORDED_FORMAT: &str = "__batchRecordedFormat";
 const BATCH_FORMAT_EXPLICIT_MEMORY: SaveKey = SaveKey::new("photocraft.file.automate.batch.explicitFormat");
 const BATCH_FORMAT_VALUE_MEMORY: SaveKey = SaveKey::new("photocraft.file.automate.batch.explicitFormatValue");
 
-/// Whether an enabled action has exactly one direct Save As step with a PDF destination.
-fn batch_action_pdf_save(action: &photocraft_engine::actions_cmds::Action) -> Option<&Value> {
-    // A nested or conditional action can supply a second effective save point. The UI only
-    // examines direct steps, so keep this inference conservative when composition is present.
-    if action.enabled_steps().any(|(_, step)| {
-        matches!(step.command.as_str(), "actions.play" | "actions.conditional" | "file.automate.batch" | "file.automate.createDroplet" | "file.scripts.browse")
-    }) {
-        return None;
-    }
-    let mut saves = action.enabled_steps().filter(|(_, step)| matches!(step.command.as_str(), "file.save" | "file.saveAs" | "file.saveACopy"));
-    let (_, step) = saves.next()?;
-    if saves.next().is_some() || step.command != "file.saveAs" {
-        return None;
-    }
-    let extension = step
-        .params
-        .get("path")
-        .and_then(Value::as_str)
-        .and_then(|path| path.split(['/', '\\']).next_back())
-        .and_then(|name| name.rsplit_once('.').map(|(_, extension)| extension))
-        .or_else(|| step.params.get("extension").and_then(Value::as_str));
-    extension.is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")).then_some(&step.params)
+fn batch_action_save_as(action: &photocraft_engine::actions_cmds::Action) -> Option<(String, &Value)> {
+    photocraft_engine::file_cmds::batch_save_as(action.enabled_steps().map(|(_, step)| (step.command.as_str(), &step.params)))
 }
 
-fn batch_pdf_action_options(app: &PhotocraftApp, include: bool) -> HashMap<(String, String), Option<Value>> {
+type BatchActionOptions = HashMap<(String, String), (String, Option<bool>)>;
+
+fn batch_action_options(app: &PhotocraftApp, include: bool) -> BatchActionOptions {
     if !include {
         return HashMap::new();
     }
@@ -1411,43 +1416,69 @@ fn batch_pdf_action_options(app: &PhotocraftApp, include: bool) -> HashMap<(Stri
         .actions()
         .iter()
         .filter_map(|action| {
-            let params = batch_action_pdf_save(action)?;
-            Some(((action.set.clone().unwrap_or_default(), action.name.clone()), params.get("pdfSpotPlates").cloned()))
+            let (ext, params) = batch_action_save_as(action)?;
+            Some(((action.set.clone().unwrap_or_default(), action.name.clone()), (ext, params.get("pdfSpotPlates").and_then(Value::as_bool))))
         })
         .collect()
 }
 
-/// The selected Action supplies a new default only while the user has not chosen a File Type.
-fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Param {
-    let entries = [
-        Entry::new("same".to_owned(), tl!("Same as Source")),
-        Entry::new("png".to_owned(), tl!("PNG")),
-        Entry::new("jpg".to_owned(), tl!("JPEG")),
-        Entry::new("psd".to_owned(), tl!("PSD")),
-        Entry::new("tiff".to_owned(), tl!("TIFF")),
-        Entry::new("webp".to_owned(), tl!("WebP")),
-        Entry::new("pdf".to_owned(), tl!("PDF")),
-    ];
+/// While saving at the recorded path its extension wins. Keep the user's choice
+/// separate so checking Override or changing actions can restore it immediately.
+fn batch_effective_format<'a>(fields: &'a DialogFields, recorded: Option<&'a str>) -> Option<&'a str> {
+    if recorded.is_some() && fields.bool("overrideSaveAs") == Some(false) {
+        recorded
+    } else if fields.bool(BATCH_FORMAT_EXPLICIT) == Some(false) {
+        Some(recorded.unwrap_or("same"))
+    } else {
+        fields.text(BATCH_PREFERRED_FORMAT)
+    }
+}
+
+fn batch_format_row(actions: BatchActionOptions) -> Param {
+    let presets = || {
+        vec![
+            Entry::new("same".to_owned(), tl!("Same as Source")),
+            Entry::new("png".to_owned(), tl!("PNG")),
+            Entry::new("jpg".to_owned(), tl!("JPEG")),
+            Entry::new("psd".to_owned(), tl!("PSD")),
+            Entry::new("tiff".to_owned(), tl!("TIFF")),
+            Entry::new("webp".to_owned(), tl!("WebP")),
+            Entry::new("pdf".to_owned(), tl!("PDF")),
+        ]
+    };
+    let standard = presets();
     let label = tl!("File Type");
     Param::custom("format", label, move |ui, fields, _cx| {
         let key = (fields.text("set").unwrap_or_default().to_owned(), fields.text("action").unwrap_or_default().to_owned());
         let folder_source = fields.text("source").unwrap_or("folder") == "folder";
-        let eligible = folder_source && pdf_actions.contains_key(&key);
-        if !fields.bool(BATCH_FORMAT_EXPLICIT).unwrap_or(false) {
-            let inferred = if eligible { "pdf" } else { "same" };
-            if fields.text("format") != Some(inferred) {
-                fields.set("format", FieldValue::Text(inferred.to_owned()));
-            }
+        let save_as = actions.get(&key).filter(|_| folder_source);
+        let fixed = save_as.is_some() && fields.bool("overrideSaveAs") == Some(false);
+        if let Some(format) = batch_effective_format(fields, save_as.map(|(ext, _)| ext.as_str()))
+            && fields.text("format") != Some(format)
+        {
+            fields.set("format", FieldValue::Text(format.to_owned()));
         }
         let selected = fields.text("format").unwrap_or("same").to_owned();
-        let picked = Select::new(label, Bind::given(selected), &entries).show(ui);
+        // A recorded format may have a writer without being a standard Batch preset.
+        let mut extended;
+        let entries = if matches!(selected.as_str(), "same" | "png" | "jpg" | "psd" | "tiff" | "webp" | "pdf") {
+            &standard
+        } else {
+            extended = presets();
+            extended.push(Entry::new(selected.clone(), selected.to_ascii_uppercase()));
+            &extended
+        };
+        let picked = Select::new(label, Bind::given(selected), entries).enabled(!fixed).show(ui);
         if let Some(value) = picked.events.committed().cloned() {
+            fields.set(BATCH_PREFERRED_FORMAT, FieldValue::Text(value.clone()));
             fields.set("format", FieldValue::Text(value));
             fields.set(BATCH_FORMAT_EXPLICIT, FieldValue::Bool(true));
         }
         let response = picked.response().clone();
-        if eligible && fields.text("format") == Some("pdf") {
-            let option = pdf_actions.get(&key).and_then(|value| value.as_ref()).and_then(Value::as_bool);
+        if let Some((ext, option)) = save_as
+            && ext == "pdf"
+            && fields.text("format") == Some("pdf")
+        {
             let text = match option {
                 Some(true) => tl!("Uses the Action's PDF settings, with spot plates"),
                 Some(false) => tl!("Uses the Action's PDF settings, without spot plates"),
@@ -1458,13 +1489,14 @@ fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Pa
             response
         }
     })
-    .companions([BATCH_FORMAT_EXPLICIT])
+    .companions([BATCH_FORMAT_EXPLICIT, BATCH_PREFERRED_FORMAT])
     .opens_with(FieldValue::Text("same".into()))
     .on_set(|fields, key, value| {
         let Value::String(format) = value else { return Err("format must be text".to_string()) };
         if !valid_batch_format(&format) {
             return Err(format!("unsupported Batch File Type `{format}`"));
         }
+        fields.set(BATCH_PREFERRED_FORMAT, FieldValue::Text(format.clone()));
         fields.set(key, FieldValue::Text(format));
         fields.set(BATCH_FORMAT_EXPLICIT, FieldValue::Bool(true));
         Ok(())
@@ -1472,7 +1504,7 @@ fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Pa
 }
 
 fn valid_batch_format(format: &str) -> bool {
-    matches!(format, "same" | "png" | "jpg" | "psd" | "tiff" | "webp" | "pdf")
+    format == "same" || photocraft_engine::file_cmds::batch_writable_format(format)
 }
 
 /// Recorded values a row of this form cannot hold (an action that is not loaded, an input list, a file type
