@@ -73,13 +73,13 @@ fn define_custom_shape(_: &PhotocraftApp) -> Vec<Param> {
 fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     let has_selection = app.session.active().is_some_and(|st| st.doc.selection.is_some());
     let operations = MAKE_SELECTION_OPERATIONS.iter().map(|(key, label)| (key.to_string(), tl!(label).to_string().into())).collect();
-    let mut mode = plain("mode", "Operation", ParamKind::radio(operations, Some("replace".into())));
+    let mut mode = plain("mode", "Operation", ParamKind::radio(operations, Some("replace".into()))).stacked_options();
     if !has_selection {
         mode = mode.disabled_options(["add", "subtract", "intersect"]);
     }
     vec![
         Param::section(tl!("Rendering").to_string()),
-        number("feather", "Feather Radius (pixels):", (0.0, 250.0), 0.0, 1),
+        number("feather", "Feather Radius:", (0.0, 250.0), 0.0, 1).unit_label(tl!("pixels")).alert_without_unit(),
         plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
         Param::section(tl!("Operation").to_string()),
         mode,

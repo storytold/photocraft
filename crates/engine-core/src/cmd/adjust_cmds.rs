@@ -1407,7 +1407,7 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, "Add/Subtract from Sample are not available as a smart filter yet"));
         }
     }
-    let (c, fuzz, h, sat, l) = replace_color_params(CMD, p, s.tools.foreground)?;
+    let (c, _, h, sat, l) = replace_color_params(CMD, p, s.tools.foreground)?;
     if !localized_requested {
         // Resolve and validate before recording, including the null foreground fallback.
         let mut q = Value::Object(p.as_object().cloned().unwrap_or_default());
@@ -1418,48 +1418,83 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(Value::Null);
         }
     }
-    // Localized Color Clusters changes how the colour matches, not where (#26049): no distance fade from the
-    // clicked points, and a `range` from an old recording is accepted and ignored.
-    let points = sample_points(p).map_err(|m| bad(CMD, m))?;
-    // Several samples (Add to Sample / Subtract from Sample, #6280): the colours match as
-    // Select › Color Range's do for the same clicks, through its own matcher.
-    // A malformed `subtractPoints` is refused here, as malformed `points` are, rather than read as
-    // no subtraction by the single-colour path.
-    let subtracted = match p.get("subtractPoints") {
-        None => false,
-        Some(v) => !v.as_array().ok_or_else(|| bad(CMD, "`subtractPoints` must be [[x, y], …]"))?.is_empty(),
-    };
-    if subtracted || points.len() > 1 {
-        let mut q = json!({"points": p.get("points").cloned().unwrap_or(Value::Array(Vec::new())), "fuzziness": fuzz});
-        // With no Add samples, the subtraction starts from the dialog's From colour, not the
-        // foreground; with them, the samples alone span the range, as in Color Range.
-        // Forwarded as resolved (a `null` or missing colour is the foreground), as RGB 0..1.
-        if points.is_empty() {
-            q["color"] = json!([c[0], c[1], c[2]]);
-        }
-        // Localized Color Clusters has no spatial part here (#26049): several samples keep their colour match without
-        // Color Range's distance fade, so `localized` and `range` stay behind.
-        for key in ["subtractPoints", "order"] {
-            if let Some(v) = p.get(key) {
-                q[key] = v.clone();
-            }
-        }
-        let samples = crate::selection_cmds::ColorRangeSamples::new(s, &q).map_err(|e| bad(CMD, e.to_string()))?;
-        return replace_color_rgba_edit(s, p, move |px, r| {
-            let mask = samples.coverage(px, r.width() as usize, 1.0, [r.x0 as f32, r.y0 as f32]);
-            tone::replace_color_masked(px, &mask, h, sat, l);
-        });
-    }
-    // With or without a clicked point (#26047), Localized Color Clusters matches `color` (default: foreground) by its
-    // own colour rule, the same everywhere in the image (#26049).
-    replace_color_rgba_edit(s, p, move |px, _| {
-        if localized_requested {
-            let mask = tone::replace_color_localized_mask(px, [c[0], c[1], c[2]], fuzz);
-            tone::replace_color_masked(px, &mask, h, sat, l);
-        } else {
-            tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
-        }
+    let matcher = ReplaceColorMatch::new(s, p)?;
+    replace_color_rgba_edit(s, p, move |px, r| {
+        let mask = matcher.coverage(px, r.width() as usize, 1.0, [r.x0 as f32, r.y0 as f32]);
+        tone::replace_color_masked(px, &mask, h, sat, l);
     })
+}
+
+/// Which pixels Replace Color changes, and how much (0..1), for its RGB-sample params: what the
+/// command applies and what its dialog's Selection thumbnail shows (#6281). Recorded Lab bounds
+/// (`labMinimum` / `labMaximum`, from `.atn` playback) take `replace_color_range` and are refused.
+pub enum ReplaceColorMatch {
+    /// One colour, matched everywhere.
+    Single { color: [f32; 3], fuzziness: f32 },
+    /// Localized Color Clusters: one colour by its own colour rule, the same everywhere in the
+    /// image (#26049).
+    Localized { color: [f32; 3], fuzziness: f32 },
+    /// Several samples (Add to Sample / Subtract from Sample, #6280), through Select › Color
+    /// Range's matcher.
+    Samples(crate::selection_cmds::ColorRangeSamples),
+}
+
+impl ReplaceColorMatch {
+    pub fn new(s: &Session, p: &Value) -> Result<Self> {
+        const CMD: &str = "image.adjustments.replaceColor";
+        if p.get("labMinimum").is_some() || p.get("labMaximum").is_some() {
+            return Err(bad(CMD, "recorded Lab bounds have no sample-based match"));
+        }
+        let (c, fuzziness, ..) = replace_color_params(CMD, p, s.tools.foreground)?;
+        let color = [c[0], c[1], c[2]];
+        // Localized Color Clusters changes how the colour matches, not where (#26049): no distance fade from the
+        // clicked points, and a `range` from an old recording is accepted and ignored.
+        let points = sample_points(p).map_err(|m| bad(CMD, m))?;
+        // Several samples (Add to Sample / Subtract from Sample, #6280): the colours match as
+        // Select › Color Range's do for the same clicks, through its own matcher.
+        // A malformed `subtractPoints` is refused here, as malformed `points` are, rather than read as
+        // no subtraction by the single-colour path.
+        let subtracted = match p.get("subtractPoints") {
+            None => false,
+            Some(v) => !v.as_array().ok_or_else(|| bad(CMD, "`subtractPoints` must be [[x, y], …]"))?.is_empty(),
+        };
+        if subtracted || points.len() > 1 {
+            let mut q = json!({"points": p.get("points").cloned().unwrap_or(Value::Array(Vec::new())), "fuzziness": fuzziness});
+            // With no Add samples, the subtraction starts from the dialog's From colour, not the
+            // foreground; with them, the samples alone span the range, as in Color Range.
+            // Forwarded as resolved (a `null` or missing colour is the foreground), as RGB 0..1.
+            if points.is_empty() {
+                q["color"] = json!(color);
+            }
+            // Localized Color Clusters has no spatial part here (#26049): several samples keep their colour match without
+            // Color Range's distance fade, so `localized` and `range` stay behind.
+            for key in ["subtractPoints", "order"] {
+                if let Some(v) = p.get(key) {
+                    q[key] = v.clone();
+                }
+            }
+            let samples = crate::selection_cmds::ColorRangeSamples::new(s, &q).map_err(|e| bad(CMD, e.to_string()))?;
+            return Ok(Self::Samples(samples));
+        }
+        // With or without a clicked point (#26047), Localized Color Clusters matches `color` (default: foreground) by its
+        // own colour rule, the same everywhere in the image (#26049).
+        if p.get("localized").and_then(Value::as_bool).unwrap_or(false) {
+            return Ok(Self::Localized { color, fuzziness });
+        }
+        Ok(Self::Single { color, fuzziness })
+    }
+
+    /// Coverage of a rectangle of straight RGBA pixels, `width` wide. `scale` is the document
+    /// pixels one input pixel stands for (1 for the document itself, more for a thumbnail);
+    /// `origin` is the rectangle's top left in document pixels.
+    pub fn coverage(&self, px: &[[f32; 4]], width: usize, scale: f32, origin: [f32; 2]) -> Vec<f32> {
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        match self {
+            Self::Single { color, fuzziness } => photocraft_algo::selection::color_range(px, *color, *fuzziness),
+            Self::Localized { color, fuzziness } => tone::replace_color_localized_mask(px, *color, *fuzziness),
+            Self::Samples(samples) => samples.coverage(px, width, scale, origin),
+        }
+    }
 }
 
 /// The `points` of a command (`[[x, y], …]` in document pixels), or a message saying what is wrong.

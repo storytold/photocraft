@@ -270,8 +270,11 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
             command.arrangement().enabled(crate::canvas::tabs::view_count(app), windows.docked.len(), floating)
         }),
         // Embedded placement reads the picker's bytes on every platform. Linked placement keeps
-        // the engine's native filesystem guard because its source must remain reachable.
-        "file.placeEmbedded" => doc && app.services.files.is_some(),
+        // the engine's native filesystem guard because its source must remain reachable. Neither
+        // places into Bitmap or Indexed Color (#30968); the engine's check covers Place Linked.
+        "file.placeEmbedded" => {
+            app.services.files.is_some() && app.session.active().is_some_and(|st| !matches!(st.doc.mode, ColorMode::Bitmap | ColorMode::Indexed))
+        }
         // Batch's dialog is built from an Actions-panel action. Keep it disabled until one
         // exists instead of opening a menu item that can only report "record an action".
         "file.automate.batch" => crate::actions::selected_action(app).is_some() && engine_enabled(),
@@ -283,7 +286,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
     })
 }
 
-/// Whether every View › Show flag is already off (including Grid and Guides in `extras`, and Artboard Names).
+/// Whether every View › Show flag is off, including Tile Bounds while Pattern Preview is active.
 fn show_all_off(app: &PhotocraftApp) -> bool {
     let mut show = app.ui.view.show;
     let show_off = [
@@ -303,7 +306,8 @@ fn show_all_off(app: &PhotocraftApp) -> bool {
     ]
     .iter()
     .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
-    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden
+    let tile_bounds_off = !app.ui.view.pattern_preview || !active_tile_bounds_shown(app);
+    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden && tile_bounds_off
 }
 
 /// A full screen mode with no document left (the last one closed) goes back to Standard Screen
