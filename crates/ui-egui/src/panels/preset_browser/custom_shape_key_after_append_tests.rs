@@ -4,7 +4,10 @@
 //! as before.
 
 use egui::vec2;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use photocraft_engine::presets::shapes::{CUSTOM_GROUP, all_groups, has_custom_shapes};
 use serde_json::json;
 
@@ -120,6 +123,71 @@ fn two_shapes_of_one_name_are_still_chosen_separately() {
         assert_eq!(h.state().ui.presets_ui.custom_shape, k, "showing the field changes no choice");
         assert_eq!(field(&h), SHAPE);
         assert_eq!(chosen_at(h.state()), Some(at), "the tool draws the {SHAPE} at {at:?}");
+    }
+}
+
+/// Opens the picker's popup from the options bar's field, and the folders `groups` of its grid with the AccessKit Expand
+/// request.
+fn open_picker(h: &mut H, groups: &[String]) {
+    // The popup is as tall as the window allows: a small one lists no more than the first folders.
+    h.set_size(vec2(1200.0, 900.0));
+    h.run_steps(2);
+    let at = h.get_by_label("Shape").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    for group in groups {
+        let (target_node, target_tree) = h.get_by_role_and_label(egui::accesskit::Role::Heading, group).accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Expand,
+            target_node,
+            target_tree,
+            data: None,
+        }));
+        h.run_steps(3);
+    }
+}
+
+/// Clicks the `n`th tile named `SHAPE` of the open picker, counted in the order the grid lists them.
+fn click_tile(h: &mut H, n: usize) {
+    let mut tiles: Vec<egui::Rect> = h.query_all_by_label(SHAPE).map(|node| node.rect()).collect();
+    assert_eq!(tiles.len(), 2, "the open picker lists both {SHAPE} tiles: {tiles:?}");
+    tiles.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
+    let at = tiles[n].center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+/// A click on either tile of the two shapes of one name in the picker stores that row's own key, and the tool then
+/// draws that shape.
+#[test]
+fn clicking_either_tile_of_two_shapes_of_one_name_stores_its_own_key() {
+    let mut h = harness();
+    h.state_mut().run("shape.presets.reset", json!({"append": true})).unwrap();
+    h.run_steps(4);
+    let found = places(h.state());
+    assert_eq!(found.len(), 2, "the append adds a second {SHAPE}: {found:?}");
+    let groups = all_groups(&h.state().session);
+    let names = vec![groups[found[0].0].name.clone(), groups[found[1].0].name.clone()];
+    assert!(names[0] != names[1], "the two shapes are in groups of different names: {names:?}");
+    open_picker(&mut h, &names);
+    // Each pick differs from the shape the field shows before it, as a pick must to be taken.
+    for n in [1, 0, 1] {
+        let k = key(h.state(), found[n]);
+        assert!(k != SHAPE, "a shared name keys each shape by its group and position: {k}");
+        click_tile(&mut h, n);
+        assert_eq!(h.state().ui.presets_ui.custom_shape, k, "the click on tile {n} stores that row's key");
+        // The open popup's grid is also named "Shape": the field is the node with a value.
+        let shown = h.query_all_by_label("Shape").find_map(|node| node.value());
+        assert_eq!(shown.as_deref(), Some(SHAPE), "the field shows the clicked shape");
+        assert_eq!(chosen_at(h.state()), Some(found[n]), "the tool draws the {SHAPE} at {:?}", found[n]);
     }
 }
 
