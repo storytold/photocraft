@@ -422,6 +422,11 @@ fn edit_style_list<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Document
     let is_text_edit = |key: &String| key.starts_with("type-");
     let record = s.coalesce_request.as_ref().is_some_and(is_text_edit);
     let text_edit = s.active().and_then(|st| st.coalesce.clone()).filter(is_text_edit);
+    if !record {
+        // A playing action that makes one state starts it from the document before this edit, as it did when the edit
+        // made a state of its own. The text edit's key was read above: the first capture of an action ends coalescing.
+        s.begin_unrecorded_action_edit();
+    }
     let out = s.edit_with(label, record, f)?;
     // An unrecorded edit ends the coalescing. A text edit in progress goes on, so what is typed
     // next still joins its one state and Cancel takes all of it back. Its Undo Typing steps are
@@ -460,7 +465,9 @@ const DELETED_PARAGRAPH_STYLE_IN_USE: &str = "Apply named Paragraph Style";
 
 /// Deletes a paragraph style with `edit` as one history state, or as part of the text edit whose key the command
 /// carries. For a style `in_use` the state before it loses the style too, so one Undo doesn't bring the style back, as
-/// in the reference application (#31560). A state with other content keeps the style, and the text that uses it.
+/// in the reference application (#31560). A state with other content keeps the style, and the text that uses it. In
+/// non-linear history the states a step is made after are listed between it and the state it was made from; the
+/// delete then adds a copy of its document there, so its one Undo lands on the deleted style too and those states stay.
 fn delete_paragraph_style(s: &mut Session, in_use: bool, edit: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<()>) -> Result<()> {
     let in_text_edit = s.coalesce_request.as_ref().is_some_and(|key| key.starts_with("type-"));
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
@@ -472,6 +479,10 @@ fn delete_paragraph_style(s: &mut Session, in_use: bool, edit: impl FnOnce(&mut 
         let after = st.doc.clone();
         // Taking the step back (a compound command's rollback) still gives `before` back, with its style.
         st.history.replace_state_documents(|doc| std::sync::Arc::ptr_eq(doc, &before).then(|| after.clone()));
+        // Only a delete that made its own state: one a script joined to the state before it left that record alone.
+        if st.history.recorded_before().is_some_and(|recorded| std::sync::Arc::ptr_eq(&recorded, &before)) && st.history.stand_in_for_current(after) {
+            st.trim_history();
+        }
     }
     Ok(())
 }

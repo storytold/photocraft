@@ -6,6 +6,7 @@ use photocraft_doc::{LayerContent, LayerId, TextLayer};
 use serde_json::json;
 
 use crate::Session;
+use crate::actions_cmds::{Action, ActionStep, ActionsExt};
 
 /// A document with the type layer "Hello world" in the centered paragraph style "Head".
 fn session() -> (Session, u64, u64) {
@@ -30,7 +31,11 @@ fn text(s: &Session, layer: u64) -> Option<TextLayer> {
 }
 
 fn listed(s: &Session, style: u64) -> bool {
-    s.active().unwrap().doc.text_styles.para_style(style as u32).is_some()
+    listed_in(&s.active().unwrap().doc, style)
+}
+
+fn listed_in(doc: &photocraft_doc::Document, style: u64) -> bool {
+    doc.text_styles.para_style(style as u32).is_some()
 }
 
 #[test]
@@ -111,6 +116,63 @@ fn taking_back_the_delete_of_a_style_in_use_brings_the_style_and_its_text_back()
     assert_eq!(s.active().unwrap().doc.as_ref(), doc.as_ref(), "the document as it was before the delete");
     assert_eq!(text(&s, layer).unwrap().paragraphs[0].style.style_sheet, Some(style as u32));
     assert_eq!(entries(&s), names, "the delete's state is gone");
+}
+
+#[test]
+fn an_action_that_starts_with_a_list_edit_takes_it_back_with_its_one_state() {
+    for command in
+        [("type.paragraphStyle.rename", json!({"name": "Renamed"})), ("type.paragraphStyle.duplicate", json!({})), ("type.paragraphStyle.new", json!({}))]
+    {
+        let (mut s, layer, style) = session();
+        s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+        let (cmd, mut params) = command;
+        if cmd != "type.paragraphStyle.new" {
+            params["id"] = json!(style);
+        }
+        let steps = [ActionStep::new(cmd, params), ActionStep::new("type.setStyle", json!({"layer": layer, "size": 50}))];
+        s.actions_mut().list.push(Action::new("List first", steps.into())).unwrap();
+        let (list, rows) = (s.active().unwrap().doc.text_styles.clone(), entries(&s));
+        let played = s.execute("actions.play", json!({"action": "List first"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        assert_ne!(s.active().unwrap().doc.text_styles, list, "{cmd} changed the list");
+        assert_eq!(entries(&s).len(), rows.len() + 1, "{cmd}: one state for the action");
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc.text_styles, list, "{cmd}: Undo takes the list edit back with the action");
+    }
+}
+
+#[test]
+fn in_non_linear_history_one_undo_of_the_delete_leaves_the_style_deleted_and_keeps_the_states_kept() {
+    let (mut s, layer, style) = session();
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("type.setStyle", json!({"layer": layer, "size": 50})).unwrap();
+    assert!(s.undo());
+    let rows = entries(&s);
+    s.execute("type.paragraphStyle.delete", json!({"id": style})).unwrap();
+    let deleted = s.active().unwrap().doc.clone();
+    assert!(!listed(&s, style));
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.as_ref(), deleted.as_ref(), "one Undo leaves the document as it is");
+    // The kept state is still in the list, with its style.
+    let kept_row = (0..entries(&s).len()).filter_map(|i| s.active().unwrap().history.state(i)).any(|doc| listed_in(&doc, style));
+    assert!(kept_row, "the state made before the delete keeps its own list");
+    assert!(entries(&s).len() > rows.len());
+    assert!(s.redo());
+    assert_eq!(s.active().unwrap().doc.as_ref(), deleted.as_ref());
+}
+
+#[test]
+fn taking_back_the_delete_in_non_linear_history_leaves_the_list_as_it_was() {
+    let (mut s, layer, style) = session();
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("type.setStyle", json!({"layer": layer, "size": 50})).unwrap();
+    assert!(s.undo());
+    let (rows, doc) = (entries(&s), s.active().unwrap().doc.clone());
+    s.execute("type.paragraphStyle.delete", json!({"id": style})).unwrap();
+    assert!(s.rollback());
+    assert_eq!(s.active().unwrap().doc.as_ref(), doc.as_ref());
+    assert_eq!(entries(&s), rows);
+    assert!(s.active().unwrap().history.can_redo());
 }
 
 #[test]

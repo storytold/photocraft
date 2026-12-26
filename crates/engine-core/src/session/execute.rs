@@ -452,6 +452,15 @@ impl Session {
         self.edit_with(label, true, f)
     }
 
+    /// Lets a playing action that makes one history state take the active document as the one its state starts from,
+    /// before a change that adds no history state of its own (such an edit through [`Self::edit_with`] with `record`
+    /// off does not). Without one, the action's state would start from the document after that change and its Undo
+    /// would leave the change in place. Nothing outside an action; a change that then fails leaves the document as
+    /// it was, and the action adds no state for it.
+    pub fn begin_unrecorded_action_edit(&mut self) {
+        crate::actions_cmds::before_action_edit(self);
+    }
+
     /// Apply a change of layer visibility (and nothing else): a history state when History
     /// Options › Make Layer Visibility Changes Undoable is on (the default, as in Photoshop),
     /// otherwise the document changes without one, so the History panel and Undo skip it.

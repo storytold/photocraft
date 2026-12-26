@@ -212,6 +212,8 @@ struct LastRecord {
     kept_source_before: Option<u64>,
     /// [`History::undo_or_redo_last`] before it.
     undo_or_redo_before: bool,
+    /// [`History::stand_in_for_current`] added a state after it, which a rollback takes off again.
+    stand_in: bool,
 }
 
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -427,6 +429,7 @@ impl History {
             visibility_capture_before: self.visibility_capture.clone(),
             kept_source_before,
             undo_or_redo_before,
+            stand_in: false,
         });
     }
 
@@ -1070,11 +1073,20 @@ impl History {
     pub fn rollback(&mut self) -> Option<(Arc<Document>, LayerTarget)> {
         self.changed();
         let held = self.last_record.as_ref()?;
-        if self.undo.len().saturating_add(held.evicted.len()) <= held.moved {
+        if self.undo.len().saturating_add(held.evicted.len()) <= held.moved + usize::from(held.stand_in) {
             return None;
         }
-        let LastRecord { before, moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, undo_or_redo_before } =
-            self.last_record.take()?;
+        let LastRecord {
+            before,
+            moved,
+            evicted,
+            merged_visibility_before,
+            visibility_capture_before,
+            kept_source_before,
+            color_samplers,
+            undo_or_redo_before,
+            stand_in,
+        } = self.last_record.take()?;
         self.end_legacy();
         self.undo_or_redo_last = undo_or_redo_before;
         self.visibility_capture = visibility_capture_before;
@@ -1099,6 +1111,13 @@ impl History {
             if let Some(state) = self.undo.iter_mut().find(|s| s.id == id) {
                 state.visibility = orig_vis;
             }
+        }
+        // The state a record added after the moved ones for the current document: it is gone, not moved back.
+        if stand_in
+            && let Some(state) = self.undo.pop_back()
+            && let Some(tiles) = &mut self.tiles
+        {
+            tiles.remove(&state.doc);
         }
         for _ in 0..moved {
             // Tiles stay counted: they only move back to the redo side.
@@ -1304,6 +1323,37 @@ impl History {
             }
         }
         self.changed();
+    }
+
+    /// After a non-linear [`History::record`] that moved later states after the state it replaced, adds a state for
+    /// `current`, the document that record made, just before the current one. Undo of the step then lands on a
+    /// document that reads as the current one, and the moved states stay as they were, earlier in the list. Returns
+    /// whether it added the state: `false` (changing nothing) in linear history, when the record moved no state, when
+    /// something else changed the list since the record, and when it already did. A [`History::rollback`] of the
+    /// record takes the added state off again. The state limit and the byte budget apply at the next
+    /// [`History::trim`].
+    pub fn stand_in_for_current(&mut self, current: Arc<Document>) -> bool {
+        match &mut self.last_record {
+            Some(held) if held.moved > 0 && !held.stand_in => held.stand_in = true,
+            _ => return false,
+        }
+        self.changed();
+        if let Some(tiles) = &mut self.tiles {
+            tiles.add(&current);
+        }
+        // The state keeps what the step left on the current one, which now stands for no step of its own.
+        let id = std::mem::replace(&mut self.current_id, self.next_id);
+        self.next_id = self.next_id.wrapping_add(1);
+        self.undo.push_back(HistoryState {
+            label: self.current_label.clone(),
+            doc: current,
+            layers: self.current_layers.clone(),
+            visibility: std::mem::take(&mut self.current_visibility),
+            color_samplers: self.current_color_samplers.take(),
+            stroke_end: self.current_stroke_end,
+            id,
+        });
+        true
     }
 
     /// Approximate unique pixel bytes held by history (tiles not shared with `current`).
