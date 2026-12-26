@@ -141,6 +141,15 @@ fn unmeasured_locks_leave_the_entries_enabled() {
     assert!(BOTH.iter().all(|id| s.is_enabled(id)), "a locked and an unlocked type layer");
 
     let (mut s, _, second) = session();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let raster = s.active().unwrap().active_layer.unwrap();
+    lock(&mut s, second, "all");
+    s.execute("layer.select", json!({"layer": second.0})).unwrap();
+    s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+    assert!(BOTH.iter().all(|id| s.is_enabled(id)), "a locked type layer and a pixel layer");
+    assert!(s.execute(VERTICAL, json!({})).unwrap_err().to_string().contains("is locked"));
+
+    let (mut s, _, second) = session();
     s.execute("layer.groupLayers", json!({})).unwrap();
     let group = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.select", json!({"layer": second.0})).unwrap();

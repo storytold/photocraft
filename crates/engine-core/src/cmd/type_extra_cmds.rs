@@ -324,13 +324,16 @@ fn set_orientation(s: &mut Session, p: &Value, o: Orientation) -> Result<Value> 
 }
 
 /// The precondition of Type › Orientation: a selected type layer, which isn't a single one with Lock All of its own
-/// (#32350). A locked layer among several, and a Lock All that comes from a group, stay enabled and are refused when
-/// the command is called ([`orientation_lock_refusal`] with a floating selection, else the run).
+/// (#32350). A locked layer among several (a pixel layer selected with it counts), and a Lock All that comes from a
+/// group, stay enabled and are refused when the command is called ([`orientation_lock_refusal`] with a floating
+/// selection, else the run).
 fn has_orientation_target(s: &Session) -> std::result::Result<(), String> {
     let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
-    let doc = &s.active().ok_or("no document open")?.doc;
-    match ids.as_slice() {
-        [only] if doc.layer(*only).is_some_and(|l| l.locks.all) => check_text_unlocked(doc, *only).map_err(|e| e.to_string()),
+    let st = s.active().ok_or("no document open")?;
+    let doc = &st.doc;
+    // The whole selection, not only its type layers: `format_targets` drops a pixel layer selected with them.
+    match (ids.as_slice(), st.selected_layers()) {
+        ([only], [selected]) if only == selected && doc.layer(*only).is_some_and(|l| l.locks.all) => check_text_unlocked(doc, *only).map_err(|e| e.to_string()),
         _ => Ok(()),
     }
 }
