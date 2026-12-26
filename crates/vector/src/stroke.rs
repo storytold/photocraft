@@ -188,13 +188,10 @@ fn stroke_one(pl: &Polyline, style: &StrokeStyle, tol: f64, arc_cap: usize, out:
         pts.push(*p);
         knot.push(pl.knot.get(i).copied().unwrap_or(true));
     }
-    let mut closed = pl.closed;
+    let closed = pl.closed;
     if closed && pts.len() > 1 && len(sub(pts[0], pts[pts.len() - 1])) < 1e-9 {
         pts.pop();
         knot.pop();
-    }
-    if pts.len() < 3 {
-        closed = false;
     }
     if pts.is_empty() {
         return;
