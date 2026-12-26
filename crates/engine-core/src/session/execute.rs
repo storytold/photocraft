@@ -66,6 +66,9 @@ impl Session {
         if !(params.is_object() || params.is_null()) {
             return Err(EngineError::BadParams { cmd: id.to_string(), msg: "params must be a JSON object".into() });
         }
+        // The params `dispatch` runs with: a clearing command's null is an empty object (#31240).
+        let direct = crate::guide_layout::direct_params(self, id, params);
+        let params = direct.as_ref().unwrap_or(params);
         self.validate_params(id, spec, params)?;
         if id == "layer.new.layer" {
             crate::new_layer::parse(params)?;
