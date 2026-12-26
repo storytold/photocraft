@@ -242,19 +242,19 @@ fn clone_preview_matches_source_without_mutating_session() {
     }
 }
 
-fn session(w: u32, h: u32, depth: u64, mode: &str) -> Session {
+pub(super) fn session(w: u32, h: u32, depth: u64, mode: &str) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": w, "height": h, "depth": depth, "mode": mode})).unwrap();
     s
 }
 
 /// Straight RGBA of the active layer at a pixel.
-fn rgba(s: &Session, x: i32, y: i32) -> [f32; 4] {
+pub(super) fn rgba(s: &Session, x: i32, y: i32) -> [f32; 4] {
     let d = s.active().unwrap();
     d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
 }
 
-fn paint_layer(s: &mut Session, f: impl Fn(i32, i32) -> [f32; 4]) {
+pub(super) fn paint_layer(s: &mut Session, f: impl Fn(i32, i32) -> [f32; 4]) {
     s.edit("setup", |doc, active| {
         let b = doc.bounds();
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
@@ -442,22 +442,6 @@ fn dodge_brightens_midtones_more_than_shadows_and_burn_darkens() {
     s.execute("paint.burn", json!({"points": [[10, 10]], "size": 6, "hardness": 100, "range": "highlights"})).unwrap();
     assert!(rgba(&s, 10, 10)[0] < 0.9);
     assert_eq!(s.active().unwrap().doc.mode, ColorMode::Grayscale);
-}
-
-#[test]
-fn dodge_does_not_compound_within_a_stroke() {
-    // Going back over the same spot in one stroke tones it no further; a second stroke does.
-    let once = |pts: Value| {
-        let mut s = session(80, 20, 8, "rgb");
-        paint_layer(&mut s, |_, _| [0.5, 0.5, 0.5, 1.0]);
-        s.execute("paint.dodge", json!({"points": pts, "size": 10, "hardness": 100})).unwrap();
-        (rgba(&s, 40, 10)[0], s)
-    };
-    let (single, mut s) = once(json!([[5, 10], [75, 10]]));
-    let (scrubbed, _) = once(json!([[5, 10], [75, 10], [5, 10], [75, 10]]));
-    assert!(single > 0.55 && (single - scrubbed).abs() < 1.0 / 255.0, "{single} {scrubbed}");
-    s.execute("paint.dodge", json!({"points": [[5, 10], [75, 10]], "size": 10, "hardness": 100})).unwrap();
-    assert!(rgba(&s, 40, 10)[0] > single + 0.02);
 }
 
 #[test]
@@ -723,6 +707,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         alpha: 1.0,
         angle: 0.0,
         roundness: 1.0,
+        height: 1.0,
         flip_x: false,
         flip_y: false,
         opacity: 1.0,
@@ -2686,6 +2671,22 @@ fn remove_a_ring_around_an_object_removes_it_in_one_undo_step() {
     }
 }
 
+/// The mask row targeted in the Channels panel: the layer's pixels are filled and the mask stays (#32972).
+#[test]
+fn remove_fills_the_layer_and_keeps_its_targeted_mask() {
+    let mut s = square_session(8, "rgb");
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 40, "y": 24, "width": 12, "height": 12})).unwrap();
+    s.execute("layer.layerMask.hideSelection", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    let bounds = s.active().unwrap().doc.bounds();
+    let mask = |s: &Session| read_all(&active_layer(s).mask.as_ref().unwrap().surface, bounds);
+    let before = mask(&s);
+    s.execute("paint.remove", json!({"points": ring(), "size": 4})).unwrap();
+    assert_eq!(mask(&s), before, "the mask still hides the square");
+    assert!(near(rgba(&s, 46, 30), rgba(&s, 10, 10), 0.03), "the layer's pixels are filled: {:?}", rgba(&s, 46, 30));
+}
+
 #[test]
 fn remove_open_strokes_and_the_selection_limit_what_changes() {
     let mut s = square_session(8, "rgb");
@@ -2791,7 +2792,8 @@ fn remove_on_an_empty_layer_is_a_no_op_without_a_history_step() {
 fn remove_thin_scratches_take_their_surroundings() {
     let mut s = session(80, 40, 16, "rgb");
     paint_layer(&mut s, |x, y| if y == 20 { [1.0, 1.0, 1.0, 1.0] } else { [x as f32 / 80.0, 0.4, 0.6, 1.0] });
-    s.execute("paint.remove", json!({"points": [[5, 20], [75, 20]], "size": 2})).unwrap();
+    // Over the whole scratch: the fill carries on a line that sticks out of the hole.
+    s.execute("paint.remove", json!({"points": [[0, 20], [80, 20]], "size": 2})).unwrap();
     for x in [10, 40, 70] {
         assert!(near(rgba(&s, x, 20), [x as f32 / 80.0, 0.4, 0.6, 1.0], 0.02), "x {x}: {:?}", rgba(&s, x, 20));
     }
@@ -2963,7 +2965,8 @@ fn remove_strokes_each_keep_their_own_brush() {
         let mut s = square_session(8, "rgb");
         let bg = rgba(&s, 10, 10);
         s.execute("paint.remove", json!({"strokes": strokes, "size": size})).unwrap();
-        [(41, 30), (46, 30), (51, 30)].iter().all(|&(x, y)| near(rgba(&s, x, y), bg, 0.03))
+        // The last one lies off the strokes' line, where only the 16 px brush reaches.
+        [(41, 30), (46, 30), (51, 30), (46, 25)].iter().all(|&(x, y)| near(rgba(&s, x, y), bg, 0.03))
     };
     let (a, b) = (json!([[38, 30], [45, 30]]), json!([[47, 30], [54, 30]]));
     assert!(removed(json!([entry(a.clone(), 16.0), entry(b.clone(), 16.0)]), 2.0), "each entry's 16 px, not the 2 px of the call");
@@ -3445,7 +3448,7 @@ fn live_clone_rejects_a_source_document_changed_during_the_stroke() {
 fn clone_preview_reads_another_document() {
     use crate::presets::clone_source::{Mapping, SourceDoc};
     let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
-    let source = SourceDoc { id: s.documents()[0].doc.id, layer: s.documents()[0].active_layer };
+    let source = SourceDoc { id: s.documents()[0].doc.id, serial: s.document_serial(s.documents()[0].doc.id).unwrap(), layer: s.documents()[0].active_layer };
     let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source) };
     // The public preview API's explicit mapping remains independent of the selected slot.
     s.execute("cloneSource.select", json!({"index": 1})).unwrap();
@@ -3459,13 +3462,34 @@ fn clone_preview_reads_another_document() {
 }
 
 #[test]
+fn a_kept_preview_mapping_does_not_read_a_later_document_with_the_closed_sources_id() {
+    use crate::presets::clone_source::{Mapping, SourceDoc};
+    for kind in ["clone", "healing"] {
+        let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
+        let id = s.documents()[0].doc.id;
+        let source = SourceDoc { id, serial: s.document_serial(id).unwrap(), layer: s.documents()[0].active_layer };
+        let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source) };
+        let rect = Rect::new(30, 30, 31, 31);
+        let preview = |s: &Session| if kind == "clone" { clone_preview(s, rect, &map, "current") } else { healing_preview(s, rect, &map, "current") };
+        preview(&s).unwrap();
+        let copy = (*s.close(0).unwrap().doc).clone();
+        assert!(preview(&s).is_err(), "{kind}: the source is closed");
+        let opened = s.add_document(copy, None);
+        assert_eq!(s.documents()[opened].doc.id, id, "the fixture: the copy has the closed document's ID");
+        assert_ne!(s.document_serial(id), Some(source.serial));
+        let e = preview(&s).unwrap_err();
+        assert!(e.to_string().contains("closed"), "{kind}: {e}");
+    }
+}
+
+#[test]
 fn clone_source_document_closed_or_invalid_is_an_error() {
     let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
     s.execute("file.close", json!({"document": 0})).unwrap();
     let before = s.active().unwrap().doc.clone();
     for cmd in ["paint.cloneStamp", "paint.healingBrush"] {
         let e = s.execute(cmd, json!({"points": [[20, 20]], "size": 4})).unwrap_err();
-        assert!(e.to_string().contains("closed"), "{cmd}: {e}");
+        assert!(e.to_string().contains("missing `source`"), "{cmd}: {e}");
         assert!(LiveRetouch::begin(&s, cmd, &json!({"points": [[20, 20]], "size": 4})).is_err());
     }
     assert_eq!(s.active().unwrap().doc, before, "nothing painted");
@@ -3486,14 +3510,14 @@ fn a_copy_opened_after_the_clone_source_document_closed_is_not_the_source() {
     let source = s.documents()[0].doc.id;
     let copy = (*s.close(0).unwrap().doc).clone();
     let i = s.add_document(copy, None);
-    assert_ne!(s.documents()[i].doc.id, source, "a picked source reserves its document ID");
+    assert_eq!(s.documents()[i].doc.id, source, "the fixture: the copy has the closed document's ID");
     assert_eq!(s.execute("cloneSource.list", json!({})).unwrap()["sources"][0]["document"], Value::Null);
     // Neither in the other document nor in the copy itself does the stroke read the copy.
     for painted in [0, i] {
         assert!(s.set_active(painted));
         let before = s.active().unwrap().doc.clone();
         let e = s.execute("paint.cloneStamp", json!({"points": [[20, 20]], "size": 4})).unwrap_err();
-        assert!(e.to_string().contains("closed"), "document {painted}: {e}");
+        assert!(e.to_string().contains("missing `source`"), "document {painted}: {e}");
         assert!(LiveRetouch::begin(&s, "paint.cloneStamp", &json!({"points": [[20, 20]], "size": 4})).is_err());
         assert_eq!(s.active().unwrap().doc, before, "document {painted}: nothing painted");
     }

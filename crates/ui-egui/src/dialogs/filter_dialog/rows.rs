@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+const DE_INTERLACE: &str = "filter.video.deInterlace";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
@@ -69,6 +70,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        DE_INTERLACE => de_interlace(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -98,9 +100,25 @@ fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> Para
 
 // --- Indexed Color ---------------------------------------------------------------------------------------------
 
+/// `(id, label)` menu options from their listed pairs.
+fn menu<const N: usize>(entries: [(&str, Label); N]) -> Vec<(String, Label)> {
+    entries.into_iter().map(|(id, label)| (id.to_owned(), label)).collect()
+}
+
+/// Lists the menu row `key` as `options`, with a separator above each index of `separators`. The row's default stays.
+fn relist(params: &mut [Param], key: &str, options: Vec<(String, Label)>, separators: &[usize]) {
+    let Some(p) = row(params, key) else { return };
+    let default = match &p.kind {
+        ParamKind::Choice { default, .. } => default.clone(),
+        _ => None,
+    };
+    p.kind = ParamKind::choice(options, default);
+    *p = separators.iter().copied().fold(p.clone(), Param::separated_at);
+}
+
 /// The matte menu's entries: the named mattes, then `custom` for the colour row after it.
 fn matte_options() -> Vec<(String, Label)> {
-    [
+    menu([
         ("none", Label::from(tl!("None"))),
         ("foreground", Label::from(tl!("Foreground Color"))),
         ("background", Label::from(tl!("Background Color"))),
@@ -108,11 +126,8 @@ fn matte_options() -> Vec<(String, Label)> {
         ("black", Label::from(tl!("Black"))),
         ("gray", Label::from(tl!("50% Gray"))),
         ("netscapeGray", Label::from(tl!("Netscape Gray"))),
-        ("custom", Label::from(tl!("Other…"))),
-    ]
-    .into_iter()
-    .map(|(id, label)| (id.to_owned(), label))
-    .collect()
+        ("custom", Label::from(tl!("Custom…"))),
+    ])
 }
 
 fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
@@ -123,14 +138,33 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         };
         ParamKind::int(Some(2), Some(256), default)
     });
+    let palette = menu([
+        ("exact", Label::from(tl!("Exact"))),
+        ("systemMac", Label::from(tl!("System (Mac OS)"))),
+        ("systemWindows", Label::from(tl!("System (Windows)"))),
+        ("web", Label::from(tl!("Web"))),
+        ("uniform", Label::from(tl!("Uniform"))),
+        ("perceptual", Label::from(tl!("Local (Perceptual)"))),
+        ("selective", Label::from(tl!("Local (Selective)"))),
+        ("adaptive", Label::from(tl!("Local (Adaptive)"))),
+    ]);
+    relist(params, "palette", palette, &[5]);
+    let forced = menu([
+        ("none", Label::from(tl!("None"))),
+        ("blackWhite", Label::from(tl!("Black and White"))),
+        ("primaries", Label::from(tl!("Primaries"))),
+        ("web", Label::from(tl!("Web"))),
+    ]);
+    relist(params, "forced", forced, &[1]);
+    let dither = menu([
+        ("none", Label::from(tl!("None"))),
+        ("diffusion", Label::from(tl!("Diffusion"))),
+        ("pattern", Label::from(tl!("Pattern"))),
+        ("noise", Label::from(tl!("Noise"))),
+    ]);
+    relist(params, "dither", dither, &[1]);
     let Some(at) = params.iter().position(|p| p.key == "matte") else { return };
-    retype(params, "matte", |old| {
-        let default = match old {
-            ParamKind::Choice { default, .. } => default.clone(),
-            _ => None,
-        };
-        ParamKind::choice(matte_options(), default)
-    });
+    relist(params, "matte", matte_options(), &[1, 7]);
     // The picker opens on the document-encoded foreground, as the named matte it replaces would.
     let seed = indexed_matte_seed(&indexed_matte_defaults(app), "foreground").unwrap_or([1.0; 3]);
     let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some(seed))).visible_when("matte", "custom");
@@ -462,6 +496,21 @@ fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
     }
 }
 
+// --- De-Interlace ----------------------------------------------------------------------------------------------
+
+/// Both choices as radio groups, so all four show at once (#28002).
+fn de_interlace(params: &mut [Param]) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    if let Some(p) = row(params, "eliminate") {
+        let options = vec![option("oddFields", tl!("Odd Lines")), option("evenFields", tl!("Even Lines"))];
+        *p = Param::new("eliminate", Label::from(tl!("Eliminate")), ParamKind::radio(options, Some("oddFields".to_owned())));
+    }
+    if let Some(p) = row(params, "createBy") {
+        let options = vec![option("duplication", tl!("Duplication")), option("interpolation", tl!("Interpolation"))];
+        *p = Param::new("createBy", Label::from(tl!("Create New Fields By")), ParamKind::radio(options, Some("interpolation".to_owned())));
+    }
+}
+
 // --- Match Color -----------------------------------------------------------------------------------------------
 
 /// Match Color's source document and the source layer of it, from the documents open now. The layer row reads
@@ -512,6 +561,24 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         })
         .enabled_when_in("source", (0..count).map(|i| i.to_string())),
     );
+    ignore_selection_row(app, params);
+}
+
+/// Match Color's "Ignore Selection when Applying Adjustment" (#25767) leads the form, as the reference's Destination
+/// Image group does. Without a selection on the target it is greyed and unchecked, and follows the target's selection
+/// while the dialog is open (the live `__matchColorTargetSelected` field). Opened without one it also opens with its
+/// default instead of a remembered value.
+fn ignore_selection_row(app: &PhotocraftApp, params: &mut Vec<Param>) {
+    let Some(at) = params.iter().position(|p| p.key == "ignoreSelection") else { return };
+    let mut row = params.remove(at);
+    row.label = Label::from(tl!("Ignore Selection when Applying Adjustment"));
+    // The reconcile writes the field as JSON and the open path as a bool, and a condition matches the exact variant.
+    let selected = [FieldValue::Bool(true), FieldValue::Json(json!(true))];
+    row = row.enabled_when_in(super::MATCH_COLOR_TARGET_SELECTED, selected).disabled_value(false);
+    if app.session.active().is_none_or(|d| d.doc.selection.is_none()) {
+        row = row.not_remembered();
+    }
+    params.insert(0, row);
 }
 
 fn match_color_selection_checkbox(key: &'static str, label: Label) -> Param {
@@ -543,7 +610,7 @@ fn layer_ref(fields: &DialogFields) -> Option<i64> {
 /// canvas droppers; the Result swatch shows the colour after the shift.
 ///
 /// The rows stand as in the reference application (#26058): the droppers, Localized Color Clusters under them and
-/// the Color swatch to their right; Fuzziness and Range; Hue, Saturation and Lightness with the Result swatch to
+/// the Color swatch to their right; Fuzziness; Hue, Saturation and Lightness with the Result swatch to
 /// their right. The buttons and Preview stand in a column beside the rows (`filter_dialog::layout_of`).
 fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let fg = app.session.tools.foreground;
@@ -554,10 +621,9 @@ fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
             *p = p.clone().not_remembered();
         }
     }
-    // Range only applies with Localized Color Clusters on, as in Photoshop.
-    if let Some(range) = row(params, "range") {
-        *range = range.clone().enabled_when("localized", true);
-    }
+    // The reference application has no Range control: Localized Color Clusters changes how colours match, not where
+    // (#26049). The command still accepts `range` from old recordings and ignores it.
+    params.retain(|p| p.key != "range");
     // The Color swatch moves after Localized Color Clusters and stands beside it.
     if let Some(at) = params.iter().position(|p| p.key == "color") {
         let color = params.remove(at).beside_previous();
@@ -695,8 +761,8 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     let Some(rgb) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return true };
     let effective = tool.with_mods(mods);
-    // Where it was picked: Localized Color Clusters match the colour near this point (#4457); added and
-    // subtracted samples go to `points` / `subtractPoints` in click order.
+    // Where it was picked: added and subtracted samples go to `points` / `subtractPoints` in click order. Localized
+    // Color Clusters matches by colour only, wherever the colour is (#26049).
     samples.pick(at, size, tool, mods);
     // Plain Eyedropper and the first Add to Sample show the clicked colour; further Add to Sample clicks
     // show the centre of the Lab bounding box spanning all added samples (#26056). Subtract keeps the
