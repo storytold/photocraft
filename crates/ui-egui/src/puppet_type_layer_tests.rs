@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::tests::{active_content, answer, app_with, choose, menu, past, prompt};
+use super::tests::{active_content, answer, app_with, menu, past, prompt};
 use super::*;
 
 fn control(app: &mut PhotocraftApp, method: &str, params: Value) -> Value {
@@ -31,7 +31,8 @@ fn ok_rasterizes_in_one_step_and_opens_the_session_and_cancel_changes_nothing() 
 
     menu(&mut app, PUPPET).unwrap();
     let id = prompt(&app).expect("the question opens");
-    choose(&mut app, id, "cancel").unwrap();
+    let ctx = app.ctx().clone();
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
     assert!(prompt(&app).is_none() && app.distort.puppet.is_none());
     assert_eq!((active_content(&app), past(&app)), ("Type", before));
 
