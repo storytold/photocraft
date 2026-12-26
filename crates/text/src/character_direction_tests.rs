@@ -1,7 +1,7 @@
 //! #32334: a character direction forces the order letters are drawn in; the text stays as typed.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, CharacterDirection, TextRun};
+use photocraft_doc::text::{CharStyle, CharacterDirection, ParagraphRun, ParagraphStyle, TextAlign, TextRun, TextShape};
 
 use crate::TextEngine;
 
@@ -40,6 +40,13 @@ fn right_to_left_reverses_the_letters_and_the_caret_follows() {
     let plain = e.layout(&layer("abcd", &[(4, Own)]), 72.0);
     let own = ids(&plain, 0..4);
     assert_eq!(ids(&part, 0..4), [own[0], own[2], own[1], own[3]]);
+    // The second line has the height of its own letters, not of the large run before it.
+    let mut sized = layer("A\u{3}bc", &[(2, Own), (2, Rtl)]);
+    sized.runs[0].style.size_pt = 80.0;
+    let height = |e: &mut TextEngine, t: &TextLayer| e.layout(t, 72.0).lines[1].baseline;
+    let directed = height(&mut e, &sized);
+    sized.runs[1].style.character_direction = Own;
+    assert_eq!(directed, height(&mut e, &sized));
     // Left to right turns Hebrew letters into typed order.
     let hebrew = "אבג";
     let own = ids(&e.layout(&layer(hebrew, &[(6, Own)]), 72.0), 0..6);
@@ -62,7 +69,39 @@ fn a_psd_keeps_each_runs_direction() {
     assert_eq!(directions(&crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap()), [(4, Own)]);
     // The document's own text block, which the reference application reads first, says the same.
     let e = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer("abcd", &runs))], None)).unwrap();
+    let block = crate::psd::build_txt2(&[(0, &reset)], Some(&crate::psd::build_txt2(&[(0, &layer("abcd", &runs))], None)));
+    let cleared = crate::psd::parse_txt2(&block).unwrap();
+    let cleared = cleared.path(&["1", "1"]).unwrap().as_array().unwrap()[0].path(&["0", "6", "0"]).unwrap().as_array().unwrap();
+    assert!(cleared.iter().all(|r| r.path(&["0", "0", "6", "69"]).and_then(crate::engine_data::Value::as_i64).unwrap_or(0) == 0), "a reset reaches it");
     let written = e.path(&["1", "1"]).unwrap().as_array().unwrap()[0].path(&["0", "6", "0"]).unwrap().as_array().unwrap();
     let written: Vec<_> = written.iter().map(|r| r.path(&["0", "0", "6", "69"]).and_then(crate::engine_data::Value::as_i64)).collect();
     assert_eq!(written, [None, Some(1), Some(2)]);
+}
+
+/// The invisible controls around directed text change neither where lines break nor their edges.
+#[test]
+fn wrapped_lines_break_and_justify_as_without_a_direction() {
+    use CharacterDirection::{Default as Own, Rtl};
+    let mut e = TextEngine::new();
+    let mut lines = |text: &str, runs: &[(usize, CharacterDirection)], width: f32, align: TextAlign| {
+        let mut t = layer(text, runs);
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width, height: 900.0 };
+        t.paragraphs = vec![ParagraphRun { len: text.len(), style: ParagraphStyle { align, ..Default::default() } }];
+        let l = e.layout(&t, 72.0);
+        let ink = |i| l.clusters.iter().filter(move |c| c.line == i && !text[c.range.clone()].trim().is_empty());
+        let edges = |i| (ink(i).map(|c| c.x).fold(f32::MAX, f32::min), ink(i).map(|c| c.x + c.advance).fold(f32::MIN, f32::max));
+        l.lines.iter().enumerate().map(|(i, line)| (line.range.clone(), edges(i))).collect::<Vec<_>>()
+    };
+    for (text, start, width) in [("aa bb cc dd ee", 3, 90.0), ("aa !bb cc", 3, 45.0), ("一二三四五六", 6, 60.0), ("一二三", 0, 5.0), ("가나다라 마바", 6, 90.0)]
+    {
+        for align in [TextAlign::Left, TextAlign::JustifyLeft] {
+            let plain = lines(text, &[(text.len(), Own)], width, align);
+            let directed = lines(text, &[(start, Own), (text.len() - start, Rtl)], width, align);
+            assert!(plain.len() > 1, "{text:?} wraps");
+            assert_eq!(plain.iter().map(|l| &l.0).collect::<Vec<_>>(), directed.iter().map(|l| &l.0).collect::<Vec<_>>(), "{text:?} {align:?}");
+            for (a, b) in plain.iter().zip(&directed) {
+                assert!((a.1.0 - b.1.0).abs() < 0.1 && (a.1.1 - b.1.1).abs() < 0.1, "{text:?} {align:?}: {plain:?} {directed:?}");
+            }
+        }
+    }
 }

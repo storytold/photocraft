@@ -267,7 +267,7 @@ fn run_props(
     style: &photocraft_doc::text::CharStyle,
     style_sheet: Option<&photocraft_doc::text_styles::CharacterStyleDef>,
 ) -> serde_json::Value {
-    use photocraft_doc::text::{Caps, CharacterDirection, Digits, FontBaseline, Kerning};
+    use photocraft_doc::text::{Caps, Digits, FontBaseline, Kerning};
     let rgb = style.color.to_rgb();
     // A non-finite copied axis would encode as null and make the command reject the entire run.
     let variations: Vec<_> = style.variations.iter().filter(|axis| axis.value.is_finite()).collect();
@@ -336,11 +336,7 @@ fn run_props(
         Digits::ArabicIndic => "arabicIndic",
         Digits::Persian => "persian",
     });
-    run["characterDirection"] = json!(match style.character_direction {
-        CharacterDirection::Default => "default",
-        CharacterDirection::Ltr => "ltr",
-        CharacterDirection::Rtl => "rtl",
-    });
+    run["characterDirection"] = json!(style.character_direction.name());
     drop_out_of_limit_metrics(&mut run);
     run
 }

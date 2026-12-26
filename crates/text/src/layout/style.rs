@@ -291,12 +291,13 @@ fn is_hangul(c: char) -> bool {
     matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7AF}' | '\u{D7B0}'..='\u{D7FF}')
 }
 
-/// The byte ranges of `text` made of Hangul, each as long as it runs.
+/// The byte ranges of `text` made of Hangul, each as long as it runs, across the controls that
+/// start and end a character direction.
 pub(crate) fn hangul_runs(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
     for (i, c) in text.char_indices().filter(|&(_, c)| is_hangul(c)) {
         match runs.last_mut() {
-            Some(r) if r.end == i => r.end = i + c.len_utf8(),
+            Some(r) if text.get(r.end..i).is_some_and(|between| between.chars().all(super::shaping::is_override_control)) => r.end = i + c.len_utf8(),
             _ => runs.push(i..i + c.len_utf8()),
         }
     }

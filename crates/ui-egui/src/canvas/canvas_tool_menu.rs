@@ -3026,6 +3026,7 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         "variations": style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>(),
         "language": style.language.as_ref().map_or(serde_json::Value::Null, |lang| json!(lang)),
         "digits": crate::panels::type_panels_ui::style_options::digit_name(style.digits),
+        "characterDirection": style.character_direction.name(),
     });
     if !style.font_style.is_empty() {
         obj["fontStyle"] = json!(style.font_style);

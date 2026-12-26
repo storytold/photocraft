@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use parley::{PositionedLayoutItem, Run};
-use photocraft_doc::text::{CharStyle, Kerning, TextAlign};
+use photocraft_doc::text::{CharStyle, CharacterDirection, Kerning, TextAlign};
 use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
@@ -280,12 +280,14 @@ fn hidden_clusters(run: &Run<'_, RunBrush>, para: &Para<'_>) -> Vec<usize> {
 /// Both characters of a pair kern optically: a mode change splits shaping runs, which ends
 /// automatic kerning, as with Metrics.
 fn optical_pair(st: &CharStyle, next: &CharStyle, a: &KernSlot, b: &KernSlot) -> bool {
+    // Letters forced to run right to left are drawn side by side like others.
+    let forced = |s: &CharStyle| s.character_direction == CharacterDirection::Rtl;
     st.kerning == Kerning::Optical
         && next.kerning == Kerning::Optical
         && st.kern == 0.0
         && next.kern == 0.0
-        && !a.rtl
-        && !b.rtl
+        && (!a.rtl || forced(st))
+        && (!b.rtl || forced(next))
         && !a.blank
         && !b.blank
         && !a.upright
@@ -600,7 +602,11 @@ impl Para<'_> {
             }
             let st = &env.styles[env.style_at(self.map_offset(a.start))];
             let next = &env.styles[env.style_at(self.map_offset(b.start))];
-            let mut units = if st.kern.is_finite() { st.kern } else { 0.0 };
+            // Manual kerning goes between a character and the next one of the text, which letters
+            // forced to run right to left have on their left.
+            let forced = a.rtl && b.rtl && st.character_direction == CharacterDirection::Rtl && next.character_direction == CharacterDirection::Rtl;
+            let kern = if forced { next.kern } else { st.kern };
+            let mut units = if kern.is_finite() { kern } else { 0.0 };
             // The drawn hyphen isn't the glyph shaped for the soft hyphen: no optical pair with it.
             if optical_pair(st, next, a, b) && !self.is_soft_hyphen(&b.text_range) {
                 units += optical_kern(optical, st, a, b).unwrap_or(0.0);
@@ -808,7 +814,10 @@ impl Para<'_> {
         if f.last || matches!(line.break_reason(), parley::BreakReason::None | parley::BreakReason::Explicit) {
             return;
         }
-        if !f.rtl && self.break_scale == 1.0 && slots.iter().all(|s| s.growth == 0.0) {
+        // Letters forced to run right to left hang their last space on the left, as such a line does.
+        let rtl =
+            f.rtl || slots.iter().any(|s| s.rtl && self.env.styles[self.env.style_at(self.map_offset(s.start))].character_direction == CharacterDirection::Rtl);
+        if !rtl && self.break_scale == 1.0 && slots.iter().all(|s| s.growth == 0.0) {
             return;
         }
         let (Some(first), Some(last)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return };
@@ -818,7 +827,7 @@ impl Para<'_> {
         if spaces.is_empty() || !rest.is_finite() {
             return;
         }
-        let change = if f.rtl && rest < 0.0 { rest.max(-self.overfill(line, slots, hangs, &spaces)) } else { rest.max(0.0) };
+        let change = if rtl && rest < 0.0 { rest.max(-self.overfill(line, slots, hangs, &spaces)) } else { rest.max(0.0) };
         let step = change / spaces.len() as f32;
         for j in spaces {
             if let Some(k) = kern_px.get_mut(j) {

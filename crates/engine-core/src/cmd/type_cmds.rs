@@ -603,12 +603,7 @@ fn digits_of(v: &str) -> Option<Digits> {
 /// The character direction named `v` (the `characterDirection` key of the type commands; the
 /// paragraph's is `direction`).
 fn character_direction_of(v: &str) -> Option<CharacterDirection> {
-    Some(match v {
-        "default" => CharacterDirection::Default,
-        "ltr" => CharacterDirection::Ltr,
-        "rtl" => CharacterDirection::Rtl,
-        _ => return None,
-    })
+    [CharacterDirection::Default, CharacterDirection::Ltr, CharacterDirection::Rtl].into_iter().find(|d| d.name() == v)
 }
 
 /// The History name of a `type.setStyle` call, as in the reference (#12048): only character keys

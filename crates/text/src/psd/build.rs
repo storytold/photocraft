@@ -43,7 +43,7 @@ fn direction_code(s: &CharStyle) -> i64 {
 }
 
 /// The `Txt2` style key of the character direction. A run without it has the default direction.
-const TXT2_DIRECTION: &str = "69";
+pub(super) const TXT2_DIRECTION: &str = "69";
 
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
     let (color_type, values) = fill_color(&s.color);
@@ -227,8 +227,8 @@ fn char_spans(layer: &TextLayer) -> Vec<(usize, i64)> {
 /// `<< /0 << /0 << /6 style >> >> /1 length >>`, every key Photoshop wrote) with its style set
 /// from the run's own: font (`/0`, an index into `fonts`, the block's `/0 /1 /0` font list, which
 /// a missing font is appended to), size (`/1`), faux bold and italic, leading, scales and tracking
-/// (`/2`–`/8`, EngineData's order), fill colour (`/53`), the OpenType keys and the auto-kern mode
-/// (`/11`). Photoshop reads the character style from here rather than from EngineData, and quit
+/// (`/2`–`/8`, EngineData's order), fill colour (`/53`), the OpenType keys, the auto-kern mode
+/// (`/11`) and the character direction (`/69`). Photoshop reads the character style from here rather than from EngineData, and quit
 /// on a run holding only the auto-kern mode. `None` when `base` has no style dictionary or is
 /// larger than a template may be (it is copied once per run).
 fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, seed_empty: bool) -> Result<Option<Vec<E>>, Txt2Error> {

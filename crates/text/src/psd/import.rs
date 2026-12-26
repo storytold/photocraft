@@ -1,4 +1,4 @@
-use super::build::engine_antialias;
+use super::build::{TXT2_DIRECTION, engine_antialias};
 use super::{
     Affine, AntiAlias, Caps, CharStyle, CharacterDirection, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun,
     ParagraphStyle, Point, TextAlign, TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
@@ -68,6 +68,9 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
         }
         if is_numbered {
             add_txt2_features(style, txt2_style);
+            if let Some(code) = txt2_style.get(TXT2_DIRECTION).and_then(E::as_i64) {
+                style.character_direction = direction_of(code);
+            }
         }
     });
     // A character's own alternate goes after its run's flag for that feature (0 when the run has it
@@ -739,6 +742,15 @@ fn lookup<'a>(run: &'a E, base: &[Option<&'a E>], key: &str) -> Option<&'a E> {
     run.get(key).or_else(|| base.iter().flatten().find_map(|b| b.get(key)))
 }
 
+/// The character direction stored as `code` (see `build::direction_code`).
+fn direction_of(code: i64) -> CharacterDirection {
+    match code {
+        1 => CharacterDirection::Ltr,
+        2 => CharacterDirection::Rtl,
+        _ => CharacterDirection::Default,
+    }
+}
+
 pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -> CharStyle {
     let g = |key: &str| lookup(d, base, key);
     let num = |key: &str| g(key).and_then(E::as_f64);
@@ -791,11 +803,7 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
     // Vertical type's roman text: 2 rotated along the column, 1 upright (#9470). A run without
     // its own value takes the style sheet's, which Photoshop writes as 2.
     s.rotate_roman = g("BaselineDirection").and_then(E::as_i64) == Some(2);
-    s.character_direction = match g("CharacterDirection").and_then(E::as_i64) {
-        Some(1) => CharacterDirection::Ltr,
-        Some(2) => CharacterDirection::Rtl,
-        _ => CharacterDirection::Default,
-    };
+    s.character_direction = direction_of(g("CharacterDirection").and_then(E::as_i64).unwrap_or(0));
     if let Some(c) = g("FillColor") {
         // Positions matter (alpha, then the channels): a non-finite entry voids the colour.
         let v: Vec<f64> = c.get("Values").and_then(E::as_array).map(|a| a.iter().filter_map(E::as_f64).collect()).unwrap_or_default();

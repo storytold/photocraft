@@ -63,6 +63,17 @@ pub enum CharacterDirection {
     Rtl,
 }
 
+impl CharacterDirection {
+    /// The value's name in the type commands (`characterDirection`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Ltr => "ltr",
+            Self::Rtl => "rtl",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Caps {
     #[default]
