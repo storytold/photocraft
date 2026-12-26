@@ -817,6 +817,14 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             };
             [Some(hint), None]
         }
+        crate::state::Tool::MixerBrush if mods.is_none() => {
+            let hint = if cfg!(target_os = "macos") {
+                tl!("Drag to paint with the loaded colors. Shift, Option and Command change the brush options.")
+            } else {
+                tl!("Drag to paint with the loaded colors. Shift, Alt and Ctrl change the brush options.")
+            };
+            [Some(hint), None]
+        }
         crate::state::Tool::SelectionBrush => {
             let options = if cfg!(target_os = "macos") {
                 tl!("Shift, Option and Command change the selection options.")
@@ -930,6 +938,10 @@ mod info_free_transform_hint_tests;
 #[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
 mod info_brush_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_mixer_brush_tool_hint_tests.rs"]
+mod info_mixer_brush_tool_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_selection_brush_hint_tests.rs"]
