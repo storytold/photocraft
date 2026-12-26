@@ -133,6 +133,38 @@ fn darker_and_lighter_color_pick_the_whole_pixel_by_ink_luminosity() {
 }
 
 #[test]
+fn transparent_gradient_stops_preserve_the_original_separation() {
+    let stops = [(0.0, [1.0, 1.0, 1.0, 1.0]), (1.0, [1.0, 1.0, 1.0, 0.0])];
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let before = base(depth, 0.5);
+        for mode in [FillMode::Blend(BlendMode::Normal), FillMode::Behind] {
+            let mut out = before.clone();
+            paint_gradient(
+                &mut out,
+                Rect::new(0, 0, W, BASES.len() as i32),
+                (0.5, 0.0),
+                (8.5, 0.0),
+                GradientShape::Linear,
+                &stops,
+                false,
+                1.0,
+                mode,
+                false,
+                None,
+                false,
+            );
+            assert!(out.pixel(4, 0)[4] > before.pixel(4, 0)[4]);
+            for y in 0..BASES.len() as i32 {
+                // x=9 samples the last stop. Beyond it the entire plateau has zero source alpha.
+                for x in [9, W - 1] {
+                    assert_eq!(out.pixel(x, y), before.pixel(x, y), "{depth:?} {mode:?} at ({x}, {y})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn hard_mix_tie_gives_full_ink_in_16_bit() {
     let sample = SampleType::U16;
     let src = source(sample);

@@ -193,6 +193,13 @@ fn composite_area(
                 if mode == FillMode::Behind && (lock_transparency || d[3] >= 1.0) {
                     continue;
                 }
+                // A transparent gradient stop contributes no colour. Passing the backdrop
+                // through RGB anyway would re-separate its inks. Reuse this pixel's sample.
+                let ink_sample = (on_inks && mode != FillMode::Clear).then(|| color(x, y));
+                if ink_sample.is_some_and(|c| c[3] <= 0.0) {
+                    continue;
+                }
+                let color = |x, y| ink_sample.unwrap_or_else(|| color(x, y));
                 // 32-bit CMYK is not measured, so it keeps the RGB path; on 8 and 16 bit the
                 // source is blended as stored samples, so Hard Mix ties are exact.
                 if let FillMode::Blend(m) = mode
