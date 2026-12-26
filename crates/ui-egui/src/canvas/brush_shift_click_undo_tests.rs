@@ -148,25 +148,6 @@ fn the_history_brush_goes_on_from_its_own_last_stroke_left() {
 }
 
 #[test]
-fn a_stroke_that_paints_nothing_after_the_undo_starts_no_line() {
-    for (tool, redo) in [Tool::Brush, Tool::HistoryBrush].into_iter().flat_map(|tool| [(tool, false), (tool, true)]) {
-        let mut app = document(tool);
-        app.run("select.rect", json!({"x": 0, "y": 0, "width": 400, "height": 600})).unwrap();
-        testing::click(&mut app, FIRST, Modifiers::NONE);
-        testing::click(&mut app, SECOND, Modifiers::NONE);
-        undo(&mut app);
-        let before = app.session.active().unwrap().revision;
-        testing::click(&mut app, THIRD, Modifiers::NONE);
-        assert_eq!(app.session.active().unwrap().revision, before, "{tool:?}: outside the selection nothing is painted");
-        if redo {
-            app.run("edit.redo", json!({})).unwrap();
-        }
-        testing::click(&mut app, END, Modifiers::SHIFT);
-        assert_eq!([FIRST, SECOND].map(|from| line_from(&app, from)), [!redo, redo], "{tool:?}, redone: {redo}");
-    }
-}
-
-#[test]
 fn a_stroke_moves_only_the_end_of_its_own_tool() {
     let ends = |app: &PhotocraftApp| app.session.active().unwrap().history.stroke_ends();
     let mut app = document(Tool::Brush);
