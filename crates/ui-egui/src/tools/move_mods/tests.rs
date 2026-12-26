@@ -525,3 +525,54 @@ fn a_nudge_is_one_screen_pixel() {
         assert_eq!(left_edge(&app, id), 8 + step - 10, "⇧← at {zoom}");
     }
 }
+
+/// An ⌥-drag of the layer, held after it made its copy.
+fn hold_alt_drag(app: &mut PhotocraftApp) {
+    crate::canvas::tool_event(app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, egui::Modifiers::ALT);
+    crate::canvas::tool_event(app, ToolEvent::Move { x: 26.0, y: 16.0, pressure: 1.0 }, egui::Modifiers::ALT);
+}
+
+/// Another writer's edit while the button is held is not part of the drag: the release keeps it a step of its own.
+#[test]
+fn an_edit_during_an_alt_drag_keeps_its_own_undo_step() {
+    for end in [[36.0, 16.0], [16.0, 16.0]] {
+        let mut app = app_with_layer();
+        let orig = app.session.active().unwrap().active_layer.unwrap();
+        hold_alt_drag(&mut app);
+        let copy = app.session.active().unwrap().active_layer.unwrap();
+        app.session.execute("layer.setProps", json!({"layer": orig.0, "opacity": 0.5})).unwrap();
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: end[0], y: end[1], pressure: 1.0 }, egui::Modifiers::ALT);
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: end[0], y: end[1] }, egui::Modifiers::ALT);
+        let opacity = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(orig).unwrap().opacity;
+        if bounds(&app, copy) != bounds(&app, orig) {
+            assert!(app.session.undo(), "the move");
+        }
+        assert!((opacity(&app) - 0.5).abs() < 1e-6, "undoing the move took the edit with it, released at {end:?}");
+        assert!(app.session.undo(), "the edit");
+        assert!((opacity(&app) - 1.0).abs() < 1e-6, "released at {end:?}");
+        assert!(app.session.active().unwrap().doc.layer(copy).is_some(), "the copy is a step before the edit");
+    }
+}
+
+/// A cancelled ⌥-drag takes back its own copy and nothing else.
+#[test]
+fn a_cancelled_alt_drag_takes_back_only_its_own_copy() {
+    // Another document became active while the button was held.
+    let mut app = app_with_layer();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    hold_alt_drag(&mut app);
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let other = app.session.active().unwrap().doc.clone();
+    abandon(&mut app);
+    assert_eq!(app.session.active().unwrap().doc, other, "the other document keeps its edit");
+    assert_eq!(app.session.documents()[0].doc.layers.len(), layers, "the copy is gone");
+
+    // Another edit came after the copy.
+    let mut app = app_with_layer();
+    hold_alt_drag(&mut app);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let edited = app.session.active().unwrap().doc.clone();
+    abandon(&mut app);
+    assert_eq!(app.session.active().unwrap().doc, edited);
+}
