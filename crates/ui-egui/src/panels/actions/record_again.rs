@@ -49,7 +49,7 @@ fn unchanged(app: &PhotocraftApp, held: &Held) -> Result<(), String> {
 }
 
 /// Open the existing command editor and seed its controls from step `step` of `action`'s recorded values.
-pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Result<Value, String> {
+pub(crate) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Result<Value, String> {
     // The editor's open state is the signal: an editor closed without a result no longer holds anything.
     if app.held_record_again.as_ref().is_some_and(|held| app.framework.dialogs.stack().contains(held.dialog)) {
         return Err(tl!("Confirm or cancel the pending Record Again editor first.").into());

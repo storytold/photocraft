@@ -1,3 +1,4 @@
+use photocraft_engine::actions_cmds::ActionsExt as _;
 use serde_json::json;
 
 use super::*;
@@ -67,4 +68,55 @@ fn the_preview_keeps_the_canvas_size() {
     let shown = crate::filter_dialog::preview_document(&st.doc, st.active_layer, COMMAND, &p, 1).unwrap();
     assert_eq!((shown.size.width, shown.size.height), (40, 20));
     assert_eq!(shown.mode, photocraft_color::ColorMode::Bitmap);
+}
+
+#[test]
+fn diffusion_preview_and_confirmation_share_the_dialog_seed() {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+
+    let mut app = app(72.0, 8);
+    app.run("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
+    let id = open(&mut app);
+    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+    let params = crate::filter_dialog::command_params(COMMAND, dialog.fields());
+    let st = app.session.active().unwrap();
+    let shown = crate::filter_dialog::preview_document(&st.doc, st.active_layer, COMMAND, &params, 1).unwrap();
+    confirm(&mut app, id);
+    let applied = &app.session.active().unwrap().doc;
+    assert_eq!(shown.layers[0].surface().unwrap().read_region(shown.bounds()), applied.layers[0].surface().unwrap().read_region(applied.bounds()));
+}
+
+/// The dialog's seed is for its own preview and OK: a step recorded or recorded again from it draws new grain on each
+/// replay (#31666).
+#[test]
+fn a_step_from_the_dialog_draws_new_grain_on_each_replay() {
+    let pixels = |app: &PhotocraftApp| {
+        let doc = &app.session.active().unwrap().doc;
+        doc.layers[0].surface().unwrap().read_region(doc.bounds())
+    };
+    let replays_differ = |app: &mut PhotocraftApp| {
+        let runs = [(); 2].map(|()| {
+            app.run("edit.undo", json!({})).unwrap();
+            app.run("actions.play", json!({"action": "Dither"})).unwrap();
+            pixels(app)
+        });
+        runs[0] != runs[1]
+    };
+    let mut app = app(72.0, 8);
+    app.run("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
+    app.run("actions.record", json!({"name": "Dither"})).unwrap();
+    let id = open(&mut app);
+    confirm(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    assert!(replays_differ(&mut app), "recorded from the dialog");
+
+    app.run("edit.undo", json!({})).unwrap();
+    let at = app.session.actions().list.actions().iter().position(|a| a.name == "Dither").unwrap();
+    let dialog = crate::actions::record_again::open(&mut app, at, 0).unwrap()["dialog"].clone();
+    let id = app.framework.dialogs.stack().top().unwrap();
+    assert_eq!(dialog, json!(id.value()));
+    crate::canvas::testing::frame(&mut app);
+    confirm(&mut app, id);
+    assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Bitmap, "Record Again converts");
+    assert!(replays_differ(&mut app), "recorded again from the dialog");
 }
