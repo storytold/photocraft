@@ -33,8 +33,19 @@ const STRUCTURE: [&str; 5] = ["size", "position", "blend", "opacity", "overprint
 
 /// The gradient's parameters a loaded stroke of another Fill Type does not send ([`entry`]). `dither` is a gradient's
 /// too, but is not listed: a stroke keeps it whatever its type.
-const GRADIENT_ONLY: [&str; 10] =
-    [gradient_field::KEY, gradient_field::OPACITY_KEY, "reverse", "style", "align", "angle", "scale", "method", "smoothness", "offset"];
+const GRADIENT_ONLY: [&str; 11] = [
+    gradient_field::KEY,
+    gradient_field::OPACITY_KEY,
+    gradient_field::MIDPOINTS_KEY,
+    "reverse",
+    "style",
+    "align",
+    "angle",
+    "scale",
+    "method",
+    "smoothness",
+    "offset",
+];
 
 /// The Fill Type a stroke's parameters name: Color for a missing or unknown one.
 pub(super) fn fill_type(params: &StyleParams) -> &'static str {
@@ -257,9 +268,12 @@ fn style_key(style: GradientStyle) -> &'static str {
 fn gradient_values(values: &mut Value, g: &Gradient, source: Option<&GradientInterpolation>) {
     let stops = source.map_or(&g.stops, |src| &src.stops);
     let opacity = source.filter(|src| !src.opacity_stops.is_empty()).map_or(&g.opacity_stops, |src| &src.opacity_stops);
-    let (stops, opacity) = gradient_field::stops_to_json(&gradient_field::stops_of_doc(stops, opacity));
+    // The recorded colour midpoints belong to the source stops (#14911); a baked curve has none.
+    let shown = gradient_field::with_midpoints(gradient_field::stops_of_doc(stops, opacity), source.map_or(&[][..], |src| &src.midpoints[..]));
+    let (stops, opacity) = gradient_field::stops_to_json(&shown);
     values[gradient_field::KEY] = stops;
     values[gradient_field::OPACITY_KEY] = opacity;
+    values[gradient_field::MIDPOINTS_KEY] = gradient_field::midpoints_to_json(&shown);
     match source {
         Some(src) => {
             values["method"] = json!(src.method);

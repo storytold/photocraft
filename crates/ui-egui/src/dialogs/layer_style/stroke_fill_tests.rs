@@ -678,6 +678,32 @@ fn choosing_a_method_on_a_loaded_multi_stop_stroke_keeps_its_middle_colours() {
     assert!(middle, "the green middle stop survives the Method change: {:?}", g.stops);
 }
 
+/// A loaded gradient stroke whose record holds colour midpoints keeps them through an OK that leaves the stroke alone:
+/// the page loads the midpoints, so they are not sent as a change.
+#[test]
+fn an_unchanged_ok_keeps_a_gradient_strokes_midpoints() {
+    let mut app = app_with_rect();
+    let params = json!({
+        "size": 4,
+        "fillType": "gradient",
+        "method": "classic",
+        "smoothness": 100,
+        "stops": [[0, "#ff0000"], [0.5, "#00ff00"], [1, "#0000ff"]],
+        "midpoints": [0.3, 0.5]
+    });
+    app.run("layer.layerStyle.stroke", params).unwrap();
+    let midpoints = |app: &PhotocraftApp| match the_stroke(app).fill.interpolation {
+        Some(record) => record.midpoints,
+        None => panic!("the stroke records its method"),
+    };
+    assert_eq!(midpoints(&app), [0.3, 0.5], "the command records the midpoints");
+
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(midpoints(&app), [0.3, 0.5], "an unchanged OK keeps the recorded midpoints");
+}
+
 /// #21742: a stroke shows only its Fill Type's rows, and picking another type swaps them while the dialog stays open:
 /// a loaded pattern stroke opens on the pattern rows alone, Gradient replaces them with the gradient rows, Color with
 /// the colour alone.
