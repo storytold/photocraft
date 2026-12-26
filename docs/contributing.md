@@ -54,7 +54,6 @@
 crates/
   geom color raster          L0 foundation (geometry, pixel formats + blend math, COW tiles); ICC colour management is craft-cms (craft-libs)
   ipp raw                    L0 standalone crates (no workspace deps): CUPS printing client, camera-raw develop
-  tablet                     L0 standalone pen tablet input (macOS AppKit, X11 XInput2, Wayland tablet-v2, Windows barrel button); the one isolated unsafe crate
   doc                        L1 document model (layers, masks, adjustments, effects, smart objects: pure data)
   ops paint algo text vector L2 history, brush engine, imaging algorithms, type engine, paths/shapes
   compose gpu format         L3 CPU compositor (the oracle), wgpu compositor, .pcraft native format
@@ -69,6 +68,8 @@ apps/
   photocraft-web-boot        starts the packaged browser app from compressed parts of its wasm (no file over a host's size cap)
 xtask/                       cargo xtask layers | wasm | ci | stats | corpus | test-corpus | parity | perf | scorecard
 ```
+
+Pen tablet input comes from `craft-tablet` in [storytold/craft-libs](https://github.com/storytold/craft-libs), pinned through the workspace's `Cargo.toml`. Its platform-specific unsafe calls live in `craft-appkit`, `craft-win32` and `craft-wayland`; PhotoCraft's workspace forbids unsafe code.
 
 **Layering is enforced** by `cargo xtask layers`. A crate may depend only on lower layers. `psd` and `codecs` depend on nothing in the workspace. Nothing below `ui-egui` may use egui, eframe, winit or rfd. A new crate must be registered in `xtask/src/layers.rs`.
 
