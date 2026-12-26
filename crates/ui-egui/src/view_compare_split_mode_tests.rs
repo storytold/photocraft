@@ -424,6 +424,9 @@ fn a_script_of_another_document_ends_it_first() {
             let path = std::env::temp_dir().join("photocraft-compare-background-save.pcraft").to_string_lossy().into_owned();
             h.state_mut().saved(other, revision, &path, &[], false);
         } else {
+            let missing = json!({"document": 99});
+            assert!(invoke(&mut h, "file.close", missing.clone()).is_err() && h.state_mut().run("file.close", missing).is_err());
+            assert!(on(h.state()), "a Close of a document that is not open");
             // As a Close held until a save ended runs: past the menus.
             h.state_mut().run("file.close", json!({"document": 0})).unwrap();
         }

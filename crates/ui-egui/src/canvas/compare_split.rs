@@ -199,13 +199,16 @@ pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
 
 /// Ends the mode before command `id` closes its document, which may ask to save first; it stays ended when the answer is
 /// Cancel. A Close of another document ends it only when a Close Document script is bound, as that script runs on the
-/// shown document. A Close the engine refuses for its `save` or for a parameter it does not document changes nothing.
+/// shown document. A Close the engine refuses for its `save`, for a parameter it does not document or for a
+/// document that is not open changes nothing.
 /// The menus ask before the unsaved-changes prompt, and the command path asks again for a Close that skips them, such
 /// as one held until a save ended.
 pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) {
-    let own = params.get("document").and_then(Value::as_u64).is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
+    let named = params.get("document").and_then(Value::as_u64);
+    let own = named.is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
+    let exists = named.is_none_or(|at| at < app.session.documents().len() as u64);
     let runs = params.get("save").is_none_or(|save| save.is_null() || save == false || save == "discard" || save == "ask");
-    if id == "file.close" && runs && photocraft_engine::check_command_parameter_keys(id, params).is_ok() {
+    if id == "file.close" && runs && exists && photocraft_engine::check_command_parameter_keys(id, params).is_ok() {
         if own {
             end(app);
         } else {
