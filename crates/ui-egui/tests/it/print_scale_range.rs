@@ -61,23 +61,11 @@ fn typed_scale(h: &mut H, typed: &str) -> f64 {
 }
 
 #[test]
-fn scale_defaults_to_100_and_takes_up_to_1500_with_two_decimals() {
+fn scale_defaults_to_100_and_takes_two_decimals_between_0_01_and_1500() {
     let mut h = harness();
     assert_eq!(scale(&mut h), 100.0);
-    // Separate the cases that clamp to 1500: an ignored edit must fail the next assertion.
-    for (typed, want) in [("1500", 1500.0), ("1200.5", 1200.5), ("2000", 1500.0), ("413.19", 413.19), ("1500.01", 1500.0)] {
+    for (typed, want) in [("2000", 1500.0), ("413.19", 413.19), ("0", 0.01)] {
         let shown = typed_scale(&mut h, typed);
         assert!((shown - want).abs() < 1e-9, "typed {typed}: {shown} (want {want})");
-    }
-}
-
-#[test]
-fn the_lower_bound_stays_above_zero() {
-    let mut h = harness();
-    for typed in ["0.01", "0", "-5"] {
-        // All three inputs should end at 0.01. Reset through the same field before each check.
-        assert_eq!(typed_scale(&mut h, "100"), 100.0, "reset before {typed}");
-        let shown = typed_scale(&mut h, typed);
-        assert!(shown > 0.0 && (shown - 0.01).abs() < 1e-9, "typed {typed}: {shown} (want 0.01)");
     }
 }

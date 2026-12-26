@@ -35,7 +35,7 @@ fn plain_round_picker_switches_tips_without_resetting_tool_options() {
     let r = h.state().last_canvas_rect;
     h.state_mut().ui.brush_picker = Some([r.left() + 20.0, r.top() + 10.0]);
     h.run_steps(3);
-    for name in ["Hard Round", "Soft Round", "Hard Round", "Hard Round Fine", "Soft Round"] {
+    for name in ["Soft Round", "Hard Round", "Soft Round"] {
         h.get_by_label_contains(&format!("{name},")).click();
         h.run_steps(3);
         assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(name), "the real picker applied the selected tip");

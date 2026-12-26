@@ -111,7 +111,7 @@ fn is_white(c: [u8; 3]) -> bool {
     c.iter().all(|&v| v > 230)
 }
 
-fn shows_the_layer_inside_the_box(gpu_canvas: bool) {
+fn shows_the_layer_in_the_box_until_cancelled(gpu_canvas: bool) {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut h) = harness(gpu_canvas) else { return };
     setup(&mut h);
@@ -137,35 +137,9 @@ fn shows_the_layer_inside_the_box(gpu_canvas: bool) {
     button(&mut h, to, false);
     let [released] = rgb_at(&mut h, [[230.5, 130.5]]);
     assert!(is_red(released), "the moved square still shows after the release: {released:?}");
-}
 
-#[test]
-fn free_transform_shows_the_layer_inside_its_box_on_the_gpu_canvas() {
-    shows_the_layer_inside_the_box(true);
-}
-
-#[test]
-fn free_transform_shows_the_layer_inside_its_box_on_the_cpu_canvas() {
-    shows_the_layer_inside_the_box(false);
-}
-
-/// Escape after a move puts the square back in the frame that cancels: the cancelled preview's moving pixels are not
-/// painted over the restored document where the box had taken them.
-fn cancelling_shows_no_moved_pixels(gpu_canvas: bool) {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut h) = harness(gpu_canvas) else { return };
-    setup(&mut h);
-    control(&mut h, "ui.menu.invoke", json!({"id": "edit.freeTransform"}));
-    let (from, to) = (screen(&h, 150.0, 150.0), screen(&h, 210.0, 150.0));
-    pointer_move(&mut h, from);
-    button(&mut h, from, true);
-    for i in 1..=6 {
-        pointer_move(&mut h, from + (to - from) * (i as f32 / 6.0));
-    }
-    button(&mut h, to, false);
-    let [before] = rgb_at(&mut h, [[230.5, 130.5]]);
-    assert!(is_red(before), "the box moved the square");
-
+    // Escape after the move puts the square back in the frame that cancels: the cancelled preview's moving pixels are
+    // not painted over the restored document where the box had taken them.
     h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.step();
     assert!(h.state().ui.transform.is_none(), "Escape ended Free Transform");
@@ -175,11 +149,11 @@ fn cancelling_shows_no_moved_pixels(gpu_canvas: bool) {
 }
 
 #[test]
-fn cancelling_free_transform_shows_no_moved_pixels_on_the_gpu_canvas() {
-    cancelling_shows_no_moved_pixels(true);
+fn free_transform_shows_the_layer_inside_its_box_until_cancelled_on_the_gpu_canvas() {
+    shows_the_layer_in_the_box_until_cancelled(true);
 }
 
 #[test]
-fn cancelling_free_transform_shows_no_moved_pixels_on_the_cpu_canvas() {
-    cancelling_shows_no_moved_pixels(false);
+fn free_transform_shows_the_layer_inside_its_box_until_cancelled_on_the_cpu_canvas() {
+    shows_the_layer_in_the_box_until_cancelled(false);
 }

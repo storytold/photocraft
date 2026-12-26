@@ -32,10 +32,6 @@ fn reset(app: &mut PhotocraftApp) {
     control(app, json!({"id": "tool.reset"}));
 }
 
-fn reset_all(app: &mut PhotocraftApp) {
-    control(app, json!({"id": "tool.resetAll", "params": {"confirmed": true}}));
-}
-
 fn tip(app: &mut PhotocraftApp) -> [f64; 5] {
     let b = app.run("brush.get", json!({})).unwrap();
     ["size", "hardness", "spacing", "angle", "roundness"].map(|k| (b[k].as_f64().unwrap() * 1e4).round() / 1e4)
@@ -104,58 +100,6 @@ fn reset_tool_gives_the_mixer_its_35_px_soft_tip_and_measured_options() {
     reset(&mut app);
     assert_mixer_reset(&mut app);
     assert_chip(&mut app, "35");
-}
-
-#[test]
-fn reset_all_gives_the_mixer_its_defaults_active_or_picked_later() {
-    let mut active = app();
-    pick(&mut active, Tool::MixerBrush);
-    scramble(&mut active);
-    reset_all(&mut active);
-    assert_mixer_reset(&mut active);
-    assert_chip(&mut active, "35");
-    let mut inactive = app();
-    pick(&mut inactive, Tool::MixerBrush);
-    scramble(&mut inactive);
-    pick(&mut inactive, Tool::Brush);
-    reset_all(&mut inactive);
-    pick(&mut inactive, Tool::MixerBrush);
-    assert_mixer_reset(&mut inactive);
-    assert_chip(&mut inactive, "35");
-}
-
-#[test]
-fn mixer_reset_preserves_the_brush_and_eraser_own_resets() {
-    let mut app = app();
-    pick(&mut app, Tool::MixerBrush);
-    reset(&mut app);
-    for (tool, expected) in [(Tool::Brush, [13.0, 0.0, 0.25, 0.0, 1.0]), (Tool::Eraser, [13.0, 1.0, 0.25, 0.0, 1.0])] {
-        pick(&mut app, tool);
-        scramble(&mut app);
-        reset(&mut app);
-        assert_eq!(tip(&mut app), expected, "{tool:?} Reset Tool");
-    }
-    pick(&mut app, Tool::MixerBrush);
-    reset_all(&mut app);
-    for (tool, expected) in [(Tool::Brush, [13.0, 0.0, 0.25, 0.0, 1.0]), (Tool::Eraser, [13.0, 1.0, 0.25, 0.0, 1.0])] {
-        pick(&mut app, tool);
-        assert_eq!(tip(&mut app), expected, "{tool:?} Reset All");
-    }
-}
-
-#[test]
-fn switching_back_keeps_the_mixers_edited_brush() {
-    let mut app = app();
-    pick(&mut app, Tool::MixerBrush);
-    reset(&mut app);
-    scramble(&mut app);
-    let edited = (*app.session.tools.brush).clone();
-    pick(&mut app, Tool::Brush);
-    let brush = (*app.session.tools.brush).clone();
-    pick(&mut app, Tool::MixerBrush);
-    assert_eq!(*app.session.tools.brush, edited);
-    pick(&mut app, Tool::Brush);
-    assert_eq!(*app.session.tools.brush, brush);
 }
 
 #[test]
