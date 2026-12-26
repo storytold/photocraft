@@ -203,3 +203,38 @@ fn new_text_undone_by_key_keeps_the_tools_method_and_a_later_choice_is_followed(
         frame(&mut app);
     }
 }
+
+/// New text that becomes a glyph selection leaves no layer (Indexed Color): the text layer below the working layer is
+/// active again, which is no choice of the user's, so the tool keeps its method.
+#[test]
+fn new_text_projected_into_a_selection_keeps_the_tools_method() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 400, "height": 240, "background": "white"})).unwrap();
+    app.run("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+    // A text layer in this mode, as a refused commit leaves one: made the way the tool makes its working layer.
+    app.session.type_tool_working_layer = true;
+    let made = app.run("type.create", json!({"text": "Abc", "size": 24, "x": 40, "y": 200}));
+    app.session.type_tool_working_layer = false;
+    let crisp = made.unwrap()["layer"].as_u64().unwrap();
+    app.run("type.edit", json!({"layer": crisp, "antialias": "crisp"})).unwrap();
+    app.run("select.rect", json!({"x": 270, "y": 150, "width": 40, "height": 30})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Type;
+    run(&mut app, "layer.select", json!({"layer": crisp}));
+    assert_eq!(app.ui.tool_options.type_aa, "crisp");
+    app.ui.tool_options.type_aa = "sharp".into();
+    frame(&mut app);
+
+    click(&mut app, 80.0, 60.0, Modifiers::NONE);
+    frame(&mut app);
+    let working = app.ui.text_edit.as_ref().expect("the click starts new text").layer;
+    assert_ne!(working, crisp);
+    super::host::type_text(&mut app, "Hi");
+    commit(&mut app);
+    frame(&mut app);
+    assert!(app.ui.text_edit.is_none());
+    assert!(app.session.active().unwrap().doc.layer(LayerId(working)).is_none(), "the commit removed the working layer");
+    assert_eq!(app.session.active().unwrap().active_layer, Some(LayerId(crisp)), "the layer below is active again");
+    assert_eq!(app.ui.tool_options.type_aa, "sharp");
+}

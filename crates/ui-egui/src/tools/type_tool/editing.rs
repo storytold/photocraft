@@ -716,6 +716,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         app.ui.tool = tool;
     }
     if projects_glyphs {
+        // The projection removed the working layer: the layer below it is only active again, as after a Type Mask.
+        super::chosen_preset::new_text_gone(app, &ed.session, true);
         return;
     }
     let Some(text) = text else { return };
@@ -762,6 +764,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             return;
         }
         photocraft_engine::type_cmds::name_selection_commit(&mut app.session);
+        // The ink print removed the working layer too.
+        super::chosen_preset::new_text_gone(app, &ed.session, true);
         return;
     }
     if text.trim().is_empty() && ed.created {
