@@ -29,6 +29,19 @@ fn trim_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Image › Crop (#30441): the reference application greys it without a selection. A call that names any of
+/// `x`/`y`/`width`/`height` (the Crop tool, an action, the command interface) needs no selection (see
+/// `Session::precondition`); the command itself judges the rectangle. An open Crop tool frame is the shell's to
+/// decide (`menus/state.rs`).
+pub(crate) fn crop_names_rect(params: &Value) -> bool {
+    ["x", "y", "width", "height"].into_iter().any(|k| params.get(k).is_some_and(|v| !v.is_null()))
+}
+
+fn crop_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.selection.is_some() { Ok(()) } else { Err("no selection".into()) }
+}
+
 /// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document.
 fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -2335,7 +2348,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Crop",
             ["Image"],
             r##"{"x":px,"y":px,"width":px,"height":px,"angle":-3600..3600=0,"deleteCroppedPixels":bool=true,"contentAware":bool=false,"targetWidth":px,"targetHeight":px,"resolution":ppi,"resample":"bicubic|bilinear|nearest|lanczos|preserveDetails"="bicubic"} → {x,y,width,height,documentWidth,documentHeight,resolution} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and the Background becomes a normal layer, "Layer 0", so an extension is transparent on every layer that contentAware doesn't fill; contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. With a visible, unlocked pixel layer at full opacity and fill opacity, blend mode Normal, without a layer or vector mask, not clipped, with default Blend If and no channel excluded from blending, without layer effects, with default advanced blending options, outside any frame or artboard (all of this holding for the groups around it too, whose blend mode may also be Pass Through), with non-transparent pixels of the original canvas inside the frame to sample, active above a Background, only that layer is filled, from its own pixels, and the Background takes the background colour (with deleteCroppedPixels false, Layer 0 stays transparent there). If that layer has a lower opacity, another blend mode, a mask, a clipping mask, Blend If ranges, excluded channels, layer effects or other advanced blending options, or is in such a group, a frame or an artboard, both it and the Background are filled. Without a Background, a visible, unlocked active pixel layer is filled from its own visible pixels, with deleteCroppedPixels on or off. Otherwise the fill targets the Background, also when it becomes Layer 0, or the active pixel layer if there is no Background. A fill that would add only transparency is left out: the step is then a plain "Crop".)"##,
-            has_doc,
+            crop_enabled,
             crop
         ),
         spec!(
@@ -2476,3 +2489,7 @@ mod image_size_layer_edge_tests;
 
 #[cfg(test)]
 mod trim_bitmap_tests;
+
+#[cfg(test)]
+#[path = "image_crop_enabled_tests.rs"]
+mod image_crop_enabled_tests;
