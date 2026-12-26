@@ -1,17 +1,17 @@
 use super::{PhotocraftApp, Tool, json};
 use craft::behavior::overlay::{Align, Side};
-use craft::behavior::{IconId, Proposal};
+use craft::behavior::{ColumnWidth, IconId, Proposal};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, HoverOpen, HoverOpener, HoverStep, Place};
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft::ui::docking::{DockGrid, DockSizes};
-use craft::ui::layout::RowAlign;
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout::{GridFit, RowAlign, empty_cell};
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::rails::{FlyoutButton, FlyoutMarks, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
+use craft::ui::rails::{FlyoutButton, FlyoutMarks, LastUsed, RailDensity, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::request_first_in;
@@ -318,6 +318,13 @@ fn corner_marks(on_hover: bool) -> FlyoutMarks {
     if on_hover { FlyoutMarks::None } else { FlyoutMarks::Every }
 }
 
+/// The footer's Screen Mode button, whose press may open the full screen notice.
+fn screen_mode_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let on_hover = opens_on_hover(app);
+    let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(on_hover).marks(corner_marks(on_hover)).show(ui);
+    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
+}
+
 /// The flyout of the "Add or generate images" button between passes.
 #[derive(Clone, Copy, Default)]
 struct AddImageFlyout {
@@ -474,26 +481,30 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
     if show_colors {
         color_chips(app, ui, columns);
     }
-    let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
-        if show_quick_mask {
-            quick_mask_button(app, ui);
-        }
-        if show_screen_mode {
-            let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
-            crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
-        }
-    };
-    // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
-    // so the mode buttons take one row and Add or generate images the next: all three in one row would hang past the
-    // panel's right edge (#16880).
     let row = || Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight);
     if columns > 1 {
-        if show_quick_mask || show_screen_mode {
-            row().show(ui, |ui, _| modes(ui, app));
+        if !(show_quick_mask || show_screen_mode || show_add_images) {
+            return;
         }
-        if show_add_images {
-            row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
-        }
+        // As in the reference application (#32153), Quick Mask has a row of its own, at its start, and Screen Mode and
+        // Add or generate images share the next. The cells are the tool grid's, centred in the rail as it is, so the
+        // buttons line up with the tool columns; each button sits in the middle of its cell.
+        let env = craft::ui::runtime::env::Env::of(ui);
+        let cell = ColumnWidth::Fixed(env.get::<RailDensity>().button(&env.tokens));
+        row().show(ui, |ui, _| {
+            Grid::of_columns(vec![cell; columns]).fit(GridFit::Fixed).gap(Gap::Tight).show(ui, |ui, _| {
+                if show_quick_mask {
+                    row().show(ui, |ui, _| quick_mask_button(app, ui));
+                    (1..columns).for_each(|_| empty_cell(ui));
+                }
+                if show_screen_mode {
+                    row().show(ui, |ui, _| screen_mode_button(app, ui));
+                }
+                if show_add_images {
+                    row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
+                }
+            });
+        });
     } else {
         // The mode and image buttons can have different widths. Give each its own centered row.
         Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
@@ -501,11 +512,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
                 row().show(ui, |ui, _| quick_mask_button(app, ui));
             }
             if show_screen_mode {
-                row().show(ui, |ui, _| {
-                    let button =
-                        ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
-                    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
-                });
+                row().show(ui, |ui, _| screen_mode_button(app, ui));
             }
             if show_add_images {
                 row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
