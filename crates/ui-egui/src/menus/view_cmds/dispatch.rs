@@ -445,7 +445,7 @@ pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
 /// options bar and Properties show: the one being edited, else the active or a selected type layer.
-/// With several selected, anti-aliasing reads the topmost type layer instead (#32316).
+/// With several selected, anti-aliasing and orientation read the topmost type layer instead (#32316, #32349).
 /// Anti-aliasing and orientation stay check items (`Some(false)`) without a type layer: a native
 /// menu can't change an item's kind in place.
 fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -454,13 +454,13 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let single = app.ui.text_edit.is_none() && app.session.active().is_some_and(|state| state.selected_layers().len() == 1);
         return Some(single && t.and_then(|text| text.warp.as_ref()).is_some_and(|warp| warp.style != "warpNone"));
     }
+    // Selected layers come in bottom-to-top order.
+    let topmost = || crate::type_tool::formatting_targets(app).pop().map(|(t, _)| t);
     if let Some(k) = id.strip_prefix("type.antiAlias.") {
-        // Selected layers come in bottom-to-top order.
-        let topmost = crate::type_tool::formatting_targets(app).pop();
-        return Some(topmost.is_some_and(|(t, _)| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
+        return Some(topmost().is_some_and(|t| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
     }
     if let Some(k) = id.strip_prefix("type.orientation.") {
-        return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
+        return Some(topmost().is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
     }
     // The reference shows Justification Alternates unchecked in every state measured, also with
     // `jalt` on (#18313).
@@ -1073,3 +1073,7 @@ mod snap_to_none_tests;
 #[cfg(test)]
 #[path = "../view_show_enabled_states_tests.rs"]
 mod view_show_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "../type_orientation_check_tests.rs"]
+mod type_orientation_check_tests;
