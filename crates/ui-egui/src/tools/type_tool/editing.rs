@@ -948,25 +948,25 @@ pub(crate) fn end_undone_mask(app: &mut PhotocraftApp, mask: Option<(String, pho
 /// History state brings it back (#33252): a state whose step changed that layer and nothing
 /// [`changes_more_than`] sees (the session's own) goes, another command's step made while the mask
 /// was open (Canvas Size, Select All, a new guide) stays without it, unless that leaves the document
-/// without a layer: then it goes too. Returns whether an undone state held the layer.
+/// without a layer: then it goes too. A state of the session's own that is the History Brush's source
+/// stays the source, without the layer. Returns whether an undone state held the layer.
 fn strip_undone(st: &mut photocraft_engine::DocState, worker: LayerId) -> bool {
     use photocraft_engine::UndoneState;
     let current = st.doc.clone();
     st.history.rework_undone(&current, |before, state| {
         if state.layer(worker).is_none() {
-            UndoneState::Keep
-        } else if before.layer(worker) != state.layer(worker) && !changes_more_than(before, state, worker) {
+            return UndoneState::Keep;
+        }
+        let mut doc = state.clone();
+        doc.remove(worker);
+        if doc.layers.is_empty() {
+            // The worker was the only layer left (the step deleted the others): no redo may
+            // bring back a document without a layer.
             UndoneState::Discard
+        } else if before.layer(worker) != state.layer(worker) && !changes_more_than(before, state, worker) {
+            UndoneState::DiscardUnlessSource(std::sync::Arc::new(doc))
         } else {
-            let mut doc = state.clone();
-            doc.remove(worker);
-            if doc.layers.is_empty() {
-                // The worker was the only layer left (the step deleted the others): no redo may
-                // bring back a document without a layer.
-                UndoneState::Discard
-            } else {
-                UndoneState::Replace(std::sync::Arc::new(doc))
-            }
+            UndoneState::Replace(std::sync::Arc::new(doc))
         }
     })
 }
@@ -1048,8 +1048,9 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if ed.mask {
         let layer = LayerId(ed.layer);
         // The session leaves nothing to redo that holds the working layer (#33252): its own states
-        // go, another command's keep their step without the layer. With any of them undone, no
-        // other command has recorded a step since, so what is left goes too.
+        // go (the History Brush's source stays, without the layer), another command's keep their
+        // step without the layer. With any of them undone, no other command has recorded a step
+        // since, so what is left goes too.
         let forget = |app: &mut PhotocraftApp| app.session.active_mut().is_some_and(|st| strip_undone(st, layer));
         let stepped_back = forget(app);
         if !stepped_back && !latest_step_matches(app, &ed.session) {

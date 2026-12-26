@@ -391,3 +391,75 @@ fn a_step_of_a_group_or_the_selection_is_more_than_the_masks() {
     }
     assert!(!super::editing::changes_more_than(&renamed, &collapsed, worker), "expanding a group is no step");
 }
+
+/// #33252: a state of the mask's own that the user made the History Brush's source stays the source
+/// when the mask is cancelled or undone, without the working layer, and Redo does not offer it. With
+/// the legacy undo shortcuts too, where Undo takes the source state off the list.
+#[test]
+fn an_ended_type_mask_keeps_the_history_source_without_its_working_layer() {
+    for (non_linear, end) in [false, true].into_iter().flat_map(|non_linear| ["undo", "cancel", "legacy undo"].map(|end| (non_linear, end))) {
+        let what = format!("non-linear={non_linear}, {end}");
+        let legacy = end == "legacy undo";
+        let mut app = new_app(Tool::HorizontalTypeMask);
+        app.session.edit_prefs(|prefs| prefs.legacy_undo_keys = legacy);
+        app.session.active_mut().unwrap().history.non_linear = non_linear;
+        let layers = app.session.active().unwrap().doc.layers.len();
+        type_mask(&mut app, false);
+        // The dimmed row of an undone toggle; with the legacy shortcuts the mask's current state.
+        if !legacy {
+            toggle_bold(&mut app);
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        let history = &app.session.active().unwrap().history;
+        let row = history.past_len() + usize::from(!legacy);
+        let source = history.row_id(row).unwrap();
+        app.run("history.setSource", json!({"state": row})).unwrap();
+        if end == "cancel" {
+            cancel(&mut app);
+        } else {
+            for _ in 0..10 {
+                if app.ui.text_edit.is_some() {
+                    app.run("edit.undo", json!({})).unwrap();
+                }
+            }
+        }
+        assert!(app.ui.text_edit.is_none(), "{what}: the session ended");
+        let st = app.session.active().unwrap();
+        assert_eq!(crate::panels::history::source_key(st), Some(HistoryKey::State(source)), "{what}: still the source");
+        let doc = st.history.row_doc(st.history.row_of(source).unwrap(), &st.doc).unwrap();
+        assert_eq!(doc.layers.len(), layers, "{what}: without the working layer");
+        assert!(st.history.is_kept_source(source) && !st.history.can_redo(), "{what}: nothing to redo");
+        app.run("edit.fill", json!({"contents": "history"})).unwrap_or_else(|e| panic!("{what}: Fill from the source: {e}"));
+    }
+}
+
+/// #33252: a source state with another command's step beyond it stays on the way there: Redo passes
+/// it without a text layer and reaches the Canvas Size.
+#[test]
+fn a_history_source_before_another_commands_step_keeps_its_redo() {
+    let mut app = new_app(Tool::HorizontalTypeMask);
+    let layers = app.session.active().unwrap().doc.layers.len();
+    type_mask(&mut app, false);
+    toggle_bold(&mut app);
+    app.run("image.canvasSize", json!({"width": 900, "height": 500})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    let history = &app.session.active().unwrap().history;
+    let row = history.past_len() + 1;
+    let source = history.row_id(row).unwrap();
+    app.run("history.setSource", json!({"state": row})).unwrap();
+    for _ in 0..10 {
+        if app.ui.text_edit.is_some() {
+            app.run("edit.undo", json!({})).unwrap();
+        }
+    }
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    let st = app.session.active().unwrap();
+    assert_eq!(crate::panels::history::source_key(st), Some(HistoryKey::State(source)), "still the source");
+    for _ in 0..2 {
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "no layer of the mask comes back");
+    }
+    let st = app.session.active().unwrap();
+    assert_eq!((st.doc.size.width, st.doc.size.height), (900, 500), "Redo reaches the Canvas Size");
+}

@@ -1562,3 +1562,53 @@ fn rework_undone_discards_and_replaces_in_list_order() {
     assert_eq!(cur.name, "replaced", "the replaced state redoes to its new document");
     assert!(!h.rework_undone(&cur, |_, _| UndoneState::Discard), "nothing left to go over");
 }
+
+/// #33252: a state discarded only as a state stays while it is the History Brush's source. With no
+/// later state beyond it, it is kept as the source and not one to step forward to; also the state
+/// legacy ⌘Z took off the list, which goes back on it.
+#[test]
+fn rework_undone_keeps_a_discarded_source() {
+    let sizes = |h: &History, cur: &Arc<Document>| {
+        let rows = h.past_len() + 1..h.past_len() + 1 + h.redo_labels().count();
+        rows.map(|i| h.row_doc(i, cur).unwrap().size.width).collect::<Vec<_>>()
+    };
+    let without = |state: &Document| UndoneState::DiscardUnlessSource(Arc::new(Document { name: "stripped".into(), ..state.clone() }));
+    for keep_last in [false, true] {
+        let mut cur = Arc::new(base());
+        let mut h = History::default();
+        // Two earlier states, so the budget check below builds the tile counter.
+        for (label, size) in [("P", 50), ("Q", 60), ("A", 70), ("B", 80), ("C", 90)] {
+            edit(&mut h, &mut cur, label, |doc| doc.size = Size::new(size, size));
+        }
+        for _ in 0..3 {
+            cur = h.undo(cur).unwrap().0;
+        }
+        assert!(h.set_brush_source(h.past_len() + 2), "B");
+        let source = h.row_id(h.past_len() + 2).unwrap();
+        h.max_bytes = usize::MAX;
+        h.trim(&cur);
+        assert!(h.rework_undone(&cur, |_, state| if keep_last && state.size.width == 90 { UndoneState::Keep } else { without(state) }));
+        assert_eq!(sizes(&h, &cur), if keep_last { vec![80, 90] } else { vec![80] }, "keep_last={keep_last}");
+        let row = h.row_of(source).expect("the source stays");
+        assert_eq!((h.brush_source(), h.row_doc(row, &cur).unwrap().name.as_str()), (Some(row), "stripped"));
+        assert_eq!((h.is_kept_source(source), h.can_redo()), (!keep_last, keep_last), "keep_last={keep_last}");
+        assert_counter(&h, &cur);
+    }
+
+    let mut cur = Arc::new(base());
+    let mut h = History::default();
+    for (label, size) in [("P", 50), ("Q", 60), ("A", 70)] {
+        edit(&mut h, &mut cur, label, |doc| doc.size = Size::new(size, size));
+    }
+    assert!(h.set_brush_source(h.past_len()), "the current state");
+    let source = h.current_id();
+    h.max_bytes = usize::MAX;
+    h.trim(&cur);
+    cur = h.hold_current(cur).unwrap().0;
+    assert!(h.rework_undone(&cur, |_, state| without(state)));
+    let row = Some(h.past_len() + 1);
+    assert_eq!((h.held_label(), h.brush_source(), h.row_of(source)), (None, row, row));
+    assert!(h.is_kept_source(source) && !h.can_redo());
+    assert_eq!(sizes(&h, &cur), [70]);
+    assert_counter(&h, &cur);
+}
