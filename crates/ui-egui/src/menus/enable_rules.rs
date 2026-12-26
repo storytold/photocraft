@@ -228,6 +228,10 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
         return true;
     }
+    // Hiding a lone Background would leave nothing to show (#30569). One that is hidden already can still be shown.
+    if only_background && id == "layer.hideLayers" && doc.layers.iter().all(|l| l.visible) {
+        return true;
+    }
     // A lone Background has no transparency or mask to load: Load Selection waits for a saved
     // selection or Quick Mask (#13293). The command itself still loads the colour channels, as a
     // Ctrl-click on a channel does.
@@ -466,6 +470,26 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     })
 }
 
+/// Layer › Delete › Layer over a selection that holds every top-level layer, or Hidden Layers with every top-level
+/// layer hidden: no layer would remain, so the reference greys the entry (#30492), also for one group that holds
+/// everything, whose layers Ungroup Layers keeps. The commands keep their own refusal for scripts. Artboards, Quick
+/// Mask, an open transform box and a running type edit were not measured and keep their state.
+pub(crate) fn deletes_every_layer(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if !matches!(id, "layer.delete" | "layer.delete.hiddenLayers") {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    if st.doc.quick_mask.is_some() || st.doc.has_artboards() || app.ui.transform.is_some() || editing_here(app) {
+        return false;
+    }
+    let layers = &st.doc.layers;
+    if id == "layer.delete.hiddenLayers" {
+        return !layers.is_empty() && layers.iter().all(|l| !l.visible);
+    }
+    let selected: std::collections::HashSet<LayerId> = st.selected_layers().iter().copied().collect();
+    !layers.is_empty() && layers.iter().all(|l| selected.contains(&l.id))
+}
+
 /// Whether the Type tool's editing session is in the active document. A session records the
 /// document it was opened in (none: the active one), so an edit left open in one document does not
 /// grey commands in another.
@@ -542,7 +566,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) || deletes_every_layer(app, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -668,6 +692,25 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     ) && active.is_some_and(photocraft_engine::transform_cmds::holds_type)
         && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({ "target": crate::canvas::paint_target(app) }))
             .is_ok_and(|t| t.is_none())
+    {
+        return true;
+    }
+    // One point type layer with a pixel selection in an RGB 8-bit document: the reference greys Free Transform and the
+    // whole Transform submenu, Again included (#29669), as the right-click selection menus already do. Only that was
+    // measured, for the type itself, so paragraph type, other modes and depths, a targeted mask, channel or path, several
+    // selected layers (a group and the type in it too) and a type layer linked to others keep their own rules. A box
+    // already open can still be committed or cancelled.
+    if (id == "edit.freeTransform" || id.starts_with("edit.transform."))
+        && app.ui.transform.is_none()
+        && st.doc.mode == ColorMode::Rgb
+        && st.doc.depth == photocraft_doc::SampleType::U8
+        && st.doc.selection.is_some()
+        && active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Point)))
+        && target == "pixels"
+        && !app.vector_mask_targeted()
+        && crate::vector_ui::free_transform_path(app).is_none()
+        && st.selected_layers().len() == 1
+        && photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()) == st.selected_layers()
     {
         return true;
     }
@@ -1017,12 +1060,20 @@ mod quick_mask_select_menu_tests;
 mod select_menu_multichannel_tests;
 
 #[cfg(test)]
+#[path = "hide_flat_document_tests.rs"]
+mod hide_flat_document_tests;
+
+#[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
 mod locked_layer_filter_enable_tests;
 
 #[cfg(test)]
 #[path = "fill_several_layers_greyed_tests.rs"]
 mod fill_several_layers_greyed_tests;
+
+#[cfg(test)]
+#[path = "hidden_layer_edits_greyed_tests.rs"]
+mod hidden_layer_edits_greyed_tests;
 
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
@@ -1063,3 +1114,7 @@ mod combine_shapes_enabled_states_tests;
 #[cfg(test)]
 #[path = "layer_mask_existing_tests.rs"]
 mod layer_mask_existing_tests;
+
+#[cfg(test)]
+#[path = "layer_delete_enabled_tests.rs"]
+mod layer_delete_enabled_tests;

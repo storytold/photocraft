@@ -111,6 +111,212 @@ fn a_click_outside_the_text_records_one_edit_type_state() {
     ended(&app, id, &before, "click outside the text");
 }
 
+/// Deleting all the text of an existing layer (#33088): Escape and a click outside bring text, name and history back as
+/// before the edit, with every step of the edit gone; Ctrl+Enter keeps the empty layer as "Layer N" in the edit's one
+/// state, and the next text names it again.
+#[test]
+fn an_emptied_layer_comes_back_on_escape_and_a_click_outside() {
+    use egui::{Key, Modifiers};
+    let name = |app: &PhotocraftApp, id| app.session.active().unwrap().doc.layer(id).unwrap().name.clone();
+    let rows = |app: &PhotocraftApp| app.session.active().unwrap().history.row_ids().collect::<Vec<_>>();
+    for (how, styled) in [("Escape", false), ("Escape", true), ("click outside", false), ("Ctrl+Enter", false)] {
+        let (mut app, id) = app();
+        let (named, before) = (name(&app, id), rows(&app));
+        super::commit_tests::edit_active(&mut app);
+        if styled {
+            super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+        }
+        crate::canvas::testing::key(&mut app, Key::A, Modifiers::COMMAND);
+        crate::canvas::testing::key(&mut app, Key::Backspace, Modifiers::NONE);
+        assert_eq!(text_of(&app, id), "", "{how}: the text is deleted");
+        assert_eq!(rows(&app).len(), before.len() + 1 + usize::from(styled), "{how}: the style is a step of its own");
+        match how {
+            "Escape" => crate::canvas::testing::key(&mut app, Key::Escape, Modifiers::NONE),
+            "click outside" => super::mask_replace_selection_tests::click(&mut app, 380.0, 20.0, Modifiers::NONE),
+            _ => crate::canvas::testing::key(&mut app, Key::Enter, Modifiers::COMMAND),
+        }
+        assert!(app.ui.text_edit.is_none(), "{how}: the session ended");
+        if how != "Ctrl+Enter" {
+            assert_eq!((text_of(&app, id).as_str(), name(&app, id)), ("Hello", named), "{how}");
+            assert_eq!(rows(&app), before, "{how}: no state, not even one to redo");
+            continue;
+        }
+        assert_eq!((text_of(&app, id).as_str(), name(&app, id).as_str()), ("", "Layer 1"));
+        assert_eq!(rows(&app).len(), before.len() + 1);
+        assert_eq!(history(&app).last().map(String::as_str), Some("Edit Type Layer"));
+        app.run("type.edit", json!({"layer": id.0, "text": "Again"})).unwrap();
+        assert_eq!(name(&app, id), "Again");
+    }
+}
+
+/// A name the user typed that reads like the engine's own for a layer without text stays theirs (#33088).
+#[test]
+fn an_emptied_layer_keeps_a_typed_name_that_reads_type_layer() {
+    let (mut app, id) = app();
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Type Layer"})).unwrap();
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::COMMAND);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    app.run("type.edit", json!({"layer": id.0, "text": "Again"})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().name, "Type Layer");
+}
+
+/// A recorded action keeps neither a discarded edit nor the History steps that took it back, also when recording
+/// started after the text was deleted: played alone, such a step would take back something else (#33088). When the
+/// action already holds part of the edit (the Actions panel changed it during the edit), the steps back are kept.
+#[test]
+fn a_recording_keeps_nothing_of_a_discarded_edit() {
+    for (start, taken) in [("before the edit", false), ("after the deletion", false), ("before the edit", true)] {
+        let (mut app, id) = app();
+        let record = |app: &mut PhotocraftApp| app.run("actions.record", json!({"name": "Rec"})).unwrap()["index"].clone();
+        let early = (start == "before the edit").then(|| record(&mut app));
+        super::commit_tests::edit_active(&mut app);
+        crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+        crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+        let action = early.unwrap_or_else(|| record(&mut app));
+        if taken {
+            app.run("actions.toggle", json!({"action": action, "enabled": true})).unwrap();
+        }
+        super::mask_replace_selection_tests::click(&mut app, 380.0, 20.0, egui::Modifiers::NONE);
+        assert_eq!(text_of(&app, id), "Hello", "{start}");
+        let kept_back = app.session.journal.iter().any(|(id, _)| id == "history.stepBackward");
+        assert_eq!(kept_back, taken, "{start}, taken: {taken}");
+        let steps = app.run("actions.stop", json!({})).unwrap()["steps"].as_u64().unwrap();
+        assert_eq!(steps > 0, taken, "{start}, taken: {taken}");
+    }
+}
+
+/// A History step the user made during a discarded edit goes with the edit: left alone in a recorded action it would take
+/// back whatever state the playback document is in (#33088).
+#[test]
+fn a_recording_keeps_no_history_step_the_user_made_in_a_discarded_edit() {
+    let (mut app, id) = app();
+    app.run("actions.record", json!({"name": "Rec"})).unwrap();
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Before"})).unwrap();
+    app.run("history.stepBackward", json!({})).unwrap();
+    app.run("history.stepForward", json!({})).unwrap();
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+    app.run("history.stepBackward", json!({})).unwrap();
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert_eq!(text_of(&app, id), "Hello");
+    let steps = |wanted: &str| app.session.journal.iter().filter(|(id, _)| id == wanted).count();
+    assert_eq!((steps("history.stepBackward"), steps("history.stepForward")), (1, 1), "only the steps made before the edit stay");
+}
+
+/// When the action already holds part of the edit, the steps back for the states made before the recording started are
+/// dropped: played, they would take back states the action never made (#33088).
+#[test]
+fn a_taken_part_of_a_discarded_edit_keeps_only_the_steps_back_it_has_states_for() {
+    let (mut app, id) = app();
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    let action = app.run("actions.record", json!({"name": "Rec"})).unwrap()["index"].clone();
+    super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+    app.run("actions.toggle", json!({"action": action, "enabled": true})).unwrap();
+    super::mask_replace_selection_tests::click(&mut app, 380.0, 20.0, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert_eq!(text_of(&app, id), "Hello");
+    let back = app.session.journal.iter().filter(|(id, _)| id == "history.stepBackward").count();
+    assert_eq!(back, 1, "one state of the edit is in the action, the deletion before it is not: {:?}", app.session.journal);
+}
+
+/// While a background job holds the document the History cannot step: the edit stays open, neither discarded nor
+/// committed, and Escape takes it back once the job is done (#33088).
+#[test]
+fn escape_on_an_emptied_text_keeps_the_edit_open_while_history_cannot_step() {
+    let (mut app, id) = app();
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &photocraft_engine::jobs::JobCtx| {
+        let _ = held.recv();
+        Ok(json!({}))
+    };
+    app.session.start_job("filter.blur.gaussianBlur", json!({}), "Job", true, work, |_, result| Ok(result)).unwrap();
+    assert!(app.session.active_job().is_some(), "the job holds the document");
+    let before = history(&app);
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_some(), "the edit stays open");
+    assert_eq!((text_of(&app, id), history(&app)), (String::new(), before));
+    release.send(()).unwrap();
+    while app.session.active_job().is_some() {
+        app.session.poll_jobs();
+        std::thread::yield_now();
+    }
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert_eq!(text_of(&app, id), "Hello");
+}
+
+/// An edit that cannot be taken back alone is committed on Escape, so nothing else is lost with it (#33088): another
+/// change came after a step of it, or the layer had no text before.
+#[test]
+fn escape_on_an_empty_layer_commits_what_it_cannot_take_back_alone() {
+    let escape = |app: &mut PhotocraftApp| crate::canvas::testing::key(app, egui::Key::Escape, egui::Modifiers::NONE);
+    let (mut app, id) = app();
+    super::commit_tests::edit_active(&mut app);
+    super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Renamed"})).unwrap();
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    let before = history(&app);
+    escape(&mut app);
+    assert!(app.ui.text_edit.is_none());
+    assert_eq!((text_of(&app, id), history(&app)), (String::new(), before), "the rename and the edit stay");
+
+    super::commit_tests::edit_active(&mut app);
+    let opened = history(&app).len();
+    app.run("type.edit", json!({"layer": id.0, "antialias": "none", "coalesce": app.ui.text_edit.as_ref().unwrap().session})).unwrap();
+    let before = history(&app);
+    assert_eq!(before.len(), opened + 1, "a setting changed in the edit");
+    escape(&mut app);
+    assert_eq!(history(&app), before, "a change to a layer that was empty before the edit stays");
+}
+
+/// With Allow Non-Linear History the states stepped away from sit between the state the edit began on and the edit's own
+/// states: Escape on an emptied text must not take the user to one of them (#33088).
+#[test]
+fn escape_on_an_emptied_text_does_not_jump_to_a_later_non_linear_state() {
+    let (mut app, id) = app();
+    app.run("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    app.run("type.edit", json!({"layer": id.0, "text": "Other"})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(text_of(&app, id), "Hello", "the state the edit begins on");
+    assert!(app.session.active().unwrap().history.redo_labels().count() > 0, "a later state is held");
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    assert_eq!(text_of(&app, id), "", "the text is deleted");
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert_eq!(text_of(&app, id), "", "the edit is committed where it began, not replaced by the later state");
+}
+
+/// A change made after the deletion and stepped back over still holds the emptied text in its state: discarding the
+/// edit would leave that state to redo into it, so Escape commits instead (#33088).
+#[test]
+fn escape_on_an_emptied_text_commits_when_a_later_change_waits_to_redo() {
+    let (mut app, id) = app();
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Renamed"})).unwrap();
+    app.run("history.stepBackward", json!({})).unwrap();
+    assert!(app.session.active().unwrap().history.redo_labels().count() > 0, "the rename waits to redo");
+    assert!(app.ui.text_edit.is_some(), "the editor stays open");
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert_eq!(text_of(&app, id), "", "the emptied text is committed, not brought back with a state that redoes into it");
+}
+
 /// The Cancel button discards the session and adds no history state.
 #[test]
 fn cancel_still_adds_no_history_state() {

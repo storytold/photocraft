@@ -334,15 +334,13 @@ fn the_shape_mode_pen_still_makes_its_layer_on_the_first_click() {
 }
 
 #[test]
-fn the_curvature_pen_keeps_today_one_step_at_the_finish() {
+fn the_curvature_pen_steps_each_click_and_enter_adds_none() {
     let mut app = app();
     app.ui.tool = Tool::CurvaturePen;
     let before = steps(&app).len();
     triangle(&mut app);
-    assert!(work(&app).is_none(), "not measured: still only a draft while drawing");
-    assert_eq!(steps(&app).len(), before, "and no step yet");
     key(&mut app, Key::Enter);
-    assert_eq!(added(&app, before), ["Work Path"], "one step, as today");
+    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point"], "#12752: as the Pen");
 }
 
 #[test]

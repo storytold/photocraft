@@ -1,5 +1,6 @@
 //! #17959: each Type › Anti-Alias method adds one History state named after the method, as the
 //! reference application names it ("Anti Alias Crisp"), instead of one shared name for all seven.
+//! #32318: Windows LCD is "Anti Alias System" and Windows is "Anti Alias System Gray".
 
 use serde_json::json;
 
@@ -23,8 +24,8 @@ fn each_method_names_its_own_history_state() {
         ("type.antiAlias.crisp", "Anti Alias Crisp"),
         ("type.antiAlias.strong", "Anti Alias Strong"),
         ("type.antiAlias.smooth", "Anti Alias Smooth"),
-        ("type.antiAlias.windowsLcd", "Anti Alias Windows LCD"),
-        ("type.antiAlias.windows", "Anti Alias Windows"),
+        ("type.antiAlias.windowsLcd", "Anti Alias System"),
+        ("type.antiAlias.windows", "Anti Alias System Gray"),
     ] {
         let before = s.active().unwrap().history.entries().len();
         s.execute(cmd, json!({"layer": layer})).unwrap();
