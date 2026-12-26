@@ -154,7 +154,10 @@ fn refresh(app: &PhotocraftApp, ctx: &egui::Context, fields: &DialogFields) -> O
         let image = image_of(app, &proxy);
         Pictures { doc, revision, k, size: [st.doc.size.width, st.doc.size.height], proxy, image, mask_key: 0, mask: None }
     });
-    let params = crate::filter_dialog::command_params(REPLACE_COLOR, fields);
+    // The params as OK runs them: the app adds the Layers panel's mask target, the engine the Channels
+    // panel's (an alpha channel or Quick Mask).
+    let params = app.with_mask_target(REPLACE_COLOR, crate::filter_dialog::command_params(REPLACE_COLOR, fields));
+    let params = photocraft_engine::channel_cmds::inject_target(&app.session, REPLACE_COLOR, params);
     let key = key_of(app, &params);
     if p.mask.is_none() || p.mask_key != key {
         let size = [p.proxy.size.width as usize, p.proxy.size.height as usize];

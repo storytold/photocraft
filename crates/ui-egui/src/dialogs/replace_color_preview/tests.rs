@@ -143,6 +143,49 @@ fn a_targeted_layer_mask_is_what_the_thumbnail_judges() {
     assert!(mask.iter().all(|&v| v < 0.1), "the red layer is not what OK reads");
 }
 
+/// An alpha channel or Quick Mask targeted in the Channels panel is what OK edits, so it is what
+/// Selection judges, also when the target changes while the dialog is open.
+#[test]
+fn a_targeted_channel_or_quick_mask_is_what_the_thumbnail_judges() {
+    for quick_mask in [false, true] {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 40, "height": 30, "background": "#ff0000"})).unwrap();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        // The left half is selected: white in the saved channel or the Quick Mask, black beside it.
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
+        if !quick_mask {
+            app.run("select.saveSelection", json!({})).unwrap();
+            app.run("select.deselect", json!({})).unwrap();
+        }
+        let id = open(&mut app, REPLACE_COLOR).unwrap();
+        set(&mut app, id, "color", FieldValue::Color([1.0, 1.0, 1.0]));
+        set(&mut app, id, "lightness", (-100.0).into());
+        passes(&mut app, 2);
+        if quick_mask {
+            app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        } else {
+            let (mask, _) = mask_values(&mut app).unwrap();
+            assert!(mask.iter().all(|&v| v < 0.1), "the red layer does not match white");
+            app.run("channel.target", json!({"channel": 0})).unwrap();
+        }
+        let (mask, [w, h]) = mask_values(&mut app).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let ctx = app.ctx().clone();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        let after = app.session.active().unwrap().doc.clone();
+        let edited = |d: &Document| if quick_mask { d.quick_mask.as_ref().unwrap().surface.clone() } else { d.channels[0].surface.clone() };
+        let (b, a) = (edited(&before), edited(&after));
+        for y in 0..h {
+            for x in 0..w {
+                let changed = (b.rgba(x as i32, y as i32)[0] - a.rgba(x as i32, y as i32)[0]).abs() > 1.0 / 255.0;
+                let shown = mask[y * w + x] > 0.5 / 255.0;
+                assert_eq!(shown, changed, "({x}, {y}), Quick Mask {quick_mask}");
+            }
+        }
+        assert!(mask.iter().any(|&v| v > 0.9) && mask.iter().any(|&v| v < 0.1), "half of it matches white, Quick Mask {quick_mask}");
+    }
+}
+
 /// Clicking the thumbnail samples like a click on the image; Shift adds.
 #[test]
 fn clicking_the_thumbnail_samples() {
