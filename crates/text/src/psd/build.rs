@@ -289,12 +289,16 @@ pub enum Txt2Error {
     /// A text style's fill-colour dictionary is too large to copy into each style run; writing the
     /// runs without it would lose the requested colour.
     FillColourDropped,
+    /// The file's block can't be parsed (damaged, or in a form this version doesn't know), so
+    /// nothing can be changed in it.
+    Unreadable,
 }
 
 impl std::fmt::Display for Txt2Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::FillColourDropped => f.write_str("a text style's fill colour is too large to rewrite, so its style cannot be restyled"),
+            Self::Unreadable => f.write_str("the block can't be read and was kept as it was"),
         }
     }
 }
@@ -608,8 +612,8 @@ fn txt2_font_entry(name: &str, kind: i64) -> E {
 /// The index of the PostScript font `name` in a `Txt2` font list (`<< /0 << /99 /CoolTypeFont
 /// /0 << /0 name /2 type >> >> >>` entries), appending it (shaped like the list's first entry)
 /// when missing. An empty list gets a seeded CoolTypeFont entry only when `seed_empty` is set —
-/// a PhotoCraft-native block (#10308); a file's own block keeps its `/0` as it was (#2374), so
-/// `None` there, as before.
+/// a PhotoCraft-native block (#10308), or a file's without text objects; any other block of a
+/// file keeps its `/0` as it was (#2374), so `None` there, as before.
 fn txt2_font(fonts: &mut Vec<E>, name: &str, seed_empty: bool) -> Option<i64> {
     let named = |f: &E| f.path(&["0", "0", "0"]).and_then(E::as_str) == Some(name);
     if let Some(i) = fonts.iter().position(named) {
@@ -759,6 +763,54 @@ fn minimal_txt2_style_run() -> E {
     E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), data)])), ("1".into(), E::Int(1))])
 }
 
+/// The `/0` of a paragraph run: a style with a name (`/0`), properties (`/5`) and `/6 1`. The author
+/// of #11296 reports that Photoshop 27 refuses a file with an empty dictionary there and accepts
+/// this one. What `/6` refers to isn't known, nor whether another number would do.
+fn paragraph_run_style() -> E {
+    let style = E::Dict(vec![("0".into(), E::String(String::new())), ("5".into(), E::dict()), ("6".into(), E::Int(1))]);
+    E::Dict(vec![("0".into(), style)])
+}
+
+/// The frame of a `Txt2` block written from scratch, before its text objects, frames and fonts:
+/// the version, the frame list, one character (`/0 /5`) and one paragraph (`/0 /6`) style sheet,
+/// and the document settings (`/1 /0`). The author of #11296 reports that Photoshop 27 refuses a
+/// file whose block lacks the paragraph sheet or the settings, and can't draw the text without the
+/// character sheet.
+fn fresh_txt2_outer() -> E {
+    let list = |items: Vec<E>| E::Dict(vec![("0".into(), E::Array(items))]);
+    let sheet = |properties: &str| {
+        let sheet = E::Dict(vec![("0".into(), E::String("Normal RGB".into())), (properties.into(), E::dict())]);
+        list(vec![E::Dict(vec![("0".into(), sheet)])])
+    };
+    let resources = E::Dict(vec![("8".into(), list(Vec::new())), ("5".into(), sheet("6")), ("6".into(), sheet("5"))]);
+    let settings = E::Dict(vec![("2".into(), E::Int(0))]);
+    E::Dict(vec![("98".into(), E::Dict(vec![("0".into(), E::Int(14))])), ("0".into(), resources), ("1".into(), E::Dict(vec![("0".into(), settings)]))])
+}
+
+/// Whether `block` is one [`build_txt2_at`] wrote from scratch: its keys in the order written
+/// here, and [`fresh_txt2_outer`]'s empty style sheets and settings.
+fn is_own_txt2(block: &E) -> bool {
+    let fresh = fresh_txt2_outer();
+    let same = |path: &[&str]| block.path(path).is_some_and(|v| Some(v) == fresh.path(path));
+    let keys = |v: Option<&E>, want: &[&str]| matches!(v, Some(E::Dict(items)) if items.iter().map(|(k, _)| k.as_str()).eq(want.iter().copied()));
+    keys(Some(block), &["98", "0", "1"])
+        // No font list when no font was found.
+        && (keys(block.get("0"), &["8", "5", "6", "1"]) || keys(block.get("0"), &["8", "5", "6"]))
+        && keys(block.get("1"), &["0", "1"])
+        && [&["98"][..], &["0", "5"], &["0", "6"], &["1", "0"]].iter().all(|p| same(p))
+}
+
+/// Whether `layer` was edited since its file was opened: its pixels are drawn here and its `TySh`
+/// is one [`build_tysh`] wrote. Pixels alone don't say so, a file without any for its type gets
+/// them drawn when it is opened.
+///
+/// Any edit counts, not only one of the box: another font, or Update All Text Layers. A box frame
+/// that differed from the layer's box already is then brought up to date too, and its object loses
+/// the glyph positions laid out for the old frame.
+fn edited_here(layer: &TextLayer) -> bool {
+    layer.cache_from_file != Some(true) && layer.psd_raw.as_deref().and_then(|d| super::parse_tysh(d)).is_some_and(|t| super::import::bounds_are_ours(&t.text))
+}
+
 /// A point-text object with a view naming frame `frame` and empty style runs, for a layer the
 /// file's block has no object for and no template to copy (#10308, #7698). Style runs are filled
 /// by [`txt2_style_runs`] next.
@@ -769,7 +821,7 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
     // `edited_object` refits them.
     let paragraphs = text
         .split_inclusive('\r')
-        .map(|p| E::Dict(vec![("0".into(), E::dict()), ("1".into(), E::Int(i64::try_from(p.encode_utf16().count()).unwrap_or(i64::MAX)))]))
+        .map(|p| E::Dict(vec![("0".into(), paragraph_run_style()), ("1".into(), E::Int(i64::try_from(p.encode_utf16().count()).unwrap_or(i64::MAX)))]))
         .collect();
     let model = E::Dict(vec![
         ("0".into(), E::String(text.to_string())),
@@ -805,10 +857,10 @@ pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec
 
 /// [`build_txt2`] for a document of `dpi` (the style runs of new and edited objects carry sizes
 /// in the document's points, as EngineData does). An error when a restyle would lose a style's
-/// fill colour ([`Txt2Error`]); nothing is written then.
+/// fill colour, or `previous` can't be parsed ([`Txt2Error`]); the caller then keeps `previous`.
 pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<Vec<u8>, Txt2Error> {
-    let prev = previous.and_then(parse_txt2);
-    let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
+    let prev = previous.map(|d| parse_txt2(d).ok_or(Txt2Error::Unreadable)).transpose()?;
+    let prev_objects: &[E] = prev.as_ref().map_or(&[], super::edit::text_objects);
     let mut slots: Vec<E> = prev_objects.to_vec();
     // The older Photoshop's objects (#6971): named keys at `/DocumentObjects /TextObjects`
     // instead of the numbered `/1 /1`, one entry per layer by `TextIndex` position (the same
@@ -828,7 +880,13 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     // block gets the fresh point-text objects, minimal style runs, seeded font list and frame
     // list below; a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
     let native = prev.is_none();
-    let seed_empty = native;
+    // A file's block with a frame list but no text object at all, numbered or older, gets those
+    // too: there is nothing to take a shape from, and a bare stub made Photoshop refuse a file
+    // (see `fresh` below).
+    let no_objects = td.is_none()
+        && prev_objects.iter().all(|o| o.get("0").is_none())
+        && prev.as_ref().and_then(|p| p.path(&["0", "8", "0"])).and_then(E::as_array).is_some();
+    let seed_empty = native || no_objects;
     // Looked up once per save, not per layer: a crafted block with many objects must not cost
     // a pass over all of them for every type layer.
     let all_stubs = prev_objects.iter().all(is_stub);
@@ -836,12 +894,14 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let template = prev_objects.iter().rev().find(|o| names_one_frame(o) && fits(o, &mut { TEMPLATE_NODES }) && edited_object(o, "\r").is_some());
     // The frame each written object is drawn in, with its layer's shape (type on a path lives
     // only in the frame, #7962).
-    let mut frame_shapes: Vec<(usize, usize, &TextShape)> = Vec::new();
+    // The last field tells a frame handed out here, which no object of the file names.
+    let mut frame_shapes: Vec<(usize, usize, &TextLayer, bool)> = Vec::new();
     // A new or rebuilt object must not be drawn in a frame another object is drawn in: the two
     // layers would share one shape. The frames the file's objects name are taken; a free one is
     // found past the frame list and the slots (`pad_frames` adds it).
     let frame_count = prev.as_ref().and_then(|p| p.path(&["0", "8", "0"])).and_then(E::as_array).map(<[E]>::len);
-    let mut taken: std::collections::HashSet<usize> = prev_objects.iter().filter_map(|o| object_frame(o, true)).collect();
+    let own_frames = prev.as_ref().is_none_or(is_own_txt2);
+    let mut taken: std::collections::HashSet<usize> = prev_objects.iter().flat_map(super::import::object_frames).collect();
     let slot_count =
         objects.iter().filter_map(|(i, _)| usize::try_from(*i).ok().filter(|_| (0..=MAX_TEXT_INDEX).contains(i))).map(|i| i + 1).max().unwrap_or(0);
     let mut next_free = frame_count.unwrap_or(0).max(prev_objects.len()).max(slot_count);
@@ -888,11 +948,12 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         // view naming its own frame. A bare stub beside Photoshop's objects, its slot without a
         // frame in `/0 /8 /0`, made Photoshop and Photopea refuse the file. A slot whose object
         // can't be refitted keeps the frame that object was drawn in.
+        let mut new_frame = false;
         let fresh = (kept.is_none() && edited.is_none())
             .then(|| {
-                // Without a template, only a PhotoCraft-native block gets a fresh object; a file's
-                // block keeps the stub it always got.
-                if template.is_none() && !native {
+                // Without a template, only a PhotoCraft-native block, or a file's without objects,
+                // gets a fresh object; another file's block keeps the stub it always got.
+                if template.is_none() && !native && !no_objects {
                     return None;
                 }
                 let own = slot.and_then(|o| object_frame(o, true)).filter(|f| frame_count.is_some_and(|n| *f < n));
@@ -912,7 +973,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                     Some(template) => new_object(template, frame, &text)?,
                     None => fresh_point_text_object(frame, &text),
                 };
-                taken.insert(frame);
+                new_frame = taken.insert(frame);
                 frames_needed = frames_needed.max(frame.saturating_add(1));
                 Some(object)
             })
@@ -929,7 +990,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             None
         } else {
             let file_base = (!is_stub(&object)).then(|| model.path(&["6", "0"]).and_then(E::as_array).and_then(<[E]>::first).cloned()).flatten();
-            match file_base.or_else(|| native.then(minimal_txt2_style_run)) {
+            match file_base.or_else(|| (native || no_objects).then(minimal_txt2_style_run)) {
                 Some(base) => txt2_style_runs(layer, &base, &mut fonts, dpi, seed_empty)?,
                 None => None,
             }
@@ -969,7 +1030,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         }
         object.set("0", model);
         if let Some(frame) = object_frame(&object, true) {
-            frame_shapes.push((at, frame, &layer.shape));
+            frame_shapes.push((at, frame, layer, new_frame));
         }
         if slots.len() <= at {
             slots.resize(at + 1, E::dict());
@@ -982,37 +1043,44 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     // `/1` whatever it holds beside the text objects. A PhotoCraft-native block gets a frame list
     // (`/0 /8 /0`) so each object's view can name a frame (#10308, #7698); a file's block is never
     // given a `/0` or a frame list it didn't have (#2374).
-    let mut outer = prev.clone().unwrap_or_else(|| {
-        E::Dict(vec![
-            ("98".into(), E::Dict(vec![("0".into(), E::Int(14))])),
-            ("0".into(), E::Dict(vec![("8".into(), E::Dict(vec![("0".into(), E::Array(vec![]))]))])),
-        ])
-    });
+    let mut outer = prev.clone().unwrap_or_else(fresh_txt2_outer);
     pad_frames(&mut outer, slots.len().max(frames_needed));
-    // A frame follows its layer's shape. Never rewrite a shared frame: unexported objects kept
-    // from the input block can still use it.
+    // A frame follows its layer's shape: one added here, or in a block of our own, takes a text
+    // box's rectangle too, one in a file's block when the box was made or resized here. Never
+    // rewrite a shared frame: unexported objects kept from the input block can still use it.
     let mut claims: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for frame in slots.iter().filter_map(|object| object_frame(object, true)) {
+    for frame in slots.iter().flat_map(super::import::object_frames) {
         *claims.entry(frame).or_default() += 1;
     }
     if let Some(E::Array(frames)) = outer.get_mut("0").and_then(|v| v.get_mut("8")).and_then(|v| v.get_mut("0")) {
-        for (slot, frame, shape) in frame_shapes {
+        for (slot, frame, layer, new_frame) in frame_shapes {
+            let shape = &layer.shape;
             if claims.get(&frame) != Some(&1) {
                 continue;
             }
             if let Some(entry) = frames.get_mut(frame) {
+                let own = own_frames || frame >= frame_count.unwrap_or(0);
+                let new_box = !own && !new_frame && crate::psd_path::update_file_box(entry, shape, || edited_here(layer));
                 let box_to_point =
                     matches!(shape, TextShape::Point) && entry.get("0").is_some_and(|frame| crate::psd_path::frame_kind(frame) == crate::psd_path::BOX_FRAME);
-                crate::psd_path::update_frame(entry, shape);
-                if box_to_point && let Some(E::Dict(object)) = slots.get_mut(slot) {
-                    // Pen positions laid out in the old paragraph rectangle no longer apply.
+                if new_frame {
+                    crate::psd_path::set_new_frame(entry, shape);
+                } else if own {
+                    crate::psd_path::update_own_frame(entry, shape);
+                } else {
+                    crate::psd_path::update_frame(entry, shape);
+                }
+                if (box_to_point || new_box)
+                    && let Some(E::Dict(object)) = slots.get_mut(slot)
+                {
+                    // Pen positions laid out in the old paragraph rectangle (or line) no longer apply.
                     object.retain(|(key, _)| key != "21");
                 }
             }
         }
     }
-    // Write the font list whenever it grew. Create `/0/1` only in a PhotoCraft-native block;
-    // otherwise leave the file's `/0` alone (#2374).
+    // Write the font list whenever it grew. Create `/0/1` only in a PhotoCraft-native block or a
+    // file's without text objects; otherwise leave the file's `/0` alone (#2374).
     if fonts.len() != fonts_before
         && let Some(doc @ E::Dict(_)) = outer.get_mut("0")
     {
@@ -1063,6 +1131,21 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
 
 /// The largest EngineData `AntiAlias` number a platform-mode file keeps; the named modes are 0-4.
 const MAX_PLATFORM_ANTIALIAS: f64 = 255.0;
+
+/// The size and offset of superscript and subscript, and the size of small caps, as parts of the
+/// font size: the values in the type layers Photoshop writes.
+pub(super) const SCRIPT_SIZES: [(&str, f64); 5] =
+    [("SuperscriptSize", 0.583), ("SuperscriptPosition", 0.333), ("SubscriptSize", 0.583), ("SubscriptPosition", 0.333), ("SmallCapSize", 0.7)];
+
+/// Gives the EngineData resources `resources` the [`SCRIPT_SIZES`] they lack. The author of #11296
+/// reports that Photoshop 27 hangs on a superscript or subscript run without them.
+pub(super) fn add_script_sizes(resources: &mut E) {
+    for (key, size) in SCRIPT_SIZES {
+        if resources.get(key).is_none() {
+            resources.set(key, E::Real(size));
+        }
+    }
+}
 
 /// Updates (or creates) an EngineData tree for `layer`.
 pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E {
@@ -1285,6 +1368,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
                 rd.set(k2, E::Int(v));
             }
         }
+        add_script_sizes(rd);
     }
     e
 }

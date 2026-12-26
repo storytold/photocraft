@@ -362,11 +362,24 @@ pub fn text_index(tysh: &[u8]) -> Option<i32> {
     }
 }
 
+/// The text objects of the document `Txt2` `block` (`/1 /1`). A list of nothing but empty
+/// dictionaries holds none (unless the block lists its objects by name too, as older Photoshop did:
+/// then their places count).
+pub(super) fn text_objects(block: &E) -> &[E] {
+    let list = block.path(&["1", "1"]).and_then(E::as_array).unwrap_or(&[]);
+    let empty = |o: &E| matches!(o, E::Dict(items) if items.is_empty());
+    if block.get("DocumentObjects").is_none() && list.iter().all(empty) { &[] } else { list }
+}
+
 /// How many text objects the document `Txt2` block `data` holds (`/1 /1`), named by a layer or
-/// not; 0 when it doesn't parse. PSD export numbers new type layers past them, so a new layer
-/// never lands on a deleted layer's object.
+/// not. PSD export numbers new type layers past them, so a new layer never lands on a deleted
+/// layer's object. A block that doesn't parse can hold no more objects than it has dictionaries
+/// (`<<`); that many are counted, as far as numbers go.
 pub fn txt2_object_count(data: &[u8]) -> usize {
-    parse_txt2(data).and_then(|t| t.path(&["1", "1"]).and_then(E::as_array).map(<[E]>::len)).unwrap_or(0)
+    match parse_txt2(data) {
+        Some(block) => text_objects(&block).len(),
+        None => data.windows(2).filter(|w| *w == b"<<").count().min(MAX_TEXT_INDEX as usize / 2),
+    }
 }
 
 /// Rewrites a `TySh`'s `TextIndex`: the layer's text-object number in the document's `Txt2`
