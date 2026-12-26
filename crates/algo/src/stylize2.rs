@@ -377,7 +377,7 @@ pub(crate) fn wind_reach(method: WindMethod) -> f32 {
 }
 
 /// Wind: streaks trail downwind from edges (Blast: longer and denser);
-/// Stagger turns each row up to a dark run by part of that run ([`stagger`]).
+/// Stagger turns each row up to the end of a dark run by part of that run ([`stagger`]).
 pub(crate) fn wind(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Vec<f32> {
     wind::streaks(src, out, ctx, method, from_right, seed).unwrap_or_else(|| wind_direct(src, out, ctx, method, from_right, seed))
 }

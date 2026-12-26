@@ -16,19 +16,18 @@ use crate::fxutil::{MAXC, rgba};
 use crate::image::Image;
 use crate::noise::hash01;
 
-/// The channel sum with alpha that decides which pixel is darker. A clear pixel counts as clear
-/// white: darker than opaque white, brighter than opaque grey.
-fn brightness(ctx: &Ctx, px: &[f32]) -> f32 {
-    let alpha = if ctx.alpha { px.last().copied().unwrap_or(1.0) } else { 1.0 };
-    if alpha <= 0.0 {
-        return 3.0;
-    }
-    let colour = match ctx.mode {
+/// What decides which pixel is darker: the channel sum blended towards white by the transparency,
+/// plus alpha. A clear pixel is darker than opaque white and brighter than opaque mid-grey, and a
+/// soft edge lies between its two sides. Lab goes by its lightness alone. In whole 16-bit steps,
+/// so that colours with the same sum are equal in whatever order it was added up.
+fn brightness(ctx: &Ctx, px: &[f32]) -> i32 {
+    let alpha = if ctx.alpha { px.last().copied().unwrap_or(1.0).clamp(0.0, 1.0) } else { 1.0 };
+    let colour: f32 = match ctx.mode {
         ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone | ColorMode::Lab => 3.0 * px[0],
         ColorMode::Rgb => px[0] + px[1] + px[2],
         _ => rgba(ctx, px)[..3].iter().sum(),
     };
-    colour + alpha
+    ((colour * alpha + 3.0 * (1.0 - alpha) + alpha) * 65535.0).round() as i32
 }
 
 /// Every row of `out` is worked out from its whole row in the bounds, so tiles agree.

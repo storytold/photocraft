@@ -346,10 +346,36 @@ fn turns_rows(params: &FilterParams) -> bool {
     matches!(params, FilterParams::Wind { method: algo::WindMethod::Stagger, .. })
 }
 
+/// `surf` with the colours a colour-only edit goes by: as stored, clear pixels' too, all opaque and
+/// with the channels it leaves alone at zero. Stagger judges the brightness of these (measured, #32458).
+fn stored_colors(surf: &photocraft_raster::Surface, colors: crate::color_channels::ColorChannels) -> photocraft_raster::Surface {
+    let format = surf.format();
+    let count = surf.channels() - usize::from(format.alpha);
+    let fix = |pixel: &mut [f32]| {
+        for (i, v) in pixel.iter_mut().enumerate() {
+            if i >= count {
+                *v = 1.0;
+            } else if !colors.contains(i) {
+                *v = 0.0;
+            }
+        }
+    };
+    let mut default = surf.default_pixel();
+    fix(&mut default);
+    let mut out = photocraft_raster::Surface::with_default(format, &default);
+    for (at, _) in surf.tiles() {
+        let mut region = surf.read_region(at.rect());
+        region.chunks_exact_mut(surf.channels()).for_each(fix);
+        out.write_region(at.rect(), &region);
+    }
+    out
+}
+
 /// The frame of filter `id` on pixels covering `content`: without a selection, Displace frames the
 /// canvas and the layer's pixels past it, as Photoshop does: it stretches or tiles its map over
-/// them and repeats their edge pixels (#10444). Wind's Stagger turns the same rows. Anything else keeps `bounds`, the selection's or
-/// the canvas. Displace's output area is unchanged.
+/// them and repeats their edge pixels (#10444). Wind's Stagger turns its rows within the same
+/// frame. Anything else keeps `bounds`, the selection's or the canvas. Displace's output area is
+/// unchanged.
 fn distort_frame(id: &str, params: &FilterParams, bounds: photocraft_geom::Rect, content: photocraft_geom::Rect, selected: bool) -> photocraft_geom::Rect {
     if selected || content.is_empty() || (id != "filter.distort.displace" && !turns_rows(params)) { bounds } else { bounds.union(&content) }
 }
@@ -637,8 +663,11 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(layer), &p)? {
                 prepare_kernel(&mut fp)?;
                 let content = doc_bounds.union(&surf.content_bounds());
-                let area = algo::output_area(&fp, content, bounds, sel_bounds);
-                *surf = filter(surf, &fp, area, bounds, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
+                // Stagger turns the rows of the whole mask, past the canvas too (measured, #32458).
+                let whole = turns_rows(&fp) && sel_bounds.is_none_or(|b| b.is_empty());
+                let frame = if whole { content } else { bounds };
+                let area = algo::output_area(&fp, content, frame, sel_bounds);
+                *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
                 return Ok(fp.clone());
             }
             // Filters that make pixels transparent (Color to Alpha) turn the Background into a
@@ -694,6 +723,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 *transparency_locked = locks.transparency;
             }
             prepare_kernel(&mut fp)?;
+            // Stagger under locked transparency is a colour-only edit of every channel (measured, #32458).
+            let colors = if colors.is_none() && locks.transparency && surf.format().alpha && turns_rows(&fp) {
+                let count = surf.channels() - 1;
+                Some(crate::color_channels::ColorChannels::from_indices(0..count, count)?)
+            } else {
+                colors
+            };
             if let Some(colors) = colors {
                 if changes_alpha {
                     return Err(EngineError::Other("this filter requires composite channels".into()));
@@ -721,6 +757,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 if lab && !colors.contains(0) && matches!(fp, FilterParams::AddNoise { monochromatic: true, .. }) {
                     let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
                     *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
+                } else if turns_rows(&fp) {
+                    let stored = stored_colors(surf, colors);
+                    // Lab goes by L; without L among the targets, by the targeted a or b.
+                    *surf = if lab && !colors.contains(0) {
+                        let turned = filter(&with_mode(&stored, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
+                        with_mode(&turned, photocraft_color::ColorMode::Lab)
+                    } else {
+                        filter(&stored, &fp, area, frame, selection.as_ref(), extent)?
+                    };
                 } else {
                     *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
                 }
@@ -733,7 +778,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let frame = distort_frame(&id, &fp, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer
-            // pixel far off the canvas widens the frame but not what it reads.
+            // pixel far off the canvas widens the frame but not what it reads. Stagger does read the
+            // whole widened frame, and is priced for it.
             *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
             if let Some(before) = &before {
                 keep_alpha(before, surf, &|| ctx.cancelled())?;

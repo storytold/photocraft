@@ -52,7 +52,9 @@ fn stagger_turns_a_row_by_the_dark_run_after_a_drop() {
             }
             let mean = moves.iter().sum::<f32>() / moves.len() as f32 / dark;
             assert!((0.6..0.68).contains(&mean), "width {width}, spot {spot}: {mean}");
-            assert!(moves.iter().any(|m| *m != moves[0]), "rows move by different distances");
+            let (least, most) = moves.iter().fold((f32::MAX, 0.0f32), |(a, b), m| (a.min(*m), b.max(*m)));
+            assert!(least >= 0.55 * dark - 1.0 && most <= 0.72 * dark + 1.0, "{least} to {most} of {dark}");
+            assert!(dark < 400.0 || most - least > 0.05 * dark, "rows move by different distances: {least} to {most}");
         }
         // Brighter downwind only: nothing turns.
         let rising = [vec![BLACK; 50], vec![WHITE; 50]].concat();
@@ -62,6 +64,24 @@ fn stagger_turns_a_row_by_the_dark_run_after_a_drop() {
         for out in stagger(&shape, from_right) {
             assert_eq!(out.iter().filter(|px| **px == BLACK).count(), 40);
             assert!(out[0] == BLACK && out[119] == BLACK && out[80] == CLEAR && out[120..].iter().all(|px| *px == CLEAR));
+        }
+        // A soft edge lies between clear and black: the body still turns, its far edge stays.
+        let half = vec![[0.0, 0.0, 0.0, 0.5]];
+        let soft = [vec![CLEAR; 80], half.clone(), vec![BLACK; 38], half.clone(), vec![CLEAR; 80]].concat();
+        for out in stagger(&soft, from_right) {
+            assert!(out[..2].contains(&BLACK) && out[118] == BLACK && out[119] == half[0], "the black body turned to the row's start");
+        }
+        // Two drops: the white start moves by both turns.
+        let steps = [vec![WHITE; 100], vec![[0.5, 0.5, 0.5, 1.0]; 100], vec![BLACK; 100]].concat();
+        for out in stagger(&steps, from_right) {
+            let start = out.iter().position(|px| *px == WHITE).unwrap();
+            assert!((109..=146).contains(&start), "{start}");
+        }
+        // The same levels in another order are as bright: nothing turns.
+        for k in 1..60u8 {
+            let [a, b, c] = [k, 3 * k, 4 * k + 7].map(|v| f32::from(v) / 255.0);
+            let equal = [vec![[a, b, c, 1.0]; 50], vec![[c, a, b, 1.0]; 50], vec![[b, c, a, 1.0]; 50]].concat();
+            assert!(stagger(&equal, from_right).iter().all(|out| *out == equal), "{k}");
         }
     }
 }
