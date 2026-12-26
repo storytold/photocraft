@@ -2799,9 +2799,28 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         "layer.smartObjects.relinkToFile" => {
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
+            // A PSD placed layer can refer to an embedded file by UUID rather than an external path.
+            let linked = match &st.doc.layer(layer)?.content {
+                photocraft_doc::LayerContent::Smart(sm) => match &sm.source {
+                    photocraft_doc::SmartSource::Linked { path } if !photocraft_io::linked::is_embedded(&st.doc.metadata, &sm.source) => Some(path.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let title = match linked {
+                Some(path) => {
+                    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                    crate::i18n::fmt(crate::i18n::t("Replace {name}"), &[("name", name)])
+                }
+                None => tl!("Replace File").to_string(),
+            };
+            let initial_dir = linked
+                .and_then(|path| photocraft_io::doc_path::resolve(path, st.path.as_deref().map(std::path::Path::new)).ok())
+                .and_then(|file| file.parent().filter(|dir| dir.is_dir()).map(|dir| dir.to_string_lossy().into_owned()))
+                .or_else(|| crate::file_dialog::last_used_dir(&app.ui.recent_files));
             // A link needs a file on disk: the desktop picker answers its full path, the web
             // picker only a name and the bytes, which can't be linked to.
-            Some(app.pick_file_bytes(move |app, path, _| {
+            Some(app.pick_file_bytes_titled(&[], initial_dir, Some(&title), None, None, move |app, path, _| {
                 if !std::path::Path::new(&path).is_absolute() {
                     return Err(format!("{path}: Relink to File needs a file on disk"));
                 }

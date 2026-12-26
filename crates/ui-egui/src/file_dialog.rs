@@ -1032,6 +1032,13 @@ mod open_as_single_file_tests;
 #[path = "file_dialog/place_title_tests.rs"]
 mod place_title_tests;
 
+#[cfg(test)]
+#[path = "file_dialog/relink_start_folder_tests.rs"]
+mod relink_start_folder_tests;
+#[cfg(test)]
+#[path = "file_dialog/relink_title_tests.rs"]
+mod relink_title_tests;
+
 /// Which save types a document save dialog offers (#18241).
 #[derive(Clone, Copy)]
 enum Listed {
