@@ -32,6 +32,12 @@ fn figure(app: &PhotocraftApp, cx: i32, cy: i32) -> HashSet<(i32, i32)> {
     (0..250).flat_map(|y| (0..500).map(move |x| (x, y))).filter(|&(x, y)| s.rgba(x, y)[0] > 0.0).map(|(x, y)| (x - cx, y - cy)).collect()
 }
 
+/// Every RGBA value of the layer, row by row: what the position set of [`figure`] leaves out.
+fn pixels(app: &PhotocraftApp) -> Vec<[f32; 4]> {
+    let s = app.session.documents()[0].doc.layers[0].surface().unwrap();
+    (0..250).flat_map(|y| (0..500).map(move |x| (x, y))).map(|(x, y)| s.rgba(x, y)).collect()
+}
+
 fn last_stroke(app: &PhotocraftApp) -> Value {
     app.session.journal.iter().rev().find(|(id, _)| id == "paint.artHistoryBrush").unwrap().1.clone()
 }
@@ -62,10 +68,12 @@ fn the_recorded_stroke_paints_the_same_again() {
     let mut app = app();
     click(&mut app, 250.0, 125.0);
     let painted = figure(&app, 250, 125);
+    let values = pixels(&app);
     let params = last_stroke(&app);
     app.run("edit.undo", json!({})).unwrap();
     app.run("paint.artHistoryBrush", params).unwrap();
     assert!(figure(&app, 250, 125) == painted, "the same params give other strokes");
+    assert!(pixels(&app) == values, "the same params paint the same positions with other values");
 }
 
 #[test]
