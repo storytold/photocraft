@@ -70,6 +70,16 @@ fn check_lock(doc: &Document, id: LayerId) -> Result<()> {
     let locks = doc.effective_locks(id);
     if locks.all || locks.position { Err(bad("the frame or its containing group is locked")) } else { Ok(()) }
 }
+/// Whether a lock keeps layer `id` out of a new frame, as measured in the reference (#33938): its
+/// own position lock doesn't when it is a pixel layer or smart object. The kinds and the group
+/// position lock that weren't measured still do.
+pub fn locked_out_of_new_frame(doc: &Document, id: LayerId) -> bool {
+    let Some(path) = doc.path_of(id) else { return false };
+    let locks = doc.locks_at(&path);
+    let image = doc.layer_at(&path).is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)));
+    let position = if image { path.split_last().is_some_and(|(_, parent)| doc.locks_at(parent).position) } else { locks.position };
+    locks.all || position
+}
 /// The largest corner radius a frame takes, in pixels (#13875).
 pub const MAX_FRAME_RADIUS: f64 = 150_000.0;
 
@@ -205,7 +215,9 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
         let child = match content {
             None => None,
             Some(id) => {
-                check_lock(doc, id)?;
+                if locked_out_of_new_frame(doc, id) {
+                    return Err(bad("the layer or its containing group is locked"));
+                }
                 let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
                 if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
                     || doc.is_background(id)
@@ -216,6 +228,10 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
                     return Err(bad("that layer is already a frame's image"));
                 }
                 let mut child = if matches!(l.content, LayerContent::Smart(_)) { l.clone() } else { crate::smart_cmds::layer_to_smart(doc, l)? };
+                if matches!(l.content, LayerContent::Raster(_)) {
+                    // A framed pixel layer loses its locks; a smart object keeps them (#33938).
+                    child.locks = Default::default();
+                }
                 child.id = id;
                 Some(child)
             }
