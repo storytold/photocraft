@@ -45,7 +45,8 @@ fn gradient_capture_matches_mode_and_preserves_only_the_complete_matching_cache(
                     assert_eq!(actual.len(), expected.len());
                     assert!(actual.iter().zip(&expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{command}, {mode}, {depth}, native={native}");
                     let varying = actual.windows(2).any(|pair| (pair[0] - pair[1]).abs() > 1.0 / 255.0);
-                    assert_eq!(varying, native, "native changes invalidate the flat cache; an unchanged foreign Fill retains it");
+                    // A CMYK document's RGB gradient is separated on the way to gray (#28530); Lab leaves it as it is.
+                    assert_eq!(varying, native || mode == "cmyk", "a converted Fill invalidates the flat cache; an unchanged one retains it");
                 }
             }
         }

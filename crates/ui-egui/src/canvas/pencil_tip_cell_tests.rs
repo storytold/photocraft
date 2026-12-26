@@ -1,5 +1,5 @@
-//! #21130: when the cursor of the Pencil, or the Eraser in Pencil or Block mode, hides the pointer for a pixel cell as
-//! wide as the crosshair, the canvas draws the cell's outline where the pointer is, so something always shows.
+//! #21130: the cursor of the Pencil, or the Eraser in Pencil or Block mode, leaves a pixel cell as wide as the crosshair
+//! to the canvas, which draws its outline where the pointer is. The Block hides the pointer; the Pencil's is a cross.
 
 use craft::behavior::{Cursor, PaintedCursor};
 use egui::epaint::Shape;
@@ -94,6 +94,11 @@ fn hovered(tool: Tool, eraser_mode: &str, zoom: f32, size: f32) -> (Cursor, Vec<
     (cursor, marks.iter().map(|points| Rect::from_points(points)).collect())
 }
 
+/// The Pencil's pointer: a centre mark with no ring of its own.
+fn is_cross(cursor: &Cursor) -> bool {
+    matches!(cursor, Cursor::Painted(PaintedCursor::Outline { rings, centre: true, .. }) if rings.is_empty())
+}
+
 /// At 100 % and zoomed in, for each tool whose tip is a pixel cell.
 #[test]
 fn a_hidden_pointer_shows_the_tip_cell_outline() {
@@ -101,7 +106,7 @@ fn a_hidden_pointer_shows_the_tip_cell_outline() {
         [(Tool::Pencil, "brush", 1.0, 40.0), (Tool::Pencil, "brush", 16.0, 3.0), (Tool::Eraser, "pencil", 1.0, 40.0), (Tool::Eraser, "block", 4.0, 1.0)];
     for (tool, mode, zoom, size) in cases {
         let (cursor, outlines) = hovered(tool, mode, zoom, size);
-        assert_eq!(cursor, Cursor::Painted(PaintedCursor::Hidden), "{tool:?} {mode} at {zoom}x: a cell as wide as the crosshair hides the pointer");
+        assert_eq!(cursor == Cursor::Painted(PaintedCursor::Hidden), mode == "block", "{tool:?} {mode} at {zoom}x: only the Block hides the pointer");
         assert!(!outlines.is_empty(), "{tool:?} {mode} at {zoom}x, size {size}: the hidden pointer's place shows the tip cell's outline");
     }
 }
@@ -112,7 +117,7 @@ fn a_hidden_pointer_shows_the_tip_cell_outline() {
 fn a_turned_view_outlines_the_turned_cell() {
     // A size 3 Pencil is a square cell; a size 40 one a disc.
     let (cursor, marks) = hovered_turned(Tool::Pencil, "brush", 16.0, 3.0, 45.0);
-    assert_eq!(cursor, Cursor::Painted(PaintedCursor::Hidden), "a turned cell as wide as the crosshair still hides the pointer");
+    assert!(is_cross(&cursor), "a turned cell keeps the cross: {cursor:?}");
     assert!(!marks.is_empty(), "the hidden pointer's place shows the tip cell's outline");
     for points in &marks {
         let slanted = (0..points.len()).all(|i| {
@@ -123,7 +128,7 @@ fn a_turned_view_outlines_the_turned_cell() {
     }
     let (size, zoom) = (40.0, 1.0);
     let (cursor, marks) = hovered_turned(Tool::Pencil, "brush", zoom, size, 45.0);
-    assert_eq!(cursor, Cursor::Painted(PaintedCursor::Hidden));
+    assert!(is_cross(&cursor), "{cursor:?}");
     assert!(!marks.is_empty(), "the hidden pointer's place shows the round tip cell's outline");
     for points in &marks {
         let width = Rect::from_points(points).width();
@@ -137,7 +142,7 @@ fn a_turned_view_outlines_the_turned_cell() {
 #[test]
 fn stretched_pixels_outline_the_stretched_disc() {
     let (cursor, marks) = hovered_in(Tool::Pencil, "brush", 1.0, 40.0, 0.0, true);
-    assert_eq!(cursor, Cursor::Painted(PaintedCursor::Hidden));
+    assert!(is_cross(&cursor), "{cursor:?}");
     assert!(!marks.is_empty(), "the hidden pointer's place shows the round tip cell's outline");
     for points in &marks {
         let bounds = Rect::from_points(points);

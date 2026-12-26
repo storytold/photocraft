@@ -13,7 +13,8 @@ fn plain_round_picker_switches_tips_without_resetting_tool_options() {
         let mut session = photocraft_engine::Session::new();
         session.prefs.edit(|p| {
             p.interface.language = "en".into();
-            p.brush_picker = json!({"recent_row": false});
+            // Every group open: the built-in ones start closed (#27093).
+            p.brush_picker = json!({"recent_row": false, "closed_folders": []});
         });
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, Default::default());
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();

@@ -1,6 +1,6 @@
 //! #16799: the workspace switcher at the right end of the options bar. Its menu has the built-in workspaces sorted by
-//! name with the current one checked, the saved ones, then Reset, New and Delete, and runs the Window › Workspace
-//! commands. It stays for every tool and hides with the bar.
+//! name with the current one checked, the saved ones above them, then Reset, New and Delete, and runs the
+//! Window › Workspace commands. It stays for every tool and hides with the bar.
 
 use craft::ui::testing::pointer::{moved, press, release};
 use egui::accesskit::{Role, Toggled};
@@ -162,16 +162,15 @@ fn picking_a_workspace_makes_it_current_as_window_workspace_does() {
 }
 
 #[test]
-fn saved_workspaces_follow_the_built_in_ones() {
+fn saved_workspaces_come_first_by_name() {
     let mut h = harness(Tool::Move);
+    crate::workspace_ui::save(h.state_mut(), "zeta").unwrap();
     crate::workspace_ui::save(h.state_mut(), "My Layout").unwrap();
     h.run_steps(4);
     open_menu(&mut h);
     let rows = menu_rows(&h);
     let names = names(&rows);
-    let at = names.iter().position(|n| *n == "My Layout").unwrap_or_else(|| panic!("the saved workspace is listed: {names:?}"));
-    assert_eq!(names.get(at - 1), Some(&"Pixel Art"), "after the built-in ones: {names:?}");
-    assert_eq!(names.get(at + 1), Some(&"Reset My Layout"), "then Reset: {names:?}");
+    assert_eq!(names.get(..3), Some(["My Layout", "zeta", "Essentials"].as_slice()), "above the built-in ones: {names:?}");
     assert!(rows.iter().any(|(n, on, _)| n == "My Layout" && *on), "a new workspace is current");
 }
 

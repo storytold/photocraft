@@ -86,8 +86,13 @@ pub(super) fn conditional_mode_change(s: &mut Session, p: &Value) -> Result<Valu
     if cur == to || !(from.iter().any(|f| f == "any" || f == cur)) {
         return Ok(json!({"changed": false, "mode": cur}));
     }
-    s.execute(&format!("image.mode.{to}"), json!({}))?;
-    Ok(json!({"changed": true, "mode": to}))
+    let converted = s.execute(&format!("image.mode.{to}"), json!({}))?;
+    let mut reply = json!({"changed": true, "mode": to});
+    // To Grayscale with one channel active keeps only that channel (#29064): say so.
+    if let Some(name) = converted.get("extracted") {
+        reply["extracted"] = name.clone();
+    }
+    Ok(reply)
 }
 
 /// One `[id, params]` / `{command, params}` / `{id, params}` step of an action.
@@ -597,7 +602,7 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         let smart = crate::smart_cmds::layers_to_smart(&stack, &top_layer_name(&layers), layers)?;
         stack.layers = vec![smart].into();
     }
-    let i = s.add_document(stack, None);
+    let i = s.add_unsaved_document(stack);
     if align {
         s.execute("select.allLayers", json!({}))?;
         // Two files: the bottom layer, now the last file, is the reference (measured, #13995). Three or more
@@ -687,6 +692,8 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             let px = bake(doc, &src, true)?;
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
+            // The bake holds only the shown pixels; another variation would undo it.
+            l.generative = None;
             l.mask = l.mask.take().filter(|m| !m.enabled || keep_mask);
             l.vector_mask = l.vector_mask.take().filter(|m| !m.enabled || keep_vector);
             l.effects = Default::default();
@@ -718,6 +725,7 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
             let px = bake(doc, l, false)?;
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
+            l.generative = None;
             l.mask = None;
             l.vector_mask = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"vmsk" | b"vsms"));
