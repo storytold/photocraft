@@ -925,6 +925,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
         || match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
+            _ if crate::enable_rules::deletes_every_layer(app, id) => "a document must keep at least one layer".into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
