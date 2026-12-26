@@ -46,6 +46,8 @@ mod content_drag_tests;
 mod options_stroke_target_tests;
 mod properties;
 #[cfg(test)]
+mod properties_field_tooltip_tests;
+#[cfg(test)]
 mod properties_stroke_picker_tests;
 #[cfg(test)]
 mod properties_stroke_range_tests;
