@@ -66,7 +66,7 @@ pub fn suggested_name(taken: &[String], tool: &str, tip: Option<(&str, f32)>) ->
         let kept: String = base.chars().take(room).collect();
         format!("{}{suffix}", kept.trim_end())
     };
-    (1..).map(named).find(|name| !taken.iter().any(|t| t.eq_ignore_ascii_case(name))).unwrap_or_else(|| base.chars().take(limit).collect())
+    (1..).map(named).find(|name| !is_taken(taken.iter().map(String::as_str), name)).unwrap_or_else(|| base.chars().take(limit).collect())
 }
 
 /// Whether the engine's `tool.presets.new` stores the current brush in a preset of `tool`: the brush tools except Pattern
@@ -215,6 +215,19 @@ fn problem(names: &[String], typed: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether one of `names` is `name` but for its case, also outside ASCII.
+fn is_taken<'a>(mut names: impl Iterator<Item = &'a str>, name: &str) -> bool {
+    let lower = name.to_lowercase();
+    names.any(|n| n.to_lowercase() == lower)
+}
+
+/// Whether another tool preset has the name the engine would store for `typed`: it cuts a long one, and numbers it when
+/// the cut name is taken.
+fn stored_name_taken(app: &PhotocraftApp, typed: &str) -> bool {
+    let cut: String = typed.chars().take(photocraft_engine::presets::tools::MAX_TOOL_PRESET_NAME).collect();
+    is_taken(app.session.presets().tool_presets.iter().map(|p| p.name.as_str()), cut.trim_end())
+}
+
 /// Judges OK before the dialog closes: a name another tool preset has, whatever its case, is refused with an alert. A
 /// name too long for the engine is compared as it would be stored, cut.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
@@ -223,10 +236,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if let Some(why) = problem(&names, typed) {
         return Err(Label::from(why));
     }
-    // The name the engine would store: it cuts a long one, and numbers it when the cut name is taken.
-    let cut: String = typed.chars().take(photocraft_engine::presets::tools::MAX_TOOL_PRESET_NAME).collect();
-    let cut = cut.trim_end();
-    if names.iter().any(|n| n.eq_ignore_ascii_case(cut)) {
+    if stored_name_taken(app, typed) {
         return Err(super::super::preset_browser::refuse_taken_tool_preset_name(app, None));
     }
     Ok(())
@@ -236,6 +246,11 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
     let Some(tool) = params::captured(app, KEY)["tool"].as_str().and_then(Tool::from_id) else { return };
+    // A command can have taken the name since `check` let the dialog close.
+    if stored_name_taken(app, name(f)) {
+        super::super::preset_browser::refuse_taken_tool_preset_name(app, None);
+        return;
+    }
     let mut p = tool_presets::new_params(app, tool);
     p["name"] = json!(name(f));
     let color = brush_tool(tool).then(|| f.bool("includeColor").unwrap_or(false));

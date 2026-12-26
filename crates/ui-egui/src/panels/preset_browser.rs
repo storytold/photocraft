@@ -1944,9 +1944,6 @@ struct ToolPresetNameAlert {
 /// The message of the alert an empty Tool Preset Name opens.
 const TOOL_PRESET_NAME_ALERT: &str = "You must specify a name for the tool preset.";
 
-/// The message of the alert a name another tool preset has opens, on Rename and on New.
-const TOOL_PRESET_NAME_TAKEN: &str = "A tool preset with this name already exists. Enter another name.";
-
 /// Keeps the dialog open on an empty or blank name and on one another preset has, and says why in an alert.
 fn check_tool_preset_name(app: &mut PhotocraftApp, result: &craft::ui::patterns::form_dialogs::ParamResult) -> Result<(), craft::ui::runtime::env::Label> {
     let typed = result.fields.text("name").unwrap_or_default().trim();
@@ -1967,7 +1964,7 @@ fn check_tool_preset_name(app: &mut PhotocraftApp, result: &craft::ui::patterns:
 /// Says in an alert that another tool preset has the typed name; the returned label is the dialog's refusal. `restore`
 /// is the dialog, and the name its field goes back to once the alert is answered.
 pub(super) fn refuse_taken_tool_preset_name(app: &mut PhotocraftApp, restore: Option<(DialogId, String)>) -> craft::ui::runtime::env::Label {
-    alert_tool_preset_name(app, tl!(TOOL_PRESET_NAME_TAKEN), restore)
+    alert_tool_preset_name(app, tl!("A tool preset with this name already exists. Enter another name."), restore)
 }
 
 /// Opens the alert that says why a tool preset's name is refused, and returns `message` as the dialog's refusal.

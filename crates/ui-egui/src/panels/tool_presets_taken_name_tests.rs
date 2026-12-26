@@ -10,7 +10,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::json;
 
-use super::{TOOL_PRESET_NAME, TOOL_PRESET_NAME_TAKEN, ToolPresetNameAlert};
+use super::{TOOL_PRESET_NAME, ToolPresetNameAlert};
 use crate::PhotocraftApp;
 use crate::dialogs::alerts::prompt_tagged;
 use crate::input::shortcut_dispatch::tests::app_harness;
@@ -20,7 +20,7 @@ use crate::state::Tool;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 const FIRST: &str = "Taken fixture five";
-const SECOND: &str = "Taken fixture sixty";
+const SECOND: &str = "Taken fixture sixty ä";
 
 fn harness() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -92,7 +92,7 @@ fn open_rename(h: &mut H, preset: &str) -> DialogId {
 /// The alert is shown with the taken-name message, which names no command.
 fn assert_taken_alert(h: &H, when: &str) {
     assert!(prompt_tagged::<ToolPresetNameAlert>(h.state()).is_some(), "{when}: an alert opens");
-    assert!(h.query_all_by_label_contains(TOOL_PRESET_NAME_TAKEN).next().is_some(), "{when}: it says that the name is taken");
+    assert!(h.query_all_by_label_contains("already exists").next().is_some(), "{when}: it says that the name is taken");
     assert!(!h.state().ui.status.contains("tool.presets"), "{when}: no command id in the status bar: {}", h.state().ui.status);
 }
 
@@ -164,7 +164,7 @@ fn a_new_preset_with_a_taken_name_alerts_and_keeps_the_dialog() {
     let before = names(&h);
     let id = new_tool_preset::open(h.state_mut(), Tool::Brush).unwrap();
     h.run_steps(4);
-    // Case does not make a new name free.
+    // Case does not make a new name free, also not outside ASCII.
     for taken in [SECOND.to_owned(), SECOND.to_uppercase()] {
         let ctx = h.ctx.clone();
         h.state_mut().framework.dialogs.set_json_field(&ctx, id, "name", json!(taken)).unwrap();
@@ -184,6 +184,25 @@ fn a_new_preset_with_a_taken_name_alerts_and_keeps_the_dialog() {
     assert!(hosted(&h, new_tool_preset::KEY).is_none(), "a free name is saved");
     assert_eq!(names(&h).len(), before.len() + 1);
     assert!(names(&h).contains(&"Free name".to_owned()));
+}
+
+#[test]
+fn a_name_taken_after_ok_was_accepted_is_refused() {
+    let mut h = harness();
+    let id = new_tool_preset::open(h.state_mut(), Tool::Brush).unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "name", json!("Shared")).unwrap();
+    let dialogs = &mut h.state_mut().framework.dialogs;
+    dialogs.confirm_by_id(&ctx, id);
+    let result = dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(HostedParamDialog::take_ok).expect("the dialog files its OK");
+    // A command adds the name between the dialog's OK and its result.
+    h.state_mut().run("tool.presets.edit", json!({"action": "rename", "preset": SECOND, "name": "Shared"})).unwrap();
+    let before = names(&h);
+    new_tool_preset::run_ok(h.state_mut(), &ctx, result);
+    h.run_steps(3);
+    assert_taken_alert(&h, "a name taken meanwhile");
+    assert_eq!(names(&h), before, "nothing is added");
 }
 
 #[test]
