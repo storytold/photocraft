@@ -493,6 +493,8 @@ mod new_group_open_group_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]
+mod path_blur_no_paths_tests;
+#[cfg(test)]
 mod quick_mask_exit_all_white_tests;
 #[cfg(test)]
 mod quick_mask_history_name_tests;

@@ -748,7 +748,9 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         folders.iter().flat_map(|folder| &folder.items).filter_map(|(id, _)| library.iter().find(|pattern| &pattern.id == id)).map(pattern_swatch).collect();
     let source = panel_source(PanelInputs::new(&app.ui.presets_ui, PATTERNS, folders, swatches), swatch_thumb);
     let zone = canvas_zone(app);
-    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, PATTERNS, &source, Look::default());
+    // A right-click below the patterns opens nothing, as in the reference application (#31575).
+    let look = Look { row_menu_needs_row: true, ..Look::default() };
+    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, PATTERNS, &source, look);
     apply(app, ui.ctx(), PATTERNS, &names, &keys, events);
 }
 
@@ -1437,6 +1439,10 @@ mod tool_presets_panel_menu_tests;
 #[cfg(test)]
 #[path = "tool_presets_empty_area_right_click_tests.rs"]
 mod tool_presets_empty_area_right_click_tests;
+
+#[cfg(test)]
+#[path = "pattern_empty_area_menu_tests.rs"]
+mod pattern_empty_area_menu_tests;
 
 /// The command value of the Tool Presets row menu's Convert to Brush Preset.
 const CONVERT_TO_BRUSH_PRESET: &str = "convertToBrushPreset";

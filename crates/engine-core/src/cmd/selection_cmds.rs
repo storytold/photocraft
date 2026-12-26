@@ -73,16 +73,23 @@ fn scope_color_range(mask: &mut [f32], doc: &Document, area: Rect, m: SelectionM
     }
 }
 
-/// RGBA pixels the tools sample: the composite, or the active layer.
-fn sample_pixels(s: &Session, all_layers: bool, window: Option<Rect>) -> Result<(Rect, Vec<[f32; 4]>)> {
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let area = window.map_or(d.doc.bounds(), |r| r.intersect(&d.doc.bounds()));
-    // Match the decoders' raster budget before either the layer or composite path allocates.
+/// Refuses an area that has more pixels than a tool may sample, and returns their number. The budget is the decoders'
+/// raster budget.
+fn sample_len(area: Rect) -> Result<u64> {
     let len = area.size().area();
     let max_bytes: u64 = if cfg!(target_pointer_width = "64") { 8 << 30 } else { 2 << 30 };
     if len > max_bytes / std::mem::size_of::<[f32; 4]>() as u64 {
         return Err(EngineError::Other("the canvas is too large to sample for a selection".into()));
     }
+    Ok(len)
+}
+
+/// RGBA pixels the tools sample: the composite, or the active layer.
+fn sample_pixels(s: &Session, all_layers: bool, window: Option<Rect>) -> Result<(Rect, Vec<[f32; 4]>)> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let area = window.map_or(d.doc.bounds(), |r| r.intersect(&d.doc.bounds()));
+    // Before either the layer or composite path allocates.
+    let len = sample_len(area)?;
     if area.is_empty() {
         return Ok((area, Vec::new()));
     }
@@ -805,7 +812,23 @@ fn try_push(stack: &mut Vec<usize>, i: usize) -> Result<()> {
 
 /// Grow (contiguous) / Similar (anywhere): pixels whose colour lies within
 /// tolerance of any selected pixel (indexed via ColorMatcher BVH).
+/// The active layer is a group, which has no pixels of its own to read. An artboard was not measured.
+fn group_active(s: &Session) -> bool {
+    let layer = s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id)));
+    layer.is_some_and(|layer| layer.is_group() && layer.artboard().is_none())
+}
+
 fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
+    // Grow with a group active selects the whole canvas, wherever it starts (#31857).
+    if contiguous && !b(p, "sampleAllLayers", false) && group_active(s) {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        sample_len(doc.bounds())?;
+        let (area, mask) = current_mask(doc);
+        if mask.iter().any(|v| *v >= 0.5) {
+            let whole = crate::allocation::filled(mask.len(), 1.0f32, "growing a selection")?;
+            return set_selection(s, "Grow", area, whole, SelectionMode::Replace);
+        }
+    }
     let tol = f(p, "tolerance", 32.0) / 255.0;
     let (area, px) = sample_pixels(s, b(p, "sampleAllLayers", false), None)?;
     let (_, m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);

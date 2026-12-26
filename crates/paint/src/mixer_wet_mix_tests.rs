@@ -96,6 +96,35 @@ fn the_very_wet_stroke_is_darker_and_drags_the_red_further() {
     }
 }
 
+/// The nine wet blend combinations (#33481), measured on the reference application with Smoothing 0 %: Wet, Load, Mix
+/// and the colours at x 105, 195, 240, 300 and 330 (x 360 lies in the stroke's fading end). The load's share of the
+/// colour follows Mix alone, whatever the Wet; Wet sets how far the red is dragged into the green.
+#[test]
+fn every_wet_blend_combination_mixes_with_the_canvas_as_measured() {
+    let combinations = [
+        ([10, 5, 50], [[163, 22, 22], [155, 21, 21], [49, 105, 37], [23, 124, 42], [22, 125, 42]]),
+        ([10, 5, 0], [[123, 16, 17], [102, 14, 13], [61, 49, 20], [29, 73, 27], [23, 77, 27]]),
+        ([10, 5, 100], [[220, 30, 30], [220, 30, 30], [30, 180, 60], [30, 180, 60], [30, 180, 60]]),
+        ([50, 50, 50], [[168, 24, 23], [154, 21, 21], [98, 66, 30], [49, 104, 38], [39, 113, 40]]),
+        ([50, 50, 0], [[129, 18, 16], [105, 14, 15], [78, 35, 19], [47, 59, 23], [39, 66, 24]]),
+        ([50, 50, 100], [[220, 30, 30], [220, 30, 30], [104, 122, 49], [43, 171, 58], [36, 176, 60]]),
+        ([100, 50, 50], [[170, 24, 24], [157, 21, 21], [128, 43, 25], [89, 73, 32], [74, 84, 34]]),
+        ([100, 50, 0], [[130, 18, 17], [109, 15, 15], [92, 28, 17], [68, 44, 21], [61, 51, 22]]),
+        ([100, 50, 100], [[220, 30, 30], [220, 30, 30], [172, 69, 37], [108, 118, 47], [88, 134, 50]]),
+    ];
+    let mut stroke = drag(400.0);
+    stroke.brush.smoothing.amount = 0.0;
+    for ([wet, load, mix], reference) in combinations {
+        let m = settings(wet as f32 / 100.0, load as f32 / 100.0, mix as f32 / 100.0);
+        let mut s = stripes(PixelFormat::RGBA8);
+        apply_mixer_stroke(&mut s, None, &stroke, &m, &mut black_load(), None, false).unwrap();
+        for (x, want) in [105, 195, 240, 300, 330].into_iter().zip(reference) {
+            let got = rgb8(&s, x, 400);
+            assert!(off_by(got, want) <= TOLERANCE, "{wet}/{load}/{mix} x {x}: {got:?}, the reference {want:?}");
+        }
+    }
+}
+
 #[test]
 fn wet_zero_paints_only_the_load() {
     let s = on_stripes(PixelFormat::RGBA8, &settings(0.0, 0.75, 0.9), 400.0);
