@@ -1389,7 +1389,7 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
         // to take back.
         let quiet = match command_id {
             "edit.paste" => app.session.active().is_none(),
-            "file.revert" => crate::menus::revert_changes_nothing(app),
+            "file.revert" => app.session.is_enabled(command_id) && crate::menus::revert_changes_nothing(app),
             _ => false,
         };
         if !quiet {

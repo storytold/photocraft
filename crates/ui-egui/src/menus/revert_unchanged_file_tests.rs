@@ -51,6 +51,16 @@ fn revert_is_greyed_until_there_is_a_change_and_again_after_it() {
 }
 
 #[test]
+fn a_file_that_is_gone_is_named() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = app(&folder);
+    std::fs::remove_file(folder.path().join("saved.png")).unwrap();
+    assert!(!enabled(&app));
+    let status = press(&mut app).1;
+    assert!(!status.is_empty() && !status.contains("no changes"), "{status}");
+}
+
+#[test]
 fn a_document_that_was_never_saved_stays_greyed_and_says_why() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
