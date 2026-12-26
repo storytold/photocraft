@@ -1397,12 +1397,7 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
     // document whose old place is in view is centred on the canvas.
     app.clip_read_for_paste = true;
     let external = app.clip_external;
-    let visible = !external
-        && drawn_view(app).zip(app.session.clipboard.as_ref()).is_some_and(|(shown, clip)| {
-            let v = shown.visible();
-            let r = photocraft_geom::Rect::new(v.x0 as i32, v.y0 as i32, v.x1 as i32, v.y1 as i32);
-            !clip.bounds.intersect(&r).is_empty()
-        });
+    let visible = !external && drawn_view(app).zip(app.session.clipboard.as_ref()).is_some_and(|(shown, clip)| shows_any_of(&shown, &clip.bounds));
     let own = !external && app.session.active().zip(app.session.clipboard.as_ref()).is_some_and(|(st, clip)| clip.source == Some(st.doc.id));
     let p = match app.session.active_index() {
         Some(_) if own && whole_canvas_shows(app) => json!({}),
@@ -1420,6 +1415,33 @@ fn drawn_view(app: &PhotocraftApp) -> Option<craft::behavior::CanvasView> {
     crate::canvas::active_view(app).or_else(|| {
         let view = app.session.active_index().and_then(|i| app.ui.views.get(i))?;
         Some(view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect()))
+    })
+}
+
+/// Whether `shown` draws any part of the document rectangle `bounds`, a pixel it covers by a fraction included. The
+/// canvas rect, turned and mirrored back into the document, is a parallelogram: it is tested against the rectangle
+/// on the axes of both (a turned view's bounding box would count a corner it does not show). Rectangles that only
+/// touch do not overlap.
+pub(crate) fn shows_any_of(shown: &craft::behavior::CanvasView, bounds: &photocraft_geom::Rect) -> bool {
+    let (x0, y0, x1, y1) = (f64::from(bounds.x0), f64::from(bounds.y0), f64::from(bounds.x1), f64::from(bounds.y1));
+    if x0 >= x1 || y0 >= y1 {
+        return false;
+    }
+    let r = shown.rect;
+    let quad = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|corner| shown.to_doc(corner));
+    if quad.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return false;
+    }
+    let rect = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    let range = |points: &mut dyn Iterator<Item = f64>| points.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let axes = [(1.0, 0.0), (0.0, 1.0)].into_iter().chain((0..4).map(|i| {
+        let (a, b) = (quad[i], quad[(i + 1) % 4]);
+        (b.y - a.y, a.x - b.x)
+    }));
+    axes.into_iter().all(|(ax, ay)| {
+        let (q_lo, q_hi) = range(&mut quad.iter().map(|p| p.x * ax + p.y * ay));
+        let (r_lo, r_hi) = range(&mut rect.iter().map(|&(x, y)| x * ax + y * ay));
+        q_hi > r_lo && r_hi > q_lo
     })
 }
 
