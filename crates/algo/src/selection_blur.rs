@@ -690,6 +690,43 @@ mod tests {
             out
         }
 
+        /// The median level (of 255) of the box of radius `r` around each pixel, edges replicated.
+        pub fn box_median(m: &[f32], w: usize, h: usize, r: usize) -> Vec<usize> {
+            // How often the box around `at` holds each sample of a line of `n`.
+            let times = |at: usize, n: usize| {
+                let mut times = vec![0usize; n];
+                for k in at as i64 - r as i64..=at as i64 + r as i64 {
+                    times[k.clamp(0, n as i64 - 1) as usize] += 1;
+                }
+                times
+            };
+            let half = (2 * r + 1) * (2 * r + 1) / 2;
+            let across: Vec<Vec<usize>> = (0..w).map(|x| times(x, w)).collect();
+            let mut out = Vec::with_capacity(m.len());
+            for y in 0..h {
+                let down = times(y, h);
+                for (x, across) in across.iter().enumerate() {
+                    let mut counts = [0usize; 256];
+                    for yy in y.saturating_sub(r)..h.min(y + r + 1) {
+                        for xx in x.saturating_sub(r)..w.min(x + r + 1) {
+                            counts[(m[yy * w + xx] * 255.0).round() as usize] += down[yy] * across[xx];
+                        }
+                    }
+                    let mut seen = 0;
+                    out.push(
+                        counts
+                            .iter()
+                            .take_while(|n| {
+                                seen += **n;
+                                seen <= half
+                            })
+                            .count(),
+                    );
+                }
+            }
+            out
+        }
+
         pub fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
             let sigma = radius.max(0.0);
             if sigma < 0.1 {
@@ -815,6 +852,13 @@ mod tests {
                 for radius in [0.0, 0.4, 1.0, 2.0, 5.0, 16.0, 50.0, 500.0] {
                     let s = smooth(&m, w, h, radius);
                     assert!(!hard(&m) || hard(&s), "{kind} {w}x{h} r {radius}: a hard mask stays hard");
+                    // The cuts below only place a soft strength between levels: check it exactly too.
+                    if !hard(&m) {
+                        let median = oracle::box_median(&m, w, h, radius.max(0.0).round() as usize);
+                        for (i, (a, median)) in s.iter().zip(median).enumerate() {
+                            assert_eq!((a * 255.0).round() as usize, median, "{kind} {w}x{h} r {radius} pixel {i}");
+                        }
+                    }
                     for &level in levels {
                         let cut: Vec<f32> = m.iter().map(|v| f32::from(u8::from(at_least(*v, level)))).collect();
                         let avg = oracle::box_blur(&cut, w, h, radius.max(0.0).round() as usize);
