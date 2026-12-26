@@ -57,6 +57,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("viewport", Class::Layer(4)),
     ("ml", Class::Layer(4)),
     ("plugins", Class::Layer(4)),
+    ("headless-wasm", Class::Layer(5)),
     ("engine-core", Class::Layer(5)),
     ("engine-paint", Class::Layer(5)),
     ("engine-vector", Class::Layer(5)),

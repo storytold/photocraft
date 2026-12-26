@@ -1,0 +1,28 @@
+{
+  "name": "photocraft-headless",
+  "version": "0.24.6",
+  "private": true,
+  "description": "Headless PhotoCraft PSD rendering for WebAssembly",
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/storytold/photocraft.git",
+    "directory": "crates/headless-wasm/npm"
+  },
+  "types": "./dist/photocraft.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/photocraft.d.ts",
+      "default": "./dist/photocraft.js"
+    },
+    "./wasm": "./dist/photocraft_bg.wasm",
+    "./notices": "./dist/third-party-notices.txt",
+    "./rust-notices": "./dist/rust-notices.html"
+  },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "bash build.sh",
+    "prepack": "test -s dist/photocraft_bg.wasm && test -s dist/third-party-notices.txt && test -s dist/rust-notices.html"
+  }
+}

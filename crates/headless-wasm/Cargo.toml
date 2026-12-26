@@ -1,0 +1,26 @@
+[package]
+name = "photocraft-headless-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+craft-psd = { workspace = true }
+js-sys = "0.3"
+photocraft-algo = { workspace = true }
+photocraft-color = { workspace = true }
+photocraft-compose = { workspace = true }
+photocraft-doc = { workspace = true }
+photocraft-geom = { workspace = true }
+photocraft-io = { workspace = true }
+photocraft-raster = { workspace = true }
+png = "0.18"
+wasm-bindgen = "0.2"

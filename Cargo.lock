@@ -7363,6 +7363,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "photocraft-headless-wasm"
+version = "0.24.6"
+dependencies = [
+ "craft-psd",
+ "js-sys",
+ "photocraft-algo",
+ "photocraft-color",
+ "photocraft-compose",
+ "photocraft-doc",
+ "photocraft-geom",
+ "photocraft-io",
+ "photocraft-raster",
+ "png 0.18.1",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "photocraft-io"
 version = "0.24.6"
 dependencies = [
