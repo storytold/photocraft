@@ -737,10 +737,13 @@ pub struct UiState {
     /// Brush Settings: selected section (0 = Brush Tip Shape).
     #[serde(default)]
     pub brush_section: usize,
-    /// The current Brushes row last seen by `brush_sections::note_preset_change`, and the one the Brush Tip Shape grid
-    /// has yet to scroll to (#28355). Not saved.
+    /// The current Brushes row last seen by `brush_sections::note_preset_change` with the tool whose brush held it,
+    /// another tool since seen with no preset, and the row the Brush Tip Shape grid has yet to scroll to (#28355).
+    /// Not saved.
     #[serde(skip)]
-    pub(crate) brush_tip_seen: Option<BrushKey>,
+    pub(crate) brush_tip_seen: Option<(Tool, BrushKey)>,
+    #[serde(skip)]
+    pub(crate) brush_tip_bare: Option<Tool>,
     #[serde(skip)]
     pub(crate) brush_tip_reveal: Option<BrushKey>,
     /// The Brush Settings dynamic controls whose curve editor is open.
@@ -935,6 +938,7 @@ impl Default for UiState {
             properties_field_units: Default::default(),
             brush_section: 0,
             brush_tip_seen: None,
+            brush_tip_bare: None,
             brush_tip_reveal: None,
             brush_curves_open: BTreeSet::new(),
             brushes_panel: brushes_list(),

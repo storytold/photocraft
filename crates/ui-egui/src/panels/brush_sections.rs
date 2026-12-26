@@ -795,19 +795,31 @@ fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
     })
 }
 
-/// Files the current preset for the Brush Tip Shape grid to scroll to (#28355) when it differs from the one seen on the
-/// frame before. It runs every frame, whichever page or panel shows, so a pick made while the grid was away is kept
-/// even when the preset is back to the one the grid last showed. The grid takes it with [`newly_picked`]. The brushes
-/// the performance report takes up are not the user's picks.
+/// Files the current preset for the Brush Tip Shape grid to scroll to (#28355) when it differs from the one last seen,
+/// or was picked on a tool that had none. It runs every frame, whichever page or panel shows, so a pick made while the
+/// grid was away is kept even when the preset is back to the one the grid last showed. A switch to another tool's brush
+/// with no preset is not a pick: what was seen stays, so switching back leaves the grid where it was scrolled. The grid
+/// takes the preset with [`newly_picked`]. The brushes the performance report takes up are not the user's picks.
 pub(crate) fn note_preset_change(app: &mut PhotocraftApp) {
     if crate::shortcuts::measuring(app) {
         return;
     }
-    let current = current_key(&app.session.tools);
-    if current != app.ui.brush_tip_seen {
-        app.ui.brush_tip_reveal = current.clone();
-        app.ui.brush_tip_seen = current;
+    let tool = app.ui.brush_tool;
+    let Some(key) = current_key(&app.session.tools) else {
+        if app.ui.brush_tip_seen.as_ref().is_some_and(|(owner, _)| *owner != tool) {
+            app.ui.brush_tip_bare = Some(tool);
+        } else {
+            // Cleared on the tool that had it (Reset Tool): picking it again scrolls the grid.
+            app.ui.brush_tip_seen = None;
+            app.ui.brush_tip_reveal = None;
+        }
+        return;
+    };
+    let picked_on_bare_tool = app.ui.brush_tip_bare.take() == Some(tool);
+    if picked_on_bare_tool || app.ui.brush_tip_seen.as_ref().is_none_or(|(_, seen)| *seen != key) {
+        app.ui.brush_tip_reveal = Some(key.clone());
     }
+    app.ui.brush_tip_seen = Some((tool, key));
 }
 
 /// The preset the Brush Tip Shape grid has yet to scroll to (#28355): the grid shows it once, and scrolling by hand

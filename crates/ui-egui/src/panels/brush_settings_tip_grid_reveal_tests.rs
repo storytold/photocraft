@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::panels::panel_docking::show_panel;
+use crate::state::Tool;
 use crate::theme::AppTheme;
 
 type Rig = Harness<'static, Box<PhotocraftApp>>;
@@ -44,6 +45,31 @@ fn tile(h: &Rig, preset: &str) -> Option<Rect> {
     named.map(|n| n.rect()).find(|rect| rect.width() < grid.width() && grid.shrink(1.0).intersects(*rect))
 }
 
+/// The wheel takes the grid back to its top.
+fn scroll_to_top(h: &mut Rig) {
+    let over = grid(h).center();
+    h.hover_at(over);
+    h.event(Event::MouseWheel {
+        source: MouseWheelSource::Unknown,
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0.0, 5000.0),
+        modifiers: Modifiers::NONE,
+        phase: TouchPhase::Move,
+    });
+    h.run_steps(30);
+}
+
+fn pick(h: &mut Rig, name: &str) {
+    h.state_mut().run("brush.presets.setCurrent", json!({ "name": name })).expect("picks the preset");
+}
+
+/// Chooses `tool` the way the toolbar chooses it.
+fn switch_to(h: &mut Rig, tool: Tool) {
+    crate::tool_memory::select(h.state_mut(), tool);
+    crate::paint_mouse::sync_tool_brush(h.state_mut());
+    h.run_steps(30);
+}
+
 #[test]
 fn a_preset_picked_elsewhere_is_scrolled_to_once() {
     let mut h = rig();
@@ -53,16 +79,7 @@ fn a_preset_picked_elsewhere_is_scrolled_to_once() {
     let shown = tile(&h, "Dual Grain").expect("the grid scrolls to the picked tip");
     assert!(grid(&h).expand(0.5).contains_rect(shown), "the whole tile {shown:?} shows in {:?}", grid(&h));
 
-    let over = grid(&h).center();
-    h.hover_at(over);
-    h.event(Event::MouseWheel {
-        source: MouseWheelSource::Unknown,
-        unit: MouseWheelUnit::Point,
-        delta: vec2(0.0, 5000.0),
-        modifiers: Modifiers::NONE,
-        phase: TouchPhase::Move,
-    });
-    h.run_steps(30);
+    scroll_to_top(&mut h);
     assert_eq!(tile(&h, "Dual Grain"), None, "scrolling back to the top by hand stays");
 }
 
@@ -72,16 +89,7 @@ fn a_preset_picked_and_picked_back_while_another_page_shows_is_scrolled_to() {
     h.state_mut().run("brush.presets.setCurrent", json!({ "name": "Dual Grain" })).expect("picks the preset");
     h.run_steps(30);
     assert!(tile(&h, "Dual Grain").is_some(), "the grid scrolls to the picked tip");
-    let over = grid(&h).center();
-    h.hover_at(over);
-    h.event(Event::MouseWheel {
-        source: MouseWheelSource::Unknown,
-        unit: MouseWheelUnit::Point,
-        delta: vec2(0.0, 5000.0),
-        modifiers: Modifiers::NONE,
-        phase: TouchPhase::Move,
-    });
-    h.run_steps(30);
+    scroll_to_top(&mut h);
     assert_eq!(tile(&h, "Dual Grain"), None, "scrolled back to the top by hand");
 
     h.state_mut().ui.brush_section = 1;
@@ -93,4 +101,24 @@ fn a_preset_picked_and_picked_back_while_another_page_shows_is_scrolled_to() {
     h.state_mut().ui.brush_section = 0;
     h.run_steps(30);
     assert!(tile(&h, "Dual Grain").is_some(), "the preset picked again meanwhile is shown when the grid returns");
+}
+
+#[test]
+fn a_tool_without_a_preset_and_back_keeps_a_hand_scroll() {
+    let mut h = rig();
+    switch_to(&mut h, Tool::Brush);
+    pick(&mut h, "Dual Grain");
+    h.run_steps(30);
+    scroll_to_top(&mut h);
+    assert_eq!(tile(&h, "Dual Grain"), None, "scrolled back to the top by hand");
+
+    switch_to(&mut h, Tool::Eraser);
+    assert_eq!(h.state().session.tools.current_preset, None, "the Eraser has no preset");
+    switch_to(&mut h, Tool::Brush);
+    assert_eq!(tile(&h, "Dual Grain"), None, "the Brush's preset did not change");
+
+    switch_to(&mut h, Tool::Eraser);
+    pick(&mut h, "Dual Grain");
+    h.run_steps(30);
+    assert!(tile(&h, "Dual Grain").is_some(), "a pick on the tool that had none is scrolled to");
 }
