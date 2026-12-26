@@ -228,6 +228,8 @@ fn a_new_set_from_a_dotted_set_name_keeps_the_whole_name_and_leaves_the_shorter_
     let p = h.state().session.prefs();
     assert_eq!(p.menu_sets.keys().collect::<Vec<_>>(), ["Web", "Web.v2", "Web.v2 Copy"], "no set is replaced by the stem of the dotted name");
     assert_eq!(p.menu_sets["Web"].hidden, ["edit.fade"], "the shorter name's set is untouched");
+    assert_eq!(p.menu_sets["Web.v2"].hidden, ["edit.fade", "layer.mergeVisible"], "the set it was made from is untouched");
+    assert_eq!(p.menu_sets["Web.v2 Copy"].hidden, p.menu_sets["Web.v2"].hidden, "the new set holds the menus copied from Web.v2");
     assert_eq!(p.menu_set, "Web.v2 Copy", "the new set is the one in use");
 }
 
@@ -523,6 +525,7 @@ fn dont_show_again_on_the_switch_question_skips_it_for_the_next_switch() {
     assert!(p.menu_set.is_empty(), "the built-in set is in use");
     assert!(p.menus.hidden.is_empty(), "its menus are the ones in use");
     assert_eq!(p.menu_sets["Web"].hidden, ["edit.fade", "layer.mergeVisible"], "Web kept its saved copy");
+    assert!(p.menu_sets["Painting"].hidden.is_empty(), "Yes saved Painting's edits (every menu shown) before switching");
 }
 
 // ---------------------------------------------------------- the `.mnu` files (#14450, slice 4)
