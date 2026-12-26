@@ -90,7 +90,7 @@ pub const PLACEHOLDER: &str = "Lorem Ipsum";
 /// text keeps [`PLACEHOLDER`].
 pub const PARAGRAPH_PLACEHOLDER: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Quis ipsum suspendisse ultrices gravida. Risus commodo viverra maecenas accumsan lacus vel facilisis.";
 
-fn text_layer(doc: &Document, id: LayerId) -> Option<&TextLayer> {
+pub(crate) fn text_layer(doc: &Document, id: LayerId) -> Option<&TextLayer> {
     match &doc.layer(id)?.content {
         LayerContent::Text(t) => Some(t),
         _ => None,

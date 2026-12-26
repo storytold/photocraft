@@ -1,8 +1,8 @@
 //! The Type tool's controls over the canvas while a text edit is open: the Type Mask tint, the text frame of a
 //! paragraph box (or the outline of an area, or the baselines of point and path text), the text editor, and the type
 //! transform's box. They are shown in the canvas body, before the tool host runs, in the order that decides who takes a
-//! press: the move zone of the transform sits under the editor, which sits under the frame's handles, and the shown
-//! transform box is above them all.
+//! press: the move zone of the transform sits under the editor, the zone that turns a paragraph box over it (under it
+//! for a warped box), the frame's handles over both, and the shown transform box is above them all.
 //!
 //! Each control reports this pass's own events only (a second pass of a frame gets none), so nothing here applies an
 //! input twice.
@@ -28,6 +28,7 @@ use super::editing::{cancel, commit_with, edit_home, end_if_left};
 use super::host::LayerHost;
 use super::layout::{deform, doc_point_on_line, drawn_frame, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
+use crate::type_transform::Place;
 
 /// The document key of the text editor. One editing session is open at a time, so one key is enough; the session
 /// start paths request the editor's focus by it.
@@ -115,7 +116,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if !transform_shown {
         outline(app, ui, canvas, id);
     }
-    crate::type_transform::show(app, ui, canvas, false);
+    crate::type_transform::show(app, ui, canvas, Place::UnderEditor);
     crate::paint_mouse::note_type_background_release(app, ui);
     editor(app, ui, &view, id);
     // The editor may have ended the session.
@@ -123,10 +124,11 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
         return;
     }
     super::spell_underline::show(app, ui, canvas, &view, id);
+    crate::type_transform::show(app, ui, canvas, Place::OverEditor);
     if !transform_shown {
         frame_box(app, ui, canvas, id);
     }
-    crate::type_transform::show(app, ui, canvas, true);
+    crate::type_transform::show(app, ui, canvas, Place::Top);
 }
 
 /// What another view of the edited document shows of the edit: the mask tint and the outline, which take no input.

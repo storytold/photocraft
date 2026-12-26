@@ -19,6 +19,8 @@ fn editing_alpha(tool: Tool) -> (Box<PhotocraftApp>, LayerId, LayerId) {
     app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
     app.sync_views();
     app.ui.extras.snap = false;
+    // The Contextual Task Bar under the edited text would take the presses there for itself.
+    app.ui.panels.context_task_bar = false;
     let orientation = if tool == Tool::VerticalType { "vertical" } else { "horizontal" };
     let new = |app: &mut PhotocraftApp, text: &str, x: f64| {
         LayerId(app.run("type.create", json!({"text": text, "size": 24, "x": x, "y": 100, "orientation": orientation})).unwrap()["layer"].as_u64().unwrap())
@@ -109,8 +111,6 @@ fn the_vertical_type_tool_keeps_committing_only() {
 fn a_shift_drag_outside_only_commits_flat_thin_or_boxed() {
     for (from, to, name) in [([200.0, 170.0], [240.0, 170.0], "flat"), ([200.0, 130.0], [200.0, 190.0], "thin"), ([150.0, 130.0], [240.0, 190.0], "box")] {
         let (mut app, _, _) = editing_alpha(Tool::Type);
-        // The Contextual Task Bar under the edited text would take the presses at y 130 for itself.
-        app.ui.panels.context_task_bar = false;
         let (before, layers) = (history(&app), order(&app));
         tool_event(&mut app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, Modifiers::SHIFT);
         tool_event(&mut app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, Modifiers::SHIFT);
