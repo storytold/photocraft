@@ -301,7 +301,8 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
 }
 
 /// Reset Character with no type to format (#32336): the character settings of new type go back to the tool's defaults,
-/// and no document changes. As on a type layer the size and language stay; the colour and the paragraph settings do too.
+/// and no document changes. The tool's size, which a reset type layer gets too, stays, and so do the language, the
+/// colour and the paragraph settings.
 pub(super) fn reset_character_defaults(app: &mut PhotocraftApp) {
     app.ui.type_insertion_style = None;
     let fresh = crate::state::ToolOptions::default();

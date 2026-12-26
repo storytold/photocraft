@@ -521,16 +521,19 @@ fn without_a_type_layer_reset_character_resets_the_next_types_character_settings
     let new_type = |app: &PhotocraftApp| super::super::defaults::default_style_params(app, &app.ui.tool_options);
     let kept = json!({"size": 33, "align": "center", "firstLineIndent": 7, "language": "de-DE"});
     super::super::apply(&mut app, kept, None);
+    super::super::set_new_type_color(&mut app, [1.0, 0.0, 0.0, 1.0]);
     let fresh = new_type(&app);
     let changed = json!({"font": "Other", "fontStyle": "Bold", "digits": "persian", "tracking": 90, "fauxBold": true, "features": {"swsh": true}});
-    super::super::apply(&mut app, changed, None);
+    super::super::apply(&mut app, changed.clone(), None);
+    let set = new_type(&app);
+    assert!(changed.as_object().unwrap().iter().all(|(key, value)| set[key] == *value), "new type takes the changes: {set}");
     app.ui.tool_options.type_aa = "none".into();
     let states = app.session.active().unwrap().history.past_len();
 
     assert_eq!(state(&app, C::ResetCharacter), state(&app, C::ResetCharacter).enabled(true));
     fire(&mut app, C::ResetCharacter);
 
-    assert_eq!(new_type(&app), fresh, "only the size, language and paragraph settings stay");
+    assert_eq!(new_type(&app), fresh, "the size, language, colour and paragraph settings stay, the rest is reset");
     assert_eq!(app.ui.tool_options.type_aa, "sharp");
     assert_eq!(app.session.active().unwrap().history.past_len(), states);
 }
