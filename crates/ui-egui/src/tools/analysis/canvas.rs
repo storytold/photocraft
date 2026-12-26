@@ -535,6 +535,12 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 let _ = crate::panel_docking::show_panel(app, "notes", Some(true));
                 show_note_options(app, index);
             }
+            NoteEvent::Deselect { index } => {
+                if app.ui.analysis.note_selected == Some(index) {
+                    app.ui.analysis.note_selected = None;
+                    app.ui.analysis.restore_note_defaults();
+                }
+            }
             NoteEvent::Move { index, to } => {
                 let result = app.run("notes.set", json!({"index": index, "x": to[0], "y": to[1]}));
                 status_on_err(app, result);
@@ -777,6 +783,7 @@ impl CanvasTool for CountPass<'_> {
 /// What the Note tool asks of the document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum NoteEvent {
+    Deselect { index: usize },
     Create { at: [f64; 2] },
     Select { index: usize },
     Move { index: usize, to: [f64; 2] },
@@ -786,8 +793,8 @@ enum NoteEvent {
 /// The Note tool's state: the note a drag holds and the events not yet drained.
 #[derive(Debug, Default)]
 pub(crate) struct NoteTool {
-    /// The note being dragged and the grab offset from its position.
-    moving: Option<(usize, [f64; 2])>,
+    /// The pressed note, grab offset and whether it was already selected at press time.
+    moving: Option<(usize, [f64; 2], bool)>,
     events: Vec<NoteEvent>,
 }
 
@@ -808,12 +815,14 @@ impl CanvasTool for NotePass<'_> {
         let hit = self.scope.with_app(|app| {
             let notes = &app.session.active()?.doc.notes;
             let i = note_at(notes.iter().map(|n| view.to_screen(Point::new(n.position[0], n.position[1]))), pointer.pos)?;
-            Some((i, [at[0] - notes[i].position[0], at[1] - notes[i].position[1]]))
+            Some((i, [at[0] - notes[i].position[0], at[1] - notes[i].position[1]], app.ui.analysis.note_selected == Some(i)))
         });
         match hit {
-            Some((index, offset)) => {
-                self.state.events.push(NoteEvent::Select { index });
-                self.state.moving = Some((index, offset));
+            Some((index, offset, selected)) => {
+                if !selected {
+                    self.state.events.push(NoteEvent::Select { index });
+                }
+                self.state.moving = Some((index, offset, selected));
                 ToolAction::Claimed
             }
             None => {
@@ -826,13 +835,15 @@ impl CanvasTool for NotePass<'_> {
     fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some((index, offset)) = self.state.moving.take() else { return };
+        let Some((index, offset, selected)) = self.state.moving.take() else { return };
         let Some(at) = doc_at(cx, pointer.pos) else { return };
         let to = [(at[0] - offset[0]).round(), (at[1] - offset[1]).round()];
         // A press and release on one spot moves nothing.
         let from = self.scope.with_app(|app| app.session.active().and_then(|d| d.doc.notes.get(index)).map(|n| n.position));
         if from.is_some_and(|from| dist(from, to) >= 1.0) {
             self.state.events.push(NoteEvent::Move { index, to });
+        } else if selected && from.is_some() {
+            self.state.events.push(NoteEvent::Deselect { index });
         }
     }
 
@@ -1086,6 +1097,10 @@ impl Component for NoteCards {
 #[cfg(test)]
 #[path = "note_icon_cursor_tests.rs"]
 mod note_icon_cursor_tests;
+
+#[cfg(test)]
+#[path = "../note_click_deselect_tests.rs"]
+mod note_click_deselect_tests;
 #[cfg(test)]
 #[path = "scale_ruler_while_open_tests.rs"]
 mod scale_ruler_while_open_tests;
