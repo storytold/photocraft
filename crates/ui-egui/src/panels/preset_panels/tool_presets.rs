@@ -189,6 +189,7 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         .and_then(|value| value.as_bool())
         .filter(|_| keys.is_none_or(|keys| keys.contains(&"transform")));
     let sets_type_size = stored.get("type_size").is_some() && keys.is_none_or(|keys| keys.contains(&"type_size"));
+    let sets_mask_mode = tool == Some(Tool::AdjustmentBrush) && stored.get("adjustment_brush_subtract").is_some();
     let auto_erase_before = app.ui.tool_options.pencil_auto_erase;
     // A pen preset saved before Path mode had its own operation holds `pen_path_op` only: it used to
     // set the Path-mode operation too, so clear the current Path-mode pick and let it fall back to the
@@ -224,6 +225,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     }
     if let Ok(opts) = serde_json::from_value(cur) {
         *app.ui.tool_options = opts;
+        if sets_mask_mode {
+            crate::adjustment_brush::apply_stored_mode(app);
+        }
         // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
         if app.ui.tool_options.pencil_auto_erase != auto_erase_before {
             app.last_pencil_auto_erase = None;
@@ -254,6 +258,10 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
         .filter(|k| !NOT_IN_PRESETS.contains(k))
         .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
         .collect();
+    // On an existing adjustment layer's mask the colours hold the Adjustment Brush's mode (#31172).
+    if tool == Tool::AdjustmentBrush {
+        own.insert("adjustment_brush_subtract".into(), json!(crate::adjustment_brush::subtracts(app)));
+    }
     if tool == Tool::Type
         && let Some(size) = crate::type_tool::new_type_size(app)
     {

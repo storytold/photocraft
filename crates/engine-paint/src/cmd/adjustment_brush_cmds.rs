@@ -226,6 +226,10 @@ fn mask_color_param(p: &Value) -> Result<Option<[f32; 4]>> {
     if p.get("subtract").is_some_and(|v| !v.is_null()) {
         return Err(bad("`color` and `subtract` can't be used together"));
     }
+    // An object is painted full white or black, so a named colour would be dropped.
+    if ["point", "rect"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        return Err(bad("`color` can't be used with `point` or `rect`"));
+    }
     let rgb = match v {
         Value::String(hex) => crate::commands::parse_hex(hex).map(|[r, g, b, _]| [r, g, b]),
         Value::Array(a) => {
@@ -235,6 +239,11 @@ fn mask_color_param(p: &Value) -> Result<Option<[f32; 4]>> {
     };
     let [r, g, b] = rgb.ok_or_else(|| bad("`color` must be \"#rrggbb\" or [r, g, b]"))?;
     Ok(Some([r, g, b, 1.0]))
+}
+
+/// The `check_params` hook: an unusable `"color"` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == CMD { mask_color_param(p).map(|_| ()) } else { Ok(()) }
 }
 
 /// The document point of `"point"`, the "Choose an object" click (#17619): `[x, y]` in document
@@ -409,8 +418,6 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // behaviour without the UI.
     match (point_param(p)?, rect_param(p)?) {
         (Some(_), Some(_)) => return Err(bad("`point` and `rect` can't be used together")),
-        // An object is painted full white or black, so a named colour would be dropped.
-        (Some(_), None) | (None, Some(_)) if mask_color.is_some() => return Err(bad("`color` can't be used with `point` or `rect`")),
         (Some((x, y)), None) => return run_on_object(s, kind, subtract, Pick::Point(x, y)),
         (None, Some(r)) => return run_on_object(s, kind, subtract, Pick::Rect(r)),
         (None, None) => {}

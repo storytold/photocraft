@@ -357,3 +357,37 @@ fn a_click_on_either_mask_mode_replaces_a_grey_foreground() {
         assert!((painted - value).abs() < 0.02, "{label}: {painted}");
     }
 }
+
+/// On a mask the colours hold the mode, so Reset Tool and tool presets go by them; with a pixel layer active the tool
+/// reports Add before any options bar has followed the selection.
+#[test]
+fn reset_tool_and_tool_presets_go_by_the_mode_the_stroke_takes() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let pixels = active(&app).id.0;
+    stroke(&mut app, 100.0);
+    let adjustment = active(&app).id.0;
+
+    // Black by X, not the button: the preset still saves Subtract.
+    app.run("tools.swapColors", json!({})).unwrap();
+    let params = crate::panels::preset_panels::tool_presets::new_params(&app, Tool::AdjustmentBrush);
+    let name = app.run("tool.presets.new", params).unwrap()["name"].as_str().unwrap().to_string();
+
+    for reset in [crate::tool_reset::RESET, crate::tool_reset::RESET_ALL] {
+        app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, reset, json!({"confirmed": true})).unwrap();
+        assert!(!crate::adjustment_brush::subtracts(&app), "{reset}");
+        assert_eq!(app.session.tools.foreground, [1.0, 1.0, 1.0, 1.0], "{reset}");
+    }
+
+    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, &name));
+    assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "the preset subtracts");
+    stroke(&mut app, 100.0);
+    assert!(mask_at(&app, 100, 100) < 0.02);
+
+    crate::adjustment_brush::set_subtract(&mut app, true);
+    app.run("layer.select", json!({"layer": pixels})).unwrap();
+    assert!(!crate::adjustment_brush::subtracts(&app), "the next stroke makes a layer, so it adds");
+    app.run("layer.select", json!({"layer": adjustment})).unwrap();
+    assert!(crate::adjustment_brush::subtracts(&app));
+}

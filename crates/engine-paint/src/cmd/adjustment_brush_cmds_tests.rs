@@ -363,6 +363,9 @@ fn a_named_colour_paints_only_an_existing_layers_mask() {
     };
     let both = grey_with("subtract", json!(true));
     let (point, rect) = (grey_with("point", json!([600, 450])), grey_with("rect", json!([500, 350, 200, 200])));
+    // A refused call leaves a moved floating selection floating: its drop would add a history state.
+    s.execute("select.rect", json!({"x": 500, "y": 350, "width": 200, "height": 200})).unwrap();
+    s.execute("select.float", json!({"target": "mask", "dx": 5})).unwrap();
     for refused in [both, point, rect, dab(json!("grey")), dab(json!(7)), dab(json!([0.5, 0.5]))] {
         let before = past(&s);
         assert!(s.execute(CMD, refused.clone()).is_err(), "{refused}");
