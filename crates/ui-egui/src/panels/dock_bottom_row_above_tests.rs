@@ -83,15 +83,14 @@ fn a_panel_dropped_between_the_documents_and_the_bottom_dock_adds_a_row_above() 
 #[test]
 fn the_bottom_docks_tab_strip_still_takes_a_tab_and_the_bottom_edge_a_row_below() {
     let mut h = harness();
+    let paths = group(&h, "paths");
+    drop_channels(&mut h, Pos2::new(paths.center().x, paths.bottom() - 3.0));
+    assert_eq!(probe::group_of(h.state(), "channels"), ["channels"]);
+    assert!(group(&h, "channels").top() >= group(&h, "paths").bottom() - SLACK, "below Paths");
+
     let strip = tab(&h, "Paths");
     // Near the strip's top, next to the boundary.
     let to = Pos2::new(strip.right() + 60.0, group(&h, "paths").top() + 3.0);
     drop_channels(&mut h, to);
     assert_eq!(probe::group_of(h.state(), "channels"), ["paths", "channels"], "a tab of the row, in front of it at the end");
-
-    let mut h = harness();
-    let paths = group(&h, "paths");
-    drop_channels(&mut h, Pos2::new(paths.center().x, paths.bottom() - 3.0));
-    assert_eq!(probe::group_of(h.state(), "channels"), ["channels"]);
-    assert!(group(&h, "channels").top() >= group(&h, "paths").bottom() - SLACK, "below Paths");
 }
