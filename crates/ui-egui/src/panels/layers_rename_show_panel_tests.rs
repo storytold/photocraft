@@ -34,9 +34,14 @@ fn rename(h: &mut H) {
     invoke(h, "ui.menu.invoke", json!({"id": "layer.renameLayer"}));
 }
 
-/// The name field is open on the active layer.
+/// The name field that holds `name`.
+fn field_holding<'a>(h: &'a H, name: &'a str) -> Option<egui_kittest::Node<'a>> {
+    h.query_all_by_role(Role::TextInput).find(|node| node.accesskit_node().value().as_deref() == Some(name))
+}
+
+/// The name field is open on the active layer, its name not yet typed over.
 fn field_open(h: &H) -> bool {
-    h.query_all_by_role(Role::TextInput).any(|node| node.accesskit_node().value().as_deref() == Some(NAME))
+    field_holding(h, NAME).is_some()
 }
 
 /// The Layers panel's body is drawn.
@@ -66,7 +71,7 @@ fn type_the_name(h: &mut H) {
     press(h, Modifiers::NONE, Key::Enter);
     let st = h.state().session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "New name");
-    assert!(!field_open(h) && layers_drawn(h), "Enter closes the field and leaves the panel");
+    assert!(field_holding(h, "New name").is_none() && layers_drawn(h), "Enter closes the field and leaves the panel");
     assert!(h.state().layers_rename.is_none(), "no request is left");
 }
 
@@ -145,7 +150,7 @@ fn hidden_panels_show_the_layers_group_alone(hide: Modifiers, tools: bool) {
 
 /// The name field of the layer after [`NAME`]'s.
 fn next_field(h: &H) -> Option<egui_kittest::Node<'_>> {
-    h.query_all_by_role(Role::TextInput).find(|node| node.accesskit_node().value().as_deref() == Some("Next name"))
+    field_holding(h, "Next name")
 }
 
 /// Tab in the name field goes on to the next layer's name: a click in that field only moves its caret, and the Enter
@@ -179,6 +184,45 @@ fn a_click_in_the_next_layers_field_after_tab_keeps_the_rename() {
     assert!(layers_drawn(&h) && !tab_drawn(&h, "Properties"), "the group stays");
     press(&mut h, Modifiers::NONE, Key::Tab);
     assert!(layers_drawn(&h) && tab_drawn(&h, "Properties") && tools_drawn(&h), "Tab brings the other panels back");
+}
+
+/// A name field scrolled mostly out of the list still takes a click in what shows of it: the rename goes on, and the
+/// next Tab after Enter brings the other panels back.
+#[test]
+fn a_click_in_a_mostly_scrolled_out_name_field_keeps_the_rename() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    // More rows than the list holds, the renamed one at its top.
+    for _ in 0..40 {
+        s.execute("layer.new.layer", json!({})).unwrap();
+    }
+    s.execute("layer.new.layer", json!({"name": NAME})).unwrap();
+    let mut h = harness(s);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    rename(&mut h);
+    let shown = |h: &H| field_holding(h, NAME).map(|field| field.rect());
+    let whole = shown(&h).unwrap();
+    h.event(egui::Event::PointerMoved(whole.center()));
+    h.event(egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Wheel,
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -whole.height() * 0.6),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(30);
+    let part = shown(&h).unwrap();
+    assert!(part.height() < whole.height() / 2.0, "most of the field is scrolled out");
+    let at = egui::pos2(part.center().x, part.bottom() - 2.0);
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(6);
+    assert!(field_open(&h), "the click keeps the field open");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(tab_drawn(&h, "Properties"), "Tab brings the other panels back");
 }
 
 #[test]

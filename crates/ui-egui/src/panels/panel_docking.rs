@@ -460,7 +460,8 @@ pub(crate) fn release_renamed_rows(app: &mut PhotocraftApp, ctx: &egui::Context,
         let at = ctx.input(|i| i.pointer.press_origin());
         let field = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused()).and_then(|id| ctx.read_response(id));
         let rows = ctx.read_response(rows);
-        let in_name = at.zip(field).zip(rows).is_some_and(|((at, field), rows)| field.rect.contains(at) && rows.rect.contains(field.rect.center()));
+        // Where the press lands, not the field's middle: a field scrolled mostly out of the list takes clicks in what shows.
+        let in_name = at.zip(field).zip(rows).is_some_and(|((at, field), rows)| field.rect.contains(at) && rows.interact_rect.contains(at));
         over.renaming = in_name;
     } else if over.renaming && focused && !ctx.text_edit_focused() {
         over.renaming = false;
