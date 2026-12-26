@@ -26,6 +26,7 @@ fn bar(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.ui.tool = tool;
+    app.sync_views(); // the Pen tools' own stroke comes with the tool
     let ctx = app.ctx().clone();
     let mut h = Harness::builder().with_size(vec2(1800.0, 700.0)).with_step_dt(0.25).with_context(ctx).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {
@@ -393,11 +394,11 @@ fn align_edges_is_on_in_shape_mode_and_greyed_in_path_mode() {
 // ---------------------------------------------------------------------------------------------
 // Done when 4: the stroke stays as it is today (not measured until the default is settled)
 
-/// The stroke width field still starts at 0 px and its edit still reaches the tool options; the
-/// Stroke style button is still there. The reference's 1 px default is not taken.
+/// The Pen's stroke width field still starts at 0 px and its edit still reaches the tool options; the
+/// Stroke style button is still there. The shape tools' 1 px default (#31020) is not taken.
 #[test]
 fn the_stroke_width_and_type_stay_as_they_are_today() {
-    assert_eq!(crate::state::ToolOptions::default().stroke_width, 0.0, "today's default");
+    assert_eq!(bar(Tool::Rectangle).state().ui.tool_options.stroke_width, 1.0, "the shape tools' own default");
     let mut h = shape_bar();
     assert_eq!(h.state().ui.tool_options.stroke_width, 0.0, "the bar opens without changing the width");
     assert_eq!(field_text(&h, "Stroke width"), "0", "the width field reads 0 px");
