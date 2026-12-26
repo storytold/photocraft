@@ -615,7 +615,7 @@ static RELEASER: std::sync::Mutex<Option<std::sync::mpsc::Sender<Closed>>> = std
 
 /// A type layer loaded from a native file saved before paragraphs stored their composer takes it
 /// from its kept PSD data (see [`photocraft_doc::TextLayer::composer_unstored`]).
-fn resolve_unstored_composers(layers: &mut [photocraft_doc::Layer]) {
+pub(crate) fn resolve_unstored_composers(layers: &mut [photocraft_doc::Layer]) {
     for layer in layers {
         if let photocraft_doc::LayerContent::Text(t) = &mut layer.content {
             photocraft_text::psd::resolve_unstored_composers(t);

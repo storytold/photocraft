@@ -835,7 +835,7 @@ impl Para<'_> {
         }
         let over = LineSpan::new(slots, kern_px, hangs).width - self.justify_avail(f);
         let (Some(first), Some(last)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return };
-        let spaces: Vec<usize> = (first..last).filter(|&j| slots.get(j).is_some_and(|s| s.space)).collect();
+        let spaces: Vec<usize> = (first..last).filter(|&j| slots.get(j).is_some_and(|s| s.space && s.start >= self.lead())).collect();
         let room = spaces.iter().filter_map(|&j| slots.get(j)).map(|s| s.advance).sum::<f32>() * self.space_shrink() as f32;
         let change = over.min(room);
         if spaces.is_empty() || !change.is_finite() || change <= 0.01 {
@@ -954,6 +954,7 @@ impl Para<'_> {
         if env.wraps && justified {
             self.fill_justified_line(line, f, &slots, &mut kern_px, &hangs);
         }
+        self.tighten_over_full_line(f, &slots, &mut kern_px, &hangs);
         let span = LineSpan::new(&slots, &kern_px, &hangs);
         // Text on a path keeps parley's measure of its trailing whitespace, and without an end to
         // the path it is aligned without the growth.

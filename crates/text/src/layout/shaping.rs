@@ -822,7 +822,14 @@ impl<'a> Para<'a> {
             let max = self.avail.map(|a| a / self.break_scale);
             match max.filter(|_| !tight.is_empty()) {
                 Some(max) => break_tight(layout, max, tight),
-                None => layout.break_all_lines(max),
+                None => match max {
+                    // Paragraph text set to the every-line composer weighs all its line breaks
+                    // together (#13403).
+                    Some(max) if self.composes_every_line() => {
+                        break_every_line(layout, &self.ptext, max, self.first_indent / self.break_scale, self.space_shrink());
+                    }
+                    max => layout.break_all_lines(max),
+                },
             }
             return (Vec::new(), false);
         };
