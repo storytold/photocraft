@@ -1343,9 +1343,14 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.run(id, target)
         })()),
         // During a text edit, the paragraphs of the selection or of a bare caret, which `formatting_params` leaves out (#31471).
-        "type.resetParagraph" if ["layer", "layers", "range"].iter().all(|key| params.get(key).is_none()) => {
-            let edit = app.ui.text_edit.as_ref()?;
-            let target = json!({"layer": edit.layer, "coalesce": edit.session, "range": [edit.caret.min(edit.anchor), edit.caret.max(edit.anchor)]});
+        "type.resetParagraph"
+            if (params.is_null() || params.is_object()) && ["layer", "layers", "range"].iter().all(|key| params.get(key).is_none_or(Value::is_null)) =>
+        {
+            let edit = crate::type_tool::active_edit(app)?;
+            let mut target = json!({"layer": edit.layer, "coalesce": edit.session, "range": [edit.caret.min(edit.anchor), edit.caret.max(edit.anchor)]});
+            for (key, value) in params.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()) {
+                target[key] = value.clone();
+            }
             Some(app.run(id, target))
         }
         "type.editText" => Some((|| {

@@ -15,6 +15,11 @@ fn styled(s: &mut Session) -> LayerId {
                "spaceBefore": 8, "spaceAfter": 9, "autoLeading": 150, "direction": "rtl", "hyphenate": true, "list": "bullet"}),
     )
     .unwrap();
+    with_text_targets(s, &json!({"layer": id.0}), "Apply Style", |t, (a, b)| {
+        style_paragraphs(t, a, b, &|st| st.style_sheet = Some(3));
+        Ok(())
+    })
+    .unwrap();
     id
 }
 
@@ -40,8 +45,8 @@ fn resets_the_carets_paragraph_or_every_paragraph_of_the_selected_layers_in_one_
     let (a, b) = (styled(&mut s), styled(&mut s));
     let (chars, before) = styles(&s, a);
     assert!(before.iter().all(|p| p.align == TextAlign::Center && p.list.is_some() && p.direction == TextDirection::Rtl && p.hyphenate), "{before:?}");
-    // The auto leading percentage was not measured, so it stays.
-    let reset = ParagraphStyle { auto_leading: before[0].auto_leading, ..Default::default() };
+    // The auto leading percentage and the applied paragraph style were not measured, so they stay.
+    let reset = ParagraphStyle { auto_leading: 1.5, style_sheet: Some(3), ..Default::default() };
 
     // A caret in the second paragraph.
     s.execute(CMD, json!({"layer": a.0, "range": [5, 5]})).unwrap();

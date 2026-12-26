@@ -198,6 +198,10 @@ fn a_bare_caret_changes_only_its_own_paragraph() {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "type.resetParagraph", json!({})).unwrap();
     assert_eq!(lists(h.state(), id), "b-b");
+    // And to a selection's: from the first into the second.
+    h.state_mut().ui.text_edit.as_mut().unwrap().anchor = 1;
+    crate::menus::invoke(h.state_mut(), &ctx, "type.resetParagraph", json!({})).unwrap();
+    assert_eq!(lists(h.state(), id), "--b");
 }
 
 #[test]
