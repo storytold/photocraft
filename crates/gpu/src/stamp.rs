@@ -56,6 +56,8 @@ pub struct GpuDab {
     pub cx: f32,
     pub cy: f32,
     pub ro: f32,
+    /// Minor radius for the hard ellipse edge, or zero for the Gaussian profile.
+    pub hard_ellipse_radius: f32,
     pub core: f32,
     pub shoulder: f32,
     pub reach2: f32,
@@ -99,7 +101,7 @@ impl GpuDab {
             self.proj[2],
             if self.small { 1.0 } else { 0.0 },
             self.ceil,
-            0.0,
+            self.hard_ellipse_radius,
             0.0,
             0.0,
         ]

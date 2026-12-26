@@ -260,21 +260,29 @@ fn coverage_read_back_during_the_stroke_commits_what_paint_stroke_writes() {
 /// the tiles arrive in.
 #[test]
 fn a_feed_older_than_a_touch_does_not_count() {
+    // Corner rounding holds a segment until it has the next point. Feed enough of a straight
+    // stroke for both updates to generate settled dabs on the same tile.
+    let pts = [[16.0, 32.0, 1.0], [22.0, 32.0, 1.0], [28.0, 32.0, 1.0], [34.0, 32.0, 1.0], [40.0, 32.0, 1.0]];
     let mut p = small_brush();
-    p["points"] = json!([PTS[0]]);
+    p["points"] = json!([pts[0]]);
     let s = scene(8, &|_| ());
     let (mut gpu, _) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
     let mut cpu = LiveStroke::begin_overlay(&s, "paint.stroke", &p).unwrap();
+    let first = points(&pts[1..3]);
+    gpu.push_dabs(&first).unwrap();
+    cpu.push(&first).unwrap();
     let (keys, early) = gpu.unfed_keys();
     feed(&mut gpu, &cpu, &keys, early);
-    assert_eq!(gpu.unfed_keys().0.len(), 0, "every tile is current when nothing touched it since");
-    gpu.push_dabs(&points(&PTS[1..2])).unwrap();
-    cpu.push(&points(&PTS[1..2])).unwrap();
+    assert!(gpu.unfed_keys().0.is_empty(), "every tile is current when nothing touched it since");
+
+    let next = points(&pts[3..]);
+    gpu.push_dabs(&next).unwrap();
     let (now, late) = gpu.unfed_keys();
-    assert!(!now.is_empty(), "the dab touched a tile");
-    // The older read-back arrives again: it is not newer than what the tile holds and not current.
-    feed(&mut gpu, &cpu, &now, early);
+    let retouched = *now.iter().find(|key| keys.contains(key)).expect("the new dabs touched a tile that was already fed");
+    feed(&mut gpu, &cpu, &[retouched], early);
     assert_eq!(gpu.unfed_keys().0, now, "a read-back as of before the touch leaves the tile unfed");
+
+    cpu.push(&next).unwrap();
     feed(&mut gpu, &cpu, &now, late);
     assert!(gpu.unfed_keys().0.is_empty(), "a read-back as of after it makes it current");
 }

@@ -22,7 +22,7 @@ struct Dab {
     @location(3) c: vec4<f32>,
     // projection ax, ay, k; small tip (0 or 1).
     @location(4) d: vec4<f32>,
-    // opacity ceiling.
+    // opacity ceiling, hard ellipse minor radius (0 for Gaussian), unused, unused.
     @location(5) e: vec4<f32>,
 }
 
@@ -77,33 +77,52 @@ fn to_tip(dx: f32, dy: f32, c: vec4<f32>, d: vec4<f32>) -> vec2<f32> {
     return vec2<f32>((ux * c.x + uy * c.y) * c.z, (-ux * c.y + uy * c.x) * c.w);
 }
 
-fn tip_dist2(dx: f32, dy: f32, ro: f32, c: vec4<f32>, d: vec4<f32>) -> f32 {
-    let t = to_tip(dx, dy, c, d);
+fn tip_dist2(t: vec2<f32>, ro: f32) -> f32 {
     let u = t.x * ro;
     return u * u + t.y * t.y;
+}
+
+// First-order signed distance to a hard ellipse in document pixels, as in the CPU rasterizer.
+fn hard_ellipse_coverage(t: vec2<f32>, ro: f32, radius: f32, dist: f32) -> f32 {
+    if (dist < radius - 1.0) {
+        return 1.0;
+    }
+    if (dist > radius + 1.0) {
+        return 0.0;
+    }
+    let gradient = length(vec2<f32>(t.x * ro * ro, t.y));
+    if (gradient > 0.0) {
+        return clamp(0.5 + (radius - dist) * dist / gradient, 0.0, 1.0);
+    }
+    return 1.0;
 }
 
 @fragment
 fn fs_stamp(v: VOut) -> @location(0) vec4<f32> {
     let dx = v.pos.x + cell.origin.x - v.a.x;
     let dy = v.pos.y + cell.origin.y - v.a.y;
+    let t = to_tip(dx, dy, v.c, v.d);
+    let d2 = tip_dist2(t, v.a.z);
     var value = 0.0;
     if (v.d.w > 0.5) {
         // A tip a few pixels across: the covered area, a 4x4 grid of samples inside the pixel.
-        if (tip_dist2(dx, dy, v.a.z, v.c, v.d) < v.b.w) {
+        if (d2 < v.b.w) {
             var sum = 0.0;
             for (var j = 0; j < 4; j = j + 1) {
                 for (var i = 0; i < 4; i = i + 1) {
-                    let sd = sqrt(tip_dist2(dx + (f32(i) - 1.5) * 0.25, dy + (f32(j) - 1.5) * 0.25, v.a.z, v.c, v.d));
+                    let sample_at = to_tip(dx + (f32(i) - 1.5) * 0.25, dy + (f32(j) - 1.5) * 0.25, v.c, v.d);
+                    let sd = sqrt(tip_dist2(sample_at, v.a.z));
                     sum = sum + falloff(sd, v.b.x, v.b.y);
                 }
             }
             value = sum / 16.0;
         }
-    } else {
-        let d2 = tip_dist2(dx, dy, v.a.z, v.c, v.d);
-        if (d2 < v.b.z) {
-            value = falloff(sqrt(d2), v.b.x, v.b.y);
+    } else if (d2 < v.b.z) {
+        let dist = sqrt(d2);
+        if (v.e.y > 0.0) {
+            value = hard_ellipse_coverage(t, v.a.z, v.e.y, dist);
+        } else {
+            value = falloff(dist, v.b.x, v.b.y);
         }
     }
     return vec4<f32>(v.e.x, 0.0, 0.0, value * v.a.w);

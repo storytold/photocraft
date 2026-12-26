@@ -43,6 +43,7 @@ pub(super) fn gpu_dab(g: &TipGeometry) -> GpuDab {
         cx: g.cx,
         cy: g.cy,
         ro: g.ro,
+        hard_ellipse_radius: g.hard_ellipse_radius,
         core: g.core,
         shoulder: g.shoulder,
         reach2: g.reach2,

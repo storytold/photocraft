@@ -70,9 +70,13 @@ fn path() -> Vec<[f64; 2]> {
 
 /// Press at the path's start and move along it.
 fn drag(app: &mut PhotocraftApp, pts: &[[f64; 2]]) {
-    tool_event(app, ToolEvent::Down { x: pts[0][0], y: pts[0][1], pressure: 1.0 }, M);
+    drag_with_pressure(app, pts, 1.0);
+}
+
+fn drag_with_pressure(app: &mut PhotocraftApp, pts: &[[f64; 2]], pressure: f32) {
+    tool_event(app, ToolEvent::Down { x: pts[0][0], y: pts[0][1], pressure }, M);
     for p in &pts[1..] {
-        tool_event(app, ToolEvent::Move { x: p[0], y: p[1], pressure: 1.0 }, M);
+        tool_event(app, ToolEvent::Move { x: p[0], y: p[1], pressure }, M);
     }
 }
 
@@ -177,13 +181,13 @@ fn a_stroke_the_gpu_cannot_draw_takes_the_cpu_overlay_path_and_commits_as_before
 }
 
 #[test]
-fn cancelling_a_gpu_stroke_clears_its_mask_and_commits_nothing() {
+fn escape_discards_a_gpu_pen_stroke_and_clears_its_mask() {
     let _guard = photocraft_testkit::gpu_lock();
     let Some(rs) = dabs_render_state() else { return };
     let mut app = app_on_gpu(rs, 0.0);
     let steps = app.session.active().unwrap().history.past_len();
     let pts = path();
-    drag(&mut app, &pts[..12]);
+    drag_with_pressure(&mut app, &pts[..12], 0.8);
     let layer = mask_layer(&app);
     assert!(has_mask(&app, layer));
     testing::key(&mut app, egui::Key::Escape, M);
@@ -193,6 +197,27 @@ fn cancelling_a_gpu_stroke_clears_its_mask_and_commits_nothing() {
     assert_eq!(app.session.active().unwrap().history.past_len(), steps);
     assert!(!app.session.journal.iter().any(|(id, _)| id == "paint.stroke"), "nothing was committed");
     assert!(app.pending_stroke.is_none() && app.perf.gpu_dab_strokes == 0);
+}
+
+#[test]
+fn escape_commits_a_gpu_mouse_stroke_and_clears_its_mask() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some(rs) = dabs_render_state() else { return };
+    let mut app = app_on_gpu(rs, 0.0);
+    let steps = app.session.active().unwrap().history.past_len();
+    let pts = path();
+    drag(&mut app, &pts[..12]);
+    let layer = mask_layer(&app);
+    assert!(has_mask(&app, layer));
+
+    testing::key(&mut app, egui::Key::Escape, M);
+    assert!(!testing::in_gesture(&app) && app.live_stroke.is_none() && app.pending_stroke.is_none());
+    assert!(!has_mask(&app, layer), "the mask is gone after Escape commits");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    assert_eq!(app.perf.gpu_dab_strokes, 1);
+    release(&mut app, pts[11]);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "release adds no second stroke");
+    assert_commit_matches_paint_stroke(&mut app, "mouse Escape");
 }
 
 #[test]

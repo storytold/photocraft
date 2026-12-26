@@ -297,6 +297,7 @@ fn tip_geometry_gives_the_rasterisers_values() {
         (120.0, 0.3, 0.5, -2.0, (true, true), (0.6, 0.5)),
         (300.0, 0.0, 1.0, 0.0, (false, false), (1.0, 0.0)),
         (300.0, 1.0, 1.0, 0.4, (false, false), (1.0, 0.0)),
+        (300.0, 1.0, 0.7, 0.35, (false, false), (1.0, 0.0)),
     ];
     for (size, hardness, roundness, angle, (flip_x, flip_y), (proj_scale, proj_angle)) in cases {
         let brush = BrushSettings { size, hardness, ..BrushSettings::default() };

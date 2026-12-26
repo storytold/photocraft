@@ -381,6 +381,8 @@ pub struct TipGeometry {
     /// tip profile is built for.
     pub ro: f32,
     pub rm: f32,
+    /// Minor radius for the hard ellipse edge, or zero for the Gaussian profile.
+    pub hard_ellipse_radius: f32,
     /// The tip profile: full inside `core`, then a falling edge of width `shoulder`.
     pub core: f32,
     pub shoulder: f32,
@@ -436,8 +438,15 @@ impl TipGeometry {
             }
             sum / (SUBPIXEL.len() * SUBPIXEL.len()) as f32
         } else {
-            let d2 = dist2(dx, dy);
-            if d2 >= self.reach2 { 0.0 } else { self.falloff(d2.sqrt()) }
+            let (u, v) = self.to_tip(dx, dy);
+            let d2 = (u * self.ro).powi(2) + v * v;
+            if d2 >= self.reach2 {
+                0.0
+            } else if self.hard_ellipse_radius > 0.0 {
+                hard_ellipse_coverage(u, v, (self.ro, 1.0), self.hard_ellipse_radius, d2.sqrt())
+            } else {
+                self.falloff(d2.sqrt())
+            }
         }
     }
 }
@@ -731,9 +740,9 @@ impl BrushContext {
     /// plain computed tip (see [`gpu_stampable`](Self::gpu_stampable)): the pixel at (x, y) takes
     /// `value × flow`, where `value` is
     ///
-    /// - with `small` clear: [`TipGeometry::falloff`] at `sqrt((u·ro)² + v²)` where `(u, v)` is
-    ///   [`TipGeometry::to_tip`] of `(x + 0.5 − cx, y + 0.5 − cy)`, and 0 once that squared
-    ///   distance reaches `reach2`;
+    /// - with `small` clear: the Gaussian falloff or hard ellipse edge at `sqrt((u·ro)² + v²)`,
+    ///   where `(u, v)` is [`TipGeometry::to_tip`] of `(x + 0.5 − cx, y + 0.5 − cy)`, and 0 once
+    ///   that squared distance reaches `reach2`;
     /// - with `small` set (a tip a few pixels across): the mean of that falloff over a 4×4 grid of
     ///   offsets of ±0.125 and ±0.375 pixel around the pixel centre, and 0 when the squared
     ///   distance at the centre reaches `small_reach2`.
@@ -763,12 +772,16 @@ impl BrushContext {
         } else {
             [0.0; 3]
         };
+        let small = rm < SMALL_TIP_RADIUS;
+        // The large unprojected hard ellipse uses the CPU rasterizer's geometric edge.
+        let hard_ellipse = b.hardness >= 1.0 && ro != 1.0 && !small && d.proj_scale >= 0.999;
         Some(TipGeometry {
             rect: self.dab_rect(d, false),
             cx: d.center.x as f32,
             cy: d.center.y as f32,
             ro,
             rm,
+            hard_ellipse_radius: if hard_ellipse { rm } else { 0.0 },
             core: profile.core,
             shoulder: profile.shoulder,
             reach2: (reach + 0.5) * (reach + 0.5),
@@ -778,7 +791,7 @@ impl BrushContext {
             fx: if d.flip_x { -1.0 } else { 1.0 },
             fy: if d.flip_y { -1.0 } else { 1.0 },
             proj,
-            small: rm < SMALL_TIP_RADIUS,
+            small,
             flow: d.alpha,
             ceil: d.opacity,
         })
