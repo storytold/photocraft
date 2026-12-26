@@ -1046,6 +1046,14 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
 fn merge_visible(s: &mut Session) -> Result<Value> {
     s.edit("Merge Visible", |doc, active| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
+        // With hidden siblings and a single visible non-group layer, record the step
+        // without flattening the remaining layer or replacing its identity (#30583).
+        if let [only] = visible.as_slice()
+            && doc.layers.len() > 1
+            && !doc.layers[*only].is_group()
+        {
+            return Ok(());
+        }
         if visible.len() < 2 && !visible.iter().any(|i| doc.layers[*i].is_group()) {
             return Err(EngineError::Other("there are not enough visible layers to merge".into()));
         }
@@ -1705,7 +1713,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     return crate::channel_clip::cut_target(s, p);
                 }
                 // Refuse a locked layer before copying, so a refused Cut leaves the clipboard alone.
-                let colors = crate::color_channels::target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some());
+                let colors = crate::color_channels::clip_colors(s, p)?;
                 // Composite Cut retains Copy's active-layer semantics. A native colour target uses
                 // the same resolved destination for both the copied planes and the cleared samples.
                 let id = if colors.is_some() { crate::commands::layer_param(s, p)? } else { active_id(s)? };
@@ -1887,6 +1895,10 @@ mod transform_again_background_among_tests;
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "merge_visible_single_tests.rs"]
+mod merge_visible_single_tests;
 
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
