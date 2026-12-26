@@ -163,12 +163,13 @@ pub const NAV_COMMANDS: [&str; 6] = ["view.zoomIn", "view.zoomOut", "view.fitOnS
 
 /// The key press a clipboard event stands for outside text fields, with `mods` held: Copy, Cut
 /// and Paste are ⌘C, ⌘X and ⌘V (with ⇧/⌥ as held). On Windows egui-winit also sends Cut for
-/// Shift+Delete, which is Edit › Fill here (#530): a Cut with ⇧ and without Ctrl is that key.
+/// Shift+Delete, with or without Ctrl, which are fill shortcuts here (#530, #32807), and none for
+/// Ctrl+Shift+X: a Cut with ⇧ is the Delete key.
 fn clipboard_press(e: &egui::Event, mods: Modifiers, is_windows: bool) -> Option<(Key, Modifiers)> {
     let held = if mods.command { mods } else { Modifiers::COMMAND };
     match e {
         egui::Event::Copy => Some((Key::C, held)),
-        egui::Event::Cut if is_windows && mods.shift && !mods.command => Some((Key::Delete, mods)),
+        egui::Event::Cut if is_windows && mods.shift => Some((Key::Delete, mods)),
         egui::Event::Cut => Some((Key::X, held)),
         egui::Event::Paste(_) => Some((Key::V, held)),
         // egui 0.37 emits this when the clipboard holds an image and no text. Treat it as the
