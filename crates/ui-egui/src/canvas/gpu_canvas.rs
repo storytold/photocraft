@@ -123,7 +123,8 @@ pub struct ViewParams {
     /// Distinguishes views painted in the same frame (main canvas, extra windows).
     pub view_key: u64,
     /// Display transform: 0 none, 1 the document's display LUT (document → monitor profile,
-    /// Proof Colors), 2 LUT plus the gamut warning, 3 matrix/shaper (see [`GpuCanvas::set_display_lut`]).
+    /// Proof Colors), 2 LUT plus the gamut warning, 3 matrix/shaper, 4 as 2 with the warning colour mixed in linear
+    /// light, for an sRGB monitor (see [`GpuCanvas::set_display_lut`]).
     pub display: u8,
     /// The display the view is on (its LUT is per document and display, #569; 0 = unknown).
     pub output: u32,
