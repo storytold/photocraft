@@ -148,4 +148,17 @@ fn an_earlier_converted_background_keeps_the_start_point_after_a_later_conversio
     assert_eq!(app.session.active().unwrap().doc.background().unwrap().id, first);
     app.run("layer.new.layerFromBackground", json!({})).unwrap();
     assert!(preview(&app).is_some(), "a layer converted twice keeps the start point");
+
+    // The id the converted layer had as the Background is free now. A layer added after the stroke takes it as its
+    // Background, and what was recorded under that id for the old layer does not follow it.
+    let converted = app.session.active().unwrap().active_layer.unwrap();
+    assert!(app.session.active().unwrap().doc.layer(first).is_none(), "the id of the old Background is free");
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.background().unwrap().id, first, "the new Background reuses the id");
+    assert!(preview(&app).is_none(), "a Background added after the stroke starts afresh, whatever the id held before");
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    assert!(preview(&app).is_none(), "and so does the layer it becomes");
+    app.run("layer.select", json!({"layer": converted.0})).unwrap();
+    assert!(preview(&app).is_some(), "the layer converted earlier still keeps the start point");
 }

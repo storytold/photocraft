@@ -188,6 +188,13 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     crate::extra_cmds::retarget_show_only_in_step(s, solo_before, id, new_id);
+    // A reused id names a different layer now: what Layer from Background recorded under it belonged to the
+    // layer that left it, so the Brush must not judge the new Background by it (#32202).
+    if new_id != id
+        && let Some(st) = s.active_mut()
+    {
+        st.ids_as_background.remove(&new_id);
+    }
     // The Background is the one targeted layer now.
     s.select_layer(new_id)?;
     Ok(json!({"layer": new_id.0}))

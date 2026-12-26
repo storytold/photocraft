@@ -207,7 +207,8 @@ impl DocState {
     /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
     /// id (#12621), whether or not another layer holds the old id now. It is kept for every such conversion,
     /// so a layer converted earlier keeps it after a later Background from Layer and Layer from Background.
-    /// A layer converted again under the id an earlier conversion gave it goes back to the first one.
+    /// A layer converted again under the id an earlier conversion gave it goes back to the first one. A Background
+    /// from Layer that takes a free id for another layer drops what was recorded under that id.
     pub fn id_as_background(&self, id: LayerId) -> Option<LayerId> {
         self.ids_as_background.get(&id).copied()
     }
