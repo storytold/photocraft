@@ -15,6 +15,7 @@ use craft::ui::contract::{Bind, CommandSet, Entry};
 use craft::ui::menu::Menu;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::{Env, UnitKind};
+use craft::ui::runtime::focus::{self, FocusTarget};
 use egui::{Context, Pos2};
 use photocraft_doc::{ColorMode, LayerContent};
 use photocraft_engine::prefs::{self, CanvasColor};
@@ -143,6 +144,9 @@ pub struct CanvasToolMenu {
     /// the entry expires once either moves on.
     #[serde(default)]
     pub point: Option<(String, Value, (u64, u64))>,
+    /// The path the point entry edits.
+    #[serde(skip)]
+    pub(crate) point_target: Option<PathRef>,
     /// The shape of the text being edited when a type edit menu opened, which picks its Convert
     /// row (#19575). `None` for other menus.
     #[serde(default)]
@@ -1744,8 +1748,30 @@ fn select_right_clicked_anchor(app: &mut PhotocraftApp, target: PathRef, knot: [
     }
 }
 
+/// After the menu's Delete Anchor Point no anchor is selected, only the segment that took the deleted anchor's place,
+/// as measured with Convert Point (#33386). `removed`: the anchor was its subpath's last, so another subpath may have
+/// its index now. The keyboard goes to the canvas: the closing menu would give it back to the deleted anchor's index,
+/// and its arrival there selects the anchor that has the index now.
+fn select_joined_segment(app: &mut PhotocraftApp, menu: &CanvasToolMenu, target: PathRef, [subpath, knot]: [usize; 2], removed: bool) {
+    let segment = crate::direct_select::path_of(app, &target).filter(|_| !removed).and_then(|path| {
+        let sub = path.subpaths.get(subpath)?;
+        let before = match knot.checked_sub(1) {
+            Some(before) => before,
+            None if sub.closed => sub.knots.len().checked_sub(1)?,
+            None => return None,
+        };
+        // The end of an open subpath leaves no segment in its place.
+        (sub.knots.len() > 1 && (sub.closed || knot < sub.knots.len())).then_some([subpath, before])
+    });
+    let owner = crate::direct_select::Owner::current(app);
+    app.ui.direct_selection = crate::direct_select::DirectSelection { target: Some(target), segment, owner, ..Default::default() };
+    if menu.canvas != egui::Id::NULL {
+        focus::request(app.ctx(), FocusTarget::Id(menu.canvas));
+    }
+}
+
 /// Runs the open menu's top point entry. Direct Selection's Add selects the anchor it added, as
-/// measured (#25563).
+/// measured (#25563); its Delete, Convert Point's and Add Anchor Point's leave none selected ([`select_joined_segment`]).
 fn run_point(app: &mut PhotocraftApp, menu: &CanvasToolMenu) -> Result<(), String> {
     let Some((command, params, _)) = &menu.point else { return Ok(()) };
     let adds_to = if command == POINT_ADD { direct_menu_selection(app, menu) } else { None };
@@ -1753,6 +1779,15 @@ fn run_point(app: &mut PhotocraftApp, menu: &CanvasToolMenu) -> Result<(), Strin
     let index = |key: &str| result.get("anchor")?.get(key)?.as_u64().and_then(|i| usize::try_from(i).ok());
     if let (Some((target, _)), Some(subpath), Some(knot)) = (adds_to, index("subpath"), index("knot")) {
         select_right_clicked_anchor(app, target, [subpath, knot]);
+    }
+    let deleted = |key: &str| usize::try_from(params.get(key)?.as_u64()?).ok();
+    // A click with the Delete Anchor Point tool selects the next anchor (#12769); after its menu the reference was not measured.
+    if command == POINT_DELETE
+        && matches!(menu.tool, Tool::DirectSelection | Tool::ConvertPoint | Tool::AddAnchorPoint)
+        && let (Some(target), Some(subpath), Some(knot)) = (menu.point_target, deleted("subpath"), deleted("knot"))
+    {
+        let removed = result.get("subpathRemoved").and_then(Value::as_bool).unwrap_or(false);
+        select_joined_segment(app, menu, target, [subpath, knot], removed);
     }
     Ok(())
 }
@@ -2584,6 +2619,7 @@ fn open_in_view(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, d
         in_slice: None,
         in_slice_at: None,
         point: None,
+        point_target: None,
         edit_shape: None,
         target: None,
         direct_points: None,
@@ -2724,6 +2760,7 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
             .filter(|(target, hit)| pen_point_allowed(app, *target, hit))
             .and_then(|(target, hit)| point_at(app, target, hit).map(|entry| pen_shape_corner(app, target, hit, entry)));
     }
+    menu.point_target = point.filter(|_| menu.point.is_some()).map(|(target, _)| target);
     menu.inside_selection = splits_at_selection(menu.tool) && selected_at(app, doc);
     menu.pixel_layer = app.session.active().is_some_and(|st| {
         st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && !st.doc.is_background(l.id))
