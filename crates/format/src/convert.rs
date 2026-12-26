@@ -13,7 +13,7 @@ use photocraft_raster::{Surface, Tile, decode_pixel, encode_pixel};
 
 use crate::manifest::{
     ChannelM, ColorIndicesM, CompAppearanceM, CompStateM, ContentM, DocM, EffectsM, FillCacheM, Hash, LayerCompM, LayerM, LinkedStampM, MaskM, MetadataM,
-    NamedPathM, PatternM, SmartSourceM, SurfaceM, TileRef, VectorPreviewM,
+    NamedPathM, ParagraphsM, PatternM, SmartSourceM, SurfaceM, TileRef, VectorPreviewM,
 };
 use crate::{FormatError, Result};
 
@@ -166,7 +166,10 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             cache_from_file: t.cache_from_file,
             psd_raw: opt_blob(&t.psd_raw, sink),
             runs: t.runs.clone(),
-            paragraphs: t.paragraphs.clone(),
+            paragraphs: ParagraphsM {
+                runs: t.paragraphs.clone(),
+                composer_unstored: (0..t.paragraphs.len()).map(|i| t.composer_unstored.get(i).copied().unwrap_or(false)).collect(),
+            },
             shape: t.shape.clone(),
             orientation: t.orientation,
             antialias: t.antialias,
@@ -584,6 +587,15 @@ impl Loader<'_> {
                 // before the manifest kept the setting, so its next re-render keeps it (#5608).
                 let fractional_widths =
                     fractional_widths.unwrap_or_else(|| psd_raw.as_deref().and_then(|raw| tysh_fractional_widths(raw.as_slice())) != Some(false));
+                let composer_unstored = if paragraphs.composer_unstored.contains(&true) {
+                    paragraphs.composer_unstored.clone()
+                } else if paragraphs.runs.is_empty() && !text.is_empty() && psd_raw.is_some() {
+                    // No paragraph runs stored: layout gives the text the default style, whatever
+                    // composer the kept PSD data holds. Marked so opening resolves it.
+                    vec![true]
+                } else {
+                    Vec::new()
+                };
                 LayerContent::Text(TextLayer {
                     text: text.clone(),
                     font_family: font_family.clone(),
@@ -594,7 +606,8 @@ impl Loader<'_> {
                     cache_from_file: *cache_from_file,
                     psd_raw,
                     runs: runs.clone(),
-                    paragraphs: paragraphs.clone(),
+                    paragraphs: paragraphs.runs.clone(),
+                    composer_unstored,
                     shape: shape.clone(),
                     orientation: *orientation,
                     antialias: *antialias,

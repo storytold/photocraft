@@ -673,7 +673,9 @@ fn text_pixel_origin_survives_native_save_and_legacy_absence() {
     let mut pixels = photocraft_raster::Surface::new(doc.pixel_format());
     pixels.write_pixel(0, 0, &[0.4, 0.1, 0.6, 1.0]);
     for origin in [Some(true), Some(false), None] {
-        let t = TextLayer { text: "X".into(), cache: Some(pixels.clone()), cache_from_file: origin, ..Default::default() };
+        // With a paragraph run: a layer without any is marked on load (see below).
+        let paragraphs = vec![photocraft_doc::text::ParagraphRun { len: 1, style: ParagraphStyle::default() }];
+        let t = TextLayer { text: "X".into(), cache: Some(pixels.clone()), cache_from_file: origin, paragraphs, ..Default::default() };
         doc.layers.push(Layer::new("Type", LayerContent::Text(t)));
     }
 
@@ -1721,4 +1723,85 @@ fn effects_saved_in_add_order_open_in_canonical_order() {
     let state = comp.states.first().unwrap().appearance.as_ref().unwrap();
     assert!(ranks(&state.effects.items).is_sorted(), "{:?}", state.effects.items);
     assert!(matches!(state.effects.items.last(), Some(Effect::DropShadow(_))));
+}
+
+/// A paragraph saved by a build from before `every_line_composer` existed has no value stored:
+/// the loaded layer marks it, so opening the document can take the composer from the layer's
+/// kept PSD data. A value that is stored is not marked.
+#[test]
+fn a_paragraph_without_a_stored_composer_is_marked_on_load() {
+    use photocraft_doc::text::ParagraphRun;
+    let mut doc = Document::new("composer", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    let text = TextLayer {
+        text: "Hello".into(),
+        paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle::default() }],
+        psd_raw: Some(std::sync::Arc::new(vec![1, 2, 3])),
+        ..Default::default()
+    };
+    doc.layers.push(Layer::new("Type", LayerContent::Text(text)));
+    let marks = |d: &Document| match &d.layers.last().unwrap().content {
+        LayerContent::Text(t) => t.composer_unstored.clone(),
+        _ => panic!("text layer must roundtrip"),
+    };
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+    assert!(marks(&load_from_bytes(&bytes).unwrap()).is_empty(), "a stored value is not marked");
+
+    let older = edit_import_manifest(&bytes, |m| {
+        let styles = m["document"]["layers"][0]["content"]["paragraphs"].as_array_mut().unwrap();
+        for p in styles {
+            assert!(p["style"].as_object_mut().unwrap().remove("every_line_composer").is_some(), "the writer names the member");
+        }
+    });
+    assert_eq!(marks(&load_from_bytes(&older).unwrap()), [true]);
+
+    // Saved again without being opened in a session (a file conversion), the paragraph stays
+    // without a stored composer instead of taking the default.
+    let resaved = save_to_bytes(&load_from_bytes(&older).unwrap(), &SaveOptions::default()).unwrap();
+    assert_eq!(marks(&load_from_bytes(&resaved).unwrap()), [true], "a resave stored the default composer");
+}
+
+/// A paragraph without a stored composer still has its floats checked on load: a value past
+/// f32's range is refused as out of range, as for a paragraph that stores its composer.
+#[test]
+fn an_out_of_range_paragraph_float_is_refused_without_a_stored_composer() {
+    use photocraft_doc::text::ParagraphRun;
+    let mut doc = Document::new("composer", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    let text = TextLayer { text: "Hello".into(), paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle::default() }], ..Default::default() };
+    doc.layers.push(Layer::new("Type", LayerContent::Text(text)));
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    for unstored in [false, true] {
+        let edited = edit_import_manifest(&bytes, |m| {
+            let style = m["document"]["layers"][0]["content"]["paragraphs"][0]["style"].as_object_mut().unwrap();
+            style.insert("auto_leading".into(), serde_json::json!(1e39));
+            if unstored {
+                assert!(style.remove("every_line_composer").is_some(), "the writer names the member");
+            }
+        });
+        let Err(e) = load_from_bytes(&edited) else { panic!("unstored {unstored}: a paragraph with auto_leading 1e39 opened") };
+        assert!(matches!(e, FormatError::Corrupt(_)), "unstored {unstored}: {e}");
+        assert!(e.to_string().contains("auto_leading"), "unstored {unstored}: {e}");
+    }
+}
+
+/// Text saved with no paragraph runs (an earlier build) is laid out with the default paragraph
+/// style, so a loaded layer that keeps PSD data marks the implied paragraph for opening to resolve.
+#[test]
+fn text_without_paragraph_runs_is_marked_on_load() {
+    let mut doc = Document::new("composer", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new(
+        "Type",
+        LayerContent::Text(TextLayer { text: "Hello".into(), psd_raw: Some(std::sync::Arc::new(vec![1, 2, 3])), ..Default::default() }),
+    ));
+    let empty = Layer::new("Empty", LayerContent::Text(TextLayer::default()));
+    doc.layers.push(empty);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let loaded = load_from_bytes(&bytes).unwrap();
+    let marks = |i: usize| match &loaded.layers[i].content {
+        LayerContent::Text(t) => t.composer_unstored.clone(),
+        _ => panic!("text layer must roundtrip"),
+    };
+    assert_eq!(marks(0), [true]);
+    assert!(marks(1).is_empty(), "a layer without text has no paragraph to mark");
 }

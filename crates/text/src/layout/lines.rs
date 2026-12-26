@@ -825,6 +825,36 @@ impl Para<'_> {
         }
     }
 
+    /// Narrows the word spaces of a line the every-line composer set a little wider than its room,
+    /// so that it ends at the edge. Each space narrows by the same fraction of its own width, at most
+    /// [`super::compose::SPACE_SHRINK`], all the composer counts on: kerning, which line breaking doesn't count, can make a line wider
+    /// still.
+    fn tighten_over_full_line(&self, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool]) {
+        if f.rtl || !self.composes_every_line() {
+            return;
+        }
+        let over = LineSpan::new(slots, kern_px, hangs).width - self.justify_avail(f);
+        let (Some(first), Some(last)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return };
+        let spaces: Vec<usize> = (first..last).filter(|&j| slots.get(j).is_some_and(|s| s.space && s.start >= self.lead())).collect();
+        let total = spaces.iter().filter_map(|&j| slots.get(j)).map(|s| s.advance).sum::<f32>();
+        let room = total * self.space_shrink() as f32;
+        let change = over.min(room);
+        if spaces.is_empty() || !change.is_finite() || change <= 0.01 || total <= 0.0 {
+            return;
+        }
+        // Each space narrows in proportion to its own advance, so none loses more than the
+        // fraction `room` allows of itself (spaces of different sizes share one line).
+        let ratio = change / total;
+        for j in spaces {
+            if let (Some(k), Some(s)) = (kern_px.get_mut(j), slots.get(j)) {
+                *k -= s.advance * ratio;
+            }
+        }
+        if let Some(px) = self.env.whole_pixel {
+            self.whole_pixel_spacing(slots, kern_px, px, Rounding::Positions);
+        }
+    }
+
     /// How much too wide parley's justification made a right-to-left line, at most. It fills the
     /// line as if the whitespace at the right end of its visually first run hung off it, but that
     /// whitespace can be inside the line: the space it wraps at after a left-to-right word, or
@@ -927,6 +957,7 @@ impl Para<'_> {
         if env.wraps && justified {
             self.fill_justified_line(line, f, &slots, &mut kern_px, &hangs);
         }
+        self.tighten_over_full_line(f, &slots, &mut kern_px, &hangs);
         let span = LineSpan::new(&slots, &kern_px, &hangs);
         // Text on a path keeps parley's measure of its trailing whitespace, and without an end to
         // the path it is aligned without the growth.

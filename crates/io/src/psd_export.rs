@@ -210,6 +210,21 @@ fn psd_background(doc: &Document) -> Option<photocraft_doc::LayerId> {
 /// as pixels instead.
 const MAX_NESTING: u32 = 8;
 
+/// Resolves the paragraphs of the type layers in `layers` (groups too) that were loaded without a
+/// stored composer ([`photocraft_doc::TextLayer::composer_unstored`]). For a native document read
+/// without a session to open it in (a conversion, a nested smart object's export): the PSD
+/// writer would otherwise write the default over the composer its kept data holds.
+pub fn resolve_unstored_composers(layers: &mut [Layer]) {
+    for layer in layers {
+        if let photocraft_doc::LayerContent::Text(t) = &mut layer.content {
+            photocraft_text::psd::resolve_unstored_composers(t);
+        }
+        if let Some(children) = layer.children_mut() {
+            resolve_unstored_composers(children);
+        }
+    }
+}
+
 fn h_of(r: photocraft_geom::Rect) -> usize {
     r.height() as usize
 }
@@ -1285,7 +1300,10 @@ impl Ex<'_> {
             if self.smart.depth >= MAX_NESTING {
                 return Err(format!("smart objects nest more than {MAX_NESTING} deep"));
             }
-            let doc = photocraft_format::load_from_bytes(bytes).map_err(|e| format!("its contents can't be read: {e}"))?;
+            let mut doc = photocraft_format::load_from_bytes(bytes).map_err(|e| format!("its contents can't be read: {e}"))?;
+            // No session opens this document: a paragraph saved before the composer was stored
+            // takes it from its kept PSD data here, or export would write the default over it.
+            resolve_unstored_composers(&mut doc.layers);
             let (file, warnings) = document_to_psd_nested(
                 &doc,
                 &PsdExportOptions { force_psb: true, document_path: self.document.clone(), read_linked_files: self.read_linked_files, ..Default::default() },

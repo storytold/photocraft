@@ -5226,7 +5226,7 @@ fn rebuilt_engine_data(layer: &TextLayer) -> crate::engine_data::Value {
 }
 
 /// #6129: an edit rebuilds the paragraph runs from the model, which has no word spacing,
-/// hyphenation zone, composer, kinsoku or leading type. Each paragraph keeps the file's values
+/// hyphenation zone, kinsoku or leading type. Each paragraph keeps the file's values
 /// for those, while the keys the model holds take the edited values.
 #[test]
 fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
@@ -5246,7 +5246,6 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
             let props = r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap();
             props.set("WordSpacing", E::Array(vec![E::Real(0.5), E::Real(1.0), E::Real(1.5)]));
             props.set("Zone", E::Real(30.0 + i as f64));
-            props.set("EveryLineComposer", E::Bool(true));
             props.set("LeadingType", E::Int(1));
         }
     });
@@ -5263,12 +5262,79 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
         let p = r.path(&["ParagraphSheet", "Properties"]).unwrap();
         assert_eq!(p.get("Zone").and_then(E::as_f64), Some(30.0 + i as f64), "paragraph {i} keeps its own zone");
         assert_eq!(p.get("LeadingType").and_then(E::as_i64), Some(1));
-        assert_eq!(p.get("EveryLineComposer").and_then(E::as_bool), Some(true));
         assert_eq!(p.get("WordSpacing").and_then(E::as_array).map(<[E]>::len), Some(3));
     }
     let justification = |i: usize| runs[i].path(&["ParagraphSheet", "Properties", "Justification"]).and_then(E::as_i64);
     assert_eq!(justification(0), Some(2), "the edited alignment is written");
     assert_eq!(justification(1), Some(0));
+}
+
+/// #13403: the composer a paragraph is laid out with is the one written back. A paragraph the
+/// file set to the single-line composer and the model now sets to the every-line one (Basic
+/// Paragraph applied with its overrides cleared) saves the every-line composer, and back.
+#[test]
+fn tysh_rebuild_writes_the_paragraph_composer_from_the_model() {
+    use crate::engine_data::Value as E;
+    let source = TextLayer {
+        paragraphs: vec![ParagraphRun { len: 4, style: ParagraphStyle::default() }, ParagraphRun { len: 3, style: ParagraphStyle::default() }],
+        ..point("One\nTwo", 20.0)
+    };
+    let file = with_engine_data(&source, |e| {
+        let Some(E::Array(runs)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("ParagraphRun")).and_then(|r| r.get_mut("RunArray")) else {
+            panic!("paragraph runs")
+        };
+        for (i, r) in runs.iter_mut().enumerate() {
+            let props = r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap();
+            props.set("EveryLineComposer", E::Bool(i == 1));
+        }
+    });
+    let mut edited = file;
+    edited.paragraphs[0].style.every_line_composer = true;
+    edited.paragraphs[1].style.every_line_composer = false;
+    let e = rebuilt_engine_data(&edited);
+    let runs = e.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap();
+    let composer = |i: usize| runs[i].path(&["ParagraphSheet", "Properties", "EveryLineComposer"]).and_then(E::as_bool);
+    assert_eq!(composer(0), Some(true), "the file's single-line composer was kept over the model's");
+    assert_eq!(composer(1), Some(false), "the file's every-line composer was kept over the model's");
+}
+
+/// #13403: a paragraph loaded without a stored composer takes it from the kept data only when
+/// that data holds the key. Builds that filled each line wrote none of their own (in the paragraph or
+/// the sheets), so their text stays single-line; a stored value is kept either way.
+#[test]
+fn an_unstored_paragraph_takes_the_kept_composer_only_when_the_kept_data_has_one() {
+    use crate::engine_data::Value as E;
+    fn strip(v: &mut E) {
+        match v {
+            E::Dict(items) => {
+                items.retain(|(k, _)| k != "EveryLineComposer");
+                items.iter_mut().for_each(|(_, v)| strip(v));
+            }
+            E::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let source = TextLayer { paragraphs: vec![ParagraphRun { len: 3, style: ParagraphStyle::default() }], ..point("One", 20.0) };
+    let resolved = |kept: TextLayer| {
+        let mut layer = TextLayer { paragraphs: vec![ParagraphRun { len: 3, style: ParagraphStyle::default() }], composer_unstored: vec![true], ..kept };
+        crate::psd::resolve_unstored_composers(&mut layer);
+        assert!(layer.composer_unstored.is_empty());
+        layer.paragraphs[0].style.every_line_composer
+    };
+    let without = with_engine_data(&source, strip);
+    assert!(!resolved(without), "kept data without the key gave the every-line composer");
+    for stored in [true, false] {
+        let with = with_engine_data(&source, |e| {
+            strip(e);
+            let Some(E::Array(runs)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("ParagraphRun")).and_then(|r| r.get_mut("RunArray")) else {
+                panic!("paragraph runs")
+            };
+            for r in runs {
+                r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap().set("EveryLineComposer", E::Bool(stored));
+            }
+        });
+        assert_eq!(resolved(with), stored, "the kept data's stored composer was not used");
+    }
 }
 
 /// #6129: the kept keys follow their text when an edit changes its length, not the offset where
