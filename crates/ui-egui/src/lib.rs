@@ -1018,6 +1018,8 @@ mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_list_tests;
+#[cfg(test)]
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
