@@ -246,7 +246,7 @@ fn in_multichannel_the_key_still_clears_the_mask() {
 /// The Eyedropper on Current Layer reads a targeted layer mask while the Quick Mask row is not the active one.
 #[test]
 fn the_eyedropper_reads_a_layer_mask_after_the_deletion() {
-    use crate::canvas::sampling::pick_for;
+    use crate::canvas::sampling::pick;
     use craft::color_ui::ui::{SampleSize, SampleSource};
 
     let mut h = in_quick_mask();
@@ -257,7 +257,7 @@ fn the_eyedropper_reads_a_layer_mask_after_the_deletion() {
     app.run("channel.target", json!({"channel": "mask"})).unwrap();
     app.sync_mask_targets();
     assert!(app.layer_mask_targeted());
-    let picked = pick_for(app, [100.0, 50.0], SampleSize::Point, SampleSource::Current, true);
+    let picked = pick(app, [100.0, 50.0], SampleSize::Point, SampleSource::Current);
     assert_eq!(picked, Some([1.0; 3]), "the white mask, not the red pixels' grey");
 }
 
