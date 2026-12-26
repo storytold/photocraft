@@ -406,7 +406,6 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
             px.copy_from_slice(&tmp[..n]);
             continue;
         }
-        let strength = if method == WindMethod::Blast { 8.0 } else { 4.0 };
         let mut best = (0.0f32, x);
         for k in 1..=lmax {
             let s = x - d * k;
@@ -415,7 +414,7 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
             if (k as f32) > len {
                 continue;
             }
-            let edge = ((lum(s, y, &mut tmp) - lum(s - d, y, &mut tmp2)).abs() * strength).min(1.0);
+            let edge = wind::edge_strength(ctx.mode, method, lum(s, y, &mut tmp), lum(s + d, y, &mut tmp2));
             let wgt = edge * (1.0 - k as f32 / (len + 1.0));
             if wgt > best.0 {
                 best = (wgt, s);

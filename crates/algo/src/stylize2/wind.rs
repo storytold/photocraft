@@ -5,9 +5,28 @@ use crate::fxutil::{MAXC, luma};
 use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, WindMethod};
+use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
 
 const MAX_ROW: usize = 1_048_576;
+
+/// How strongly a streak starts at a pixel of luma `source` whose downwind neighbour has luma
+/// `next`: only where the picture gets darker downwind (#32455).
+///
+/// In RGB a drop of two levels (Blast: one) starts a full streak, so that it still shows in 8 bits;
+/// the cutoffs lie half a level lower to allow for rounding. The other modes' cutoffs are not
+/// known: there any drop starts a streak that grows with the contrast.
+pub(super) fn edge_strength(mode: ColorMode, method: WindMethod, source: f32, next: f32) -> f32 {
+    let drop = source - next;
+    let (cutoff, ramp) = if method == WindMethod::Blast { (0.5, 8.0) } else { (1.5, 4.0) };
+    if mode == ColorMode::Rgb {
+        if drop * 255.0 >= cutoff { 1.0 } else { 0.0 }
+    } else if drop > 0.0 {
+        (drop * ramp).min(1.0)
+    } else {
+        0.0
+    }
+}
 
 pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Option<Vec<f32>> {
     if method == WindMethod::Stagger || src.ch == 0 || src.ch > MAXC {
@@ -20,26 +39,26 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
     }
     let lmax = wind_reach(method) as i32;
     let d = if from_right { -1 } else { 1 };
-    // Include the upstream halo and one more source for the edge difference.
+    // Include the upstream halo. Each source is compared with its downwind neighbour.
     let start = if from_right { out.x1.checked_add(lmax - 1)? } else { out.x0.checked_sub(lmax)? };
-    start.checked_sub(d)?;
-    let sources = w.checked_add(lmax as usize)?;
+    // The last pixel of `out` has nothing downwind of it to streak into.
+    let sources = w.checked_add(lmax as usize)? - 1;
     let mut best = Vec::new();
     best.try_reserve_exact(w).ok()?;
     best.resize(w, (0.0f32, lmax + 1));
     let mut res = src.crop(out);
     let mut tmp = [0.0f32; MAXC];
-    let strength = if method == WindMethod::Blast { 8.0 } else { 4.0 };
     for y in out.y0..out.y1 {
         best.fill((0.0, lmax + 1));
-        read_px(src, start - d, y, &mut tmp[..n]);
-        let mut prev = luma(ctx, &tmp[..n]);
+        read_px(src, start, y, &mut tmp[..n]);
+        let mut source = luma(ctx, &tmp[..n]);
         for step in 0..sources {
             let s = i32::try_from(i64::from(start) + i64::from(d) * i64::try_from(step).ok()?).ok()?;
-            read_px(src, s, y, &mut tmp[..n]);
-            let lum = luma(ctx, &tmp[..n]);
-            let edge = ((lum - prev).abs() * strength).min(1.0);
-            prev = lum;
+            let next = s.checked_add(d)?;
+            read_px(src, next, y, &mut tmp[..n]);
+            let next_luma = luma(ctx, &tmp[..n]);
+            let edge = edge_strength(ctx.mode, method, source, next_luma);
+            source = next_luma;
             if edge <= 0.0 {
                 continue;
             }
