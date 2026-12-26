@@ -669,6 +669,8 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.mask.as_ref()).filter(|m| m.linked && !follows_target(cmd, p)).map(|m| m.surface.clone());
     let moved_mask: Arc<Mutex<Option<Surface>>> = Arc::default();
     let left = moved_mask.clone();
+    // Whether `run_on_layer` writes the selection back: not for a targeted mask or colour channel.
+    let carries = !follows_target(cmd, p) && crate::color_channels::target(s, p)?.is_none();
     let layer_fn: LayerFn = Box::new(move |surf, sel, _, ctl| {
         let mut moved_selection = None;
         let pixels = deform_selected(&name, "Puppet Warp", surf, sel.as_ref(), |x| {
@@ -680,8 +682,10 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let (out, mask) = puppet_warp_with_mask_with(x, b, &w, it, linked.as_ref(), ctl).map_err(|_| EngineError::Cancelled)?.ok_or_else(too_far)?;
             *left.lock().unwrap_or_else(PoisonError::into_inner) = mask;
             // The selection becomes what the moved pixels cover, as a move leaves it: its part
-            // over transparent pixels goes, and soft pixels stay softly selected (#31167).
-            if let Some(sel) = sel.as_ref() {
+            // over transparent pixels goes, and soft pixels stay softly selected (#31167). Not
+            // when the selection is not written back (a targeted mask or colour channel), nor
+            // when nothing moved (an empty mesh returns the lifted pixels as they were).
+            if let Some(sel) = sel.as_ref().filter(|_| carries && out != *x) {
                 moved_selection = Some(crate::float_cmds::piece_outline(&out, sel.format().sample)?);
             }
             Ok(out)

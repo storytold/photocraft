@@ -44,9 +44,24 @@ fn empty_mesh_keeps_a_selection_with_default_coverage() {
         Ok(())
     })
     .unwrap();
+    let before = s.active().unwrap().doc.selection.clone();
     s.execute(PUPPET, json!({"pins": [{"src": [30, 25], "dst": [36, 29]}], "expansion": -200})).unwrap();
     let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
     assert!(selection.pixel(30, 25)[0] > 0.99);
+    assert!(s.active().unwrap().doc.selection == before);
+}
+
+#[test]
+fn empty_mesh_keeps_a_selection_over_transparent_pixels() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 80, "background": "transparent"})).unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(40, 30, 50, 40)), "#336699");
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 80, "height": 60})).unwrap();
+    let before = s.active().unwrap().doc.selection.clone();
+    s.execute(PUPPET, json!({"pins": [{"src": [45, 35], "dst": [50, 38]}], "expansion": -200})).unwrap();
+    let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
+    assert!(selection.pixel(15, 15)[0] > 0.99);
+    assert!(s.active().unwrap().doc.selection == before);
 }
 
 #[test]
