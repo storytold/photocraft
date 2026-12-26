@@ -918,13 +918,15 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         })?;
         return Ok(json!({ "selected": selected }));
     }
+    // The Lasso selects nothing past the canvas edge (#34074).
+    let clip = b(p, "clipToCanvas", false);
     // Only the rows the polygon spans (#4532): rows outside it are empty, and full-width rows
     // keep `polygon`'s coverage bit-identical (its x arithmetic is relative to the area's left
     // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
     // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
     // And only the columns it spans: a narrow outline on a wide canvas must not allocate every
     // row at the canvas's width. `polygon_window` keeps the whole-area arithmetic.
-    let wide = lasso_area(pts, area);
+    let wide = if clip { area } else { lasso_area(pts, area) };
     let band = polygon_window_rect(pts, wide);
     check_edge_samples(cmd, pts, band, p)?;
     let anti_alias = b(p, "antiAlias", true);
@@ -1096,7 +1098,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.lasso",
             "Lasso",
             [],
-            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")}"##,
+            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"clipToCanvas":bool=false (true drops the part past the canvas edge, as the Lasso tool does; with a feather it is always dropped),"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")}"##,
             has_doc,
             lasso
         ),
