@@ -755,9 +755,19 @@ pub struct PhotocraftApp {
     /// Raws just opened interactively, waiting in the open-time Camera Raw dialog (shown on the
     /// next frame, which has the egui context); several share it in a filmstrip.
     pub(crate) raw_shelf: Vec<camera_raw_ui::HeldRaw>,
+    /// What a Done could not keep, while its dialog closes to come back without the photos already moved: the status
+    /// line says it again once the dialog is back, whatever sidecar the raw it shows has.
+    pub(crate) raw_done_status: Option<String>,
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
+    /// The sidecar saves an earlier run left cut off have been gone through, as is done once at the start.
+    pub(crate) raw_saves_checked: bool,
+    /// What RAW Develop's last Open still owes once it has wholly succeeded.
+    pub(crate) raw_after_open: camera_raw_ui::AfterOpen,
+    /// The files (path and identity) whose delete mark was not applied. Nothing moves them and no mark comes back: the
+    /// user is told when one is shown again.
+    pub(crate) raw_set_aside: Vec<(String, Option<photocraft_io::FileIdentity>)>,
     /// RAW Develop's Save Images while its job runs.
     pub(crate) raw_save: Option<camera_raw_ui::RawSave>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).

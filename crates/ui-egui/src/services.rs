@@ -649,6 +649,9 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
+    /// A private folder for the backups made while an existing XMP sidecar is rewritten in place;
+    /// `None` leaves existing sidecars unwritten.
+    pub sidecar_backups: Option<std::path::PathBuf>,
     /// Publish a file as the entry of its name in its folder on the desktop: a link at the path is replaced, never
     /// written through (the files an export generates into a chosen folder).
     pub write_entry: Option<WriteFn>,
