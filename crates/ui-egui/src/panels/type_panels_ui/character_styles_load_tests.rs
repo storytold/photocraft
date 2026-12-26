@@ -103,6 +103,40 @@ fn a_file_with_known_names_asks_and_each_answer_does_what_it_says() {
     }
 }
 
+/// #31490: the Paragraph Styles menu's entry loads that kind, through the same question.
+#[test]
+fn the_paragraph_styles_entry_asks_and_replaces_paragraph_styles_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, files, path) = app(temp.path());
+    let head = |app: &mut PhotocraftApp, align: &str| {
+        app.run("type.paragraphStyle.new", json!({"name": "Head", "attrs": {"align": align}, "fromSelection": false})).unwrap();
+    };
+    head(&mut app, "center");
+    app.run("file.saveACopy", json!({"path": path})).unwrap();
+    document(&mut app, &[]);
+    head(&mut app, "right");
+    let load_enabled = |app: &PhotocraftApp| {
+        let states = crate::type_panels_ui::styles::paragraph_source_states(app, "paragraphStyles");
+        states.iter().any(|(command, state)| command.id == LOAD_PARAGRAPH_STYLES && state.is_enabled())
+    };
+    app.ui.type_panels.style_selection[1].items = vec![0, 1];
+    assert!(!load_enabled(&app), "two styles are selected");
+    app.ui.type_panels.style_selection[1].items = vec![1];
+    assert!(load_enabled(&app));
+
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, LOAD_PARAGRAPH_STYLES, json!({})).unwrap();
+    files.answer(Picked::Paths(vec![path.into()])).expect("a file dialog is open");
+    app.poll_file_dialog();
+    let id = alerts::prompt_tagged::<HeldLoad>(&app).expect("the question is open");
+    assert_eq!(held_command(&app, id).unwrap().0, LOAD_PARAGRAPH_STYLES, "what automation is judged by");
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let styles = &app.session.active().unwrap().doc.text_styles;
+    assert_eq!(styles.paragraph.len(), 1);
+    assert_eq!(styles.paragraph[0].para_attrs["align"], "Center");
+    assert!(styles.character.is_empty(), "character styles stay out");
+}
+
 #[test]
 fn new_names_load_without_a_question_and_a_bad_file_reports_an_error() {
     let temp = tempfile::tempdir().unwrap();

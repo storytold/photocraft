@@ -83,7 +83,7 @@ fn duplicate_names_need_a_choice_and_the_refusal_states_both_counts() {
     let mut s = crate::session();
     document(&mut s, &[("A", 20.0)]);
     let before = doc(&s).clone();
-    assert_eq!(crate::type_styles_cmds::character_styles_to_load(&s, &source).unwrap(), (2, 1));
+    assert_eq!(crate::type_styles_cmds::styles_to_load(&s, &source, false).unwrap(), (2, 1));
     let refusal = s.execute(LOAD, source.clone()).unwrap_err().to_string();
     assert!(refusal.contains("2 of the file are unique and 1 are duplicates"), "{refusal}");
     assert!(s.execute(LOAD, with(source, "merge")).is_err());

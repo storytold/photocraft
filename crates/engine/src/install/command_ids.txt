@@ -636,6 +636,7 @@ type.paragraphStyle.apply
 type.paragraphStyle.redefine
 type.paragraphStyle.clearOverride
 type.paragraphStyle.list
+type.paragraphStyle.load
 edit.checkSpelling
 type.insertText
 type.hitTest

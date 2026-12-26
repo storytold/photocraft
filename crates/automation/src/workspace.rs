@@ -1065,7 +1065,8 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "curves.presets.load"
         | "shadowsHighlights.presets.load"
         | "tool.presets.load"
-        | "type.characterStyle.load" => {
+        | "type.characterStyle.load"
+        | "type.paragraphStyle.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }

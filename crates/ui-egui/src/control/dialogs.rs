@@ -405,7 +405,7 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
         return Some(command);
     }
-    // Load Character Styles' question reads the picked file when it is answered; Cancel reads nothing.
+    // The question of Load Character Styles and Load Paragraph Styles reads the picked file at the answer; Cancel reads nothing.
     if !answers_cancel(app, id)
         && let Some(command) = crate::type_panels_ui::character_styles_load::held_command(app, id)
     {
