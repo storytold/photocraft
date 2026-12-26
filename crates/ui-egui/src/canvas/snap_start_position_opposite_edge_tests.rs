@@ -80,21 +80,20 @@ fn equal_gaps_pull_where_the_start_positions_top_is_as_near() {
 }
 
 #[test]
-fn the_same_edges_and_the_centre_still_snap_to_the_start_position() {
-    for top in [START[1] - 4.0, START[1] + 4.0] {
-        let (ends, lines, _) = release_at(top);
-        assert_eq!(ends, START[1], "released with its top at {top}");
-        for y in [START[1], START[1] + HEIGHT / 2.0, START[1] + HEIGHT] {
-            assert!(line_at(&lines, y), "a line at {y}: {lines:?}");
-        }
+fn the_same_edges_and_the_centre_still_line_up_with_the_start_position() {
+    let (ends, lines, _) = release_at(START[1]);
+    assert_eq!(ends, START[1]);
+    for y in [START[1], START[1] + HEIGHT / 2.0, START[1] + HEIGHT] {
+        assert!(line_at(&lines, y), "a line at {y}: {lines:?}");
     }
 }
 
-/// Not measured, so it keeps snapping: the top edge to the start position's bottom.
+/// The start position marks an exact match and does not pull (#28344).
 #[test]
-fn the_top_edge_still_snaps_to_the_start_positions_bottom() {
+fn the_top_edge_lines_up_with_the_start_positions_bottom_without_a_pull() {
     let below = START[1] + HEIGHT;
-    let (ends, lines, _) = release_at(below + 3.0);
+    let (ends, lines, _) = release_at(below);
     assert_eq!(ends, below);
     assert!(line_at(&lines, below), "{lines:?}");
+    assert_eq!(release_at(below + 3.0).0, below + 3.0);
 }
