@@ -536,6 +536,8 @@ mod dust_and_scratches_script_values_tests;
 mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod maximum_radius_clamp_tests;
+#[cfg(test)]
+mod new_guide_artboard_position_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
