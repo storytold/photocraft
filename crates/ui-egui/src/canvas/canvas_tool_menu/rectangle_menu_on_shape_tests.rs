@@ -59,6 +59,18 @@ fn inside_the_active_rectangle_away_from_its_widgets_opens_nothing() {
     opens_nothing(&mut h, [155.0, 155.0], "inside the active rectangle");
 }
 
+#[test]
+fn a_hidden_or_locked_active_rectangle_keeps_the_menu_rule() {
+    for (command, params) in [("layer.hideLayers", json!({})), ("layer.lockLayers", json!({"all": true}))] {
+        let mut h = two_rectangles();
+        h.state_mut().run(command, params).unwrap();
+        h.run_steps(2);
+        opens_nothing(&mut h, [155.0, 155.0], command);
+        let widget = 130.0 + CornerWidgets::INSET / h.state().point_zoom();
+        entries_at(&mut h, Tool::Rectangle, [widget, widget]);
+    }
+}
+
 /// An unfilled five-sided polygon from (40, 40) to (120, 120), and the active rectangle from
 /// (130, 130) to (180, 180), both selected in a 200 × 200 document.
 fn polygon_and_active_rectangle() -> Harness<'static, Box<PhotocraftApp>> {

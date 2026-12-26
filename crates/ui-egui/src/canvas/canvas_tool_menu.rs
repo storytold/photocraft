@@ -1206,7 +1206,7 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64
 /// of its widgets or on another shape (#27746). Inside or on the active rectangle away from its
 /// widgets, on another selected layer's widgets off every shape, and on a shape with any other layer
 /// active, weren't measured, so those open nothing. The
-/// widgets sit inside the sharp outline of a selected live shape (`shape_controls::corner_targets`;
+/// widgets sit inside the sharp outline of a selected live shape (`shape_controls::live_corners`;
 /// a polygon has one widget, so its corners alone give no outline). `zoom` is the clicked canvas's, in
 /// points per document pixel: another view of the document shows its shapes and widgets at its own.
 fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2], zoom: f64) -> bool {
@@ -1237,7 +1237,8 @@ fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2], zoom: f64) ->
 /// widget sits at its arc's centre, at least `CornerWidgets::INSET` points inside the corner (the
 /// framework places it in document units at the view's zoom, here `zoom`). It shows unless a side is under 30
 /// screen points, and a press within the pointer's reach of it takes it. Both of those are measured
-/// on the screen, where View › Pixel Aspect Ratio Correction widens a document unit's width.
+/// on the screen, where View › Pixel Aspect Ratio Correction widens a document unit's width. A hidden or
+/// locked rectangle shows none and counts by where they would be.
 fn on_corner_widget(app: &PhotocraftApp, layer: photocraft_doc::LayerId, doc: [f64; 2], zoom: f64) -> bool {
     let aspect = f64::from(app.ui.view.display_aspect());
     // The length on the screen, in points, of a document vector (rotation and flip keep lengths).
@@ -1245,7 +1246,7 @@ fn on_corner_widget(app: &PhotocraftApp, layer: photocraft_doc::LayerId, doc: [f
     let inset = f64::from(craft::draw::ui::corner::CornerWidgets::INSET) / zoom;
     let reach = app.tool_reach() * f64::from(app.point_zoom().max(0.01));
     let at = craft::behavior::kurbo::Point::new(doc[0], doc[1]);
-    crate::shape_controls::corner_targets(app).iter().filter(|t| t.key == layer.0).flat_map(|t| &t.corners).any(|c| {
+    crate::shape_controls::live_corners(app).iter().filter(|t| t.key == layer.0).flat_map(|t| &t.corners).any(|c| {
         let (a, b) = (c.prev - c.vertex, c.next - c.vertex);
         if on_screen(a).min(on_screen(b)) < 30.0 {
             return false;
