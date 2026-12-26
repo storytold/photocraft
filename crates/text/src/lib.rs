@@ -35,6 +35,8 @@ pub mod font_class;
 pub mod fonts;
 pub mod glyphs;
 #[cfg(test)]
+mod justification_spacing_values_tests;
+#[cfg(test)]
 mod justify_all_tests;
 pub mod layout;
 pub mod match_font;
