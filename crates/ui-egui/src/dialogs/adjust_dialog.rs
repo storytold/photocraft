@@ -254,8 +254,10 @@ pub(crate) struct OpenAdjust {
     pub(crate) picker_base: Option<Value>,
     /// The picker and parameters its last sample produced: the sample is the latest edit while the parameters still match.
     picked: Option<(TonePicker, Value)>,
-    /// What the editor reads: histograms, channels, swatches. Rebuilt only when the target changes.
+    /// What the editor reads: histograms, channels, swatches. Only an unavailable histogram follows scratch recovery.
     pub(crate) setup: Arc<Mutex<EditorSetup>>,
+    /// Scratch generation of an unavailable opening snapshot. Valid empty histograms are final.
+    failed_histogram_at: Option<u64>,
     /// The recorded parameters the value was seeded from, for seeding again when an unresolved target resolves.
     recorded: Value,
     /// Only normal openings of Color Balance and Selective Color remember these interactive choices.
@@ -843,10 +845,11 @@ fn gray_context(app: &PhotocraftApp, kind: &str, target: &ToneTarget) -> bool {
 /// What the kind's editor reads, built from the app once per opening and again when the target changes: the
 /// histograms of the target's pixels (a mask or saved channel's curve edits that plane's own levels, so its histogram
 /// describes it, not the colour layers beneath, #5335), the tone channels (none for an `unresolved` target), swatches and gradient presets.
-fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: ColorMode, unresolved: bool) -> EditorSetup {
+fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: ColorMode, unresolved: bool) -> (EditorSetup, Option<u64>) {
     let space = photocraft_engine::adjust_params::default_space(mode);
     let gray_plane = if matches!(kind, "levels" | "curves") { target.channel.as_ref().and_then(|c| c.gray) } else { None };
     let gray = gray_context(app, kind, target);
+    let mut failed_histogram_at = None;
     let histograms = match target.layer {
         Some(layer) if needs_histogram(kind) => {
             let source = match gray_plane {
@@ -857,13 +860,17 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
                 },
             };
             let scope = if kind == "threshold" && matches!(source, HistSource::Layer(_)) { tone::HistScope::Selection } else { tone::HistScope::WholeInput };
+            let scratch = crate::scratch_reads::generation();
             let counted = tone::histograms_with_scope(app, source, space, scope);
+            if counted.ch.is_empty() {
+                failed_histogram_at = Some(scratch);
+            }
             values::panel_histograms(&counted, space, gray, target.channel.as_ref())
         }
         _ => Vec::new(),
     };
     let pickers_unavailable = ![TonePicker::Black, TonePicker::Gray, TonePicker::White].iter().any(|picker| picker_supported(kind, *picker, mode));
-    EditorSetup {
+    let setup = EditorSetup {
         // An unresolved Action target has no channels to show: the panel draws no Channel select.
         channels: if unresolved && matches!(kind, "levels" | "curves") {
             ToneChannels::listed(Vec::new())
@@ -882,7 +889,8 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         white_balance: None,
         curve_field_levels: app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth)),
         depth: app.session.active().map_or(photocraft_doc::SampleType::U8, |st| st.doc.depth),
-    }
+    };
+    (setup, failed_histogram_at)
 }
 
 /// The kind's editor over a setup the app can replace when the target changes.
@@ -964,7 +972,8 @@ fn open_hosted(
     {
         crate::actions::abandoned(app, token);
     }
-    let setup = Arc::new(Mutex::new(build_setup(app, &kind, &seeded.target, seeded.mode, seeded.unresolved)));
+    let (setup, failed_histogram_at) = build_setup(app, &kind, &seeded.target, seeded.mode, seeded.unresolved);
+    let setup = Arc::new(Mutex::new(setup));
     let gray = gray_context(app, &kind, &seeded.target);
     let dynamic = app.session.prefs().interface.dynamic_color_sliders;
     let selective_opening = (remember_choices && kind == "selectiveColor").then(|| app.ctx().cumulative_pass_nr());
@@ -1036,6 +1045,7 @@ fn open_hosted(
         picker_base: None,
         picked: None,
         setup,
+        failed_histogram_at,
         recorded,
         remember_choices,
         normalized,
@@ -1407,10 +1417,11 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
         }
         let Ok(seeded) = seed(app, &open.kind, &open.recorded, open.smart_filter.as_ref(), open.normalized.as_ref()) else { return };
         let kind = open.kind.clone();
-        let setup = build_setup(app, &kind, &seeded.target, seeded.mode, false);
+        let (setup, failed_histogram_at) = build_setup(app, &kind, &seeded.target, seeded.mode, false);
         let Some(open) = app.adjust_open.as_mut() else { return };
         if let Ok(mut shared) = open.setup.lock() {
             *shared = setup;
+            open.failed_histogram_at = failed_histogram_at;
         }
         (open.mode, open.target, open.unresolved, open.picker_base, open.picked) = (seeded.mode, seeded.target, false, None, None);
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
@@ -1420,13 +1431,26 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     }
     let Ok(target) = resolved else { return };
     if target.layer == open.target.layer && target.channel == open.target.channel {
+        // Retry only failed snapshots after a scratch transition. Keep the live editor,
+        // picker and preview state, and never replace a valid opening count.
+        if open.failed_histogram_at.is_some_and(|generation| generation != crate::scratch_reads::generation()) {
+            let (kind, mode) = (open.kind.clone(), open.mode);
+            let (retry, failed_histogram_at) = build_setup(app, &kind, &target, mode, false);
+            if let Some(open) = app.adjust_open.as_mut()
+                && let Ok(mut shared) = open.setup.lock()
+            {
+                shared.histograms = retry.histograms;
+                open.failed_histogram_at = failed_histogram_at;
+            }
+        }
         return;
     }
     let (kind, smart_mode) = (open.kind.clone(), curve_mode(app, &open.kind, &target));
-    let setup = build_setup(app, &kind, &target, smart_mode, false);
+    let (setup, failed_histogram_at) = build_setup(app, &kind, &target, smart_mode, false);
     let Some(open) = app.adjust_open.as_mut() else { return };
     if let Ok(mut shared) = open.setup.lock() {
         *shared = setup;
+        open.failed_histogram_at = failed_histogram_at;
     }
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
         let mut shown = dialog.value().clone();

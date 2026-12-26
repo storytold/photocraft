@@ -703,8 +703,8 @@ pub struct PhotocraftApp {
     pub(crate) paused_playbacks: actions::PausedPlaybacks,
     /// The layer selection as the Layers panel filter last left it (#27780).
     pub(crate) layer_filter_settled: layer_filter_ui::settle::Settled,
-    /// Levels/Curves histogram cache: (document, adjustment layer, revision it is valid for).
-    pub(crate) tone_hist: Option<(DocId, photocraft_doc::LayerId, u64, std::sync::Arc<tone::Histograms>)>,
+    /// Levels/Curves histogram cache: the counts and the revision they are valid for.
+    pub(crate) tone_hist: Option<tone::ToneHist>,
     /// The Levels/Curves histogram being counted on a worker thread.
     pub(crate) tone_hist_job: Option<tone::ToneJob>,
     /// Histogram panel: the document's histogram (`histogram_panel`).
