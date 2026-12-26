@@ -137,10 +137,34 @@ fn json_dict<'a>(attrs: impl IntoIterator<Item = (&'a String, impl ToString)>) -
     E::Dict(attrs.into_iter().map(|(name, value)| (name.clone(), E::String(value.to_string()))).collect())
 }
 
+/// What the name of a face gives: a style that names one sets all of them.
+const FACE_PARTS: [&str; 3] = ["font_family", "weight", "italic"];
+
+/// Whether `attrs` name an exact face.
+fn names_a_face(attrs: &StyleAttrs) -> bool {
+    attrs.get("postscript_name").and_then(|v| v.as_str()).is_some_and(|ps| !ps.is_empty())
+}
+
+/// `attrs` with the family, weight and slant of the face they name: the name itself is not kept when
+/// the file is opened.
+fn with_face_parts(attrs: &StyleAttrs) -> StyleAttrs {
+    let mut all = attrs.clone();
+    if names_a_face(attrs) {
+        let style = apply_attrs(&CharStyle::default(), attrs).unwrap_or_default();
+        let read = char_attrs(&char_style(&[], &style_sheet_data(&style, 0, 1.0), &[postscript_for(&style)], 1.0));
+        for part in FACE_PARTS {
+            if let Some(value) = read.get(part).filter(|_| !attrs.contains_key(part)) {
+                all.insert(part.into(), value.clone());
+            }
+        }
+    }
+    all
+}
+
 /// The value of [`BASIC_PARAGRAPH_ATTRS`] for `basic`, `None` when it sets nothing.
 fn basic_entry(basic: &ParagraphStyleDef) -> Option<E> {
     let set = !basic.para_attrs.is_empty() || !basic.char_attrs.is_empty();
-    set.then(|| E::Dict(vec![("Paragraph".into(), json_dict(&basic.para_attrs)), ("Character".into(), json_dict(&basic.char_attrs))]))
+    set.then(|| E::Dict(vec![("Paragraph".into(), json_dict(&basic.para_attrs)), ("Character".into(), json_dict(&with_face_parts(&basic.char_attrs)))]))
 }
 
 /// What [`basic_entry`] wrote into the resource dictionary `res`: the paragraph and the character attributes.
@@ -227,13 +251,16 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
     let read = char_attrs(&char_style(&[], &data, fonts, k));
     // An attribute without an entry can be named too when it reads as the value the style sets.
     // Optical kerning has no value in a sheet: left out, as naming it would set another mode.
-    // The face name is left to the reader, which derives the font from it.
+    // The face name itself is not kept when the file is opened; a style that names one sets all of
+    // what the name gives (family, weight and slant, the regular, upright or default-family ones
+    // too), as layout takes all three from the named face.
     let set = attrs.iter().filter(|(attr, v)| match attr.as_str() {
         "postscript_name" => false,
         "kerning" => read.get(*attr) == Some(*v),
         _ => held(attr) || read.get(*attr) == Some(*v),
     });
-    let set = set.map(|(attr, _)| E::String(attr.clone())).collect();
+    let face = FACE_PARTS.into_iter().filter(|a| names_a_face(attrs) && !attrs.contains_key(*a) && read.contains_key(*a));
+    let set = set.map(|(attr, _)| attr.as_str()).chain(face).map(|attr| E::String(attr.into())).collect();
     E::Dict(vec![("Name".into(), E::String(name.into())), ("Parent".into(), E::Int(0)), ("StyleSheetData".into(), data), (SET_ATTRS.into(), E::Array(set))])
 }
 

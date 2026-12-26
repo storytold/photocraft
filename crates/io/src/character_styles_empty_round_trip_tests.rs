@@ -119,6 +119,55 @@ fn a_style_that_sets_everything_keeps_everything() {
 }
 
 #[test]
+fn a_font_part_a_style_sets_at_its_default_value_is_kept() {
+    // Next to bold Arial text (the weight and family differ from the style's) and next to default text.
+    for base in [blue_48_pt(), CharStyle { font_family: "Inter".into(), italic: true, ..Default::default() }] {
+        let styles = [
+            ("Regular Georgia", json!({"font_family": "Georgia", "weight": 400, "italic": false})),
+            ("Regular", json!({"weight": 400})),
+            ("Upright", json!({"italic": false})),
+            ("Bold", json!({"weight": 700})),
+            ("Family", json!({"font_family": "Georgia"})),
+        ];
+        let back = reopened(&styled_document(base.clone(), &styles));
+        for (name, want) in &styles {
+            assert_eq!(attrs(&back, name), *want, "{name} next to {} text", base.font_family);
+        }
+    }
+}
+
+/// The PostScript name itself is not kept, so the style comes back with the font it names.
+#[test]
+fn a_postscript_name_keeps_the_font_it_names() {
+    let styles = [
+        ("Face", json!({"postscript_name": "Georgia-Bold"})),
+        ("Face and weight", json!({"postscript_name": "Georgia-Bold", "weight": 700})),
+        ("Default face", json!({"postscript_name": "Inter-Regular"})),
+        ("Regular face", json!({"postscript_name": "Georgia-Regular"})),
+        ("Default family, bold", json!({"postscript_name": "Inter-Bold", "weight": 700})),
+        ("Italic face", json!({"postscript_name": "Georgia-Italic"})),
+        // A face label alone names no font.
+        ("Label", json!({"font_style": "Bold"})),
+    ];
+    // Next to bold text, a regular or upright face must not take its weight or slant from the text.
+    for base in [blue_48_pt(), CharStyle { font_family: "Inter".into(), italic: true, ..Default::default() }] {
+        let back = reopened(&styled_document(base.clone(), &styles));
+        let georgia_bold = json!({"font_family": "Georgia", "weight": 700, "italic": false});
+        for (name, want) in [
+            ("Face", georgia_bold.clone()),
+            ("Face and weight", georgia_bold),
+            ("Default face", json!({"font_family": "Inter", "weight": 400, "italic": false})),
+            ("Regular face", json!({"font_family": "Georgia", "weight": 400, "italic": false})),
+            ("Default family, bold", json!({"font_family": "Inter", "weight": 700, "italic": false})),
+            ("Italic face", json!({"font_family": "Georgia", "weight": 400, "italic": true})),
+            ("Label", json!({})),
+        ] {
+            assert_eq!(attrs(&back, name), want, "{name} next to {} text", base.font_family);
+        }
+    }
+}
+
+#[test]
 fn a_second_save_and_reopen_changes_nothing_more() {
     let styles = [("Empty", json!({})), ("Size", json!({"size_pt": 48.0})), ("Font", json!({"font_family": "Georgia", "weight": 700}))];
     let first = reopened(&styled_document(blue_48_pt(), &styles));
@@ -197,6 +246,18 @@ fn sheets_that_do_not_name_the_set_attributes_are_read_as_before() {
         });
         assert_eq!(other, json!({"leading_pt": 30.0, "underline": true}), "parent {parent:?}");
     }
+}
+
+/// "Not automatic" with no value names no leading: it is read as before, as what differs from the normal sheet.
+#[test]
+fn a_manual_leading_without_a_value_is_read_as_before() {
+    let read = attrs_read_from(Some(60.0), |_| {
+        let mut data = E::dict();
+        data.set("AutoLeading", E::Bool(false));
+        data.set("Underline", E::Bool(true));
+        named_sheet(data, Some(0))
+    });
+    assert_eq!(read, json!({"underline": true}));
 }
 
 /// A sheet holds kerning as on or off. Optical must not come back as a style that sets Metrics.

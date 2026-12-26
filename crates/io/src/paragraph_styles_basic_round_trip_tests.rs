@@ -82,6 +82,11 @@ fn the_face_name_of_basic_paragraph_does_not_replace_a_styles_font() {
     let resolved = back.resolve_char(Some(1), None, "Inter");
     assert_eq!((resolved.font_family.as_str(), resolved.postscript_name), ("Verdana", None));
     assert_eq!(back.resolve_char(None, None, "Inter").font_family, "Georgia");
+    // Named alone, the face still gives Basic Paragraph its family, weight and slant.
+    let mut styles = TextStyles::default();
+    styles.basic.char_attrs = attrs(json!({"postscript_name": "Georgia-Bold"}));
+    let back = reopened(&document(styles, None)).text_styles;
+    assert_eq!(back.basic.char_attrs, attrs(json!({"font_family": "Georgia", "weight": 700, "italic": false})));
 }
 
 #[test]
