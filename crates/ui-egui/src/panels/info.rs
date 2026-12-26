@@ -26,6 +26,10 @@ mod info_cmyk_values_tests;
 mod info_document_sizes_tests;
 
 #[cfg(test)]
+#[path = "info_move_marquee_tests.rs"]
+mod info_move_marquee_tests;
+
+#[cfg(test)]
 #[path = "info_units_menu_tests.rs"]
 mod info_units_menu_tests;
 
@@ -298,12 +302,14 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     let extent = [f64::from(size.width), f64::from(size.height)];
     // With the Crop tool, W and H are the pending frame's, as in Photoshop (#3145).
     // With a drawn ruler and the Ruler tool, X/Y are its point and W/H its size (#11991).
+    // While the Move tool drags a layer selection box they are the box's (#28548). A pixel selection's size stays:
+    // what shows with both is not measured.
     let ruler = ruler_rows(app);
     // With a Perspective Crop quad, W and H are the size its commit gives and A its top edge's angle (#27203).
     let perspective = crate::perspective_crop_ui::info_values(app);
     let wh = match &perspective {
         Some(values) => values.size,
-        None => ruler.as_ref().and_then(|r| r.size).or(crate::crop_ui::info_size(app)).or(selection),
+        None => ruler.as_ref().and_then(|r| r.size).or(crate::crop_ui::info_size(app)).or(selection).or(crate::move_box::size(app)),
     };
     let guide = idx.and_then(|idx| craft::ui::canvas_controls::reading::running(app.ctx(), CanvasHost::primary(app, idx).canvas_id()));
     let gradient = gradient_readout(app, units.rulers);

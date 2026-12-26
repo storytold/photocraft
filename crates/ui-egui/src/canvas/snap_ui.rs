@@ -243,11 +243,13 @@ fn snaps_to_slices(app: &PhotocraftApp) -> bool {
         && (moves_as_move_tool(app) || draws_to_slices(app))
 }
 
-/// Whether the active tool's drags snap to slice edges as measured in the reference application (#27954): the
-/// Rectangular Marquee, the Rectangle and the Crop tool. The other drawing tools are not measured. A guide dragged from
-/// the ruler and an open Free Transform are not the tool's own drag.
+/// Whether the active tool's drags snap to slice edges as measured in the reference application: the Rectangular
+/// Marquee, the Rectangle and the Crop tool (#27954), the Elliptical Marquee, the Ellipse and the Line tool (#32890).
+/// The other drawing tools are not measured. A guide dragged from the ruler and an open Free Transform are not the
+/// tool's own drag.
 fn draws_to_slices(app: &PhotocraftApp) -> bool {
-    matches!(app.ui.tool, Tool::RectMarquee | Tool::Rectangle | Tool::Crop) && !app.guide_dragging && app.ui.transform.is_none()
+    let draws = matches!(app.ui.tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::Rectangle | Tool::EllipseShape | Tool::Line | Tool::Crop);
+    draws && !app.guide_dragging && app.ui.transform.is_none()
 }
 
 /// Whether the artboards' boards are the only layer targets: while the Perspective Crop tool draws (not its Command

@@ -1126,6 +1126,9 @@ fn land_copies(
                 }
             }
             place = crate::layer_place::Place::Above;
+        } else if duplicated && above.and_then(|a| doc.layer(a)).is_some_and(|l| l.children().is_some() && l.artboard().is_none()) {
+            // Duplicate Layer puts the copies above an active group, open or not (#32895); a drag was not measured.
+            place = crate::layer_place::Place::AboveNew;
         }
         for l in layers {
             let id = crate::layer_place::insert_new(doc, above, l, place);
