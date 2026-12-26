@@ -9,7 +9,7 @@ const BAND_ROWS: usize = 32;
 /// Exact distances within `reach` (at most six pixels), EMPTY_DISTANCE beyond it.
 /// Two contiguous vertical sweeps and a short horizontal stencil avoid envelopes,
 /// transposes and task-local buffers. One byte per pixel stores capped vertical distances.
-pub(super) fn edt_bounded(seeds: &[bool], w: usize, h: usize, reach: f32) -> Vec<f32> {
+pub(crate) fn edt_bounded(seeds: &[bool], w: usize, h: usize, reach: f32) -> Vec<f32> {
     if w == 0 || h == 0 || w.checked_mul(h) != Some(seeds.len()) || !(0.0..=6.0).contains(&reach) {
         return Vec::new();
     }

@@ -30,6 +30,15 @@ edge enumeration and weight evaluation O(free pixels), while the existing
 indexing and terminal setup remain linear in the working image. Preserving
 edge order also preserves f32 accumulation into fixed-neighbour terminals.
 
+Since then, cuts with at least one free pixel in eight run the same algorithm
+on the grid itself (`segment/grid_flow.rs`): a pixel's eight residual
+capacities lie side by side and its neighbours are at fixed offsets, instead of
+a linked list of edges per node. Excess that cannot reach the sink stays where
+it is, since the smallest source side is all that is read; nothing is pushed
+back to the source. That side is unique, so the labels stay the same. The costs,
+the coarse levels, the boundary band and the upsampling run on all threads. The
+numbers below are from before this.
+
 ## Raster surface strokes
 
 The timed call is the full `quick_select` CPU pipeline through `SurfaceSampler`,
