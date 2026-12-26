@@ -1823,9 +1823,14 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
 /// mask, effects or a lower opacity or fill, and for one without pixels of its own.
 fn searched_layer(st: &crate::DocState, fmt: PixelFormat) -> Option<Surface> {
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
-    let masked = layer.mask.is_some() || layer.vector_mask.is_some() || layer.frame.is_some();
-    let styled = layer.effects.enabled && !layer.effects.items.is_empty();
-    if st.doc.selection.is_some() || masked || styled || layer.opacity < 1.0 || layer.fill_opacity < 1.0 {
+    // Also a group around the layer: its mask can hide a photo.
+    let path = st.doc.path_of(layer.id)?;
+    let changed = |l: &Layer| {
+        let masked = l.mask.is_some() || l.vector_mask.is_some() || l.frame.is_some();
+        let styled = l.effects.enabled && !l.effects.items.is_empty();
+        masked || styled || l.opacity < 1.0 || l.fill_opacity < 1.0
+    };
+    if st.doc.selection.is_some() || (1..=path.len()).filter_map(|n| st.doc.layer_at(path.get(..n)?)).any(changed) {
         return None;
     }
     match &layer.content {

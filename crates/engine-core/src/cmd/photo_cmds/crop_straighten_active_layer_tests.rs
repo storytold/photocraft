@@ -91,6 +91,21 @@ fn a_plain_background_and_a_type_layer_have_no_photo() {
     assert_eq!(found(&mut s, text), Vec::<[i64; 2]>::new());
 }
 
+/// The mask of the group hides the photo of the layer in it, so there is nothing to cut out.
+#[test]
+fn a_photo_hidden_by_the_mask_of_a_group_is_not_found() {
+    let (mut s, ids) = layered();
+    s.execute("layer.select", json!({"layer": ids[1].0})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    assert_eq!(found(&mut s, ids[1]).len(), 1, "a plain group changes nothing");
+    let group = s.documents()[0].doc.path_of(ids[1]).and_then(|p| s.documents()[0].doc.layer_at(&p[..1]).map(|l| l.id)).unwrap();
+    s.set_active(0);
+    s.execute("layer.select", json!({"layer": group.0})).unwrap();
+    s.execute("layer.layerMask.hideAll", json!({})).unwrap();
+    let found = found(&mut s, ids[1]);
+    assert!(found.len() == 3 && !found.iter().any(|at| near(*at, 0)), "the photos of the merged image: {found:?}");
+}
+
 /// A flat scan is as before. Not measured, and also as before: a selection, a mask, effects, and a lower opacity or fill.
 #[test]
 fn the_other_cases_search_the_merged_image() {
