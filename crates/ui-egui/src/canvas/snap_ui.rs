@@ -19,6 +19,7 @@ use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_engine::layer_multi_cmds::move_targets;
 use photocraft_engine::prefs::GuidesGridAndSlices;
 use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, stroked_path_rect, target_rect_of};
+use photocraft_engine::transform_cmds::{transform_bounds, whole_layer_bounds};
 
 use crate::PhotocraftApp;
 use crate::app::doc_queries::MovingLayers;
@@ -206,7 +207,7 @@ fn start_drag(app: &PhotocraftApp, zoom: f32) -> Option<StartDrag> {
     let groups = moved.iter().filter(|id| is_group(id)).count();
     match groups {
         // A selection cuts the dragged box of a pixel layer to itself, but the start boxes are whole layers.
-        0 if st.doc.selection.is_some() && photocraft_engine::transform_cmds::carries_selection(&st.doc, &moved) => None,
+        0 if moved.iter().filter_map(|id| st.doc.layer(*id)).any(|l| transform_bounds(&st.doc, l) != whole_layer_bounds(&st.doc, l)) => None,
         0 => Some(StartDrag::Layers),
         n if n == moved.len() => Some(StartDrag::Groups),
         _ => None,
@@ -219,12 +220,12 @@ fn is_plain(layer: &Layer) -> bool {
 }
 
 /// The box of each shown layer in `moved`, those inside groups and nested groups one by one (#28346). A group's own box
-/// is none of them. Type and adjustment layers, and layers or groups with a mask or effects, are not measured and left
-/// out. Each is measured as the dragged box is: a stroked shape moved on its own by its path, one in a group with its
+/// is none of them. The Background, type and adjustment layers, and layers or groups in `moved` with a mask or effects,
+/// are not measured and left out. Each is measured as the dragged box is: a stroked shape moved on its own by its path, one in a group with its
 /// stroke (see [`snapping_rect`]).
 fn start_boxes(doc: &Document, moved: &[LayerId]) -> Vec<[f64; 4]> {
     fn push(doc: &Document, layer: &Layer, in_group: bool, out: &mut Vec<[f64; 4]>) {
-        if !layer.visible || !is_plain(layer) || matches!(layer.content, LayerContent::Text(_) | LayerContent::Adjustment(_)) {
+        if !layer.visible || !is_plain(layer) || doc.is_background(layer.id) || matches!(layer.content, LayerContent::Text(_) | LayerContent::Adjustment(_)) {
             return;
         }
         match layer.children() {

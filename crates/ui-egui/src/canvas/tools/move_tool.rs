@@ -558,8 +558,8 @@ enum OtherLines<'a> {
 
 /// With Smart Guides on, View › Snap on or off, the smart guides of `moved` (the box at the offset the drag commits) on
 /// the box `start` the drag started from, or for groups and several layers on the boxes their layers started from (#28346).
-/// These lines only mark an exact match and never pull (#28344), so a layer's start holds it against no other target
-/// (#27204). Where another smart guide is drawn at the same place, its line stands alone; a canvas edge or grid line
+/// These lines only mark an exact match (#28344), so a layer's start holds it against no other target (#27204); with
+/// Snap on a group is pulled to its layers' starts by the snap targets. Where another smart guide is drawn at the same place, its line stands alone; a canvas edge or grid line
 /// there is not painted, so the start's line stays. `zoom` is the zoom of the canvas the drag runs on (not the main
 /// view's), in the unit of [`PhotocraftApp::current_zoom`]: 1 is 100 %. `other` tells which other guides the drag draws.
 fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods, zoom: f32, other: OtherLines<'_>) -> Vec<SnapLine> {

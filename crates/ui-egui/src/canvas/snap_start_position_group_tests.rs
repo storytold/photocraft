@@ -281,7 +281,26 @@ fn several_pixel_layers_cut_by_a_selection_draw_no_start_lines() {
     let (lines, moved) = drag(&mut app, [150, 0], LFT);
     assert_eq!(moved, [150, 0], "the layers move whole");
     assert_eq!(span(&lines, Axis::Y, 300), None, "{lines:?}");
-    assert_eq!(span(&lines, Axis::X, 200), None, "{lines:?}");
+    for y in [180, 260] {
+        assert_eq!(span(&lines, Axis::X, y), None, "y={y}: {lines:?}");
+    }
+    // A selection around both cuts nothing.
+    let mut app = document(&ALL, false);
+    select(&mut app, &["Lft", "Rgt"]);
+    app.run("select.all", json!({})).unwrap();
+    let (lines, _) = drag(&mut app, [150, 0], LFT);
+    assert!(span(&lines, Axis::X, 180).is_some(), "{lines:?}");
+}
+
+/// Its start box would be the canvas, which was not measured for several layers.
+#[test]
+fn a_background_dragged_along_is_no_start_box() {
+    let mut app = document(&[TOP], false);
+    let background = app.session.active().unwrap().doc.background().unwrap().name.clone();
+    select(&mut app, &[&background, "Top"]);
+    let marks = start_marks(&app, [0.0, 0.0, 1000.0, 800.0], false, 1.0).unwrap().targets;
+    assert!(marks.nearest(Axis::Y, 150.0, 0.5).is_some(), "Top's left");
+    assert!(marks.nearest(Axis::Y, 1000.0, 0.5).is_none(), "the canvas's right");
 }
 
 /// Not measured, so nothing changed: a mask in the group, another zoom, a group selected together with a layer.
