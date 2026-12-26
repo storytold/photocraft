@@ -1,6 +1,7 @@
 //! Window › Timeline: create and drive the document timeline (playhead over N frames at a frame
-//! rate). Navigation doesn't add history steps. Video layers (Layer › Video Layers, added later)
-//! read `current` to show their frame. Headless and scriptable so agents can render frame ranges.
+//! rate). Creating and deleting the timeline are history steps; navigation and settings add none.
+//! Video layers (Layer › Video Layers, added later) read `current` to show their frame. Headless
+//! and scriptable so agents can render frame ranges.
 
 use std::sync::Arc;
 
@@ -71,14 +72,26 @@ pub(crate) fn fps_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
         .ok_or_else(|| bad(cmd, format!("`fps` must be a number above 0 and at most {MAX_FPS}, got {v}")))
 }
 
+/// Give the document `timeline`, or none, as the history step `label`: Undo brings back the
+/// timeline the step replaced or deleted, with its length, rate, work area and playhead.
+fn replace_timeline(s: &mut Session, label: &str, timeline: Option<Timeline>) -> Result<Value> {
+    s.edit(label, |doc, _| {
+        crate::video_cmds::store(doc);
+        doc.timeline = timeline;
+        crate::video_cmds::sync(doc);
+        Ok(())
+    })?;
+    info(s)
+}
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let duration = duration_param("timeline.create", p)?.unwrap_or(30);
     let fps = fps_param("timeline.create", p)?.unwrap_or(30.0);
-    with_timeline(s, |t| *t = Some(Timeline::new(duration, fps)))
+    replace_timeline(s, "Create Video Timeline", Some(Timeline::new(duration, fps)))
 }
 
 fn delete(s: &mut Session) -> Result<Value> {
-    with_timeline(s, |t| *t = None)
+    replace_timeline(s, "Delete Timeline", None)
 }
 
 fn set_frame(s: &mut Session, p: &Value) -> Result<Value> {
@@ -311,6 +324,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Creating or deleting a timeline by mistake lost the old one's length, rate, work area and playhead: neither
+    /// was a history step, so Undo had no step of theirs to take back.
+    #[test]
+    fn undo_brings_back_a_deleted_timeline_as_it_was_and_removes_a_created_one() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        s.execute("timeline.create", json!({"duration": 12, "fps": 24})).unwrap();
+        s.execute("timeline.setProps", json!({"workStart": 2, "workEnd": 9})).unwrap();
+        s.execute("timeline.setFrame", json!({"frame": 5})).unwrap();
+        let timeline = s.active().unwrap().doc.timeline.clone();
+        s.execute("timeline.delete", json!({})).unwrap();
+        assert!(s.undo(), "Delete Timeline is a step");
+        assert_eq!(s.active().unwrap().doc.timeline, timeline, "the settings and the playhead come back with it");
+        assert!(s.undo(), "Create Video Timeline is a step");
+        assert!(s.active().unwrap().doc.timeline.is_none());
+    }
+
+    /// The step must not leave a saved document looking saved: closing it would drop the new timeline unasked.
+    #[test]
+    fn creating_a_timeline_marks_a_saved_document_modified() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let st = s.active_mut().unwrap();
+        st.saved_revision = st.revision;
+        s.execute("timeline.create", json!({})).unwrap();
+        assert!(s.active().unwrap().is_dirty());
     }
 
     #[test]
