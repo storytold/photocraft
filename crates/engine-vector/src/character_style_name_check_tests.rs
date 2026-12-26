@@ -74,17 +74,3 @@ fn two_styles_of_one_name_can_be_edited_and_renamed() {
         assert!(s.execute(RENAME, json!({"id": ids[at], "name": "Twin"})).is_err(), "the other one still has the name");
     }
 }
-
-#[test]
-fn paragraph_styles_behave_as_before() {
-    let (mut s, ids) = session("type.paragraphStyle", &["Body", "Other"]);
-    let name = |s: &Session| state(s).0["paragraph"][0]["name"].clone();
-    s.execute("type.paragraphStyle.set", json!({"id": ids[0], "name": " ", "attrs": {"size": 36}})).unwrap();
-    assert_eq!(name(&s), "Body", "set ignores an empty name");
-    assert!(s.execute("type.paragraphStyle.rename", json!({"id": ids[0], "name": " "})).is_err());
-    for command in ["type.paragraphStyle.rename", "type.paragraphStyle.set"] {
-        s.execute("type.paragraphStyle.rename", json!({"id": ids[0], "name": "Body"})).unwrap();
-        s.execute(command, json!({"id": ids[0], "name": "Other"})).unwrap();
-        assert_eq!(name(&s), "Other", "{command}");
-    }
-}
