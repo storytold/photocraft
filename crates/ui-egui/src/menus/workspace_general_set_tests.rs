@@ -55,6 +55,11 @@ fn edits_stay_with_the_workspace_that_captured_the_set() {
         // An action's function key belongs to the action, not to the workspace.
         app.session.prefs.edit(|p| p.shortcuts.insert(PLAY.into(), "F2".into()));
 
+        // A restart in Retouch keeps its edits apart from the general sets.
+        crate::prefs_ui::save_preferences(&mut app).unwrap();
+        drop(app);
+        let mut app = open_app();
+
         // What Retouch captured is the general set as it was; what it did not capture is general and was edited.
         invoke(&mut app, "window.workspace.painting", json!({}));
         let general = of(("N", "red"), ("U", "blue"));

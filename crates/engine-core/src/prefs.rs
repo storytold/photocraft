@@ -2563,7 +2563,8 @@ pub struct Preferences {
     /// shell.
     pub workspace_extras: BTreeMap<String, Value>,
     /// The shortcuts and menus shared by every workspace that captured none, as they were when the shell last left
-    /// one. While such a workspace is active this copy is out of date and the live ones above count.
+    /// one, or as they were in use at the first launch that kept them. While such a workspace is active this copy is
+    /// out of date and the live ones above count.
     pub workspace_general: WorkspaceSets,
     /// The live panel layout (dock group heights, order, collapsed groups, open panels), saved
     /// as the user changes it and restored at launch when Workspace › Remember Workspace
