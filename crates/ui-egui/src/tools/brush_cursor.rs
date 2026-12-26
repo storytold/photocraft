@@ -274,7 +274,7 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     // - Full Size, out to most of the soft falloff: soft 20 px -> 33, 40 -> 65, 1000 -> 1649; hard at the nominal edge. It
     //   may cut through the dab's faint outer tail.
     // Normal is not clamped: a plain round tip under 5 points across shows at its own size inside the framework's
-    // small-tip arms (#13602, #28576).
+    // small-tip arms (#13602, #28576), unless a tilted pen flattens it.
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
     let mix = |soft: f64, hard: f64| soft + (hard - soft) * hardness;
@@ -628,8 +628,8 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     let Some((_, tip)) = &app.brush_tip else { return arrow };
     let brush = &app.session.tools.brush;
     let pose = pose(brush, cx.pointer.as_ref().map(|p| p.sample));
-    // The brush the tip was built from: only a plain round one shows small up to 5 points across, a ring standing in for
-    // a shaped tip or one a tilted pen flattens does not (#28576).
+    // The brush the tip was built from: only a plain round one shows small under 5 points across (#28576). A ring standing
+    // in for a shaped tip, or one a tilted pen flattens, keeps the framework's limit of 3.
     let plain = is_plain(painted_brush(app, tool)) && !flattens(&pose);
     let cursor = BrushCursor::new(tip).round_brush(plain).pose(pose).centre(centre).painting(painting).icon(icon).tone(tone).cursor(cx, &options, &space.view);
     // Quick Selection's sign takes the place of the ring's centre mark, and stands beside the arms of a small tip. The icon and

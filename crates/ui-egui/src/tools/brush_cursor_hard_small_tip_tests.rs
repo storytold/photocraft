@@ -45,11 +45,13 @@ fn a_tip_flattened_by_its_roundness_or_a_tilted_pen_keeps_its_outline() {
     brush.roundness = 1.0;
     brush.shape_dynamics.enabled = true;
     brush.shape_dynamics.brush_projection = true;
+    brush.pose.enabled = true;
+    brush.pose.override_rotation = true;
+    brush.pose.rotation = 30.0;
     let cursor = hovered(&mut h);
-    assert!(matches!(cursor, Some(Cursor::Painted(PaintedCursor::SmallTip { .. }))), "upright: {cursor:?}");
+    assert!(matches!(cursor, Some(Cursor::Painted(PaintedCursor::SmallTip { .. }))), "only turned: {cursor:?}");
 
     let brush = &mut h.state_mut().session.tools.brush;
-    brush.pose.enabled = true;
     brush.pose.override_tilt_x = true;
     brush.pose.tilt_x = 60.0;
     let cursor = hovered(&mut h);
