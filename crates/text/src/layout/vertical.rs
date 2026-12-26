@@ -57,6 +57,9 @@ pub(super) struct VGlyph {
     pub(super) upright: bool,
     /// Advance along the column (px).
     pub(super) advance: f32,
+    /// Upright: the glyph's own width across the column (px), without tracking or the padding that
+    /// gives roman letters one em each.
+    pub(super) width: f32,
     /// Upright: distance from the top of the glyph's cell down to its baseline (px).
     pub(super) origin: f32,
     /// Rotated: distance from the column centre line to the glyph's baseline (px).
@@ -95,6 +98,13 @@ impl<'a> VMetrics<'a> {
     pub(super) fn cmap(&self, c: char) -> Option<u32> {
         use skrifa::MetadataProvider;
         self.font.as_ref()?.charmap().map(c).map(|g| g.to_u32())
+    }
+
+    /// The font's horizontal advance of a glyph (px); `None` when the font can't be read.
+    pub(super) fn width(&self, gid: u32) -> Option<f32> {
+        use skrifa::MetadataProvider;
+        let metrics = self.font.as_ref()?.glyph_metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::new(&self.coords));
+        metrics.advance_width(skrifa::GlyphId::new(gid)).map(|w| w * self.scale).filter(|w| w.is_finite())
     }
 
     /// Distance from the top of an upright glyph's cell to its baseline (px).

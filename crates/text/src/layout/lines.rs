@@ -538,7 +538,7 @@ fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: 
         let (u, cross) = (g.x, g.y);
         g.line_center = Some(u + v.advance / 2.0);
         if v.upright {
-            g.x = -baseline - v.advance * 0.5;
+            g.x = -baseline - v.width * 0.5;
             g.y = u + v.origin;
             g.orient = GlyphOrient::Upright;
         } else {
@@ -1183,6 +1183,7 @@ impl Para<'_> {
                 state.vinfo.push(VGlyph {
                     upright,
                     advance: g.advance * hs,
+                    width: if upright { v.width(g.id).unwrap_or(g.advance) * hs } else { 0.0 },
                     origin: if upright { v.origin(g.id) } else { 0.0 },
                     // Rotated text is centred on the column: its baseline sits
                     // (ascent − descent) / 2 from the centre line.
