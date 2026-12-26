@@ -428,15 +428,22 @@ fn opentype_rows_follow_the_runs_language() {
     photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
     let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
     let enabled = |app: &PhotocraftApp, id: &str| settled(|| crate::menus::is_enabled(app, id));
-    let rows =
-        ["type.openType.fractions", "type.openType.ordinals", "type.openType.swash", "type.openType.numerals.default", "type.openType.stylisticSets.set1"];
-    // No language: the rows stay as they were, Swash included.
-    for id in rows {
-        assert!(enabled(&app, id), "{id} without a language");
-    }
+    let rows = ["type.openType.fractions", "type.openType.ordinals", "type.openType.numerals.default", "type.openType.stylisticSets.set1"];
+    // No language, as in an opened PSD: every feature the face lists, and no other (#32343).
+    let without_language = |app: &PhotocraftApp| {
+        for id in rows {
+            assert!(enabled(app, id), "{id} without a language");
+        }
+        for id in ["type.openType.swash", "type.openType.standardLigatures"] {
+            assert!(!enabled(app, id), "{id}: the face does not list it");
+        }
+        assert_eq!(checked(app, "type.openType.standardLigatures"), Some(true), "a greyed row keeps its check");
+        assert_eq!(opentype_submenu_enabled(app), Some(true));
+    };
+    without_language(&app);
     // English has no entry of its own in the face: its default language system decides.
     app.run("type.setStyle", json!({"layer": layer, "language": "en"})).unwrap();
-    for id in ["type.openType.fractions", "type.openType.ordinals", "type.openType.numerals.default", "type.openType.stylisticSets.set1"] {
+    for id in rows {
         assert!(enabled(&app, id), "{id} in English");
     }
     assert!(!enabled(&app, "type.openType.swash"), "the face has no Swash for English");
@@ -451,10 +458,9 @@ fn opentype_rows_follow_the_runs_language() {
     }
     // The native menu reads only the submenu's own state, so the submenu itself must be greyed too.
     assert_eq!(opentype_submenu_enabled(&app), Some(false), "the OpenType submenu in Dutch");
-    // Back to no language: today's rows again.
+    // Back to no language: the face's whole feature list again.
     app.run("type.setStyle", json!({"layer": layer, "language": null})).unwrap();
-    assert!(enabled(&app, "type.openType.swash"));
-    assert_eq!(opentype_submenu_enabled(&app), Some(true));
+    without_language(&app);
 }
 
 /// The held menu model follows the font engine: a run whose face is not registered yet leaves the rows to the
