@@ -54,6 +54,9 @@ fn a_locked_position_refuses_the_warp_for_one_layer_and_for_several() {
     assert!(several.contains(super::WARP_TEXT_ONE_LOCKED), "{several}");
     s.execute("type.warpText", json!({"style": "arc", "layer": free.0})).unwrap();
     assert!(warp(&s, free).is_some());
+    s.edited_text_layer = Some(locked);
+    s.execute("type.warpText", json!({"style": "arc", "layer": locked.0})).unwrap();
+    assert!(warp(&s, locked).is_some(), "the text being edited");
 }
 
 /// Dispatch drops a floating selection before a command runs, which is a change of its own, so the refusal comes first.

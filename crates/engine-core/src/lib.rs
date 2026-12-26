@@ -294,6 +294,9 @@ pub struct Session {
     /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
     /// UI sets it before each command it runs.
     pub type_mask_layer: Option<LayerId>,
+    /// The layer of the active document whose text is open for editing. Like [`Self::type_mask_layer`], the UI sets it
+    /// before each command it runs; no command, action, script or automation request does.
+    pub edited_text_layer: Option<LayerId>,
     /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
     type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.

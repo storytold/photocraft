@@ -240,6 +240,19 @@ fn a_position_locked_layer_answers_with_an_alert_instead_of_the_dialog() {
     assert_eq!((warp(&app), steps(&app)), (None, history));
 }
 
+/// Not measured, so as before: a warp while the text is being edited opens and applies.
+#[test]
+fn a_position_locked_layer_is_still_warped_while_its_text_is_edited() {
+    let mut app = app_with_type();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    let (id, _) = open(&mut app);
+    set(&mut app, id, "style", json!("arc"));
+    confirm(&mut app, id);
+    assert!(warp(&app).is_some());
+}
+
 /// #32434: a played step is judged by its own layer, not by the position-locked one that is selected.
 #[test]
 fn a_played_step_is_judged_by_its_own_layer() {
@@ -289,4 +302,7 @@ fn a_played_range_step_is_judged_by_the_active_layer() {
     app.run("actions.play", json!({"action": "Range"})).unwrap();
     let id = app.framework.dialogs.stack().top().expect("a dialog");
     assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some_and(|dialog| dialog.fields().contains("bend")), "the step's editor");
+    confirm(&mut app, id);
+    let doc = &app.session.active().unwrap().doc;
+    assert!(warp_of(doc, free).is_some() && warp_of(doc, locked).is_none());
 }

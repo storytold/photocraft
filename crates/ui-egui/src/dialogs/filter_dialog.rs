@@ -1504,12 +1504,13 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
     {
         refuse_locked_warp_text(app, &targets)?;
     }
-    open_as(app, command, previews(command), None)
+    open_as(app, command, previews(command), None, None)
 }
 
 /// Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
 /// `params` name the layers as the command reads them.
 fn refuse_locked_warp_text(app: &mut PhotocraftApp, params: &Value) -> Result<(), String> {
+    crate::type_tool::tell_edited_layer(app);
     let Some(message) = photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, params) else {
         return Ok(());
     };
@@ -1521,7 +1522,7 @@ fn refuse_locked_warp_text(app: &mut PhotocraftApp, params: &Value) -> Result<()
 /// decide, not the ones a menu entry would change.
 pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
     refuse_locked_warp_text(app, params)?;
-    open_as(app, "type.warpText", previews("type.warpText"), None)
+    open_as(app, "type.warpText", previews("type.warpText"), None, Some(params))
 }
 
 /// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
@@ -1534,7 +1535,7 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command), layer)
+    open_as(app, command, previews(command), layer, None)
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -1557,16 +1558,34 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true, None)
+    open_as(app, command, true, None, None)
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+/// `recorded` are the params of a recorded Warp Text step, whose targets replace the ones a menu entry would change.
+fn open_as(
+    app: &mut PhotocraftApp,
+    command: &str,
+    preview: bool,
+    layer: Option<photocraft_doc::LayerId>,
+    recorded: Option<&Value>,
+) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
     if command == "layer.frame.convert" && layer.is_some() {
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
+    if let Some(recorded) = recorded {
+        const TARGETS: [&str; 3] = ["layer", "layers", "range"];
+        let own: Map<String, Value> =
+            TARGETS.iter().filter_map(|key| recorded.get(key).filter(|value| !value.is_null()).map(|value| ((*key).to_owned(), value.clone()))).collect();
+        if !own.is_empty() {
+            for key in TARGETS {
+                fields.remove(key);
+            }
+            overlay(&params, &own, &mut fields);
+        }
+    }
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
@@ -2943,6 +2962,10 @@ pub(crate) fn preview_document_for_target(
         s.select_layer(id).ok()?;
     }
     s.active_mut()?.channel_view.target = target;
+    // The lock was asked when the dialog opened; only a text being edited names its layer and passes it.
+    if command == "type.warpText" {
+        s.edited_text_layer = p.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId);
+    }
     if let Some(ids) = round_corner_layers {
         // The session above selects the active layer alone: select the layers OK sees, so the one run below
         // refuses (a locked layer among them) or rounds all of them, as OK does. The active layer stays

@@ -936,12 +936,12 @@ fn detach_from_path(s: &mut Session, p: &Value) -> Result<Value> {
 // ---------- warp ----------
 
 /// Why Warp Text refuses the layers `p` targets: one of them has its position locked (#32434). The dialog's alert and
-/// the command say the same. A position lock held by an enclosing group isn't measured and passes. Lock All alone
-/// passes too: the run refuses it on its own.
+/// the command say the same. A position lock held by an enclosing group and a warp of the text being edited aren't
+/// measured and pass. Lock All alone passes too: the run refuses it on its own.
 pub fn warp_text_refusal(s: &Session, p: &Value) -> Option<&'static str> {
     let ids = format_targets(s, p).ok()?;
     let doc = &s.active()?.doc;
-    if !ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.locks.position)) {
+    if !ids.iter().any(|id| Some(*id) != s.edited_text_layer && doc.layer(*id).is_some_and(|l| l.locks.position)) {
         return None;
     }
     Some(if ids.len() > 1 { WARP_TEXT_ONE_LOCKED } else { WARP_TEXT_LOCKED })
