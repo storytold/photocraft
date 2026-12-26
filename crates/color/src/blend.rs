@@ -857,6 +857,22 @@ pub fn blends_inks(mode: BlendMode) -> bool {
     )
 }
 
+/// Exact numerator of `lum(C, M, Y) × K` for stored samples. Every 8-bit level is also
+/// a 16-bit level. A level can be read directly or obtained by complementing a stored ink,
+/// which can round differently. Require an exact match to either representation.
+fn ink_level_lum(v: [f32; 4]) -> Option<u64> {
+    let mut levels = [0; 4];
+    for (sample, level) in v.into_iter().zip(&mut levels) {
+        let n = (sample * 65535.0).round() as u16;
+        if sample != f32::from(n) / 65535.0 && sample != 1.0 - f32::from(u16::MAX - n) / 65535.0 {
+            return None;
+        }
+        *level = u64::from(n);
+    }
+    let [c, m, y, k] = levels;
+    Some((30 * c + 59 * m + 11 * y) * k)
+}
+
 /// `B(Cb, Cs)` on CMYK inks, each given as `v = 1 − ink` (C, M, Y, K): the separable modes apply
 /// their RGB formula to all four channels; Hue, Saturation and Color work on C, M, Y and keep the
 /// backdrop's K, Luminosity keeps the source's K; Darker and Lighter Color pick the whole pixel by
@@ -869,8 +885,11 @@ pub fn blend_inks(mode: BlendMode, cb: [f32; 4], cs: [f32; 4]) -> [f32; 4] {
         BlendMode::Hue | BlendMode::Saturation | BlendMode::Color => with_k(blend_rgb(mode, cmy(cb), cmy(cs)), cb[3]),
         BlendMode::Luminosity => with_k(blend_rgb(mode, cmy(cb), cmy(cs)), cs[3]),
         BlendMode::DarkerColor | BlendMode::LighterColor => {
-            let (b, s) = (lum(cmy(cb)) * cb[3], lum(cmy(cs)) * cs[3]);
-            let source = if mode == BlendMode::DarkerColor { s < b } else { s > b };
+            let (lo, hi) = if mode == BlendMode::DarkerColor { (cs, cb) } else { (cb, cs) };
+            let source = match (ink_level_lum(lo), ink_level_lum(hi)) {
+                (Some(a), Some(b)) => a < b,
+                _ => lum(cmy(lo)) * lo[3] < lum(cmy(hi)) * hi[3],
+            };
             if source { cs } else { cb }
         }
         // Callers pass 8- or 16-bit whole levels only, so a tie is exact up to f32 rounding.
