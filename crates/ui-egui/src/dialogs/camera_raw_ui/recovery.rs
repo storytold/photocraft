@@ -19,6 +19,10 @@
 //! they then changed the same value, the earlier record is kept as `offered.replaced-<n>.json` and a notice names it, at
 //! each start until the user has answered the question of one.
 //!
+//! A record that could not be read again is never written ([`within_limits`]). Where the record of an earlier review and
+//! the offered one are too long for one file, the review's waits as `review.waiting-<n>.json`, and joins the offered one
+//! at a start after that was answered ([`take_in`]).
+//!
 //! What Reopen puts back becomes the open review's, and is recorded as that before it is put back ([`claim`]): the review's
 //! record names the offered records it takes the place of. From then on it says alone what is left of them, so a change the
 //! user takes back stays taken back, whether or not the offered record can be updated. When the review's record can't be
@@ -44,11 +48,16 @@ use web_time::Instant;
 const LIVE: &str = "review.json";
 /// The record of earlier runs, waiting for the user's answer.
 const OFFERED: &str = "offered.json";
-/// A record longer than this is not read.
-const MAX_BYTES: u64 = 64 << 20;
+/// The photos of a record take at most this much of its file: a longer record is neither written nor read.
+const MAX_PHOTOS: usize = 64 << 20;
+/// A record's file is at most this long, with the records it names. Naming a photo's record takes less than the record, so
+/// all that is offered can also become the open review's ([`claim`]).
+const MAX_BYTES: usize = 2 * MAX_PHOTOS;
 /// The record is written at most this often.
 const EVERY: Duration = Duration::from_secs(1);
 const VERSION: u32 = 1;
+/// What the names of the records that wait to join the offered one start with; a number and `.json` follow.
+const WAITING: &str = "review.waiting-";
 /// How many records that could not be read, or were replaced, are kept set aside under names of their own.
 const ASIDE_NAMES: u32 = 1000;
 
@@ -305,13 +314,21 @@ pub(crate) struct Recovery {
 /// The prompt's tag.
 struct Offer;
 
+/// Whether a record of `photos` that takes `len` bytes may be written, and so is read again. Reading and writing both ask.
+fn within_limits(len: usize, photos: &[Photo]) -> Result<(), String> {
+    if len <= MAX_PHOTOS || (len <= MAX_BYTES && serde_json::to_vec(photos).map_err(|e| e.to_string())?.len() <= MAX_PHOTOS) {
+        return Ok(());
+    }
+    Err("the record is too large".into())
+}
+
 fn read(path: &Path) -> Result<Record, String> {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Record::of(Vec::new())),
         Err(error) => return Err(error.to_string()),
     };
-    if meta.len() > MAX_BYTES {
+    if meta.len() > MAX_BYTES as u64 {
         return Err("the record is too large".into());
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -319,6 +336,7 @@ fn read(path: &Path) -> Result<Record, String> {
     if record.version != VERSION {
         return Err(format!("record version {} is not known", record.version));
     }
+    within_limits(bytes.len(), &record.photos)?;
     // The settings are put back into the dialog: they pass the limits a sidecar's settings pass when it is loaded.
     for photo in &mut record.photos {
         let edited = photo.settings.iter_mut().flat_map(|edited| [&mut edited.from, &mut edited.to]);
@@ -369,7 +387,8 @@ fn read_or_set_aside(dir: &Path, file: &str, said: &mut Vec<(String, Vec<String>
     }
 }
 
-/// Writes `record` at `path`, or removes the file when there is nothing in it.
+/// Writes `record` at `path`, or removes the file when there is nothing in it. `Err`, with the file as it was, when the
+/// record is too long to be read again.
 fn write(path: &Path, record: &Record) -> Result<(), String> {
     if record.is_empty() {
         return match std::fs::remove_file(path) {
@@ -384,7 +403,9 @@ fn write(path: &Path, record: &Record) -> Result<(), String> {
 }
 
 fn bytes_of(record: &Record) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(record).map_err(|e| e.to_string())
+    let bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+    within_limits(bytes.len(), &record.photos)?;
+    Ok(bytes)
 }
 
 fn digests<'a>(photos: impl IntoIterator<Item = &'a Photo>) -> Vec<photocraft_io::ContentDigest> {
@@ -461,6 +482,101 @@ fn merged(mut offered: Vec<Photo>, mut later: Vec<Photo>) -> (Vec<Photo>, Vec<Ph
     (offered, replaced)
 }
 
+/// The `offered` records with those of a `later` review as one record's photos ([`merged`]). The earlier ones that can't be
+/// kept beside them are set aside and join `replaced`. `None`, with nothing set aside, when one record can't hold them.
+fn joined_record(dir: &Path, offered: &[Photo], later: Vec<Photo>, replaced: &mut Vec<Replaced>) -> Option<Vec<Photo>> {
+    let fits = |photos: &[Photo]| serde_json::to_vec(photos).is_ok_and(|bytes| bytes.len() <= MAX_PHOTOS);
+    let (mut both, older) = merged(offered.to_vec(), later);
+    if !fits(&both) {
+        return None;
+    }
+    if !older.is_empty() {
+        match keep_replaced(dir, older.clone()) {
+            Ok(aside) => {
+                replaced.retain(|known| known.file != aside.file);
+                replaced.push(aside);
+            }
+            // They stay on offer, before the later ones: Reopen goes by the latest that fits.
+            Err(error) => {
+                log::warn!("{}: replaced records could not be set aside, and stay on offer: {error}", dir.display());
+                both.splice(0..0, older);
+                if !fits(&both) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(both)
+}
+
+/// The numbers of the records in `dir` that wait to join the offered one, the earliest first.
+fn waiting_records(dir: &Path) -> Result<Vec<u32>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut numbers = Vec::new();
+    for entry in entries {
+        let name = entry.map_err(|e| e.to_string())?.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix(WAITING)?.strip_suffix(".json")?.parse().ok());
+        // Not another spelling of the number.
+        numbers.extend(number.filter(|n| name.to_str() == Some(waiting_name(*n).as_str())));
+    }
+    numbers.sort_unstable();
+    Ok(numbers)
+}
+
+fn waiting_name(number: u32) -> String {
+    format!("{WAITING}{number}.json")
+}
+
+/// The offered records, once those of the reviews since have joined them, in order: the ones that wait, then the open
+/// review's of the last run, whose name is then free. From the first that is too long to join on, they wait for a later
+/// start, since each record goes over the ones before it: their names are added to `waits`. The records set aside that are
+/// to be mentioned are left in `replaced`. `Err` when a file could be neither read nor moved, or not be written.
+fn take_in(dir: &Path, said: &mut Vec<(String, Vec<String>)>, replaced: &mut Vec<Replaced>, waits: &mut Vec<String>) -> Result<Vec<Photo>, String> {
+    let mut offered = read_or_set_aside(dir, OFFERED, said)?;
+    *replaced = std::mem::take(&mut offered.replaced);
+    // One the user has moved or deleted since needs no mention.
+    replaced.retain(|aside| dir.join(&aside.file).is_file());
+    let mut photos = offered.photos;
+    let waiting = waiting_records(dir)?;
+    let next = waiting.last().map_or(Some(1), |last| last.checked_add(1));
+    for file in waiting.into_iter().map(waiting_name).chain([LIVE.to_owned()]) {
+        let open_review = file == LIVE;
+        if !open_review && !waits.is_empty() {
+            waits.push(file);
+            continue;
+        }
+        let left = read_or_set_aside(dir, &file, said)?;
+        if left.is_empty() {
+            continue;
+        }
+        let before = photos.len();
+        photos.retain(|photo| !photo.digest().is_some_and(|digest| left.put_back.contains(&digest)));
+        let settled = photos.len() < before;
+        let joined = if waits.is_empty() || left.photos.is_empty() { joined_record(dir, &photos, left.photos, replaced) } else { None };
+        let joins = joined.is_some();
+        if let Some(joined) = joined {
+            photos = joined;
+        }
+        if joins || settled {
+            write(&dir.join(OFFERED), &Record { replaced: replaced.clone(), ..Record::of(photos.clone()) })?;
+        }
+        if joins {
+            write(&dir.join(&file), &Record::of(Vec::new()))?;
+        } else if open_review {
+            let name = waiting_name(next.ok_or("no free name for the review's record")?);
+            photocraft_format::rename_noreplace(&dir.join(LIVE), &dir.join(&name)).map_err(|e| e.to_string())?;
+            waits.push(name);
+        } else {
+            waits.push(file);
+        }
+    }
+    Ok(photos)
+}
+
 /// The first ten of `paths`, for a notice.
 fn some_of(mut paths: Vec<String>) -> Vec<String> {
     if paths.len() > 10 {
@@ -484,34 +600,14 @@ fn folder(app: &mut PhotocraftApp) -> Option<PathBuf> {
     app.raw_recovery.adopted = true;
     let mut said = Vec::new();
     let mut replaced = Vec::new();
-    let adopted = (|| {
-        let mut offered = read_or_set_aside(&dir, OFFERED, &mut said)?;
-        replaced = std::mem::take(&mut offered.replaced);
-        // One the user has moved or deleted since needs no mention.
-        replaced.retain(|aside| dir.join(&aside.file).is_file());
-        let left = read_or_set_aside(&dir, LIVE, &mut said)?;
-        if !left.is_empty() {
-            offered.photos.retain(|photo| !photo.digest().is_some_and(|digest| left.put_back.contains(&digest)));
-            let (mut both, older) = merged(offered.photos, left.photos);
-            if !older.is_empty() {
-                match keep_replaced(&dir, older.clone()) {
-                    Ok(aside) => {
-                        replaced.retain(|known| known.file != aside.file);
-                        replaced.push(aside);
-                    }
-                    // They stay on offer, before the later ones: Reopen goes by the latest that fits.
-                    Err(error) => {
-                        log::warn!("{}: replaced records could not be set aside, and stay on offer: {error}", dir.display());
-                        both.splice(0..0, older);
-                    }
-                }
-            }
-            offered = Record { replaced: replaced.clone(), ..Record::of(both) };
-            write(&dir.join(OFFERED), &offered)?;
-            write(&dir.join(LIVE), &Record::of(Vec::new()))?;
-        }
-        Ok::<_, String>(offered.photos)
-    })();
+    let mut waits = Vec::new();
+    let adopted = take_in(&dir, &mut said, &mut replaced, &mut waits);
+    if !waits.is_empty() {
+        let message = tl!(
+            "More unsaved RAW Develop changes than can be offered at once: the later ones are kept, and offered at a later start once you have reopened or discarded the ones offered now"
+        );
+        said.push((message.to_owned(), some_of(waits.iter().map(|file| dir.join(file).to_string_lossy().into_owned()).collect())));
+    }
     for aside in &replaced {
         let message = crate::i18n::fmt(
             tl!(

@@ -1508,3 +1508,151 @@ fn a_photo_opened_again_gets_the_record_it_did_not_have() {
     assert_eq!(app.open_paths(&shoot.raws), 1);
     assert_eq!((kept(&app, 0), app.raw_shelf[0].raw.marks.rating), (Some(exposure(0.75)), 0), "{:?}", app.ui.notices);
 }
+
+/// Gives the first photo of the record `file` a name of `mebibytes`, so that the record is that long.
+fn swell(shoot: &Shoot, file: &str, mebibytes: usize) {
+    rewrite(shoot, file, |record| record["photos"][0]["name"] = json!("x".repeat(mebibytes << 20)));
+}
+
+/// A review of the photo `at` alone with `changes`, in a run that didn't answer the question and crashed.
+fn crashed_over(shoot: &Shoot, at: usize, changes: Value) {
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    open_read(&mut app, &shoot.raws[at], &shoot.dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    ui(&mut app, &ctx, json!({"set": changes})).unwrap();
+    super::save(&mut app);
+    assert_eq!(shoot.record(LIVE).len(), 1);
+}
+
+/// Each photo of the offered record by its place in the shoot, with its exposure and rating.
+fn on_offer(shoot: &Shoot, app: &PhotocraftApp) -> Vec<(usize, f32, u8)> {
+    let place = |photo: &Photo| shoot.raws.iter().position(|raw| *raw == photo.path).unwrap();
+    app.raw_recovery.offered.iter().map(|photo| (place(photo), photo.settings.as_ref().map_or(0.0, |edited| edited.to.exposure), photo.rating)).collect()
+}
+
+/// Every record that is kept can be read.
+fn all_readable(shoot: &Shoot) {
+    for file in kept_files(shoot) {
+        assert!(!file.contains("unreadable"), "{file}");
+        super::read(&shoot.folder().join(&file)).unwrap_or_else(|error| panic!("{file}: {error}"));
+    }
+}
+
+/// Two records that can each be read, and would be too long as one, stay two: the earlier is offered, and the later ones,
+/// in their order, once it is answered.
+#[test]
+fn records_too_long_for_one_file_are_offered_one_after_the_other() {
+    let (shoot, app, _) = Shoot::new("too-long-together", 2);
+    drop(app);
+    crashed_over(&shoot, 0, json!({"exposure": 0.5}));
+    swell(&shoot, LIVE, 40);
+    crashed_over(&shoot, 1, json!({"exposure": 0.75}));
+    swell(&shoot, LIVE, 40);
+    let mut waiting = vec![OFFERED, "review.waiting-1.json"];
+    for start in 0..2 {
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert!(asked(&app) && !app.raw_recovery.blocked, "start {start}: {:?}", app.ui.notices);
+        assert_eq!(on_offer(&shoot, &app), [(0, 0.5, 0)], "start {start}");
+        assert_eq!(kept_files(&shoot), waiting, "start {start}");
+        assert_eq!(said(&app, "offered at a later start"), 1, "start {start}: {:?}", app.ui.notices);
+        all_readable(&shoot);
+    }
+    // A short record would fit, but is later than the one that waits for the same photo.
+    crashed_over(&shoot, 1, json!({"exposure": 1.5, "rating": 4}));
+    waiting.push("review.waiting-2.json");
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert_eq!((on_offer(&shoot, &app), kept_files(&shoot)), (vec![(0, 0.5, 0)], waiting.iter().map(ToString::to_string).collect()));
+    super::discard(&mut app);
+    drop(app);
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert_eq!(on_offer(&shoot, &app), [(1, 1.5, 4)]);
+    assert_eq!(said(&app, "offered at a later start"), 0);
+    assert_eq!(kept_files(&shoot), [OFFERED]);
+    super::reopen(&mut app);
+    assert!(kept(&app, 0) == Some(exposure(1.5)) && app.raw_shelf[0].raw.marks.rating == 4);
+    shoot.untouched();
+}
+
+/// A review whose record has to wait still settles the offered records it took the place of.
+#[test]
+fn a_change_taken_back_does_not_return_when_the_reviews_record_has_to_wait() {
+    let (shoot, mut app, ctx) = Shoot::new("waits-settled", 3);
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"rating": 4}})).unwrap();
+    super::save(&mut app);
+    drop(app);
+    // The second photo is not there: only the first one is reopened. Its exposure is taken back and the third is edited.
+    rewrite(&shoot, LIVE, |record| record["photos"][1]["name"] = json!("x".repeat(40 << 20)));
+    let away = shoot.dir.join("away.nef");
+    std::fs::rename(&shoot.raws[1], &away).unwrap();
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    let offered = std::fs::read(shoot.folder().join(OFFERED)).unwrap();
+    super::reopen(&mut app);
+    open_read(&mut app, &shoot.raws[2], &shoot.dng);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
+    super::save(&mut app);
+    // The crash came before the offered record was updated.
+    drop(app);
+    std::fs::write(shoot.folder().join(OFFERED), &offered).unwrap();
+    let digest = super::digests(&shoot.record(OFFERED)[..1]);
+    swell(&shoot, LIVE, 40);
+    rewrite(&shoot, LIVE, |record| record["put_back"] = serde_json::to_value(&digest).unwrap());
+    std::fs::rename(&away, &shoot.raws[1]).unwrap();
+    for _ in 0..2 {
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert_eq!(on_offer(&shoot, &app), [(1, 0.0, 4)], "{:?}", app.ui.notices);
+        assert_eq!(kept_files(&shoot), [OFFERED, "review.waiting-1.json"]);
+        all_readable(&shoot);
+    }
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    super::discard(&mut app);
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert_eq!(on_offer(&shoot, &app), [(2, 1.0, 0)]);
+}
+
+/// A record as long as one may be is put back like any other: the review's record of it, which also names it, can be read
+/// after a crash, each time.
+#[test]
+fn the_longest_record_is_put_back_and_offered_again_after_a_crash() {
+    let shoot = interrupted("longest", json!({"exposure": 0.5}));
+    let short = std::fs::metadata(shoot.folder().join(LIVE)).unwrap().len();
+    let name = shoot.record(LIVE)[0].name.len();
+    rewrite(&shoot, LIVE, |record| record["photos"][0]["name"] = json!("x".repeat((64 << 20) - short as usize + name)));
+    assert_eq!(std::fs::metadata(shoot.folder().join(LIVE)).unwrap().len(), 64 << 20);
+    for crash in 0..2 {
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert!(asked(&app), "crash {crash}: {:?}", app.ui.notices);
+        super::reopen(&mut app);
+        assert_eq!(kept(&app, 0), Some(exposure(0.5)), "crash {crash}: {:?}", app.ui.notices.len());
+        super::save(&mut app);
+        all_readable(&shoot);
+    }
+}
+
+/// A record that would be refused is not written, and the one before it stays.
+#[test]
+fn a_record_too_long_to_be_read_is_not_written() {
+    let shoot = interrupted("never-written", json!({"exposure": 0.5}));
+    let path = shoot.folder().join(LIVE);
+    let before = std::fs::read(&path).unwrap();
+    let mut photos = shoot.record(LIVE);
+    photos[0].name = "x".repeat(64 << 20);
+    super::write(&path, &super::Record::of(photos.clone())).unwrap_err();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    super::keep_replaced(&shoot.folder(), photos).unwrap_err();
+    assert_eq!(kept_files(&shoot), [LIVE]);
+}
