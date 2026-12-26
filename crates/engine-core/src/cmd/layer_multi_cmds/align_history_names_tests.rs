@@ -1,6 +1,6 @@
 //! #18283: each Layer › Align entry leaves one History state named after the entry, such as "Align Left Edges",
 //! with and without a pixel selection, instead of "Align" for all six. A run that a position-locked layer refuses
-//! records no state. The Distribute entries were not measured and keep their name.
+//! records no state. Distribute names are covered by #30485.
 
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect;
@@ -92,12 +92,30 @@ fn a_run_refused_by_a_position_locked_layer_records_no_state() {
     }
 }
 
-/// Not measured, so it keeps the name it had.
 #[test]
-fn distribute_keeps_its_name() {
-    let mut s = session();
-    let layers = [rect_layer(&mut s, Rect::new(0, 0, 10, 10)), rect_layer(&mut s, Rect::new(20, 30, 30, 40)), rect_layer(&mut s, Rect::new(80, 60, 90, 70))];
-    select(&mut s, &layers);
-    s.execute("layer.distribute.leftEdges", json!({})).unwrap();
-    assert_eq!(history(&s).1.as_deref(), Some("Distribute"));
+fn each_distribute_entry_names_a_move_and_an_already_even_run() {
+    for (kind, name) in [
+        ("topEdges", "Distribute Top Edges"),
+        ("verticalCenters", "Distribute Vertical Centers"),
+        ("bottomEdges", "Distribute Bottom Edges"),
+        ("leftEdges", "Distribute Left Edges"),
+        ("horizontalCenters", "Distribute Horizontal Centers"),
+        ("rightEdges", "Distribute Right Edges"),
+        ("horizontally", "Distribute Horizontally"),
+        ("vertically", "Distribute Vertically"),
+    ] {
+        let mut s = session();
+        let middle = Rect::new(20, 15, 30, 25);
+        let layers = [rect_layer(&mut s, Rect::new(0, 0, 10, 10)), rect_layer(&mut s, middle), rect_layer(&mut s, Rect::new(80, 60, 90, 70))];
+        select(&mut s, &layers);
+        let command = format!("layer.distribute.{kind}");
+        let before = history(&s).0;
+        assert_eq!(s.execute(&command, json!({})).unwrap()["moved"], 1, "{kind}");
+        assert_eq!(history(&s), (before + 1, Some(name.to_string())), "{kind}");
+        assert_eq!(s.execute(&command, json!({})).unwrap()["moved"], 0, "{kind}");
+        assert_eq!(history(&s), (before + 2, Some(name.to_string())), "{kind}");
+        s.undo();
+        s.undo();
+        assert_eq!(s.active().unwrap().doc.layer(layers[1]).unwrap().surface().unwrap().content_bounds(), middle, "{kind}");
+    }
 }

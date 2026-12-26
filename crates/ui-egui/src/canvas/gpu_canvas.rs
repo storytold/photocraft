@@ -397,6 +397,12 @@ impl GpuCanvas {
         self.vram
     }
 
+    /// Whether GPU memory is the system's memory: an integrated GPU, unless a card is simulated
+    /// ([`video_memory`]).
+    fn shares_system_memory(&self) -> bool {
+        self.vram.is_none() && self.adapter_info().device_type == wgpu::DeviceType::IntegratedGpu
+    }
+
     /// The canvas texture format for a document of `depth` and `size`: `Rgba16Float` for 16/32-bit
     /// documents when the adapter supports it and the document fits [`F16_BUDGET_PX`], else
     /// `Rgba8Unorm`.
@@ -460,7 +466,6 @@ impl GpuCanvas {
     }
 
     /// This canvas's threshold for a deferred refresh: [`DEFER_PX`] for every real canvas.
-    #[cfg(test)]
     pub(crate) fn defer_px(&self) -> u64 {
         self.defer_px.load(Ordering::Relaxed)
     }
@@ -870,6 +875,9 @@ impl GpuCanvas {
             let fit = LayerFit { doc: doc.id.0, needed, budget: comp.fit_layers(needed, region == doc.bounds()) };
             res.layer_fit = Some(fit);
             if !fit.fits() {
+                if self.shares_system_memory() {
+                    comp.release_pages();
+                }
                 res.compositor = Some(comp);
                 return Err(photocraft_gpu::Unsupported(OVER_BUDGET.into()));
             }
