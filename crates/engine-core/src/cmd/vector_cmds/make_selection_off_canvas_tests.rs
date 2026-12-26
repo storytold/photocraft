@@ -139,12 +139,12 @@ fn a_huge_path_with_the_largest_feather_stays_within_the_lasso_limit() {
     assert_eq!(bounds(&s), Some(CANVAS.inflate(1024)));
 }
 
-/// A feathered path may draw a window of several canvases, so past the dense working memory budget it is refused on every platform,
-/// before anything is allocated, and the selection stays.
+/// A mask that takes more than the dense working memory budget past the canvas is refused on every platform, before anything is
+/// allocated, and the selection stays.
 #[test]
 fn a_mask_past_the_working_memory_budget_is_refused_and_keeps_the_selection() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 30000, "height": 30000})).unwrap();
+    s.execute("file.new", json!({"width": 50000, "height": 50000})).unwrap();
     s.execute("path.set", json!({"name": "work", "path": {"subpaths": [rect(-1.0e9, -1.0e9, 1.0e9, 1.0e9)]}})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     let before = bounds(&s);
@@ -152,6 +152,19 @@ fn a_mask_past_the_working_memory_budget_is_refused_and_keeps_the_selection() {
         let err = s.execute("path.toSelection", json!({"feather": feather})).unwrap_err().to_string();
         assert!(err.contains("working memory"), "{err}");
         assert_eq!(bounds(&s), before, "feather {feather}");
+    }
+}
+
+/// A mask over a big canvas alone is over the budget by itself and was always drawn, so it stays allowed, also when the path or
+/// its feather crosses an edge.
+#[test]
+fn a_mask_over_a_big_canvas_is_not_refused() {
+    let canvas = Rect::new(0, 0, 50000, 50000);
+    for feather in [0.0, 5.0, 1000.0] {
+        for area in [canvas, canvas.inflate(100)] {
+            assert!(super::paths::ensure_mask_fits(area, canvas, feather).is_ok(), "{area:?}, feather {feather}");
+        }
+        assert!(super::paths::ensure_mask_fits(canvas.inflate(8192), canvas, feather).is_err(), "feather {feather}");
     }
 }
 

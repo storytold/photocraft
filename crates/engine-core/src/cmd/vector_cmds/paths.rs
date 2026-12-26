@@ -681,16 +681,11 @@ struct PathMask {
 impl PathMask {
     /// Draws `raster` over its own bounds and the feather's spread, up to the reach a lasso selection has past the canvas
     /// (a lasso with a feather stays within the canvas, so this window can be several canvases). An inverted path has no
-    /// bounds and is drawn over the canvas. Refused, before anything is allocated, when the mask is past the dense working
-    /// memory budget on any platform, and when it can't fit in memory in the browser.
+    /// bounds and is drawn over the canvas. Refused, before anything is allocated, when [`ensure_mask_fits`] says so.
     fn new(raster: &vector::Rasterizer, canvas: Rect, anti_alias: bool, feather: f32) -> Result<Self> {
         let limit = selection_cmds::selection_limit(canvas);
         let area = raster.pixel_bounds().map_or(canvas, |bounds| selection_cmds::feather_window(bounds, limit, feather));
-        crate::allocation::check_dense(area, mask_bytes_per_pixel(feather), "Make Selection")?;
-        crate::memory_gate::ensure(
-            "make the selection",
-            mask_bytes_per_pixel(feather).saturating_mul(u64::from(area.width())).saturating_mul(u64::from(area.height())),
-        )?;
+        ensure_mask_fits(area, canvas, feather)?;
         let mut coverage = raster.render(area);
         if !anti_alias {
             coverage.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
@@ -701,6 +696,16 @@ impl PathMask {
         }
         Ok(Self { coverage, area, on_canvas })
     }
+}
+
+/// Refuses a mask over `area` that takes more than the dense working memory budget on top of one over the `canvas`, which
+/// was never limited, and in the browser any mask that can't fit in memory.
+pub(super) fn ensure_mask_fits(area: Rect, canvas: Rect, feather: f32) -> Result<()> {
+    let per_pixel = mask_bytes_per_pixel(feather);
+    let bytes = |r: Rect| per_pixel.saturating_mul(u64::from(r.width())).saturating_mul(u64::from(r.height()));
+    let limit = crate::allocation::MAX_DENSE_BYTES.saturating_add(bytes(canvas));
+    crate::allocation::check_dense_within(area, per_pixel, limit, "Make Selection")?;
+    crate::memory_gate::ensure("make the selection", bytes(area))
 }
 
 /// Bytes a pixel of the mask takes at its peak: a feather also holds a pass and the result. Without one, the 8-bit
