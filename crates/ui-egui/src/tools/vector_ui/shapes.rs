@@ -316,7 +316,11 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         }
         let path = photocraft_engine::vector_cmds::path_json(&path);
         match app.run("path.set", json!({"name": "work", "path": path, "historyName": history})) {
-            Ok(_) => app.ui.selected_path = Some("work".into()),
+            Ok(_) => {
+                app.ui.selected_path = Some("work".into());
+                app.ui.drawn_work_path =
+                    app.session.active().and_then(|st| Some((st.doc.id, crate::path_components::selection_signature(st.doc.work_path.as_ref()?))));
+            }
             Err(e) => report(app, e),
         }
         return;

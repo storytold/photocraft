@@ -1,7 +1,7 @@
 //! #13232: the Ellipse tool's Shape-mode canvas right-click opens the shape menu, in the reference
 //! application's order: on a pixel layer with no path and on an ellipse shape layer, inside the
-//! ellipse or off it. Its rows run what the menu bar or the Pen's menu runs. Path and Pixels mode,
-//! and other layer kinds, open no menu, as before.
+//! ellipse or off it. Its rows run what the menu bar or the Pen's menu runs. Path mode opens it on a
+//! pixel layer (#33967); Pixels mode, and other layer kinds, open no menu, as before.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::available;
 use super::line_menu_tests::{greyed, menu, shown};
-use super::tests::{any_dialog, app, harness, open_here, pen_clicks, pick, right_click, screen_of, work_path};
+use super::tests::{any_dialog, app, confirm_hosted, harness, open_here, pen_clicks, pick, right_click, screen_of, work_path};
 use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
@@ -182,14 +182,59 @@ fn layer_rows_run_the_menu_bar_command() {
 }
 
 #[test]
-fn path_and_pixels_mode_open_no_menu() {
-    for mode in [VectorMode::Path, VectorMode::Pixels] {
-        // One app at a time: an array of built apps keeps them all on the test thread's stack.
-        for make in [pixel_layer as fn() -> Box<PhotocraftApp>, ellipse_layer] {
-            let mut h = harness(ellipse_tool(make(), mode));
-            assert_eq!(opened_at(&mut h, [16.0, 16.0]), (Value::Null, Value::Null), "{mode:?} mode");
-        }
+fn pixels_mode_and_path_mode_on_a_shape_layer_open_no_menu() {
+    // One app at a time: an array of built apps keeps them all on the test thread's stack.
+    let cases: [(VectorMode, fn() -> Box<PhotocraftApp>); 3] =
+        [(VectorMode::Pixels, pixel_layer), (VectorMode::Pixels, ellipse_layer), (VectorMode::Path, ellipse_layer)];
+    for (mode, make) in cases {
+        let mut h = harness(ellipse_tool(make(), mode));
+        assert_eq!(opened_at(&mut h, [16.0, 16.0]), (Value::Null, Value::Null), "{mode:?} mode");
     }
+}
+
+/// #33967: Path mode over an empty pixel layer. The menu follows the Work Path: none, one ellipse,
+/// and a second one, which Fill Subpath… then fills alone.
+#[test]
+fn path_mode_opens_the_menu_and_fills_the_ellipse_drawn_last() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let mut h = harness(ellipse_tool(app, VectorMode::Path));
+    let draw = |h: &mut Harness<'static, Box<PhotocraftApp>>, from: [f64; 2], to: [f64; 2]| {
+        let app = h.state_mut();
+        app.ui.canvas_tool_menu = None;
+        testing::press(app, from, Modifiers::NONE);
+        testing::move_to(app, [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0], Modifiers::NONE);
+        testing::move_to(app, to, Modifiers::NONE);
+        testing::release(app, to, Modifiers::NONE);
+    };
+    let live = |entries: &[Value]| -> Vec<String> {
+        entries.iter().filter(|e| e["enabled"] == json!(true)).filter_map(|e| e["label"].as_str().map(String::from)).collect()
+    };
+    let with_path = |fill: &str, stroke: &str| {
+        ["Define Custom Shape…", "Blending Options…", "Make Selection…", "New Guides From Shape", fill, stroke, "Free Transform Path", "Isolate Layers"]
+            .map(String::from)
+    };
+
+    let entries = entries_at(&mut h, [10.0, 190.0]);
+    assert_eq!(shown(&entries), menu(PIXEL_MENU));
+    assert_eq!(live(&entries), ["Blending Options…", "New Guides From Shape", "Free Transform", "Isolate Layers"]);
+
+    draw(&mut h, [20.0, 20.0], [80.0, 80.0]);
+    let entries = entries_at(&mut h, [10.0, 190.0]);
+    assert_eq!(shown(&entries), menu(SHAPE_LAYER_MENU));
+    assert_eq!(live(&entries), with_path("Fill Path…", "Stroke Path…"));
+
+    draw(&mut h, [110.0, 20.0], [170.0, 80.0]);
+    let entries = entries_at(&mut h, [10.0, 190.0]);
+    assert_eq!(live(&entries), with_path("Fill Subpath…", "Stroke Subpath…"));
+    let ctx = h.ctx.clone();
+    super::choose(h.state_mut(), &ctx, "path.fill");
+    confirm_hosted(h.state_mut(), &ctx);
+    let st = h.state().session.active().unwrap();
+    let alpha = |x, y| st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)[3];
+    assert!(alpha(140, 50) > 0.99, "the second ellipse is filled");
+    assert_eq!(alpha(50, 50), 0.0, "the first ellipse is not");
 }
 
 /// On a pixel layer with a path active or being drawn, which the reference wasn't measured with,
