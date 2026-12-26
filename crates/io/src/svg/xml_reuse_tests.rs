@@ -136,6 +136,7 @@ fn repeated_use_reports_encoded_byte_exhaustion_at_small_pixel_counts() {
         repeatable_raster: false,
         repeatable_svg: false,
         fontless_text: false,
+        linked_images: svg::LinkedImages::default(),
         strict: false,
         error: None,
         resolver: resolver.clone(),

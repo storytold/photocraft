@@ -36,6 +36,7 @@ fn non_strict_embedded_svg_records_isolation_failure_but_omits_invalid_images() 
         repeatable_raster: false,
         repeatable_svg: false,
         fontless_text: false,
+        linked_images: LinkedImages::default(),
         strict: false,
         error: None,
         resolver: Arc::new(craft_svg::tree::ValidatedImageResolver::new(tree_limits(MAX_XML_DEPTH, MAX_RASTER_PIXELS))),
