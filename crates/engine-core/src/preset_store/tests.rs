@@ -35,6 +35,14 @@ fn session(dir: &TempDir) -> (Session, Vec<String>) {
     (s, w)
 }
 
+/// A session with the in-memory store `mem` attached: for tests about what is stored, not about
+/// the disk (a file write is flushed to the disk, which takes long on Windows).
+fn mem_session(mem: &MemBackend) -> (Session, Vec<String>) {
+    let mut s = crate::session();
+    let w = s.attach_preset_store(open(Box::new(mem.clone())));
+    (s, w)
+}
+
 fn tip8(w: u32, h: u32, seed: u32) -> GrayTile {
     GrayTile::from_fn(w, h, |x, y| ((x * 7 + y * 13 + seed) % 256) as f32 / 255.0)
 }
@@ -222,18 +230,16 @@ fn group_with_sampled_8_and_16_bit_tips_round_trips() {
 
 #[test]
 fn startup_with_many_groups_loads_them_all() {
-    let dir = TempDir::new("many");
-    let (mut s, _) = session(&dir);
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
     for g in 0..25 {
-        for i in 0..4 {
-            std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled(&format!("P{g}-{i}"), &format!("Group {g}"), tip8(16 + i, 16, g)));
-        }
+        std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled(&format!("P{g}"), &format!("Group {g}"), tip8(16, 16, g)));
     }
     s.brush_presets_changed();
     s.sync_preset_store();
-    let (t, w) = session(&dir);
+    let (t, w) = mem_session(&mem);
     assert!(w.is_empty(), "{w:?}");
-    assert_eq!(user(&t).len(), 100);
+    assert_eq!(user(&t).len(), 25);
     let groups: Vec<String> = user(&t).iter().map(|p| p.group.clone()).fold(Vec::new(), |mut v, g| {
         if !v.contains(&g) {
             v.push(g);
@@ -1031,22 +1037,30 @@ fn a_thousand_indexed_patterns_with_full_tables_survive_a_restart() {
 /// tables and 64-character names) fits the index byte limit.
 #[test]
 fn a_full_library_of_indexed_patterns_fits_the_index_limit() {
-    let entries: Vec<patterns::Entry> = (0..patterns::MAX_PATTERNS as u32)
-        .map(|n| {
-            let p = indexed_pattern(format!("{n:0>64}"), n);
-            patterns::Entry {
-                file: format!("pattern-{}.pat", p.id),
-                id: p.id,
-                name: p.name,
-                width: 30_000,
-                height: 30_000,
-                source_mode: p.source_mode,
-                source_table: p.source_table,
-            }
-        })
-        .collect();
-    let bytes = serde_json::to_vec_pretty(&json!({"version": 1, "patterns": entries})).unwrap();
-    assert!(bytes.len() as u64 <= patterns::MAX_PATTERN_INDEX_BYTES, "{} bytes", bytes.len());
+    // Every entry takes the same room (the names, ids and tables have fixed lengths), so two
+    // sizes give the size of any number of them.
+    let size = |count: u32| {
+        let entries: Vec<patterns::Entry> = (0..count)
+            .map(|n| {
+                // Seed 255 has the longest transparent index, three digits.
+                let p = indexed_pattern(format!("{n:0>64}"), n * 256 + 255);
+                patterns::Entry {
+                    file: format!("pattern-{}.pat", p.id),
+                    id: p.id,
+                    name: p.name,
+                    width: 30_000,
+                    height: 30_000,
+                    source_mode: p.source_mode,
+                    source_table: p.source_table,
+                }
+            })
+            .collect();
+        serde_json::to_vec_pretty(&json!({"version": 1, "patterns": entries})).unwrap().len() as u64
+    };
+    let (one, entry) = (size(1), size(2) - size(1));
+    assert_eq!(size(4), one + 3 * entry, "every entry takes the same room");
+    let bytes = one + (patterns::MAX_PATTERNS as u64 - 1) * entry;
+    assert!(bytes <= patterns::MAX_PATTERN_INDEX_BYTES, "{bytes} bytes");
 }
 
 /// #18716 review: when the index would be over its byte limit, nothing is written: no pattern
@@ -1057,7 +1071,7 @@ fn an_index_over_the_byte_limit_writes_no_pattern_files() {
     let mut library = crate::pattern_cmds::PatternLibrary::default();
     // `.pat` names stop at 65,535 UTF-16 units, so it takes several long names.
     let n = patterns::MAX_PATTERN_INDEX_BYTES as u32 / 60_000 + 1;
-    library.items.extend((0..n).map(|i| indexed_pattern(format!("{i:x<60000}"), i)));
+    library.items.extend((0..n).map(|i| indexed_pattern(format!("{i}{}", "x".repeat(60_000)), i)));
     let mut files = patterns::PatternFiles::default();
     let mut warnings = Vec::new();
     patterns::sync(&mem, &mut files, &library, &mut warnings);
@@ -1565,8 +1579,8 @@ fn a_symlinked_preset_entry_is_refused_not_written_through() {
 
 #[test]
 fn a_failed_group_write_is_warned_once_not_at_every_retry() {
-    let dir = TempDir::new("warn-once");
-    let (mut s, _) = session(&dir);
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Keep", "Old", tip8(8, 8, 1)));
     s.brush_presets_changed();
     s.sync_preset_store();
@@ -1758,8 +1772,8 @@ fn deleting_presets_frees_the_space_a_full_store_needs() {
 /// a preset change (a deletion, say) can make room.
 #[test]
 fn a_full_store_nothing_was_freed_in_is_not_retried_until_the_presets_change() {
-    let dir = TempDir::new("full-store-stuck");
-    let (mut s, _) = session(&dir);
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Big", "Old", tip8(8, 8, 1)));
     s.brush_presets_changed();
     s.sync_preset_store();
@@ -1808,13 +1822,13 @@ fn deleting_one_preset_from_a_retained_group_frees_space() {
 
 #[test]
 fn a_skipped_group_warns_once_while_an_unrelated_write_is_pending() {
-    let dir = TempDir::new("retry-skipped-group");
-    let (mut s, _) = session(&dir);
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Previously saved", "Unreadable", tip8(8, 8, 1)));
     s.brush_presets_changed();
     s.sync_preset_store();
-    DirBackend::new(&dir.0).write(&group_file_name("Unreadable"), b"{not json").unwrap();
-    let (mut s, _) = session(&dir);
+    mem.write(&group_file_name("Unreadable"), b"{not json").unwrap();
+    let (mut s, _) = mem_session(&mem);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Unsaveable here", "Unreadable", tip8(8, 8, 2)));
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Unsaveable later", &"g".repeat(MAX_GROUP_NAME_BYTES + 1), tip8(8, 8, 3)));
     s.brush_presets_changed();

@@ -221,7 +221,7 @@ fn warp_runs_as_a_job_with_the_inline_result() {
 
 #[test]
 fn a_cancelled_warp_leaves_the_document_unchanged() {
-    let mut s = session(1600, 1200);
+    let mut s = session(200, 150);
     let doc_before = s.active().unwrap().doc.clone();
     let steps = s.active().unwrap().history.past_len();
     let id = job(s.start("edit.transform.warp", json!({"style": "flag", "bend": 40})).unwrap());
@@ -375,22 +375,31 @@ fn progress_is_monotonic_and_reaches_one() {
     ctx.progress(7.0, "");
     assert_eq!(ctx.fraction(), 1.0);
 
-    let mut s = session(2000, 1500);
-    let id = job(s.start("filter.blur.gaussianBlur", json!({"radius": 30})).unwrap());
-    let mut seen = Vec::new();
-    let e = loop {
-        if let Some(j) = s.jobs().into_iter().find(|j| j.id == id) {
-            seen.push(j.progress);
-            assert_eq!(j.label, "Gaussian Blur");
-            assert_eq!(j.state, "running");
+    // Seen from outside: the worker takes each step once the one before was read.
+    let mut s = session(8, 8);
+    let steps = [0.25, 0.5, 0.75];
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (said, reported) = std::sync::mpsc::channel::<()>();
+    let work = move |ctx: &JobCtx| {
+        for step in steps {
+            ctx.progress(step, "");
+            let _ = said.send(());
+            let _ = wait.recv_timeout(Duration::from_secs(10));
         }
-        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
-            break e;
-        }
-        std::thread::sleep(Duration::from_millis(1));
+        Ok(json!({}))
     };
+    let id = job(s.start_job("test.steps", json!({}), "Steps", false, work, |_, v| Ok(v)).unwrap());
+    let mut seen = Vec::new();
+    for _ in steps {
+        reported.recv_timeout(Duration::from_secs(10)).unwrap();
+        let j = s.jobs().into_iter().find(|j| j.id == id).unwrap();
+        assert_eq!((j.label.as_str(), j.state), ("Steps", "running"));
+        seen.push(j.progress);
+        go.send(()).unwrap();
+    }
+    assert_eq!(seen, steps);
+    let e = wait_event(&mut s, id);
     assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
-    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "monotonic: {seen:?}");
     let info = s.jobs_with_recent().into_iter().find(|j| j.id == id).unwrap();
     assert_eq!((info.state, info.progress), ("done", 1.0));
 }
@@ -626,7 +635,7 @@ fn background_filter_on_a_channel_fades_that_channel_after_a_tab_switch() {
 
 #[test]
 fn closing_the_document_cancels_its_job() {
-    let mut s = session(1600, 1200);
+    let mut s = session(200, 150);
     let id = job(s.start("filter.blur.gaussianBlur", json!({"radius": 80})).unwrap());
     s.close(0);
     let e = wait_event(&mut s, id);
@@ -635,7 +644,7 @@ fn closing_the_document_cancels_its_job() {
 
 #[test]
 fn jobs_cancel_command_and_bad_params() {
-    let mut s = session(1600, 1200);
+    let mut s = session(200, 150);
     let id = job(s.start("filter.blur.gaussianBlur", json!({"radius": 80})).unwrap());
     assert!(s.execute("jobs.cancel", json!({"job": "x"})).is_err());
     assert!(s.execute("jobs.cancel", json!({"job": 999})).is_err());
@@ -865,22 +874,27 @@ fn non_job_commands_still_finish_inline_with_start() {
 
 #[test]
 fn content_aware_fill_and_scale_run_as_jobs() {
-    let mut inline = session(160, 120);
-    let mut s = session(160, 120);
+    let mut inline = session(64, 48);
+    let mut s = session(64, 48);
     for t in [&mut inline, &mut s] {
-        t.execute("select.rect", json!({"x": 60, "y": 40, "width": 30, "height": 30})).unwrap();
+        t.execute("select.rect", json!({"x": 24, "y": 16, "width": 12, "height": 12})).unwrap();
     }
+    let before = pixels(&inline);
     inline.execute("edit.contentAwareFill", json!({})).unwrap();
+    assert_ne!(pixels(&inline), before, "the fill changes the selection");
     let id = job(s.start("edit.contentAwareFill", json!({})).unwrap());
     let e = wait_event(&mut s, id);
     assert!(matches!(e.outcome, JobOutcome::Done(_)), "{e:?}");
     assert_eq!(pixels(&s), pixels(&inline), "same fill as the synchronous command");
 
     s.execute("select.deselect", json!({})).unwrap();
-    let id = job(s.start("edit.contentAwareScale", json!({"width": 120})).unwrap());
+    let id = job(s.start("edit.contentAwareScale", json!({"width": 48})).unwrap());
     let e = wait_event(&mut s, id);
     let JobOutcome::Done(v) = &e.outcome else { panic!("{e:?}") };
-    assert_eq!(v["to"][0], 120);
+    assert_eq!(v["to"][0], 48);
+    inline.execute("select.deselect", json!({})).unwrap();
+    inline.execute("edit.contentAwareScale", json!({"width": 48})).unwrap();
+    assert_eq!(pixels(&s), pixels(&inline), "same scaling as the synchronous command");
 }
 
 #[test]
@@ -1983,8 +1997,10 @@ fn batch_failure_questions_opt_in_serves_one_dispatch() {
             |_, v| Ok(v),
         )
         .unwrap());
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !s.batch_interrupt_waiting(second) && Instant::now() < deadline {
+    // The worker either parks on its question or ends: whichever comes first decides.
+    let ended = |s: &Session| s.jobs.running.iter().find(|r| r.id == second).is_none_or(|r| r.handle.as_ref().is_some_and(|h| h.is_finished()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !s.batch_interrupt_waiting(second) && !ended(&s) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(2));
     }
     let parked = s.batch_interrupt_waiting(second);
@@ -2094,7 +2110,7 @@ fn nothing_reads_the_older_clip_while_a_copy_job_replaces_it() {
     s.execute("edit.paste", json!({})).unwrap();
 }
 
-/// Starts `cmd` in the background on a fresh [`session`] and checks it matches `execute`: one undo
+/// Starts `cmd` in the background on a fresh [`session`] over two tiles and checks it matches `execute`: one undo
 /// step labelled `label`, the same pixels and the same result (but its timing, and the layer id:
 /// ids are unique across sessions, so the two sessions' layers differ).
 fn filter_matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) {
@@ -2106,12 +2122,12 @@ fn filter_matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) 
         }
         v
     };
-    let mut inline = session(300, 200);
+    let mut inline = session(280, 70);
     let before = pixels(&inline);
     let expected = inline.execute(cmd, p.clone()).unwrap();
     assert_ne!(pixels(&inline), before, "{cmd}: the command changes the layer");
 
-    let mut s = session(300, 200);
+    let mut s = session(280, 70);
     let steps = s.active().unwrap().history.past_len();
     let id = job(s.start(cmd, p).unwrap());
     // The canvas shows the pre-job state until the job is applied.
@@ -2127,14 +2143,14 @@ fn filter_matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) 
     assert_eq!(pixels(&s), before, "{cmd}: undo");
 }
 
-/// Starts `cmd` in the background on a fresh [`session`] and checks it matches `execute`: one undo
+/// Starts `cmd` in the background on a fresh [`session`] over two tiles and checks it matches `execute`: one undo
 /// step labelled `label`, the same pixels.
 fn matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) {
-    let mut inline = session(300, 200);
+    let mut inline = session(280, 70);
     let expected = inline.execute(cmd, p.clone()).unwrap();
     assert_eq!(expected["changed"], true, "{cmd}: {expected}");
 
-    let mut s = session(300, 200);
+    let mut s = session(280, 70);
     let before = pixels(&s);
     let steps = s.active().unwrap().history.past_len();
     let id = job(s.start(cmd, p).unwrap());
@@ -2211,7 +2227,7 @@ fn lens_correction_runs_as_a_job_with_the_inline_result() {
 
 #[test]
 fn adaptive_wide_angle_runs_as_a_job_with_the_inline_result() {
-    let p = json!({"model": "fisheye", "focalLength": 10, "constraints": [{"a": [20, 40], "b": [280, 40], "orientation": "horizontal"}]});
+    let p = json!({"model": "fisheye", "focalLength": 10, "constraints": [{"a": [20, 14], "b": [260, 14], "orientation": "horizontal"}]});
     filter_matches_inline_as_a_job("filter.adaptiveWideAngle", "Adaptive Wide Angle", p);
 }
 
@@ -2224,15 +2240,15 @@ fn camera_raw_filter_runs_as_a_job_with_the_inline_result() {
 fn vanishing_point_runs_as_a_job_with_the_inline_result() {
     // A floor receding to the top; one clone stroke copies its near edge to its far one.
     let p = json!({
-        "planes": [{"corners": [[90, 60], [210, 60], [270, 180], [30, 180]]}],
-        "clone": [{"source": [150, 170], "points": [[150, 80], [160, 80]], "size": 16, "hardness": 80}],
+        "planes": [{"corners": [[90, 21], [200, 21], [270, 63], [30, 63]]}],
+        "clone": [{"source": [140, 58], "points": [[140, 28], [150, 28]], "size": 8, "hardness": 80}],
     });
     filter_matches_inline_as_a_job("filter.vanishingPoint", "Vanishing Point", p);
 }
 
 #[test]
 fn a_cancelled_lens_correction_leaves_the_document_unchanged() {
-    let mut s = session(1600, 1200);
+    let mut s = session(200, 150);
     let doc_before = s.active().unwrap().doc.clone();
     let steps = s.active().unwrap().history.past_len();
     let id = job(s.start("filter.lensCorrection", json!({"distortion": -40, "vignetteAmount": -50})).unwrap());
@@ -2247,31 +2263,31 @@ fn a_cancelled_lens_correction_leaves_the_document_unchanged() {
 
 #[test]
 fn liquify_runs_as_a_job_with_the_inline_result() {
-    let p = json!({"strokes": [{"tool": "forwardWarp", "size": 80, "points": [[120, 100], [160, 100]]}]});
+    let p = json!({"strokes": [{"tool": "forwardWarp", "size": 40, "points": [[245, 35], [265, 35]]}]});
     matches_inline_as_a_job("filter.liquify", "Liquify", p);
 }
 
 #[test]
 fn puppet_warp_runs_as_a_job_with_the_inline_result() {
-    let p = json!({"pins": [{"src": [60, 100], "dst": [60, 100]}, {"src": [240, 100], "dst": [240, 70]}]});
+    let p = json!({"pins": [{"src": [60, 35], "dst": [60, 35]}, {"src": [240, 35], "dst": [240, 24]}]});
     matches_inline_as_a_job("edit.puppetWarp", "Puppet Warp", p);
 }
 
 #[test]
 fn perspective_warp_runs_as_a_job_with_the_inline_result() {
     let p = json!({"planes": [{
-        "src": [[30, 20], [270, 20], [270, 180], [30, 180]],
-        "dst": [[50, 20], [250, 20], [270, 180], [30, 180]],
+        "src": [[30, 7], [270, 7], [270, 63], [30, 63]],
+        "dst": [[50, 7], [250, 7], [270, 63], [30, 63]],
     }]});
     matches_inline_as_a_job("edit.perspectiveWarp", "Perspective Warp", p);
 }
 
 #[test]
 fn a_cancelled_liquify_leaves_the_document_unchanged() {
-    let mut s = session(1600, 1200);
+    let mut s = session(200, 150);
     let doc_before = s.active().unwrap().doc.clone();
     let steps = s.active().unwrap().history.past_len();
-    let stroke = json!({"strokes": [{"tool": "bloat", "size": 600, "points": [[800, 600], [820, 600], [840, 600]]}]});
+    let stroke = json!({"strokes": [{"tool": "bloat", "size": 75, "points": [[100, 75], [102, 75], [105, 75]]}]});
     let id = job(s.start("filter.liquify", stroke).unwrap());
     assert!(s.cancel_job(id));
     assert_eq!(wait_event(&mut s, id).outcome, JobOutcome::Cancelled);
@@ -2315,10 +2331,10 @@ fn vanishing_point_on_a_locked_layer_errors_before_starting_a_job() {
 
 #[test]
 fn a_cancelled_puppet_warp_leaves_the_document_unchanged() {
-    let mut s = session(600, 400);
+    let mut s = session(150, 100);
     let doc_before = s.active().unwrap().doc.clone();
     let steps = s.active().unwrap().history.past_len();
-    let pins = json!({"pins": [{"src": [100, 200], "dst": [100, 200]}, {"src": [500, 200], "dst": [500, 120]}]});
+    let pins = json!({"pins": [{"src": [25, 50], "dst": [25, 50]}, {"src": [125, 50], "dst": [125, 30]}]});
     let id = job(s.start("edit.puppetWarp", pins).unwrap());
     assert!(s.cancel_job(id));
     assert_eq!(wait_event(&mut s, id).outcome, JobOutcome::Cancelled);
