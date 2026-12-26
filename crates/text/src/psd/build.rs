@@ -383,7 +383,7 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
         return false;
     }
     // A run without the key has none.
-    if !close(style.get(TXT2_TSUME).and_then(E::as_f64).unwrap_or(0.0), f64::from(s.tsume)) {
+    if !same_tsume(style.get(TXT2_TSUME), s) {
         return false;
     }
     if let Some(paint) = style.get("53").and_then(|p| p.get("0")) {
@@ -448,6 +448,11 @@ fn td_font_name(fonts: &[E], index: i64) -> Option<&str> {
     fonts.get(usize::try_from(index).ok()?)?.path(&["Resource", "Identifier", "Name"])?.as_str()
 }
 
+/// Whether the file's tsume is that of `s`. As a share of 1 it needs a finer comparison than the other numbers.
+fn same_tsume(value: Option<&E>, s: &CharStyle) -> bool {
+    (value.and_then(E::as_f64).unwrap_or(0.0) - f64::from(s.tsume)).abs() < 1e-6
+}
+
 /// Whether one legacy `Features` dictionary agrees with `s`: [`txt2_style_agrees`] for the named
 /// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit. Only a missing `Tsume` counts, as 0:
 /// files lack the key, and tsume set in one has to reach it.
@@ -468,7 +473,7 @@ fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     if !(number("HorizontalScale", s.horizontal_scale) && number("VerticalScale", s.vertical_scale) && number("Tracking", s.tracking.round())) {
         return false;
     }
-    if !close(style.get("Tsume").and_then(E::as_f64).unwrap_or(0.0), f64::from(s.tsume)) {
+    if !same_tsume(style.get("Tsume"), s) {
         return false;
     }
     // Per run, like the rest: a baseline shift, the case and baseline position, the underline and

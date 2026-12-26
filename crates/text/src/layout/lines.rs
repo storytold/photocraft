@@ -1247,8 +1247,9 @@ impl Para<'_> {
                     centre: (rm.ascent - rm.descent) * 0.5,
                 });
             }
-            state.extra += (g.advance + tsume.unseen) * (hs - 1.0);
-            pen += g.advance + tsume.unseen;
+            // The runs after this one start where the glyphs' advances end, so what those lack goes with the line.
+            state.extra += g.advance * (hs - 1.0) + tsume.unseen * hs;
+            pen += g.advance;
         }
         if let Some(c) = cursor {
             c.after_run(lc.slots, lc.kern_px, &mut state.extra);

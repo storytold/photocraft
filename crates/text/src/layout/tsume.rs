@@ -25,7 +25,8 @@ use super::style::{FAUX_BOLD_EM, faux_bold_spacing_em, letter_spacing, synthetic
 use super::vertical::VMetrics;
 use super::{RunBrush, VClass};
 
-/// A character of a style with tsume, as it is placed (shaped px, before horizontal scale).
+/// A character of a shaping run with tsume, as it is placed (shaped px, before horizontal scale). One whose own style
+/// has none is here too, with nothing cut: shaped apart from its neighbours, it would lose its kerning with them.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Tightened {
     range: Range<usize>,
@@ -136,8 +137,8 @@ impl Para<'_> {
     fn measure_run(&self, run: &Run<'_, RunBrush>, out: &mut Vec<Tightened>, spaces: &mut Vec<(Range<usize>, f32)>) {
         let env = self.env;
         let clusters: Vec<Cluster<'_, RunBrush>> = run.visual_clusters().collect();
-        let style = |c: &Cluster<'_, RunBrush>| env.styles.get(c.first_style().brush.0 as usize).filter(|s| share(s.tsume) > 0.0);
-        if !clusters.iter().any(|c| style(c).is_some()) {
+        let style = |c: &Cluster<'_, RunBrush>| env.styles.get(c.first_style().brush.0 as usize);
+        if !clusters.iter().any(|c| style(c).is_some_and(|st| share(st.tsume) > 0.0)) {
             return;
         }
         let Some(face) = Bearings::new(run, env.vertical) else { return };
@@ -158,7 +159,7 @@ impl Para<'_> {
             }
             let Some(st) = style(first) else { continue };
             let em = st.size_pt * env.k;
-            let (before, after) = face.of(first, text, em);
+            let (before, after) = if share(st.tsume) > 0.0 { face.of(first, text, em) } else { (0.0, 0.0) };
             let made_up = synthetic_bold(run.synthesis().embolden(), st.weight, run.font_attrs().weight.value());
             let bold = if made_up && !st.faux_bold { FAUX_BOLD_EM * run.font_size() } else { faux_bold_spacing_em(st) * em } / 4.0;
             let [before, after] = [before, after].map(|blank| (blank - bold).max(0.0) * share(st.tsume));
@@ -189,11 +190,9 @@ impl Para<'_> {
         let starts = |t: &Tightened| self.text_of(t.range.clone()).chars().next().is_some_and(breaks_inside);
         let words = tightened
             .chunk_by(|a, b| a.range.end == b.range.start && !own(a) && !own(b) && base(a) == base(b) && (b.joins || !(ends(a) || starts(a) || starts(b))));
-        let (_, _, width, height) = env.box_rect;
-        let line = if env.vertical { height } else { width };
         for word in words.filter(|word| !word.first().is_some_and(own)) {
-            // A word too long for a line is broken anywhere. Half a line, as indents and scale can leave it less.
-            let long = env.is_box && word.iter().map(|t| t.advance).sum::<f32>() > line * 0.5;
+            // A word too long for a line is broken anywhere. Half a line, as a first-line indent and scale can leave less.
+            let long = self.avail.is_some_and(|line| word.iter().map(|t| t.advance).sum::<f32>() > line * 0.5);
             for part in word.chunk_by(|_, b| b.joins || !long) {
                 let (Some(first), Some(last)) = (part.first(), part.last()) else { continue };
                 let Some((base, _)) = base(first) else { continue };

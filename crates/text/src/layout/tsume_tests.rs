@@ -80,6 +80,24 @@ fn a_ligature_stays_joined_with_tsume() {
     let full = e.layout(&l, 72.0);
     assert!((ink(&full, 1).0 - full.clusters[2].x).abs() < 0.05, "{} is at {}", ink(&full, 1).0, full.clusters[2].x);
     assert!((ink(&full, 0).1 - ink(&full, 1).0).abs() < 0.05, "the ink touches");
+    // Also where another colour starts a glyph run of its own after it.
+    let mut red = l.runs[0].style.clone();
+    red.color = photocraft_color::Color::rgb(1.0, 0.0, 0.0);
+    l.runs = vec![TextRun { len: 2, style: l.runs[0].style.clone() }, TextRun { len: 1, style: red }];
+    let two = e.layout(&l, 72.0);
+    assert!((two.glyphs[1].x - full.glyphs[1].x).abs() < 0.05, "{} is at {}", two.glyphs[1].x, full.glyphs[1].x);
+}
+
+/// A character without tsume keeps its kerning with a tightened one.
+#[test]
+fn a_plain_character_keeps_its_kerning_before_a_tightened_one() {
+    let mut e = TextEngine::new();
+    let mut second = |tsume| {
+        let mut l = layer("To", 0.0);
+        l.runs = vec![TextRun { len: 1, style: l.runs[0].style.clone() }, TextRun { len: 1, style: CharStyle { tsume, ..l.runs[0].style.clone() } }];
+        e.layout(&l, 72.0).clusters[1].x
+    };
+    assert!((second(0.0) - second(1.0)).abs() < 0.05);
 }
 
 /// A line that ends inside a long word stays inside the box, whatever the blank of its letters.
