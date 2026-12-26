@@ -169,7 +169,12 @@ fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, c
         let captured = json!({ "channel": channel, "opening": opening });
         return params::open_param_unsaved(app, key, fields, captured, build(key, channel));
     }
-    let captured = json!({ "channel": channel });
+    let captured = if kind_of(key, &channel) == Kind::Channel && fields.text("indicates") == Some("spot") {
+        // A spot channel's ink and solidity are shown rounded, so remember what the dialog opened with.
+        json!({ "channel": channel, "opening": params(&fields, &channel) })
+    } else {
+        json!({ "channel": channel })
+    };
     params::open_param(app, key, fields, captured, build(key, channel))
 }
 
@@ -246,10 +251,16 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
         if let Some(opening) = captured.get("opening").and_then(Value::as_object)
             && let Some(values) = command.as_object_mut()
         {
-            // Only send edited overlay values so accepting the rounded display preserves the preference.
-            values.retain(|key, value| key == "channel" || opening.get(key) != Some(value));
-            if values.len() == 1 {
-                return;
+            if channel.as_str() == Some("mask") {
+                // Only send edited overlay values so accepting the rounded display preserves the preference.
+                values.retain(|key, value| key == "channel" || opening.get(key) != Some(value));
+                if values.len() == 1 {
+                    return;
+                }
+            } else if values.get("indicates").and_then(Value::as_str) == Some("spot") && opening.get("indicates").and_then(Value::as_str) == Some("spot") {
+                // A spot channel stays spot: leave out the ink and solidity the dialog still shows as
+                // opened, so confirming it untouched keeps the stored (unrounded) values.
+                values.retain(|key, value| !matches!(key.as_str(), "color" | "solidity") || opening.get(key) != Some(value));
             }
         }
         app.run(&result.key, command)

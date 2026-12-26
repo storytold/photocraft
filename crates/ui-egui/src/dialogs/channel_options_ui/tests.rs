@@ -64,6 +64,32 @@ fn saved_selection_becomes_a_spot_channel_with_its_ink_and_solidity() {
     assert_eq!(ch.indicates, ColorIndicates::SelectedAreas);
 }
 
+/// The dialog shows a spot channel's solidity rounded to a whole percent; OK without an edit keeps
+/// the stored value and adds no History entry, while an edit of the solidity still applies.
+#[test]
+fn confirming_an_untouched_spot_dialog_keeps_a_fractional_solidity() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run("channel.options", json!({"channel": 0, "indicates": "spot", "solidity": 33.3})).unwrap();
+    let stored = channel(&app).spot.unwrap();
+    let entries = |app: &PhotocraftApp| app.session.active().unwrap().history.entries().len();
+    let before = entries(&app);
+
+    let id = open(&mut app, &json!(0)).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    assert_eq!(values(&app, id).number("opacity"), Some(33.0));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(channel(&app).spot, Some(stored));
+    assert_eq!(entries(&app), before);
+
+    let id = open(&mut app, &json!(0)).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    set(&mut app, id, "opacity", json!(40.0));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(channel(&app).spot.unwrap().1, 0.4);
+    assert_eq!(entries(&app), before + 1);
+}
+
 #[test]
 fn menu_opens_the_dialog_on_the_targeted_channel_and_refuses_otherwise() {
     let mut empty = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
