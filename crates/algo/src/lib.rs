@@ -52,6 +52,7 @@ pub mod features;
 mod filter_gallery_ocean_ripple_magnitude_tests;
 mod fxutil;
 mod gallery;
+pub mod glare;
 pub mod hdr;
 pub mod histogram;
 mod image;
