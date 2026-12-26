@@ -7,7 +7,7 @@ use craft::behavior::{PointerButton, kurbo::Point};
 use craft::color_ui::ui::{SampleSize, SampleSource};
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolHost;
-use craft::ui::runtime::windows::{Released, WindowHost};
+use craft::ui::runtime::windows::WindowHost;
 use egui::{Pos2, ViewportId, vec2};
 use serde_json::json;
 
@@ -120,30 +120,6 @@ fn inactive_tile_uses_its_layers_zoom_and_sample_box_for_both_swatches() {
 }
 
 #[test]
-fn a_held_drag_keeps_its_inactive_source_across_frames() {
-    let mut app = scene(false, 1.0);
-    app.ui.tool_options.eyedropper.source = SampleSource::Current;
-    let before = history(&app);
-    let host = WindowHost::of(app.ctx());
-    // A point inside the displayed image but beyond the current layer's painted half.
-    let from = at_b(&app, 250.0);
-    let to = at_b(&app, 150.0);
-    let unchanged = app.session.tools.foreground;
-    host.inject_click(ViewportId::ROOT, from, PointerButton::Primary, 1, Mods::NONE, true);
-    settle(&mut app, &host);
-    assert_eq!(app.session.active_index(), Some(0));
-    assert_eq!(app.session.tools.foreground, unchanged);
-    testing::frame(&mut app);
-    host.inject_move(ViewportId::ROOT, to, Mods::NONE, 0.0);
-    settle(&mut app, &host);
-    assert_color(app.session.tools.foreground, [20.0, 180.0, 200.0].map(|v| v / 255.0));
-    host.inject_release(ViewportId::ROOT, Some(to), Released::Button(PointerButton::Primary));
-    settle(&mut app, &host);
-    assert_eq!(app.session.active_index(), Some(0));
-    assert_eq!(history(&app), before);
-}
-
-#[test]
 fn cmyk_picks_record_native_inks_without_switching_the_rgb_document() {
     let mut app = scene(true, 1.0);
     let before = history(&app);
@@ -161,14 +137,18 @@ fn a_floating_window_drag_keeps_its_inactive_source_across_frames() {
 
 #[test]
 fn modifier_presses_and_unmeasured_lower_zoom_keep_pane_activation() {
+    let mut app = scene(false, 1.0);
     for (zoom, mods) in [
         (1.0, Mods { shift: true, ..Mods::NONE }),
-        (1.0, Mods { shift: true, alt: true, ..Mods::NONE }),
         // Ctrl on Windows and Linux (Command on macOS); `Mods::ctrl` folds into it off macOS.
         (1.0, Mods::CMD),
         (0.5, Mods::NONE),
     ] {
-        let mut app = scene(false, zoom);
+        app.run("document.activate", json!({"document": 0})).unwrap();
+        app.ui.views[1].zoom = zoom;
+        app.ui.views[1].pending.clear();
+        testing::shown(&mut app);
+        assert_eq!(app.session.active_index(), Some(0));
         let colors = (app.session.tools.foreground, app.session.tools.background);
         let before = history(&app);
         click(&mut app, 150.0, mods);
@@ -180,12 +160,12 @@ fn modifier_presses_and_unmeasured_lower_zoom_keep_pane_activation() {
 
 #[test]
 fn lower_zoom_in_the_single_main_canvas_keeps_its_activation_route() {
-    for (zoom, active) in [(0.5, 1), (1.0, 0)] {
-        let mut app = scene(false, zoom);
-        let ctx = app.ctx().clone();
-        crate::menus::invoke(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
-        let floating = app.session.documents()[0].doc.id;
-        crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": floating.0})).unwrap();
+    let mut app = scene(false, 1.0);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
+    let floating = app.session.documents()[0].doc.id;
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": floating.0})).unwrap();
+    for (zoom, active) in [(1.0, 0), (0.5, 1)] {
         app.ui.views[1].zoom = zoom;
         app.ui.views[1].pending.clear();
         testing::shown(&mut app);

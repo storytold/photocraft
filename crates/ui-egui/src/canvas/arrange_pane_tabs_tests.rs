@@ -100,13 +100,20 @@ fn click_at(h: &mut H, at: egui::Pos2) {
     h.run_steps(3);
 }
 
+/// Wide enough for the first pane's four tabs side by side (W1..W4; W6 and W5 split off the end).
 #[test]
-fn each_pane_shows_a_tab_bar_of_exactly_its_documents() {
-    // Wide enough for the first pane's four tabs side by side (W1..W4; W6 and W5 split off the end).
-    let h = three_up(2400.0, "");
-    let panes = panes(&h);
+fn panes_have_tab_and_status_bars_of_their_own_until_the_window_tab_bar_returns() {
+    let mut h = three_up(2400.0, "");
+    each_pane_shows_a_tab_bar_of_exactly_its_documents(&h);
+    each_pane_has_its_own_zoom_field_and_readout(&mut h);
+    a_pane_tab_shows_its_document_in_that_pane_and_activates_it(&mut h);
+    consolidate_all_to_tabs_brings_back_the_window_tab_bar(&mut h);
+}
+
+fn each_pane_shows_a_tab_bar_of_exactly_its_documents(h: &H) {
+    let panes = panes(h);
     assert_eq!(panes.len(), 3, "3-up shows three panes");
-    let tabs = doc_tabs(&h);
+    let tabs = doc_tabs(h);
     for n in 1..=SIZES.len() {
         let name = format!("W{n}");
         assert_eq!(tabs.iter().filter(|(tab, _)| *tab == name).count(), 1, "{name} has one tab: the window's tab bar is gone");
@@ -121,16 +128,14 @@ fn each_pane_shows_a_tab_bar_of_exactly_its_documents() {
     }
 }
 
-#[test]
-fn a_pane_tab_shows_its_document_in_that_pane_and_activates_it() {
-    let mut h = three_up(1600.0, "");
-    let before = panes(&h);
+fn a_pane_tab_shows_its_document_in_that_pane_and_activates_it(h: &mut H) {
+    let before = panes(h);
     let (p, pane) = before.iter().enumerate().find(|(_, pane)| pane.names.len() > 1).expect("a pane with more than one document");
     let shown_name = h.state().session.documents()[pane.shown].doc.name.clone();
     let name = pane.names.iter().find(|name| **name != shown_name).expect("a document the pane does not show").clone();
-    let at = doc_tabs(&h).into_iter().find(|(tab, _)| *tab == name).expect("its tab").1.center();
-    click_at(&mut h, at);
-    let after = panes(&h);
+    let at = doc_tabs(h).into_iter().find(|(tab, _)| *tab == name).expect("its tab").1.center();
+    click_at(h, at);
+    let after = panes(h);
     let active = h.state().session.active_index().unwrap();
     assert_eq!(h.state().session.documents()[active].doc.name, name, "the clicked tab's document is active");
     assert_eq!(after[p].shown, active, "and its pane shows it");
@@ -141,16 +146,14 @@ fn a_pane_tab_shows_its_document_in_that_pane_and_activates_it() {
     // A tab of another pane, whose canvas lies under the hit surface of an inactive pane, takes its own click.
     let (_, other) = after.iter().enumerate().find(|(q, _)| *q != p).unwrap();
     let other_name = h.state().session.documents()[other.shown].doc.name.clone();
-    let at = doc_tabs(&h).into_iter().find(|(tab, _)| *tab == other_name).expect("the other pane's tab").1.center();
-    click_at(&mut h, at);
+    let at = doc_tabs(h).into_iter().find(|(tab, _)| *tab == other_name).expect("the other pane's tab").1.center();
+    click_at(h, at);
     assert_eq!(h.state().session.active_index(), Some(other.shown), "a tab of an inactive pane activates its document");
 }
 
-#[test]
-fn each_pane_has_its_own_zoom_field_and_readout() {
-    let mut h = three_up(1600.0, "");
-    let panes = panes(&h);
-    let fields = zoom_fields(&h);
+fn each_pane_has_its_own_zoom_field_and_readout(h: &mut H) {
+    let panes = panes(h);
+    let fields = zoom_fields(h);
     let mut readouts = Vec::new();
     for (i, pane) in panes.iter().enumerate() {
         let status = Rect::from_x_y_ranges(pane.rect.x_range(), pane.canvas.bottom()..=pane.rect.bottom());
@@ -175,7 +178,7 @@ fn each_pane_has_its_own_zoom_field_and_readout() {
     let zooms: Vec<f32> = h.state().ui.views.iter().map(|view| view.zoom).collect();
     let target = zooms[pane.shown] * 0.5;
     let field = *fields.iter().find(|rect| pane.rect.contains_rect(**rect)).unwrap();
-    click_at(&mut h, field.center());
+    click_at(h, field.center());
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text(format!("{}", target * 100.0)));
     h.run_steps(2);
@@ -188,13 +191,11 @@ fn each_pane_has_its_own_zoom_field_and_readout() {
     }
 }
 
-#[test]
-fn consolidate_all_to_tabs_brings_back_the_window_tab_bar() {
-    let mut h = three_up(1600.0, "");
-    run(&mut h, "window.arrange.consolidateAllToTabs");
+fn consolidate_all_to_tabs_brings_back_the_window_tab_bar(h: &mut H) {
+    run(h, "window.arrange.consolidateAllToTabs");
     assert!(h.state().ui.document_windows.arrangement.is_none(), "the documents are in tabs again");
     let canvas = h.state().last_canvas_rect;
-    let tabs = doc_tabs(&h);
+    let tabs = doc_tabs(h);
     for n in 1..=SIZES.len() {
         let name = format!("W{n}");
         let mine: Vec<&Rect> = tabs.iter().filter(|(tab, _)| *tab == name).map(|(_, rect)| rect).collect();

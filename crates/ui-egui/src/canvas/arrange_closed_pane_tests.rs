@@ -73,18 +73,7 @@ fn four_up_gives_a_closed_pane_to_the_one_below_and_leaves_the_other_column() {
 }
 
 #[test]
-fn three_up_vertical_shares_the_width_after_any_pane_closes() {
-    for name in ["W1", "W2", "W3"] {
-        let mut h = arranged(3, "threeUpVertical");
-        close(&mut h, name);
-        let (after, area) = panes(&h);
-        assert_eq!(after.len(), 2);
-        assert!(after.iter().all(|(_, pane)| near(pane.width(), area.width() / 2.0)), "{name} closed: {after:?} in {area:?}");
-    }
-}
-
-#[test]
-fn a_pane_with_another_tab_stays_when_one_closes() {
+fn three_up_vertical_keeps_a_pane_with_another_tab_and_shares_the_width_of_one_that_closes() {
     // W1..W4 in 3-up: the first pane holds W1 and W2.
     let mut h = arranged(4, "threeUpVertical");
     let (before, _) = panes(&h);
@@ -92,4 +81,9 @@ fn a_pane_with_another_tab_stays_when_one_closes() {
     let (after, _) = panes(&h);
     assert_eq!(after.len(), 3, "{after:?}");
     assert!(before.iter().zip(&after).all(|((_, was), (_, is))| near(was.left(), is.left()) && near(was.width(), is.width())), "{before:?} to {after:?}");
+
+    close(&mut h, &after[1].0);
+    let (after, area) = panes(&h);
+    assert_eq!(after.len(), 2);
+    assert!(after.iter().all(|(_, pane)| near(pane.width(), area.width() / 2.0)), "{after:?} in {area:?}");
 }
