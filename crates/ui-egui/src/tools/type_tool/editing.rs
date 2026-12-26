@@ -731,6 +731,9 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         app.ui.tool = tool;
     }
     if projects_glyphs {
+        // #28617: the reference application leaves the Type tool at None after this commit, and the
+        // next text in any document starts with it.
+        app.ui.tool_options.type_aa = "none".into();
         return;
     }
     let Some(text) = text else { return };
@@ -1435,6 +1438,11 @@ mod indexed_commit_tests {
             // rename each do (the delete had already ended the typing session's coalesce group).
             assert_eq!(states(&app), states_before + 2, "{mode}: states after the refused commit: {:?}", states(&app));
         }
+    }
+
+    /// #28617: the Type tool's stored anti-aliasing method after these commits.
+    mod indexed_commit_anti_alias_tests {
+        include!("indexed_commit_anti_alias_tests.rs");
     }
 }
 
