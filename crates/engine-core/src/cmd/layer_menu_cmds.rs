@@ -157,9 +157,14 @@ fn edit_rgba(s: &mut Session, label: &str, grow: i32, f: impl FnOnce(&mut Vec<[f
 // ---------- layer masks ----------
 
 /// Layer › Layer Mask › Apply: multiply the pixels' alpha by the mask, then delete the mask.
+/// A disabled mask cuts like an enabled one, as measured in the reference (#30521).
 fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("Apply Layer Mask", |doc, _| {
+        // Readers of a disabled mask see it as all white. Undo brings it back disabled.
+        if let Some(mask) = doc.layer_mut(id).and_then(|l| l.mask.as_mut()) {
+            mask.enabled = true;
+        }
         // Applying a feathered mask must bake the same softened coverage the compositor
         // displays. LayerMask::values_into accounts for density but not feather (#3044).
         let feathered = {
@@ -1547,6 +1552,9 @@ mod export_clipping_tests;
 mod global_light_background_only_tests;
 #[cfg(test)]
 mod global_light_new_document_default_tests;
+#[cfg(test)]
+#[path = "layer_mask_apply_disabled_tests.rs"]
+mod layer_mask_apply_disabled_tests;
 #[cfg(test)]
 #[path = "layer_mask_apply_pixel_lock_tests.rs"]
 mod layer_mask_apply_pixel_lock_tests;
