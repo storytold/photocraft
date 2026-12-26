@@ -49,6 +49,28 @@ fn close(a: &[f32], b: &[f32]) -> bool {
 }
 
 #[test]
+fn coordinate_ramp_tracks_peak_and_mean_at_both_ends_of_the_range() {
+    let bounds = Rect::new(0, 0, 256, 256);
+    let s = coordinates();
+    let before = s.read_region(bounds);
+    for (magnitude, expected_peak, expected_mean) in [(1.0, 2.0, 0.5), (9.0, 15.0, 4.0), (20.0, 99.0, 26.5)] {
+        let mut effect = GalleryEffect::new(GalleryFilter::OceanRipple);
+        effect.set("rippleMagnitude", magnitude);
+        let params = FilterParams::FilterGallery { effects: vec![effect] };
+        let after = apply_tiled(&s, &params, bounds, bounds, None, 256, Some(bounds)).read_region(bounds);
+        let (mean, drift) = shift(&before, &after);
+        assert!((mean - expected_mean).abs() <= 0.1 * expected_mean + 0.1, "mean {mean} at {magnitude}");
+        for axis in 0..2 {
+            let peak = before.as_chunks::<4>().0.iter().zip(after.as_chunks::<4>().0).map(|(a, b)| (b[axis] - a[axis]).abs() * SIDE as f32).fold(0.0, f32::max);
+            assert!((peak - expected_peak).abs() <= 0.15 * expected_peak + 0.2, "peak {peak} at {magnitude}");
+            if magnitude == 20.0 {
+                assert!((drift[axis] - 16.0).abs() < 2.0, "drift {drift:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn high_magnitude_shifts_far_more_and_drifts_top_left() {
     let s = coordinates();
     let before = s.read_region(INNER);
