@@ -2059,6 +2059,7 @@ fn color_replacement(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn live_color_replacement(s: &Session, p: &Value) -> Result<crate::retouch_cmds::LiveDab> {
     let (mut stroke, rs, id) = color_replacement_setup(s, p)?;
     let cmyk = doc_cmyk_space(s);
+    let selection = s.active().and_then(|st| st.doc.selection.clone());
     // The same Anti-alias gate as the commit: only the Anti-alias-off branch of the effect reads a
     // footprint's modulation map (#13160), so only that preview pays the second rasterising pass.
     let keep_mods = !rs.anti_alias;
@@ -2069,7 +2070,7 @@ pub fn live_color_replacement(s: &Session, p: &Value) -> Result<crate::retouch_c
     // The same CMYK space as the commit, so the preview's dabs recolour the same device colours.
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         let live = crate::retouch_cmds::LiveDab::with_effect(s, "paint.colorReplacement", p, stroke, Some(id), 0, |pre| {
-            Box::new(color_replacement_effect(pre.clone(), rs))
+            Box::new(color_replacement_effect(pre.clone(), rs, selection))
         })?;
         let live = if keep_mods {
             let mut live = live.with_footprint_mods();

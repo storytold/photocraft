@@ -427,6 +427,44 @@ fn the_live_color_replacement_ends_where_the_commit_does() {
     }
 }
 
+/// #33306: with Contiguous and Find Edges a dab whose centre is outside the selection replaces
+/// nothing, in the preview as in the commit; Discontiguous still does. From a selected centre the
+/// connected area reaches a second selected strip across the unselected gap.
+#[test]
+fn a_connected_color_replacement_starts_only_inside_the_selection() {
+    let left = json!({"x": 0, "y": 20, "width": 85, "height": 90});
+    let strips = [json!({"x": 60, "y": 20, "width": 28, "height": 90}), json!({"x": 92, "y": 20, "width": 48, "height": 90})];
+    let (one, two) = (std::slice::from_ref(&left), &strips[..]);
+    // (Limits, selected rectangles, the stroke, a selected pixel under the tip, whether it is replaced)
+    let table = [
+        ("contiguous", one, json!([[95.5, 60.5]]), (80, 60), false),
+        ("findEdges", one, json!([[95.5, 60.5]]), (80, 60), false),
+        ("contiguous", one, json!([[95.5, 75.5], [95.5, 100.5]]), (80, 90), false),
+        ("discontiguous", one, json!([[95.5, 60.5]]), (80, 60), true),
+        ("contiguous", one, json!([[80.5, 60.5]]), (84, 60), true),
+        ("contiguous", two, json!([[102.5, 60.5]]), (86, 60), true),
+    ];
+    for (limits, selected, points, (x, y), replaced) in table {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 160, "height": 120, "background": "#dc1e1e"})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+        for (i, r) in selected.iter().enumerate() {
+            let mut r = r.clone();
+            r["mode"] = json!(if i == 0 { "replace" } else { "add" });
+            s.execute("select.rect", r).unwrap();
+        }
+        let before = rgba(&s, x, y);
+        let p = json!({"points": points, "size": 40, "hardness": 100, "limits": limits, "target": "pixels"});
+        let shown = live_color_replacement(&s, &p).unwrap().doc.clone();
+        s.execute("paint.colorReplacement", p).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        for (what, doc) in [("preview", &shown), ("commit", &s.active().unwrap().doc)] {
+            let got = doc.layer(id).unwrap().surface().unwrap().rgba(x, y);
+            assert_eq!(got != before, replaced, "{what}, {limits} at {points}: {got:?}");
+        }
+    }
+}
+
 /// The Anti-alias-off preview modulates its first dabs like the commit: `with_footprint_mods`
 /// decides how a footprint is rasterised, per dab, so the points the live stroke starts with must
 /// not be rendered before it is set. With Wet Edges on a soft tip the commit leaves half strength
