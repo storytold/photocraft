@@ -1,11 +1,17 @@
-use super::{CharStyle, Layout, ParagraphStyle, PositionedLayoutItem, RunBrush, Slot};
+use super::{CharStyle, Env, Layout, ParagraphStyle, PositionedLayoutItem, RunBrush, Slot};
 
 /// A line's ascent, descent and leading (px); for area type, the largest over a paragraph.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct LineMetrics {
     pub(super) ascent: f32,
     pub(super) descent: f32,
     pub(super) leading: f32,
+    /// How far above the baseline Top-to-Top leading takes the line's top to be (see
+    /// [`super::style::leading_top`]). Only set for a layer that uses it ([`super::Env::top_to_top`]).
+    pub(super) top: f32,
+    /// The leading a Top-to-Top line below this one keeps from its top: `leading`, except that auto
+    /// leading counts from the type size of superscript, not its drawn size (measured, #31473).
+    pub(super) below: f32,
 }
 
 /// Most line-breaking passes area type makes for one paragraph, over all its plans for one
@@ -219,30 +225,39 @@ fn break_area_pass(
 }
 
 /// One laid-out line's ascent, descent and leading, as the line loop stacks it. `fallback` is
-/// the paragraph's first style, used for a line with no glyph runs.
+/// the paragraph's first style, used for a line with no glyph runs; `own` the style such a line has
+/// itself, for its Top-to-Top leading.
 pub(super) fn line_metrics(
     line: &parley::Line<'_, RunBrush>,
     styles: &[CharStyle],
     ps: &ParagraphStyle,
     k: f32,
-    fallback: &CharStyle,
-    vertical: bool,
+    (fallback, own): (&CharStyle, &CharStyle),
+    env: &Env<'_>,
 ) -> LineMetrics {
+    let vertical = env.vertical;
     let first_px = fallback.size_pt * k;
     let m = line.metrics();
     // Largest leading among the glyph runs, and half the largest em (a vertical column's half width).
     let mut leading = 0.0f32;
-    let mut half = 0.0f32;
+    let (mut half, mut below) = (0.0f32, 0.0f32);
     for item in line.items() {
         if let PositionedLayoutItem::GlyphRun(gr) = item {
             let px = gr.run().font_size();
             half = half.max(px * 0.5);
-            let lp = styles.get(gr.style().brush.0 as usize).and_then(|st| st.leading_pt);
-            leading = leading.max(lp.map_or(ps.auto_leading * px, |l| l * k));
+            let st = styles.get(gr.style().brush.0 as usize);
+            let stated = st.and_then(|st| st.leading_pt).map(|l| l * k);
+            leading = leading.max(stated.unwrap_or(ps.auto_leading * px));
+            below = below.max(stated.or(st.map(|st| ps.auto_leading * super::style::type_size(st) * k)).unwrap_or(0.0));
         }
     }
     if leading == 0.0 {
         leading = fallback.leading_pt.map_or(ps.auto_leading * first_px, |l| l * k);
+        below = own.leading_pt.unwrap_or(ps.auto_leading * super::style::type_size(own)) * k;
+    }
+    // Only measured for horizontal type.
+    if vertical {
+        below = leading;
     }
     let (ascent, descent) = if vertical {
         let h = if half > 0.0 { half } else { first_px * 0.5 };
@@ -252,13 +267,24 @@ pub(super) fn line_metrics(
     } else {
         (first_px * 0.8, first_px * 0.2)
     };
-    LineMetrics { ascent, descent, leading }
+    let top = match (env.top_to_top, vertical) {
+        (false, _) => 0.0,
+        // A column's leading runs from right edge to right edge, as wide as it is drawn: the first
+        // one touches the box with that width.
+        (true, true) => ascent,
+        (true, false) => super::style::leading_top(line, styles, k).unwrap_or(super::style::type_size(own) * k * super::style::DEFAULT_TOP_EM),
+    };
+    LineMetrics { ascent, descent, leading, top, below }
 }
 
 /// Largest ascent, descent and leading over the lines of a broken paragraph, by
 /// [`line_metrics`], so an area paragraph's rows are planned with the metrics it is stacked with.
-pub(super) fn area_metrics(layout: &Layout<RunBrush>, styles: &[CharStyle], ps: &ParagraphStyle, k: f32, fallback: &CharStyle, vertical: bool) -> LineMetrics {
-    layout.lines().map(|line| line_metrics(&line, styles, ps, k, fallback, vertical)).fold(LineMetrics { ascent: 0.0, descent: 0.0, leading: 0.0 }, |a, b| {
-        LineMetrics { ascent: a.ascent.max(b.ascent), descent: a.descent.max(b.descent), leading: a.leading.max(b.leading) }
+pub(super) fn area_metrics(layout: &Layout<RunBrush>, para: &super::shaping::Para<'_>) -> LineMetrics {
+    layout.lines().enumerate().map(|(i, line)| para.metrics(&line, i, layout.len())).fold(LineMetrics::default(), |a, b| LineMetrics {
+        ascent: a.ascent.max(b.ascent),
+        descent: a.descent.max(b.descent),
+        leading: a.leading.max(b.leading),
+        top: a.top.max(b.top),
+        below: a.below.max(b.below),
     })
 }

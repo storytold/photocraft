@@ -4,11 +4,11 @@ use super::edit::{
 };
 use super::import::{
     DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
-    pair_runs, parse_txt2, postscript_for, real,
+    pair_runs, parse_txt2, postscript_for, real, text_layer_from_tysh,
 };
 use super::{
-    AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
-    TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
+    AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, LeadingReference, Orientation, ParagraphStyle, TextAlign,
+    TextLayer, TextShape, TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
 use photocraft_doc::text::{DynamicLayout, DynamicText};
 
@@ -79,6 +79,27 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
     E::Dict(dict)
 }
 
+/// A paragraph's leading choice as PSD files number it.
+fn leading_type(p: &ParagraphStyle) -> i64 {
+    i64::from(p.leading_reference == LeadingReference::TopToTop)
+}
+
+/// Each paragraph of the engine text `text` of `layer`: its length in UTF-16 units and [`leading_type`].
+fn leading_types(layer: &TextLayer, text: &str) -> Vec<(usize, i64)> {
+    let runs = layer.paragraph_runs();
+    let (mut run, mut run_end, mut at) = (0, runs.first().map_or(0, |r| r.len), 0);
+    text.split_inclusive('\r')
+        .map(|p| {
+            while run_end <= at && run + 1 < runs.len() {
+                run += 1;
+                run_end += runs.get(run).map_or(0, |r| r.len);
+            }
+            at += p.len();
+            (p.encode_utf16().count(), runs.get(run).map_or(0, |r| leading_type(&r.style)))
+        })
+        .collect()
+}
+
 pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
     let j = match p.align {
         TextAlign::Left => 0,
@@ -98,7 +119,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("SpaceAfter".into(), real(p.space_after_pt / k)),
         ("AutoHyphenate".into(), E::Bool(p.hyphenate)),
         ("AutoLeading".into(), real(p.auto_leading)),
-        ("LeadingType".into(), E::Int(0)),
+        ("LeadingType".into(), E::Int(leading_type(p))),
     ])
 }
 
@@ -962,6 +983,22 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 })
                 .collect()
         });
+        let leading = leading_types(layer, &text);
+        // A layer nobody edited whose own record says something else than the model (a document
+        // saved before the model held the choice) keeps what the file says.
+        let record_agrees =
+            |l: &TextLayer| l.psd_raw.as_deref().and_then(|raw| text_layer_from_tysh(raw, dpi)).is_none_or(|r| leading_types(&r, &text) == leading);
+        if let Some(paragraphs) = super::edit::with_leading_types(&model, &leading)
+            && (!unchanged || record_agrees(layer))
+        {
+            if let Some(list) = model.get_mut("5") {
+                list.set("0", E::Array(paragraphs));
+            }
+            // The glyph pen positions belong to the old line places.
+            if let E::Dict(items) = &mut object {
+                items.retain(|(key, _)| key != "21");
+            }
+        }
         model.set("0", E::String(text));
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
@@ -1160,15 +1197,10 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
     for (p, (old, n)) in paras.iter().zip(para_at) {
-        // Spacing, hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
-        // the paragraph the text came from keeps them.
+        // Spacing, hyphenation zones, composer and kinsoku aren't in the model: the paragraph the
+        // text came from keeps them.
         let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
-        let mut props = paragraph_properties(&p.style, k);
-        // `LeadingType` 0 is only our default for a paragraph that has none.
-        if let (E::Dict(items), Some(_)) = (&mut props, old.and_then(|o| o.get("LeadingType"))) {
-            items.retain(|(key, _)| key != "LeadingType");
-        }
-        let props = over(old, props, &[]);
+        let props = over(old, paragraph_properties(&p.style, k), &[]);
         pruns.push(E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), props)]))]));
         plens.push(E::Int(n));
     }

@@ -10,6 +10,19 @@ fn session() -> Session {
     s
 }
 
+/// #31473: the choice of what leading is measured between is set and reported, and a typo is refused.
+#[test]
+fn the_leading_reference_is_set_and_a_typo_refused() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"text": "AB", "x": 20, "y": 60})).unwrap()["layer"].as_u64().unwrap();
+    let stored = |s: &mut Session| s.execute("type.info", json!({"layer": id})).unwrap()["paragraphs"][0]["style"]["leading_reference"].clone();
+    assert_eq!(stored(&mut s), "BottomToBottom");
+    s.execute("type.setStyle", json!({"layer": id, "leadingReference": "topToTop"})).unwrap();
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Set Paragraph Style"));
+    assert!(s.execute("type.setStyle", json!({"layer": id, "leadingReference": "top"})).is_err());
+    assert_eq!(stored(&mut s), "TopToTop");
+}
+
 /// The first paragraph's auto leading as stored: a fraction of 100 %.
 fn auto_leading(s: &mut Session, id: u64) -> f64 {
     s.execute("type.info", json!({"layer": id})).unwrap()["paragraphs"][0]["style"]["auto_leading"].as_f64().unwrap()

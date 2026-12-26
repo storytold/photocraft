@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
-use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
+use photocraft_doc::text::{CharStyle, LeadingReference, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, SOFT_HYPHEN};
@@ -636,6 +636,14 @@ impl<'a> Para<'a> {
         &self.env.styles[self.si0]
     }
 
+    /// The metrics of `line`, line `index` of `nlines`.
+    pub(super) fn metrics(&self, line: &parley::Line<'_, RunBrush>, index: usize, nlines: usize) -> LineMetrics {
+        let (env, first) = (self.env, self.first_style());
+        // A last line without letters follows a line break and has that break's style.
+        let own = env.styles.get(self.si_end.saturating_sub(1)).filter(|_| index > 0 && index + 1 == nlines).unwrap_or(first);
+        super::area::line_metrics(line, env.styles, &self.ps, env.k, (first, own), env)
+    }
+
     /// Where the layer's text starts in the paragraph text: after the direction mark and the
     /// list marker, which are ours.
     pub(super) fn lead(&self) -> usize {
@@ -770,12 +778,40 @@ impl<'a> Para<'a> {
         }
     }
 
-    /// Where an area paragraph's first row goes: no higher than one leading (plus paragraph
-    /// spacing) below the previous paragraph's last line.
+    /// How far below the previous line's baseline a line of this paragraph with metrics `m` stands,
+    /// paragraph spacing aside. The paragraph of the lower line decides how it is measured
+    /// (#31473).
+    pub(super) fn line_step(&self, m: LineMetrics, flow: &Flow) -> f32 {
+        match self.ps.leading_reference {
+            LeadingReference::BottomToBottom => m.leading,
+            LeadingReference::TopToTop => flow.prev_metrics.below - flow.prev_metrics.top + m.top,
+        }
+    }
+
+    /// `baseline` of a line with metrics `m`, lowered where a Top-to-Top line would start above its
+    /// box or shape. Measured (#31473): a small line under a large one with little leading steps
+    /// back up, but its top never goes above the box, paragraph spacing or not.
+    pub(super) fn below_top(&self, baseline: f32, m: LineMetrics) -> f32 {
+        let env = self.env;
+        let (box_x, box_y, box_w, _) = env.box_rect;
+        let start = match &env.area {
+            Some(a) => a.bounds[1],
+            None if env.is_box && env.vertical => -(box_x + box_w),
+            None if env.is_box => box_y,
+            None => return baseline,
+        };
+        match self.ps.leading_reference {
+            LeadingReference::TopToTop => baseline.max(start + m.top),
+            LeadingReference::BottomToBottom => baseline,
+        }
+    }
+
+    /// Where an area paragraph's first row goes: no higher than one [`Self::line_step`] (plus
+    /// paragraph spacing) below the previous paragraph's last line.
     fn area_origin(&self, m: LineMetrics, flow: &Flow) -> f32 {
         let space_before = if flow.prev_baseline.is_some() { self.ps.space_before_pt * self.env.k } else { 0.0 };
         match (&self.env.area, flow.prev_baseline) {
-            (Some(_), Some(b)) => b + m.leading + flow.pending_space + space_before,
+            (Some(_), Some(b)) => self.below_top(b + self.line_step(m, flow) + flow.pending_space + space_before, m),
             (Some(a), None) => a.bounds[1] + m.ascent,
             (None, _) => 0.0,
         }
@@ -829,7 +865,7 @@ impl<'a> Para<'a> {
         // largest leading, measured on the unwrapped paragraph), so no wrapped line comes
         // out taller than the row it was planned in and no second plan is needed.
         layout.break_all_lines(None);
-        let m = area_metrics(layout, env.styles, &self.ps, env.k, self.first_style(), env.vertical);
+        let m = area_metrics(layout, self);
         let from = self.area_origin(m, flow);
         let first_px = self.first_style().size_pt * env.k;
         break_area(layout, a, from, m, (self.indent_start, self.indent_end), first_px, self.break_scale, AreaPasses { budget: &self.area_budget, tight })

@@ -21,7 +21,7 @@ use std::ops::Range;
 
 use parley::{FontData, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{Caps, CharStyle, FontBaseline, Kerning, Orientation, ParagraphStyle, TextShape};
+use photocraft_doc::text::{Caps, CharStyle, FontBaseline, Kerning, LeadingReference, Orientation, ParagraphStyle, TextShape};
 use skrifa::raw::types::Tag;
 
 use crate::fonts::FontDb;
@@ -230,9 +230,12 @@ impl TextLayout {
                 }
             };
             // A large fitted line reaches into the small one below it: the line whose middle is
-            // nearer, for its height, takes a point both cover.
+            // nearer, for its height, takes a point both cover. So for a small line standing wholly
+            // inside a large one (Top-to-Top leading).
+            let inside = |l: &LineInfo, of: &LineInfo| l.baseline - l.ascent >= of.baseline - of.ascent && l.baseline + l.descent <= of.baseline + of.descent;
+            let nearer = !self.fitted.is_empty() || inside(a.1, b.1) || inside(b.1, a.1);
             let off = |l: &LineInfo| {
-                if !self.fitted.is_empty() { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 }
+                if nearer { (y - l.baseline + (l.ascent - l.descent) / 2.0).abs() / (l.ascent + l.descent).max(1e-3) } else { 0.0 }
             };
             d(a.1).total_cmp(&d(b.1)).then_with(|| off(a.1).total_cmp(&off(b.1)))
         })
@@ -415,6 +418,7 @@ impl Layouter {
             // Box and area text wrap, align within their lines and hide what doesn't fit.
             wraps: is_box || area.is_some(),
             box_rect,
+            top_to_top: paras.iter().any(|p| p.style.leading_reference == LeadingReference::TopToTop),
             path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
             on_path: matches!(t.shape, TextShape::Path { .. }),
             area,
@@ -527,6 +531,8 @@ struct Env<'a> {
     /// Box and area text wrap, align within their lines and hide what doesn't fit.
     wraps: bool,
     box_rect: (f32, f32, f32, f32),
+    /// Whether a paragraph has Top-to-Top leading, so lines need their tops.
+    top_to_top: bool,
     /// Available explicit path span in text-space pixels, capped by the curve's capacity.
     /// `None` keeps legacy alignment around the start anchor (an alignment span of zero).
     path_range: Option<f32>,
@@ -559,6 +565,8 @@ impl Env<'_> {
 #[derive(Default)]
 struct Flow {
     prev_baseline: Option<f32>,
+    /// The metrics of the line `prev_baseline` belongs to.
+    prev_metrics: area::LineMetrics,
     pending_space: f32,
     stop: bool,
 }

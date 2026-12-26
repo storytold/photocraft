@@ -1,7 +1,7 @@
 use super::build::engine_antialias;
 use super::{
-    Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, Point, TextAlign,
-    TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
+    Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, LeadingReference, Orientation, ParagraphRun, ParagraphStyle,
+    Point, TextAlign, TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
 };
 use photocraft_doc::text::{DynamicLayout, DynamicPosition, DynamicText};
 
@@ -26,7 +26,8 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// with `/0` the text (`\r` breaks, trailing `\r`), `/6 /0` its style runs, each
 /// `<< /0 << /0 << … /6 <<style>> >> >> /1 utf16-length >>`, and `/9 /0` its glyph alternates,
 /// each `<< /0 <<alternate>> /1 utf16-length >>`; style key `/11` is the auto-kern mode of the
-/// pair after each character: 0 manual, 1 metrics, 2 optical.
+/// pair after each character: 0 manual, 1 metrics, 2 optical. `/5 /0` holds the paragraph runs the
+/// same way; a paragraph's leading type (`/5 /8` of its settings) counts over EngineData's.
 pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     let Some(index) = parse_tysh(tysh).and_then(|t| match t.text.get("TextIndex") {
         Some(D::Integer(i)) => usize::try_from(*i).ok(),
@@ -34,6 +35,13 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     }) else {
         return;
     };
+    let holds = |layer: &TextLayer, text: &str| text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") == layer.text;
+    if let Some(model) = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.get("0"))
+        && let Some(text) = model.get("0").and_then(E::as_str)
+        && holds(layer, text)
+    {
+        apply_leading_types(layer, &super::edit::txt2_leading_types(model, text));
+    }
     // The numbered object, else the older Photoshop's at `/DocumentObjects /TextObjects` (named
     // keys: run lengths under `Length`, the style under `RunData /StyleSheet /Features`, the
     // auto-kern mode under `AutoKern`).
@@ -51,7 +59,7 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
             (text, runs, None, false)
         }
     };
-    if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") != layer.text {
+    if !holds(layer, text) {
         return;
     }
     let (len_key, style_path, kern_key): (&str, &[&str], &str) =
@@ -85,6 +93,33 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     }
     layer.runs = runs;
     layer.sync_summary();
+}
+
+/// Gives each paragraph of `layer` the leading type `types` has for it. Measured (#31473): where
+/// `Txt2` and EngineData differ, the reference application goes by `Txt2`.
+fn apply_leading_types(layer: &mut TextLayer, types: &[Option<i64>]) {
+    let old = layer.paragraph_runs();
+    let (mut run, mut run_end, mut at, mut changed) = (0, old.first().map_or(0, |r| r.len), 0usize, false);
+    let mut out = Vec::new();
+    for (i, p) in layer.text.split('\n').enumerate() {
+        while run_end <= at && run + 1 < old.len() {
+            run += 1;
+            run_end = run_end.saturating_add(old.get(run).map_or(0, |r| r.len));
+        }
+        let mut style = old.get(run).map(|r| r.style.clone()).unwrap_or_default();
+        if let Some(value) = types.get(i).copied().flatten() {
+            let choice = if value == 1 { LeadingReference::TopToTop } else { LeadingReference::BottomToBottom };
+            changed |= style.leading_reference != choice;
+            style.leading_reference = choice;
+        }
+        // The last paragraph has no line break of its own.
+        let len = (p.len() + 1).min(layer.text.len().saturating_sub(at));
+        out.push(ParagraphRun { len, style });
+        at += len;
+    }
+    if changed {
+        layer.paragraphs = out;
+    }
 }
 
 /// `runs` split where the `Txt2` runs `segs` of `text` (UTF-16 length, value) change, each piece
@@ -826,6 +861,7 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         space_before_pt: numk("SpaceBefore", k).unwrap_or(0.0),
         space_after_pt: numk("SpaceAfter", k).unwrap_or(0.0),
         auto_leading: numk("AutoLeading", 1.0).unwrap_or(1.2),
+        leading_reference: if num("LeadingType") == Some(1.0) { LeadingReference::TopToTop } else { LeadingReference::BottomToBottom },
         hyphenate: lookup(d, base, "AutoHyphenate").and_then(E::as_bool).unwrap_or(false),
         ..Default::default()
     }

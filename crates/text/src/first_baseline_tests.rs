@@ -8,7 +8,7 @@ use skrifa::MetadataProvider;
 use crate::TextEngine;
 
 /// The bundled face with only its 'H' mapped, stating `cap` as its capital height (in ems).
-fn face_without_d(cap: f32) -> Vec<u8> {
+pub(crate) fn face_without_d(cap: f32) -> Vec<u8> {
     let mut bytes = crate::fonts::INTER_REGULAR.to_vec();
     let font = skrifa::FontRef::new(&bytes).unwrap();
     let h = font.charmap().map('H').unwrap().to_u32();

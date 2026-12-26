@@ -123,7 +123,7 @@ fn perturbed_char() -> CharStyle {
 }
 
 fn perturbed_para() -> ParagraphStyle {
-    use photocraft_doc::text::{TextAlign, TextDirection};
+    use photocraft_doc::text::{LeadingReference, TextAlign, TextDirection};
     ParagraphStyle {
         align: TextAlign::JustifyAll,
         first_line_indent_pt: -1.0,
@@ -132,6 +132,7 @@ fn perturbed_para() -> ParagraphStyle {
         space_before_pt: -1.0,
         space_after_pt: -1.0,
         auto_leading: -1.0,
+        leading_reference: LeadingReference::TopToTop,
         direction: TextDirection::Rtl,
         hyphenate: true,
         style_sheet: None,

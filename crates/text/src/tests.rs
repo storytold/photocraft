@@ -1,6 +1,8 @@
 use photocraft_color::{Color, PixelFormat, SampleType};
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{AntiAlias, Caps, CharStyle, FontFeature, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape};
+use photocraft_doc::text::{
+    AntiAlias, Caps, CharStyle, FontFeature, LeadingReference, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape,
+};
 use photocraft_geom::Affine;
 
 use crate::{TextEngine, fonts};
@@ -5226,7 +5228,7 @@ fn rebuilt_engine_data(layer: &TextLayer) -> crate::engine_data::Value {
 }
 
 /// #6129: an edit rebuilds the paragraph runs from the model, which has no word spacing,
-/// hyphenation zone, composer, kinsoku or leading type. Each paragraph keeps the file's values
+/// hyphenation zone, composer or kinsoku. Each paragraph keeps the file's values
 /// for those, while the keys the model holds take the edited values.
 #[test]
 fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
@@ -5254,7 +5256,7 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
     let mut edited = TextLayer { text: "Uno\nDos".into(), ..file };
     edited.paragraphs = vec![
         ParagraphRun { len: 4, style: ParagraphStyle { align: TextAlign::Center, ..Default::default() } },
-        ParagraphRun { len: 3, style: ParagraphStyle::default() },
+        ParagraphRun { len: 3, style: ParagraphStyle { leading_reference: LeadingReference::TopToTop, ..Default::default() } },
     ];
     let e = rebuilt_engine_data(&edited);
     let runs = e.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap();
@@ -5262,7 +5264,7 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
     for (i, r) in runs.iter().enumerate() {
         let p = r.path(&["ParagraphSheet", "Properties"]).unwrap();
         assert_eq!(p.get("Zone").and_then(E::as_f64), Some(30.0 + i as f64), "paragraph {i} keeps its own zone");
-        assert_eq!(p.get("LeadingType").and_then(E::as_i64), Some(1));
+        assert_eq!(p.get("LeadingType").and_then(E::as_i64), Some(i as i64), "the edited leading choice is written (#31473)");
         assert_eq!(p.get("EveryLineComposer").and_then(E::as_bool), Some(true));
         assert_eq!(p.get("WordSpacing").and_then(E::as_array).map(<[E]>::len), Some(3));
     }

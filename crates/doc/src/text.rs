@@ -101,7 +101,8 @@ pub struct CharStyle {
     pub color: Color,
     /// Letter spacing in 1/1000 em.
     pub tracking: f32,
-    /// Baseline-to-baseline distance in points; `None` = auto (paragraph `auto_leading` × size).
+    /// Distance between lines in points, measured as the paragraph's `leading_reference` says;
+    /// `None` = auto (paragraph `auto_leading` × size).
     pub leading_pt: Option<f32>,
     /// Positive raises the text.
     pub baseline_shift_pt: f32,
@@ -215,6 +216,16 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// Which edges of two lines their leading is measured between (#31473).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum LeadingReference {
+    /// From baseline to baseline, by the lower line's leading.
+    #[default]
+    BottomToBottom,
+    /// From the top of a line to the top of the next one, by the upper line's leading.
+    TopToTop,
+}
+
 /// Paragraph style (Photoshop's Paragraph panel).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
@@ -227,6 +238,8 @@ pub struct ParagraphStyle {
     pub space_after_pt: f32,
     /// Auto leading as a multiple of the font size (Photoshop default 1.2).
     pub auto_leading: f32,
+    /// How the leading above each of the paragraph's lines is measured.
+    pub leading_reference: LeadingReference,
     pub direction: TextDirection,
     pub hyphenate: bool,
     /// Applied paragraph style (id in [`crate::TextStyles`]); `None` = Basic Paragraph.
@@ -247,6 +260,7 @@ impl Default for ParagraphStyle {
             space_before_pt: 0.0,
             space_after_pt: 0.0,
             auto_leading: 1.2,
+            leading_reference: LeadingReference::BottomToBottom,
             direction: TextDirection::Auto,
             hyphenate: false,
             style_sheet: None,
