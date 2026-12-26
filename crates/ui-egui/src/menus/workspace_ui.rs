@@ -11,7 +11,7 @@ use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, Wor
 use craft::keymap::{CommandRef, Mods};
 use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
 use craft::ui::contract::{Bind, CommandSet as _, Entry};
-use craft::ui::dialog::{ButtonPlace, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{Alert, ButtonPlace, DialogResult, HoldsOk as _, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
@@ -140,8 +140,15 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     })
 }
 
-fn refused(error: WorkspaceError) -> String {
-    format!("{error:?}")
+/// Why the workspace set refused. The refusals of a new workspace's `name` are in the interface language.
+fn refused(error: WorkspaceError, name: &str) -> String {
+    match error {
+        WorkspaceError::EmptyName => tl!("Enter a name for the workspace.").to_owned(),
+        WorkspaceError::NameTaken => crate::i18n::fmt(tl!("The name \"{name}\" belongs to a built-in workspace. Choose another name."), &[("name", name)]),
+        WorkspaceError::SpecialCharacters => tl!("A workspace name cannot contain these characters: & / : \\").to_owned(),
+        WorkspaceError::Period => tl!("A workspace name cannot contain a period.").to_owned(),
+        error => format!("{error:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -293,7 +300,7 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
         let layout = std::mem::replace(&mut app.ui.docking, live);
         let has = |key: &str| entry.get(key).is_some();
         let keeps = WorkspaceKeeps::new(has("shortcuts"), has("menus"), has("toolbar"));
-        let Ok(id) = set.save(name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
+        let Ok(id) = set.save_stored(name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
         let captured: Map<String, Value> = EXTRAS.iter().filter_map(|key| entry.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
         if !captured.is_empty() {
             extras.insert(id, Value::Object(captured));
@@ -367,7 +374,7 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     let locked = app.workspaces.set.locked;
     let left = app.workspaces.set.current.clone();
     let before = app.ui.docking.clone();
-    app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
+    app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(|error| refused(error, id))?;
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
@@ -398,10 +405,18 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
     save_keeping(app, name, WorkspaceKeeps::new(false, false, false))
 }
 
+/// Reserves the names no new workspace may take although no list shows them (#29131): the Select and Mask task
+/// workspace's, in English and in the interface language. Set before each name check, since the language can change; a
+/// workspace an earlier version saved under the name still loads.
+fn reserve_names(app: &mut PhotocraftApp) {
+    app.workspaces.set.reserved = vec!["Select and Mask".to_owned(), tl!("Select and Mask").to_owned()];
+}
+
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
+    reserve_names(app);
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     let left = app.workspaces.set.current.clone();
-    let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
+    let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(|error| refused(error, name))?;
     keep_options_shown(app, left);
     let mut extras = captured(app.session.prefs(), keeps);
     // The new workspace takes the live options bar, its place and whether it shows, with the live layout.
@@ -423,9 +438,9 @@ fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> R
     Ok(id)
 }
 
-/// Deletes the saved workspace named `name` (any case).
+/// Deletes the saved workspace named `name`, in any case; spaces around the name must match.
 pub fn delete(app: &mut PhotocraftApp, name: &str) -> Result<(), String> {
-    let wanted = name.trim().to_lowercase();
+    let wanted = name.to_lowercase();
     let id = app
         .workspaces
         .set
@@ -438,7 +453,7 @@ pub fn delete(app: &mut PhotocraftApp, name: &str) -> Result<(), String> {
 }
 
 fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
-    app.workspaces.set.delete(id).map_err(refused)?;
+    app.workspaces.set.delete(id).map_err(|error| refused(error, id))?;
     app.session.prefs.edit(|p| {
         p.workspace_extras.remove(id);
     });
@@ -454,7 +469,7 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     panel_docking::keep_layers_name(app, before);
     match ask {
         Some(WorkspaceAsk::Name) => {
-            let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true));
+            let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true)).held_ok();
             let id = app.framework.dialogs.open(dialog);
             return Ok(json!({"dialog": id.value().to_string()}));
         }
@@ -547,11 +562,28 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
     true
 }
 
+/// Judges the name New Workspace's OK filed. A refused one shows an alert over the dialog, which keeps the name and
+/// selects it once the alert closes (#29131).
+fn judge_new_name(app: &mut PhotocraftApp) {
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedNewWorkspace<String>>() else { return };
+    let parent = dialog.id();
+    let Some(NewWorkspace { name, .. }) = dialog.take_ok() else { return };
+    reserve_names(app);
+    let answer = app.workspaces.set.check_name(&name).map(|_| ()).map_err(|error| refused(error, &name));
+    if let Err(message) = &answer {
+        crate::dialogs::alerts::show_under(app, Alert::new(tl!("New Workspace"), message.clone()), Some(parent));
+    }
+    if let Some(dialog) = app.framework.dialogs.get_mut::<HostedNewWorkspace<String>>() {
+        dialog.answer_ok(answer.map_err(Label::from));
+    }
+}
+
 /// A `TAKERS` row: the answers of the hosted New and Delete Workspace dialogs.
 pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    judge_new_name(app);
     while let Some(result) = app.framework.dialogs.take::<HostedNewWorkspace<String>>() {
         if let DialogResult::Ok(NewWorkspace { name, keeps, .. }) = result {
-            // `confirm` refused what `check_name` refuses, so a refusal here has nothing to reopen.
+            // `judge_new_name` refused what `check_name` refuses, so a refusal here has nothing to reopen.
             let _ = save_keeping(app, &name, keeps);
         }
     }
@@ -598,7 +630,9 @@ pub(crate) fn saved_by_name(set: &WorkspaceSet<String>) -> Vec<&NamedWorkspace<S
 /// them, the built-in workspaces sorted by name, then Reset with the current workspace's name, New Workspace… and
 /// Delete Workspace…. The current workspace is checked. Lock Workspace and Keyboard Shortcuts stay in the Window menu.
 pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<SwitcherPick>> {
-    let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), w.name.clone()).checked(set.current == w.id);
+    // A single `&` in a menu row marks its shortcut letter.
+    let shown = |name: &str| name.replace('&', "&&");
+    let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), shown(&w.name)).checked(set.current == w.id);
     let mut builtin: Vec<&NamedWorkspace<String>> = set.builtin.iter().collect();
     builtin.sort_by_cached_key(|w| w.name.to_lowercase());
     let mut rows: Vec<Entry<SwitcherPick>> = saved_by_name(set).into_iter().map(row).collect();
@@ -608,7 +642,7 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
     rows.extend(builtin.into_iter().map(row));
     rows.push(Entry::separator());
     let current = set.find(&set.current).map_or("", |w| w.name.as_str());
-    rows.push(Entry::new(SwitcherPick::Reset, tl!("Reset {}").replacen("{}", current, 1)));
+    rows.push(Entry::new(SwitcherPick::Reset, tl!("Reset {}").replacen("{}", &shown(current), 1)));
     rows.push(Entry::new(SwitcherPick::New, tl!("New Workspace…").to_owned()));
     rows.push(Entry::new(SwitcherPick::Delete, tl!("Delete Workspace…").to_owned()));
     rows
@@ -766,7 +800,10 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         "window.workspace.select" => {
             let name = params.get("name").and_then(Value::as_str).ok_or("pass `name`");
             name.map_err(String::from).and_then(|name| {
-                let id = app.workspaces.set.builtin.iter().chain(&app.workspaces.set.saved).find(|w| w.name == name || w.id == name).map(|w| w.id.clone());
+                // A name goes before an id: " mine " can hold the id "mine" beside a workspace named "mine".
+                let set = &app.workspaces.set;
+                let all = || set.builtin.iter().chain(&set.saved);
+                let id = all().find(|w| w.name == name).or_else(|| all().find(|w| w.id == name)).map(|w| w.id.clone());
                 let id = id.ok_or_else(|| format!("no workspace \"{name}\""))?;
                 select(app, &id)?;
                 Ok(json!({"workspace": name}))
@@ -1160,6 +1197,14 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
+#[path = "workspace_refused_name_tests.rs"]
+mod workspace_refused_name_tests;
+
+#[cfg(test)]
+#[path = "workspace_name_characters_tests.rs"]
+mod workspace_name_characters_tests;
 
 #[cfg(test)]
 #[path = "workspace_automation_params_tests.rs"]
