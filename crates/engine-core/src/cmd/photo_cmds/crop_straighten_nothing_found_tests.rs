@@ -75,6 +75,17 @@ fn a_transparent_document_stays_transparent() {
     crate::tests::fill_active(&mut s, Some(Rect::new(300, 200, 340, 230)), "#c82828");
     let copy = opens_one_copy(s);
     assert!(copy.background().is_none() && copy.layers.len() == 1);
+
+    let mut s = blank("scan");
+    let background = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(300, 200, 340, 230)), "#c82828");
+    s.edit("hide", |doc, _| {
+        doc.layer_mut(background).unwrap().visible = false;
+        Ok(())
+    })
+    .unwrap();
+    assert!(opens_one_copy(s).background().is_none(), "the Background is hidden");
 }
 
 #[test]

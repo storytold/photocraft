@@ -1871,8 +1871,9 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         if doc.selection.is_some() {
             return Err(EngineError::Other("no photos found on a uniform background".into()));
         }
-        // One copy of the whole document (#29937).
-        let copy = scan_copy(&doc, format!("{} copy 1", doc.name), doc.size, flat, doc.background().is_some());
+        // One copy of the whole document (#29937). A hidden Background leaves transparent pixels.
+        let background = doc.background().is_some_and(|l| l.visible);
+        let copy = scan_copy(&doc, format!("{} copy 1", doc.name), doc.size, flat, background);
         let idx = s.add_document(copy, None);
         return Ok(json!({"photos": [], "copy": {"document": idx, "width": doc.size.width, "height": doc.size.height}}));
     }
