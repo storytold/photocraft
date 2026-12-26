@@ -59,13 +59,29 @@ fn clear_deletes_the_selected_work_path_in_one_step_and_keeps_the_layer() {
     assert!(has_work_path(&app), "Undo brings the path back");
 }
 
+/// #29608: Cut and Clear need a selection, or a path selected in the Paths panel.
 #[test]
-fn clear_empties_the_pixels_when_the_work_path_is_not_selected() {
+fn cut_and_clear_are_greyed_without_a_selection_until_a_path_is_selected() {
+    for id in ["edit.cut", "edit.clear"] {
+        let mut app = app();
+        // The work path stays in the document, selected in the panel or not.
+        app.ui.selected_path = None;
+        let before = steps(&app);
+        assert!(!crate::menus::is_enabled(&app, id), "{id}");
+        let ctx = app.ctx().clone();
+        assert!(crate::menus::invoke(&mut app, &ctx, id, json!({})).is_err(), "{id}");
+        assert_eq!((alpha(&app), steps(&app)), (1.0, before), "{id}");
+        assert!(app.session.clipboard.is_none(), "{id}");
+    }
     let mut app = app();
-    app.ui.selected_path = None;
-    clear(&mut app);
-    assert!(has_work_path(&app));
-    assert_eq!(alpha(&app), 0.0);
+    assert!(crate::menus::is_enabled(&app, "edit.cut"));
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.cut", json!({})).unwrap();
+    assert_eq!(alpha(&app), 0.0, "Cut takes the layer's pixels as before");
+    // The path is gone, but the panel's selection still names it.
+    app.run("path.delete", json!({"name": "work"})).unwrap();
+    app.ui.selected_path = Some("work".into());
+    assert!(!crate::menus::is_enabled(&app, "edit.cut"));
 }
 
 #[test]
@@ -111,6 +127,8 @@ fn clear_right_after_a_document_switch_keeps_the_new_documents_path() {
     app.sync_views();
     app.ui.selected_path = Some("work".into());
     app.session.set_active(1);
-    clear(&mut app);
+    let ctx = app.ctx().clone();
+    assert!(crate::menus::invoke(&mut app, &ctx, "edit.clear", json!({})).is_err(), "nothing is selected in this document (#29608)");
     assert!(has_work_path(&app));
+    assert_eq!(alpha(&app), 1.0);
 }

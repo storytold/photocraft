@@ -49,6 +49,22 @@ pub(crate) fn fill_several_layers_refusal(s: &Session, id: &str, p: &Value) -> O
     (s.active()?.selected_layers().len() > 1).then_some(why)
 }
 
+/// Why Edit › Cut or Clear (`id`) with `p` (its target filled in) can't run while nothing is selected
+/// (#29608): on the layer's own pixels it would empty the whole layer, so the reference application
+/// greys both. A targeted mask, channel or Quick Mask was not measured and keeps running without a
+/// selection. `"wholeLayer": true` asks for the whole layer outright: the shell sends it while a
+/// path is selected in the Paths panel, where both entries stay live.
+pub(crate) fn needs_selection_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
+    use crate::channel_cmds::{ChannelTarget, Target, target_of};
+    if !matches!(id, "edit.cut" | "edit.clear") || p.get("wholeLayer").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let st = s.active()?;
+    let whole_layer =
+        target_of(p) == Target::Pixels && st.channel_view.target == ChannelTarget::Composite && matches!(crate::color_channels::target(s, p), Ok(None));
+    (whole_layer && st.doc.selection.is_none()).then_some("nothing is selected")
+}
+
 /// Surface a paint command writes to: the layer's pixels, its mask with `"target":"mask"`, or a
 /// smart object's filter mask with `"target":"filterMask"`.
 pub fn paint_surface<'a>(doc: &'a mut Document, id: LayerId, p: &Value) -> Result<&'a mut photocraft_raster::Surface> {
