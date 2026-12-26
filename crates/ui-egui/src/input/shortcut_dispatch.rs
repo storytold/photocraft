@@ -449,9 +449,25 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
             def.import_paths.append(&mut def.paths);
             def.paths.push(path);
         } else {
-            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+            let mut def = CommandDef::new(command, label, Scope::app()).with_path(path);
+            // A key the user gave another command stays that command's.
+            if is_lock_layers_dialog(&def.command)
+                && let Some(key) = binding(LOCK_LAYERS_DIALOG_KEY)
+                && !key_held_elsewhere(app, std::iter::empty(), &def.command.id, &key)
+            {
+                def.defaults.push(key);
+            }
+            rows.push(def);
         }
     }
+}
+
+/// The key of the Lock Layers dialog (#28590). While type is edited the text editor has it, as Strikethrough.
+const LOCK_LAYERS_DIALOG_KEY: &str = "Cmd+Shift+/";
+
+/// Whether `command` is the Layers panel menu's Lock Layers…, which opens the dialog.
+fn is_lock_layers_dialog(command: &CommandRef) -> bool {
+    crate::layers_panel_ui::LayersMenuCommand::from_ref(command) == Some(crate::layers_panel_ui::LayersMenuCommand::LockLayersDialog)
 }
 
 /// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active
@@ -1380,6 +1396,18 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     {
         return;
     }
+    // The Lock Layers dialog's key follows the Layer menu's item, which knows the Background, an open transform and the
+    // other states the panel's own row does not (#28590).
+    if f.source == FireSource::Key && is_lock_layers_dialog(&f.command) {
+        let item = CommandRef::new(crate::layers_panel_ui::LOCK_LAYERS);
+        if !crate::menus::can_run(app, &item.id) {
+            dispatch_as(app, ctx, &item, false);
+            return;
+        }
+        if !crate::menus::allows(app, &item) {
+            return;
+        }
+    }
     // The Magnetic Lasso's bracket keys step its detection width, not the brush (#11688), until an outline is open.
     if app.ui.tool == Tool::MagneticLasso && !app.canvas_tools.selection.outline_open() {
         let step = match id {
@@ -1463,7 +1491,11 @@ pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, decl
         if held_by_stroke(app, f) {
             continue;
         }
-        let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));
+        let command = if is_lock_layers_dialog(&f.command) {
+            CommandRef::new(crate::layers_panel_ui::LOCK_LAYERS)
+        } else {
+            bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id))
+        };
         let id = command.id.as_str();
         let command_id = if id.starts_with(crate::actions::SHORTCUT_PREFIX) { "actions.play" } else { id };
         if !crate::menus::is_enabled(app, command_id) {
