@@ -46,3 +46,20 @@ fn folded_end_covers_the_crossing_until_the_last_pin_moves_back() {
     }
     assert!(crossed);
 }
+
+#[test]
+fn an_unfolded_quad_keeps_its_shared_edge_sampling_order() {
+    // The two triangles stretch by different amounts. Sorting them by pin would
+    // change the sampling footprint on their common diagonal.
+    let mesh = PuppetMesh {
+        verts: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
+        tris: vec![[0, 1, 2], [0, 2, 3]],
+        spacing: 4.0,
+    };
+    let pins = [[0.0, 4.0], [4.0, 0.0]];
+    let solver = PuppetSolver::new(mesh, &pins, &[false; 2]);
+    let deformed = [[0.0, 0.0], [2.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+    let order = solver.deformed_draw_order(&[0, 0], &pins, &deformed);
+    assert_eq!(order, solver.draw_order(&[0, 0], &pins));
+    assert_eq!(order, [0, 1]);
+}
