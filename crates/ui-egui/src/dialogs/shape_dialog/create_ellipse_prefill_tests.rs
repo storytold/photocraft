@@ -1,7 +1,7 @@
 //! #13229: Create Ellipse (a click with the Ellipse tool) opens with the active ellipse layer's
 //! size, or 100 × 100 with a pixel layer active or in a new document, whatever the last OK was. From
-//! Center starts unchecked (the tool has no From Center option yet). Another shape layer active
-//! keeps today's remembered values. The Rectangle opens at its own defaults (#13339), not the Ellipse's.
+//! Center is the tool's, which OK with it on turns on (#13233). Another shape layer active keeps
+//! today's remembered size. The Rectangle opens at its own defaults (#13339), not the Ellipse's.
 
 use craft::ui::dialog::DialogId;
 use serde_json::{Value, json};
@@ -59,11 +59,17 @@ fn a_pixel_layer_or_a_new_document_opens_100_by_100_whatever_the_last_ok() {
     app.run("layer.select", json!({"layer": paint})).unwrap();
     app.sync_views();
     click(&mut app, Tool::EllipseShape, [300.0, 200.0]);
-    assert_eq!(shown(&app), (100.0, 100.0, false), "a pixel layer");
+    assert_eq!(shown(&app), (100.0, 100.0, true), "a pixel layer; the OK turned the tool's From Center on");
     app.run("file.new", json!({"width": 300, "height": 200, "background": "white"})).unwrap();
     app.sync_views();
     click(&mut app, Tool::EllipseShape, [50.0, 50.0]);
-    assert_eq!(shown(&app), (100.0, 100.0, false), "a new document");
+    assert_eq!(shown(&app), (100.0, 100.0, true), "a new document");
+    // OK with From Center cleared leaves the tool's on.
+    let id = click(&mut app, Tool::EllipseShape, [60.0, 60.0]);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "fromCenter", json!(false)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(app.ui.tool_options.ellipse_gear.from_center);
 }
 
 #[test]
@@ -73,8 +79,10 @@ fn another_shape_layer_keeps_the_remembered_values() {
     ok_with(&mut app, id, 150.0, 80.0);
     app.run("shape.create", json!({"kind": "rect", "rect": [200, 150, 60, 40], "fill": "#3366aa"})).unwrap();
     app.sync_views();
+    // Turned off in the gear, From Center opens off although the last OK had it on.
+    app.ui.tool_options.ellipse_gear.from_center = false;
     click(&mut app, Tool::EllipseShape, [350.0, 280.0]);
-    assert_eq!(shown(&app), (150.0, 80.0, true), "not measured: today's remembered values");
+    assert_eq!(shown(&app), (150.0, 80.0, false), "not measured: today's remembered size");
 }
 
 /// The Rectangle takes neither the active ellipse's size nor its own last OK (#13339): it opens at 100 × 100 with

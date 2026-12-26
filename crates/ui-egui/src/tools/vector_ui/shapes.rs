@@ -184,21 +184,30 @@ fn snapped(geometry: &ShapeGeometry, keep_angle: bool, whole: bool) -> Option<Sh
     })
 }
 
-/// The Rectangle tool's gear as the framework's [`BoxConstraints`]: the stored constraint name (serde's names), the
-/// fixed and ratio pairs (a 0 is an empty field) and From Center. The one mapping the tool's drag
-/// (`host::configure`) and the gear in the options bar share.
-pub(super) fn constraints_of(o: &ToolOptions) -> BoxConstraints {
+/// The gear of `tool` as the framework's [`BoxConstraints`], `None` for a tool without one. The one mapping the tool's
+/// drag (`host::configure`) and the gear in the options bar share. The Rectangle's is stored field by field: the
+/// constraint name (serde's names), the fixed and ratio pairs (a 0 is an empty field) and From Center.
+pub(super) fn constraints_of(o: &ToolOptions, tool: Tool) -> Option<BoxConstraints> {
+    match tool {
+        Tool::Rectangle => {}
+        Tool::EllipseShape => return Some(o.ellipse_gear),
+        _ => return None,
+    }
     let field = |v: f32| (v != 0.0).then_some(f64::from(v));
     let mut c = BoxConstraints::default();
     c.constraint = serde_json::from_value(json!(o.rect_constraint)).unwrap_or_default();
     c.fixed = (field(o.rect_fixed_width), field(o.rect_fixed_height));
     c.ratio = (field(o.rect_ratio_width), field(o.rect_ratio_height));
     c.from_center = o.rect_from_center;
-    c
+    Some(c)
 }
 
-/// Stores the gear's `constraints` into the options: the inverse of [`constraints_of`].
-pub(super) fn store_constraints(o: &mut ToolOptions, constraints: &BoxConstraints) {
+/// Stores the `constraints` of `tool`'s gear into the options: the inverse of [`constraints_of`].
+pub(super) fn store_constraints(o: &mut ToolOptions, tool: Tool, constraints: &BoxConstraints) {
+    if tool == Tool::EllipseShape {
+        o.ellipse_gear = *constraints;
+        return;
+    }
     let field = |v: Option<f64>| v.map_or(0.0, |v| v as f32);
     o.rect_constraint = match serde_json::to_value(constraints.constraint) {
         Ok(Value::String(name)) => name,

@@ -322,6 +322,9 @@ mod triangle_shift_equilateral_tests;
 mod triangle_press_path_ops_tests;
 
 #[cfg(test)]
+mod ellipse_gear_tests;
+
+#[cfg(test)]
 mod rectangle_gear_tests;
 
 #[cfg(test)]
