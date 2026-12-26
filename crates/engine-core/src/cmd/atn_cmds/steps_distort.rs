@@ -227,6 +227,7 @@ const WAVE_COMMAND_LIMITS: &[(&str, f64, f64)] = &[
     ("wavelengthMin", 1.0, 998.0),
     ("wavelengthMax", 2.0, 999.0),
     ("amplitudeMin", 1.0, 998.0),
+    ("amplitudeMax", 2.0, 999.0),
 ];
 
 /// Whether every value `p` sets for a key of [`WAVE_COMMAND_LIMITS`] is within the command's limits.

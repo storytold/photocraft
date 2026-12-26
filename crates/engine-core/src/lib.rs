@@ -26,6 +26,8 @@ pub mod document_fonts;
 pub mod filter_layer;
 pub mod filters;
 pub mod filters_ext;
+#[cfg(test)]
+mod wave_amplitude_max_tests;
 mod group_options;
 pub mod guide_layout;
 pub mod hidden_target;
