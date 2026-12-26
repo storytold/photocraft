@@ -2048,9 +2048,11 @@ impl StrokeRenderer {
                             let d = to_rgba(&fmt, px);
                             let sr = to_rgba(&fmt, &src[..n]);
                             // Below full strength the special eight scale the brush colour before
-                            // the blend, as a layer's Fill (#31888). A 32-bit target fades the
-                            // finished blend in these modes too, as measured.
-                            let o = match (fmt.sample == SampleType::F32, lock_transparency) {
+                            // the blend, as a layer's Fill (#31888). A 32-bit target, and
+                            // Difference on a 16-bit target (#34331), fade the finished blend
+                            // instead, as measured.
+                            let fade_blend = fmt.sample == SampleType::F32 || (fmt.sample == SampleType::U16 && b.mode == BlendMode::Difference);
+                            let o = match (fade_blend, lock_transparency) {
                                 (false, false) => blend::composite_fill(b.mode, d, sr, k),
                                 (false, true) => blend::composite_fill_atop(b.mode, d, sr, k),
                                 (true, false) => blend::composite(b.mode, d, sr, k),
