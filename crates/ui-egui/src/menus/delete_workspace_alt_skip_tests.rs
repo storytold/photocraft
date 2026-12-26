@@ -29,7 +29,7 @@ fn harness() -> H {
     h
 }
 
-/// Opens Delete Workspace… from the workspace switcher and sets `field`; where its OK is.
+/// Opens Delete Workspace… with the command of the workspace switcher's row and sets `field`; where its OK is.
 fn open(h: &mut H, field: &str, value: Value) -> egui::Pos2 {
     let ctx = h.ctx.clone();
     menus::invoke(h.state_mut(), &ctx, &SwitcherPick::Delete.command(), json!({})).unwrap();
@@ -71,18 +71,19 @@ fn alt_at_the_click_on_ok_deletes_without_the_question() {
 }
 
 #[test]
-fn an_alt_click_by_automation_asks_where_the_policy_refuses_the_deletion() {
-    let mut h = harness();
-    let pos = open(&mut h, "name", json!("Retouch"));
-    h.state_mut().services.automation_command =
-        Some(Box::new(
-            |command, _| {
-                if command == "window.workspace.deleteWorkspace" { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }
-            },
-        ));
-    let ctx = h.ctx.clone();
-    let (request, _reply) = ControlRequest::new("ui.click", json!({"x": pos.x, "y": pos.y, "alt": true}));
-    assert!(matches!(handle(h.state_mut(), &ctx, &request), Reply::AfterInput));
-    h.run_steps(8);
-    assert_eq!(state(&h), (vec!["Comics", "Retouch", "Script", "Current"], true, false));
+fn an_alt_click_by_automation_deletes_only_where_the_policy_allows_it() {
+    for allowed in [true, false] {
+        let mut h = harness();
+        let pos = open(&mut h, "name", json!("Retouch"));
+        h.state_mut().services.automation_command = Some(Box::new(move |command, _| {
+            let denied = command == "window.workspace.deleteWorkspace" && !allowed;
+            if denied { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }
+        }));
+        let ctx = h.ctx.clone();
+        let (request, _reply) = ControlRequest::new("ui.click", json!({"x": pos.x, "y": pos.y, "alt": true}));
+        assert!(matches!(handle(h.state_mut(), &ctx, &request), Reply::AfterInput));
+        h.run_steps(8);
+        let left = if allowed { vec!["Comics", "Script", "Current"] } else { vec!["Comics", "Retouch", "Script", "Current"] };
+        assert_eq!(state(&h), (left, !allowed, false), "allowed: {allowed}");
+    }
 }

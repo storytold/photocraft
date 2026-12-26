@@ -1009,6 +1009,8 @@ by ID or label, and `onto` is accepted for `anchor`.
   `ui.dialog.set {dialog, field: "all", value: true}` picks its entry All Saved Workspaces, which is refused when no
   other workspace was saved as the dialog opened. Its confirm replies the `{dialog}` of one Yes/No question for all of
   them; `yes` deletes those that were saved then, and is refused once none of them is left.
+  A `ui.click` on the dialog's OK with `alt: true` deletes without the question where the automation policy allows
+  `window.workspace.deleteWorkspace`; elsewhere the question opens.
 
 Panel IDs are stable across themes. Invalid IDs, non-finite or invalid geometry, and
 invalid destinations return an error without changing the arrangement.
