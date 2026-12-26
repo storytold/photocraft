@@ -73,7 +73,7 @@ fn a_linked_layer_is_distributed_as_if_it_were_selected() {
     // The linked layer moves by itself, whether it is selected as well or not.
     for with_c in [false, true] {
         let (mut s, ids @ [a, b, c, d]) = document([0, 2]);
-        select(&mut s, if with_c { &[a, b, c, d] } else { &[a, b, d] });
+        select(&mut s, &[a, b, d, c][..if with_c { 4 } else { 3 }]);
         assert_eq!(left_edges(&mut s, ids), [20, 123, 227, 330], "C selected: {with_c}");
     }
 
