@@ -735,6 +735,10 @@ impl PhotocraftApp {
         if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
             self.ui.view.extras = true;
         }
+        // A new layer based slice shows the slices again when View > Show > Slices or Extras hid them (#30830).
+        if id == "layer.newLayerBasedSlice" && result.is_ok() {
+            self.reveal_slices();
+        }
         // Making a new selection reveals its outline while View > Extras is off (#5597), and only that: Extras and
         // what else it hides stay off (#21684).
         // These interactive selection commands complete inline; a failed command, deselection,
