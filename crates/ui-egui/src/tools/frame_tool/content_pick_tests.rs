@@ -284,7 +284,7 @@ fn render_refusal_remains_an_error_without_creating_an_empty_frame() {
     assert_eq!(content_layer(&app, [80, 60, 200, 160]).unwrap_err(), expected);
     assert!(!app.ui.status_error);
     // Exercise the production commit/error route without painting the deliberately huge canvas.
-    make_frame(&mut app, KRect::new(80., 60., 200., 160.));
+    make_frame(&mut app, KRect::new(80., 60., 200., 160.), 1.0);
     assert!(app.ui.status_error);
     assert_eq!(app.ui.status, expected);
     let st = app.session.active().unwrap();
