@@ -341,12 +341,12 @@ fn a_move_of_several_presets_announces_how_many_and_where() {
     assert!(said[0].contains("2 brush presets") && said[0].contains("Dry"), "{said:?}");
 }
 
-/// The engine does not find a name that ends in a space, so the second move fails.
+/// The engine refuses a preset without a name, so the second move fails.
 #[test]
 fn a_move_that_stops_part_way_says_how_many_presets_moved() {
-    let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("Chalk ", "Kit"), ("Rake", "Dry")]);
+    let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("", "Kit"), ("Rake", "Dry")]);
     let folder = |group: &str| BrushKey::Folder { group: group.into(), folder: Vec::new() };
-    let keys = vec![BrushKey::preset("Ink", 0), BrushKey::preset("Chalk ", 0)];
+    let keys = vec![BrushKey::preset("Ink", 0), BrushKey::preset("", 0)];
     let rows = [folder("Kit"), keys[0].clone(), keys[1].clone(), folder("Dry"), BrushKey::preset("Rake", 0)];
     let mv = ReorderMove::new(keys[0].clone(), keys, 2, false).in_group(Some(folder("Dry")));
     let _ = take_output(&h.ctx);
@@ -358,15 +358,15 @@ fn a_move_that_stops_part_way_says_how_many_presets_moved() {
     assert!(status.contains("1 brush preset was moved"), "{status}");
 }
 
-/// The engine does not find a name that ends in a space, so the second deletion fails.
+/// The engine refuses a preset without a name, so the second deletion fails.
 #[test]
 fn a_deletion_that_stops_part_way_says_how_many_presets_went() {
-    let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("Chalk ", "Kit"), ("Wash", "Kit")]);
-    let keys = ["Ink", "Chalk "].map(|name| BrushKey::preset(name, 0)).to_vec();
+    let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("", "Kit"), ("Wash", "Kit")]);
+    let keys = ["Ink", ""].map(|name| BrushKey::preset(name, 0)).to_vec();
     crate::dialogs::delete_brush_group_alert::ask_presets(h.state_mut(), keys);
     h.run_steps(4);
     tap(&mut h, Key::Enter, Modifiers::NONE);
-    assert_eq!(names(&h), ["Chalk ", "Wash"]);
+    assert_eq!(names(&h), ["", "Wash"]);
     let ui = &h.state().ui;
     assert!(ui.status_error && ui.status.contains("1 brush preset was deleted"), "{}", ui.status);
 }
