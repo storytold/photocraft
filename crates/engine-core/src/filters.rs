@@ -680,7 +680,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let before = surf.clone();
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
-                *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                // Only some channels are kept, so High Pass in 16-bit Lab keeps today's 0.5 middle (#30324).
+                *surf = algo::with_partial_channels(|| filter(surf, &fp, area, frame, selection.as_ref(), extent))?;
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
             }
