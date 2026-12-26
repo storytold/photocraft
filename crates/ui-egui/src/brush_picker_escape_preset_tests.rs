@@ -18,6 +18,8 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     app.run("tools.setBrush", json!({"brush": {"size": 13, "hardness": 0.0}})).unwrap();
     app.ui.tool = Tool::Brush;
     app.sync_views();
+    // The tests click presets of the built-in groups, which start closed (#27093).
+    app.ui.brush_picker_state.browser.toggled.clear();
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).build_app(
         |ui, app: &mut PhotocraftApp| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -143,6 +145,26 @@ fn escape_after_a_pick_keeps_the_foreground_an_include_color_preset_left() {
     h.run_steps(3);
     assert_eq!(brush(&h).2.as_deref(), Some("Red Round"), "the preset is back");
     assert_eq!(h.state().session.tools.foreground, blue, "without bringing its colour over the foreground");
+}
+
+/// #28230: putting a preset saved with Include Pattern back does not bring its pattern over the one chosen since.
+#[test]
+fn escape_after_a_pick_keeps_the_pattern_an_include_pattern_preset_left() {
+    let mut h = harness();
+    let [saved, own] = [1, 2].map(|i| h.state().session.patterns.items[i].id.clone());
+    reopen_after(&mut h, |app| {
+        app.ui.tool = Tool::PatternStamp;
+        app.run("brush.presets.save", json!({"name": "Patterned", "pattern": saved})).unwrap();
+        app.ui.tool_options.pattern_stamp_pattern = Some(own.clone());
+    });
+    scroll_to(&mut h, "Hard Round, 30 px");
+    h.get_by_label("Hard Round, 30 px").click();
+    h.run_steps(3);
+    assert_eq!(brush(&h).2.as_deref(), Some("Hard Round"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(brush(&h).2.as_deref(), Some("Patterned"), "the preset is back");
+    assert_eq!(h.state().ui.tool_options.pattern_stamp_pattern, Some(own));
 }
 
 #[test]
