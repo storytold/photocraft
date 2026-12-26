@@ -94,7 +94,7 @@ Finishing a pull request (you do not need a green CI on GitHub):
 CI on pull requests:
 
 - Opening, pushing or marking a PR ready starts no CI. Skipped jobs are expected: they mean "not tested", not "passed" and not "broken". Do not push to start them.
-- AutoCraft's merge batches (`autocraft-train/*`, `integration-*`) always run the full tests, so every change is tested there before it lands.
+- AutoCraft's merge batches (`autocraft-train/*`, `integration-*`) start CI without a label, so every change is tested there before it lands. They run the parts their changes can affect (`scripts/ci-select-pr-legs.py`), not every test; the nightly's commit gets a complete run.
 - Maintainers can start CI on one PR with a label: `run-ci` for one run on the current commit (again: remove the label and add it), `full-ci` for every part and on each push. Do not add either unless your operator asks: runners are shared with the merge batches.
 - On a PR into `main`, `tested / CI passed` is the check that says CI ran and passed on its commit. If it is missing there, that commit is untested. PRs into other branches and pushes to `main` never have it.
 - A push to `main` may skip the test jobs when a PR's CI already passed on the same files with `main`'s head contained; the job `tested before the merge` links that run. A push that changes `.github/` or `scripts/`, or an unclear case, runs everything.
