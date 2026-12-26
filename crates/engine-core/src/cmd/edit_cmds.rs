@@ -1265,6 +1265,11 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         return auto_adjust_colors(s, label, kind, id, colors);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    // Measure and write the native L plane, preserving the a and b bytes.
+    if kind != "color" && d.doc.mode == ColorMode::Lab && d.doc.depth == photocraft_color::SampleType::U8 && d.doc.selection.is_none() {
+        let lightness = crate::color_channels::ColorChannels::from_indices([0], 3)?;
+        return auto_adjust_colors(s, label, kind, id, lightness);
+    }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     let h = histograms(surf, auto_area(&d.doc));
     let clip = AUTO_CLIP;
@@ -1903,6 +1908,10 @@ mod merge_visible_single_tests;
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "image_auto_lab_tests.rs"]
+mod image_auto_lab_tests;
 
 #[cfg(test)]
 #[path = "transform_again_percent_tests.rs"]
