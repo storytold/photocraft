@@ -7,7 +7,7 @@ use craft::text::ui::style_panel::{RedefineUnchanged, TextStyleAction, TextStyle
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use photocraft_engine::type_styles_cmds::LOAD_CHARACTER_STYLES;
+use photocraft_engine::type_styles_cmds::{LOAD_CHARACTER_STYLES, LOAD_PARAGRAPH_STYLES};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -39,19 +39,31 @@ pub(crate) fn character_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     rows
 }
 
-/// The states of the [`ENGINE_ROWS`]: as the command is, and off while several styles are selected. The panel publishes
-/// the other rows' own.
+/// The states of the [`ENGINE_ROWS`].
 pub(crate) fn character_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    let several = app.ui.type_panels.style_selection[0].items.len() > 1;
-    let enabled = ENGINE_ROWS.map(|id| !several && crate::menus::is_enabled(app, id));
-    derived_states(app, name, &enabled, || {
-        ENGINE_ROWS.into_iter().zip(enabled).map(|(id, on)| (CommandRef::new(id), CommandState::new().enabled(on))).collect()
-    })
+    engine_row_states(app, name, false, ENGINE_ROWS)
 }
 
-/// The Paragraph Styles panel menu's rows.
+/// The state of Load Paragraph Styles….
+pub(crate) fn paragraph_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    engine_row_states(app, name, true, [LOAD_PARAGRAPH_STYLES])
+}
+
+/// The states of a panel menu's engine commands: as the command is, and off while several styles are selected. The
+/// panel publishes the other rows' own.
+fn engine_row_states<const N: usize>(app: &PhotocraftApp, name: &'static str, paragraph: bool, ids: [&'static str; N]) -> Arc<SourceStates> {
+    let several = app.ui.type_panels.style_selection[usize::from(paragraph)].items.len() > 1;
+    let enabled = ids.map(|id| !several && crate::menus::is_enabled(app, id));
+    derived_states(app, name, &enabled, || ids.into_iter().zip(enabled).map(|(id, on)| (CommandRef::new(id), CommandState::new().enabled(on))).collect())
+}
+
+/// The Paragraph Styles panel menu's rows: the shared panel's, with Load Paragraph Styles… after Redefine Style (#31490).
 pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
-    TextStylesPanel::panel_rows()
+    let mut rows = TextStylesPanel::panel_rows();
+    let redefine = CommandRef::from(TextStyleCommand::Redefine);
+    let at = rows.iter().position(|row| matches!(row, PanelRow::Command(command) if *command == redefine)).map_or(rows.len(), |i| i + 1);
+    rows.insert(at, PanelRow::Labelled(tl!("Load Paragraph Styles…").to_string().into(), CommandRef::new(LOAD_PARAGRAPH_STYLES)));
+    rows
 }
 
 /// The panel's commands come back to it as actions, scoped to the focused panel.

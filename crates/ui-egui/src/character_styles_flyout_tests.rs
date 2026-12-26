@@ -162,10 +162,12 @@ fn every_enabled_entry_does_something() {
 }
 
 #[test]
-fn the_paragraph_styles_menu_keeps_its_entries() {
+fn the_paragraph_styles_menu_has_its_entries_with_the_load_after_redefine() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness("paragraphStyles", true);
     open_menu(&mut h);
     let shown: Vec<String> = entries(&h, "Clear Override").into_iter().map(|(label, _)| label).collect();
-    assert_eq!(shown[..7], ["Clear Override", "Redefine Style", "New Style", "Duplicate Style", "Delete Style", "Style Options…", "Select All Unused"]);
+    let expected =
+        ["Clear Override", "Redefine Style", "Load Paragraph Styles…", "New Style", "Duplicate Style", "Delete Style", "Style Options…", "Select All Unused"];
+    assert_eq!(shown[..expected.len()], expected);
 }
