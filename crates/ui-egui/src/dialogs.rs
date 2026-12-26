@@ -164,6 +164,11 @@ pub(crate) mod params {
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
         ParamFamily {
+            check: Some(super::layer_comp_new_dialog::check),
+            document: Some(super::layer_comp_new_dialog::document),
+            ..ParamFamily::new(super::layer_comp_new_dialog::owns, super::layer_comp_new_dialog::run)
+        },
+        ParamFamily {
             check: Some(rename_layers_ui::check),
             document: Some(rename_layers_ui::document),
             ..ParamFamily::new(rename_layers_ui::owns, rename_layers_ui::run)
@@ -1225,6 +1230,7 @@ mod image_size_resolution_unit_tests;
 #[cfg(test)]
 mod indexed_color_lists_tests;
 pub mod jpeg_options_ui;
+pub mod layer_comp_new_dialog;
 pub mod layer_from_background_ui;
 pub mod layer_picker;
 pub mod layer_style;

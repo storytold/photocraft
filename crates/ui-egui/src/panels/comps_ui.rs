@@ -137,9 +137,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             LayerCompsEvent::Next => run(app, "layerComp.next", json!({})),
             LayerCompsEvent::Update(comp) => run(app, "layerComp.update", json!({ "comp": comp })),
             LayerCompsEvent::New => {
-                run(app, "layerComp.new", json!({}));
-                let last = app.session.active().and_then(|d| d.doc.last_applied_comp);
-                select(app, last);
+                // The New Layer Comp dialog; Alt+click makes the comp without it (#30474).
+                if let Err(e) = crate::dialogs::layer_comp_new_dialog::create(app, ui.input(|i| i.modifiers.alt)) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
             }
             LayerCompsEvent::Delete(comp) => run(app, "layerComp.delete", json!({ "comp": comp })),
             _ => {}
