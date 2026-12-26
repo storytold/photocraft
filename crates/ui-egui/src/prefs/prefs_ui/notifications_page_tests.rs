@@ -12,7 +12,7 @@ use egui::accesskit::Role;
 use egui::{Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use photocraft_engine::prefs::{self, SavedPrefsExt};
+use photocraft_engine::prefs;
 use serde_json::{Value, json};
 
 use super::*;
@@ -214,15 +214,16 @@ fn the_intro_line_follows_the_interface_language() {
 
 // --- Tooltips is one setting --------------------------------------------------------------------
 
-/// A file that has the old `interface.showTooltips` off loads with Tooltips off, in the window and
-/// through `prefs.get`.
+/// A file that has only one of the two old keys off, `interface.showTooltips` or `tools.showTooltips`, loads with
+/// Tooltips off, in the window and through `prefs.get`.
 #[test]
-fn an_interface_file_with_tooltips_off_loads_off() {
-    let (mut app, _) = app_with_json(&json!({"interface": {"showTooltips": false}}));
-    assert!(!app.session.prefs().interface.show_tooltips, "the old key still loads");
-    open_preferences(&mut app, "notifications");
-    assert_eq!(draft(&app, "notifications.showTooltips"), Some(json!(false)), "the one row shows the user's off");
-    assert_eq!(app.run("prefs.get", json!({"path": "notifications.showTooltips"})).unwrap(), json!(false), "agents read the same value");
+fn a_file_with_either_old_key_off_loads_off() {
+    for section in ["interface", "tools"] {
+        let (mut app, _) = app_with_json(&json!({section: {"showTooltips": false}}));
+        open_preferences(&mut app, "notifications");
+        assert_eq!(draft(&app, "notifications.showTooltips"), Some(json!(false)), "{section}: the one row shows the user's off");
+        assert_eq!(app.run("prefs.get", json!({"path": "notifications.showTooltips"})).unwrap(), json!(false), "{section}: agents read the same value");
+    }
 }
 
 /// OK writes the one setting through the engine without a restart: the two keys the shell reads move
@@ -257,6 +258,9 @@ fn reset_section_on_the_old_pages_keeps_tooltips_off() {
     for section in ["interface", "tools"] {
         open_preferences(h.state_mut(), section);
         h.run_steps(2);
+        // Under the long pages' last rows: a click on it out of view lands nowhere.
+        h.get_by_label("Reset Section").scroll_to_me();
+        h.run_steps(4);
         h.get_by_label("Reset Section").click();
         h.run_steps(2);
     }
@@ -303,18 +307,20 @@ fn every_reader_stays_off_after_a_reset_of_the_old_sections_and_an_unrelated_wri
     assert_eq!(draft(h.state(), "notifications.showTooltips"), Some(json!(false)), "the page paints off");
 }
 
-/// Resetting the page's own key restores Tooltips ON everywhere: the two older flags the shell reads
-/// follow the reset value, as they follow a write.
+/// Resetting the page's own key, or its whole section, restores Tooltips ON everywhere: the two older flags the shell
+/// reads follow the reset value, as they follow a write.
 #[test]
-fn resetting_the_tooltips_key_turns_the_readers_back_on() {
-    let (mut app, _) = app_with_json(&json!({
-        "notifications": {"showTooltips": false},
-        "interface": {"showTooltips": false},
-        "tools": {"showTooltips": false},
-    }));
-    app.run("prefs.reset", json!({"path": "notifications.showTooltips"})).expect("reset the key");
-    let prefs = app.session.prefs();
-    assert_eq!(prefs.get("notifications.showTooltips"), Some(json!(true)), "the reset key reads its default");
-    assert!(prefs.tooltips_on(), "the merged value follows the reset key");
-    assert!(prefs.interface.show_tooltips && prefs.tools.show_tooltips, "the shell's two readers follow the reset key");
+fn resetting_the_tooltips_key_or_its_section_turns_the_readers_back_on() {
+    for path in ["notifications.showTooltips", "notifications"] {
+        let (mut app, _) = app_with_json(&json!({
+            "notifications": {"showTooltips": false},
+            "interface": {"showTooltips": false},
+            "tools": {"showTooltips": false},
+        }));
+        app.run("prefs.reset", json!({"path": path})).expect("the reset runs");
+        let prefs = app.session.prefs();
+        assert_eq!(prefs.get("notifications.showTooltips"), Some(json!(true)), "{path}: the reset key reads its default");
+        assert!(prefs.tooltips_on(), "{path}: the merged value follows the reset");
+        assert!(prefs.interface.show_tooltips && prefs.tools.show_tooltips, "{path}: the shell's two readers follow the reset");
+    }
 }

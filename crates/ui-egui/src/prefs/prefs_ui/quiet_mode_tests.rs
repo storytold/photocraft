@@ -9,7 +9,6 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::notifications_page_tests::{app_with_json, draft, prefs_harness};
-use super::*;
 use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
