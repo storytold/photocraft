@@ -155,10 +155,19 @@ fn unmeasured_active_layers_leave_the_fill_to_the_background() {
         }),
     ];
     for (case, edit) in cases {
-        let (mut s, bg, _) = blocks(edit);
-        crop(&mut s, grown(), true);
-        assert_eq!(magenta(&s, bg, STRIP), 0, "{case}: the Background is synthesised");
-        assert_eq!(step(&s), Some("Content-aware Crop"), "{case}");
+        for (frame, area) in [(grown(), STRIP), (turned(), Rect::new(0, 0, 4, 4))] {
+            let (mut s, bg, _) = blocks(edit);
+            crop(&mut s, frame.clone(), true);
+            let what = format!("{case}, {frame}");
+            assert_eq!(magenta(&s, bg, area), 0, "{what}: the Background is synthesised");
+            let surf = doc(&s).layer(bg).unwrap().surface().unwrap();
+            for y in area.y0..area.y1 {
+                for x in area.x0..area.x1 {
+                    assert!(surf.rgba(x, y)[3] > 0.9, "{what}: the Background is opaque at ({x},{y})");
+                }
+            }
+            assert_eq!(step(&s), Some("Content-aware Crop"), "{what}");
+        }
     }
 }
 
