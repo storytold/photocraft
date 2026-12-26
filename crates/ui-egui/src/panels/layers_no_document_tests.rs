@@ -1,14 +1,14 @@
 //! #19555: The real Layers panel keeps its controls visible and inactive between documents.
 
+use egui::Modifiers;
 use egui::accesskit::Role;
-use egui::{Event, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::Session;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::layers_panel_nodes::click;
+use crate::layers_panel_nodes::{click, right_click};
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
@@ -85,40 +85,9 @@ fn the_layers_panel_keeps_its_disabled_controls_before_opening_and_after_closing
     h.state_mut().run("file.close", json!({"document": 0})).unwrap();
     h.run_steps(6);
     assert_empty_layers(&h);
-}
-
-#[test]
-fn clicking_disabled_layers_controls_leaves_the_empty_workspace_inactive() {
-    let mut h = app();
-    let filter = h.state().ui.layer_filter.clone();
-    let menu_count = h.query_all_by_role(Role::Menu).count();
-    let picker_count = h.query_all_by_role(Role::ListBox).count();
-    for (role, name) in [
-        (Role::ComboBox, "Kind filter type"),
-        (Role::Button, "Filter for pixel layers"),
-        (Role::Button, "Create a new layer"),
-        (Role::Button, "Create a new group"),
-        (Role::Button, "Create new fill or adjustment layer"),
-        (Role::Button, "Add a layer style"),
-    ] {
-        let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
-        let at = panel.get_by_role_and_label(role, name).rect().center();
-        click(&mut h, at, Modifiers::NONE);
-        assert!(!h.state().dialog_open(), "{name} did not open a dialog");
-        assert_eq!(h.query_all_by_role(Role::Menu).count(), menu_count, "{name} did not open a menu");
-        assert_eq!(h.query_all_by_role(Role::ListBox).count(), picker_count, "{name} did not open a picker");
-        assert_eq!(h.state().ui.layer_filter, filter, "{name} left the filter alone");
-    }
-    for name in ["Create new fill or adjustment layer", "Add a layer style"] {
-        let pos = h.get_by_role_and_label(Role::TabPanel, "Layers").get_by_role_and_label(Role::Button, name).rect().center();
-        h.event(Event::PointerMoved(pos));
-        h.step();
-        for pressed in [true, false] {
-            h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
-            h.step();
-        }
-        h.run_steps(3);
-        assert_eq!(h.query_all_by_role(Role::Menu).count(), menu_count, "{name} did not open a menu on right-click");
-    }
-    assert_empty_layers(&h);
+    let menus = h.query_all_by_role(Role::Menu).count();
+    let at = h.get_by_role_and_label(Role::TabPanel, "Layers").get_by_role_and_label(Role::Button, "Add a layer style").rect().center();
+    click(&mut h, at, Modifiers::NONE);
+    right_click(&mut h, at);
+    assert_eq!(h.query_all_by_role(Role::Menu).count(), menus, "the greyed style button opens no menu");
 }

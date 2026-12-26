@@ -55,10 +55,10 @@ fn linked(h: &H, vector: bool) -> bool {
 }
 
 #[test]
-fn an_unlinked_mask_s_chain_slot_is_empty_at_rest_and_shows_the_chain_while_hovered() {
+fn an_unlinked_mask_s_chain_shows_only_while_hovered_and_a_click_there_links_the_mask() {
     let mut h = harness(unlinked());
     let away = name_point(&h, "Masked");
-    for mask in ["layer mask", "vector mask"] {
+    for (mask, vector) in [("layer mask", false), ("vector mask", true)] {
         let at = slot(&h, &format!("Link {mask} of Masked"));
         hover(&mut h, away);
         assert_eq!(drawn_in(&h, at), 0, "the unlinked {mask}'s chain slot is empty at rest");
@@ -66,17 +66,6 @@ fn an_unlinked_mask_s_chain_slot_is_empty_at_rest_and_shows_the_chain_while_hove
         assert!(drawn_in(&h, at) > 0, "the hovered slot of the unlinked {mask} shows the chain");
         hover(&mut h, away);
         assert_eq!(drawn_in(&h, at), 0, "and the {mask}'s slot is empty again once the pointer leaves");
-    }
-}
-
-#[test]
-fn a_click_on_the_empty_slot_links_the_mask_and_the_linked_chain_shows_at_rest() {
-    let mut h = harness(unlinked());
-    let away = name_point(&h, "Masked");
-    for (mask, vector) in [("layer mask", false), ("vector mask", true)] {
-        let at = slot(&h, &format!("Link {mask} of Masked"));
-        hover(&mut h, away);
-        assert_eq!(drawn_in(&h, at), 0);
         click(&mut h, at.center(), Modifiers::NONE);
         assert!(linked(&h, vector), "a click on the empty slot links the {mask}");
         hover(&mut h, away);

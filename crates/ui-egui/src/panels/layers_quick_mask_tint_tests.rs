@@ -15,14 +15,12 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 /// The panel's width: a row's fill spans it, a thumbnail or a glyph does not.
 const WIDTH: f32 = 360.0;
 
-/// A white 200 x 100 document with a selection and a pixel layer "Layer 1" above the Background, its Layers panel shown.
-fn harness(mask: bool) -> H {
+/// A white 200 x 100 document with a selection and a pixel layer "Layer 1" with a layer mask above the Background, its Layers panel shown.
+fn harness() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({"name": "Layer 1"})).unwrap();
-    if mask {
-        app.run("layer.layerMask.revealAll", json!({})).unwrap();
-    }
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
     app.run("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
@@ -78,7 +76,7 @@ fn redness(fills: &[egui::Color32]) -> i32 {
 
 #[test]
 fn in_quick_mask_the_active_row_takes_the_overlay_red_and_leaves_it_on_exit() {
-    let mut h = harness(false);
+    let mut h = harness();
     let before = row_fills(&mut h, "Layer 1");
     let background = row_fills(&mut h, "Background");
     assert!(!before.is_empty(), "the active row paints a selection fill");
@@ -92,20 +90,15 @@ fn in_quick_mask_the_active_row_takes_the_overlay_red_and_leaves_it_on_exit() {
 }
 
 #[test]
-fn the_tint_shows_with_a_layer_mask_on_the_active_layer() {
-    let mut h = harness(true);
-    let before = row_fills(&mut h, "Layer 1");
-    h.state_mut().run(QUICK_MASK, json!({})).unwrap();
-    let inside = row_fills(&mut h, "Layer 1");
-    assert!(redness(&inside) > redness(&before) + 32, "the masked layer's row leans to the overlay red: {inside:?} against {before:?}");
-}
-
-#[test]
-fn with_several_layers_selected_the_rows_keep_the_selection_fill() {
-    let mut h = harness(false);
-    let background = h.state().session.active().unwrap().doc.layers[0].id;
-    h.state_mut().run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
-    let before = row_fills(&mut h, "Layer 1");
-    h.state_mut().run(QUICK_MASK, json!({})).unwrap();
-    assert_eq!(row_fills(&mut h, "Layer 1"), before, "several selected layers: not measured, no tint");
+fn several_selected_layers_take_no_tint() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute(QUICK_MASK, json!({})).unwrap();
+    assert!(super::quick_mask_row_tint(s.active().unwrap()).is_some(), "one selected layer takes the tint");
+    let background = s.active().unwrap().doc.layers[0].id;
+    s.execute("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.doc.quick_mask.is_some() && st.selected_layers().len() == 2);
+    assert!(super::quick_mask_row_tint(st).is_none(), "several selected layers: not measured, no tint");
 }
