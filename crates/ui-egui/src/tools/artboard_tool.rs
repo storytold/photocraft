@@ -4,6 +4,7 @@
 //! A board moves by its name label or its content; a press on an empty part of a board selects the
 //! Move tool, which takes that drag (#19827). With the Move tool, a press on a board's name label selects the board and
 //! this tool, which takes the press's drag (#25451).
+//! Several selected boards move together and show no handles and no "+" buttons (#33193).
 //! The "+" buttons beside the selected board's sides add a board of the same size there (⌥: a copy
 //! with its contents). The options bar sets the selected board's size and switches on Add New
 //! Artboard's placing mode (a click puts a board of the bar's size at the click).
@@ -119,7 +120,7 @@ fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
 pub(crate) struct Boards {
     /// Every board, in document order.
     pub(crate) items: Vec<ArtboardItem>,
-    /// The selected board's index (Photoshop's rules select one).
+    /// The selected boards' indices, the active board first when it is one of them.
     pub(crate) selected: Vec<usize>,
     /// The layer of each item.
     pub(crate) ids: Vec<LayerId>,
@@ -143,6 +144,9 @@ pub(crate) fn items(app: &PhotocraftApp) -> Boards {
     let mut out = Boards::default();
     let Some(st) = app.session.active() else { return out };
     let active = active_board(app).map(|b| b.0);
+    // With several boards selected in the Layers panel all of them are, else the active layer's board alone (#33193).
+    let picked: Vec<LayerId> = st.selected_layers().iter().copied().filter(|&id| st.doc.layer(id).and_then(Layer::artboard).is_some()).collect();
+    let several = picked.len() > 1;
     for b in st.doc.artboards().iter() {
         let id = b.0;
         let r = b.2.rect;
@@ -151,8 +155,10 @@ pub(crate) fn items(app: &PhotocraftApp) -> Boards {
         let mut item = ArtboardItem::new(name, rect);
         item.background = shown_of(b.2.background);
         item.content = content_rects(&st.doc, id);
-        if Some(id) == active {
-            out.selected = vec![out.items.len()];
+        if Some(id) == active && (!several || picked.contains(&id)) {
+            out.selected.insert(0, out.items.len());
+        } else if several && picked.contains(&id) {
+            out.selected.push(out.items.len());
         }
         out.items.push(item);
         out.ids.push(id);
@@ -266,7 +272,9 @@ pub(crate) fn show_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egu
     let overlay = overlay.show_at(ui, rect);
     show_move_distance(ui, &overlay.events, overlay.dragging);
     app.canvas_tools.artboard.overlay_snapped(overlay.snapped);
-    let added = boards.selected.first().filter(|_| !overlay.dragging).and_then(|&i| boards.items.get(i)).and_then(|item| {
+    // Several selected boards have no "+" buttons, as they have no handles (#33193).
+    let one = if let [index] = boards.selected[..] { boards.items.get(index) } else { None };
+    let added = one.filter(|_| !overlay.dragging).and_then(|item| {
         let shown = AddBesideHandles::new(tl!("Add artboard"), item.rect.abs()).show_at(ui, rect);
         shown.added.map(|side| (side, shown.copy))
     });
@@ -436,38 +444,30 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
             ArtboardEvent::Move { indices, event, copy, .. } => {
                 let Some(by) = finished(&event) else { continue };
                 let (dx, dy) = (by.x.round() as i64, by.y.round() as i64);
-                let single = indices.len() == 1;
-                // ⌥ on one board's label drops a copy where the drag ends (#25457). Several boards keep moving: not
-                // measured.
-                if let ([index], true) = (indices.as_slice(), copy && (dx, dy) != (0, 0)) {
-                    let (Some(id), Some(item)) = (id_of(*index), boards.items.get(*index)) else { continue };
-                    let result = copy_board(app, id, pixel_edges(item.rect), dx, dy);
-                    report(app, result);
+                if (dx, dy) == (0, 0) {
                     continue;
                 }
-                if (dx, dy) != (0, 0) && indices.iter().filter_map(|&i| id_of(i)).any(|id| board_locked(app, id)) {
-                    // An arrow key arrives as one `Set`, a drag as a gesture.
+                // An arrow key arrives as one `Set`, a drag as a gesture. An ⌥-drag leaves the originals where they are.
+                if !copy && indices.iter().filter_map(|&i| id_of(i)).any(|id| board_locked(app, id)) {
                     let message = if matches!(event, EditEvent::Set { .. }) { tl!(NUDGE_LOCKED) } else { tl!(MOVE_LOCKED) };
                     crate::dialogs::alerts::alert(app, message);
                     continue;
                 }
-                let mut last = Ok(json!({}));
-                for index in indices {
-                    let (Some(id), Some(item)) = (id_of(index), boards.items.get(index)) else { continue };
-                    let at = pixel_edges(item.rect);
-                    if (dx, dy) == (0, 0) {
-                        continue;
-                    }
-                    let mut params = json!({"layer": id.0, "x": at[0].saturating_add(dx), "y": at[1].saturating_add(dy)});
-                    if single {
-                        params["historyName"] = json!("Move");
-                    }
-                    last = app.run("layer.artboard.set", params);
-                    if last.is_err() {
-                        break;
-                    }
+                // Several boards are selected layers: the whole layer selection moves, in one "Move" step that keeps
+                // it (#33193).
+                let [index] = indices[..] else {
+                    let moved = if copy { copy_boards(app, None, dx, dy) } else { move_selected(app, dx, dy) };
+                    report(app, moved);
+                    continue;
+                };
+                let (Some(id), Some(item)) = (id_of(index), boards.items.get(index)) else { continue };
+                let at = pixel_edges(item.rect);
+                // ⌥ on a board's label drops a copy where the drag ends (#25457).
+                if copy {
+                    copy_boards(app, Some((id, at)), dx, dy)
+                } else {
+                    app.run("layer.artboard.set", json!({"layer": id.0, "x": at[0].saturating_add(dx), "y": at[1].saturating_add(dy), "historyName": "Move"}))
                 }
-                last
             }
             ArtboardEvent::Resize { index, event, .. } => {
                 let (Some(id), Some(rect)) = (id_of(index), finished(&event).map(pixel_edges)) else { continue };
@@ -486,8 +486,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 app.run("layer.artboard.addBeside", json!({"layer": id.0, "side": side_name(side), "duplicate": copy}))
             }
             ArtboardEvent::Select { indices, .. } => {
-                let Some(id) = indices.first().copied().and_then(id_of) else { continue };
-                if active_board(app).map(|b| b.0) == Some(id) && !selected_inside(app, id) {
+                let Some(&index) = indices.first() else { continue };
+                let Some(id) = id_of(index) else { continue };
+                // A click on a selected board keeps the selection, also with several selected (#33193).
+                if boards.selected.contains(&index) && !selected_inside(app, id) {
                     continue;
                 }
                 app.run("layer.select", json!({"layer": id.0}))
@@ -503,32 +505,72 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
     }
 }
 
-/// An ⌥-drag of the label of board `id` (edges `at`) by `dx`, `dy`: a copy of the board and its contents lands at the
-/// dropped place, above the original, which stays where it was. The copy is selected, and the copy and its move are one
-/// history state named "Move", as with the Move tool's ⌥-drag (#25457).
-fn copy_board(app: &mut PhotocraftApp, id: LayerId, at: [i64; 4], dx: i64, dy: i64) -> Result<Value, String> {
-    let past_len = |app: &PhotocraftApp| app.session.active().map(|st| st.history.past_len());
-    let Some(before) = past_len(app) else { return Ok(json!({})) };
-    let copied = app.run("layer.duplicate", json!({"layer": id.0, "inPlace": true}))?;
-    // The state just before the copy's: in non-linear history the copy's step also moved the later states in front of
-    // it, and those must stay.
-    let from = past_len(app).and_then(|n| n.checked_sub(1)).unwrap_or(before).max(before);
+/// Moves the selected layers and those linked to them whole, whatever mask is targeted, in one "Move" step.
+fn move_selected(app: &mut PhotocraftApp, dx: i64, dy: i64) -> Result<Value, String> {
+    // Naming `nest` marks a move by hand: Smart Objects in the boards keep their pixels.
+    app.run("layer.translate", json!({"dx": dx, "dy": dy, "target": "layer", "nest": false}))
+}
+
+/// An ⌥-drag of a board's label by `dx`, `dy`: a copy of the board `one` (its id and edges) and its contents lands at the
+/// dropped place, above the original, which stays where it was; with `None` a copy of every selected layer and those linked to one (#33193). The
+/// copies are selected, and the copy and its move are one history state named "Move", as with the Move tool's ⌥-drag
+/// (#25457).
+fn copy_boards(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: i64, dy: i64) -> Result<Value, String> {
+    let Some(st) = app.session.active_mut() else { return Ok(json!({})) };
+    // The copy's state is the one the fold keeps: with the history full the move's step would drop it with the oldest
+    // state (and with a limit of two the fold would then leave no state to undo to). One more state is held until
+    // the fold has left the two steps as one, which leaves the history within its limit.
+    let limit = st.history.max_states;
+    st.history.max_states = limit.saturating_add(1);
+    let result = copy_and_move(app, one, dx, dy);
+    if let Some(st) = app.session.active_mut() {
+        st.history.max_states = limit;
+    }
+    result
+}
+
+/// [`copy_boards`] without the history's limit: the copy, its move, and the fold of both into the one "Move" state.
+fn copy_and_move(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: i64, dy: i64) -> Result<Value, String> {
+    // Layers that can't move are refused before the copy: the copy's step would discard the Redo states, and taking
+    // it back does not bring them back. The move runs on the copies, so the refusal is the engine's for them: the
+    // copy of the Background is an ordinary layer without locks, so the Background does not block the drag, while
+    // the copies of the other layers keep their locks.
+    if one.is_none()
+        && let Some(st) = app.session.active()
+        && let Some(layer) = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
+            .into_iter()
+            .filter(|&id| !st.doc.is_background(id))
+            .filter_map(|id| st.doc.layer(id))
+            .find(|layer| photocraft_engine::layer_multi_cmds::locked_for_move(&st.doc, layer.id))
+    {
+        return Err(format!("layer \"{}\" is position-locked", layer.name));
+    }
+    let journal = app.session.journal.len();
+    let copied = match one {
+        Some((id, _)) => app.run("layer.duplicate", json!({"layer": id.0, "inPlace": true})),
+        None => app.run("layer.duplicate", json!({"inPlace": true, "withLinks": true})),
+    }?;
+    // The copy's state, by its id: the move's step takes it as its past state. A count of steps would not do, as at
+    // the history's limit a new step drops the oldest and the count stays, and in non-linear history the copy's step
+    // also moved the later states in front of it.
+    let copy_state = app.session.active().and_then(|st| st.history.row_id(st.history.past_len()));
     let Some(copy) = copied["layer"].as_u64() else { return Ok(copied) };
-    let moved = app.run("layer.artboard.set", json!({"layer": copy, "x": at[0].saturating_add(dx), "y": at[1].saturating_add(dy)}));
+    let moved = match one {
+        Some((_, at)) => app.run("layer.artboard.set", json!({"layer": copy, "x": at[0].saturating_add(dx), "y": at[1].saturating_add(dy)})),
+        None => move_selected(app, dx, dy),
+    };
     if moved.is_err() {
-        // No copy left on top of the original.
+        // No copies left on top of the originals, and no Duplicate left for an Action being recorded.
         app.session.rollback();
+        app.session.journal.truncate(journal);
         return moved;
     }
     if let Some(st) = app.session.active_mut() {
-        while st.history.past_len() > from + 1 {
-            if !st.history.purge_last() {
-                break;
-            }
+        let past = st.history.past_len();
+        if past > 0 && st.history.row_id(past - 1) == copy_state {
+            st.history.purge_last();
         }
-        if st.history.past_len() == from + 1 {
-            st.history.set_current_label(tl!("Move"));
-        }
+        st.history.set_current_label(tl!("Move"));
     }
     moved
 }
