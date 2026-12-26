@@ -116,19 +116,12 @@ const FONT_ATTRS: [&str; 3] = ["font_family", "weight", "italic"];
 const FONT_PARTS: &str = "FontParts";
 
 /// The [`FONT_PARTS`] of a character style with `attrs`. A PostScript name chooses a face and is
-/// not kept when the file is opened, so the style also sets what the name gives: each part that
-/// differs from the default, and the family when `attrs` holds no part of its own.
+/// not kept when the file is opened, so a style that names one sets all of what the name gives:
+/// family, weight and slant, the regular, upright or default-family ones too (layout takes all three
+/// from the named face, so a part left out would come from the paragraph's styles instead).
 fn font_parts(attrs: &StyleAttrs) -> Vec<&'static str> {
-    let face = attrs.get("postscript_name").and_then(|v| v.as_str()).filter(|ps| !ps.is_empty()).map(crate::fonts::guess_from_postscript);
-    let bare = !FONT_ATTRS.iter().any(|a| attrs.contains_key(*a));
-    let named = |attr: &str| {
-        face.as_ref().is_some_and(|f| match attr {
-            "font_family" => bare || f.family != crate::fonts::DEFAULT_FAMILY,
-            "weight" => f.weight != 400,
-            _ => f.italic,
-        })
-    };
-    FONT_ATTRS.into_iter().filter(|a| attrs.contains_key(*a) || named(a)).collect()
+    let names_a_face = attrs.get("postscript_name").and_then(|v| v.as_str()).is_some_and(|ps| !ps.is_empty());
+    FONT_ATTRS.into_iter().filter(|a| names_a_face || attrs.contains_key(*a)).collect()
 }
 
 /// The entries every version before #27571 wrote for a character style, whatever the style set.

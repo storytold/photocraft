@@ -106,15 +106,27 @@ fn a_postscript_name_keeps_the_font_it_names() {
         ("Face", json!({"postscript_name": "Georgia-Bold"})),
         ("Face and weight", json!({"postscript_name": "Georgia-Bold", "weight": 700})),
         ("Default face", json!({"postscript_name": "Inter-Regular"})),
+        ("Regular face", json!({"postscript_name": "Georgia-Regular"})),
+        ("Default family, bold", json!({"postscript_name": "Inter-Bold", "weight": 700})),
+        ("Italic face", json!({"postscript_name": "Georgia-Italic"})),
         // A face label alone names no font.
         ("Label", json!({"font_style": "Bold"})),
     ];
-    let back = reopened(&styled_document(blue_48_pt(), &styles));
-    let georgia_bold = json!({"font_family": "Georgia", "weight": 700});
-    for (name, want) in
-        [("Face", georgia_bold.clone()), ("Face and weight", georgia_bold), ("Default face", json!({"font_family": "Inter"})), ("Label", json!({}))]
-    {
-        assert_eq!(attrs(&back, name), want, "{name}");
+    // Next to bold text, a regular or upright face must not take its weight or slant from the text.
+    for base in [blue_48_pt(), CharStyle { font_family: "Inter".into(), italic: true, ..Default::default() }] {
+        let back = reopened(&styled_document(base.clone(), &styles));
+        let georgia_bold = json!({"font_family": "Georgia", "weight": 700, "italic": false});
+        for (name, want) in [
+            ("Face", georgia_bold.clone()),
+            ("Face and weight", georgia_bold),
+            ("Default face", json!({"font_family": "Inter", "weight": 400, "italic": false})),
+            ("Regular face", json!({"font_family": "Georgia", "weight": 400, "italic": false})),
+            ("Default family, bold", json!({"font_family": "Inter", "weight": 700, "italic": false})),
+            ("Italic face", json!({"font_family": "Georgia", "weight": 400, "italic": true})),
+            ("Label", json!({})),
+        ] {
+            assert_eq!(attrs(&back, name), want, "{name} next to {} text", base.font_family);
+        }
     }
 }
 
