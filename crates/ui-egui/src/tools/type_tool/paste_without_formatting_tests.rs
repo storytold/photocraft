@@ -260,6 +260,15 @@ fn paste_without_formatting_replaces_features_of_a_pasted_style_run_and_merges_o
     let pasted = json!({"layer":id,"start":6,"end":6,"text":"Y","runs":[{"start":6,"end":7,"features":{},"pastedStyle":{"features":[]}}]});
     app.session.execute(PASTE_PLAIN, pasted).unwrap();
     assert!(style_at(&app, id, 6).features.is_empty(), "a pasted style without features clears the inherited ones");
+    let listed = json!({"layer":id,"start":7,"end":7,"text":"Z","runs":[{"start":7,"end":8,"pastedStyle":{"features":[{"tag":"ss01","value":1}],"variations":[{"axis":"wdth","value":80.0}]}}]});
+    app.session.execute(PASTE_PLAIN, listed).unwrap();
+    let style = style_at(&app, id, 7);
+    assert_eq!(style.features.iter().map(|f| (f.tag.as_str(), f.value)).collect::<Vec<_>>(), [("ss01", 1)], "listed features are applied");
+    assert_eq!(style.variations.iter().map(|v| (v.axis.as_str(), v.value)).collect::<Vec<_>>(), [("wdth", 80.0)], "listed axes are applied");
+    let before = text(&app, id).clone();
+    let bad = json!({"layer":id,"start":8,"end":8,"text":"W","runs":[{"start":8,"end":9,"pastedStyle":{"features":"onum"}}]});
+    assert!(app.session.execute(PASTE_PLAIN, bad).is_err());
+    assert_eq!(text(&app, id), &before, "a malformed pasted style changes nothing");
 }
 
 #[test]
