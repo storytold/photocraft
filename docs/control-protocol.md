@@ -996,7 +996,8 @@ by ID or label, and `onto` is accepted for `anchor`.
 Panel IDs are stable across themes. Invalid IDs, non-finite or invalid geometry, and
 invalid destinations return an error without changing the arrangement.
 
-Lock Workspace prevents moving, detaching, and closing panels; activating a panel remains available.
+Lock Workspace prevents moving, detaching, and closing panels (`window.panel.close`); activating a panel and
+hiding or showing it with its toggle (`window.panel.<panel>`, `window.toggle.<panel>`) remain available.
 
 `window.panel.layout {action}` also accepts the shared, externally tagged action schema.
 For example, `{"action":{"MoveFloating":{"panel":"properties","rect":[44,66,360,450]}}}`
