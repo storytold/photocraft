@@ -1923,13 +1923,9 @@ fn follow_links_from(doc: &mut Document, original: Option<&str>) {
         }
         let kept = read.entry(path.clone()).or_default();
         *kept = match (*kept, stamp) {
-            // Links that read different versions: keep the older one while the file matches neither. A file that
-            // matches one of them, or can't be read, must not make the other layers' version look current.
-            (Some(a), Some(b)) if a != b => {
-                let now = crate::link_watch::stamp(crate::doc_path::resolve_in(path, Some(original)).ok().as_deref());
-                let older = if b.1 < a.1 { b } else { a };
-                Some(if now.is_some_and(|n| n != a && n != b) { older } else { MIXED_VERSIONS })
-            }
+            // Links that read different versions: whatever version were kept, the file could later come to match it
+            // (before the copy is added, or after a save and reopen) and hide that another layer reads other pixels.
+            (Some(a), Some(b)) if a != b => Some(MIXED_VERSIONS),
             (a, b) => a.or(b),
         };
     });

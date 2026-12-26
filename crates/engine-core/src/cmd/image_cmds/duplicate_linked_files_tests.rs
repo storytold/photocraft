@@ -90,7 +90,11 @@ fn a_copy_of_two_links_to_one_file_remembers_the_older_version_read() {
         s.execute("image.duplicate", json!({})).unwrap();
         assert_eq!(links(&s), [file.clone(), file.clone()]);
         let kept = s.active().unwrap().doc.metadata.linked_stamps.get(&file).copied();
-        assert_eq!(kept, Some(older), "the copy still knows that one of its layers is out of date");
+        // The older version is not kept as it was, though the copy does remember that one layer is behind: a record of
+        // either version could come to match the file later and hide the layer that read the other.
+        assert_eq!(kept, Some(crate::link_watch::MIXED_VERSIONS), "the copy still knows that one of its layers is out of date");
+        assert_ne!(kept, Some(older));
+        assert_eq!(s.out_of_date_links(), [file.clone()].into());
     }
 }
 
