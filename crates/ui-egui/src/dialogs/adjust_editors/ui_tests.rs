@@ -49,7 +49,7 @@ mod vibrance_white_balance_ui_tests;
 fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
     matches!(
         (mode, kind),
-        ("gray", "photoFilter" | "colorBalance" | "channelMixer")
+        ("gray", "photoFilter" | "colorBalance" | "channelMixer" | "colorLookup")
             | ("lab", "channelMixer")
             | ("cmyk" | "lab", "exposure")
             | ("gray" | "cmyk" | "lab", "vibrance" | "blackWhite")
