@@ -535,7 +535,8 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
-    // Whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
+    // Other whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
+    // One whole pixel or type layer is refused before this (`paste_into_ready`, #29692).
     let whole_layers =
         s.clipboard.as_ref().is_some_and(crate::edit_cmds::placed_as_layers) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     let key = step_key(s, "pasteInto");

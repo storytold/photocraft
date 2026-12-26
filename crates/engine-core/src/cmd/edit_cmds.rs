@@ -809,13 +809,16 @@ pub(crate) fn linked_to_land(dest: &Document, copies: &Document, verb: &str) -> 
 /// Paste of a whole copied layer ([`whole_layer`]): fresh copies (a group's children too),
 /// converted to the document's colour, moved as the pixels would be, above the active layer. A pasted smart object gets its
 /// own contents, independent of the copied one (as across documents). Moved onto `board` (see
-/// [`board_shift`]), they join it.
+/// [`board_shift`]), they join it. Only the patterns they use come along, and they keep those tiles without changing
+/// what the document's own layers show ([`crate::layer_copy_cmds::bind_copied_patterns`]).
 fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Option<LayerId>) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut copies = layers.clone();
     for l in &mut copies.layers {
         *l = l.duplicate();
     }
+    // Before the shapes are rendered for this document, which paints them with the patterns bound here.
+    crate::layer_copy_cmds::bind_copied_patterns(&mut copies, &d.doc);
     crate::layer_copy_cmds::adapt_copies(s, &mut copies, &d.doc)?;
     crate::layer_copy_cmds::translate_copies(&mut copies, &d.doc, dx, dy);
     let patterns: Vec<_> = copies.patterns.iter().filter(|pat| !d.doc.patterns.iter().any(|q| q.id == pat.id)).cloned().collect();
@@ -829,7 +832,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         _ => "Paste",
     };
     let (id, pasted) = s.edit(label, |doc, active| {
-        doc.patterns.extend(patterns);
+        crate::layer_copy_cmds::add_landed_patterns(doc, patterns);
         crate::layer_copy_cmds::land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
         // The first pasted layer goes where a new layer would; the rest stack above it.
