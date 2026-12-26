@@ -180,6 +180,7 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
     let before = std::mem::replace(&mut app.ui.docking, Arc::new(next));
     keep_layers_name(app, before);
     stop_closed_timeline(app, &closed);
+    crate::tools::analysis::panels_closed(app, &closed);
     if !dragging {
         crate::dock::persist(app);
     }

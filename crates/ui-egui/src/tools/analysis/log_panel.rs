@@ -90,10 +90,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
     let specs: Vec<ColumnSpec> = columns.iter().map(|(key, name)| ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable()).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
-    Table::<u64>::new("Measurement Log", specs).striped(true).selection(Bind::bound(&mut app.ui.analysis.log_selected)).show_items(
-        ui,
-        &Rows(&rows),
-        &mut |key, icx| {
+    Table::<u64>::new("Measurement Log", specs)
+        .striped(true)
+        .selection(Bind::bound(&mut app.ui.analysis.log_selected))
+        .column_layout(Bind::bound(&mut app.ui.analysis.log_columns))
+        .show_items(ui, &Rows(&rows), &mut |key, icx| {
             let mut row = ListRow::new(String::new()).cells(icx.cells()).striped(icx.row.striped);
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
                 for (column, text) in &r.cells {
@@ -101,6 +102,5 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             row
-        },
-    );
+        });
 }
