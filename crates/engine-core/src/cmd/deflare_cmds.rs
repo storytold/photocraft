@@ -111,6 +111,7 @@ fn reduce_lens_flare(s: &mut Session, p: &Value) -> Result<Value> {
         p,
         stored,
         false,
+        false,
         move |surf, canvas| {
             let (out, changed) = deflare_surface(surf, &sel, canvas, amount);
             seen.store(if changed { CHANGED } else { UNCHANGED }, Ordering::Relaxed);

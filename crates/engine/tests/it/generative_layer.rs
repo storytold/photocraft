@@ -110,6 +110,54 @@ fn painting_waits_for_rasterize() {
     assert!(s.active().unwrap().doc.layer(id).unwrap().generative.is_some());
 }
 
+/// The Magic Eraser and the Background Eraser wait for Rasterize as painting does (#28184).
+#[test]
+fn the_colour_aware_erasers_wait_for_rasterize() {
+    let erasers = [("paint.magicEraser", json!({"x": 30, "y": 30})), ("paint.backgroundEraser", json!({"points": [[30, 30]], "size": 8, "hardness": 1.0}))];
+    for (command, params) in erasers {
+        let (mut s, id) = generative_doc();
+        let steps = s.active().unwrap().history.past_len();
+        let refused = s.execute(command, params.clone()).unwrap_err().to_string();
+        assert!(refused.contains("rasterized"), "{command}: {refused}");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{command}: no History step");
+        assert_eq!(shown(&s, id).rgba(30, 30), RED, "{command}: nothing was erased");
+
+        s.execute("layer.rasterize.layer", json!({})).unwrap();
+        s.execute(command, params).unwrap();
+        assert_eq!(shown(&s, id).rgba(30, 30)[3], 0.0, "{command}: erases the rasterized layer");
+    }
+}
+
+/// Refused at admission, the erasers leave a floating piece floating: no move, no selection change,
+/// no History step (CodeRabbit on #28213). A locked layer still reports its lock first.
+#[test]
+fn the_erasers_refused_on_a_generative_layer_leave_the_piece_floating() {
+    let erasers = [("paint.magicEraser", json!({"x": 30, "y": 30})), ("paint.backgroundEraser", json!({"points": [[30, 30]], "size": 8, "hardness": 1.0}))];
+    for (command, params) in erasers {
+        for locked in [false, true] {
+            let (mut s, id) = generative_doc();
+            if locked {
+                s.edit("lock", |doc, _| {
+                    doc.layer_mut(id).unwrap().locks.set("pixels", true);
+                    Ok(())
+                })
+                .unwrap();
+            }
+            s.execute("select.rect", json!({"x": 25, "y": 25, "width": 10, "height": 10})).unwrap();
+            let steps = s.active().unwrap().history.past_len();
+            s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+            let refused = s.execute(command, params.clone()).unwrap_err().to_string();
+            let expected = if locked { "is locked" } else { "rasterized" };
+            assert!(refused.contains(expected), "{command} (locked: {locked}): {refused}");
+            let st = s.active().unwrap();
+            assert_eq!(st.history.past_len(), steps, "{command}: the piece did not drop");
+            assert_eq!(photocraft_engine::float_cmds::floating(st).map(|f| f.offset), Some((5, 0)), "{command}: the piece still floats");
+            assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(25, 25, 35, 35), "{command}: the selection did not move");
+            assert_eq!(shown(&s, id).rgba(30, 30), RED, "{command}: nothing was moved or erased");
+        }
+    }
+}
+
 /// A filter would change only the variation showing, and picking another one would lose it: like
 /// painting, it waits for Rasterize, which `rasterize: true` runs first.
 #[test]

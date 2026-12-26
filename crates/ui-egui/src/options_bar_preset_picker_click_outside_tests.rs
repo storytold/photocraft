@@ -19,6 +19,7 @@ const PICKER: &str = "Tool Preset Picker";
 /// The app with a new document and `tool` chosen.
 fn harness(tool: Tool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    crate::canvas::testing::not_a_mac(app.ctx());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.ui.tool = tool;
     app_harness(app)
