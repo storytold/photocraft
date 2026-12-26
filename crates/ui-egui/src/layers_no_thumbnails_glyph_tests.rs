@@ -10,8 +10,9 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// With No Thumbnails, each row's description names its kind, a right-click on a row's kind glyph opens the thumbnail menu as on a thumbnail, and its Small
-/// Thumbnails brings the thumbnails back; a right-click on the name keeps the layer menu, which offers no sizes.
+/// With No Thumbnails, each row's description names its kind. A right-click on a row's kind glyph opens the thumbnail
+/// menu as on a thumbnail, and its Small Thumbnails brings the thumbnails back; a right-click on the name keeps the
+/// layer menu, which offers no sizes.
 #[test]
 fn rows_name_their_kind_and_its_glyph_opens_the_menu_that_brings_the_thumbnails_back() {
     use crate::layers_panel_nodes::{click, harness, name_point, right_click};

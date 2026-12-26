@@ -46,10 +46,9 @@ fn text<'a>(app: &'a PhotocraftApp, name: &str) -> &'a TextLayer {
     text
 }
 
-/// The menu a right-click on the name of `name` opens, on the several selected layers with `on_selection`.
-fn rows(app: &PhotocraftApp, name: &str, on_selection: bool) -> Vec<MenuRow<String>> {
-    let mut target = MenuTarget::new(Some(LayerRowKey::Layer(layer_id(app, name))));
-    target.on_selection = on_selection;
+/// The menu a right-click on the name of the layer `name` opens.
+fn rows(app: &PhotocraftApp, name: &str) -> Vec<MenuRow<String>> {
+    let target = MenuTarget::new(Some(LayerRowKey::Layer(layer_id(app, name))));
     row_menu_rows(app, &PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None), &target)
 }
 
@@ -65,23 +64,23 @@ fn labels(rows: &[MenuRow<String>]) -> Vec<&str> {
     rows.iter().map(label).collect()
 }
 
-/// The enabled entries of the submenu `name` as (label, checked, command).
-fn submenu(rows: &[MenuRow<String>], name: &str) -> Vec<(String, bool, String)> {
+/// The enabled entries of the submenu `name` as (label, checked).
+fn submenu(rows: &[MenuRow<String>], name: &str) -> Vec<(String, bool)> {
     let inner = rows.iter().find_map(|row| match row {
         MenuRow::Submenu(label, inner) if label.as_str() == name => Some(inner),
         _ => None,
     });
     let entries = inner.unwrap_or_else(|| panic!("no submenu {name}")).iter().filter_map(|row| match row {
-        MenuRow::Entry(entry) if entry.is_enabled() => Some((entry.label().as_str().to_owned(), entry.is_checked(), entry.value()?.clone())),
+        MenuRow::Entry(entry) if entry.is_enabled() => Some((entry.label().as_str().to_owned(), entry.is_checked())),
         _ => None,
     });
     entries.collect()
 }
 
-/// Picks `label` in the menu of the row of `TARGET`, which the right-click has made the active layer.
+/// Picks the entry `name` in the menu of the row of `TARGET`, which the right-click has made the active layer.
 fn pick_entry(app: &mut PhotocraftApp, name: &str) {
     select(app, &[TARGET]);
-    let command = rows(app, TARGET, false)
+    let command = rows(app, TARGET)
         .iter()
         .find_map(|row| match row {
             MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) if entry.label().as_str() == name && entry.is_enabled() => entry.value().cloned(),
@@ -149,7 +148,7 @@ fn a_type_rows_entries_follow_the_clicked_layer_and_its_shape() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = PhotocraftApp::new(session(), crate::Services::default());
     select(&mut app, &[TARGET]);
-    let menu = rows(&app, TARGET, false);
+    let menu = rows(&app, TARGET);
     let shown = labels(&menu);
     let at = |name: &str| shown.iter().position(|l| *l == name).unwrap_or_else(|| panic!("{name} is listed: {shown:?}"));
     let order = ["Create Clipping Mask", ORIENTATION, ANTI_ALIASING, PARAGRAPH, WARP, "Create Work Path"].map(at);
@@ -165,14 +164,14 @@ fn a_type_rows_entries_follow_the_clicked_layer_and_its_shape() {
     pick_entry(&mut app, PARAGRAPH);
     assert!(matches!(text(&app, TARGET).shape, TextShape::Box { .. }));
     assert!(matches!(text(&app, OTHER).shape, TextShape::Point));
-    assert!(!labels(&rows(&app, TARGET, false)).contains(&PARAGRAPH), "paragraph type offers point type only");
+    assert!(!labels(&rows(&app, TARGET)).contains(&PARAGRAPH), "paragraph type offers point type only");
     pick_entry(&mut app, POINT);
     assert!(matches!(text(&app, TARGET).shape, TextShape::Point));
     pick_entry(&mut app, WARP);
     let dialog = app.framework.dialogs.get::<HostedParamDialog>().expect("the row opens the Warp Text dialog");
     assert_eq!(dialog.fields().text("style"), Some("flag"), "the dialog reads the clicked layer's stored warp");
 
-    let pixel_rows = rows(&app, PIXEL, false);
+    let pixel_rows = rows(&app, PIXEL);
     assert!(labels(&pixel_rows).contains(&"Rename Layer…"));
     for item in [ORIENTATION, ANTI_ALIASING, POINT, PARAGRAPH, WARP] {
         assert!(!labels(&pixel_rows).contains(&item), "a pixel layer's menu lists no {item}");

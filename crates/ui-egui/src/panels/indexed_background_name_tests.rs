@@ -1,5 +1,5 @@
 //! The Layers panel's Background row in an Indexed Color document (#16763): it reads "Index" in italics, while the
-//! stored layer name stays "Background"; other modes keep the "Background" row.
+//! stored layer name stays "Background". `layers_background_italic_tests` checks the other modes.
 use craft::layers::ui::tree::{LayerInfo, LayerTree};
 use serde_json::json;
 
