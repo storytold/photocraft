@@ -1363,6 +1363,8 @@ mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
 mod smart_object_transform_preview_method_tests;
 #[cfg(test)]
+mod trace_contour_range_alert_tests;
+#[cfg(test)]
 mod transform_blend_tests;
 #[cfg(test)]
 mod transform_clip_tests;
