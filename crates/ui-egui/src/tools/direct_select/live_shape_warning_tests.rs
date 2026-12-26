@@ -208,6 +208,26 @@ fn an_alt_segment_drag_of_a_live_shape_asks_and_yes_copies_in_one_step() {
     assert_eq!(steps(&app), n + 1, "one History step for the answered copy");
 }
 
+/// While the question waits the selection is the one from before the release; Yes selects the anchors of the copy,
+/// as a drag without a question does, and No keeps the selection it had.
+#[test]
+fn yes_to_an_alt_segment_drag_selects_the_copy_and_no_keeps_the_selection() {
+    let (mut app, shape) = live(Tool::DirectSelection);
+    drag(&mut app, [650.0, 50.0], [650.0, 90.0], Modifiers::ALT);
+    let id = question(&app).expect("the ⌥-drag asks");
+    let waiting = app.ui.direct_selection.clone();
+    assert!(waiting.anchors.iter().all(|[subpath, _]| *subpath == 0), "the copy does not exist yet: {:?}", waiting.anchors);
+    answer_no(&mut app, id);
+    assert_eq!(app.ui.direct_selection, waiting, "No keeps the selection");
+
+    drag(&mut app, [650.0, 50.0], [650.0, 90.0], Modifiers::ALT);
+    let id = question(&app).expect("the ⌥-drag asks again");
+    answer_yes(&mut app, id, false);
+    let selection = &app.ui.direct_selection;
+    assert_eq!(selection.target, Some(crate::direct_select::PathRef::Layer(shape)));
+    assert!(!selection.anchors.is_empty() && selection.anchors.iter().all(|[subpath, _]| *subpath == 1), "the copy's anchors: {:?}", selection.anchors);
+}
+
 /// The Insert key edits the path through `edits::insert`, not through `change_path` (the issue's
 /// "Where"). The Done-when list does not name it, so it keeps today's route: the anchor is added
 /// and the shape converts at once, without a question (guard test: it passes before and after
