@@ -62,6 +62,15 @@ class TestCiTestBudget(unittest.TestCase):
         self.assertEqual(cases[0].name, "slow_one")
         self.assertAlmostEqual(cases[0].seconds, 15.2)
 
+    def test_unicode_separators_in_captured_output_preserve_json_timings(self):
+        result = json.dumps({"type": "test", "event": "failed", "name": "s$layout",
+                             "stdout": "a\u2028b\u2029c\u0085d", "exec_time": 1.5}, ensure_ascii=False)
+        following = json.dumps({"type": "test", "event": "ok", "name": "s$next", "exec_time": 0.5})
+        cases = budget.parse_report(result + "\r\n" + following + "\n")
+        res = budget.evaluate_budget(cases, enforce=True)
+        self.assertFalse(res["incomplete"])
+        self.assertAlmostEqual(res["total_secs"], 2.0)
+
     def test_enforce_fails_above_fail_secs(self):
         cases = budget.parse_report(JUNIT_SAMPLE)
         res = budget.evaluate_budget(cases, warn_secs=10.0, fail_secs=30.0, enforce=True)

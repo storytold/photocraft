@@ -15,6 +15,7 @@ Usage:
 """
 
 import argparse
+import io
 import json
 import math
 import os
@@ -114,7 +115,8 @@ def parse_nextest_json(text: str) -> list[TestCase]:
             return suite, name
         return "", raw_name
 
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+    # splitlines() also splits on Unicode separators that can occur inside JSON strings.
+    for line_no, raw_line in enumerate(io.StringIO(text, newline=""), start=1):
         line = raw_line.strip()
         if not line or not line.startswith("{"):
             continue
@@ -188,7 +190,7 @@ def parse_report(text: str, fmt: str = "auto") -> list[TestCase]:
     # Sniff the format from the first line that starts like either one, so a leading log line
     # does not hide the report.
     offset = 0
-    for line in text.splitlines(keepends=True):
+    for line in io.StringIO(text, newline=""):
         stripped = line.lstrip()
         if stripped.startswith("<"):
             return parse_junit_xml(text[offset + len(line) - len(stripped):])
