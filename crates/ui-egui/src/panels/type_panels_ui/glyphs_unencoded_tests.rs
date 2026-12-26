@@ -23,7 +23,7 @@ fn an_unencoded_glyph_is_listed_drawn_and_refused_aloud() {
     app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
     let layer = app.run("type.create", json!({"x": 10, "y": 60, "text": "ab"})).unwrap()["layer"].as_u64().unwrap();
     app.sync_views();
-    let ctx = crate::canvas::testing::ctx(&mut app);
+    let ctx = crate::canvas::testing::ctx(&app);
     type_tool::edit_active(&mut app, &ctx).unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(420.0, 600.0))
