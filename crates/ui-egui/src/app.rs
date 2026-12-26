@@ -8,7 +8,7 @@ use super::{
 
 mod clipboard;
 mod commands;
-pub(crate) use commands::{refusal_status, translated_refusal};
+pub(crate) use commands::{empty_area_refusal, refusal_status, translated_refusal};
 #[cfg(not(target_arch = "wasm32"))]
 mod control;
 pub(crate) mod doc_queries;

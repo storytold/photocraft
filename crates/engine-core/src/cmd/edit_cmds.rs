@@ -442,6 +442,32 @@ impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWo
 pub const EMPTY_AREA_COPY: &str = "Copy found no pixels: the selected area is empty.";
 pub const EMPTY_AREA_CUT: &str = "Cut found no pixels: the selected area is empty.";
 
+/// Whether `mask` selects, however faintly, a pixel of `src` that is not fully transparent. A
+/// transparent pixel can still store a colour, so the copied clip's bounds don't tell. A layer
+/// without alpha has no transparent pixels, and a Multichannel layer's samples are its inks.
+fn selects_visible_pixel(src: &Surface, mask: &Surface, canvas: Rect, check: &dyn Fn() -> Result<()>) -> Result<bool> {
+    let fmt = src.format();
+    if !fmt.alpha || fmt.mode == ColorMode::Multichannel {
+        return Ok(true);
+    }
+    let area = mask.content_bounds().intersect(&canvas);
+    let (n, mask_n) = (fmt.channels().max(1), mask.format().channels().max(1));
+    for tc in area.tiles() {
+        check()?;
+        let tr = tc.rect().intersect(&area);
+        if src.default_is_clear() && !src.has_tiles_in(tr) {
+            continue;
+        }
+        let pixels = crate::allocation::read_region(src, tr, "copying pixels")?;
+        let cover = crate::allocation::read_region(mask, tr, "copying pixels")?;
+        let visible = |(pixel, cover): (&[f32], &[f32])| pixel.last().is_some_and(|a| *a > 0.0) && cover.first().is_some_and(|c| *c > 0.0);
+        if pixels.chunks_exact(n).zip(cover.chunks_exact(mask_n)).any(visible) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
@@ -494,7 +520,14 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
                 check()?;
                 lift_checked(&flat, selection.as_ref(), canvas, check)?
             }
-            CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
+            CopySource::Layer(surf) => {
+                if let (Some(refusal), Some(mask)) = (empty_area, &selection)
+                    && !selects_visible_pixel(&surf, mask, canvas, check)?
+                {
+                    return Err(EngineError::Other(refusal.into()));
+                }
+                Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? }
+            }
             CopySource::Shown(shown) => {
                 let flat = merged_surface(&shown, what)?;
                 check()?;
@@ -503,10 +536,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
                 Clip { components: None, layers, bounds, ..clip }
             }
         };
-        // A transparent pixel can still store a colour, which `bounds` counts. A Multichannel layer's
-        // samples are its inks, so there every stored sample is content.
-        let transparent = || empty_area.is_some() && clip.surface.format().mode != ColorMode::Multichannel && clip.surface.covered_bounds().is_empty();
-        if clip.bounds.is_empty() || transparent() {
+        if clip.bounds.is_empty() {
             return Err(EngineError::Other(empty_area.unwrap_or("Could not copy: the selected area is empty").into()));
         }
         let board = match pick {

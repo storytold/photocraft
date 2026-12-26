@@ -1197,11 +1197,15 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
                 app.jobs.close_after_saves = false;
             }
             app.sync_views();
-            if alerting_copy && app.alert_empty_area(&err) {
-                app.ui.status = crate::app::refusal_status(&err);
-                app.ui.status_error = true;
-            } else {
-                notices::error(app, format!("{}: {err}", e.label));
+            match crate::app::empty_area_refusal(&err) {
+                Some(message) if alerting_copy => {
+                    app.ui.status = message.clone();
+                    app.ui.status_error = true;
+                    crate::dialogs::alerts::alert(app, message);
+                }
+                // It names the command itself.
+                Some(message) => notices::error(app, message),
+                None => notices::error(app, format!("{}: {err}", e.label)),
             }
         }
         JobOutcome::Cancelled => {

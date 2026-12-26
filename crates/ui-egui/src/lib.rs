@@ -983,8 +983,6 @@ mod batch_stop_for_errors_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_alert_tests;
 #[cfg(test)]
-mod edit_copy_empty_area_tests;
-#[cfg(test)]
 mod blur_bar_pressure_size_tests;
 #[cfg(test)]
 mod brush_mode_greyed_tests;
@@ -1355,6 +1353,8 @@ mod pixel_aspect_tests;
 
 #[cfg(test)]
 mod edit_clear_targeted_path_tests;
+#[cfg(test)]
+mod edit_copy_empty_area_tests;
 #[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]

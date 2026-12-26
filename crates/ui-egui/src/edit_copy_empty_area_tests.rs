@@ -2,10 +2,13 @@
 //! change nothing (#29664).
 
 use craft::ui::dialog::{HostedAlert, StackDialog};
+use photocraft_color::PixelFormat;
 use photocraft_engine::Session;
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
+use crate::control::{ControlRequest, Reply};
 use crate::{PhotocraftApp, Services};
 
 /// A `size` document with a new layer that is painted at 0,0 – 8,8. The pixels at 0,16 – 8,24 are transparent but
@@ -40,11 +43,11 @@ fn take_alert(app: &mut PhotocraftApp) -> Option<String> {
     fields["message"].as_str().map(str::to_owned)
 }
 
-/// The clipboard's bounds, the layer's pixels, the selection's bounds and the number of history steps.
-fn state(app: &PhotocraftApp) -> (Rect, photocraft_raster::Surface, Option<Rect>, usize) {
+/// The clipboard's pixels, the layer's pixels, the selection and the number of history steps.
+fn state(app: &PhotocraftApp) -> (Surface, Surface, Option<Surface>, usize) {
     let st = app.session.active().unwrap();
     let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone();
-    (app.session.clipboard.as_ref().unwrap().bounds, pixels, st.doc.selection.as_ref().map(|m| m.content_bounds()), st.history.past_len())
+    (app.session.clipboard.as_ref().unwrap().surface.clone(), pixels, st.doc.selection.clone(), st.history.past_len())
 }
 
 #[test]
@@ -62,13 +65,23 @@ fn copy_and_cut_of_an_empty_area_alert_with_their_own_name_and_change_nothing() 
         }
     }
     // `engine.execute` gets the error without a dialog.
-    app.programmatic_playback = true;
-    assert!(app.run("edit.cut", json!({})).unwrap_err().contains("Cut"));
+    let (request, _replies) = ControlRequest::new("engine.execute", json!({"command": "edit.cut"}));
+    let ctx = app.ctx().clone();
+    let Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("an immediate reply") };
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("Cut")), "{reply}");
     assert_eq!(take_alert(&mut app), None);
-    app.programmatic_playback = false;
-    // One visible pixel in the selection is enough.
-    app.run("select.rect", json!({"x": 7, "y": 7, "width": 20, "height": 20})).unwrap();
-    pick(&mut app, "edit.cut").unwrap();
+    // One visible pixel in the selection is enough, however faint the pixel and the selection are.
+    app.session
+        .edit("faint", |doc, active| {
+            let area = Rect::new(0, 40, 8, 48);
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_region(area, &[0.8, 0.2, 0.1, 0.004].repeat(64));
+            let mut mask = Surface::new(PixelFormat::GRAY8);
+            mask.write_region(area, &[0.2; 64]);
+            doc.selection = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    pick(&mut app, "edit.copy").unwrap();
     assert_eq!(take_alert(&mut app), None);
 }
 

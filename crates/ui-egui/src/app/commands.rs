@@ -635,8 +635,10 @@ impl PhotocraftApp {
             }
             Err(error) => {
                 let e = error.to_string();
-                if self.alerts_refusals() {
-                    self.alert_empty_area(&e);
+                if self.alerts_refusals()
+                    && let Some(message) = empty_area_refusal(&e)
+                {
+                    crate::dialogs::alerts::alert(self, message);
                 }
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
@@ -669,16 +671,6 @@ impl PhotocraftApp {
     /// a step of an action, which get the error alone.
     fn alerts_refusals(&self) -> bool {
         self.run_depth == 1 && !self.programmatic_playback
-    }
-
-    /// Opens the alert for a Copy or Cut `error` that says the selected area is empty (#29664); false for any other.
-    pub(crate) fn alert_empty_area(&mut self, error: &str) -> bool {
-        use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
-        let empty = matches!(error, EMPTY_AREA_COPY | EMPTY_AREA_CUT);
-        if empty {
-            crate::dialogs::alerts::alert(self, refusal_status(error));
-        }
-        empty
     }
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document
@@ -1156,6 +1148,12 @@ pub(crate) fn refusal_status(error: &str) -> String {
     translated_refusal(error).unwrap_or_else(|| error.replacen("command `file.revert` is not available right now: ", "", 1))
 }
 
+/// Copy's or Cut's refusal of an empty selected area (#29664) in the interface language; `None` for any other error.
+pub(crate) fn empty_area_refusal(error: &str) -> Option<String> {
+    use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
+    matches!(error, EMPTY_AREA_COPY | EMPTY_AREA_CUT).then(|| refusal_status(error))
+}
+
 /// `before` (the text ahead of a refusal) without the engine's "command `id` is not available right now: " wrapper
 /// that directly precedes the refusal: the status names the reason, not the command id, and the wrapper is English.
 /// Outer text such as "action `X` step N failed: " stays.
@@ -1169,7 +1167,7 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
 /// refused by a locked group around the layer (#20890), Convert to Smart Object refused while a smart object's contents are
-/// open for editing, and Exposure's document-mode refusal (#14746),
+/// open for editing, Copy's and Cut's empty selected area (#29664), and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
 /// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own
