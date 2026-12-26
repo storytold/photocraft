@@ -595,7 +595,7 @@ pub(crate) fn ignores(app: &PhotocraftApp, r: &PathRef) -> bool {
 
 /// The path and subpath of the active document that the Pen path being drawn stands for: the one it carries on
 /// (#6593), or the live Work Path's or shape layer's subpath it writes as it is drawn (#12890, #12909).
-fn drafted_subpath(app: &PhotocraftApp) -> Option<(PathRef, usize)> {
+pub(crate) fn drafted_subpath(app: &PhotocraftApp) -> Option<(PathRef, usize)> {
     let r = drafted(app)?.resumes.as_ref()?;
     let st = app.session.active().filter(|st| st.doc.id.0 == r.doc)?;
     let target = match (r.layer, r.path.as_str()) {

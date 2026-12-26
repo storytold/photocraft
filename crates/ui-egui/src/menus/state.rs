@@ -381,8 +381,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // it, and the session's copy is stale.
         "edit.paste" if app.ui.text_edit.is_some() => type_edit_paste_enabled(app),
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
-        // Path components selected or copied last (#7321): Copy and Paste act on them.
-        "edit.copy" if crate::path_components::copies(app) => true,
+        // Path components selected or copied last (#7321): Copy, Cut and Paste act on them.
+        "edit.copy" | "edit.cut" if crate::path_components::takes(app, id) => true,
         "edit.paste" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste. The two Edit commands require an open document; New from Clipboard
