@@ -155,7 +155,7 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
 
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
 /// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
-/// Brush Projection retains its existing center: these extents do not include its compression.
+/// A tip foreshortened by Brush Projection retains its existing center: these extents do not include it.
 /// A tip stretched in height ([`Dab::height`]) snaps each of its own extents too.
 fn aliased_dab_center(d: &Dab, enlarged: bool, sampled: bool) -> (f32, f32) {
     let height_factor = d.height_factor();
@@ -574,6 +574,8 @@ impl BrushContext {
 
     /// Bounding rectangle of a dab (rotated sampled tips need the corner reach).
     pub fn dab_rect(&self, d: &Dab, dual: bool) -> Rect {
+        let drawn = if dual { *d } else { d.drawn() };
+        let d = &drawn;
         let sampled = if dual { self.dual_tip.is_some() } else { self.tip.is_some() };
         let hardness = if dual { self.brush.dual_brush.hardness } else { self.brush.hardness };
         // A computed soft tip paints past its nominal radius (see `tip_shape`).
@@ -676,6 +678,8 @@ impl BrushContext {
             }
             return;
         }
+        let drawn = if dual { *d } else { d.drawn() };
+        let d = &drawn;
         let b = &self.brush;
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
@@ -2426,9 +2430,12 @@ impl GeneralTip<'_> {
     fn gaussian_row(self, y: i32, dy: f32, row: &mut [f32], depth_row: Option<&mut [f32]>) {
         let Self { ctx, d, x0, cx, ro, rm, profile, reach2, .. } = self;
         let b = &ctx.brush;
+        // The axis weights of `row`: a compressed tip (`ro` below 1) weighs its width by `ro`, a tall one weighs
+        // its height by `1 / ro`, so the extra length is kept.
+        let (ax, ay) = (ro.min(1.0), (1.0 / ro).min(1.0));
         let distance2 = |xx: usize| {
             let (u, v) = self.to_tip((x0 + xx as i32) as f32 + 0.5 - cx, dy);
-            (u * ro).powi(2) + v * v
+            (u * ax).powi(2) + (v * ay).powi(2)
         };
         for (xx, val) in row.iter_mut().enumerate() {
             let d2 = distance2(xx);

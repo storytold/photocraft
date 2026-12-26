@@ -124,3 +124,20 @@ fn the_cursors_page_has_the_dropdown_with_four_entries_in_order() {
     h.run_steps(2);
     assert_eq!(h.state().session.prefs().cursors.brush_tip_outline, BrushTipOutlineWeight::Thin);
 }
+
+#[test]
+fn the_brush_cursor_lengthens_with_the_dab_under_brush_projection() {
+    // #28480: a 41 px dab is 51 px long at 45 degrees, along the lean (here right and down in y-down space).
+    let mut brush = photocraft_paint::BrushSettings { size: 41.0, ..Default::default() };
+    brush.shape_dynamics.enabled = true;
+    brush.shape_dynamics.brush_projection = true;
+    let pose = |tilt: [f32; 2]| {
+        let mut pen = craft::behavior::PointerSample::new(1.0);
+        pen.tilt = tilt.map(f32::to_radians);
+        crate::tools::brush_cursor::pose(&brush, Some(pen))
+    };
+    let right = pose([45.0, 0.0]);
+    assert!((right.x_axis.length() * 41.0 - 51.0).abs() < 1.0 && (right.y_axis.length() - 1.0).abs() < 1e-6, "{right:?}");
+    let diagonal = pose([45.0, 45.0]);
+    assert!((diagonal.x_axis + diagonal.y_axis).length() > (diagonal.x_axis - diagonal.y_axis).length() * 1.2, "{diagonal:?}");
+}
