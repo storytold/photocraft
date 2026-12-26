@@ -271,6 +271,20 @@ fn delete_preserves_the_pending_caret_font() {
 fn backspace_keeps_the_chosen_font_and_inherits_metrics_from_the_new_neighbor() {
     let (mut h, id) = fixture(0, "ABC");
     h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [1, 2], "size": 48, "baselineShift": 9})).unwrap();
+    // The neighbor the caret inherits from carries finite metrics a PSD can supply outside the authored range
+    // (size 1536, baseline shift -5001); a font choice and the typing after it keep them as they are.
+    let (size, shift) = (1536.0, -5001.0);
+    h.state_mut()
+        .session
+        .edit("Imported type metrics", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("text layer") };
+            t.runs = t.char_runs();
+            t.runs[0].style.size_pt = size;
+            t.runs[0].style.baseline_shift_pt = shift;
+            t.sync_summary();
+            Ok(())
+        })
+        .unwrap();
     select(&mut h, [2, 2]);
     h.run();
     choose(&mut h, FONTS[1], "enter");
@@ -278,13 +292,16 @@ fn backspace_keeps_the_chosen_font_and_inherits_metrics_from_the_new_neighbor() 
     key(h.state_mut(), Key::Backspace);
     h.run();
     let (shown, _) = super::options_bar::styles_at(h.state()).unwrap();
-    assert_eq!((shown.size_pt, shown.baseline_shift_pt), (18.0, 0.0));
+    assert_eq!((shown.size_pt, shown.baseline_shift_pt), (size, shift));
     super::host::type_text(h.state_mut(), "X");
     checkmark(&mut h);
     let t = layer(&h.state().session.active().unwrap().doc, id);
     assert_eq!(t.text, "AXC");
     assert_eq!(families(&saved(&h, id)), [FONTS[0], FONTS[1], FONTS[0]]);
-    assert!(t.char_runs().iter().all(|r| (r.style.size_pt, r.style.baseline_shift_pt) == (18.0, 0.0)));
+    let metrics: Vec<_> = t.char_runs().iter().map(|r| (r.style.size_pt, r.style.baseline_shift_pt)).collect();
+    assert_eq!(metrics[0], (size, shift), "A keeps its metrics");
+    assert_eq!(metrics[1], (size, shift), "the typed X inherits them untouched by the font choice");
+    assert_eq!(metrics.last().copied(), Some((18.0, 0.0)), "C keeps its own");
 }
 
 #[test]
