@@ -92,11 +92,13 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
         None => native_pixels(&doc, None)?,
     };
     let names = color_names(mode);
-    let short = |name: &str| name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
+    // Duotone was not measured (#27575): it keeps the first letter of its channel and the state "Open".
+    let duotone = doc.mode == ColorMode::Duotone;
     let mut docs: Vec<Document> = Vec::new();
     for (c, name) in names.iter().enumerate() {
         let plane: Vec<f32> = px.chunks_exact(n).map(|p| tone(mode, p[c])).collect();
-        docs.push(gray_document(&format!("{}_{}", doc.name, short(name)), &doc, &plane));
+        let name = if duotone { "G" } else { name };
+        docs.push(gray_document(&format!("{}_{name}", doc.name), &doc, &plane));
     }
     for ch in &doc.channels {
         docs.push(gray_document(&format!("{}_{}", doc.name, ch.name), &doc, &read_plane(&ch.surface, area)));
@@ -104,7 +106,13 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("closeOriginal").and_then(Value::as_bool).unwrap_or(true) {
         s.close(idx);
     }
-    let made: Vec<usize> = docs.into_iter().map(|d| s.add_document(d, None)).collect();
+    let mut made: Vec<usize> = Vec::with_capacity(docs.len());
+    for d in docs {
+        made.push(s.add_document(d, None));
+        if !duotone && let Some(st) = s.active_mut() {
+            st.history.set_current_label("Split Channels");
+        }
+    }
     Ok(json!({ "documents": made }))
 }
 

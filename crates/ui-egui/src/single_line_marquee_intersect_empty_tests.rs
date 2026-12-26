@@ -45,9 +45,19 @@ fn intersecting_a_selection_restricts_the_row_to_that_selection() {
     assert_eq!(state.history.undo_label(), Some("Single Row Marquee"));
 }
 
+/// #33059: the options bar's Subtract with nothing selected makes the selection a New gesture makes.
 #[test]
-fn subtracting_without_a_selection_leaves_it_empty() {
-    let mut app = app(Tool::SingleRowMarquee, 2);
-    click_line(&mut app);
-    assert!(app.session.active().unwrap().doc.selection.is_none());
+fn subtracting_without_a_selection_selects_the_shape() {
+    let mut column = app(Tool::SingleColumnMarquee, 2);
+    click_line(&mut column);
+    let mut rectangle = app(Tool::RectMarquee, 2);
+    tool_event(&mut rectangle, ToolEvent::Down { x: 20.0, y: 10.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut rectangle, ToolEvent::Move { x: 60.0, y: 40.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut rectangle, ToolEvent::Up { x: 60.0, y: 40.0 }, Modifiers::NONE);
+    for (app, area, label) in [(column, Rect::new(18, 0, 19, 80), "Single Column Marquee"), (rectangle, Rect::new(20, 10, 60, 40), "Rectangular Marquee")] {
+        let state = app.session.active().unwrap();
+        assert_eq!(state.doc.selection.as_ref().unwrap().content_bounds(), area);
+        assert_eq!(state.history.undo_label(), Some(label));
+        assert_eq!(app.ui.selection_mode(), 2, "the options bar stays in Subtract mode");
+    }
 }
