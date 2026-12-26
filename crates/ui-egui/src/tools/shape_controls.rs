@@ -228,7 +228,7 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     // the diagonal and an edge one way (`ScaleRule::Shape`). The outside is the tool's, so the rotate zone is
     // the band that a refused rotation leaves undeclared.
     let rules = BoxRules::in_mode(TransformMode::Free).with_allow(BoxAllow::new(false, false, false)).with_scale(ScaleRule::Shape);
-    // The Ellipse and the Polygon tool mark the box's centre; a live line shows its ends and midpoint instead of the frame.
+    // The Ellipse and the Polygon tool mark the box's centre; a live line shows its ends and sides instead of the frame.
     let mut transform_box = TransformBox::new(BOX_LABEL, Bind::given(given), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)

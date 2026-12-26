@@ -163,6 +163,8 @@ fn a_side_drag_only_changes_the_thickness() {
     let (from, to) = ([400.0, 300.0], [600.0, 400.0]);
     let plain = LiveShape::Line { from, to, weight: 20.0 };
     let arrow = LiveShape::ArrowLine { from, to, weight: 20.0, start: false, end: true, width: 60.0, length: 40.0, concavity: 0.0 };
+    // An arrowhead far narrower than its line, whose width stops on its own.
+    let narrow = LiveShape::ArrowLine { from, to, weight: 20.0, start: false, end: true, width: 1.0, length: 40.0, concavity: 0.0 };
     // Across the line, to its right.
     let n = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt()];
     let off = |by: f64| [500.0 + n[0] * by, 350.0 + n[1] * by];
@@ -181,8 +183,13 @@ fn a_side_drag_only_changes_the_thickness() {
         // Past the side that stays the line lies on the other side of it; just short of it, the line is as thin as it gets.
         (&plain, true, off(-40.0), false, 30.0, 0.0, -25.0),
         (&plain, true, off(-9.99), false, 0.1, 0.0, -9.95),
+        (&arrow, true, off(-30.0), false, 0.1, 0.1, -29.95),
+        (&narrow, true, off(-9.0), false, 1.0, 0.1, -9.5),
     ] {
-        let (got, _) = line_side_dragged(live, right, at, alt).expect("the side moves");
+        let (got, recorded) = line_side_dragged(live, right, at, alt).expect("the side moves");
+        let factor = recorded["factor"].as_f64().unwrap().abs();
+        let thickness = |l| line_frame_size(l).unwrap().1;
+        assert!((thickness(&got) - thickness(live) * factor).abs() < 1e-6, "the recorded factor is the one shown: {recorded} {got:?}");
         let (a, b, w, head, length) = size(&got);
         let near = |g: f64, w: f64| (g - w).abs() < 0.03;
         assert!(near(w, weight) && near(head, width) && length == size(live).4, "{got:?}, expected {weight} {width}");

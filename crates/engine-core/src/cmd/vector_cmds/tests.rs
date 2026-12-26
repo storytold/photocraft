@@ -1690,6 +1690,50 @@ fn arrowhead_dimensions_take_the_field_ranges() {
     assert!(matches!(sh.live, Some(LiveShape::ArrowLine { weight, .. }) if weight == 0.0), "{:?}", sh.live);
 }
 
+/// #33981: a line resized by a handle takes its linked masks along, as the shape tools' box does, and leaves an unlinked
+/// one. A locked position refuses the resize whatever its step is called.
+#[test]
+fn a_line_resize_moves_its_linked_masks_and_respects_the_position_lock() {
+    for linked in [true, false] {
+        let mut s = session(160, 120, 8);
+        s.execute("shape.create", json!({"kind": "line", "from": [20, 50], "to": [120, 50], "weight": 20})).unwrap();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.edit("masks", |doc, active| {
+            let l = doc.layer_mut(active.unwrap()).unwrap();
+            let m = l.mask.as_mut().unwrap();
+            // Hides the line's lower half, from its axis to its lower side.
+            m.surface.fill_rect(photocraft_geom::Rect::new(20, 50, 120, 60), &[0.0]);
+            m.linked = linked;
+            let path = match &l.content {
+                LayerContent::Shape(sh) => sh.path.clone(),
+                _ => panic!("a shape layer"),
+            };
+            l.vector_mask = Some(photocraft_doc::VectorMask { path, enabled: true, linked, density: 1.0, feather: 0.0 });
+            Ok(())
+        })
+        .unwrap();
+        // The upper side stays at 40, the lower one goes from 60 to 80, and the axis from 50 to 60.
+        s.execute("shape.edit", json!({"scaleThickness": {"factor": 2.0, "keep": "left"}})).unwrap();
+        let st = s.active().unwrap();
+        let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        let shown = |y| l.mask.as_ref().unwrap().surface.sample_channel(70, y, 0) > 0.5;
+        assert_eq!((shown(55), shown(75)), if linked { (true, false) } else { (false, true) }, "linked: {linked}");
+        let (_, top, _, bottom) = l.vector_mask.as_ref().unwrap().path.control_bounds().unwrap();
+        let want = if linked { 80.0 } else { 60.0 };
+        assert!((top - 40.0).abs() < 1e-6 && (bottom - want).abs() < 1e-6, "{top} {bottom}, linked: {linked}");
+
+        s.edit("lock", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+        for step in [json!(null), json!("Transform Path")] {
+            let resize = json!({"scaleThickness": {"factor": 2.0, "keep": "left"}, "stepName": step});
+            assert!(s.execute("shape.edit", resize).is_err(), "the position is locked, step {step}");
+        }
+    }
+}
+
 /// #33235: what a line end's drag commits ("Transform Path" with `scaleLength`): the line it runs on gets longer along
 /// its own direction, so a recorded drag keeps another line's place. The arrowhead length scales past 50,000 px, and a
 /// disabled arrowhead's sizes under 0.1 px stay as they are. Explicit lengths are held to the range.
@@ -1712,9 +1756,9 @@ fn a_line_end_drag_commits_the_scaled_arrowhead_sizes() {
         .execute("shape.create", json!({"kind": "line", "from": [10, 20], "to": [110, 20], "arrowEnd": true, "arrowWidth": 20, "arrowLength": 50_000}))
         .unwrap();
     let id = created["layer"].as_u64().unwrap();
-    for (length, step) in [(100_000.0, json!(null)), (100_000.0, json!("Transform Path")), (0.099_999_9, json!("Transform Path"))] {
+    for (length, step) in [(100_000.0, json!(null)), (0.099_999_9, json!(null)), (100.0, json!("Transform Path"))] {
         let explicit = json!({"layer": id, "from": [10, 20], "to": [210, 20], "arrowLength": length, "stepName": step});
-        assert!(s.execute("shape.edit", explicit).is_err(), "an explicit length stays within the range: {length}");
+        assert!(s.execute("shape.edit", explicit).is_err(), "an explicit length stays within the range and is no Transform Path: {length}");
     }
     // The drag as recorded has no `layer`: it runs on the active line.
     let drag = json!({"scaleLength": {"factor": 2.0, "keep": "from"}, "stepName": "Transform Path"});

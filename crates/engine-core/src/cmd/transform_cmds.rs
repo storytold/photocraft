@@ -988,6 +988,33 @@ impl LayerInterpolation {
     }
 }
 
+/// How a transform of a whole layer samples its linked layer mask; `None` with no document open.
+pub(crate) fn mask_sampling(s: &Session) -> Option<Interp> {
+    let doc = &s.active()?.doc;
+    if doc.mode == ColorMode::Indexed {
+        return Some(Interp::Nearest);
+    }
+    let default = Interp::parse_all(s.prefs().general.image_interpolation.name());
+    Some(LayerInterpolation::free_transform(doc, None, default).pixels)
+}
+
+/// Moves the linked masks of `l` by `a`, as a transform of the whole layer does, for a command that changes the layer's
+/// content itself. Refused, with `l` untouched, when the mask would take more than [`budget`].
+pub(crate) fn transform_linked_masks(l: &mut Layer, a: &Affine, interp: Interp) -> Result<()> {
+    let h = crate::smart_cmds::affine_homography(a);
+    if h.is_identity() {
+        return Ok(());
+    }
+    if let Some(m) = l.mask.as_mut().filter(|m| m.linked) {
+        check_budget(m.surface.content_bounds(), &h, "layer mask", m.surface.format())?;
+        m.surface = warp_gray(&m.surface, &h, interp)?;
+    }
+    if let Some(vm) = l.vector_mask.as_mut().filter(|vm| vm.linked) {
+        vm.path = vm.path.transform(a);
+    }
+    Ok(())
+}
+
 fn apply_transform(
     lift: Option<Lift<'_>>,
     group: Locks,

@@ -283,31 +283,75 @@ fn a_line_end_drag_keeps_the_line_live_and_its_weight() {
     assert!(from == [100.0, 100.0] && to[0] == 100.0 && to[1] > 200.0, "{from:?} {to:?}");
 }
 
-/// #33981: a drag of a live line's side handle makes that line thicker, with one or with none of the arrowheads on, and
-/// draws no new line over it. Each drag is one "Transform Path" step.
+/// #33981: a drag of a live line's side handle makes that line thicker, with and without an arrowhead, and draws no new
+/// line over it. The opposite side stays, or with Alt the line itself. Each drag is one "Transform Path" step.
 #[test]
 fn a_line_side_drag_makes_the_line_thicker() {
     use photocraft_doc::vector::LiveShape;
-    for (arrow, handle, dragged_to, weight) in [(true, [487.0, 377.0], [473.0, 404.0], 30.1), (false, [495.5, 359.0], [486.5, 377.0], 40.1)] {
+    // To the right of the line, seen from its start.
+    let n = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt()];
+    // The handle's side and distance from the axis, the modifier, and what a drag 30 px outward gives: the weight, how
+    // far the line goes to its right, and the arrowhead's width.
+    for (arrow, side, from_axis, mods, weight, moved, head) in [
+        (true, 1.0, 30.0, NONE, 30.0, 15.0, Some(90.0)),
+        (false, 1.0, 10.0, NONE, 50.0, 15.0, None),
+        (false, -1.0, 10.0, NONE, 50.0, -15.0, None),
+        (false, 1.0, 10.0, Modifiers::ALT, 80.0, 0.0, None),
+    ] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
-        app.run(
-            "shape.create",
-            json!({"kind": "line", "from": [400, 300], "to": [600, 400], "weight": 20, "arrowEnd": arrow, "arrowWidth": 60, "arrowLength": 40}),
-        )
-        .unwrap();
+        let mut line = json!({"kind": "line", "from": [400, 300], "to": [600, 400], "weight": 20});
+        if arrow {
+            line["arrowEnd"] = json!(true);
+            line["arrowWidth"] = json!(60);
+            line["arrowLength"] = json!(40);
+        }
+        app.run("shape.create", line).unwrap();
         app.ui.tool = Tool::Line;
         app.run("view.fitOnScreen", json!({})).unwrap();
         testing::frame(&mut app);
         let layers = app.session.active().unwrap().doc.layers.len();
         let steps = past(&app);
-        drag(&mut app, handle, dragged_to);
+        let at = |by: f64| [500.0 + n[0] * side * by, 350.0 + n[1] * side * by];
+        testing::press(&mut app, at(from_axis), mods);
+        testing::move_to(&mut app, at(from_axis + 15.0), mods);
+        testing::move_to(&mut app, at(from_axis + 30.0), mods);
+        testing::release(&mut app, at(from_axis + 30.0), mods);
         let st = app.session.active().unwrap();
         assert_eq!(st.doc.layers.len(), layers, "no new line");
         let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
-        let Some(LiveShape::ArrowLine { weight: got, width, length, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
+        let (from, to, got, got_head) = match sh.live {
+            Some(LiveShape::Line { from, to, weight }) => (from, to, weight, None),
+            Some(LiveShape::ArrowLine { from, to, weight, width, length, .. }) => {
+                assert_eq!(length, 40.0, "only the width follows");
+                (from, to, weight, Some(width))
+            }
+            _ => panic!("a live line, not {:?}", sh.live),
+        };
         assert!((got - weight).abs() < 1.0, "weight {got}, expected about {weight}");
-        assert_eq!((width > 60.0, length), (arrow, 40.0), "only a shown arrowhead gets wider");
+        assert!(got_head.is_some() == head.is_some() && (got_head.unwrap_or(0.0) - head.unwrap_or(0.0)).abs() < 1.5, "{got_head:?} vs {head:?}");
+        for (got, was) in [(from, [400.0, 300.0]), (to, [600.0, 400.0])] {
+            let off = (got[0] - was[0] - n[0] * moved).hypot(got[1] - was[1] - n[1] * moved);
+            assert!(off < 1.0, "{got:?} from {was:?}, expected {moved} to the right");
+        }
         assert_eq!((past(&app), last_step(&app).as_deref()), (steps + 1, Some("Transform Path")));
     }
+}
+
+/// #33981: with Snap on, a small drag of a level line's side is not pulled back to where that side was.
+#[test]
+fn a_small_line_side_drag_does_not_snap_to_the_line_itself() {
+    use photocraft_doc::vector::LiveShape;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "line", "from": [200, 200], "to": [500, 200], "weight": 40})).unwrap();
+    app.ui.tool = Tool::Line;
+    app.ui.extras.snap = true;
+    app.run("view.actualPixels", json!({})).unwrap();
+    testing::frame(&mut app);
+    drag(&mut app, [350.0, 220.0], [350.0, 224.0]);
+    let st = app.session.active().unwrap();
+    let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+    let Some(LiveShape::Line { weight, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
+    assert!((weight - 44.0).abs() < 1.5, "weight {weight}");
 }

@@ -404,10 +404,15 @@ pub fn line_end_dragged(live: &LiveShape, moves_to: bool, at: [f64; 2], centred:
 /// The thinnest a drag of a side or a `scaleThickness` makes a line, in pixels: as an arrowhead can be.
 const MIN_DRAGGED_THICKNESS: f64 = 0.1;
 
+/// `factor` for a line `old` px thick, held so that the line gets no thinner than [`MIN_DRAGGED_THICKNESS`], or than it is.
+fn held_thickness_factor(old: f64, factor: f64) -> f64 {
+    factor.signum() * factor.abs().max(MIN_DRAGGED_THICKNESS.min(old) / old)
+}
+
 /// A live line made `factor` times as thick across its own direction (`shape.edit` `scaleThickness`), with the side
 /// `keep` names staying, looking from the start to the end: "left", "right", or "middle" for the line itself. The weight
 /// scales, and with an arrowhead on its width; the lengths stay. A negative factor puts the line on the other side of the
-/// side that stays. It gets no thinner than 0.1 px, arrowhead or line, unless it is thinner already.
+/// side that stays. The weight and the arrowhead width each stop at 0.1 px, or stay when they are thinner already.
 ///
 /// `None` for another live shape, a degenerate line, one with no thickness, a factor of 0, another `keep`, or a result
 /// that is not finite. Never panics.
@@ -416,8 +421,8 @@ fn line_thickness_scaled(live: &LiveShape, factor: f64, keep: &str) -> Option<Li
     if old <= 1e-12 || factor == 0.0 {
         return None;
     }
-    let thinnest = line_frame_min_size(live).map_or(0.0, |(_, min)| min).max(MIN_DRAGGED_THICKNESS).min(old);
-    let factor = factor.signum() * factor.abs().max(thinnest / old);
+    let factor = held_thickness_factor(old, factor);
+    let scaled = |size: f64| (size * factor.abs()).max(size.min(MIN_DRAGGED_THICKNESS));
     // Where the line goes across itself. `n` points to its right.
     let across = match keep {
         "left" => (factor - 1.0) * old / 2.0,
@@ -431,16 +436,29 @@ fn line_thickness_scaled(live: &LiveShape, factor: f64, keep: &str) -> Option<Li
     let mut line = live.clone();
     let point = |p: [f64; 2]| [p[0] + n[0] * across, p[1] + n[1] * across];
     match &mut line {
-        LiveShape::Line { from, to, weight } => (*from, *to, *weight) = (point(*from), point(*to), *weight * factor.abs()),
+        LiveShape::Line { from, to, weight } => (*from, *to, *weight) = (point(*from), point(*to), scaled(*weight)),
         LiveShape::ArrowLine { from, to, weight, start, end, width, .. } => {
-            (*from, *to, *weight) = (point(*from), point(*to), *weight * factor.abs());
+            (*from, *to, *weight) = (point(*from), point(*to), scaled(*weight));
             if *start || *end {
-                *width *= factor.abs();
+                *width = scaled(*width);
             }
         }
         _ => return None,
     }
     line_frame(&line).map(|_| line)
+}
+
+/// The map that takes the live line `old` to `new`, the same line resized along or across itself; `turned` when it went
+/// over to the other side of itself. `None` when either is no live line or a number is not finite.
+fn line_resize_map(old: &LiveShape, new: &LiveShape, turned: bool) -> Option<Affine> {
+    let (a, b) = (line_frame(old)?, line_frame(new)?);
+    let along = b.length / a.length;
+    let across = if a.thickness > 1e-12 { b.thickness / a.thickness } else { 1.0 };
+    let across = if turned { -across } else { across };
+    let part = |i: usize, j: usize| along * a.u[i] * a.u[j] + across * a.n[i] * a.n[j];
+    let (xx, xy, yy) = (part(0, 0), part(0, 1), part(1, 1));
+    let m = [xx, xy, xy, yy, b.from[0] - xx * a.from[0] - xy * a.from[1], b.from[1] - xy * a.from[0] - yy * a.from[1]];
+    m.iter().all(|v| v.is_finite()).then_some(Affine { m })
 }
 
 /// Where a live line's side handles are: the middle of its left and of its right side, looking from the start to the end,
@@ -465,8 +483,8 @@ pub fn line_side_dragged(live: &LiveShape, right: bool, at: [f64; 2], centred: b
     // The dragged side's distance from the line, towards its own side.
     let reach = if right { across } else { -across };
     let factor = if centred { 2.0 * reach / old } else { reach / old + 0.5 };
-    // A drag onto what stays gives the thinnest line, not none.
-    let factor = if factor == 0.0 { f64::MIN_POSITIVE } else { factor };
+    // Held here too, so the recorded factor is the one that was shown.
+    let factor = held_thickness_factor(old, factor);
     if !factor.is_finite() || (factor - 1.0).abs() < 1e-9 {
         return None;
     }
@@ -1000,22 +1018,29 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let fgc = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+    let resizes = ["scaleLength", "scaleThickness"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()));
     let label = match p.get("stepName") {
         None | Some(Value::Null) => edit_history_name(s, id, p),
         // Path Selection's drag of the whole shape (#13290).
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
         // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
         Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
-        // The Line tool's end and side handles (#33235, #33981). A locked position refuses them, as it refuses the shape tools' box.
-        Some(v) if v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => {
-            if s.active().is_some_and(|st| st.doc.effective_locks(id).position) {
-                return Err(EngineError::Other("shape layer is locked".into()));
-            }
-            crate::transform_cmds::TRANSFORM_PATH
+        // The Line tool's end and side handles (#33235, #33981).
+        Some(v) if resizes && v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => crate::transform_cmds::TRANSFORM_PATH,
+        Some(_) => {
+            return Err(bad(
+                CMD,
+                "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, or \"Modify Color Fill Layer\" with `fill`",
+            ));
         }
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\", \"Transform Path\", or \"Modify Color Fill Layer\" with `fill`")),
     };
+    let position_locked = s.active().is_some_and(|st| st.doc.effective_locks(id).position);
+    let mask_sampling = crate::transform_cmds::mask_sampling(s);
     with_shape(s, id, label, |sh, layer| {
+        // A locked position refuses a resize of a line, as it refuses the shape tools' box.
+        if resizes && position_locked {
+            return Err(EngineError::Other("shape layer is locked".into()));
+        }
         if let Some(v) = p.get("path") {
             sh.path = parse_path(v).map_err(|e| bad(CMD, e))?;
             sh.live = None;
@@ -1060,8 +1085,17 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
                 ));
             };
             let scaled = if across { line_thickness_scaled } else { line_length_scaled };
-            let line = sh.live.as_ref().and_then(|live| scaled(live, factor, keep));
-            Some(line.ok_or_else(|| bad(CMD, "`scaleLength` and `scaleThickness` need a live line they can resize"))?)
+            let resized = sh.live.as_ref().and_then(|live| {
+                let line = scaled(live, factor, keep)?;
+                let map = line_resize_map(live, &line, factor < 0.0)?;
+                Some((line, map))
+            });
+            let (line, map) = resized.ok_or_else(|| bad(CMD, "`scaleLength` and `scaleThickness` need a live line they can resize"))?;
+            // The linked masks go with the line, as with the shape tools' box.
+            if let Some(sampling) = mask_sampling {
+                crate::transform_cmds::transform_linked_masks(layer, &map, sampling)?;
+            }
+            Some(line)
         } else if has_geometry {
             let kind = p.get("kind").and_then(Value::as_str).map(str::to_string).or_else(|| sh.live.as_ref().map(|l| live_kind(l).to_string()));
             let kind = kind.ok_or_else(|| bad(CMD, "this shape has no live-shape parameters; pass `kind` or `path`"))?;
