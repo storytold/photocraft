@@ -731,6 +731,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     app.ui.recent_files.len().hash(&mut hasher);
     for workspace in &app.workspaces.set.saved {
         workspace.id.hash(&mut hasher);
+        // Replacing a workspace can change the case of its name and keeps its id.
+        workspace.name.hash(&mut hasher);
     }
     photocraft_plugins::registry::revision().hash(&mut hasher);
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
