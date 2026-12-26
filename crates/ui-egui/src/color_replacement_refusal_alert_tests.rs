@@ -43,7 +43,8 @@ fn a_group_is_active() {
     refused(&mut app, "Could not use the Color Replacement tool because the target is a group.");
 }
 
-/// #33324: the press recoloured the active one of the selected layers without a word. A targeted mask keeps its alert.
+/// #33324: the press recoloured the active one of the selected layers without a word. A targeted mask and
+/// a locked layer keep their alerts.
 #[test]
 fn several_selected_layers_until_one_is_selected() {
     let mut app = app(Tool::ColorReplacement);
@@ -58,15 +59,24 @@ fn several_selected_layers_until_one_is_selected() {
     refused(&mut app, "Could not use the Color Replacement tool because more than one layer is selected.");
     app.ui.mask_target = true;
     refused(&mut app, "Could not use the Color Replacement tool because it only works in full color modes.");
+    app.ui.mask_target = false;
     assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "nothing recoloured");
+    app.run("layer.setProps", json!({"layer": target, "locks": {"all": true}})).unwrap();
+    refused(&mut app, "Could not use the Color Replacement tool because the layer is locked.");
+    app.run("layer.setProps", json!({"layer": target, "locks": {"all": false}})).unwrap();
 
     app.run("layer.select", json!({"layer": target})).unwrap();
-    app.ui.mask_target = false;
     app.sync_views();
+    let pixels = |app: &PhotocraftApp| {
+        let doc = &app.session.active().unwrap().doc;
+        doc.layer(photocraft_doc::LayerId(target)).unwrap().surface().unwrap().read_region(doc.bounds())
+    };
+    let red = pixels(&app);
     let before = steps(&app);
     stroke(&mut app);
     assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert_eq!(steps(&app), before + 1, "one selected layer is recoloured");
+    assert_eq!(steps(&app), before + 1, "one selected layer takes the stroke");
+    assert!(pixels(&app) != red, "and is recoloured");
 }
 
 #[test]

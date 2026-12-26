@@ -316,13 +316,16 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
     // The Color Replacement tool's colour-mode and 32-bit alert (#27160), the command's own words. Which alert wins on
-    // a hidden, locked or group layer wasn't measured: those keep theirs.
-    if tool == Tool::ColorReplacement
-        && !hidden
-        && layer_refusal(app, tool).is_none()
-        && let Some(why) = app.session.active().and_then(|st| photocraft_engine::brush_cmds::color_replacement_mode_refusal(&st.doc))
-    {
-        return Some(tl!(why).to_owned());
+    // a hidden, locked or group layer wasn't measured: those keep theirs. So does the alert for several selected layers
+    // (#33324), measured with two pixel layers: it opens only where the tool would otherwise paint the layer's pixels.
+    if tool == Tool::ColorReplacement && !hidden && layer_refusal(app, tool).is_none() {
+        let st = app.session.active()?;
+        if let Some(why) = photocraft_engine::brush_cmds::color_replacement_mode_refusal(&st.doc) {
+            return Some(tl!(why).to_owned());
+        }
+        if target == json!("pixels") && st.selected_layers().len() > 1 {
+            return Some(crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]));
+        }
     }
     let template = if hidden {
         HIDDEN
@@ -415,15 +418,13 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
     target.as_str() == Some("mask")
 }
 
-/// The Brush's (#31937), the Eraser's (#28517) and the Color Replacement tool's (#33324) alert when more than one layer is
-/// selected: there is no single layer to paint, so it comes before the alerts about the active layer, a group's included.
-/// An alpha channel as the target still paints; the Quick Mask and a filter mask were not measured and paint as before.
-/// The Color Replacement tool's alerts about its target ([`target_alert`]) still come first.
+/// The Brush's (#31937) and the Eraser's (#28517) alert when more than one layer is selected: there is no single layer to
+/// paint, so it comes before the alerts about the active layer, a group's included. An alpha channel as the target still
+/// paints; the Quick Mask and a filter mask were not measured and paint as before.
 fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     let name = match tool {
         Tool::Brush => tl!("brush tool"),
         Tool::Eraser => tl!("eraser"),
-        Tool::ColorReplacement if target_alert(app, tool).is_none() => tl!("Color Replacement tool"),
         _ => return None,
     };
     let target = crate::canvas::paint_target(app);
