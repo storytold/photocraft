@@ -69,7 +69,8 @@ impl TipKey {
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
             sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| SampledCursorKey {
-                format: paint_format(app),
+                // A dab turned with the view does not take the measured mapping.
+                format: paint_format(app).filter(|_| held_view_angle(app, b) == 0.0),
                 fractional_size: photocraft_paint::outline::fractional_reduced_size(b),
                 full_roundness: b.roundness >= 1.0,
                 aliased: b.aliased,
@@ -145,6 +146,28 @@ fn paint_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
 fn planned_tool(app: &PhotocraftApp) -> Option<Tool> {
     let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
     crate::eraser_ui::planned_drag_tool(app, app.ui.tool, alt, false)
+}
+
+/// The angle in degrees by which a stroke of `tool` turns its tip in a view rotated by `rotation`, so that the tip keeps
+/// its angle on the screen (#28481). Only the Brush and the Eraser in Brush mode were measured, and only in views that
+/// are not flipped: everything else keeps the document's angle.
+pub(crate) fn tip_view_angle(app: &PhotocraftApp, tool: Tool, rotation: f64) -> f64 {
+    let measured = matches!(tool, Tool::Brush | Tool::Eraser) && aliased(app, tool).is_none() && !app.ui.view.flip_horizontal;
+    if measured && rotation.is_finite() { rotation } else { 0.0 }
+}
+
+/// How far a press now would turn the tip of `brush` in a view rotated by `rotation`: [`tip_view_angle`] for a tip that
+/// follows the screen, else 0.
+fn cursor_view_angle(app: &PhotocraftApp, brush: &BrushSettings, rotation: f64) -> f64 {
+    // The stroke takes its dynamics from the session brush, also with a stylus eraser's borrowed tip.
+    let follows = BrushSettings::follows_screen(&brush.tip, brush.roundness, &app.session.tools.brush.shape_dynamics);
+    planned_tool(app).filter(|_| follows).map_or(0.0, |tool| tip_view_angle(app, tool, rotation))
+}
+
+/// [`cursor_view_angle`] in the active document's view.
+fn held_view_angle(app: &PhotocraftApp, brush: &BrushSettings) -> f64 {
+    let view = app.session.active_index().and_then(|i| app.ui.views.get(i));
+    view.map_or(0.0, |view| cursor_view_angle(app, brush, f64::from(view.rotation)))
 }
 
 /// The brush whose tip the stroke `tool` would paint now has: a stylus eraser's borrowed tip, except for an Eraser that
@@ -293,10 +316,10 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
 
 /// The tip's axes for the pen's pose, in document space before the view: the brush angle from the shape dynamics
 /// (pen tilt or barrel rotation), plus the barrel rotation and the tilt's shortening under Brush Projection. Upright
-/// without shape dynamics or a pen.
-pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose {
+/// without shape dynamics or a pen. `view_angle` turns the tip against the view ([`cursor_view_angle`]).
+pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>, view_angle: f64) -> TipPose {
     let sd = &brush.shape_dynamics;
-    let Some(pen) = pen.filter(|_| sd.enabled) else { return TipPose::upright() };
+    let Some(pen) = pen.filter(|_| sd.enabled) else { return TipPose::pen(view_angle, None) };
     let pen = pen.sanitized();
     let point = apply_pose(
         brush,
@@ -316,7 +339,7 @@ pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose
     if sd.brush_projection {
         angle += point.rotation;
     }
-    TipPose::pen(f64::from(angle), sd.brush_projection.then_some([point.tilt_x, point.tilt_y]))
+    TipPose::pen(f64::from(angle) + view_angle, sd.brush_projection.then_some([point.tilt_x, point.tilt_y]))
 }
 
 /// Preferences › Cursors › Painting Cursors as the framework names it.
@@ -619,11 +642,14 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
     let brush = &app.session.tools.brush;
-    let cursor = BrushCursor::new(tip).pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample))).centre(centre).painting(painting).icon(icon).tone(tone).cursor(
-        cx,
-        &options,
-        &space.view,
-    );
+    let view_angle = cursor_view_angle(app, painted_brush(app, tool), space.view.rotation);
+    let cursor = BrushCursor::new(tip)
+        .pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample), view_angle))
+        .centre(centre)
+        .painting(painting)
+        .icon(icon)
+        .tone(tone)
+        .cursor(cx, &options, &space.view);
     // Quick Selection's sign goes on its ring only, in place of the centre mark: the icon and crosshair the other Painting Cursors settings, Caps
     // Lock or a small tip give were not measured and stay as they are.
     let held = stroke.filter(|_| tool == Tool::QuickSelection).unwrap_or(Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods });

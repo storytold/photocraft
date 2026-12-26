@@ -266,6 +266,10 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     if !has_smoothing(cmd) {
         b.smoothing.enabled = false;
     }
+    // Only the Brush and the Eraser were measured in a rotated view (#28481).
+    if cmd == "paint.stroke" {
+        b.view_angle = num(p, "viewAngle").filter(|v| v.is_finite()).unwrap_or(0.0) % 360.0;
+    }
     b.color = color(p.get("color"), s.tools.foreground);
     let rgb = [b.color[0], b.color[1], b.color[2]];
     b.color_cmyk =

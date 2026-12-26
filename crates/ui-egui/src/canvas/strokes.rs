@@ -469,6 +469,9 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
     {
         p["brush"] = tip;
     }
+    if d.view_angle != 0.0 {
+        p["viewAngle"] = json!(d.view_angle);
+    }
     unsmoothed_line(&mut p, d.line);
     if d.clear {
         p["mode"] = json!("clear");

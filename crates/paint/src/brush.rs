@@ -737,6 +737,12 @@ pub struct BrushSettings {
     /// Pencil on two or more targeted colour channels; the other cases were not measured.
     #[serde(skip)]
     pub native_multiply: bool,
+    /// Transient: the view's rotation in degrees, clockwise on the screen, when the stroke was pressed. A tip that keeps
+    /// its angle on the screen ([`Self::follows_screen`]) is turned by it (#28481).
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub view_angle: f32,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -800,6 +806,7 @@ impl Default for BrushSettings {
             threshold_selection: None,
             lab8_levels: false,
             native_multiply: false,
+            view_angle: 0.0,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
@@ -822,6 +829,14 @@ impl Default for BrushSettings {
 }
 
 impl BrushSettings {
+    /// Whether a `tip` of this roundness keeps its angle on the screen in a rotated view (#28481). A computed tip at
+    /// exactly 100 % roundness stays with the document, and a tip that takes its angle from the stroke's direction
+    /// stays along the stroke.
+    pub fn follows_screen(tip: &TipShape, roundness: f32, dynamics: &ShapeDynamics) -> bool {
+        let along_stroke = dynamics.enabled && matches!(dynamics.angle.control, Control::Direction | Control::InitialDirection);
+        !(along_stroke || matches!(tip, TipShape::Round) && roundness >= 1.0)
+    }
+
     /// `c` as the stroke's target takes it: converted by `target_color`, or unchanged without one.
     pub fn on_target(&self, c: [f32; 4]) -> [f32; 4] {
         self.target_color.as_ref().map_or(c, |t| t.apply(c))
