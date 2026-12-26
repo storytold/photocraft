@@ -13,10 +13,16 @@
 //! A path is not a photo. When another photo is recorded at the path of one still waiting for the answer, both records
 //! are kept ([`merged`]), and Reopen gives the file that is there its own; the other stays on offer.
 //!
+//! A photo recorded again while its earlier record waits keeps what the user did in both reviews: each value the later one
+//! changed is the later one's, and every other change of the earlier one stays ([`laid_over`]). Where the photo's saved
+//! settings changed in between, the two start from different settings and wait side by side, each for its own; when
+//! they then changed the same value, the earlier record is kept as `offered.replaced-<n>.json` and a notice names it.
+//!
 //! The record is a file like any other: it may be cut short or damaged. One that can't be read is renamed where it
 //! is, never removed or written over, and a notice names the file; the review that is open is then recorded as usual.
 //! Settings read from a record are held to the limits a sidecar's are ([`photocraft_io::camera_raw_xmp::conform`]).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -37,7 +43,7 @@ const MAX_BYTES: u64 = 64 << 20;
 /// The record is written at most this often.
 const EVERY: Duration = Duration::from_secs(1);
 const VERSION: u32 = 1;
-/// How many records that could not be read are kept set aside under names of their own.
+/// How many records that could not be read, or were replaced, are kept set aside under names of their own.
 const ASIDE_NAMES: u32 = 1000;
 
 /// Which file a photo was, whatever it is called and holds: a copy with the same bytes and modification time is another.
@@ -89,6 +95,10 @@ pub(crate) struct Photo {
     /// the dialog saved them since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) settings: Option<Edited>,
+    /// The settings the dialog opened it with, where nobody had chosen them (Auto, of the Camera Raw Defaults): only what
+    /// differs from them is the user's. `None` when they are the ones `settings` started from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) opened: Option<CameraRaw>,
     /// The rating and label the photo opened with, and the ones the dialog showed.
     pub(super) read_rating: u8,
     pub(super) read_label: Option<String>,
@@ -99,6 +109,10 @@ pub(crate) struct Photo {
     /// Another record has the same path and content: this one goes back only to the file `file_id` names.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) only_that_file: bool,
+    /// The offered records that were put back on it and are still on offer ([`Photo::digest`]). This one takes their place
+    /// whole: a change of theirs that it lacks was taken back by the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) put_back: Vec<photocraft_io::ContentDigest>,
 }
 
 impl Photo {
@@ -106,6 +120,111 @@ impl Photo {
     fn same_photo(&self, other: &Photo) -> bool {
         self.content.is_some() && self.content == other.content && self.file_id.is_some() && self.file_id == other.file_id
     }
+
+    /// Tells this record from any other. `None` when it can't be written, and so was never read.
+    fn digest(&self) -> Option<photocraft_io::ContentDigest> {
+        serde_json::to_vec(self).ok().map(|bytes| photocraft_io::content_digest(&bytes))
+    }
+
+    /// The rating, when it was changed.
+    fn new_rating(&self) -> Option<u8> {
+        (self.rating != self.read_rating).then_some(self.rating)
+    }
+
+    /// The label, or none, when it was changed.
+    fn new_label(&self) -> Option<&Option<String>> {
+        (self.label != self.read_label).then_some(&self.label)
+    }
+
+    /// Whether a rating, a label or a delete mark is among its changes.
+    fn marked(&self) -> bool {
+        self.delete || self.new_rating().is_some() || self.new_label().is_some()
+    }
+
+    /// The settings that were changed, each with its value now. `None` when they can't be told.
+    fn new_settings(&self) -> Option<BTreeMap<String, serde_json::Value>> {
+        let Some(edited) = &self.settings else { return Some(BTreeMap::new()) };
+        let was = values(self.opened.as_ref().unwrap_or(&edited.from))?;
+        let mut now = values(&edited.to)?;
+        now.retain(|name, value| was.get(name) != Some(value));
+        Some(now)
+    }
+
+    /// Whether this record and a `later` one of the photo were made over the same settings, rating and label, so that the
+    /// changes of both go back where those of the later one do ([`give_back`]).
+    fn starts_as(&self, later: &Photo) -> bool {
+        let same_sidecar = self.sidecar == later.sidecar;
+        (self.len, self.modified, self.read_rating, &self.read_label) == (later.len, later.modified, later.read_rating, &later.read_label)
+            && match (&self.settings, &later.settings) {
+                (Some(edited), Some(again)) => edited.from == again.from && (same_sidecar || !self.marked()),
+                _ => same_sidecar,
+            }
+    }
+
+    /// Whether this record and a `later` one give one setting, the rating or the label two values.
+    fn clashes(&self, later: &Photo) -> bool {
+        let (Some(older), Some(newer)) = (self.new_settings(), later.new_settings()) else { return true };
+        older.iter().any(|(name, value)| newer.get(name).is_some_and(|again| again != value))
+            || self.new_rating().zip(later.new_rating()).is_some_and(|(a, b)| a != b)
+            || self.new_label().zip(later.new_label()).is_some_and(|(a, b)| a != b)
+    }
+}
+
+/// Each value of `settings` under its place in them: a slider, one band of a mixer, one part of a colour wheel. A point
+/// curve is one value, and so are the three splits of the parametric curve, which are in order.
+fn values(settings: &CameraRaw) -> Option<BTreeMap<String, serde_json::Value>> {
+    use serde_json::Value;
+    let Value::Object(fields) = serde_json::to_value(settings).ok()? else { return None };
+    let mut values = BTreeMap::new();
+    for (name, field) in fields {
+        match field {
+            Value::Array(bands) if name != "curveSplits" && !name.starts_with("pointCurve") => {
+                values.extend(bands.into_iter().enumerate().map(|(at, band)| (format!("/{name}/{at}"), band)));
+            }
+            Value::Object(parts) => values.extend(parts.into_iter().map(|(part, value)| (format!("/{name}/{part}"), value))),
+            field => {
+                values.insert(format!("/{name}"), field);
+            }
+        }
+    }
+    Some(values)
+}
+
+/// The changes of two records of one photo that start alike: `newer`, with every change of `older` that it did not make
+/// itself. `None` when the settings can't be put together.
+fn laid_over(older: &Photo, newer: &Photo) -> Option<Photo> {
+    let mut both = newer.clone();
+    match (&older.settings, &mut both.settings) {
+        (None, _) => {}
+        (Some(edited), none @ None) => {
+            *none = Some(edited.clone());
+            both.opened = older.opened.clone();
+        }
+        (Some(_), Some(edited)) => {
+            let changed = newer.new_settings()?;
+            let mut to = serde_json::to_value(&edited.to).ok()?;
+            for (name, value) in older.new_settings()? {
+                if !changed.contains_key(&name) {
+                    *to.pointer_mut(&name)? = value;
+                }
+            }
+            edited.to = serde_json::from_value(to).ok()?;
+        }
+    }
+    if newer.new_rating().is_none() {
+        both.rating = older.rating;
+    }
+    if newer.new_label().is_none() {
+        both.label = older.label.clone();
+    }
+    // Both name the same file, so a mark of either is that file's.
+    both.delete |= older.delete;
+    both.only_that_file |= older.only_that_file;
+    // The marks go back over the sidecar they were made over.
+    if !newer.marked() && older.marked() {
+        both.sidecar = older.sidecar;
+    }
+    Some(both)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,10 +289,9 @@ fn read(path: &Path) -> Result<Vec<Photo>, String> {
     let mut photos = record.photos;
     // The settings are put back into the dialog: they pass the limits a sidecar's settings pass when it is loaded.
     for photo in &mut photos {
-        if let Some(edited) = &mut photo.settings {
-            for settings in [&mut edited.from, &mut edited.to] {
-                photocraft_io::camera_raw_xmp::conform(settings).map_err(|error| format!("{}: {error}", photo.name))?;
-            }
+        let edited = photo.settings.iter_mut().flat_map(|edited| [&mut edited.from, &mut edited.to]);
+        for settings in edited.chain(&mut photo.opened) {
+            photocraft_io::camera_raw_xmp::conform(settings).map_err(|error| format!("{}: {error}", photo.name))?;
         }
     }
     Ok(photos)
@@ -196,7 +314,7 @@ fn set_aside(path: &Path) -> Result<PathBuf, String> {
 
 /// The record `file` of `dir`. One that can't be read is set aside ([`set_aside`]) and reads as no record, with a
 /// notice for the user in `said`; `Err` when it could not be set aside either, and so is still where it was.
-fn read_or_set_aside(dir: &Path, file: &str, said: &mut Vec<String>) -> Result<Vec<Photo>, String> {
+fn read_or_set_aside(dir: &Path, file: &str, said: &mut Vec<(String, Vec<String>)>) -> Result<Vec<Photo>, String> {
     let path = dir.join(file);
     let error = match read(&path) {
         Ok(photos) => return Ok(photos),
@@ -205,10 +323,11 @@ fn read_or_set_aside(dir: &Path, file: &str, said: &mut Vec<String>) -> Result<V
     match set_aside(&path) {
         Ok(aside) => {
             log::warn!("{}: the unsaved RAW Develop changes of an earlier run could not be read ({error}); set aside as {}", path.display(), aside.display());
-            said.push(crate::i18n::fmt(
+            let message = crate::i18n::fmt(
                 tl!("The unsaved RAW Develop changes of an earlier run could not be read, and were set aside as {file}: {error}"),
                 &[("file", &aside.to_string_lossy()), ("error", &error)],
-            ));
+            );
+            said.push((message, Vec::new()));
             Ok(Vec::new())
         }
         Err(not_moved) => {
@@ -229,25 +348,88 @@ fn write(path: &Path, photos: &[Photo]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let bytes = serde_json::to_vec(&RecordRef { version: VERSION, photos }).map_err(|e| e.to_string())?;
-    photocraft_format::atomic_write(path, &bytes).map_err(|e| e.to_string())
+    photocraft_format::atomic_write(path, &bytes_of(photos)?).map_err(|e| e.to_string())
 }
 
-/// The records of an earlier review with those of a `later` one. The later record of a photo is the one kept; two records
-/// of one path that are not known to be the same photo's are both kept, and with the same content each goes back only to
-/// the file it names. A later record that names none can still go back to what holds its content.
-fn merged(mut offered: Vec<Photo>, mut later: Vec<Photo>) -> Vec<Photo> {
-    for new in &mut later {
-        // The same record again: an earlier start was cut off between writing this one and removing the review's.
-        offered
-            .retain(|old| !(same_path(&old.path, &new.path) && (old.same_photo(new) || *old == Photo { only_that_file: old.only_that_file, ..new.clone() })));
-        for old in offered.iter_mut().filter(|old| same_path(&old.path, &new.path) && old.content == new.content) {
-            old.only_that_file = true;
-            new.only_that_file = new.file_id.is_some();
+fn bytes_of(photos: &[Photo]) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&RecordRef { version: VERSION, photos }).map_err(|e| e.to_string())
+}
+
+/// Writes `photos` as a record of their own beside the offered one, under the first free `offered.replaced-<n>.json`, and
+/// says which. No file is replaced; one that already holds just this, from a start that was cut off, is the one.
+fn keep_replaced(dir: &Path, photos: &[Photo]) -> Result<PathBuf, String> {
+    let bytes = bytes_of(photos)?;
+    for n in 1..=ASIDE_NAMES {
+        let aside = dir.join(format!("offered.replaced-{n}.json"));
+        match photocraft_format::write_noreplace(&aside, &bytes) {
+            Ok(()) => return Ok(aside),
+            Err(failure) if failure.published => {
+                log::warn!("{}: {}", aside.display(), failure.error);
+                return Ok(aside);
+            }
+            Err(failure) if failure.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let same_length = std::fs::metadata(&aside).is_ok_and(|meta| meta.len() == bytes.len() as u64);
+                if same_length && std::fs::read(&aside).is_ok_and(|held| held == bytes) {
+                    return Ok(aside);
+                }
+            }
+            Err(failure) => return Err(failure.error.to_string()),
         }
     }
+    Err("no free name to set it aside under".into())
+}
+
+/// The records of an earlier review with those of a `later` one, and the earlier ones that can't be kept beside them.
+///
+/// Two records of one photo that start alike become one, with the changes of both ([`laid_over`]). Those that don't, since
+/// the photo's saved settings changed in between, are both kept, unless they give one value two settings: the earlier
+/// record is then the second result. Two records of one path that are not known to be the same photo's are both kept, and
+/// with the same content each goes back only to the file it names. A later record that names none can still go back to
+/// what holds its content.
+fn merged(mut offered: Vec<Photo>, mut later: Vec<Photo>) -> (Vec<Photo>, Vec<Photo>) {
+    let mut replaced = Vec::new();
+    for new in &mut later {
+        let mut kept = Vec::with_capacity(offered.len());
+        for mut old in offered {
+            if !same_path(&old.path, &new.path) {
+                kept.push(old);
+                continue;
+            }
+            // The same record again: an earlier start was cut off between writing this one and removing the review's.
+            let again = old == Photo { only_that_file: old.only_that_file, ..new.clone() };
+            if again || old.digest().is_some_and(|digest| new.put_back.contains(&digest)) {
+                continue;
+            }
+            if old.same_photo(new) {
+                if old.starts_as(new)
+                    && let Some(both) = laid_over(&old, new)
+                {
+                    *new = both;
+                    continue;
+                }
+                if old.clashes(new) {
+                    replaced.push(old);
+                    continue;
+                }
+            } else if old.content == new.content {
+                old.only_that_file = true;
+                new.only_that_file = new.file_id.is_some();
+            }
+            kept.push(old);
+        }
+        offered = kept;
+    }
     offered.extend(later);
-    offered
+    (offered, replaced)
+}
+
+/// The first ten of `paths`, for a notice.
+fn some_of(mut paths: Vec<String>) -> Vec<String> {
+    if paths.len() > 10 {
+        paths.truncate(10);
+        paths.push("…".to_owned());
+    }
+    paths
 }
 
 /// The private folder, once what an earlier run left there has joined the offered record: the open review's record is
@@ -267,14 +449,35 @@ fn folder(app: &mut PhotocraftApp) -> Option<PathBuf> {
         let mut offered = read_or_set_aside(&dir, OFFERED, &mut said)?;
         let left = read_or_set_aside(&dir, LIVE, &mut said)?;
         if !left.is_empty() {
-            offered = merged(offered, left);
+            let (both, replaced) = merged(offered, left);
+            offered = both;
+            if !replaced.is_empty() {
+                match keep_replaced(&dir, &replaced) {
+                    Ok(aside) => {
+                        let message = crate::i18n::fmt(
+                            tl!(
+                                "Photos with unsaved RAW Develop changes were saved with other settings and then edited again. Their earlier unsaved changes are kept in {file}, and are not offered again"
+                            ),
+                            &[("file", &aside.to_string_lossy())],
+                        );
+                        said.push((message, some_of(replaced.iter().map(|photo| photo.path.clone()).collect())));
+                    }
+                    // They stay on offer, before the later ones: Reopen goes by the latest that fits.
+                    Err(error) => {
+                        log::warn!("{}: replaced records could not be set aside, and stay on offer: {error}", dir.display());
+                        offered.splice(0..0, replaced);
+                    }
+                }
+            }
             write(&dir.join(OFFERED), &offered)?;
             write(&dir.join(LIVE), &[])?;
         }
         Ok::<_, String>(offered)
     })();
-    for message in said {
-        crate::notices::error(app, message);
+    for (message, lines) in said {
+        app.ui.status.clone_from(&message);
+        app.ui.status_error = true;
+        crate::notices::post(app, message, lines, crate::notices::Tone::Bad, None);
     }
     match adopted {
         Ok(offered) => {
@@ -315,6 +518,7 @@ fn photo(
         let from = saved.map_or_else(|| from.clone(), |saved| super::sidecar::seen_sidecar(app, raw).map_or_else(|| saved.clone(), |(held, ..)| held));
         Edited { from, to: to.clone() }
     });
+    let opened = settings.as_ref().filter(|_| saved.is_none()).and_then(|edited| raw.initial_auto.as_deref().filter(|auto| **auto != edited.from).cloned());
     if settings.is_none() && !delete && !marks_differ(&marks, &raw.read_marks) {
         return None;
     }
@@ -327,12 +531,14 @@ fn photo(
         file_id: FileId::of(file),
         sidecar: raw.sidecar_seen.as_deref().map(|bytes| photocraft_io::content_digest(bytes)),
         settings,
+        opened,
         read_rating: raw.read_marks.rating,
         read_label: raw.read_marks.label.clone(),
         rating: marks.rating,
         label: marks.label,
         delete,
         only_that_file: false,
+        put_back: app.raw_recovery.applied.iter().filter(|given| same_path(&given.path, path)).filter_map(Photo::digest).collect(),
     })
 }
 
@@ -452,7 +658,13 @@ pub(crate) fn offer(app: &mut PhotocraftApp) {
     if app.raw.is_some() || !app.raw_shelf.is_empty() {
         return;
     }
-    let count = app.raw_recovery.offered.len();
+    // One photo can have two records.
+    let offered = &app.raw_recovery.offered;
+    let count = offered
+        .iter()
+        .enumerate()
+        .filter(|(at, photo)| !offered.iter().take(*at).any(|other| same_path(&other.path, &photo.path) && other.same_photo(photo)))
+        .count();
     let message = if count == 1 {
         tl!("RAW Develop closed with unsaved changes to 1 photo. Reopen it with those changes? Nothing is saved until you choose Done or Open.").to_owned()
     } else {
@@ -502,10 +714,7 @@ pub(super) fn reopen(app: &mut PhotocraftApp) {
         paths
     };
     let (paths, missing) = (distinct(found), distinct(missing));
-    let mut lines: Vec<String> = missing.iter().take(10).cloned().collect();
-    if missing.len() > lines.len() {
-        lines.push("…".to_owned());
-    }
+    let lines = some_of(missing);
     if !lines.is_empty() {
         let title = tl!("Photos with unsaved RAW Develop changes were not found. Their changes are kept and offered again at the next start").to_owned();
         crate::notices::post(app, title, lines, crate::notices::Tone::Bad, None);
@@ -530,9 +739,10 @@ pub(super) fn discard(app: &mut PhotocraftApp) {
 }
 
 /// The waiting raw `index` has just joined the dialog's queue: after Reopen, it gets back the changes the offered record
-/// holds for it, as unsaved changes. Of several records with its path it gets the one of its own file, else the latest that
-/// fits. When its file or what its changes started from is no longer as recorded, it gets nothing. What was not put back
-/// stays on offer and a notice says so. A notice also says when it got them without its delete mark.
+/// holds for it, as unsaved changes. Of several records with its path it gets the latest that fits, one of its own file if
+/// there is any, together with the earlier ones of the same photo that fit too. When its file or what its changes started
+/// from is no longer as recorded, it gets nothing. What was not put back stays on offer and a notice says so. A notice also
+/// says when it got them without its delete mark.
 pub(super) fn joined(app: &mut PhotocraftApp, index: usize) {
     if !app.raw_recovery.restoring {
         return;
@@ -545,20 +755,43 @@ pub(super) fn joined(app: &mut PhotocraftApp, index: usize) {
     let (file, content) = (raw.file.as_ref().and_then(FileId::of), raw.content);
     let mut photos: Vec<Photo> = app.raw_recovery.offered.iter().rev().filter(|photo| same_path(&photo.path, &path)).cloned().collect();
     let Some(name) = photos.first().map(|photo| photo.name.clone()) else { return };
-    let others = photos.len() > 1;
-    // Its own record is the only one it can get, also when that no longer fits.
-    if let Some(own) = photos.iter().position(|photo| file.is_some() && photo.file_id == file && photo.content == content) {
-        photos = vec![photos.swap_remove(own)];
-    }
+    // Its own records are the only ones it can get, also when they no longer fit.
+    let own = |photo: &Photo| file.is_some() && photo.file_id == file && photo.content == content;
+    let others = if photos.iter().any(own) { photos.extract_if(.., |photo| !own(photo)).count() } else { 0 };
     let mut given = Given::Nothing;
+    // What was put back: the records, and their changes together.
+    let mut taken: Vec<Photo> = Vec::new();
+    let mut whole: Option<Photo> = None;
+    let (mut unfit, mut elsewhere) = (0, others);
     for photo in photos {
-        given = give_back(app, index, &photo);
-        if given != Given::Nothing {
-            app.raw_recovery.applied.push(photo);
-            // Its record is taken out of the offered one as soon as the dialog's own holds it.
-            app.raw_recovery.at = None;
-            break;
+        // With the changes of a record go only those of its own photo, and none of a value it has already.
+        let both = match &whole {
+            None => Some(photo.clone()),
+            Some(newer) if !photo.same_photo(newer) => {
+                elsewhere += 1;
+                continue;
+            }
+            Some(newer) => (!photo.clashes(newer)).then(|| laid_over(&photo, newer)).flatten(),
+        };
+        let gives = if both.is_some() { give_back(app, index, &photo) } else { Given::Nothing };
+        if gives == Given::Nothing {
+            unfit += 1;
+            continue;
         }
+        given = gives;
+        whole = both;
+        taken.push(photo);
+    }
+    // Each of several was put back alone, and fits.
+    if taken.len() > 1
+        && let Some(whole) = &whole
+    {
+        given = give_back(app, index, whole);
+    }
+    if !taken.is_empty() {
+        app.raw_recovery.applied.extend(taken);
+        // Its record is taken out of the offered one as soon as the dialog's own holds it.
+        app.raw_recovery.at = None;
     }
     let mut say = |message: &str| crate::notices::error(app, crate::i18n::fmt(message, &[("name", &name)]));
     match given {
@@ -568,7 +801,15 @@ pub(super) fn joined(app: &mut PhotocraftApp, index: usize) {
         }
         Given::Nothing => say(tl!("{name} or its saved settings changed since RAW Develop closed: its unsaved changes were not put back")),
     }
-    if others && given != Given::Nothing {
+    if given == Given::Nothing {
+        return;
+    }
+    if unfit > 0 {
+        say(tl!(
+            "Some unsaved changes to {name} were made over other saved settings than it has now, and were not put back. They are kept and offered again at the next start"
+        ));
+    }
+    if elsewhere > 0 {
         say(tl!("{name}: unsaved changes recorded for another file in the same place were not put back. They are kept and offered again at the next start"));
     }
 }

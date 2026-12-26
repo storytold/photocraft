@@ -997,3 +997,287 @@ fn each_time_the_record_stops_being_kept_is_said_once() {
     std::fs::create_dir(&live).unwrap();
     assert_eq!(save(&mut app, 1.1), 2);
 }
+
+/// A run that crashes with `changes` on the shoot's first photo, opened after `answer` was given to the question.
+fn interrupted_again(shoot: &Shoot, reopen: bool, changes: Value) -> Box<PhotocraftApp> {
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    if reopen {
+        super::reopen(&mut app);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    } else {
+        shoot.review(&mut app, &ctx);
+    }
+    ui(&mut app, &ctx, json!({"set": changes})).unwrap();
+    super::save(&mut app);
+    app
+}
+
+/// One photo with `changes`, left open as a crash leaves it.
+fn interrupted(tag: &str, changes: Value) -> Shoot {
+    let (shoot, mut app, ctx) = Shoot::new(tag, 1);
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": changes})).unwrap();
+    super::save(&mut app);
+    assert_eq!(shoot.record(LIVE).len(), 1);
+    shoot
+}
+
+/// How many notices say `what`.
+fn said(app: &PhotocraftApp, what: &str) -> usize {
+    app.ui.notices.iter().filter(|notice| notice.title.contains(what)).count()
+}
+
+/// Writes a sidecar with contrast +30 beside the shoot's first photo, as another program would.
+fn developed_elsewhere(shoot: &Shoot) -> String {
+    let side = sidecar_path(&shoot.raws[0]);
+    let mut other = CameraRaw::default();
+    other.contrast = 30.0;
+    std::fs::write(&side, xmp::save_sidecar(&other, None, &Marks::default())).unwrap();
+    side
+}
+
+/// Two interrupted reviews of one photo, the first not answered: each value the second one changed is its own, and every
+/// other change of the first is still there, a slider, a band, a rating, a label or a delete mark.
+#[test]
+fn a_later_record_of_a_photo_keeps_the_older_changes_it_did_not_make() {
+    let first = json!({"exposure": 0.75, "contrast": 10.0, "rating": 2, "label": "approved", "markedForDeletion": true});
+    // The second review's changes; then exposure, contrast, shadows and rating of the two together.
+    let cases = [
+        (json!({"rating": 4}), (0.75, 10.0, 0.0, 4)),
+        (json!({"exposure": 1.5}), (1.5, 10.0, 0.0, 2)),
+        (json!({"exposure": 1.5, "shadows": 20.0, "rating": 4}), (1.5, 10.0, 20.0, 4)),
+        (json!({"markedForDeletion": true}), (0.75, 10.0, 0.0, 2)),
+    ];
+    for (at, (second, both)) in cases.into_iter().enumerate() {
+        let shoot = interrupted(&format!("both-{at}"), first.clone());
+        rewrite(&shoot, LIVE, |record| record["photos"][0]["settings"]["to"]["hslHue"][3] = json!(-12.0));
+        drop(interrupted_again(&shoot, false, second.clone()));
+        let live = std::fs::read(shoot.folder().join(LIVE)).unwrap();
+        for _ in 0..2 {
+            let (mut app, _) = shoot.start();
+            super::offer(&mut app);
+            let offered = shoot.record(OFFERED);
+            assert_eq!(offered.len(), 1, "{second}: one record of one photo");
+            assert_eq!(app.raw_recovery.offered, offered);
+            let edited = &offered[0].settings.as_ref().expect("the first review's edit").to;
+            assert_eq!((edited.exposure, edited.contrast, edited.shadows, offered[0].rating), both, "{second}");
+            assert_eq!(edited.hsl_hue, [0.0, 0.0, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0], "{second}: a band is a value of its own");
+            assert!(offered[0].label.is_some() && offered[0].delete, "{second}: it is the marked file");
+            assert_eq!(kept_files(&shoot), [OFFERED], "{second}: nothing had to be set aside");
+            // A start cut off before the review's record was removed takes it in again.
+            std::fs::write(shoot.folder().join(LIVE), &live).unwrap();
+        }
+        let (mut app, ctx) = shoot.start();
+        let trashed = listing_trash(&mut app);
+        super::offer(&mut app);
+        super::reopen(&mut app);
+        let held = &app.raw_shelf[0];
+        assert_eq!(held.kept.as_ref().map(|(to, _)| (to.exposure, to.contrast, to.shadows, held.raw.marks.rating)), Some(both), "{second}");
+        assert!(held.raw.trash && held.raw.marks.label.is_some(), "{second}");
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        done(&mut app, &ctx).unwrap();
+        assert_eq!(trashed.lock().unwrap().first(), Some(&shoot.raws[0]), "{second}");
+        assert!(kept_files(&shoot).is_empty(), "{second}");
+    }
+}
+
+/// A band both reviews changed is the later one's; the bands beside it, and a point curve, are kept.
+#[test]
+fn a_band_and_a_curve_are_kept_beside_the_later_ones() {
+    let shoot = interrupted("bands", json!({"exposure": 0.75}));
+    let curve = json!([[0.0, 0.0], [128.0, 140.0], [255.0, 255.0]]);
+    rewrite(&shoot, LIVE, |record| {
+        let to = &mut record["photos"][0]["settings"]["to"];
+        to["hslSat"] = json!([5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        to["pointCurve"] = curve.clone();
+        to["pointCurveRed"] = curve;
+        to["gradeShadows"]["lum"] = json!(9.0);
+    });
+    drop(interrupted_again(&shoot, false, json!({"contrast": 10.0})));
+    rewrite(&shoot, LIVE, |record| {
+        let to = &mut record["photos"][0]["settings"]["to"];
+        to["hslSat"] = json!([0.0, 7.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        to["pointCurve"] = json!([[0.0, 0.0], [100.0, 90.0], [255.0, 255.0]]);
+        to["gradeShadows"]["sat"] = json!(4.0);
+    });
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    let offered = &app.raw_recovery.offered;
+    assert_eq!(offered.len(), 1);
+    let to = &offered[0].settings.as_ref().unwrap().to;
+    assert_eq!((to.exposure, to.contrast), (0.75, 10.0));
+    assert_eq!(to.hsl_sat, [5.0, 7.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(to.point_curve, [[0.0, 0.0], [100.0, 90.0], [255.0, 255.0]], "a curve is one value: the later one's");
+    assert_eq!(to.point_curve_red, [[0.0, 0.0], [128.0, 140.0], [255.0, 255.0]], "and the first one's where only it has one");
+    assert_eq!((to.grade_shadows.sat, to.grade_shadows.lum), (4.0, 9.0));
+}
+
+/// With Auto on, a photo opens with settings that nobody chose: they are no change of the later review.
+#[test]
+fn what_auto_gave_a_photo_does_not_replace_an_older_edit() {
+    let (shoot, mut app, ctx) = Shoot::new("auto", 1);
+    let auto = |app: &mut PhotocraftApp| app.run("prefs.set", json!({"path": "rawDefaults.applyAutoTone", "value": true})).unwrap();
+    auto(&mut app);
+    shoot.review(&mut app, &ctx);
+    let opened = shown(&app);
+    assert_ne!(opened.exposure, 0.0, "Auto gives the photo an exposure: {opened:?}");
+    ui(&mut app, &ctx, json!({"set": {"exposure": 3.25}})).unwrap();
+    super::save(&mut app);
+    drop(app);
+    let (mut app, ctx) = shoot.start();
+    auto(&mut app);
+    super::offer(&mut app);
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"dehaze": 11.0}})).unwrap();
+    super::save(&mut app);
+    drop(app);
+    let (mut app, _) = shoot.start();
+    auto(&mut app);
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    let mut both = opened;
+    (both.exposure, both.dehaze) = (3.25, 11.0);
+    assert_eq!(kept(&app, 0), Some(both));
+}
+
+/// An edit refused at Reopen, since the photo was developed elsewhere, stays on offer when the photo is then given a
+/// rating or another edit and that review is interrupted too. Each goes back when its own start is there again.
+#[test]
+fn an_edit_refused_at_reopen_stays_on_offer_beside_later_changes() {
+    for (case, later) in [("rating", json!({"rating": 4})), ("shadows", json!({"shadows": 20.0}))] {
+        let shoot = interrupted(&format!("refused-{case}"), json!({"exposure": 0.75}));
+        let side = developed_elsewhere(&shoot);
+        let app = interrupted_again(&shoot, true, later);
+        assert_eq!(said(&app, "its unsaved changes were not put back"), 1, "{case}: {:?}", app.ui.notices);
+        drop(app);
+        let given = |app: &PhotocraftApp| {
+            let held = &app.raw_shelf[0];
+            let edited = held.kept.as_ref().map(|(to, _)| to.clone()).unwrap_or_default();
+            (edited.exposure, edited.shadows, held.raw.marks.rating)
+        };
+        let later = if case == "rating" { (0.0, 0.0, 4) } else { (0.0, 20.0, 0) };
+        for start in 0..2 {
+            let (mut app, ctx) = shoot.start();
+            super::offer(&mut app);
+            assert!(asked(&app) && app.raw_recovery.offered.len() == 2, "{case}, {start}: {:?}", told(&app.raw_recovery.offered));
+            assert_eq!(kept_files(&shoot), [OFFERED], "{case}, {start}");
+            super::reopen(&mut app);
+            assert_eq!(given(&app), later, "{case}, {start}: what fits is put back");
+            assert_eq!(said(&app, "Some unsaved changes"), 1, "{case}, {start}: and the rest is said to wait: {:?}", app.ui.notices);
+            assert_eq!(said(&app, "another file"), 0, "{case}, {start}: it is the same photo");
+            filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+            super::save(&mut app);
+            assert_eq!((shoot.record(OFFERED).len(), shoot.record(LIVE).len()), (1, 1), "{case}, {start}");
+        }
+        // Without the other program's sidecar the first edit fits again, and the later change does not.
+        std::fs::remove_file(&side).unwrap();
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        super::reopen(&mut app);
+        assert_eq!(given(&app), (0.75, 0.0, 0), "{case}");
+        assert_eq!(said(&app, "Some unsaved changes"), 1, "{case}: {:?}", app.ui.notices);
+    }
+}
+
+/// An edit whose settings are as they were goes back together with a rating recorded over a sidecar that changed in
+/// something else.
+#[test]
+fn an_edit_and_a_rating_over_another_sidecar_with_the_same_settings_go_back_together() {
+    let shoot = interrupted("together", json!({"exposure": 0.75}));
+    let side = sidecar_path(&shoot.raws[0]);
+    std::fs::write(&side, xmp::save_sidecar(&CameraRaw::default(), None, &Marks::default())).unwrap();
+    drop(interrupted_again(&shoot, false, json!({"rating": 4})));
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert_eq!((kept(&app, 0), app.raw_shelf[0].raw.marks.rating), (Some(exposure(0.75)), 4), "{:?}", app.ui.notices);
+    assert!(app.ui.notices.is_empty(), "{:?}", app.ui.notices);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    super::save(&mut app);
+    assert!(shoot.record(OFFERED).is_empty() && shoot.record(LIVE).len() == 1, "both are this review's now");
+}
+
+/// An edit refused at Reopen and a later edit of the same setting can't both be kept on the photo: the older record is
+/// kept under another name, the notice names it and the photo, and the later edit is offered.
+#[test]
+fn a_refused_edit_and_a_later_one_of_the_same_setting_are_both_kept() {
+    let shoot = interrupted("same-setting", json!({"exposure": 0.75, "markedForDeletion": true}));
+    let first = shoot.record(LIVE);
+    developed_elsewhere(&shoot);
+    drop(interrupted_again(&shoot, true, json!({"exposure": 1.5})));
+    let live = std::fs::read(shoot.folder().join(LIVE)).unwrap();
+    // A file of that name is not written over.
+    std::fs::write(shoot.folder().join("offered.replaced-1.json"), b"mine").unwrap();
+    let before = std::fs::read(shoot.folder().join(OFFERED)).unwrap();
+    for start in 0..2 {
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert!(asked(&app));
+        assert_eq!(kept_files(&shoot), [OFFERED, "offered.replaced-1.json", "offered.replaced-2.json"], "{start}: kept once");
+        assert_eq!(std::fs::read(shoot.folder().join("offered.replaced-1.json")).unwrap(), b"mine");
+        assert_eq!(shoot.record("offered.replaced-2.json"), first, "{start}: the older record is whole");
+        let notices: Vec<_> = app.ui.notices.iter().filter(|notice| notice.title.contains("offered.replaced-2.json")).collect();
+        assert!(notices.len() == 1 && notices[0].lines == [shoot.raws[0].clone()], "{start}: {:?}", app.ui.notices);
+        super::reopen(&mut app);
+        let to = kept(&app, 0).expect("the later edit is put back");
+        assert_eq!((to.exposure, to.contrast, app.raw_shelf[0].raw.trash), (1.5, 30.0, false), "{start}");
+        drop(app);
+        // A start cut off after the older record was set aside and before the offered one was written does it again.
+        std::fs::write(shoot.folder().join(OFFERED), &before).unwrap();
+        std::fs::write(shoot.folder().join(LIVE), &live).unwrap();
+    }
+    assert_eq!(std::fs::read(&shoot.raws[0]).unwrap(), shoot.dng);
+}
+
+/// With no free name to set the older record aside under, it stays on offer beside the later one.
+#[test]
+fn an_older_record_that_cannot_be_set_aside_stays_on_offer() {
+    let shoot = interrupted("no-name", json!({"exposure": 0.75}));
+    let side = developed_elsewhere(&shoot);
+    drop(interrupted_again(&shoot, true, json!({"exposure": 1.5})));
+    for n in 1..=super::ASIDE_NAMES {
+        std::fs::write(shoot.folder().join(format!("offered.replaced-{n}.json")), b"taken").unwrap();
+    }
+    let exposures = |photos: &[Photo]| photos.iter().map(|photo| photo.settings.as_ref().unwrap().to.exposure).collect::<Vec<_>>();
+    for changed in [true, false] {
+        if !changed {
+            std::fs::remove_file(&side).unwrap();
+        }
+        let (mut app, _) = shoot.start();
+        super::offer(&mut app);
+        assert_eq!(exposures(&app.raw_recovery.offered), [0.75, 1.5]);
+        assert_eq!(exposures(&shoot.record(OFFERED)), [0.75, 1.5]);
+        super::reopen(&mut app);
+        assert_eq!(kept(&app, 0).map(|to| to.exposure), Some(if changed { 1.5 } else { 0.75 }));
+        assert_eq!(said(&app, "Some unsaved changes"), 1, "{:?}", app.ui.notices);
+    }
+}
+
+/// What the user took back after Reopen stays taken back, also when the offered record could not be settled in that run
+/// and is still there: the review's record says what it was given.
+#[test]
+fn a_change_taken_back_after_reopen_does_not_return() {
+    let shoot = interrupted("taken-back", json!({"exposure": 0.75, "contrast": 10.0, "markedForDeletion": true}));
+    let (mut app, ctx) = shoot.start();
+    super::offer(&mut app);
+    // A folder with the offered record's name is in the way of settling it.
+    let path = shoot.folder().join(OFFERED);
+    let offered = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    super::reopen(&mut app);
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"exposure": 0.0, "markedForDeletion": false}})).unwrap();
+    super::save(&mut app);
+    assert_eq!((app.raw_recovery.offered.len(), shoot.record(LIVE).len()), (1, 1), "it is not settled");
+    drop(app);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, offered).unwrap();
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    assert_eq!(app.raw_recovery.offered.len(), 1);
+    let photo = &app.raw_recovery.offered[0];
+    let to = &photo.settings.as_ref().unwrap().to;
+    assert_eq!((to.exposure, to.contrast, photo.delete), (0.0, 10.0, false));
+}

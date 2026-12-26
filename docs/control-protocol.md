@@ -844,7 +844,15 @@ Discard removes the record, Not Now keeps it. Nothing is written beside a photo 
 until Done or Open. A photo whose file, or whose saved settings, rating or label, changed since gets
 nothing back and keeps its record; so does one with a changed rating or label or a delete mark in it when anything
 in its sidecar changed. When another photo is recorded at the path of one that still waits for the answer, both
-records are kept: each goes back only to its own photo, and the other is offered again. A record that can't be read is renamed where it is
+records are kept: each goes back only to its own photo, and the other is offered again. When the same photo is
+changed again after Not Now and that review is interrupted too, the changes of both are kept in one
+record: each setting (one slider, one band of a mixer, one part of a colour wheel, a whole curve),
+the rating or the label that the later review changed is the later one's, and every other change of
+the earlier one stays, a delete mark included. When the photo's saved settings changed in between, the
+two records stay on offer side by side and each goes back when the photo's saved settings are those it
+was made over; if both changed the same value, the earlier record is kept as
+`offered.replaced-<n>.json` in the same folder, is not offered any more, and a notice names the file and
+the photos. A record that can't be read is renamed where it is
 (`review.unreadable-<n>.json`, `offered.unreadable-<n>.json`), never removed or written over, and a
 notice names the file; settings read from a record are held to the slider ranges a sidecar's are.
 A control or MCP request is never asked.
