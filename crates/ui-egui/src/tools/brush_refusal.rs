@@ -112,7 +112,7 @@ fn target_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String>
         return Some(tl!(why).to_owned());
     }
     // The Magic Eraser has nothing to erase in Quick Mask (#31477) or on an alpha channel (#34062), whatever layer is
-    // behind it, nor on a layer mask or one colour channel (#34065). On a hidden layer those two were not measured and keep
+    // behind it, nor on a layer mask (#34062) or one colour channel (#34065). On a hidden layer those two were not measured and keep
     // the hidden alert, as in the engine, which also leaves a locked or generative layer with one colour channel to its
     // own refusal.
     if tool == Tool::MagicEraser
