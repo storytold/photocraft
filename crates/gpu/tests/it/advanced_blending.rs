@@ -11,7 +11,9 @@ use photocraft_doc::{
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Surface;
 
-use crate::parity::{Gpu, base_doc, check, check_with, checker_pattern, diff_rect, gpu, half_float_compositor, mask, noise_layer};
+use crate::parity::{
+    Gpu, Groups, base_doc, cases, check, check_with, checker_pattern, diff_rect, gpu, half_float_compositor, mask, noise_layer, on_one_device,
+};
 
 const KNOCKOUTS: [Knockout; 2] = [Knockout::Shallow, Knockout::Deep];
 
@@ -67,7 +69,6 @@ fn clip_base(d: &Document) -> Layer {
     noise_layer("base", d.pixel_format(), Rect::new(4, 4, 40, 34), 6, 0.5)
 }
 
-#[test]
 fn top_level_knockout_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for background in [false, true] {
@@ -88,7 +89,6 @@ fn top_level_knockout_matches_the_cpu() {
 
 /// Outside the shape of a partial-opacity knockout the drawn pixel is untouched, so 32-bit values
 /// above 1 survive as on the CPU.
-#[test]
 fn partial_opacity_knockout_keeps_hdr_pixels_outside_its_shape() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -109,7 +109,6 @@ fn partial_opacity_knockout_keeps_hdr_pixels_outside_its_shape() {
 
 /// Inside a partial-opacity knockout's shape the CPU clamps the opacity correction to [0, 1],
 /// also in a 32-bit document, where the pass-through clip reconstruction keeps HDR values.
-#[test]
 fn partial_opacity_knockout_clamps_hdr_inside_its_shape() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -133,7 +132,6 @@ fn partial_opacity_knockout_clamps_hdr_inside_its_shape() {
 
 /// The CPU knocks out wherever the shape's alpha is positive, which clamps a backdrop above 1,
 /// however small the alpha is; a half-float upload rounds an alpha of 2^-25 or less to zero.
-#[test]
 fn knockout_shape_with_a_tiny_positive_alpha_clamps_hdr_like_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -158,7 +156,6 @@ fn knockout_shape_with_a_tiny_positive_alpha_clamps_hdr_like_the_cpu() {
     }
 }
 
-#[test]
 fn knockout_in_every_depth() {
     let Some(mut g) = gpu() else { return };
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
@@ -173,7 +170,6 @@ fn knockout_in_every_depth() {
     }
 }
 
-#[test]
 fn knockout_in_groups_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for background in [false, true] {
@@ -202,7 +198,6 @@ fn knockout_in_groups_matches_the_cpu() {
     }
 }
 
-#[test]
 fn knockout_in_a_partial_rectangle_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -215,7 +210,6 @@ fn knockout_in_a_partial_rectangle_matches_the_cpu() {
     }
 }
 
-#[test]
 fn clipped_knockout_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -249,7 +243,6 @@ fn clipped_knockout_matches_the_cpu() {
     }
 }
 
-#[test]
 fn clipped_knockout_inside_a_group_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -266,7 +259,6 @@ fn clipped_knockout_inside_a_group_matches_the_cpu() {
     }
 }
 
-#[test]
 fn knockout_with_masks_and_transparency_shapes_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -288,7 +280,6 @@ fn knockout_with_masks_and_transparency_shapes_matches_the_cpu() {
     }
 }
 
-#[test]
 fn knockout_adjustment_layer_uses_its_masks_as_the_shape() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -307,7 +298,6 @@ fn knockout_adjustment_layer_uses_its_masks_as_the_shape() {
 
 /// A Background under an opaque fill layer is left out of the plan, but a deep knockout above
 /// the fill still reveals it.
-#[test]
 fn deep_knockout_reaches_a_background_hidden_by_occlusion() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -326,7 +316,6 @@ fn deep_knockout_reaches_a_background_hidden_by_occlusion() {
     }
 }
 
-#[test]
 fn knockout_with_blend_if_and_channel_restrictions_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -350,7 +339,6 @@ fn knockout_with_blend_if_and_channel_restrictions_matches_the_cpu() {
     }
 }
 
-#[test]
 fn knockout_layer_with_a_drop_shadow_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -371,7 +359,6 @@ fn knockout_layer_with_a_drop_shadow_matches_the_cpu() {
 
 /// The resident cache keeps a stroked shape's fill apart from its full content: a knockout shape
 /// (the full content) and the split fill under a visible clipped layer live in one plan.
-#[test]
 fn knockout_on_a_stroked_shape_with_a_clipped_layer_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
@@ -510,7 +497,6 @@ fn interior_layer(d: &Document, items: &[Effect], blend: BlendMode, opacity: f32
 
 /// Blend Interior Effects as Group applies Fill to the layer together with its interior effects
 /// (after them, before the inner shadow) instead of to the layer alone.
-#[test]
 fn interior_effects_as_group_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let modes = [BlendMode::Normal, BlendMode::Multiply, BlendMode::Color];
@@ -539,7 +525,6 @@ fn interior_effects_as_group_match_the_cpu() {
 /// The CPU composites each individually blended clipped layer as an unclipped layer, so
 /// Transparency Shapes Layer off on it (the special eight's blend, the shape effects take) runs on
 /// the GPU too.
-#[test]
 fn individually_blended_clipped_layers_without_transparency_shapes_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for (blend, fill, fx) in [(BlendMode::ColorDodge, 0.6, false), (BlendMode::Normal, 1.0, true)] {
@@ -564,7 +549,6 @@ fn individually_blended_clipped_layers_without_transparency_shapes_match_the_cpu
 
 /// Blend Interior Effects as Group on a layer clipped to a partly transparent base: its Fill
 /// scales the layer with its overlay atop the base, and the base's alpha stays.
-#[test]
 fn interior_effects_as_group_on_a_clipped_layer_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let effects = interior_effects();
@@ -594,7 +578,6 @@ fn interior_effects_as_group_on_a_clipped_layer_match_the_cpu() {
     }
 }
 
-#[test]
 fn interior_effects_as_group_in_every_depth() {
     let Some(mut g) = gpu() else { return };
     let effects = interior_effects();
@@ -608,7 +591,6 @@ fn interior_effects_as_group_in_every_depth() {
     }
 }
 
-#[test]
 fn interior_effects_as_group_combined_with_other_options_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let effects = interior_effects();
@@ -665,7 +647,6 @@ fn interior_effects_as_group_combined_with_other_options_match_the_cpu() {
 }
 
 /// Transparency Shapes Layer off on a clipped layer still makes the GPU refuse the document.
-#[test]
 fn the_remaining_advanced_blending_options_are_refused() {
     let Some(mut g) = gpu() else { return };
     // Transparency Shapes Layer off on a layer clipped to a base stays on the CPU (its behaviour
@@ -689,7 +670,6 @@ fn the_remaining_advanced_blending_options_are_refused() {
 
 /// The special eight with Transparency Shapes Layer off (the layer's own alpha joins Fill inside
 /// the blend, coverage is Opacity × masks), at every depth, with and without a mask.
-#[test]
 fn shapeless_special_blends_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let modes = [BlendMode::ColorDodge, BlendMode::LinearBurn, BlendMode::VividLight, BlendMode::LinearLight, BlendMode::HardMix];
@@ -743,7 +723,6 @@ fn shapeless_special_blends_match_the_cpu() {
 
 /// A Frame's stroke lies outside the frame's vector mask; with Transparency Shapes Layer off in the
 /// special eight it still draws (#15600), for an empty frame and one holding a layer.
-#[test]
 fn shapeless_frame_strokes_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{ShapeStroke, StrokeAlign};
@@ -778,7 +757,6 @@ fn shapeless_frame_strokes_match_the_cpu() {
 /// binary branch and gives 1, while any lower alpha (or Fill) divides its way back to the
 /// backdrop. Half-float accumulation leaves the document to the CPU, as it does the other dividing
 /// modes (`dividing_shapeless_blends_stay_on_the_cpu_with_half_float_accumulation`).
-#[test]
 fn hard_mix_shapeless_near_opaque_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let mut half = half_float_compositor(&g);
@@ -845,7 +823,6 @@ fn hard_mix_shapeless_near_opaque_matches_the_cpu() {
 /// Half floats can't keep a near-opaque alpha, and the Fill formulas of Color Burn, Color Dodge,
 /// Vivid Light and Hard Mix divide by a quantity that reaches 0 at full Fill × alpha: a 16/32-bit
 /// document stays on the CPU.
-#[test]
 fn dividing_shapeless_blends_at_16_and_32_bits_stay_on_the_cpu() {
     let Some(mut g) = gpu() else { return };
     // `edge` is a backdrop level near 0 or 1; `near` is an alpha a half float rounds to 1.
@@ -877,7 +854,6 @@ fn dividing_shapeless_blends_at_16_and_32_bits_stay_on_the_cpu() {
 
 /// Half-float accumulation slots lose alpha precision at any depth, so the other modes that divide
 /// by it stay on the CPU there too.
-#[test]
 fn dividing_shapeless_blends_stay_on_the_cpu_with_half_float_accumulation() {
     let Some(g) = gpu() else { return };
     let mut half = half_float_compositor(&g);
@@ -896,7 +872,6 @@ fn dividing_shapeless_blends_stay_on_the_cpu_with_half_float_accumulation() {
     }
 }
 
-#[test]
 fn shapeless_special_blends_in_groups_and_clipping_groups_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for (opacity, fill) in [(1.0, 1.0), (0.6, 0.4)] {
@@ -966,7 +941,6 @@ fn shapeless_special_blends_in_groups_and_clipping_groups_match_the_cpu() {
 
 /// Transparency Shapes Layer off with effects: the effects take the whole layer as their shape
 /// and the layer's own transparency acts like fill opacity within it.
-#[test]
 fn shapeless_effects_match_the_cpu() {
     use photocraft_doc::{FxCommon, FxPaint, Glow, GlowSource, GlowTechnique, StrokeFx, StrokePosition};
     let Some(mut g) = gpu() else { return };
@@ -1043,7 +1017,6 @@ fn shapeless_effects_match_the_cpu() {
     check(&mut g, &d, "shapeless effects with a clipped layer");
 }
 
-#[test]
 fn clipped_layers_blended_individually_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for (opacity, fill) in [(1.0, 1.0), (0.6, 1.0), (0.6, 0.5)] {
@@ -1068,7 +1041,6 @@ fn clipped_layers_blended_individually_match_the_cpu() {
     check(&mut g, &d, "screen clipped layer and a hidden one");
 }
 
-#[test]
 fn clipped_layers_blended_individually_on_groups_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for pass in [false, true] {
@@ -1083,7 +1055,6 @@ fn clipped_layers_blended_individually_on_groups_match_the_cpu() {
     }
 }
 
-#[test]
 fn individually_clipped_knockouts_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for knockout in KNOCKOUTS {
@@ -1104,7 +1075,6 @@ fn individually_clipped_knockouts_match_the_cpu() {
 
 /// An opaque fill base is not skipped over: a clipped shallow knockout reveals the layers
 /// beneath it.
-#[test]
 fn individually_clipped_shallow_knockout_reaches_beneath_an_opaque_fill() {
     let Some(mut g) = gpu() else { return };
     let mut d = doc(SampleType::U8, true);
@@ -1120,7 +1090,6 @@ fn individually_clipped_shallow_knockout_reaches_beneath_an_opaque_fill() {
 /// Where the base covers a pixel fully an individually blended clipped layer keeps its 32-bit
 /// values above 1; where the base is partly transparent, however slightly, the clamped mix
 /// applies, as on the CPU. Half-float accumulation tells the two apart as well.
-#[test]
 fn individually_clipped_hdr_values_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let mut half = half_float_compositor(&g);
@@ -1183,7 +1152,6 @@ fn individually_clipped_hdr_values_match_the_cpu() {
 
 /// A 32-bit base that takes several passes (a group) keeps Blend Clipped Layers as Group off on
 /// the CPU; at 8 bits it renders on the GPU.
-#[test]
 fn individually_clipped_multi_pass_bases_stay_on_the_cpu_at_32_bits() {
     let Some(mut g) = gpu() else { return };
     for depth in [SampleType::U8, SampleType::F32] {
@@ -1205,7 +1173,6 @@ fn individually_clipped_multi_pass_bases_stay_on_the_cpu_at_32_bits() {
 
 /// The base's coverage is its alpha × opacity: where that reaches 1 (a 32-bit alpha above 1) the
 /// clipped values above 1 survive, whatever the opacity.
-#[test]
 fn individually_clipped_layers_keep_hdr_where_alpha_times_opacity_reaches_one() {
     let Some(mut g) = gpu() else { return };
     let mut half = half_float_compositor(&g);
@@ -1237,7 +1204,6 @@ fn individually_clipped_layers_keep_hdr_where_alpha_times_opacity_reaches_one() 
 
 /// A half-float accumulator rounds a coverage just below 1 to 1: the record also keeps the
 /// uncovered part, so the mix still weighs it, which shows over a 32-bit backdrop far above 1.
-#[test]
 fn individually_clipped_near_full_coverage_keeps_its_weight_on_half_floats() {
     let Some(mut g) = gpu() else { return };
     let mut half = half_float_compositor(&g);
@@ -1262,8 +1228,9 @@ fn individually_clipped_near_full_coverage_keeps_its_weight_on_half_floats() {
     check_with(&g, &mut half, &d, 3.0 / 255.0, what);
 }
 
-#[test]
-fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
+/// The document of the HDR gradient checks (its layers: underlay, gradient base, HDR clip), the
+/// base's gradient and the rect to render.
+fn hdr_gradient_scene() -> (Document, Fill, Rect) {
     let mut d = doc(SampleType::F32, true);
     d.layers.push(underlay(&d, 2));
     let gradient = Fill::Gradient {
@@ -1286,16 +1253,27 @@ fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
     clip.surface_mut().unwrap().fill_rect(d.bounds(), &[2.0, 0.4, 0.6, 1.0]);
     clip.clipped = true;
     let rect = d.bounds();
-    let fill = photocraft_compose::render_fill_content(&base, &gradient, rect, &[]);
     d.layers.extend([base, clip]);
+    (d, gradient, rect)
+}
 
-    let assert_boundary = |px: &[[f32; 4]]| {
-        let row = 20 * rect.width() as usize;
-        assert!(px[row + 23][0] <= 1.0);
-        assert!(px[row + 24][0] > 1.0);
-    };
-    assert_boundary(&photocraft_compose::render(&d, rect).px);
+fn assert_hdr_gradient_boundary(px: &[[f32; 4]], rect: Rect) {
+    let row = 20 * rect.width() as usize;
+    assert!(px[row + 23][0] <= 1.0);
+    assert!(px[row + 24][0] > 1.0);
+}
 
+/// The CPU half of [`individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop`],
+/// a test of its own so that it runs on machines without a GPU.
+#[test]
+fn individually_clipped_hdr_gradient_has_exact_coverage_at_the_middle_stop_on_the_cpu() {
+    let (d, _, rect) = hdr_gradient_scene();
+    assert_hdr_gradient_boundary(&photocraft_compose::render(&d, rect).px, rect);
+}
+
+fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
+    let (mut d, gradient, rect) = hdr_gradient_scene();
+    let fill = photocraft_compose::render_fill_content(&d.layers[2], &gradient, rect, &[]);
     let Some(mut g) = gpu() else { return };
     assert!(g.comp.supports(&d).is_err());
     let e = photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &d, rect)
@@ -1308,13 +1286,12 @@ fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
     d.layers[2].fill_cache = Some(FillCache { fill: gradient, surface });
     check(&mut g, &d, "cached HDR gradient base");
     let mut half = half_float_compositor(&g);
-    assert_boundary(&check_with(&g, &mut half, &d, 3.0 / 255.0, "cached HDR gradient base"));
+    assert_hdr_gradient_boundary(&check_with(&g, &mut half, &d, 3.0 / 255.0, "cached HDR gradient base"), rect);
 }
 
 /// A 16-bit, vector or feathered mask uploads as half floats, which can't tell near-full coverage
 /// from full: a 32-bit base wearing one keeps Blend Clipped Layers as Group off on the CPU; at 8
 /// bits it renders on the GPU.
-#[test]
 fn individually_clipped_32_bit_bases_with_half_float_masks_stay_on_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for (sample, feather) in [(SampleType::U16, 0.0), (SampleType::U8, 2.0)] {
@@ -1342,7 +1319,6 @@ fn individually_clipped_32_bit_bases_with_half_float_masks_stay_on_the_cpu() {
     }
 }
 
-#[test]
 fn individually_clipped_layers_with_masks_restrictions_and_blend_if_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for opacity in [1.0, 0.6] {
@@ -1364,7 +1340,6 @@ fn individually_clipped_layers_with_masks_restrictions_and_blend_if_match_the_cp
     }
 }
 
-#[test]
 fn individually_clipped_layers_in_groups_and_depths_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for pass in [false, true] {
@@ -1448,7 +1423,6 @@ fn hidden_effects() -> Vec<(&'static str, Effect)> {
 
 /// Layer / Vector Mask Hides Effects: the layer and its effects are built without the hiding
 /// mask(s), which then mix the finished result back towards the backdrop.
-#[test]
 fn masks_hiding_effects_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     for (name, effect) in hidden_effects() {
@@ -1495,7 +1469,6 @@ fn masks_hiding_effects_match_the_cpu() {
     }
 }
 
-#[test]
 fn masks_hiding_effects_in_every_depth() {
     let Some(mut g) = gpu() else { return };
     let effects = hidden_effects();
@@ -1529,7 +1502,6 @@ fn masks_hiding_effects_in_every_depth() {
 
 /// With a knockout the hiding mask mixes towards the knocked-out backdrop (the layer's own
 /// `before`), not the one beneath the knockout.
-#[test]
 fn masks_hiding_effects_with_a_knockout_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let effect = hidden_effects().remove(0).1;
@@ -1547,7 +1519,6 @@ fn masks_hiding_effects_with_a_knockout_match_the_cpu() {
     }
 }
 
-#[test]
 fn masks_hiding_effects_in_groups_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let effects = hidden_effects();
@@ -1583,7 +1554,6 @@ fn masks_hiding_effects_in_groups_match_the_cpu() {
     }
 }
 
-#[test]
 fn masks_hiding_effects_with_clipped_layers_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let effects = hidden_effects();
@@ -1625,7 +1595,6 @@ fn masks_hiding_effects_with_clipped_layers_match_the_cpu() {
 /// Where the hiding mask lets everything through the result is the layer with its effects
 /// untouched (the CPU only mixes where the mask is below 1), so 32-bit values above 1 survive
 /// there; elsewhere the mix clamps them.
-#[test]
 fn masks_hiding_effects_keep_hdr_values_where_they_let_everything_through() {
     let Some(mut g) = gpu() else { return };
     for effect in [hidden_effects().remove(0).1, hidden_effects().remove(4).1] {
@@ -1653,7 +1622,6 @@ fn masks_hiding_effects_keep_hdr_values_where_they_let_everything_through() {
 /// Under a mask that hides the effects, a 32-bit layer keeps its values above 1 only where the
 /// mask covers fully, the backdrop is copied where it covers nothing, and every coverage between,
 /// however near either end, takes the clamped mix. Half-float accumulation tells them apart too.
-#[test]
 fn masks_hiding_effects_tell_near_full_coverage_from_full() {
     let Some(mut g) = gpu() else { return };
     let mut half = half_float_compositor(&g);
@@ -1714,7 +1682,6 @@ fn masks_hiding_effects_tell_near_full_coverage_from_full() {
 /// A mask that hides a layer's effects completely leaves the backdrop as it was, even for 32-bit
 /// values above 1, over a canvas wider than one CPU render tile: the GPU matches the CPU, which
 /// is tile-independent there.
-#[test]
 fn fully_hiding_mask_keeps_hdr_values_across_cpu_render_tiles() {
     let Some(mut g) = gpu() else { return };
     let w = photocraft_compose::RENDER_TILE * 2 + 88;
@@ -1738,7 +1705,6 @@ fn fully_hiding_mask_keeps_hdr_values_across_cpu_render_tiles() {
 
 /// A partly hiding mask changes nothing beyond the layer's reach, so 32-bit values above 1 stay
 /// there on both compositors.
-#[test]
 fn partly_hiding_mask_keeps_hdr_values_beyond_the_effects_reach() {
     let Some(mut g) = gpu() else { return };
     let w = photocraft_compose::RENDER_TILE * 2 + 88;
@@ -1764,7 +1730,6 @@ fn partly_hiding_mask_keeps_hdr_values_beyond_the_effects_reach() {
 /// A fill layer whose vector mask hides its effects is laid out as the CPU lays it out, from the
 /// layer without that mask: the canvas, not the revealed middle half the mask would otherwise
 /// give as its frame.
-#[test]
 fn fills_under_a_hiding_vector_mask_are_laid_out_over_the_canvas() {
     let Some(mut g) = gpu() else { return };
     let (w, h) = (64u32, 48u32);
@@ -1796,7 +1761,6 @@ fn fills_under_a_hiding_vector_mask_are_laid_out_over_the_canvas() {
 
 /// #25497: the relative alpha entering an effect layer's premerge belongs inside Fill when
 /// Transparency Shapes Layer is off. The effect shape applies the mask once at the final merge.
-#[test]
 fn shapeless_premerge_fractional_alpha_matches_cpu() {
     let Some(mut g) = gpu() else { return };
     for mode in [BlendMode::Difference, BlendMode::ColorDodge, BlendMode::HardMix] {
@@ -1820,3 +1784,100 @@ fn shapeless_premerge_fractional_alpha_matches_cpu() {
         }
     }
 }
+
+// ---- the cases above, by the pipelines they share ----------------------------------------------
+
+/// Shallow and deep knockouts.
+#[test]
+fn knockouts_match_the_cpu() {
+    on_one_device(KNOCKOUTS_MATCH_THE_CPU);
+}
+
+const KNOCKOUTS_MATCH_THE_CPU: &[(&str, fn())] = cases![
+    top_level_knockout_matches_the_cpu,
+    partial_opacity_knockout_keeps_hdr_pixels_outside_its_shape,
+    partial_opacity_knockout_clamps_hdr_inside_its_shape,
+    knockout_shape_with_a_tiny_positive_alpha_clamps_hdr_like_the_cpu,
+    knockout_in_every_depth,
+    knockout_in_groups_matches_the_cpu,
+    knockout_in_a_partial_rectangle_matches_the_cpu,
+    clipped_knockout_matches_the_cpu,
+    clipped_knockout_inside_a_group_matches_the_cpu,
+    knockout_with_masks_and_transparency_shapes_matches_the_cpu,
+    knockout_adjustment_layer_uses_its_masks_as_the_shape,
+    deep_knockout_reaches_a_background_hidden_by_occlusion,
+    knockout_with_blend_if_and_channel_restrictions_matches_the_cpu,
+    knockout_layer_with_a_drop_shadow_matches_the_cpu,
+    knockout_on_a_stroked_shape_with_a_clipped_layer_matches_the_cpu,
+];
+
+/// Blend Interior Effects as Group on, and Transparency Shapes Layer off.
+#[test]
+fn interior_effects_and_shapeless_layers_match_the_cpu() {
+    on_one_device(INTERIOR_EFFECTS_AND_SHAPELESS_LAYERS_MATCH_THE_CPU);
+}
+
+const INTERIOR_EFFECTS_AND_SHAPELESS_LAYERS_MATCH_THE_CPU: &[(&str, fn())] = cases![
+    interior_effects_as_group_match_the_cpu,
+    individually_blended_clipped_layers_without_transparency_shapes_match_the_cpu,
+    interior_effects_as_group_on_a_clipped_layer_match_the_cpu,
+    interior_effects_as_group_in_every_depth,
+    interior_effects_as_group_combined_with_other_options_match_the_cpu,
+    the_remaining_advanced_blending_options_are_refused,
+    shapeless_special_blends_match_the_cpu,
+    shapeless_frame_strokes_match_the_cpu,
+    hard_mix_shapeless_near_opaque_matches_the_cpu,
+    dividing_shapeless_blends_at_16_and_32_bits_stay_on_the_cpu,
+    dividing_shapeless_blends_stay_on_the_cpu_with_half_float_accumulation,
+    shapeless_special_blends_in_groups_and_clipping_groups_match_the_cpu,
+    shapeless_effects_match_the_cpu,
+    shapeless_premerge_fractional_alpha_matches_cpu,
+];
+
+/// Blend Clipped Layers as Group off.
+#[test]
+fn individually_clipped_layers_match_the_cpu() {
+    on_one_device(INDIVIDUALLY_CLIPPED_LAYERS_MATCH_THE_CPU);
+}
+
+const INDIVIDUALLY_CLIPPED_LAYERS_MATCH_THE_CPU: &[(&str, fn())] = cases![
+    clipped_layers_blended_individually_match_the_cpu,
+    clipped_layers_blended_individually_on_groups_match_the_cpu,
+    individually_clipped_knockouts_match_the_cpu,
+    individually_clipped_shallow_knockout_reaches_beneath_an_opaque_fill,
+    individually_clipped_hdr_values_match_the_cpu,
+    individually_clipped_multi_pass_bases_stay_on_the_cpu_at_32_bits,
+    individually_clipped_layers_keep_hdr_where_alpha_times_opacity_reaches_one,
+    individually_clipped_near_full_coverage_keeps_its_weight_on_half_floats,
+    individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop,
+    individually_clipped_32_bit_bases_with_half_float_masks_stay_on_the_cpu,
+    individually_clipped_layers_with_masks_restrictions_and_blend_if_match_the_cpu,
+    individually_clipped_layers_in_groups_and_depths_match_the_cpu,
+];
+
+/// Layer / Vector Mask Hides Effects.
+#[test]
+fn masks_hiding_effects_and_their_layers_match_the_cpu() {
+    on_one_device(MASKS_HIDING_EFFECTS_AND_THEIR_LAYERS_MATCH_THE_CPU);
+}
+
+const MASKS_HIDING_EFFECTS_AND_THEIR_LAYERS_MATCH_THE_CPU: &[(&str, fn())] = cases![
+    masks_hiding_effects_match_the_cpu,
+    masks_hiding_effects_in_every_depth,
+    masks_hiding_effects_with_a_knockout_match_the_cpu,
+    masks_hiding_effects_in_groups_match_the_cpu,
+    masks_hiding_effects_with_clipped_layers_match_the_cpu,
+    masks_hiding_effects_keep_hdr_values_where_they_let_everything_through,
+    masks_hiding_effects_tell_near_full_coverage_from_full,
+    fully_hiding_mask_keeps_hdr_values_across_cpu_render_tiles,
+    partly_hiding_mask_keeps_hdr_values_beyond_the_effects_reach,
+    fills_under_a_hiding_vector_mask_are_laid_out_over_the_canvas,
+];
+
+/// Every group of this file, for [`crate::parity::case_exists`].
+pub(crate) const GROUPS: Groups = &[
+    KNOCKOUTS_MATCH_THE_CPU,
+    INTERIOR_EFFECTS_AND_SHAPELESS_LAYERS_MATCH_THE_CPU,
+    INDIVIDUALLY_CLIPPED_LAYERS_MATCH_THE_CPU,
+    MASKS_HIDING_EFFECTS_AND_THEIR_LAYERS_MATCH_THE_CPU,
+];

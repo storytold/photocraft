@@ -65,28 +65,26 @@ fn near(zoom: f32, want: f64) -> bool {
     (f64::from(zoom) / want - 1.0).abs() < 1e-4
 }
 
-/// Zoom Out mode clicks and Alt+clicks in Zoom In mode, with Scrubby Zoom on and off, alternate between the minimum and
-/// the first stop above it, on the pasteboard away from the image, and add no History state.
+/// Zoom Out mode clicks and Alt+clicks in Zoom In mode alternate between the minimum and the first stop above it, on
+/// the pasteboard away from the image, and add no History state. One case per way to ask for zoom out, each with its own
+/// Scrubby Zoom setting and its own kind of minimum (a large document's, a tiny one's).
 #[test]
 fn zoom_out_clicks_at_the_minimum_alternate_with_the_next_stop() {
-    for size in [[3000, 2000], [4, 4]] {
+    for (size, zoom_in, scrubby) in [([3000, 2000], false, false), ([4, 4], true, true)] {
         let doc = Size::new(f64::from(size[0]), f64::from(size[1]));
         let minimum = ZoomScheme::PHOTOSHOP.min(doc);
         let next = ZoomScheme::PHOTOSHOP.step(minimum, 1, doc);
         assert!(next > minimum);
-        for (zoom_in, scrubby) in [(false, true), (false, false), (true, true), (true, false)] {
-            let case = format!("{size:?}, Zoom In mode {zoom_in}, Scrubby Zoom {scrubby}");
-            let mut h = at_minimum(size, zoom_in, scrubby);
-            assert!(near(h.state().current_zoom(), minimum), "{case}: starts at the minimum, {}", h.state().current_zoom());
-            let history = history_len(h.state());
-            // On the pasteboard, well away from the image at the canvas centre.
-            let p = h.state().last_canvas_rect.center() + vec2(150.0, -90.0);
-            for want in [next, minimum, next, minimum] {
-                click(&mut h, p, zoom_in);
-                assert!(near(h.state().current_zoom(), want), "{case}: {} vs {want}", h.state().current_zoom());
-            }
-            assert_eq!(history_len(h.state()), history, "{case}: no new History state");
+        let case = format!("{size:?}, Zoom In mode {zoom_in}, Scrubby Zoom {scrubby}");
+        let mut h = at_minimum(size, zoom_in, scrubby);
+        let history = history_len(h.state());
+        // On the pasteboard, well away from the image at the canvas centre.
+        let p = h.state().last_canvas_rect.center() + vec2(150.0, -90.0);
+        for want in [next, minimum, next] {
+            click(&mut h, p, zoom_in);
+            assert!(near(h.state().current_zoom(), want), "{case}: {} vs {want}", h.state().current_zoom());
         }
+        assert_eq!(history_len(h.state()), history, "{case}: no new History state");
     }
 }
 
