@@ -32,6 +32,21 @@ pub(crate) enum Coverage {
     None,
 }
 
+impl Coverage {
+    /// How much of the develop shows at a document pixel.
+    pub(crate) fn at(&self, x: i32, y: i32) -> f32 {
+        match self {
+            Coverage::Selection(mask) => mask.sample_channel(x, y, 0),
+            Coverage::Mask(mask) => mask.value(x, y),
+            Coverage::None => 1.0,
+        }
+        .clamp(0.0, 1.0)
+    }
+}
+
+/// Work a refinement does before its own develop, given the check that ends it early.
+pub(crate) type FirstPass = Box<dyn FnOnce(&dyn Fn() -> bool) + Send>;
+
 /// A finished develop: its order and the part it refined.
 type DetailResult = Result<(u64, Tile), String>;
 
@@ -43,7 +58,7 @@ const MAX_TILES: usize = 8;
 const SETTLE: Duration = Duration::from_millis(150);
 
 /// The largest area one refinement develops: the engine's pipeline needs several float copies of it.
-const MAX_DEVELOP_PIXELS: u64 = 64_000_000;
+pub(crate) const MAX_DEVELOP_PIXELS: u64 = 64_000_000;
 
 /// The raw-stage sliders the open-time dialog applies by re-toning (see [`retone`]).
 fn raw_tone(params: &CameraRaw) -> photocraft_io::raw::Tone {
@@ -117,6 +132,8 @@ pub(crate) struct DetailPreview {
     retoned: Arc<Mutex<Retoned>>,
     /// The frame's measurements of the last develop that needed them, kept while its settings stay.
     prepared: Arc<Mutex<Prepared>>,
+    /// Runs before the first part of the wanted develop: the develop at screen size (`PcRawSource::screen_pass`).
+    pub(crate) first: Option<FirstPass>,
 }
 
 impl Drop for DetailPreview {
@@ -188,11 +205,17 @@ impl DetailPreview {
             ready: false,
             retoned: Arc::default(),
             prepared: Arc::default(),
+            first: None,
         }
     }
 
     pub(crate) fn pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// The pixels the develops start from, the area of them and what shows of the develop.
+    pub(crate) fn input(&self) -> (Surface, PixelRect, Coverage) {
+        (self.source.clone(), self.area, self.coverage.clone())
     }
 
     /// `rect` in the previewed area's pixels (the workspace's, from 0) as document pixels.
@@ -334,6 +357,7 @@ impl DetailPreview {
             self.error = Some("Full-resolution RAW Develop preview is limited to 64 megapixels; the proxy remains available".into());
             return;
         }
+        let first = self.first.take();
         let source = self.source.clone();
         let raw_curve = self.raw_curve.clone();
         let retoned = self.retoned.clone();
@@ -352,6 +376,14 @@ impl DetailPreview {
             let stale = || cancel.load(Ordering::Relaxed) || stopped.load(Ordering::Relaxed);
             if stale() {
                 return;
+            }
+            if let Some(first) = first {
+                // It only sharpens the preview sooner: the develop below runs even when it fails.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first(&stale)));
+                // Newer settings may have replaced this develop while it ran.
+                if stale() {
+                    return;
+                }
             }
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let Ok(base) = retone(&source, raw_curve.as_ref(), area, &params, &retoned, &stale) else { return None };
@@ -758,12 +790,7 @@ fn mix_coverage(source: &Surface, mut result: Surface, rect: PixelRect, coverage
         result.read_region_into(line, &mut row);
         for (x, (out, original)) in row.chunks_exact_mut(channels).zip(original.chunks_exact(channels)).take(width).enumerate() {
             let x = rect.x0 + x as i32;
-            let alpha = match coverage {
-                Coverage::Selection(mask) => mask.sample_channel(x, y, 0),
-                Coverage::Mask(mask) => mask.value(x, y),
-                Coverage::None => 1.0,
-            }
-            .clamp(0.0, 1.0);
+            let alpha = coverage.at(x, y);
             for (out, original) in out.iter_mut().zip(original) {
                 *out = *original + (*out - *original) * alpha;
             }

@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::camera_raw_gpu::CameraRawGpu;
-use crate::dialogs::camera_raw_detail_ui::DetailPreview;
+use crate::dialogs::camera_raw_detail_ui::{DetailPreview, FirstPass, MAX_DEVELOP_PIXELS};
 use crate::dialogs::camera_raw_scope_ui as scope_ui;
 use crate::dialogs::shared_picture::SharedPicture;
 
@@ -252,6 +252,9 @@ pub(crate) struct PcRawSource {
     /// generation): a request with the same settings (a pan or a zoom) develops nothing new.
     asked: Mutex<Option<CameraRaw>>,
     generation: Arc<AtomicU64>,
+    /// Whether the last request asked for the screen-sized develop: a request that does not (a zoom into the same
+    /// settings) ends the one that waits or runs, so the refinement does not wait on it.
+    screen_wanted: Arc<AtomicBool>,
     /// The generation whose frame a job makes now, and whether its develop still runs.
     developing: Arc<Mutex<InFlight>>,
     /// The open-time dialog's re-toned proxy, kept across jobs.
@@ -270,6 +273,9 @@ pub(crate) struct PcRawSource {
     block: u32,
     /// Wakes the UI when a refinement lands.
     ctx: egui::Context,
+    /// The source at the last screen size: the side of the blocks it averaged, its pixels and the generation the after
+    /// picture shows at this size ([`Self::screen_pass`]).
+    screen: Arc<Mutex<Option<(usize, ProxyBase, u64)>>>,
 }
 
 /// The proxy develop in progress: a request with the same settings waits for its frame, and newer settings wait while its
@@ -341,6 +347,7 @@ impl PcRawSource {
             issued: AtomicU64::new(0),
             asked: Mutex::new(None),
             generation: Arc::default(),
+            screen_wanted: Arc::default(),
             developing: Arc::default(),
             retoned: Arc::default(),
             toned: Arc::default(),
@@ -351,6 +358,7 @@ impl PcRawSource {
             before_preview_publish: Mutex::new(None),
             block: block as u32,
             ctx,
+            screen: Arc::default(),
         }
     }
 
@@ -358,6 +366,7 @@ impl PcRawSource {
     pub(crate) fn set_raw_curve(&self, curve: Option<Arc<Vec<[f32; 2]>>>) {
         self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).raw_curve = curve.clone();
         *self.raw_curve.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = curve;
+        *self.screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // The same settings develop differently now.
         *self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
@@ -419,6 +428,98 @@ impl PcRawSource {
     fn needs_detail(&self, request: &RawPreviewRequest) -> bool {
         request.zoom > self.pw as f64 / self.full_w.max(1) as f64
     }
+
+    /// The develop of the whole picture at the size on screen, shown in place of the proxy until the refinement lands:
+    /// the refinement runs it first. Each of its pixels averages a block that is a power of two wide and no coarser than
+    /// the screen. `None` where the refinement alone is about as fast: for a small visible part or neutral settings. Also
+    /// `None` for an area over the refinement's limit ([`MAX_DEVELOP_PIXELS`]), which this would have to read whole.
+    fn screen_pass(&self, request: &RawPreviewRequest, generation: u64, detail: &DetailPreview) -> Option<FirstPass> {
+        let mut block = 1usize;
+        while (block * 2) as f64 * request.zoom <= 1.0 {
+            block *= 2;
+        }
+        let (w, h) = (self.full_w.div_ceil(block), self.full_h.div_ceil(block));
+        let visible = u64::from(request.visible.width().unsigned_abs()) * u64::from(request.visible.height().unsigned_abs());
+        let pays = (w as u64 * h as u64).saturating_mul(2) <= visible && !request.settings.is_identity();
+        let oversized = (self.full_w as u64).saturating_mul(self.full_h as u64) > MAX_DEVELOP_PIXELS;
+        if block == 1 || block >= self.block as usize || !pays || oversized {
+            return None;
+        }
+        let (source, area, coverage) = detail.input();
+        let (base, screen, settings) = (self.proxy_base(), self.screen.clone(), request.settings.clone());
+        let (running, developed, picture) = (self.running.clone(), self.developed.clone(), self.after.picture.clone());
+        let (display, gray, ctx) = (self.display.clone(), self.gray, self.ctx.clone());
+        let (latest, wanted) = (self.generation.clone(), self.screen_wanted.clone());
+        Some(Box::new(move |stopped| {
+            // Newer settings end this pass even where they need no refinement, which would not stop the worker; so does
+            // a later request of the same settings that does not want it (a zoom into the photo), which would otherwise
+            // keep the refinement waiting for the proxy first.
+            let stop = || stopped() || latest.load(Ordering::Relaxed) != generation || !wanted.load(Ordering::Relaxed);
+            let stop: &dyn Fn() -> bool = &stop;
+            let current = |slot: &Option<Arc<Developed>>| slot.as_ref().is_some_and(|d| d.generation == generation);
+            let slot = || developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The proxy of these settings shows first.
+            loop {
+                let idle = running.load(Ordering::Relaxed) == 0;
+                if current(&slot()) {
+                    break;
+                }
+                if idle || stop() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if stop() {
+                return;
+            }
+            let base = {
+                let mut kept = screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if kept.as_ref().is_none_or(|(b, ..)| *b != block) {
+                    let centre = |n: usize, origin: i32, size: usize| origin + (n * block + block / 2).min(size - 1) as i32;
+                    let selection = match base.selection {
+                        Some(_) => {
+                            let mut samples = Vec::with_capacity(w * h);
+                            for row in 0..h {
+                                if stop() {
+                                    return;
+                                }
+                                let y = centre(row, area.y0, area.height() as usize);
+                                samples.extend((0..w).map(|x| coverage.at(centre(x, area.x0, area.width() as usize), y)));
+                            }
+                            Some(Arc::new(samples))
+                        }
+                        None => None,
+                    };
+                    let Some(proxy) = convert::box_average_until(&source, area, block, stop) else { return };
+                    let proxy = Arc::new(proxy);
+                    let source_key = crate::camera_raw_gpu::source_key();
+                    let gpu = base.gpu.as_ref().map(CameraRawGpu::for_screen);
+                    *kept = Some((block, ProxyBase { proxy, selection, size: (w, h), source_key, retoned: Arc::default(), gpu, ..base }, 0));
+                }
+                match kept.as_ref() {
+                    Some((_, base, shown)) if *shown != generation => base.clone(),
+                    _ => return,
+                }
+            };
+            if stop() {
+                return;
+            }
+            // The GPU's develop runs to its end: a frame no longer wanted is not converted.
+            let Some(mut frame) = ProxyJob { base, params: settings }.run_until(stop).filter(|_| !stop()) else { return };
+            if gray {
+                to_gray(&mut frame.px);
+            }
+            let image = proxy::display_pixels(&frame.px, w, h, &display);
+            let slot = slot();
+            if current(&slot) && !stop() {
+                picture.replace(image, block as u32);
+                if let Some((_, _, shown)) = screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+                    *shown = generation;
+                }
+                ctx.request_repaint();
+            }
+        }))
+    }
 }
 
 impl PcRawSource {
@@ -437,6 +538,8 @@ impl PcRawSource {
             }
             self.generation.load(Ordering::Relaxed)
         };
+        // Counted before the refinement starts, which waits for this job's frame.
+        let running = Running::start(&self.running);
         {
             let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // New settings, whether or not the view needs a refinement: a later zoom does not count as a change.
@@ -445,8 +548,11 @@ impl PcRawSource {
             }
             if self.needs_detail(request) {
                 let visible = detail.to_document(request.visible);
+                detail.first = self.screen_pass(request, generation, &detail);
+                self.screen_wanted.store(detail.first.is_some(), Ordering::Relaxed);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
             } else {
+                self.screen_wanted.store(false, Ordering::Relaxed);
                 detail.unwant();
             }
         }
@@ -469,7 +575,6 @@ impl PcRawSource {
         let proxy_develops = self.proxy_develops.clone();
         #[cfg(test)]
         let before_preview_publish = self.before_preview_publish.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let running = Running::start(&self.running);
         move |cancel: &Cancel| {
             let _running = running;
             let done = |developed: &Developed| {
@@ -538,10 +643,7 @@ impl PcRawSource {
             // The full-resolution develop writes back through the source format. Apply the same
             // conversion to the RGBA proxy before its histogram and display, even for colour edits.
             if gray {
-                for pixel in &mut frame.px {
-                    let level = photocraft_color::convert::rgb_to_gray([pixel[0], pixel[1], pixel[2]]);
-                    pixel[..3].fill(level);
-                }
+                to_gray(&mut frame.px);
             }
             let histogram_start = crate::gpu_canvas::now_ms();
             let after_histogram = RgbHistogram::from_rgba(&frame.px);
@@ -646,6 +748,14 @@ impl RawDevelopSource for PcRawSource {
 
     fn has_selection(&self) -> bool {
         self.selection.is_some()
+    }
+}
+
+/// Gives each pixel the gray a Grayscale source stores.
+fn to_gray(px: &mut [[f32; 4]]) {
+    for pixel in px {
+        let level = photocraft_color::convert::rgb_to_gray([pixel[0], pixel[1], pixel[2]]);
+        pixel[..3].fill(level);
     }
 }
 
