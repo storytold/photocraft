@@ -1388,6 +1388,32 @@ fn content_aware_fill_previews_at_full_resolution() {
     }
 }
 
+/// #27187: Color Decontaminate takes the colour of a strip one pixel wide, which a reduced layer mask would not have.
+#[test]
+fn color_decontaminate_previews_what_a_narrow_revealed_strip_gives() {
+    const CMD: &str = "layer.matting.colorDecontaminate";
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    s.edit("mask", |doc, active| {
+        let strip = photocraft_geom::Rect::new(101, 0, 102, 100);
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.surface_mut().unwrap().fill_rect(strip, &[0.0, 1.0, 0.0, 1.0]);
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 200, 100), &[0.5]);
+        mask.surface.fill_rect(strip, &[1.0]);
+        layer.mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let params = json!({"amount": 100});
+    let k = preview_factor(CMD, &params, 2);
+    let shown = preview_document(&st.doc, st.active_layer, CMD, &params, k).unwrap();
+    let pixel = shown.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(60 / k as i32, 50 / k as i32);
+    assert_eq!((k, pixel), (1, [0.0, 1.0, 0.0, 1.0]));
+}
+
 /// #2063: proxy previews scaled what isn't a length (Tree's canvas fraction, Lens Correction's
 /// perspective), clamped negative lengths to +0.1 (Offset left/up), left Shadows/Highlights'
 /// radii in document pixels and rounded Mosaic's 10 px cells to 3 proxy px (12 px).
@@ -2212,7 +2238,7 @@ fn replace_color_eyedropper_samples_the_image() {
     assert!(crate::dialogs::canvas_input::armed(&app).is_some());
     assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, egui::Modifiers::NONE));
     assert_eq!(fields_of(&app, id).color("color"), Some([0.0, 1.0, 0.0]));
-    // #4457: where it was picked, for Localized Color Clusters.
+    // #4457: where it was picked, kept in `points` (it plays no part in Localized Color Clusters, #26049).
     assert_eq!(field_json(&app, id, "points"), json!([[4.0, 4.0]]));
     // Off-image: the click is consumed, nothing changes and the eyedropper stays armed.
     assert!(color_eyedropper_sample(&mut app, -1.0, 4.0, egui::Modifiers::NONE));
@@ -2323,33 +2349,36 @@ fn replace_color_result_swatch_sets_the_sliders() {
     assert_eq!(fields_of(h.state(), id).number("lightness"), Some(10.0));
 }
 
-/// #4457: Localized Color Clusters and its Range, as in Photoshop's dialog; the sampled point
-/// and both settings reach the command.
+/// #4457, #26049: Localized Color Clusters as in the reference application's dialog, which has no Range control; the
+/// sampled point and the setting reach the command, and the colour changes wherever it matches, far from the point too.
 #[test]
 fn replace_color_localized_color_clusters() {
-    // Left half red, right half red too: localized on the left point, the right half stays.
+    // All red: localized on the left point, the far right changes as the left does.
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 40, "height": 10, "background": "#ff0000"})).unwrap();
     let mut app = PhotocraftApp::new(s, crate::Services::default());
+    let spec = photocraft_engine::commands::find(REPLACE_COLOR).unwrap().params;
+    let rows = params(&mut app, REPLACE_COLOR, spec);
+    assert!(rows.iter().any(|row| row.key == "localized"), "the dialog has Localized Color Clusters");
+    assert!(rows.iter().all(|row| row.key != "range"), "the dialog has no Range control");
     let id = open(&mut app, REPLACE_COLOR).unwrap();
     passes(&mut app, 2);
     assert!(color_eyedropper_sample(&mut app, 2.0, 5.0, egui::Modifiers::NONE));
     set(&mut app, id, "localized", json!(true));
-    set(&mut app, id, "range", json!(10));
     set(&mut app, id, "hue", json!(120));
     let fields = fields_of(&app, id);
     assert_eq!(fields.text(rows::SAMPLE_TOOL), Some("sample"));
     let params = command_params(REPLACE_COLOR, &fields);
     assert!(params.get(rows::SAMPLE_TOOL).is_none(), "the armed eyedropper is dialog state");
     assert_eq!((params["localized"].clone(), params["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
-    // OK applies the localized hue shift only near (2, 5).
+    // OK applies the hue shift near (2, 5) and far from it alike.
     let before = history(&app);
     assert!(ok(&mut app, id));
     assert_eq!(history(&app), before + 1);
     let doc = &app.session.active().unwrap().doc;
     let px = |x: i32| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(x, 5, x + 1, 6));
     assert!(px(2)[1] > 0.5, "near the point: shifted to green {:?}", px(2));
-    assert!(px(38)[0] > 0.9 && px(38)[1] < 0.1, "far away: still red {:?}", px(38));
+    assert!(px(38)[1] > 0.5, "far away: shifted to green too {:?}", px(38));
 }
 
 #[test]
@@ -2490,12 +2519,12 @@ fn preview_source_revisions_follow_only_referenced_documents() {
 }
 
 /// The Indexed Color matte menu and its colour picker reach the command: each fixed choice and a
-/// colour picked under Other… change the edge colour OK applies.
+/// colour picked under Custom… change the edge colour OK applies.
 #[test]
 fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     use egui::accesskit::Role;
 
-    for (choice, matte) in [("Black", [0.0, 0.0, 0.0]), ("50% Gray", [128.0 / 255.0; 3]), ("Netscape Gray", [192.0 / 255.0; 3]), ("Other…", [0.0, 0.0, 1.0])]
+    for (choice, matte) in [("Black", [0.0, 0.0, 0.0]), ("50% Gray", [128.0 / 255.0; 3]), ("Netscape Gray", [192.0 / 255.0; 3]), ("Custom…", [0.0, 0.0, 1.0])]
     {
         let mut session = photocraft_engine::Session::new();
         session.execute("file.new", json!({"width": 2, "height": 1, "depth": 32, "background": "transparent"})).unwrap();
@@ -2515,7 +2544,7 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
         harness.run_steps(2);
         harness.get_by_label(choice).click();
         harness.run_steps(3);
-        if choice == "Other…" {
+        if choice == "Custom…" {
             assert_eq!(top_dialog(harness.state()), id, "the matte colour is a row of the dialog, not a child picker");
             set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
             harness.run_steps(3);
@@ -2532,9 +2561,9 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     }
 }
 
-/// Other… shows the Matte Color row in the same dialog, None hides it again.
+/// Custom… shows the Matte Color row in the same dialog, None hides it again.
 #[test]
-fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
+fn indexed_matte_custom_shows_the_color_row_and_none_hides_it() {
     use egui::accesskit::Role;
 
     let mut session = photocraft_engine::Session::new();
@@ -2546,13 +2575,13 @@ fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
     assert!(try_set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0])).is_err(), "no colour row while the matte is None");
     harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("None")).expect("Matte dropdown").click();
     harness.run_steps(2);
-    harness.get_by_label("Other…").click();
+    harness.get_by_label("Custom…").click();
     harness.run_steps(3);
-    assert_eq!(top_dialog(harness.state()), id, "Other… opens no child dialog");
+    assert_eq!(top_dialog(harness.state()), id, "Custom… opens no child dialog");
     assert_eq!(fields_of(harness.state(), id).text("matte"), Some("custom"));
     set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
 
-    harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("Other…")).expect("Matte dropdown").click();
+    harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("Custom…")).expect("Matte dropdown").click();
     harness.run_steps(2);
     harness.get_by_label("None").click();
     harness.run_steps(3);

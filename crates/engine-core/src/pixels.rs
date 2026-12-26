@@ -321,6 +321,9 @@ fn adjusted_with_transfer(
     let depth = match (fmt.sample, adj) {
         (photocraft_color::SampleType::F32, _) => Some(fmt.sample),
         (photocraft_color::SampleType::U16, Adjustment::Posterize { .. } | Adjustment::Threshold { .. }) => Some(fmt.sample),
+        // 8-bit Gradient Map dither scales with the gradient's slope only at a known 8-bit depth,
+        // as the adjustment layer that previews it does (#14700).
+        (photocraft_color::SampleType::U8, Adjustment::GradientMap { .. }) => Some(fmt.sample),
         _ => None,
     };
     adjust::apply_in(adj, &mut buf, transfer, depth, mode);

@@ -15,6 +15,7 @@ use crate::state::Tool;
 
 fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    crate::canvas::testing::not_a_mac(app.ctx());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.ui.tool = tool;
     app.ui.panels.context_task_bar = true;
