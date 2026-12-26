@@ -102,6 +102,11 @@ fn the_channels_and_the_mask_of_an_empty_layer_run() {
     }
 }
 
+/// What the check says about the active layer. The command itself may not be there in 32-bit documents.
+fn message(s: &Session) -> Option<&'static str> {
+    crate::filters::empty_layer_message(s, ID, &json!({}))
+}
+
 #[test]
 fn a_negative_zero_alpha_is_clear_in_32_bit() {
     let mut s = crate::session();
@@ -120,15 +125,15 @@ fn a_negative_zero_alpha_is_clear_in_32_bit() {
         clear.fill_rect(Rect::new(4, 4, 20, 20), &[1.0, 0.0, 0.0, -0.0]);
         clear
     });
-    refused(&mut s, ID, json!({}));
+    assert_eq!(message(&s), Some(DUST_AND_SCRATCHES_EMPTY));
     replace(&mut s, |old| Surface::with_default(old.format(), &[1.0, 0.0, 0.0, -0.0]));
-    refused(&mut s, ID, json!({}));
+    assert_eq!(message(&s), Some(DUST_AND_SCRATCHES_EMPTY));
     replace(&mut s, |old| {
         let mut clear = Surface::with_default(old.format(), &[1.0, 0.0, 0.0, -0.0]);
         clear.fill_rect(Rect::new(4, 4, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
         clear
     });
-    s.execute(ID, json!({})).expect("a layer with a visible square");
+    assert_eq!(message(&s), None, "a layer with a visible square");
 }
 
 #[test]
@@ -148,7 +153,7 @@ fn far_apart_negative_zero_pixels_are_judged_from_the_stored_tiles() {
         .unwrap();
     };
     put(&mut s, -0.0);
-    refused(&mut s, ID, json!({}));
+    assert_eq!(message(&s), Some(DUST_AND_SCRATCHES_EMPTY));
     put(&mut s, f32::NAN);
-    assert!(crate::filters::empty_layer_message(&s, ID, &json!({})).is_none(), "a NaN alpha counts as content");
+    assert_eq!(message(&s), None, "a NaN alpha counts as content");
 }
