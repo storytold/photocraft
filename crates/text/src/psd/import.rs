@@ -310,7 +310,7 @@ pub(super) const TXT2_TSUME: &str = "36";
 /// and the Stylistic Sets mask). A feature the style already sets keeps its value. A flag that is
 /// off changes nothing, except Contextual Alternates: shapers apply `calt` by default, Photoshop
 /// only when it is on (its default is off), so off is written as `calt` 0.
-/// Tsume is taken from here too, for a file whose EngineData lacks it.
+/// Tsume counts as it stands here, like the kerning mode, whatever EngineData says.
 fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
     let mut set = |tag: String, value: u16| {
         if !style.features.iter().any(|f| f.tag == tag) {

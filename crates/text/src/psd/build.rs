@@ -449,7 +449,8 @@ fn td_font_name(fonts: &[E], index: i64) -> Option<&str> {
 }
 
 /// Whether one legacy `Features` dictionary agrees with `s`: [`txt2_style_agrees`] for the named
-/// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit, but a missing tsume is none.
+/// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit. Only a missing `Tsume` counts, as 0:
+/// files lack the key, and tsume set in one has to reach it.
 fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));

@@ -35,6 +35,8 @@ pub(super) struct Tightened {
     pub(super) cut: f32,
     /// The part of the cut before the ink: how far the glyphs move back.
     pub(super) before: f32,
+    /// Shaped together with the character before it: the rest of a ligature, and right-to-left text, which can join.
+    joins: bool,
 }
 
 /// The face of a shaping run, read for its glyphs' side bearings.
@@ -111,24 +113,27 @@ impl Para<'_> {
     }
 
     /// Measures the characters tsume tightens on `layout`, the paragraph's first shaping broken without a width limit
-    /// (so every character is on a line), for [`Self::tightened_at`].
-    pub(super) fn measure_tsume(&self, layout: &Layout<RunBrush>) {
-        let mut tightened = Vec::new();
+    /// (so every character is on a line), for [`Self::tightened_at`]. Returns the letter spacing (px) each word is to be
+    /// shaped again with, by its range, and that of the spaces.
+    pub(super) fn measure_tsume(&self, layout: &Layout<RunBrush>) -> Vec<(Range<usize>, f32)> {
+        let (mut tightened, mut spacing) = (Vec::new(), Vec::new());
         for line in layout.lines() {
             let mut last = None;
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(gr) = item else { continue };
                 // A shaping run can be several glyph runs.
                 if last.replace(gr.run().index()) != Some(gr.run().index()) {
-                    self.measure_run(gr.run(), &mut tightened);
+                    self.measure_run(gr.run(), &mut tightened, &mut spacing);
                 }
             }
         }
         tightened.sort_unstable_by_key(|t: &Tightened| t.range.start);
+        self.word_spacing(&tightened, &mut spacing);
         self.tightened.replace(tightened);
+        spacing
     }
 
-    fn measure_run(&self, run: &Run<'_, RunBrush>, out: &mut Vec<Tightened>) {
+    fn measure_run(&self, run: &Run<'_, RunBrush>, out: &mut Vec<Tightened>, spaces: &mut Vec<(Range<usize>, f32)>) {
         let env = self.env;
         let clusters: Vec<Cluster<'_, RunBrush>> = run.visual_clusters().collect();
         let style = |c: &Cluster<'_, RunBrush>| env.styles.get(c.first_style().brush.0 as usize).filter(|s| share(s.tsume) > 0.0);
@@ -139,42 +144,73 @@ impl Para<'_> {
         // A ligature's parts follow the one that holds its glyph, in both directions, and share its cut.
         for parts in clusters.chunk_by(|_, next| next.is_ligature_continuation()) {
             let Some(first) = parts.first() else { continue };
-            let Some(st) = style(first) else { continue };
+            let text = self.text_of(first.text_range());
             // The list marker is not the text's and keeps its blank, as does a hyphen drawn at a line's end.
-            if parts.iter().any(|c| c.text_range().start < self.lead() || c.is_space_or_nbsp() || self.is_soft_hyphen(&c.text_range())) {
+            if parts.iter().any(|c| c.text_range().start < self.lead() || self.is_soft_hyphen(&c.text_range())) {
                 continue;
             }
+            if text.chars().all(char::is_whitespace) {
+                // The words beside a space have another spacing and no longer kern with it, so its own keeps that.
+                if first.is_space_or_nbsp() && self.tabs.binary_search(&first.text_range().start).is_err() {
+                    spaces.push((first.text_range(), first.advance() - first.glyphs().map(|g| face.width(g.id)).sum::<f32>()));
+                }
+                continue;
+            }
+            let Some(st) = style(first) else { continue };
             let em = st.size_pt * env.k;
-            let (before, after) = face.of(first, self.text_of(first.text_range()), em);
+            let (before, after) = face.of(first, text, em);
             let made_up = synthetic_bold(run.synthesis().embolden(), st.weight, run.font_attrs().weight.value());
-            let bold = if made_up && !st.faux_bold { FAUX_BOLD_EM } else { faux_bold_spacing_em(st) } * em / 4.0;
+            let bold = if made_up && !st.faux_bold { FAUX_BOLD_EM * run.font_size() } else { faux_bold_spacing_em(st) * em } / 4.0;
             let [before, after] = [before, after].map(|blank| (blank - bold).max(0.0) * share(st.tsume));
             let cut = (before + after) / parts.len() as f32;
             for (i, c) in parts.iter().enumerate() {
                 let range = c.text_range();
                 // Upright roman characters stand in cells of one em, which only the next shaping gives them.
-                let roman = self.roman.binary_search_by_key(&range.start, |r| r.0.start).ok().and_then(|i| self.roman.get(i));
-                let advance = roman.map_or(c.advance(), |(_, track, em, _)| em + track) - cut;
-                out.push(Tightened { range, advance, cut, before: if i == 0 { before } else { 0.0 } });
+                let advance = self.roman_at(range.start).map_or(c.advance(), |(_, track, em, _)| em + track) - cut;
+                out.push(Tightened { range, advance, cut, before: if i == 0 { before } else { 0.0 }, joins: i > 0 || c.is_rtl() });
             }
         }
     }
 
-    /// The letter spacing (px) each word of the measured characters is shaped with, by its range. A CJK character is a
-    /// word of its own, as lines break beside it. The upright roman characters have their own spacing (`Para::roman`).
-    pub(super) fn tsume_spacing(&self) -> Vec<(Range<usize>, f32)> {
-        let env = self.env;
-        let style = |t: &Tightened| env.style_at(self.map_offset(t.range.start));
-        let alone = |t: &Tightened| self.text_of(t.range.clone()).chars().next().is_some_and(|c| crate::cjk::classify(c).is_some());
-        let tightened = self.tightened.borrow();
-        tightened
-            .chunk_by(|a, b| a.range.end == b.range.start && style(a) == style(b) && !alone(a) && !alone(b))
-            .filter_map(|word| {
-                let (first, last) = (word.first()?, word.last()?);
-                let st = env.styles.get(style(first))?;
-                let cut = word.iter().map(|t| t.cut).sum::<f32>() / word.len() as f32;
-                Some((first.range.start..last.range.end, letter_spacing(st, (st.size_pt * env.k).max(0.001), env.vertical) - cut))
-            })
-            .collect()
+    /// The upright roman character at paragraph text offset `at`.
+    fn roman_at(&self, at: usize) -> Option<&(Range<usize>, f32, f32, usize)> {
+        self.roman.binary_search_by_key(&at, |r| r.0.start).ok().and_then(|i| self.roman.get(i))
     }
+
+    /// Adds each word's letter spacing to `out`. Lines are broken on it, so a word ends wherever a line can end: a CJK
+    /// character is a word of its own. Styles that differ in nothing the spacing depends on (a colour) share a word, as
+    /// they share a shaping run. The upright roman characters have their own spacing (`Para::roman`).
+    fn word_spacing(&self, tightened: &[Tightened], out: &mut Vec<(Range<usize>, f32)>) {
+        let env = self.env;
+        let style = |t: &Tightened| env.styles.get(env.style_at(self.map_offset(t.range.start)));
+        let base = |t: &Tightened| style(t).map(|st| (letter_spacing(st, (st.size_pt * env.k).max(0.001), env.vertical), st.tsume));
+        let own = |t: &Tightened| self.roman_at(t.range.start).is_some();
+        let ends = |t: &Tightened| self.text_of(t.range.clone()).chars().next_back().is_some_and(ends_word);
+        let starts = |t: &Tightened| self.text_of(t.range.clone()).chars().next().is_some_and(breaks_inside);
+        let words = tightened
+            .chunk_by(|a, b| a.range.end == b.range.start && !own(a) && !own(b) && base(a) == base(b) && (b.joins || !(ends(a) || starts(a) || starts(b))));
+        let (_, _, width, height) = env.box_rect;
+        let line = if env.vertical { height } else { width };
+        for word in words.filter(|word| !word.first().is_some_and(own)) {
+            // A word too long for a line is broken anywhere. Half a line, as indents and scale can leave it less.
+            let long = env.is_box && word.iter().map(|t| t.advance).sum::<f32>() > line * 0.5;
+            for part in word.chunk_by(|_, b| b.joins || !long) {
+                let (Some(first), Some(last)) = (part.first(), part.last()) else { continue };
+                let Some((base, _)) = base(first) else { continue };
+                let cut = part.iter().map(|t| t.cut).sum::<f32>() / part.len() as f32;
+                out.push((first.range.start..last.range.end, base - cut));
+            }
+        }
+    }
+}
+
+/// Whether a line can end after `c` inside a word.
+fn ends_word(c: char) -> bool {
+    matches!(c, '-' | '/' | '\u{2010}' | '\u{2012}'..='\u{2014}')
+}
+
+/// Whether text of `c`'s script can be broken between any two characters, having no spaces between words: CJK, and Thai,
+/// Lao, Myanmar and Khmer.
+fn breaks_inside(c: char) -> bool {
+    crate::cjk::classify(c).is_some() || matches!(c, '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}')
 }

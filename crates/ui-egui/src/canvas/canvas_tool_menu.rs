@@ -3013,7 +3013,7 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         "size": style.size_pt,
         "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
         "tracking": style.tracking,
-        "tsume": style.tsume * 100.0,
+        "tsume": f64::from(style.tsume) * 100.0,
         "baselineShift": style.baseline_shift_pt,
         "horizontalScale": style.horizontal_scale * 100.0,
         "verticalScale": style.vertical_scale * 100.0,

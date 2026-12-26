@@ -66,6 +66,31 @@ fn a_trace_of_tsume_leaves_the_shaping_alone() {
     }
 }
 
+/// A ligature stays one, and the letters after it stand at their carets.
+#[test]
+fn a_ligature_stays_joined_with_tsume() {
+    let mut e = TextEngine::new();
+    e.fonts.register_font_data_as(crate::hyphen_tests::ligature_font('f', 'f'), "Ligature Test");
+    let mut l = layer("off H", 1.0);
+    l.runs[0].style.font_family = "Ligature Test".into();
+    let full = e.layout(&l, 72.0);
+    assert_eq!(full.glyphs.len(), 4, "the font joins the two letters");
+    let mut l = layer("ffH", 1.0);
+    l.runs[0].style.font_family = "Ligature Test".into();
+    let full = e.layout(&l, 72.0);
+    assert!((ink(&full, 1).0 - full.clusters[2].x).abs() < 0.05, "{} is at {}", ink(&full, 1).0, full.clusters[2].x);
+    assert!((ink(&full, 0).1 - ink(&full, 1).0).abs() < 0.05, "the ink touches");
+}
+
+/// A line that ends inside a long word stays inside the box, whatever the blank of its letters.
+#[test]
+fn a_long_word_of_uneven_letters_stays_inside_the_box() {
+    let mut e = TextEngine::new();
+    let shape = TextShape::Box { x: 0.0, y: 0.0, width: 400.0, height: 2000.0 };
+    let l = e.layout(&TextLayer { shape, ..layer("vvvvvvvvvvHHHHHHHHHH", 1.0) }, 72.0);
+    assert!(l.lines.len() > 1 && l.lines.iter().all(|l| l.x1 - l.x0 <= 400.5), "{:?}", l.lines);
+}
+
 /// In a column the blank goes along it; across it the characters stay where they are.
 #[test]
 fn tsume_tightens_a_column_along_its_length_only() {

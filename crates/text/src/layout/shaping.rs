@@ -633,11 +633,11 @@ impl<'a> Para<'a> {
         self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| super::tsume::share(st.tsume) > 0.0))
     }
 
-    /// Whether a run of the paragraph has letter spacing: tracking, or faux bold's widening. The
+    /// Whether a run of the paragraph has letter spacing: tracking, faux bold's widening or tsume. The
     /// shaper starts a new run where letter spacing changes, so such a word is shaped in pieces
     /// around its soft hyphens.
     pub(super) fn is_letter_spaced(&self) -> bool {
-        self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0))
+        self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0)) || self.has_tsume()
     }
 
     pub(super) fn first_style(&self) -> &'a CharStyle {
@@ -868,8 +868,7 @@ impl<'a> Para<'a> {
         if tsume {
             // Without a width every character is on a line, also one an area shape has no room for.
             layout.break_all_lines(None);
-            self.measure_tsume(&layout);
-            spacing.tsume = self.tsume_spacing();
+            spacing.tsume = self.measure_tsume(&layout);
         } else if !self.roman.is_empty() {
             let _ = self.break_lines(&mut layout, flow);
             self.restore_tight_state(&start);
@@ -962,7 +961,7 @@ impl<'a> Para<'a> {
 struct Spacing {
     /// Of each of the paragraph's upright roman characters (`Para::roman`).
     roman: Vec<f32>,
-    /// Of the words tsume tightens.
+    /// Of the words tsume tightens and the spaces between them.
     tsume: Vec<(Range<usize>, f32)>,
 }
 

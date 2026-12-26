@@ -27,7 +27,8 @@ fn the_tsume_row_follows_the_language_options_and_sets_the_text() {
         app,
     );
     for (set, shown) in [("defaultFeatures", false), ("middleEasternFeatures", false), ("eastAsianFeatures", true)] {
-        h.state_mut().run(&format!("type.languageOptions.{set}"), json!({})).unwrap();
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, &format!("type.languageOptions.{set}"), json!({})).unwrap();
         h.run_steps(4);
         assert_eq!(h.query_by_label("Tsume").is_some(), shown, "{set}");
         assert!(h.query_by_label("Insert Aki Left").is_none(), "{set}");

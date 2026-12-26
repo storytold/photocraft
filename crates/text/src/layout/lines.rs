@@ -56,6 +56,9 @@ struct SlotTsume {
     cut: f32,
     /// How far its glyphs move back.
     before: f32,
+    /// The letter spacing the shaper gave the other parts of its ligature, which the glyph's advance lacks (px, without
+    /// horizontal scale).
+    unseen: f32,
 }
 
 /// Where a line sits in its paragraph and on the page.
@@ -183,6 +186,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
         line_runs.push(run.index());
         let scales = cluster_scales(run, env.styles);
         let hidden = (!env.wraps).then(|| hidden_clusters(run, para));
+        let mut owner = 0;
         for (c, &hs) in run.visual_clusters().zip(&scales) {
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
@@ -215,9 +219,17 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                     cut: t.cut * hs,
                     // With whole-pixel spacing the glyphs stay on whole pixels too.
                     before: env.whole_pixel.map_or(t.before * hs, |px| round_to(t.before * hs, px)),
+                    unseen: if c.is_ligature_start() { c.advance() - c.glyphs().map(|g| g.advance).sum::<f32>() } else { 0.0 },
                 }),
                 tab: para.tabs.binary_search(&c.text_range().start).is_ok(),
             });
+            if c.is_ligature_continuation() && para.tightened_at(c.text_range().start).is_some() {
+                if let Some(owner) = slots.get_mut(owner) {
+                    owner.tsume.unseen += c.advance();
+                }
+            } else {
+                owner = slots.len().saturating_sub(1);
+            }
         }
     }
     slots
@@ -1172,7 +1184,11 @@ impl Para<'_> {
             let source_range = cursor.as_deref().and_then(|c| c.glyph_range.get(c.emitted)).cloned().unwrap_or_default();
             // Read before `before_glyph` moves the cursor; recorded only if the glyph is drawn.
             let mut slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
-            let tsume = slot.and_then(|slot| lc.slots.get(slot)).map_or(SlotTsume::default(), |s| s.tsume);
+            let mut tsume = slot.and_then(|slot| lc.slots.get(slot)).map_or(SlotTsume::default(), |s| s.tsume);
+            // The shaper puts a character's letter spacing on its last glyph.
+            if slot.is_some() && cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted + 1)).copied() == slot {
+                tsume = SlotTsume { before: tsume.before, ..Default::default() };
+            }
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
             }
@@ -1231,8 +1247,8 @@ impl Para<'_> {
                     centre: (rm.ascent - rm.descent) * 0.5,
                 });
             }
-            state.extra += g.advance * (hs - 1.0);
-            pen += g.advance;
+            state.extra += (g.advance + tsume.unseen) * (hs - 1.0);
+            pen += g.advance + tsume.unseen;
         }
         if let Some(c) = cursor {
             c.after_run(lc.slots, lc.kern_px, &mut state.extra);
