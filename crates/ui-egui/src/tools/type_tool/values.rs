@@ -18,7 +18,7 @@ use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
-use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
+use super::defaults::{apply, apply_to_paragraphs, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
 use super::panel::{opentype_command, toggle_opentype};
@@ -609,6 +609,8 @@ pub(crate) fn face_axes(app: &PhotocraftApp) -> Option<TargetFace> {
 enum Step {
     /// `type.setStyle` properties, or the tool defaults without a target.
     Style(serde_json::Value),
+    /// Paragraph properties of `type.setStyle`; a bare caret formats its own paragraph only (#31457).
+    Paragraph(serde_json::Value),
     /// A kerning value (`"metrics"`, `"optical"` or a number).
     Kerning(serde_json::Value),
     /// An OpenType feature switched on or off.
@@ -703,8 +705,8 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
     Some(Step::Style(props))
 }
 
-fn paragraph_step(change: &ParagraphChange) -> Option<Step> {
-    let props = match change {
+fn paragraph_props(change: &ParagraphChange) -> Option<serde_json::Value> {
+    Some(match change {
         ParagraphChange::Align(a) => json!({"align": match a {
             TextAlign::Left => "left",
             TextAlign::Center => "center",
@@ -728,14 +730,13 @@ fn paragraph_step(change: &ParagraphChange) -> Option<Step> {
         ParagraphChange::SpaceAfter(v) => json!({"spaceAfter": v}),
         ParagraphChange::Hyphenate(on) => json!({"hyphenate": on}),
         _ => return None,
-    };
-    Some(Step::Style(props))
+    })
 }
 
 fn bar_step(change: &TypeBarChange) -> Option<Step> {
     match change {
         TypeBarChange::Character(c) => character_step(c),
-        TypeBarChange::Paragraph(p) => paragraph_step(p),
+        TypeBarChange::Paragraph(p) => paragraph_props(p).map(Step::Style),
         TypeBarChange::AntiAlias(aa) => aa_id(*aa).map(|id| Step::Command(format!("type.antiAlias.{id}"))),
         TypeBarChange::Orientation(o) => {
             let name = match o {
@@ -806,6 +807,10 @@ fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
                 }
                 apply(app, props, key);
             }
+            Step::Paragraph(props) => {
+                remember_defaults(app, &props);
+                apply_to_paragraphs(app, props, key);
+            }
             Step::Kerning(v) => apply_kerning(app, v, key),
             Step::OpenType { tag, on } => {
                 if let Some(id) = opentype_command(tag) {
@@ -839,7 +844,7 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
 pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEvent<ParagraphChange>]) {
     begin_gestures(app, events);
     let mut pending = Vec::new();
-    collect(&mut pending, events, paragraph_step);
+    collect(&mut pending, events, |change| paragraph_props(change).map(Step::Paragraph));
     run(app, pending);
     finish_gestures(app, events);
 }
