@@ -962,7 +962,7 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
 }
 
 /// Delete Hidden Layers is off while Lock All, its own or a group's, protects a layer whose eye is off (#30491).
-fn can_delete_hidden_layers(s: &Session) -> std::result::Result<(), String> {
+pub fn can_delete_hidden_layers(s: &Session) -> std::result::Result<(), String> {
     let doc = &s.active().ok_or("no document open")?.doc;
     let locked = doc.walk().into_iter().find(|(path, _, l)| {
         // Layers of an artboard were not part of the measured refusal.
