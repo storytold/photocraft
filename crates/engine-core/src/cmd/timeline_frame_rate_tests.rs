@@ -38,6 +38,42 @@ fn a_new_frame_rate_keeps_the_length_in_seconds() {
 }
 
 #[test]
+fn a_locked_bottom_video_layer_keeps_the_frame_count() {
+    let mut s = five_seconds();
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    // Moved to the bottom with transparency and position locked, the layer has the Background's
+    // traits, so the track list leaves it out; its frames must still stay in reach.
+    let st = s.active_mut().unwrap();
+    let mut doc = (*st.doc).clone();
+    let at = doc.layers.iter().position(|l| l.video.is_some()).unwrap();
+    let mut video = doc.layers.remove(at);
+    video.locks.transparency = true;
+    video.locks.position = true;
+    doc.layers.insert(0, video);
+    *st.doc_mut() = std::sync::Arc::new(doc);
+    assert!(s.active().unwrap().doc.background().is_some_and(|b| b.video.is_some()), "the video layer is taken for the Background");
+    s.execute("timeline.setProps", json!({"fps": 24.0})).unwrap();
+    assert_eq!(props(&mut s), (24.0, 150, 0, 150), "the frame count stays");
+}
+
+#[test]
+fn the_current_frame_rate_alone_changes_nothing() {
+    let mut s = five_seconds();
+    s.execute("timeline.setProps", json!({"workEnd": 60})).unwrap();
+    let st = s.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    // A loaded work area past the end would be clamped by any mutation.
+    let mut doc = (*st.doc).clone();
+    doc.timeline.as_mut().unwrap().work_end = 400;
+    *st.doc_mut() = std::sync::Arc::new(doc);
+    let before = s.active().unwrap();
+    let (revision, timeline, dirty) = (before.revision, before.doc.timeline.clone(), before.is_dirty());
+    assert!(added(&mut s, json!({"fps": 30.0})).is_empty());
+    let after = s.active().unwrap();
+    assert_eq!((after.revision, after.doc.timeline.clone(), after.is_dirty()), (revision, timeline, dirty));
+}
+
+#[test]
 fn only_a_new_frame_rate_reframes_the_timeline() {
     let mut s = five_seconds();
     assert!(added(&mut s, json!({"fps": 30.0})).is_empty(), "the rate it already has changes nothing");

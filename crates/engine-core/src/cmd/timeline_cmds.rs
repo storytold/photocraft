@@ -107,7 +107,18 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let duration = duration_param("timeline.setProps", p)?;
     // A video layer holds one frame per timeline frame and is not retimed: fewer timeline frames
     // would put its last ones out of reach, so the frame count stays.
-    let has_video = s.active().is_some_and(|d| photocraft_doc::layer_tracks(&d.doc).iter().any(|t| d.doc.layer(t.layer).is_some_and(|l| l.video.is_some())));
+    // Read from the layer stack, not the track list, which leaves out a locked bottom layer.
+    let has_video = s.active().is_some_and(|d| any_video(&d.doc.layers));
+    // The rate the timeline already has, alone in the call, changes nothing: no revision, no clamp.
+    let current_fps = s.active().and_then(|d| d.doc.timeline.as_ref()).map(|t| t.fps);
+    let same_rate_only = fps.is_some()
+        && fps == current_fps
+        && duration.is_none()
+        && p.get("workStart").and_then(Value::as_u64).is_none()
+        && p.get("workEnd").and_then(Value::as_u64).is_none();
+    if same_rate_only {
+        return info(s);
+    }
     let apply = |t: &mut Timeline| {
         if let Some(fps) = fps {
             // A new rate keeps the length in seconds, so the frame count follows it (#32231); a
@@ -157,6 +168,11 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     info(s)
+}
+
+/// Whether any layer, in a group or not, is a video layer.
+fn any_video(layers: &[photocraft_doc::Layer]) -> bool {
+    layers.iter().any(|l| l.video.is_some() || l.children().is_some_and(any_video))
 }
 
 fn info(s: &mut Session) -> Result<Value> {
