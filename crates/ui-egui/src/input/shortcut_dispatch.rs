@@ -1434,6 +1434,12 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             return;
         }
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {
+            if command == "path.deleteSegment"
+                && let Some(target) = app.ui.direct_selection.target
+                && crate::direct_select::edits::refused(app, target)
+            {
+                return;
+            }
             if let Err(e) = app.run(command, params) {
                 app.ui.status = e;
                 app.ui.status_error = true;

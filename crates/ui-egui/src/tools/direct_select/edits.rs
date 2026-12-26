@@ -143,7 +143,7 @@ pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
 pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2]], segments: bool) {
     let mut order = anchors.to_vec();
     order.sort_unstable_by(|a, b| b.cmp(a));
-    if order.is_empty() {
+    if order.is_empty() || refused(app, path) {
         return;
     }
     if path == PathRef::Pen {
@@ -448,6 +448,14 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         edit_draft(app, dragged_move, |path| change.apply(path));
         return;
     }
+    // A drag that ended where it began changes nothing, so there is nothing to refuse.
+    let still = matches!(
+        change,
+        PathEdit::MoveAnchors { by, .. } | PathEdit::DuplicateSubpath { by, .. } | PathEdit::BendSegment { by, .. } if !moved(by.x, by.y)
+    );
+    if !still && refused(app, r) {
+        return;
+    }
     // The Convert Point tool names its steps as the reference does; the Pen's ⌥ and Direct
     // Selection (Convert Point with ⌘ too) keep the commands' own names. The same flag gates
     // the ⇧ handle lock: only the tool's own gestures take it, the ⌥/⌘-modifier versions of
@@ -584,6 +592,9 @@ fn add_and_move(app: &mut PhotocraftApp, r: PathRef, prefix: &str, segment: Knot
 
 /// The Insert key: an anchor in the middle of the segment leaving `knot`.
 fn insert(app: &mut PhotocraftApp, r: PathRef, knot: KnotRef, t: f64) {
+    if refused(app, r) {
+        return;
+    }
     if r == PathRef::Pen {
         edit_draft(app, false, |path| path.subpaths.get_mut(knot.subpath).and_then(|sub| sub.insert_at(knot.knot, t)).is_some());
         return;
@@ -617,6 +628,16 @@ fn with_target(app: &PhotocraftApp, r: PathRef, mut params: Value) -> Value {
         p.extend(t.clone());
     }
     params
+}
+
+/// Direct Selection leaves a shape with only its own position lock set as it is (#33485): true, with the reason in the
+/// status bar, when an edit of `r` must not run. Its anchors can still be selected.
+pub(crate) fn refused(app: &mut PhotocraftApp, r: PathRef) -> bool {
+    let refused = app.ui.tool == Tool::DirectSelection && super::ignores(app, &r);
+    if refused {
+        fail(app, tl!("Could not use the Direct Selection tool because the layer is locked.").into());
+    }
+    refused
 }
 
 fn fail(app: &mut PhotocraftApp, error: String) {
