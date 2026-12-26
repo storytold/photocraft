@@ -203,6 +203,11 @@ fn last_used(slots: &[ToolSlot<Tool>], extras: &ToolSlot<Tool>, group_tools: &[T
     last
 }
 
+/// The remembered tools the slots' buttons show ([`last_used`]), for the toolbar's version.
+pub(crate) fn remembered(app: &PhotocraftApp) -> LastUsed<Tool> {
+    last_used(&app.toolbar_slots.get(&app.session.prefs), &app.toolbar_slots.extras(&app.session.prefs), &app.ui.group_tools)
+}
+
 /// The cells of the toolbar's grid: its visible slots and the Edit Toolbar button, the last of them
 /// only while the toolbar's Show flags ask for it (#14622). The dock column's width in steps goes
 /// up to this many content columns.
@@ -820,7 +825,8 @@ fn draw_grey_level((gray, gamma): &(std::sync::Arc<craft::cms::Profile>, f64), l
 }
 
 /// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop), except
-/// with the Eyedropper in hand, where the chip's colour is sampled instead (#11012).
+/// with the Eyedropper in hand, where the chip's colour is sampled instead (#11012). A press let go away from its chip
+/// opens that chip's Color Picker too, and does nothing with the Eyedropper (#27766).
 ///
 /// With more than one tool column the pair is larger, as in the reference application (#27035): as wide as a whole
 /// one-column rail, padding included, which is about one and a half times the pair a one-column rail holds.
@@ -846,6 +852,12 @@ pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: u
             chip_action(app, "foreground");
         }
         None => {}
+    }
+    // As in the reference application (#27766). With the Eyedropper in hand this release was not measured.
+    if let Some(well) = out.released_away
+        && app.ui.tool != Tool::Eyedropper
+    {
+        chip_action(app, if well == Well::Secondary { "background" } else { "foreground" });
     }
     if out.swap {
         chip_command(app, "tools.swapColors");
@@ -880,6 +892,10 @@ mod toolbar_mask_swatch_grey_level_tests;
 mod toolbar_swatch_grey_channel_tests;
 
 #[cfg(test)]
+#[path = "../toolbar_swatch_drag_off_tests.rs"]
+mod toolbar_swatch_drag_off_tests;
+
+#[cfg(test)]
 #[path = "../toolbar_32_bit_swatch_tests.rs"]
 mod toolbar_32_bit_swatch_tests;
 
@@ -887,7 +903,8 @@ mod toolbar_32_bit_swatch_tests;
 #[path = "../screen_mode_button_shift_click_tests.rs"]
 mod screen_mode_button_shift_click_tests;
 
-/// A colour chip was clicked. Every tool but the Eyedropper edits the colour in the Color
+/// A colour chip was clicked, or pressed and let go elsewhere without the Eyedropper in hand.
+/// Every tool but the Eyedropper edits the colour in the Color
 /// Picker, as Photoshop's chips do. With the Eyedropper in hand a chip is sampled like a pixel
 /// of the canvas (#11012): a chip click always lands on the foreground, so the background
 /// chip's colour moves into it and the replaced foreground falls to the background — Photoshop's
