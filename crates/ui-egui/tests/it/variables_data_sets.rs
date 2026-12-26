@@ -101,10 +101,11 @@ fn pixel_replacement_harness() -> (tempfile::TempDir, H, String) {
     // The alert assertions use English text; don't follow the system locale.
     app.session.prefs.edit(|p| p.interface.language = "en".into());
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
-    let layer = app.session.active().unwrap().active_layer.unwrap();
+    // The Background layer takes no variable (#26715).
+    let layer = app.run("layer.new.layerFromBackground", json!({})).unwrap()["layer"].clone();
     let mut h = harness(app);
     let id = open(&mut h, "image.variables.dataSets");
-    set(&mut h, &id, "defs", json!([{"name": "photo", "layer": layer.0, "type": "pixelReplacement", "method": "conform"}]));
+    set(&mut h, &id, "defs", json!([{"name": "photo", "layer": layer, "type": "pixelReplacement", "method": "conform"}]));
     set(&mut h, &id, "dataSets", json!([blue_row(&dir, "Blue")]));
     (dir, h, id)
 }

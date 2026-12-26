@@ -9,8 +9,8 @@ fn new_doc(s: &mut Session) {
 }
 
 fn define_variable(s: &mut Session) {
-    let layer = s.active().unwrap().doc.layers[0].id;
-    s.execute("image.variables.define", json!({"defs": [{"name": "show", "layer": layer.0, "type": "visibility"}]})).unwrap();
+    let layer = s.execute("layer.new.layerFromBackground", json!({})).unwrap()["layer"].clone();
+    s.execute("image.variables.define", json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}]})).unwrap();
 }
 
 fn refusal(s: &mut Session) -> String {
