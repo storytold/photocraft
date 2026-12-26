@@ -197,8 +197,9 @@ pub(super) fn type_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
 
 /// Once per frame: the Type tool's stored anti-aliasing method becomes the active text layer's when that layer
 /// becomes active, with any tool, or its method changes (#28616). Leaving the layer keeps the method, and a pick, a
-/// tool preset or a reset stays until the next such change. Measured with one selected horizontal point text layer;
-/// others leave the stored method alone, and so does the working text of an Indexed or Bitmap document.
+/// tool preset or a reset stays until the next such change; activating the same layer again is one. Measured with one
+/// selected horizontal point text layer; others leave the stored method alone, and so does working text whose commit
+/// leaves no layer (Indexed, Bitmap and Multichannel documents).
 pub(crate) fn follow_anti_alias(app: &mut PhotocraftApp) {
     let active = active_anti_alias(app);
     if active == app.ui.type_aa_followed {
@@ -227,8 +228,8 @@ fn active_anti_alias(app: &PhotocraftApp) -> Option<(u64, u64, &'static str)> {
     }
     let t = text_layer(&st.doc, id)?;
     let measured = matches!(t.shape, photocraft_doc::text::TextShape::Point) && t.orientation == photocraft_doc::text::Orientation::Horizontal;
-    (measured && !photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t))
-        .then(|| (st.source(), id.0, photocraft_engine::type_extra_cmds::aa_name(t.antialias)))
+    let leaves_no_layer = photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t) || photocraft_engine::type_cmds::commits_as_ink_fill(st, id);
+    (measured && !leaves_no_layer).then(|| (st.source(), id.0, photocraft_engine::type_extra_cmds::aa_name(t.antialias)))
 }
 
 /// Style numbers become f32 in the engine. JSON itself permits finite f64 values too large

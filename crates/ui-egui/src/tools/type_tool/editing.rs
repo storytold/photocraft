@@ -902,7 +902,9 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
     let layer = LayerId(ed.layer);
     if edit_home(app, ed).is_none_or(|h| Some(h) != app.session.active_index()) {
-        return commit(app);
+        commit(app);
+        app.ui.type_aa_followed = None;
+        return;
     }
     let Some(st) = app.session.active() else { return };
     if st.active_layer == Some(layer) || mask_kept_layer(app, ed) {
@@ -916,6 +918,8 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     if moved {
         let _ = app.session.restore_layer_selection(chosen.0, &chosen.1, chosen.2);
     }
+    // The user chose this layer, also when the edit left none of its own: the tool takes its method (#28616).
+    app.ui.type_aa_followed = None;
 }
 
 /// End an empty Type Mask session before engine command `id` runs (#12089). Its hidden working

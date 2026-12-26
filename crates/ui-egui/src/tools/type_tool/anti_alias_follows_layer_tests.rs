@@ -47,6 +47,7 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
 
     // The tool's own method, Sharp, reaches new text although the engine makes Smooth text (#9938).
     assert_eq!(new_text(&mut app, 80.0), AntiAlias::Sharp);
+    assert_eq!(app.session.journal.last().unwrap().0, "type.create", "a recorded action folds the typed text into this step");
     commit(&mut app);
 
     // Activated with the Move tool, then left for the Background: the method stays, with no history state.
@@ -86,6 +87,14 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
     frame(&mut app);
     assert_eq!(app.session.active().unwrap().active_layer, Some(LayerId(crisp)));
     assert_eq!(app.ui.tool_options.type_aa, "sharp");
+    // Empty new text left for another text layer leaves no layer either, but that layer is the user's choice.
+    new_text(&mut app, 80.0);
+    let id = app.ui.text_edit.as_ref().unwrap().layer;
+    run(&mut app, "type.edit", json!({"layer": id, "text": ""}));
+    run(&mut app, "layer.select", json!({"layer": none}));
+    assert!(app.ui.text_edit.is_none());
+    assert_eq!(app.ui.tool_options.type_aa, "none");
+    run(&mut app, "layer.select", json!({"layer": crisp}));
 
     // Both Windows methods reach new text too; the stored name must not fall back to Smooth.
     for (command, name, method, y) in
