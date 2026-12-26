@@ -29,11 +29,12 @@ fn curve_fit_in_the_gear_alerts_on_a_clamped_and_on_an_unreadable_entry() {
     );
     h.run_steps(4);
     assert!(h.query_by_label("Curve Fit").is_none(), "not in the bar itself");
-    h.get_by_label("Path Options").click();
-    h.run_steps(3);
-    assert!(h.query_by_label("Rubber Band").is_none(), "that one is the Pen's");
 
     for (typed, fit, message) in [("11", 10.0, "Closest value inserted"), ("abc", 10.0, "Restored last valid value")] {
+        // The alert closes the gear's popover, so each entry opens it again.
+        h.get_by_label("Path Options").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Rubber Band").is_none(), "that one is the Pen's");
         let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Curve Fit");
         field.click();
         h.run_steps(2);
