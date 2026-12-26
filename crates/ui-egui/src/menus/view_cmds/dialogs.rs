@@ -4,6 +4,7 @@ use std::sync::Arc;
 use super::dispatch::no_params;
 use super::{PhotocraftApp, Value, json};
 use crate::dialogs::image_processor_ui;
+use crate::file_dialog::PickedFile;
 use craft::host::{Host, PickId, PickRequest};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
@@ -18,6 +19,7 @@ use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::value_drag::SliderScale;
+use photocraft_engine::EngineError;
 use photocraft_engine::actions_cmds::ActionsExt;
 
 #[path = "artboard_export_options.rs"]
@@ -77,6 +79,26 @@ pub(crate) fn is_form(key: &str) -> bool {
 /// The reply of a command that opened a dialog.
 fn opened(id: DialogId) -> Value {
     json!({"dialog": id.value().to_string()})
+}
+
+/// Refuses a chosen `path` that can't be opened as a file. The command would first end an empty Type Mask, wait on
+/// a named pipe and import a folder as an image sequence.
+fn check_footage_file(path: &str) -> Result<(), EngineError> {
+    let opened = photocraft_format::read::open_regular_file(std::path::Path::new(path));
+    opened.map(drop).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+}
+
+/// After a footage command: its warnings and the Timeline panel, when it worked.
+fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>) {
+    if let Some(value) = result {
+        // #11113: footage salvaged from a truncated GIF or WebP must say so.
+        let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(path))]);
+        crate::notices::footage_warnings(app, value, &what);
+        if app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
+            let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
+        }
+    }
+    app.sync_views();
 }
 
 /// Opens the hosted parameter form of command `id`. `fixed` holds values the command needs that no row edits.
@@ -2827,7 +2849,24 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
-        "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage" => {
+        "layer.videoLayers.newVideoLayerFromFile" => {
+            let doc = match app.active_doc_id() {
+                Ok(doc) => doc,
+                Err(e) => return Some(Err(e)),
+            };
+            let cmd = id.to_string();
+            Some(app.pick_file_filtered_with_path(&[], move |app, file| {
+                let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
+                // Before the switch to `doc`, which ends a Pen path being drawn in another tab.
+                check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
+                app.with_document(doc, |app| {
+                    let r = app.run_typed(&cmd, json!({"path": path}));
+                    footage_imported(app, &path, r.as_ref().ok());
+                    r.map_err(|e| app.footage_read_failed(&path, &e))
+                })
+            }))
+        }
+        "layer.videoLayers.replaceFootage" => {
             let doc = match app.active_doc_id() {
                 Ok(doc) => doc,
                 Err(e) => return Some(Err(e)),
@@ -2836,15 +2875,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             Some(app.pick_file_bytes(move |app, path, _bytes| {
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
-                    if let Ok(v) = &r {
-                        // #11113: footage salvaged from a truncated GIF or WebP must say so.
-                        let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
-                        crate::notices::footage_warnings(app, v, &what);
-                    }
-                    if r.is_ok() && app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
-                        let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
-                    }
-                    app.sync_views();
+                    footage_imported(app, &path, r.as_ref().ok());
                     r
                 })
             }))
