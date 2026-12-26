@@ -1495,11 +1495,10 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
     photocraft_engine::color_cmds::validate_settings(&settings).is_ok()
 }
 
-/// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
-/// Preview box under them, as in the reference application (#13815), and so has Replace Color (#26058); every other
-/// dialog stacks its rows over the buttons.
+/// Fade (#13815), Replace Color (#26058), and Color Table put their buttons beside the rows,
+/// with Preview below the buttons. Other dialogs use their existing layout.
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND || command == REPLACE_COLOR {
+    if matches!(command, super::fade_modes::COMMAND | REPLACE_COLOR | "image.mode.colorTable") {
         ParamLayout::Below
     } else if command == color_settings_presets::COMMAND {
         // Color Settings' option groups as groups, captions before their controls (#14227).
