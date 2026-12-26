@@ -21,7 +21,7 @@ fn harness(unit: Unit) -> H {
     app.sync_views();
     app.ui.tool = crate::state::Tool::RectMarquee;
     let o = &mut app.ui.tool_options;
-    (o.marquee_style, o.marquee_width, o.marquee_height, o.marquee_unit) = ("fixedSize".into(), 100.0, 50.0, unit.name().into());
+    (o.rect_marquee.style, o.rect_marquee.width, o.rect_marquee.height, o.rect_marquee.unit) = ("fixedSize".into(), 100.0, 50.0, unit.name().into());
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 360.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -68,9 +68,9 @@ fn inches_typed_in_width_switch_the_fields_to_inches() {
     let mut h = harness(Unit::Pixels);
     type_over(&mut h, 100.0, "3 in");
     let o = &h.state().ui.tool_options;
-    assert_eq!(Unit::parse(&o.marquee_unit), Some(Unit::Inches), "the typed unit becomes the fields' unit");
-    assert_eq!(o.marquee_width, 216.0, "3 in at 72 ppi is 216 px");
-    assert_eq!(o.marquee_height, 50.0);
+    assert_eq!(Unit::parse(&o.rect_marquee.unit), Some(Unit::Inches), "the typed unit becomes the fields' unit");
+    assert_eq!(o.rect_marquee.width, 216.0, "3 in at 72 ppi is 216 px");
+    assert_eq!(o.rect_marquee.height, 50.0);
     assert!(shows(&h, 3.0), "Width shows 3 in");
     assert!(checked_in_menu(&mut h, 3.0, "Inches"), "the units menu has Inches checked");
 }
@@ -80,8 +80,8 @@ fn percent_typed_in_width_switch_the_fields_to_percent_of_the_document() {
     let mut h = harness(Unit::Pixels);
     type_over(&mut h, 100.0, "50%");
     let o = &h.state().ui.tool_options;
-    assert_eq!(Unit::parse(&o.marquee_unit), Some(Unit::Percent));
-    assert_eq!(o.marquee_width, 400.0, "50 % of an 800 px wide document");
+    assert_eq!(Unit::parse(&o.rect_marquee.unit), Some(Unit::Percent));
+    assert_eq!(o.rect_marquee.width, 400.0, "50 % of an 800 px wide document");
     assert!(shows(&h, 50.0), "Width shows 50 %");
     assert!(checked_in_menu(&mut h, 50.0, "Percent"), "the units menu has Percent checked");
 }
@@ -93,6 +93,6 @@ fn a_bare_number_keeps_the_fields_unit() {
     let width = h.query_all_by_role(Role::SpinButton).find_map(|n| n.accesskit_node().numeric_value().filter(|v| (v - 100.0 / 72.0).abs() < 1e-3)).unwrap();
     type_over(&mut h, width, "2");
     let o = &h.state().ui.tool_options;
-    assert_eq!(Unit::parse(&o.marquee_unit), Some(Unit::Inches));
-    assert_eq!(o.marquee_width, 144.0, "2 in at 72 ppi");
+    assert_eq!(Unit::parse(&o.rect_marquee.unit), Some(Unit::Inches));
+    assert_eq!(o.rect_marquee.width, 144.0, "2 in at 72 ppi");
 }
