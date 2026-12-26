@@ -142,11 +142,15 @@ pub(crate) struct GuideKinds {
 impl GuideKinds {
     const ALL: Self = Self { canvas: true, artboard: true };
 
-    /// The kinds a document shows: View › Show › Canvas Guides and Artboard Guides, each under Guides and Extras.
+    /// The kinds a document shows: View › Show › Canvas Guides and Artboard Guides, each under Guides and Extras. A kind
+    /// left out in Show Extras Options shows with Extras off too (#31966).
     pub(crate) fn shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> Self {
         let show = app.document_show(doc);
-        let shown = |kind: bool| show.guides && app.ui.view.shows(kind);
-        Self { canvas: shown(show.canvas_guides), artboard: shown(show.artboard_guides) }
+        let view = &app.ui.view;
+        Self {
+            canvas: show.guides && view.shows_item(show.canvas_guides, |s| s.canvas_guides),
+            artboard: show.guides && view.shows_item(show.artboard_guides, |s| s.artboard_guides),
+        }
     }
 
     /// The kinds that `guides` have on the artboards of `doc`.
@@ -187,7 +191,8 @@ pub(crate) fn reveal_kind_at(app: &mut PhotocraftApp, vertical: bool, position: 
     app.reveal_guide_kinds(GuideKinds { canvas: !on_board, artboard: on_board });
 }
 
-/// Runs `command`, which adds guides, and shows the kinds it added unless every guide is hidden.
+/// Runs `command`, which adds guides, and shows the kinds it added unless every guide is hidden. A kind Extras hides
+/// keeps its Show item: turning it on would show nothing.
 pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
     let before = app.session.active().map(|st| st.doc.guides.clone()).unwrap_or_default();
     let result = app.run_typed(command, params)?;
@@ -196,7 +201,8 @@ pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: 
         // The command adds its guides after those already there.
         added.vertical.drain(..before.vertical.len().min(added.vertical.len()));
         added.horizontal.drain(..before.horizontal.len().min(added.horizontal.len()));
-        let kinds = GuideKinds::among(&st.doc, &added);
+        let (kinds, view) = (GuideKinds::among(&st.doc, &added), &app.ui.view);
+        let kinds = GuideKinds { canvas: view.shows_item(kinds.canvas, |s| s.canvas_guides), artboard: view.shows_item(kinds.artboard, |s| s.artboard_guides) };
         app.reveal_guide_kinds(kinds);
     }
     Ok(result)

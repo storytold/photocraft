@@ -194,6 +194,9 @@ const BOARD_GUIDES: &str = "boardGuides";
 const SHOW_KEYS: [&str; 12] =
     ["layerEdges", "selectionEdges", "targetPath", "pixelGrid", "smartGuides", "brushPreview", "slices", "notes", "mesh", "editPins", "count", "canvasGuides"];
 
+/// Where Show Extras Options' choices are saved, by [`show_slot`] key.
+const IN_EXTRAS: &str = "inExtras";
+
 /// Every [`snap_slot`] key.
 const SNAP_KEYS: [&str; 5] = ["guides", "grid", "layers", "slices", "documentBounds"];
 
@@ -250,13 +253,17 @@ fn remembered(app: &PhotocraftApp) -> Value {
     if let Some(show) = changed_flags(persisted_show, def_show, &SHOW_KEYS, show_slot) {
         m.insert("show".into(), show);
     }
+    let extras_keys: Vec<&str> = SHOW_KEYS.iter().copied().chain(["artboardGuides"]).collect();
+    if let Some(items) = changed_flags(v.in_extras, Show::every(true), &extras_keys, show_slot) {
+        m.insert(IN_EXTRAS.into(), items);
+    }
     if let Some(snap) = changed_flags(v.snap_to, SnapTo::default(), &SNAP_KEYS, snap_slot) {
         m.insert("snapTo".into(), snap);
     }
     if m.is_empty() { Value::Null } else { Value::Object(m) }
 }
 
-/// Remember View › Extras, Show and Snap To in the preferences once the user lets go of the
+/// Remember View › Extras, Show, Show Extras Options and Snap To in the preferences once the user lets go of the
 /// pointer (#3762). Cheap: a small JSON compare per frame. Run every frame, so items set by the
 /// control channel or the Show Extras Options dialog are remembered too.
 pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -315,6 +322,11 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.ui.document_show.defaults.smart_guides = show.smart_guides;
     app.ui.document_show.defaults.canvas_guides = show.canvas_guides;
     app.ui.document_show.defaults.artboard_guides = show.artboard_guides;
+    for (k, v) in saved.get(IN_EXTRAS).and_then(Value::as_object).into_iter().flatten() {
+        if let (Some(slot), Some(on)) = (show_slot(&mut app.ui.view.in_extras, k), v.as_bool()) {
+            *slot = on;
+        }
+    }
     for (k, v) in saved.get("snapTo").and_then(Value::as_object).into_iter().flatten() {
         if let (Some(slot), Some(on)) = (snap_slot(&mut app.ui.view.snap_to, k), v.as_bool()) {
             *slot = on;

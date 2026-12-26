@@ -265,7 +265,7 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
     matches!(app.ui.tool, Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::PathSelection)
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
-        && app.ui.view.shows(app.active_show().target_path)
+        && app.ui.view.shows_item(app.active_show().target_path, |s| s.target_path)
         && matches!(target_path(app), Some((PathRef::Work, _)))
 }
 
@@ -286,7 +286,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && app.ui.direct_selection.editing.is_none()
-        && app.ui.view.shows(app.active_show().target_path)
+        && app.ui.view.shows_item(app.active_show().target_path, |s| s.target_path)
     {
         return match crate::path_components::selected(app) {
             Some((target @ (PathRef::Layer(_) | PathRef::Saved(_)), _, heads)) => {
@@ -306,7 +306,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && ds.editing.is_none()
-        && app.ui.view.shows(app.active_show().target_path);
+        && app.ui.view.shows_item(app.active_show().target_path, |s| s.target_path);
     usable.then_some(())?;
     let holds = crate::direct_select::still_valid(app, ds);
     if holds
@@ -344,7 +344,7 @@ pub(crate) fn delete_key_deletes_anchors(app: &PhotocraftApp) -> Option<(PathRef
         && app.ui.transform.is_none()
         && ds.editing.is_none()
         && !ds.anchors.is_empty()
-        && app.ui.view.shows(app.active_show().target_path)
+        && app.ui.view.shows_item(app.active_show().target_path, |s| s.target_path)
         && crate::direct_select::still_valid(app, ds);
     usable.then_some(())?;
     let target = ds.target?;
