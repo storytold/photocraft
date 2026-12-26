@@ -1362,3 +1362,105 @@ fn defaults_chosen_over_auto_are_not_written_beside_another_photograph() {
     }
     c.finish();
 }
+
+/// Puts another photograph where `raw` is, "replaced" by another file or "rewritten" in place with its length and
+/// modification time as they were. The closure it gives puts the photo that was opened back.
+#[cfg(not(target_arch = "wasm32"))]
+fn put_another_photograph(shoot: &Shoot, raw: &str, how: &str) -> impl FnOnce() + use<> {
+    let (raw, aside, replaced) = (raw.to_string(), shoot.dir.join("the-opened-one.tmp"), how == "replaced");
+    let rewrite = |raw: &str, bytes: &[u8]| {
+        let modified = std::fs::metadata(raw).unwrap().modified().unwrap();
+        std::fs::write(raw, bytes).unwrap();
+        std::fs::File::options().write(true).open(raw).unwrap().set_modified(modified).unwrap();
+    };
+    let opened = std::fs::read(&raw).unwrap();
+    if replaced {
+        std::fs::rename(&raw, &aside).unwrap();
+        std::fs::write(&raw, b"another photograph").unwrap();
+    } else {
+        rewrite(&raw, &vec![7; opened.len()]);
+    }
+    move || {
+        if replaced {
+            std::fs::remove_file(&raw).unwrap();
+            std::fs::rename(&aside, &raw).unwrap();
+        } else {
+            rewrite(&raw, &opened);
+        }
+    }
+}
+
+/// Defaults chosen over Auto where another photograph took the raw's place are refused and stay pending, and the next
+/// Done or Open saves them once the photo that was opened is back. `packet` is the sidecar another program made after
+/// the photo opened, with `stars`. What was saved is read by an app that never saw the photo, with Auto on.
+#[cfg(not(target_arch = "wasm32"))]
+fn defaults_over_auto_are_refused_then_saved(tag: &str, packet: Option<&str>, stars: u8) {
+    let mut c = Clauses::default();
+    for commit in [false, true] {
+        for raw_is in ["the same", "rewritten", "replaced"] {
+            let case = format!("Open: {commit}, the raw is {raw_is}");
+            let prefs = json!({"rawDefaults.applyAutoTone": true, "rawDefaults.writeXmpSidecars": false});
+            let (mut shoot, raw) = auto_shoot(&format!("{tag}-{commit}-{}", raw_is.replace(' ', "-")), prefs.clone());
+            let sidecar = sidecar_path(&raw);
+            shoot.app.services.sidecar_backups = Some(shoot.dir.join("backups"));
+            choose_defaults(&mut shoot);
+            if let Some(packet) = packet {
+                std::fs::write(&sidecar, packet).unwrap();
+            }
+            let save = |shoot: &mut Shoot| if commit { open_now(shoot) } else { shoot.done() };
+            let asked = |shoot: &Shoot| shoot.writes.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let changed = |shoot: &Shoot| shoot.app.ui.notices.iter().any(|n| n.title.contains("the file has changed since it was opened"));
+            if raw_is != "the same" {
+                let put_back = put_another_photograph(&shoot, &raw, raw_is);
+                let reply = save(&mut shoot);
+                c.check(reply.is_err(), "it is refused beside another photograph", format!("{case}: {reply:?}"));
+                c.check(changed(&shoot), "a notice says why", &case);
+                c.check(asked(&shoot).is_empty(), "no new sidecar is asked for", format!("{case}: {:?}", asked(&shoot)));
+                let there = std::fs::read(&sidecar).ok();
+                c.check(there.as_deref() == packet.map(str::as_bytes), "the folder's sidecar, or its absence, is left alone", &case);
+                let pending = shoot.app.raw.is_some() && shown(&shoot.app).is_identity();
+                c.check(pending, "the chosen defaults are still pending", &case);
+                if !pending {
+                    continue;
+                }
+                put_back();
+                shoot.app.ui.notices.clear();
+            }
+            let reply = save(&mut shoot);
+            c.check(reply.is_ok() && !changed(&shoot), "the choice is saved beside its own photo", format!("{case}: {reply:?}"));
+            // A sidecar there is gets the change in place; only a missing one is created.
+            let expected = if packet.is_some() { vec![] } else { vec![sidecar.clone()] };
+            c.check(asked(&shoot) == expected, "one new sidecar at most is asked for", format!("{case}: {:?}", asked(&shoot)));
+            // Any setting the file does not turn off shows.
+            let mut saved = cr!(exposure: 1.0);
+            let report = std::fs::read(&sidecar).ok().and_then(|bytes| xmp::load(&mut saved, &bytes).ok());
+            c.check(report.as_ref().is_some_and(|r| r.applied > 0) && saved.is_identity(), "the sidecar holds the defaults", format!("{case}: {report:?}"));
+            c.check(report.is_some_and(|r| r.marks.rating == stars), "the sidecar keeps its stars", &case);
+
+            let (mut cold, _) = raw_app();
+            cold.run("prefs.set", json!({"values": prefs})).unwrap();
+            let ctx = cold.ctx().clone();
+            open_read(&mut cold, &raw, &shoot.dng);
+            filmstrip::open_held(&mut cold, &ctx, 0).unwrap();
+            c.check(shown(&cold).is_identity(), "a cold reopen shows the defaults, not Auto", &case);
+            let rating = cold.raw.as_ref().and_then(|s| s.raw_open.as_ref()).map(|raw| raw.marks.rating);
+            c.check(rating == Some(stars), "a cold reopen shows the stars", format!("{case}: {rating:?}"));
+        }
+    }
+    c.finish();
+}
+
+/// With no sidecar there, none is made beside another photograph, and none is asked for.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn defaults_chosen_over_auto_make_no_sidecar_beside_another_photograph() {
+    defaults_over_auto_are_refused_then_saved("auto-to-defaults-new", None, 0);
+}
+
+/// Beside a sidecar with four stars, saving the defaults keeps the stars, after a refusal too.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn defaults_chosen_over_auto_keep_the_stars_of_a_sidecar_made_since() {
+    const RATED: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF></x:xmpmeta>"#;
+    defaults_over_auto_are_refused_then_saved("auto-to-defaults-rated", Some(RATED), 4);
+}
