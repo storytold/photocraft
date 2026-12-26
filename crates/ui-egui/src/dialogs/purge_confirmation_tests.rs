@@ -82,6 +82,21 @@ fn dont_show_again_covers_the_three_entries_after_a_restart_until_the_reset() {
 }
 
 #[test]
+fn injected_ok_is_judged_as_the_purge_before_the_question_closes() {
+    let mut app = launch(&Arc::new(MemoryFiles::new()));
+    menu(&mut app, "edit.purge.all");
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "edit.purge.all" { Err(photocraft_engine::EngineError::Other("purge denied".into())) } else { Ok(()) }));
+    app.automation_input = true;
+    let id = alerts::prompt_tagged::<PurgeAsk>(&app).expect("the purge question is open");
+    let ctx = app.ctx().clone();
+    let error = crate::dialogs::confirm(&mut app, &ctx, id).unwrap_err();
+    assert!(error.contains("purge denied"), "{error}");
+    assert!(asking(&app), "the question stays open");
+    assert_eq!(held(&app), (true, 2), "nothing was purged");
+}
+
+#[test]
 fn scripts_and_purges_with_nothing_to_lose_never_ask() {
     for id in ["edit.purge.clipboard", "edit.purge.histories", "edit.purge.all"] {
         for injected in [true, false] {
