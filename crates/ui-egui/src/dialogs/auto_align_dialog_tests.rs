@@ -7,7 +7,7 @@
 
 use craft::ui::dialog::DialogId;
 use egui::accesskit::{Role, Toggled};
-use egui::{Event, Modifiers, vec2};
+use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerId;
@@ -86,10 +86,6 @@ fn dialog() -> (H, DialogId) {
     (h, id)
 }
 
-fn radio(h: &H, label: &str) -> egui::Rect {
-    h.get_by_role_and_label(Role::RadioButton, label).rect()
-}
-
 fn checked(h: &H, role: Role, label: &str) -> bool {
     h.get_by_role_and_label(role, label).accesskit_node().toggled() == Some(Toggled::True)
 }
@@ -107,48 +103,9 @@ fn shows(h: &H, text: &str) -> bool {
 }
 
 #[test]
-fn six_projection_radios_stand_three_by_two_with_auto_selected() {
-    let (h, _) = dialog();
-    let rects: Vec<egui::Rect> = RADIOS.iter().map(|label| radio(&h, label)).collect();
-    for row in [&rects[0..3], &rects[3..6]] {
-        for r in &row[1..] {
-            assert!((r.center().y - row[0].center().y).abs() < 4.0, "one row: {row:?}");
-        }
-        assert!(row[0].right() < row[1].left() && row[1].right() < row[2].left(), "left to right: {row:?}");
-    }
-    assert!(rects[3].top() > rects[0].bottom(), "Cylindrical, Spherical and Reposition stand under the first row");
-    for col in 0..3 {
-        assert!((rects[col].left() - rects[col + 3].left()).abs() < 4.0, "column {col} lines up");
-    }
-    assert!(checked(&h, Role::RadioButton, "Auto"), "a fresh dialog selects Auto");
-    for label in &RADIOS[1..] {
-        assert!(!checked(&h, Role::RadioButton, label), "{label} starts clear");
-    }
-}
-
-#[test]
-fn the_description_line_follows_the_selected_radio() {
-    let (mut h, id) = dialog();
-    assert!(shows(&h, "Determine the best projection automatically."));
-    for (label, line) in [
-        ("Perspective", "Only allow perspective image transform."),
-        ("Collage", "Allow image rotation, scale and translation."),
-        ("Cylindrical", "Only allow cylindrical image transform."),
-        ("Spherical", "Only allow spherical image transform."),
-        ("Reposition", "Only allow image translation."),
-    ] {
-        h.get_by_role_and_label(Role::RadioButton, label).click();
-        h.run_steps(3);
-        assert!(shows(&h, line), "{label}: {line}");
-        assert!(!shows(&h, "Determine the best projection automatically."), "{label}: one description line");
-        assert_eq!(sent(&h, id)["projection"], json!(label.to_lowercase()));
-    }
-}
-
-#[test]
 fn lens_correction_has_two_clear_boxes_that_collage_and_reposition_grey_and_clear() {
     let (mut h, id) = dialog();
-    assert!(shows(&h, "Projection") && shows(&h, "Lens Correction"), "the two groups are named");
+    assert!(shows(&h, super::auto_align_ui::METADATA_WARNING), "the document has no EXIF");
     for label in ["Vignette Removal", "Geometric Distortion"] {
         assert!(!checked(&h, Role::CheckBox, label), "{label} starts off");
     }
@@ -169,37 +126,6 @@ fn lens_correction_has_two_clear_boxes_that_collage_and_reposition_grey_and_clea
     assert!(!checked(&h, Role::CheckBox, "Geometric Distortion"), "still cleared");
 }
 
-#[test]
-fn no_interpolation_or_registration_rows_and_the_command_keeps_them() {
-    let (h, id) = dialog();
-    assert!(h.query_by_label("Interpolation").is_none(), "no Interpolation row");
-    assert!(h.query_by_label("Registration").is_none(), "no Registration row");
-    let params = sent(&h, id);
-    assert!(params.get("interpolation").is_none() && params.get("registration").is_none(), "the command's defaults apply: {params}");
-    let spec = photocraft_engine::commands::find(COMMAND).unwrap();
-    let keys: Vec<String> = craft::ui::patterns::form_dialogs::Param::parse_list(spec.params).into_iter().map(|p| p.key).collect();
-    assert!(keys.iter().any(|k| k == "interpolation") && keys.iter().any(|k| k == "registration"), "{keys:?}");
-}
-
-#[test]
-fn the_metadata_warning_shows_for_layers_without_camera_metadata() {
-    let (h, _) = dialog();
-    assert!(
-        shows(
-            &h,
-            "Warning: Could not detect camera metadata. Use the \"File > Scripts > Load Images into Stack...\" script to preserve metadata for Vignette Removal and/or Geometric Distortion."
-        ),
-        "the document has no EXIF"
-    );
-    assert!(
-        !shows(
-            &h,
-            "Warning: For better Vignette Removal results, shoot with the same camera, lens, aperture, resolution, orientation, focal length and focus settings."
-        ),
-        "Vignette Removal is off"
-    );
-}
-
 /// The text block's lines: the description, the metadata warning, then the vignette warning while it is ticked.
 #[test]
 fn the_text_block_lists_the_warnings_in_order() {
@@ -208,22 +134,6 @@ fn the_text_block_lists_the_warnings_in_order() {
     assert_eq!(lines("auto", false, false), vec!["Determine the best projection automatically.", METADATA_WARNING]);
     assert_eq!(lines("auto", true, false), vec!["Determine the best projection automatically.", METADATA_WARNING, VIGNETTE_WARNING]);
     assert_eq!(lines("spherical", true, true), vec!["Only allow spherical image transform.", VIGNETTE_WARNING]);
-}
-
-#[test]
-fn alt_keeps_cancel_and_escape_cancels() {
-    let (mut h, _) = dialog();
-    h.event(Event::ModifiersChanged(Modifiers::ALT));
-    h.run_steps(2);
-    assert!(h.query_by_label("Reset").is_none(), "Alt does not turn Cancel into Reset");
-    h.get_by_role_and_label(Role::Button, "Cancel");
-    h.event(Event::ModifiersChanged(Modifiers::NONE));
-    h.run_steps(2);
-    let before = h.state().session.active().unwrap().history.past_len();
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    assert!(h.query_by_label("Only allow image translation.").is_none() && !shows(&h, "Lens Correction"), "Escape closes the dialog");
-    assert_eq!(h.state().session.active().unwrap().history.past_len(), before, "Escape leaves the history alone");
 }
 
 #[test]

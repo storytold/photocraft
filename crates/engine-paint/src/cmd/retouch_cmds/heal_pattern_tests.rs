@@ -315,14 +315,14 @@ fn sampled_source_mode_keeps_the_sampled_stroke_byte_for_byte() {
 #[test]
 fn a_pattern_stroke_ignores_the_clone_source_slot() {
     // A pattern stroke has no source point, so the Clone Source slot must not speak for it: with
-    // the slot's document closed the tile still paints, while a sampled stroke still refuses.
+    // the slot emptied (its document closed) the tile still paints, while a sampled stroke still refuses.
     let mut s = document();
     let other = s.add_document(Document::with_background("other", Size::new(24, 24), ColorMode::Rgb, SampleType::U8, Color::rgb(0.0, 0.0, 0.0)), None);
     s.execute("cloneSource.set", json!({"source": [4, 4]})).unwrap();
     s.execute("file.close", json!({"document": other})).unwrap();
     s.set_active(0);
     use crate::presets::PresetsExt;
-    assert!(s.presets().clone.active().document_closed, "the fixture: the slot names the closed document");
+    assert_eq!(s.presets().clone.active().source, None, "the fixture: closing the document emptied the slot");
     let before = state(&s);
     s.execute("paint.healingBrush", stroke("Heal tile", json!({}))).unwrap();
     let painted = state(&s);
@@ -333,7 +333,7 @@ fn a_pattern_stroke_ignores_the_clone_source_slot() {
     // and the refusal leaves the frame the pattern stroke painted and its one step exactly as they
     // were - not merely different from the untouched document.
     let err = s.execute("paint.healingBrush", json!({"points": [[10, 10]], "size": 8, "hardness": 100})).unwrap_err().to_string();
-    assert!(err.contains("closed"), "a sampled stroke still reads the slot: {err}");
+    assert!(err.contains("missing `source`"), "a sampled stroke still reads the slot: {err}");
     assert_eq!(state(&s), painted, "the refused sampled stroke painted nothing of its own and added no step");
 }
 

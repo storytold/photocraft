@@ -21,7 +21,7 @@ fn selected() -> Box<PhotocraftApp> {
     app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     app.ui.tool = Tool::MagicWand;
-    app.ui.tool_options.anti_alias = false;
+    app.ui.tool_options.magic_wand_anti_alias = false;
     click(&mut app, [150.0, 150.0], Modifiers::NONE);
     assert_eq!(selection(&app), Some(Rect::new(100, 100, 300, 250)), "the wand selected the block");
     app

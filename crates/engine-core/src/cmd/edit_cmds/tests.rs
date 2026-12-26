@@ -4,6 +4,10 @@ use super::*;
 #[path = "../legacy_undo_state_change_tests.rs"]
 mod legacy_undo_state_change_tests;
 
+// Toggle Last State greyed after Undo and Redo (#29663).
+#[path = "../toggle_last_state_enabled_tests.rs"]
+mod toggle_last_state_enabled_tests;
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
@@ -163,11 +167,11 @@ fn paste_centers_clipboard_bounds_near_coordinate_limits() {
             source: None,
             board: None,
         };
-        let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(0, 0, 20, 20), &json!({}), false);
+        let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(0, 0, 20, 20), &json!({}), false, None, false);
         assert_eq!(i64::from(origin) + i64::from(dx), 9);
         assert_eq!(i64::from(origin) + i64::from(dy), 9);
         let clip = Clip { bounds: Rect::new(0, 0, 2, 2), ..clip };
-        let (dx, dy) = paste_offset(&clip, DocId(1), Rect::from_xywh(origin, origin, 20, 20), &json!({}), false);
+        let (dx, dy) = paste_offset(&clip, DocId(1), Rect::from_xywh(origin, origin, 20, 20), &json!({}), false, None, false);
         assert_eq!(dx, origin + 9);
         assert_eq!(dy, origin + 9);
     }
@@ -400,15 +404,15 @@ fn paste_larger_than_the_canvas_starts_at_its_top_left() {
     }
 }
 
-/// Paste Into centres on the selection even where that runs off the canvas.
+/// Paste Into centres on the selection, then moves the pixels back onto the canvas (#29682).
 #[test]
-fn paste_into_is_not_clamped_to_the_canvas() {
+fn paste_into_is_clamped_to_the_canvas() {
     let mut s = session();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 20})).unwrap();
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 90, "y": 90, "width": 10, "height": 10})).unwrap();
     s.execute("edit.pasteSpecial.pasteInto", json!({})).unwrap();
-    assert_eq!(active_bounds(&s), Rect::new(75, 85, 115, 105));
+    assert_eq!(active_bounds(&s), Rect::new(60, 80, 100, 100));
 }
 
 /// The clamp never overflows or panics: NaN, infinite and `i32`-limit shifts saturate (Rule 9).
@@ -428,7 +432,7 @@ fn paste_offset_clamp_survives_extreme_coordinates() {
         source: None,
         board: None,
     };
-    let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(i32::MIN, i32::MIN, i32::MIN + 4, i32::MIN + 4), &json!({}), false);
+    let (dx, dy) = paste_offset(&clip, DocId(1), Rect::new(i32::MIN, i32::MIN, i32::MIN + 4, i32::MIN + 4), &json!({}), false, None, false);
     assert_eq!((dx, dy), (i32::MIN, i32::MIN), "an unrepresentable shift saturates instead of wrapping");
 }
 
