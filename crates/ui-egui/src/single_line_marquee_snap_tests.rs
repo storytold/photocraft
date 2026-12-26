@@ -92,18 +92,20 @@ fn the_rectangular_marquee_starts_beside_the_selection_edge() {
 #[test]
 fn the_command_move_stand_in_still_snaps_to_the_selection() {
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::NONE };
-    let tool = Tool::SingleRowMarquee;
-    let mut app = app(tool);
+    let mut app = app(Tool::SingleRowMarquee);
     let background = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
     let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
-    assert!(!super::options(h.state(), None).selection, "{tool:?}: the line marquee itself does not snap to the selection");
+    for tool in [Tool::SingleColumnMarquee, Tool::SingleRowMarquee] {
+        h.state_mut().ui.tool = tool;
+        assert!(!super::options(h.state(), None).selection, "{tool:?}: the line marquee itself does not snap to the selection");
+    }
     h.event(egui::Event::ModifiersChanged(command));
     h.run_steps(2);
-    assert!(super::options(h.state(), None).selection, "{tool:?}: the Command layer move snaps to the selection");
+    assert!(super::options(h.state(), None).selection, "the Command layer move snaps to the selection");
 }
 
 /// Command pressed during a line drag leaves the gesture with the marquee, so the selection stays out of the targets
