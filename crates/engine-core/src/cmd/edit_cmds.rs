@@ -1257,6 +1257,44 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         "color" => "Auto Color",
         _ => "Auto Tone",
     };
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if kind != "color" && d.doc.is_multichannel_inks_only() {
+        use crate::channel_cmds::Target;
+        let target = crate::channel_cmds::target_of(p);
+        let area = auto_area(&d.doc);
+        let mut changed = Vec::new();
+        for (index, channel) in d.doc.channels.iter().enumerate() {
+            if channel.spot.is_none() || (target != Target::Pixels && target != Target::Alpha(index)) {
+                continue;
+            }
+            let [gray, ..] = histograms(&channel.surface, area);
+            // A flat ink has no range to stretch. In particular, do not move its
+            // constant tone to an endpoint or record a history step for it.
+            if gray.iter().filter(|count| **count > 0).take(2).count() < 2 {
+                continue;
+            }
+            let ends = clip_points(&gray, AUTO_CLIP);
+            if ends == (0.0, 1.0) {
+                continue;
+            }
+            let mut adjusted = channel.surface.clone();
+            crate::pixels::adjust_mask(&mut adjusted, &stretch(ends), d.doc.selection.as_ref()).map_err(EngineError::Other)?;
+            if adjusted != channel.surface {
+                changed.push((index, adjusted));
+            }
+        }
+        if target == Target::Pixels || matches!(target, Target::Alpha(i) if d.doc.channels.get(i).is_some_and(|c| c.spot.is_some())) {
+            if changed.is_empty() {
+                return Ok(Value::Null);
+            }
+            return s.edit(label, |doc, _| {
+                for (index, surface) in changed {
+                    doc.channels[index].surface = surface;
+                }
+                Ok(Value::Null)
+            });
+        }
+    }
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return auto_adjust_gray(s, label, p);
     }
@@ -1903,6 +1941,10 @@ mod merge_visible_single_tests;
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "image_auto_multichannel_tests.rs"]
+mod image_auto_multichannel_tests;
 
 #[cfg(test)]
 #[path = "transform_again_percent_tests.rs"]
