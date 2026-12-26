@@ -457,11 +457,14 @@ impl<'a> Para<'a> {
             TextDirection::Ltr => LRM,
             TextDirection::Rtl => RLM,
         };
-        // Box and area text hyphenate; point text has no width to break at, and vertical type
-        // isn't hyphenated.
-        let hyphens = if ps.hyphenate && env.wraps && !env.vertical {
+        // Box and area text hyphenate; point text has no width to break at.
+        let hyphens = if ps.hyphenate && env.wraps {
             let language = |at: usize| env.styles.get(env.style_at(at)).and_then(|s| s.language.as_deref());
-            Hyphens { points: super::hyphen::points(&env.text[range.start..content_end], range.start, language), ends: Vec::new() }
+            let mut points = super::hyphen::points(&env.text[range.start..content_end], range.start, language);
+            // A word breaks neither inside a tate-chu-yoko cell nor next to one.
+            let crossed = |at: usize| env.vertical && env.styles.get(env.style_at(at)).is_some_and(|s| s.tate_chu_yoko);
+            points.retain(|&at| !crossed(at) && !crossed(at.saturating_sub(1)));
+            Hyphens { points, ends: Vec::new() }
         } else {
             Hyphens::default()
         };
@@ -580,6 +583,8 @@ impl<'a> Para<'a> {
         advances.binary_search_by_key(&at, |a| a.0).ok().and_then(|i| advances.get(i)).map(|a| a.1)
     }
 
+    /// The upright roman characters of vertical type, which are set one per em: the range in the
+    /// paragraph text, tracking (px), em (px) and run of each.
     fn roman_ranges(&self) -> Vec<(Range<usize>, f32, f32, usize)> {
         let env = self.env;
         let mut roman = Vec::new();
@@ -605,11 +610,13 @@ impl<'a> Para<'a> {
                 let piece = self.ptext.get(base..self.to_ptext(z)).unwrap_or("");
                 let px = st.size_pt * env.k;
                 for (i, ch) in piece.char_indices() {
-                    if self.cross_cell(base + i).is_some() {
+                    let at = base + i..base + i + ch.len_utf8();
+                    if self.cross_cell(at.start).is_some() {
                         // Spaced as horizontal type first; `cell_spacing` then gives each its share of the cell.
-                        roman.push(((base + i)..(base + i + ch.len_utf8()), letter_spacing(st, px, false), 0.0, ri));
-                    } else if upright_roman(ch) && !ch.is_whitespace() {
-                        roman.push(((base + i)..(base + i + ch.len_utf8()), st.tracking / 1000.0 * px, px, ri));
+                        roman.push((at, letter_spacing(st, px, false), 0.0, ri));
+                    } else if upright_roman(ch) && !ch.is_whitespace() && !self.is_soft_hyphen(&at) {
+                        // An inserted soft hyphen is no character of its own: it takes no em.
+                        roman.push((at, st.tracking / 1000.0 * px, px, ri));
                     }
                 }
             }
@@ -637,6 +644,9 @@ impl<'a> Para<'a> {
         let ParaText { ptext, synthetic_small_caps, tabs, remap } =
             paragraph_text(self.env, &lead, &(self.start..self.content_end), self.content_end, &hyphens.points);
         (self.ptext, self.synthetic_small_caps, self.tabs, self.remap, self.hyphens) = (ptext, synthetic_small_caps, tabs, remap, hyphens);
+        // They are offsets in the paragraph text, which the soft hyphens move.
+        self.cross = self.cross_cells();
+        self.roman = self.roman_ranges();
         // Each shaping of the paragraph gets the area passes of a first break: hyphenation can't
         // hide text that lays out without it.
         self.area_budget.set(MAX_AREA_PASSES);

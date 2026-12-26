@@ -2,7 +2,7 @@
 
 use photocraft_color::PixelFormat;
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, Orientation, TextRun, TextShape};
+use photocraft_doc::text::{CharStyle, Orientation, ParagraphRun, ParagraphStyle, TextRun, TextShape};
 use photocraft_geom::Affine;
 
 use crate::TextEngine;
@@ -71,5 +71,37 @@ fn a_column_does_not_break_inside_a_cell() {
         let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height }, ..layer(cross(), cross()) };
         let l = e.layout(&t, 72.0);
         assert_eq!(&t.text[l.lines[0].range.clone()], first, "in a column of {height} px: {:?}", l.lines);
+    }
+}
+
+/// A cell after hyphenated words keeps its characters, and a word set in tate-chu-yoko doesn't hyphenate.
+#[test]
+fn hyphenated_words_leave_a_cell_whole() {
+    const TEXT: &str = "Extraordinary international 12 representatives";
+    // Built without craft-i18n's hyphenation data (CRAFT_I18N_DIR) there are no points to test.
+    if craft::proof::hyphen::hyphen_points_in("international", &Default::default(), craft::proof::ProofLang::En).is_empty() {
+        eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
+        return;
+    }
+    let mut e = TextEngine::new();
+    for word in ["12", "international"] {
+        let at = TEXT.find(word).unwrap();
+        let run = |len, tate_chu_yoko| TextRun { len, style: CharStyle { font_family: "Inter".into(), size_pt: 16.0, tate_chu_yoko, ..Default::default() } };
+        let t = TextLayer {
+            text: TEXT.into(),
+            runs: vec![run(at, false), run(word.len(), true), run(TEXT.len() - at - word.len(), false)],
+            paragraphs: vec![ParagraphRun { len: TEXT.len(), style: ParagraphStyle { hyphenate: true, ..Default::default() } }],
+            shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 },
+            orientation: Orientation::Vertical,
+            ..Default::default()
+        };
+        let l = e.layout(&t, 72.0);
+        // A hyphen is a second glyph of the letter it follows.
+        let hyphenated: Vec<_> = l.glyph_ranges.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0].start).collect();
+        assert!(hyphenated.iter().any(|&h| h < at), "a word before {word:?} hyphenates: {:?}", l.lines);
+        assert!(hyphenated.iter().all(|h| !(at..at + word.len()).contains(h)), "{word:?} hyphenates: {:?}", l.lines);
+        let cell: Vec<_> = l.glyphs.iter().zip(&l.glyph_ranges).filter(|(_, r)| (at..at + word.len()).contains(&r.start)).map(|(g, _)| g).collect();
+        assert_eq!(cell.len(), word.len());
+        assert!(cell.windows(2).all(|w| (w[0].y - w[1].y).abs() < 0.5 && w[0].x < w[1].x), "{word:?} side by side: {cell:?}");
     }
 }
