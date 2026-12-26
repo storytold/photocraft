@@ -116,7 +116,8 @@ fn create_honours_explicit_transparency_stops() {
             p[k] = v.clone();
         }
         s.execute(CREATE, p).unwrap();
-        let Fill::Gradient { opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient fill") };
+        // The stops as the editors show them: the rendered ones hold the Smooth method's baked curve (#27126).
+        let Fill::Gradient { opacity_stops, .. } = source_view(&active_fill(&s)) else { panic!("not a gradient fill") };
         assert_eq!(opacity_stops, vec![(0.0, 0.65), (1.0, 0.0)], "{extra}");
     }
 }

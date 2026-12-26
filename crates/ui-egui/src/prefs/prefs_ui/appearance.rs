@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::{AppearanceMode, Color32, PhotocraftApp, json, prefs};
 use crate::theme::AppTheme;
 use craft::menu::{Node, ThemeChoice, ThemeLabels, ThemeMenu};
@@ -84,15 +86,16 @@ pub(crate) fn cycle_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Darken Interface (⇧⌘F1, `lighter` false) and Lighten Interface (⇧⌘F2): the next of
-/// Photoshop's four brightnesses from the theme on screen, stopping at either end, as in
+/// Photoshop's four brightnesses from the theme on screen ([`saved_look`]), stopping at either end, as in
 /// Photoshop. Another theme steps from the nearest brightness: Medium Gray for a dark one, Light
 /// Gray for a light one. The choice is saved like picking it in Preferences › Interface.
 pub(crate) fn step_brightness(app: &mut PhotocraftApp, ctx: &egui::Context, lighter: bool) -> Result<(), String> {
     let brightnesses = AppTheme::brightnesses();
-    let at = brightnesses.iter().position(|k| *k == app.ui.theme).unwrap_or(if app.ui.theme.is_dark() { 1 } else { 2 });
+    let current = saved_look(app, ctx);
+    let at = brightnesses.iter().position(|k| *k == current).unwrap_or(if current.is_dark() { 1 } else { 2 });
     let next = if lighter { (at + 1).min(brightnesses.len() - 1) } else { at.saturating_sub(1) };
     let Some(theme) = brightnesses.get(next) else { return Ok(()) };
-    if *theme == app.ui.theme {
+    if *theme == current {
         return Ok(());
     }
     app.save_theme(theme)?;
@@ -231,35 +234,80 @@ pub(super) fn sync_tooltips(app: &PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Shows the theme the saved appearance mode and slots select, without changing them, when it
-/// isn't the one on screen. Runs every frame, so it only compares the slot's id and the mode; a
-/// slot the suite can't resolve, shown as the mode's default, resolves again only when
+/// The Interface settings the theme on screen follows: the saved ones, with the mode and themes picked in the open
+/// Preferences window over them, which show before OK or Apply saves them and are gone after Cancel (#25942).
+fn shown_interface(app: &PhotocraftApp) -> Cow<'_, prefs::Interface> {
+    let saved = &app.session.prefs().interface;
+    match super::dialogs::theme_preview(app) {
+        Some(preview) => Cow::Owned(preview.over(saved)),
+        None => Cow::Borrowed(saved),
+    }
+}
+
+/// The theme to derive a saved choice from: the one on screen, or the saved one while the screen shows an unsaved pick
+/// of the open Preferences window, which must not reach the saved settings before OK or Apply (#25942).
+pub(crate) fn saved_look(app: &PhotocraftApp, ctx: &egui::Context) -> AppTheme {
+    if !app.framework.preview_shown {
+        return app.ui.theme.clone();
+    }
+    let (id, dark) = selected_theme(&app.session.prefs().interface, system_theme(app, ctx));
+    app.framework.theme_for(&id, dark, ctx)
+}
+
+/// Whether `shown` ([`shown_interface`]) selects another theme or mode than the saved appearance does, so what is on
+/// screen is a pick of the open Preferences window. Compared with the saved preferences, not with the window's own
+/// baseline: a pick that matches what was saved meanwhile, or a mode set back to the saved one with a pick left in the
+/// slot not in use, shows the saved look and is no preview.
+fn shows_pick(app: &PhotocraftApp, shown: &prefs::Interface, system: Option<egui::Theme>) -> bool {
+    selected_slot(shown, system) != selected_slot(&app.session.prefs().interface, system)
+}
+
+/// Shows the theme the saved appearance mode and slots select, or the open Preferences window's
+/// pick over them ([`shown_interface`]), without changing them, when it isn't the one on screen.
+/// Runs every frame, so it only compares the slot's id and the mode; a slot the suite can't
+/// resolve, shown as the mode's default, resolves again only when
 /// `Framework::sync_theme` reports a change.
 pub(crate) fn sync_appearance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A restored or embedding-supplied pin must not suppress native appearance events.
     ctx.set_theme(egui::ThemePreference::System);
     // The native service also covers Wayland sessions where winit has no system theme.
-    let (slot, dark) = selected_slot(&app.session.prefs().interface, system_theme(app, ctx));
+    let system = system_theme(app, ctx);
+    let interface = shown_interface(app);
+    let (slot, dark) = selected_slot(&interface, system);
+    let picked = shows_pick(app, &interface, system);
     let shown = &app.ui.theme;
-    if dark == shown.is_dark() && (slot == shown.id().as_str() || app.framework.shows_fallback_for(slot, shown)) {
+    let on_screen = dark == shown.is_dark() && (slot == shown.id().as_str() || app.framework.shows_fallback_for(slot, shown));
+    drop(interface);
+    if on_screen {
+        // The look stays, but whether it is still a pick may have changed: the saved appearance can have come to select
+        // it (an outside write, or the desktop's mode), and Cancel can have ended the window's pick.
+        app.framework.preview_shown = picked;
         return;
     }
     show_selected_theme(app, ctx);
 }
 
-/// Resolves the theme the saved appearance mode and slots select and shows it when it differs
+/// Resolves the theme the appearance mode and slots select ([`shown_interface`]) and shows it when it differs
 /// from the one on screen: also after the suite moved (`Framework::sync_theme`), when a library
 /// theme's definition may have changed under the same id.
 pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let (id, dark) = selected_theme(&app.session.prefs().interface, system_theme(app, ctx));
-    // A library theme the suite is loading: the current look stays until the suite's read shows it.
-    if app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading) {
+    let system = system_theme(app, ctx);
+    let interface = shown_interface(app);
+    let (id, dark) = selected_theme(&interface, system);
+    let previewing = shows_pick(app, &interface, system);
+    drop(interface);
+    let loading = app.framework.theme_availability(&id) == Err(crate::app::framework::ThemeUnavailable::Loading);
+    // A saved library theme the suite is loading: a saved look stays until the suite's read shows it. A Preferences pick
+    // shows at once, and a look that was a pick does not stay when the selection has left it (Cancel, the mode set back,
+    // another pick or slot): then the theme shows as far as the suite has it.
+    if loading && !previewing && !app.framework.preview_shown {
         return;
     }
     let selected = app.framework.theme_for(&id, dark, ctx);
     if app.ui.theme != selected {
         app.apply_theme(ctx, selected);
     }
+    app.framework.preview_shown = previewing;
 }
 
 #[cfg(test)]

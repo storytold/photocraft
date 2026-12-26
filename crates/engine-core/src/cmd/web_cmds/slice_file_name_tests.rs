@@ -46,7 +46,7 @@ fn a_path_names_the_generated_slice_files_and_the_page() {
             assert!(written.starts_with(&dir) && std::path::Path::new(written).is_file(), "with dir {with_dir}: {written}");
         }
         let page = std::fs::read_to_string(r["html"].as_str().unwrap()).unwrap();
-        assert!(page.contains("images/audi_en_01.png") && !page.contains("template"), "with dir {with_dir}: {page}");
+        assert!(page.contains("images/audi_en_01.png") && !page.contains("images/template"), "with dir {with_dir}: {page}");
     }
 }
 

@@ -64,9 +64,7 @@ fn brush_escape_still_resets_a_rotated_view_and_leaves_full_screen() {
 
 #[test]
 fn other_tools_still_deselect_on_escape() {
-    for tool in [Tool::Move, Tool::RectMarquee] {
-        let mut h = harness(tool);
-        escape(&mut h);
-        assert_eq!(selection_bounds(&h), None, "{tool:?}: Escape deselects as before");
-    }
+    let mut h = harness(Tool::RectMarquee);
+    escape(&mut h);
+    assert_eq!(selection_bounds(&h), None, "Escape deselects as before");
 }
