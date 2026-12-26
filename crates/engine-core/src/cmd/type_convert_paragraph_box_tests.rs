@@ -1,4 +1,7 @@
-use photocraft_doc::{LayerContent, LayerId, TextLayer, text::TextShape};
+use photocraft_doc::{
+    LayerContent, LayerId, TextLayer,
+    text::{CharStyle, ListStyle, Numbering, ParagraphRun, ParagraphStyle, TextRun, TextShape},
+};
 use photocraft_geom::Rect;
 use serde_json::json;
 
@@ -76,4 +79,36 @@ fn a_list_item_still_fits_one_line_in_its_new_box() {
     assert_eq!(after.lines.len(), 1);
     // A wrapped line would be cut by the box, not counted.
     assert!(!after.overflows(&paragraph.text), "the new box must keep the whole item");
+}
+
+/// A one-paragraph list item of 48 pt text whose first 4 bytes have the horizontal scale `first` and the rest `rest`.
+fn item(list: ListStyle, first: f32, rest: f32) -> TextLayer {
+    let text = "One list item long enough to hang";
+    let style = |scale| CharStyle { size_pt: 48.0, horizontal_scale: scale, ..Default::default() };
+    TextLayer {
+        runs: vec![TextRun { len: 4, style: style(first) }, TextRun { len: text.len() - 4, style: style(rest) }],
+        paragraphs: vec![ParagraphRun { len: text.len(), style: ParagraphStyle { list: Some(list), ..Default::default() } }],
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_list_item_of_mixed_scales_still_fits_one_line_in_its_new_box() {
+    // Lines break at the largest scale of the item, not at the scale each run is drawn at.
+    let mut t = item(ListStyle::numbered(Numbering::Decimal, "."), 1.0, 0.5);
+    super::point_to_box(&mut t, 72.0, true);
+    let after = super::layout_at(72.0, &t);
+    assert_eq!(after.lines.len(), 1);
+    assert!(!after.overflows(&t.text), "the new box must keep the whole item");
+}
+
+#[test]
+fn a_nested_list_item_gets_the_box_it_had_before() {
+    // A nested item's lines do not hang, so its text keeps its place and the box its width.
+    let mut nested = item(ListStyle { tier: 1, ..ListStyle::numbered(Numbering::Decimal, ".") }, 1.0, 1.0);
+    let mut plain = nested.clone();
+    super::point_to_box(&mut nested, 72.0, true);
+    super::point_to_box(&mut plain, 72.0, false);
+    assert_eq!(nested.shape, plain.shape);
 }

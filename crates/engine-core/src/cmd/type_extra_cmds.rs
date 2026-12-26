@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection, TextShape, TextWarp};
 use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer, TextStyles};
@@ -356,12 +356,19 @@ fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs:
         .fold(0.0, f32::max)
 }
 
+/// Whether a box hangs the lines of an item of this paragraph style under its text (#31460): a
+/// left-aligned item of the outermost tier whose direction is not set right to left.
+fn hangs_list(style: &ParagraphStyle) -> bool {
+    style.list.as_ref().is_some_and(|list| list.tier == 0) && style.align == TextAlign::Left && style.direction != TextDirection::Rtl
+}
+
 /// The room the widest left-aligned list item of `t` needs to stay on its lines in a box, where its
 /// text starts further from its marker than in point text (#31460): measured in a box too wide to
-/// wrap it. 0 without such an item.
+/// wrap it, at the largest horizontal scale of its text, which is the scale a box breaks lines at.
+/// 0 without such an item.
 fn widest_list_line(t: &TextLayer, paragraphs: &[ParagraphRun], dpi: f32) -> f32 {
     const UNBOUNDED_PX: f32 = 1.0e5;
-    if !paragraphs.iter().any(|p| p.style.list.is_some() && p.style.align == TextAlign::Left) {
+    if !paragraphs.iter().any(|p| hangs_list(&p.style)) {
         return 0.0;
     }
     let mut wide = t.clone();
@@ -376,11 +383,25 @@ fn widest_list_line(t: &TextLayer, paragraphs: &[ParagraphRun], dpi: f32) -> f32
         })
         .collect();
     let l = layout_at(dpi, &wide);
+    // A style's horizontal scale; unset (negative or not finite) is 100 %.
+    let scale_of = |c: &photocraft_text::ClusterInfo| {
+        let run = l.run_starts.partition_point(|&start| start <= c.range.start).saturating_sub(1);
+        l.styles.get(run).map_or(1.0, |s| if s.horizontal_scale.is_finite() && s.horizontal_scale >= 0.0 { s.horizontal_scale } else { 1.0 })
+    };
     l.lines
         .iter()
-        .filter_map(|line| {
+        .enumerate()
+        .filter_map(|(index, line)| {
             let style = &paragraphs.get(run_ends.partition_point(|&end| end <= line.range.start).min(paragraphs.len() - 1))?.style;
-            (style.list.is_some() && style.align == TextAlign::Left).then_some(line.x1 + style.end_indent_pt * l.px_per_pt)
+            if !hangs_list(style) {
+                return None;
+            }
+            // The marker has no text of its own and keeps its width. The text is drawn at each run's
+            // scale but broken at the largest: measure it the way it breaks.
+            let text: Vec<_> = l.clusters.iter().filter(|c| c.line == index && !c.range.is_empty()).map(|c| (c.advance, scale_of(c))).collect();
+            let widest = text.iter().map(|&(_, scale)| scale).fold(0.0, f32::max);
+            let growth: f32 = text.iter().filter(|&&(_, scale)| scale > 0.0).map(|&(advance, scale)| advance * (widest / scale - 1.0)).sum();
+            Some(line.x1 + growth + style.end_indent_pt * l.px_per_pt)
         })
         .fold(0.0, f32::max)
 }

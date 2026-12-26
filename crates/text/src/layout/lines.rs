@@ -935,6 +935,8 @@ impl Para<'_> {
             if LineSpan::new(&slots, &kern_px, &hangs).width > self.justify_avail(f) + 1e-3 {
                 kern_px.clone_from(&exact);
                 self.whole_pixel_spacing(&slots, &mut kern_px, px, Rounding::Positions);
+                // Rounding the pen after the marker would take its width off the item's indent.
+                self.hold_list_indent(&slots, &mut kern_px);
                 self.apply_tab_stops(&slots, &mut kern_px, Some(&exact), f.index);
             }
         }

@@ -58,6 +58,29 @@ fn wrapped_lines_of_a_list_item_start_under_its_text() {
 }
 
 #[test]
+fn whole_pixel_lines_that_outgrow_their_width_keep_the_marker_width() {
+    let mut e = TextEngine::new();
+    let list = Some(ListStyle::default());
+    // Rounding every character's spacing makes some lines wider than their room, which are then
+    // rounded by pen position: over many widths, all the item's lines must still start together.
+    for width in 200..400 {
+        for tenths in 0..10 {
+            let size = 11.0 + (width % 7) as f32 * 1.3;
+            let mut t = TextLayer {
+                fractional_widths: false,
+                ..layer(list.clone(), CharStyle { size_pt: size, tracking: (tenths * 7) as f32, ..CharStyle::default() })
+            };
+            t.runs[0].style.size_pt = size;
+            t.paragraphs[0].style.start_indent_pt = 36.3;
+            t.paragraphs[0].style.first_line_indent_pt = -36.3;
+            t.shape = TextShape::Box { x: 0.0, y: 0.0, width: width as f32 + tenths as f32 / 10.0, height: 800.0 };
+            let starts = line_starts(&e.layout(&t, 72.0), 0);
+            assert!(starts.iter().all(|x| (x - 36.3).abs() < 0.01), "{width}.{tenths}: {starts:?}");
+        }
+    }
+}
+
+#[test]
 fn the_distance_grows_with_the_type_and_holds_at_mixed_scales() {
     let mut e = TextEngine::new();
     let mut t = layer(Some(ListStyle::default()), CharStyle::default());
