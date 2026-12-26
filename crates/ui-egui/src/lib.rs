@@ -786,6 +786,10 @@ pub struct PhotocraftApp {
     /// The session clipboard's RGBA8 pixels and their hash, being converted on a worker for the OS
     /// clipboard (see `export_os_clipboard`); `None` when no conversion is running.
     os_clip_export: Option<std::sync::mpsc::Receiver<ConvertedClip>>,
+    /// The session clipboard's revision (source, write count) that `os_clip_export` converts: a result
+    /// is handed to the OS clipboard only while the session clipboard is still that one, as a
+    /// script file's purge and copy replace it without telling the app (#29695).
+    os_clip_export_source: Option<(u64, u64)>,
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,

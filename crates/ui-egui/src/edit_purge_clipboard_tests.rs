@@ -103,6 +103,32 @@ fn a_purged_copy_is_not_pasted_back_from_the_os_clipboard() {
 }
 
 #[test]
+fn a_script_files_purge_and_copy_replace_the_copy_being_converted() {
+    for purge in ["edit.purge.clipboard", "edit.purge.all"] {
+        let os = OsClipboard::default();
+        let mut app = copied(&os);
+        *os.lock().unwrap() = None;
+        app.background_jobs = true;
+        app.export_os_clipboard();
+        assert!(app.os_clip_export.is_some());
+
+        // The steps of a script file run on the session alone: the app is not told.
+        app.session.execute(purge, json!({})).unwrap();
+        app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        app.session.execute("edit.copy", json!({})).unwrap();
+
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        while (app.os_clip_export.is_some() || os.lock().unwrap().is_none()) && start.elapsed() < Duration::from_secs(10) {
+            app.poll_os_clipboard_export(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let width = os.lock().unwrap().as_ref().map(|image| image.0);
+        assert_eq!(width, Some(4), "{purge}: the script's copy, not the purged one, reaches the OS clipboard");
+    }
+}
+
+#[test]
 fn a_paste_before_the_purge_keeps_the_copy_known_on_a_clipboard_that_premultiplies() {
     // The OS clipboard stores colours premultiplied, so semi-transparent straight bytes change.
     let os = OsClipboard::default();

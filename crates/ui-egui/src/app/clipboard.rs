@@ -116,7 +116,14 @@ impl PhotocraftApp {
     /// copied in another app meanwhile, now imported): the conversion must not overwrite it.
     fn drop_os_clipboard_export(&mut self) {
         self.os_clip_export = None;
+        self.os_clip_export_source = None;
         self.os_clip_export_again = false;
+    }
+
+    /// Which session clipboard this is: every write to it moves the revision.
+    fn clip_revision(&self) -> (u64, u64) {
+        let revision = self.session.clipboard.revision();
+        (revision.source, revision.count)
     }
 
     /// The SVG bytes on the OS clipboard right now, read on an explicit paste without importing
@@ -152,6 +159,7 @@ impl PhotocraftApp {
         }
         if self.background_jobs {
             let surface = clip.surface.clone();
+            let source = self.clip_revision();
             let (tx, rx) = std::sync::mpsc::channel();
             let spawned = std::thread::Builder::new().name("photocraft-clipboard-export".into()).spawn(move || {
                 let bytes = rgba8(&surface, b);
@@ -160,6 +168,7 @@ impl PhotocraftApp {
             });
             if spawned.is_ok() {
                 self.os_clip_export = Some(rx);
+                self.os_clip_export_source = Some(source);
                 return;
             }
         }
@@ -175,16 +184,24 @@ impl PhotocraftApp {
         match rx.try_recv() {
             Ok((w, h, bytes, hash)) => {
                 self.os_clip_export = None;
+                let source = self.os_clip_export_source.take();
                 if std::mem::take(&mut self.os_clip_export_again) {
                     self.export_os_clipboard();
                 } else if self.session.clipboard.is_some() {
-                    // A script's purge may have emptied it meanwhile (#29695).
-                    self.set_os_clipboard_image(w, h, &bytes, hash);
+                    // A script file's purge, and a copy after it, replace the clip without the app
+                    // noticing (#29695): the purged pixels stay off the OS clipboard, and the clip
+                    // there now is exported instead.
+                    if source == Some(self.clip_revision()) {
+                        self.set_os_clipboard_image(w, h, &bytes, hash);
+                    } else {
+                        self.export_os_clipboard();
+                    }
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.os_clip_export = None;
+                self.os_clip_export_source = None;
                 if std::mem::take(&mut self.os_clip_export_again) {
                     self.export_os_clipboard();
                 }
