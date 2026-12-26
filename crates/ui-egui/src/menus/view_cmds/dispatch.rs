@@ -390,15 +390,23 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
-/// Extras being off hides it. Pattern Preview Tile Bounds keeps its check, as the reference does.
-/// Guides draws the dash while the document has a guide to hide (#31972); without one the reference
-/// is not measured, and it keeps its check.
+/// Extras being off hides it. Pattern Preview Tile Bounds keeps its check, as the reference does,
+/// and so does Selection Edges while a selection made with Extras off shows. Guides draws the dash
+/// while the document has a guide to hide (#31972); without one the reference is not measured, and
+/// it keeps its check.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
-    if app.ui.view.extras || !id.starts_with("view.show.") || id == TILE_BOUNDS || checked(app, id) != Some(true) {
+    if app.ui.view.extras || !id.starts_with("view.show.") || checked(app, id) != Some(true) {
         return false;
     }
-    let held = super::held_guide_kinds(app);
-    id != "view.show.guides" || held.canvas || held.artboard
+    match id {
+        TILE_BOUNDS => false,
+        "view.show.selectionEdges" => !app.active_show().selection_over_extras,
+        "view.show.guides" => {
+            let held = super::held_guide_kinds(app);
+            held.canvas || held.artboard
+        }
+        _ => true,
+    }
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
@@ -854,6 +862,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             o.extras = on;
             if was && !on {
                 app.ui.document_show.extras_turned_off();
+            } else if !on {
+                // Set off while off already: it hides an outline shown since, as it did when that turned Extras on.
+                app.ui.document_show.hide_selections_over_extras();
             }
             Ok(json!(on))
         }

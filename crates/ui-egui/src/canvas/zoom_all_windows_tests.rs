@@ -190,7 +190,7 @@ fn the_other_views_follow_from_the_new_window_the_tool_ran_in() {
     let mut response = craft::ui::canvas::ToolHostResponse::default();
     response.pan = Some(craft::ui::canvas::ViewPan::new(craft::behavior::kurbo::Vec2::new(10.0, 5.0), true));
     let mut tools = std::mem::take(&mut app.canvas_tools);
-    crate::canvas::tools::after_run(&mut app, &mut tools, CanvasHost { idx: 1, window: Some(3), view: 3 }, &response);
+    crate::canvas::tools::after_run(&mut app, &mut tools, CanvasHost { idx: 1, window: Some(3), view: 3 }, &response, None);
     app.canvas_tools = tools;
     let own = ViewKey { doc: app.session.documents()[1].doc.id, view: 3 };
     assert_eq!(app.ui.extra_views.get(own).map(|v| v.center), Some([1.0, 1.0]), "the window the tool ran in is not moved again");
