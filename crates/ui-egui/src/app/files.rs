@@ -50,6 +50,11 @@ impl PhotocraftApp {
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
+    /// Keep the recent files' pictures in `dir`, so the next start does not decode every photo on Home again.
+    pub fn keep_recent_thumbnails(&mut self, dir: std::path::PathBuf) {
+        self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keep_in(dir, &self.ui.recent_files);
+    }
+
     /// Take one file off the recent list (the Home screen's × or Remove from Recent, #2691). The
     /// file stays on disk, and opening it again lists it again.
     pub fn remove_recent(&mut self, path: &str) {
@@ -76,6 +81,10 @@ impl PhotocraftApp {
         let stored = &handling.recent_files;
         let want = stored.get(..cap.min(stored.len())).unwrap_or_default();
         if self.ui.recent_files.as_slice() != want {
+            let mut cache = self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for dropped in self.ui.recent_files.iter().filter(|path| !want.contains(path)) {
+                cache.invalidate(dropped);
+            }
             *self.ui.recent_files = want.to_vec();
         }
         if handling.recent_opened.keys().any(|path| !stored.contains(path)) {
