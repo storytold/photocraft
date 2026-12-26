@@ -1113,7 +1113,18 @@ fn canvas_controls(
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc, &space.view) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
-        let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
+        // The window chrome shown further down over the canvas's layer: the scroll bars along the right and bottom
+        // edges (only when shown) and the rotation compass (only when the view is turned).
+        let bars = scroll_bar_thickness(app, ui);
+        let mut chrome = Vec::new();
+        if bars > 0.0 {
+            chrome.push(Rect::from_min_max(egui::pos2(rect.right() - bars, rect.top()), rect.max));
+            chrome.push(Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - bars), rect.max));
+        }
+        if RotateView::visible(space.view.rotation) {
+            chrome.push(RotateView::compass_rect(ui, rect));
+        }
+        let pointer = crate::direct_select::edits::PassPointer::of(&frame, space, &chrome, ui);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
     // The active document's own canvas has the editor; its other views show the edit without one, and other documents nothing.
