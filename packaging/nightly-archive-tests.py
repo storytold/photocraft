@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Synthetic app-owned archive/output tests; no native build or executable launch."""
+import fnmatch
 import gzip
 import importlib.util
 import os
+import re
 import runpy
 import sys
 from unittest import mock
@@ -278,6 +280,146 @@ class WebPackage(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"app/photocraft-web.js imports ./{self.SNIPPET}, which is not in the site", result.stderr)
         self.assertFalse(self.zip.exists())
+
+
+class WebHostingCacheRules(unittest.TestCase):
+    """wasm-bindgen snippet directories hash crate+version, not contents, so no host config may mark them immutable."""
+
+    SNIPPET_PATHS = (
+        "/snippets/eframe-0123456789abcdef/inline0.js",
+        "/app/snippets/eframe-0123456789abcdef/inline0.js",
+    )
+    HASHED_ASSET = "/photocraft-web-boot-0123456789abcdef.js"
+
+    def test_cloudflare_headers_revalidate_both_snippet_trees(self):
+        rules = []
+        current = None
+        for raw in (HERE / "web/_headers").read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if not raw[0].isspace():
+                current = (line, [])
+                rules.append(current)
+            elif current is not None:
+                current[1].append(line)
+
+        def cache_control_for(path):
+            values = []
+            for pattern, headers in rules:
+                if fnmatch.fnmatch(path, pattern):
+                    for header in headers:
+                        if header == "! Cache-Control":
+                            values.clear()
+                        elif header.startswith("Cache-Control:"):
+                            values.append(header.split(":", 1)[1].strip())
+            return values
+
+        for path in self.SNIPPET_PATHS:
+            self.assertEqual(cache_control_for(path), ["no-cache"], path)
+        self.assertEqual(cache_control_for(self.HASHED_ASSET), ["public, max-age=31536000, immutable"])
+
+    def test_htaccess_revalidates_both_snippet_trees(self):
+        text = (HERE / "web/.htaccess").read_text(encoding="utf-8")
+        files_matches = re.findall(
+            r'<FilesMatch\s+"([^"]+)">(.*?)</FilesMatch>', text, flags=re.DOTALL
+        )
+        if_matches = re.findall(
+            r'<If\s+"%\{REQUEST_URI\}\s+=~\s+m#([^#]+)#">(.*?)</If>', text, flags=re.DOTALL
+        )
+
+        def cache_control_for(uri):
+            basename = uri.rsplit("/", 1)[-1]
+            value = None
+            for pattern, body in files_matches:
+                if re.search(pattern, basename):
+                    m = re.search(r'Header\s+set\s+Cache-Control\s+"([^"]+)"', body)
+                    if m:
+                        value = m.group(1)
+            for pattern, body in if_matches:
+                if re.search(pattern, uri):
+                    m = re.search(r'Header\s+set\s+Cache-Control\s+"([^"]+)"', body)
+                    if m:
+                        value = m.group(1)
+            return value
+
+        for prefix in ("", "/photocraft"):
+            for path in self.SNIPPET_PATHS:
+                self.assertEqual(cache_control_for(prefix + path), "no-cache", prefix + path)
+            self.assertEqual(
+                cache_control_for(prefix + self.HASHED_ASSET),
+                "public, max-age=31536000, immutable",
+            )
+
+    def test_docker_nginx_revalidates_snippets_before_js_immutable(self):
+        text = (HERE / "web/nginx.conf").read_text(encoding="utf-8")
+        locations = []
+        for match in re.finditer(r"location\s+(=|\^~|~\*|~)?\s*(\S+)\s*\{", text):
+            mod = match.group(1) or ""
+            pat = match.group(2)
+            depth, i = 1, match.end()
+            while i < len(text) and depth > 0:
+                if text[i] == "{":
+                    depth += 1
+                elif text[i] == "}":
+                    depth -= 1
+                i += 1
+            locations.append((mod, pat, text[match.end() : i - 1]))
+        self.assertTrue(locations)
+
+        def cache_control_for(uri):
+            best_prefix = None
+            for mod, pat, body in locations:
+                if mod == "=" and uri == pat:
+                    m = re.search(r'add_header\s+Cache-Control\s+"?([^";]+)"?', body)
+                    return m.group(1).split(" always")[0].strip() if m else None
+                if mod in ("", "^~") and uri.startswith(pat):
+                    if best_prefix is None or len(pat) > len(best_prefix[1]):
+                        best_prefix = (mod, pat, body)
+            if best_prefix and best_prefix[0] == "^~":
+                m = re.search(r'add_header\s+Cache-Control\s+"?([^";]+)"?', best_prefix[2])
+                return m.group(1).split(" always")[0].strip() if m else None
+            for mod, pat, body in locations:
+                if mod in ("~", "~*"):
+                    flags = re.IGNORECASE if mod == "~*" else 0
+                    if re.search(pat, uri, flags=flags):
+                        m = re.search(r'add_header\s+Cache-Control\s+"?([^";]+)"?', body)
+                        return m.group(1).split(" always")[0].strip() if m else None
+            if best_prefix:
+                m = re.search(r'add_header\s+Cache-Control\s+"?([^";]+)"?', best_prefix[2])
+                return m.group(1).split(" always")[0].strip() if m else None
+            return None
+
+        self.assertEqual(cache_control_for("/snippets/eframe-0123456789abcdef/inline0.js"), "no-cache")
+        self.assertEqual(cache_control_for("/photocraft-web-0123456789abcdef.js"), "public, max-age=31536000, immutable")
+        self.assertEqual(cache_control_for("/photocraft-web-0123456789abcdef_bg.wasm"), "public, max-age=31536000, immutable")
+
+    def test_readme_nginx_example_revalidates_both_snippet_trees(self):
+        readme = (HERE / "web/README.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"```nginx\n(.*?)```", readme, flags=re.DOTALL)
+        example = next(b for b in blocks if "Cache-Control" in b)
+        regex_locations = re.findall(
+            r'location\s+~\*\s+(\S+)\s*\{\s*add_header\s+Cache-Control\s+"([^"]+)";\s*\}',
+            example,
+        )
+        self.assertTrue(regex_locations)
+
+        def cache_control_for(uri):
+            for pat, value in regex_locations:
+                if re.search(pat, uri, flags=re.IGNORECASE):
+                    return value
+            return None
+
+        for path in self.SNIPPET_PATHS:
+            self.assertEqual(cache_control_for("/photocraft" + path), "no-cache", path)
+        self.assertEqual(
+            cache_control_for("/photocraft" + self.HASHED_ASSET),
+            "public, max-age=31536000, immutable",
+        )
+        self.assertEqual(
+            cache_control_for("/photocraft/app/photocraft-web-0123456789abcdef.part-aa"),
+            "public, max-age=31536000, immutable",
+        )
 
 
 if __name__ == "__main__":
