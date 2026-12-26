@@ -61,7 +61,8 @@ pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
 
 /// Guides take clicks only while a kind of them is shown and they're unlocked.
 pub(crate) fn interactive(app: &PhotocraftApp) -> bool {
-    GuideKinds::shown(app, app.session.active().map(|st| st.doc.id)).any() && !app.ui.extras.lock_guides
+    let doc = app.session.active().map(|st| st.doc.id);
+    GuideKinds::shown(app, doc).any() && !app.document_guide_lock(doc)
 }
 
 /// Select guide `index` of the active document.

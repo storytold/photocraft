@@ -1461,19 +1461,17 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.set_show_grid(enabled);
             Some(Ok(json!(enabled)))
         }
-        "view.rulers" | "view.lockGuides" => {
-            let extras = &mut app.ui.extras;
-            let slot = match id {
-                "view.rulers" => &mut extras.rulers,
-                _ => &mut extras.lock_guides,
-            };
-            *slot = !*slot;
-            let enabled = *slot;
-            if id == "view.rulers" {
-                crate::prefs_ui::remember_rulers(app, enabled);
-            } else {
-                crate::guide_select::lock_changed(app, enabled);
-            }
+        "view.rulers" => {
+            let enabled = !app.ui.extras.rulers;
+            app.ui.extras.rulers = enabled;
+            crate::prefs_ui::remember_rulers(app, enabled);
+            Some(Ok(json!(enabled)))
+        }
+        // The active document's lock (#30845).
+        "view.lockGuides" => {
+            let enabled = !app.active_guide_lock();
+            app.set_guide_lock(enabled);
+            crate::guide_select::lock_changed(app, enabled);
             Some(Ok(json!(enabled)))
         }
         // View › Show › Guides masters Canvas Guides and Artboard Guides (#18533).

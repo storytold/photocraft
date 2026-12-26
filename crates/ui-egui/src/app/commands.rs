@@ -400,6 +400,7 @@ impl PhotocraftApp {
 
     fn run_command_at_depth(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
         self.sync_document_snap();
+        self.sync_document_guide_lock();
         self.sync_document_show();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
         // it). The dialog shows it again on the next frame.
@@ -857,6 +858,75 @@ impl PhotocraftApp {
         }
     }
 
+    /// Reconciles the active document's Lock Guides and initialises newly attached documents (#30845).
+    pub(crate) fn sync_document_guide_lock(&mut self) {
+        let active = self.session.active().map(|st| st.doc.id);
+        let generation = self.session.documents_generation();
+        let lock = &self.ui.document_guide_lock;
+        if lock.active == active && lock.generation == generation {
+            return;
+        }
+        let (kept, fresh) = self.guide_lock_openings();
+        let lock = &mut self.ui.document_guide_lock;
+        let session = &self.session;
+        let docs = session.documents();
+        if let Some(previous) = lock.active.filter(|previous| kept.contains(previous)) {
+            lock.values.insert(previous, self.ui.extras.lock_guides);
+        }
+        lock.values.retain(|id, _| kept.contains(id));
+        lock.values.extend(fresh);
+        lock.serials = docs.iter().filter_map(|st| session.document_serial(st.doc.id).map(|serial| (st.doc.id, serial))).collect();
+        lock.emptied = session.documents_emptied();
+        self.ui.extras.lock_guides = active.and_then(|id| lock.values.get(&id).copied()).unwrap_or(lock.last_toggle);
+        lock.active = active;
+        lock.generation = generation;
+    }
+
+    /// What the next reconciliation decides, before it runs: the documents still open as the opening the lock was
+    /// kept for (an ID a document took again after a close is a new opening, and does not get the closed one's lock),
+    /// and the lock each other open document starts with.
+    ///
+    /// No document was open in between when none was tracked at the last sync, or when a close left none open since
+    /// ([`photocraft_engine::Session::documents_emptied`]): the final list cannot show that, as a document opened
+    /// before the last old one closed looks the same. The first document opened after that takes the lock shown
+    /// then; those opened beside it, or beside one that was still open, start unlocked.
+    fn guide_lock_openings(&self) -> (Vec<DocId>, Vec<(DocId, bool)>) {
+        let lock = &self.ui.document_guide_lock;
+        let session = &self.session;
+        let docs = session.documents();
+        let kept: Vec<DocId> = docs.iter().map(|st| st.doc.id).filter(|&id| lock.tracks(id, session.document_serial(id))).collect();
+        let from_empty = lock.serials.is_empty() || lock.emptied != session.documents_emptied();
+        let inherited = if lock.active.is_none() { self.ui.extras.lock_guides } else { lock.last_toggle };
+        let mut fresh: Vec<DocId> =
+            session.document_opening_order().iter().copied().filter(|id| docs.iter().any(|st| st.doc.id == *id) && !kept.contains(id)).collect();
+        let unordered: Vec<DocId> = docs.iter().map(|st| st.doc.id).filter(|id| !kept.contains(id) && !fresh.contains(id)).collect();
+        fresh.extend(unordered);
+        let fresh = fresh.into_iter().enumerate().map(|(n, id)| (id, from_empty && n == 0 && inherited)).collect();
+        (kept, fresh)
+    }
+
+    pub(crate) fn document_guide_lock(&self, document: Option<DocId>) -> bool {
+        let lock = &self.ui.document_guide_lock;
+        let Some(id) = document else { return lock.last_toggle };
+        if !lock.tracks(id, self.session.document_serial(id)) {
+            // Not reconciled yet: the lock it will start with.
+            return self.guide_lock_openings().1.iter().any(|&(fresh, on)| fresh == id && on);
+        }
+        if lock.active == Some(id) { self.ui.extras.lock_guides } else { lock.values.get(&id).copied().unwrap_or(false) }
+    }
+
+    pub(crate) fn active_guide_lock(&self) -> bool {
+        self.document_guide_lock(self.session.active().map(|st| st.doc.id))
+    }
+
+    pub(crate) fn set_guide_lock(&mut self, on: bool) {
+        self.sync_document_guide_lock();
+        if self.active_guide_lock() != on {
+            self.ui.extras.lock_guides = on;
+            self.ui.document_guide_lock.last_toggle = on;
+        }
+    }
+
     /// Reconciles per-document View › Show flags and initialises newly attached documents (#18534).
     pub(crate) fn sync_document_show(&mut self) {
         let active = self.session.active().map(|st| st.doc.id);
@@ -967,6 +1037,7 @@ impl PhotocraftApp {
     /// that has just appeared gets a floating window of its own.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
+        self.sync_document_guide_lock();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
         self.sync_document_show();

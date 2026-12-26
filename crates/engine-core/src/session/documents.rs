@@ -51,6 +51,12 @@ impl Session {
         self.documents_generation
     }
 
+    /// How many times closing a document left none open. A caller that last looked while documents were open and sees
+    /// a higher count knows the session was empty in between, even when documents are open again now.
+    pub fn documents_emptied(&self) -> u64 {
+        self.documents_emptied
+    }
+
     pub fn active_index(&self) -> Option<usize> {
         self.active
     }
@@ -538,6 +544,9 @@ impl Session {
         self.document_instances.remove(&d.doc.id);
         self.open_serials.remove(&d.doc.id);
         self.documents_generation = self.documents_generation.wrapping_add(1);
+        if self.docs.is_empty() {
+            self.documents_emptied = self.documents_emptied.wrapping_add(1);
+        }
         self.open_document_order.retain(|&id| id != d.doc.id);
         self.used_order.retain(|&id| id != d.doc.id);
         let neighbour = self.neighbour_close_documents.contains(&d.doc.id);
