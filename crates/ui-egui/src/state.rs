@@ -611,6 +611,10 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
+    /// The document and shape layer whose path Escape put away with Add Anchor Point (#33102): see
+    /// [`crate::direct_select::escape_put_away_shape`].
+    #[serde(skip)]
+    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64)>,
     /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
     /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
     /// (Undo, Redo, another edit), leaves it alone.
@@ -924,6 +928,7 @@ impl Default for UiState {
             selected_path: None,
             selected_path_saved: false,
             hidden_work_path: None,
+            put_away_shape: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),
