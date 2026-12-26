@@ -41,6 +41,8 @@ fn the_composer_list_sets_the_style_and_shows_it_again() {
     assert_eq!(stored(&h), Some(json!(true)));
     open(&mut h, style);
     pick(&mut h, "Every-line Composer", "Single-line Composer");
+    assert_eq!(fields(&h)["attrs"]["every_line_composer"], json!(false));
     key(&mut h, Key::Escape);
+    assert!(options_dialog::current(h.state()).is_none(), "Escape closes the dialog");
     assert_eq!(stored(&h), Some(json!(true)), "Cancel leaves the style");
 }
