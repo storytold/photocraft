@@ -428,7 +428,7 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
 }
 
 /// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
-/// other exposures keep the RGB curve.
+/// other exposures keep the luma curve.
 const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
@@ -451,22 +451,22 @@ fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool, 
     Box::new(move |c| tone_colour(fmt, c, 1.0, range, burn, protect, rgb_colour))
 }
 
-/// One Dodge or Burn dab on a colour in `fmt`, where no curve of its own applies. Dodge's Protect
-/// Tones curves were measured on RGB colour only (`rgb_colour`, #12680): other colour modes, masks,
-/// channels and single colour channels keep moving luma.
+/// One Dodge or Burn dab on a colour in `fmt`, where no curve of its own applies. The Protect Tones
+/// curves were measured in RGB only (#12680, #12663): the other modes, layer masks and channels keep
+/// moving luma, and for Dodge so does a stroke that isn't on the layer's whole colour (`rgb_colour`).
 #[inline]
 fn tone_colour(fmt: PixelFormat, c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect: bool, rgb_colour: bool) -> [f32; 3] {
     if fmt.sample == SampleType::F32 {
         dodge_burn_float(c, e, range, burn, protect)
-    } else if protect && !rgb_colour {
+    } else if protect && (fmt.mode != ColorMode::Rgb || !(burn || rgb_colour)) {
         dodge_burn_by_luma(c, e, range, burn)
     } else {
         dodge_burn(c, e, range, burn, protect)
     }
 }
 
-/// Dodge or Burn of a 32-bit colour with [`tone_curve`], moving luma for Protect Tones: the
-/// reference's Protect Tones curves for Dodge (#12680) weren't measured in 32 bits. Light above
+/// Dodge or Burn of a 32-bit colour with the gamma curve, moving luma for Protect Tones: the
+/// reference's Protect Tones curves (#12680, #12663) weren't measured in 32 bits. Light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
 /// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't
 /// positive (a negative channel outweighs it) can't be scaled by luma, so it takes the per-channel
@@ -674,8 +674,7 @@ impl DabTool {
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
             // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
-            // single-channel targets weren't measured there and keep the RGB curve (with Protect
-            // Tones, the one that moves luma).
+            // single-channel targets weren't measured and keep the luma curve.
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
