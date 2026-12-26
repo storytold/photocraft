@@ -12,6 +12,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_color::ColorMode;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::pen_pending;
@@ -216,25 +217,31 @@ fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke
 /// button, the Pen's canvas menu). `name` is unused by Make Work Path, which acts on the selection.
 pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
-    open_with(app, command, name, None, false);
+    open_with(app, command, name, None, false, None);
 }
 
 /// [`open`] for a path that may be a saved path called "layer": `saved` rides along as `"saved": true`, so the
 /// command the dialog runs addresses that path and not the active layer's, which a bare "layer" means (#21546).
 pub(crate) fn open_target(app: &mut PhotocraftApp, command: &str, name: &str, saved: bool) {
-    open_with(app, command, name, None, saved);
+    open_with(app, command, name, None, saved, None);
 }
 
 /// Path Selection's Fill Subpath…, Stroke Subpath… (#13289) and Make Selection… (#29267): the dialog of `command` for
 /// the subpaths `subpaths` of the path `name` only.
 pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize], saved: bool) {
-    open_with(app, command, name, Some(subpaths), saved);
+    open_with(app, command, name, Some(subpaths), saved, None);
+}
+
+/// Make Selection for the path `name`, starting on the `path.toSelection` mode `operation` (Alt-click on the Paths
+/// panel's load button, #29278). Without a selection it starts on New Selection.
+pub(crate) fn open_make_selection(app: &mut PhotocraftApp, name: &str, saved: bool, operation: &str) {
+    open_with(app, "path.toSelection", name, None, saved, Some(operation));
 }
 
 /// The key of the subpaths a dialog acts on, as their indices joined by commas; absent for the whole path.
 const SUBPATHS: &str = "subpaths";
 
-fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Option<&[usize]>, saved: bool) {
+fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Option<&[usize]>, saved: bool, operation: Option<&str>) {
     let build: fn(&PhotocraftApp) -> Vec<Param> = match command {
         "edit.defineCustomShape" => define_custom_shape,
         "path.toSelection" => make_selection_params,
@@ -263,6 +270,9 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     }
     if saved {
         fields.set("saved", true);
+    }
+    if let Some(operation) = operation.filter(|_| app.session.active().is_some_and(|st| st.doc.selection.is_some())) {
+        fields.set("mode", operation);
     }
     let mut rows = build(app);
     if command == "edit.defineCustomShape" {
@@ -329,21 +339,30 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if result.key == "path.stroke" {
         return stroke(app, params).map_err(Label::from);
     }
-    app.run(result.key.as_str(), params.clone()).map_err(Label::from)?;
+    app.run(result.key.as_str(), params).map_err(Label::from)?;
     if let Some(chosen) = chosen {
         crate::panels::preset_browser::keep_chosen_shapes(app, chosen);
     }
     if result.key == "path.toSelection" {
-        name_make_selection_step(app, &params, revision);
+        name_make_selection_step(app, revision);
     }
     Ok(())
 }
 
 /// Runs `path.stroke` with the brush of the tool it names, not the live brush (the last brush tool's,
-/// #16182), and puts the live brush back after.
+/// #16182), and puts the live brush back after. Clone Stamp and Healing Brush without a source point
+/// are refused here in the user's words, not the command's (#29338).
 pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), String> {
     let tool = params.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let Some(&(_, _, tool)) = STROKE_TOOLS.iter().find(|(key, _, _)| *key == tool) else { return app.run("path.stroke", params).map(drop) };
+    if matches!(tool, Tool::CloneStamp | Tool::Healing) && app.session.presets().clone.active().source.is_none() {
+        let message = if cfg!(target_os = "macos") {
+            tl!("No source point is set. Option-click the image with the Clone Stamp or Healing Brush to set one.")
+        } else {
+            tl!("No source point is set. Alt-click the image with the Clone Stamp or Healing Brush to set one.")
+        };
+        return Err(message.to_string());
+    }
     // Capture the chosen tool's mode in the command so Action replay keeps it too.
     if tool == Tool::SpotHealing
         && let Some(fields) = params.as_object_mut()
@@ -417,13 +436,9 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
     Some(params)
 }
 
-/// A new selection is the History step Selection Change. The combining operations keep the
-/// engine's Make Selection (not measured). Only a step this run added is renamed: `revision` is from
-/// before it.
-fn name_make_selection_step(app: &mut PhotocraftApp, params: &Value, revision: Option<u64>) {
-    if params.get("mode").and_then(Value::as_str).is_some_and(|m| m != "replace") {
-        return;
-    }
+/// Each of the dialog's four operations is the History step Selection Change (#12917, #29288). Only a
+/// step this run added is renamed: `revision` is from before it.
+fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
     if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Selection Change");
     }

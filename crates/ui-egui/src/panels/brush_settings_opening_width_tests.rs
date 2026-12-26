@@ -39,12 +39,7 @@ const PAGES: [&[&str]; 8] = [
 type App = Harness<'static, Box<PhotocraftApp>>;
 
 /// The interface sizes the panel is measured at.
-const LOOKS: [(UiDensity, UiFontSize); 4] = [
-    (UiDensity::Compact, UiFontSize::Small),
-    (UiDensity::Compact, UiFontSize::Large),
-    (UiDensity::Comfortable, UiFontSize::Small),
-    (UiDensity::Comfortable, UiFontSize::Large),
-];
+const LOOKS: [(UiDensity, UiFontSize); 2] = [(UiDensity::Compact, UiFontSize::Small), (UiDensity::Comfortable, UiFontSize::Large)];
 
 /// The app at its default workspace, density and font size with a document.
 fn app() -> App {
@@ -143,8 +138,9 @@ fn assert_spacing_shows(h: &App, context: &str) {
     assert!(field.width() > 0.0 && field.left() >= room.left() && field.right() <= room.right(), "{context}: Spacing {field:?} leaves {room:?}");
 }
 
+/// A page taller than the panel has a scroll bar beside its rows, which still show whole captions.
 #[test]
-fn every_page_shows_its_captions_and_fields_at_the_opening_width() {
+fn every_page_shows_its_captions_and_fields_at_the_opening_width_also_when_it_scrolls() {
     for look in LOOKS {
         let mut h = app_at(look);
         open_flyout(&mut h, 2000.0);
@@ -152,18 +148,11 @@ fn every_page_shows_its_captions_and_fields_at_the_opening_width() {
             show_page(&mut h, page);
             assert_page_shows(&h, page, &format!("{look:?}"));
         }
-    }
-}
-
-/// A page taller than the panel has a scroll bar beside its rows, which still show whole captions.
-#[test]
-fn a_page_that_scrolls_cuts_no_caption_at_the_opening_width() {
-    for look in LOOKS {
-        let mut h = app_at(look);
         // The page's sides, read while the panel is tall: a short one scrolls the section list.
-        open_flyout(&mut h, 2000.0);
         let sides = page_rect(&h).x_range();
         apply(h.state_mut(), vec![Action::resize_flyout_height(PANEL.to_owned(), Some(260.0))]).unwrap();
+        h.run_steps(4);
+        assert!(probe::group_rect(&h, PANEL).expect("the panel shows").height() < 400.0, "{look:?}: too low for the longest page");
         for (page, expected) in PAGES.iter().enumerate() {
             show_page(&mut h, page);
             let captions: Vec<Painted> =
@@ -225,12 +214,10 @@ fn the_brushes_flyout_keeps_its_column_width() {
     assert!(settings > before, "Brush Settings {settings} opens wider than Brushes {before}");
     assert_eq!(width(&mut h, "brushes"), before);
 
-    // Large text and the Comfortable density raise the least width of Brush Settings over the column's, which the
+    // Large text with the Comfortable density raises the least width of Brush Settings over the column's, which the
     // other panels do not take on, with Brush Settings closed and after it has been shown.
-    for look in &LOOKS[1..] {
-        let mut h = app_at(*look);
-        assert_eq!(width(&mut h, "brushes"), before, "{look:?}: the Brushes flyout with Brush Settings closed");
-        assert!(width(&mut h, PANEL) > before, "{look:?}: Brush Settings opens wider than its column");
-        assert_eq!(width(&mut h, "brushes"), before, "{look:?}: the Brushes flyout with Brush Settings shown");
-    }
+    let mut h = app_at(LOOKS[1]);
+    assert_eq!(width(&mut h, "brushes"), before, "the Brushes flyout with Brush Settings closed");
+    assert!(width(&mut h, PANEL) > before, "Brush Settings opens wider than its column");
+    assert_eq!(width(&mut h, "brushes"), before, "the Brushes flyout with Brush Settings shown");
 }

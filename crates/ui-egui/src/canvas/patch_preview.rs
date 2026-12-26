@@ -125,13 +125,15 @@ pub(crate) fn showing(app: &PhotocraftApp) -> bool {
     app.patch_preview.as_ref().is_some_and(|p| p.shown.is_some())
 }
 
-/// Release: after `paint.patch` at `offset` succeeded. If the canvas showed this very offset, its
-/// caches count the preview as the document, so the commit's damage rect (the same healed area,
-/// now solved exactly) refreshes only that area instead of everything.
+/// Release: after `paint.patch` at `offset` succeeded. A cache that showed this very offset's
+/// preview counts it as the document, so the commit's damage rect (the same healed area, now
+/// solved exactly) refreshes only that area instead of everything. One still on an earlier offset
+/// (held back while a redraw's first picture was to come) redraws fully: the commit's damage
+/// doesn't cover what that offset healed.
 pub(crate) fn committed(app: &mut PhotocraftApp, preview: Option<PatchPreview>, offset: [i32; 2]) {
-    let Some(p) = preview.filter(|p| p.shown.is_some() && p.offsets.last().map(|o| o.0) == Some(offset)) else { return };
-    let live = &p.live;
-    crate::canvas::shown_as_document(app, p.doc, |k| k != 0 && live.owns(PreviewKey::from_raw(k)));
+    let Some(p) = preview.filter(|p| p.shown.is_some()) else { return };
+    let Some(&(_, key)) = p.offsets.last().filter(|o| o.0 == offset) else { return };
+    crate::canvas::shown_as_document(app, p.doc, |k| k == key.raw());
 }
 
 /// Take the preview off the app (at release, before the commit changes the document).
