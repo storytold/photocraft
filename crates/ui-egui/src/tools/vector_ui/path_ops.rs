@@ -206,6 +206,21 @@ pub(super) fn selected_document_geometry(app: &PhotocraftApp) -> Option<(String,
     }
 }
 
+/// The work path while it is the path selected in the Paths panel, whatever the tool, for Edit ›
+/// Transform's Rotate and Flip (#29734). `None` with a selection, a targeted mask or channel, and
+/// for saved paths: these transform what they did before.
+pub(crate) fn selected_work_path(app: &PhotocraftApp) -> Option<&Path> {
+    let st = app.session.active()?;
+    // `paint_target` answers "pixels" for a non-raster layer even with a colour channel targeted, so the
+    // engine's own colour selection is asked too: Rotate and Flip keep refusing there as before.
+    let other = st.doc.selection.is_some()
+        || targeted_vector_mask_id(app).is_some()
+        || crate::canvas::paint_target(app) != "pixels"
+        || photocraft_engine::color_channels::selected(&app.session).is_some();
+    let (name, path) = selected_document_geometry(app).filter(|_| !other)?;
+    (name == "work" && app.ui.selected_path.as_deref() == Some("work")).then_some(path)
+}
+
 /// The targeted vector mask of the active layer, if the Layers panel targets it.
 pub(crate) fn targeted_vector_mask(app: &PhotocraftApp) -> Option<(u64, Path)> {
     let id = targeted_vector_mask_id(app)?;
@@ -255,14 +270,14 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
 }
 
 /// What ⌫ / Delete edits besides an anchor (the overlay's own key): the command and its params.
-/// With Direct Selection and a clicked segment (`[subpath, knot]` it leaves) and no selected
-/// anchor, the segment goes on its own: its anchors stay and the subpath opens there, as in
-/// Photoshop (#13203). With nothing selected, the path Direct Selection targets is deleted: a
+/// With Direct Selection, Add or Delete Anchor Point (#33040), a clicked segment (`[subpath, knot]`
+/// it leaves) and no selected anchor, the segment goes on its own: its anchors stay and the subpath opens there, as in
+/// Photoshop (#13203). With nothing selected, the path these tools target is deleted: a
 /// saved path, the work path or a vector mask. The work path with the Pen, Freeform Pen,
 /// Curvature Pen or Path Selection is [`delete_key_deletes_work_path`]. With Path Selection on a
 /// shape layer, a saved path or a vector mask, the selected components go
 /// (`path.deleteComponents`), or with none selected the targeted saved path (#13269); the layer
-/// stays. Direct Selection on a shape layer with nothing selected deletes the layer (#13291).
+/// stays. On a shape layer with nothing selected these tools delete the layer (#13291).
 pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
     if delete_key_deletes_work_path(app) {
         return Some(("path.delete", json!({"name": "work"})));
@@ -287,7 +302,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
         };
     }
     let ds = &app.ui.direct_selection;
-    let usable = app.ui.tool == Tool::DirectSelection
+    let usable = matches!(app.ui.tool, Tool::DirectSelection | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint)
         && app.ui.pen.is_none()
         && app.ui.transform.is_none()
         && ds.editing.is_none()
