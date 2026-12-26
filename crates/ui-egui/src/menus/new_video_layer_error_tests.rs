@@ -143,6 +143,25 @@ fn a_missing_file_leaves_an_empty_type_mask_open() {
     refused_with_the_mask_open(&dir.path().join("gone.png"));
 }
 
+/// The user went to another tab and began a Pen path there while the picker was open.
+#[test]
+fn a_missing_file_leaves_a_pen_path_in_another_tab_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_picking(vec![picked(&dir.path().join("gone.png"))]);
+    let ctx = app.ctx().clone();
+    super::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.ui.tool = Tool::Pen;
+    tool_event(&mut app, ToolEvent::Down { x: 2.0, y: 4.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 2.0, y: 4.0 }, egui::Modifiers::NONE);
+    let before = state(&app);
+    app.poll_file_dialog();
+    app.sync_views();
+    assert_eq!(alerts(&app).len(), 1);
+    assert_eq!(app.ui.pen.as_ref().map(|pen| pen.draft.knots.len()), Some(1), "the path stays open");
+    assert_eq!(state(&app), before);
+}
+
 /// The command itself still takes a folder, as an image sequence.
 #[test]
 fn a_folder_is_refused_though_it_holds_images() {

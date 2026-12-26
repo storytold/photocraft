@@ -2857,8 +2857,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             let cmd = id.to_string();
             Some(app.pick_file_filtered_with_path(&[], move |app, file| {
                 let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
+                // Before the switch to `doc`, which ends a Pen path being drawn in another tab.
+                check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
                 app.with_document(doc, |app| {
-                    let r = check_footage_file(&path).and_then(|()| app.run_typed(&cmd, json!({"path": path})));
+                    let r = app.run_typed(&cmd, json!({"path": path}));
                     footage_imported(app, &path, r.as_ref().ok());
                     r.map_err(|e| app.footage_read_failed(&path, &e))
                 })
