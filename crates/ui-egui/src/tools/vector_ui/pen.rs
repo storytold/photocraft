@@ -951,8 +951,8 @@ pub(crate) fn freeform_finish_owned(app: &mut PhotocraftApp, points: &[[f64; 3]]
     freeform_finish_continued(app, points, straight, owner, None);
 }
 
-/// Fits a trace started at an end of an open subpath of the Work Path or the selected shape: `continuation` is the subpath and its first or last knot.
-/// From the first knot the subpath is turned round, so the trace is always its new end.
+/// Fits a trace started at an end of an open subpath of the Work Path or the selected shape: `continuation` is the
+/// subpath and its first or last knot. From the first knot the subpath is turned round, so the trace is always its new end.
 pub(super) fn freeform_finish_continued(
     app: &mut PhotocraftApp,
     points: &[[f64; 3]],
