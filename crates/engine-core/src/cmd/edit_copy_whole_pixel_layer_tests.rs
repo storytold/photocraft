@@ -82,5 +82,5 @@ fn paste_into_takes_the_pixels() {
     assert_eq!(bounds(&s), Rect::new(10, 10, 30, 30));
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste Into"));
     s.execute("edit.paste", json!({})).unwrap();
-    assert_eq!(active(&s).name, "Blue");
+    assert!(active(&s).name == "Blue" && active(&s).locks.all, "the layer with its lock");
 }
