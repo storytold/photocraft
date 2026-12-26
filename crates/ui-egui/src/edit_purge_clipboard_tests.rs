@@ -109,6 +109,47 @@ fn a_purged_copy_is_not_pasted_back_from_the_os_clipboard() {
 }
 
 #[test]
+fn a_purge_does_not_read_back_the_copy_it_exported() {
+    let reads = Arc::new(Mutex::new(0_usize));
+    let counting_app = |os: &OsClipboard| {
+        let (write, read, counted) = (os.clone(), os.clone(), reads.clone());
+        let services = Services {
+            clipboard_set_image: Some(Box::new(move |w, h, bytes| {
+                *write.lock().unwrap() = Some((w, h, bytes.to_vec()));
+                Ok(())
+            })),
+            clipboard_get_image: Some(Box::new(move || {
+                *counted.lock().unwrap() += 1;
+                Ok(read.lock().unwrap().clone())
+            })),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(Session::new(), services);
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 32})).unwrap();
+        app
+    };
+
+    let os = OsClipboard::default();
+    let mut app = counting_app(&os);
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(os.lock().unwrap().is_some(), "the copy is on the OS clipboard");
+    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    assert_eq!(*reads.lock().unwrap(), 0, "the exported image stays where it is");
+    assert_eq!(enabled(&app), [false; 3]);
+
+    // Nothing of ours was exported: the OS clipboard is read to see whether another application's image is there.
+    let os = OsClipboard::default();
+    let mut app = counting_app(&os);
+    app.session.edit_prefs(|prefs| prefs.general.export_clipboard = false);
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(os.lock().unwrap().is_none());
+    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    assert!(*reads.lock().unwrap() > 0);
+    assert_eq!(enabled(&app), [false; 3]);
+}
+
+#[test]
 fn a_script_files_purge_and_copy_replace_the_copy_being_converted() {
     for purge in ["edit.purge.clipboard", "edit.purge.all"] {
         let os = OsClipboard::default();
