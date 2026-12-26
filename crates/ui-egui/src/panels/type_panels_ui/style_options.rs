@@ -309,6 +309,10 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
                 if *attribute == StyleAttribute::Kerning {
                     attrs["kern"] = resolved["kern"].clone();
                 }
+                // An unset alignment shows no tick, so ticking it stands the text upright whatever it inherits.
+                if *attribute == StyleAttribute::UprightRoman {
+                    attrs[key] = json!(false);
+                }
                 json!({ "attrs": attrs })
             } else {
                 let clear: Vec<&str> = std::iter::once(key).chain(further_keys(*attribute).iter().copied()).collect();
