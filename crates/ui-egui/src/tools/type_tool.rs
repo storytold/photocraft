@@ -25,11 +25,12 @@ mod fonts;
 mod glyph_alternates;
 mod host;
 pub(crate) mod insertion_style;
+mod keyboard_return;
 pub(crate) mod language_options;
 mod layout;
 pub(crate) mod missing_font_alert;
 mod options_bar;
-pub(crate) use defaults::{apply_defaults, remember_opentype_result};
+pub(crate) use defaults::{apply_defaults, follow_anti_alias, remember_opentype_result};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;
@@ -66,6 +67,7 @@ pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use fonts::{families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning};
 pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
+pub(crate) use keyboard_return::return_keyboard;
 pub use layout::layout;
 pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
 pub use options_bar::options_bar;
@@ -124,6 +126,9 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
 }
 
 #[cfg(test)]
+mod anti_alias_follows_layer_tests;
+
+#[cfg(test)]
 mod baseline_shift_overlay_tests;
 
 #[cfg(test)]
@@ -173,6 +178,8 @@ mod layout_cache_tests;
 #[cfg(test)]
 mod tab_key_tests;
 
+#[cfg(test)]
+mod keyboard_return_tests;
 #[cfg(test)]
 mod keypad_enter_commit_tests;
 
