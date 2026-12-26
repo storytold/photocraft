@@ -138,6 +138,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         && app.session.is_enabled(id)
         && let Some(message) = photocraft_engine::file_cmds::revert_refusal(&app.session)
     {
+        tell_missing_revert_file(app);
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     if crate::discard_ui::intercept(app, id, &params) {
@@ -157,6 +158,22 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         crate::palette::note_recent(app, id);
     }
     Ok(r)
+}
+
+/// An error box for a Revert that was refused because the changed document's file is gone (#29993). Only for a person's
+/// choice: a control client or a script gets the error reply alone. A file that is there but can't be read, and a
+/// document without changes, were not measured and keep the status line alone.
+fn tell_missing_revert_file(app: &mut PhotocraftApp) {
+    if app.control_invoked || app.programmatic_playback {
+        return;
+    }
+    let Some(path) = app.session.active().filter(|st| st.is_dirty()).and_then(|st| st.path.as_deref()) else { return };
+    if !std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return;
+    }
+    let name = crate::file_open::display_name(path);
+    let message = crate::i18n::fmt(tl!("“{name}” was not reverted: its file was not found."), &[("name", name.as_str())]);
+    crate::dialogs::alerts::alert(app, message);
 }
 
 /// Does Edit › Clear delete the work path: it is selected in the Paths panel, nothing is selected in the document, and
