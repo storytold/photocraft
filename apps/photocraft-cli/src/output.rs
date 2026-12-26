@@ -42,6 +42,7 @@ impl From<&ExportArgs> for ExportOptions {
             o.xmp = XmpEmbed::None;
         }
         o.strip_exif = matches!(a.metadata, Some(ExportMetadata::Scrub));
+        o.remove_location = a.remove_location;
         o
     }
 }

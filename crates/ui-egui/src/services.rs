@@ -23,6 +23,8 @@ pub struct FormatChoices {
     pub pdf_spot_plates: Option<bool>,
     /// Resolved against the document saved by [`PhotocraftApp::with_pdf_choice`], not by [`Self::apply`].
     pub pdf: Option<photocraft_engine::file_cmds::PdfParams>,
+    /// `"removeLocation"` of a scripted save.
+    pub remove_location: bool,
 }
 
 impl FormatChoices {
@@ -36,6 +38,7 @@ impl FormatChoices {
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
+            remove_location: remove_location_param(params, cmd)?,
         })
     }
 
@@ -50,6 +53,7 @@ impl FormatChoices {
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
+            remove_location: remove_location_param(params, cmd)?,
         })
     }
 
@@ -60,6 +64,7 @@ impl FormatChoices {
             dds: self.dds.unwrap_or(settings.dds),
             psd_maximize_compatibility: self.maximize_compatibility.unwrap_or(settings.psd_maximize_compatibility),
             pdf_spot_plates: self.pdf_spot_plates.unwrap_or(settings.pdf_spot_plates),
+            remove_location: self.remove_location || settings.remove_location,
             ..settings
         };
         let settings = match self.tiff {
@@ -95,6 +100,9 @@ impl FormatChoices {
         if let Some(pdf) = &self.pdf {
             pdf.record(step);
         }
+        if self.remove_location {
+            step["removeLocation"] = true.into();
+        }
     }
 }
 
@@ -109,6 +117,11 @@ fn pdf_spot_plates_param(params: &Value, cmd: &str) -> Result<Option<bool>, Stri
         return Ok(None);
     }
     photocraft_engine::file_cmds::pdf_spot_plates_param(params, cmd).map(Some).map_err(|e| e.to_string())
+}
+
+/// `"removeLocation"` in a save command's params, read as the engine reads it.
+fn remove_location_param(params: &Value, cmd: &str) -> Result<bool, String> {
+    photocraft_engine::file_cmds::remove_location_param(params, cmd).map_err(|e| e.to_string())
 }
 
 /// Decode a file: (document, warnings about anything approximated or dropped).
@@ -163,6 +176,8 @@ pub struct ExportSettings {
     pub pdf_spot_plates: bool,
     /// PDF: the PDF/X standard with its output condition and bleed; a plain PDF without one.
     pub pdf: photocraft_io::PdfOptions,
+    /// Leave out where the photo was taken ([`photocraft_io::ExportOptions::remove_location`]).
+    pub remove_location: bool,
     /// `.pcraft`: also write the full-size composite (Preferences › File Handling › Save Full-Size
     /// Composite in .pcraft Files; see [`PhotocraftApp::save_settings`]). Off by default.
     pub pcraft_full_composite: bool,
@@ -208,6 +223,7 @@ impl Default for ExportSettings {
             psd_maximize_compatibility: true,
             pdf_spot_plates: true,
             pdf: photocraft_io::PdfOptions::default(),
+            remove_location: false,
             pcraft_full_composite: false,
             embed_icc: true,
             embed_metadata: true,
@@ -251,6 +267,7 @@ impl ExportSettings {
         opts.psd_maximize_compatibility = self.psd_maximize_compatibility;
         opts.pdf_spot_plates = self.pdf_spot_plates;
         opts.pdf = self.pdf.clone();
+        opts.remove_location = self.remove_location;
         opts.pcraft_full_composite = self.pcraft_full_composite;
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();

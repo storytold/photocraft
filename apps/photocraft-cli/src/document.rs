@@ -233,7 +233,7 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     warn_all(err, &remaining);
     if let Some(o) = a.out.as_deref() {
         let format = a.export.format.as_deref();
-        let saved = h.save(None, Some(o), format, &opts);
+        let saved = if a.in_place { h.save_in_place(None, Some(o), format, &opts) } else { h.save(None, Some(o), format, &opts) };
         // Report GPU diagnostics even when the export fails: the fallback reason is queued
         // during the failed export and would otherwise be lost on the error path.
         let failed_diags: Vec<String> = h.drain_diagnostics().into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();

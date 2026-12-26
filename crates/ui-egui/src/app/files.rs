@@ -723,16 +723,20 @@ impl PhotocraftApp {
         }
     }
 
+    /// Whether an automation write to `path` replaces the file `source`: the write capability knows where it lands.
+    fn automation_replaces(&self, path: &str, source: &str) -> bool {
+        source == path || self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(path, source))
+    }
+
     pub(crate) fn check_mockup_export(&self, doc: &photocraft_engine::doc::Document, path: &str, automation: bool) -> Result<(), String> {
         if mockup_export_loses_editability(doc, path)
             && let Some(source) = self.session.documents().iter().find(|state| state.doc.id == doc.id).and_then(|state| state.path.as_deref())
         {
-            let replaces_source = source == path
-                || if automation {
-                    self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(path, source))
-                } else {
-                    photocraft_engine::file_cmds::same_destination(path, source)
-                };
+            let replaces_source = if automation {
+                self.automation_replaces(path, source)
+            } else {
+                source == path || photocraft_engine::file_cmds::same_destination(path, source)
+            };
             if replaces_source {
                 return Err(tl!("Export the mockup to a different file to preserve the editable original.").to_string());
             }
@@ -1114,12 +1118,19 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or_else(no_document)?;
         self.check_mockup_export(&state.doc, &target, true)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
-        let copy = mockup_export_loses_editability(&state.doc, &target);
+        // A file without the location is a copy: the open document keeps it, and Save must not write over the copy.
+        let copy = choices.remove_location || mockup_export_loses_editability(&state.doc, &target);
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
         // recorded path itself, and a root-relative one names a file in the working directory (#21863).
         // Read now, so a write root changed while a background save runs doesn't move it.
         let location = self.services.automation_write_location.as_ref().and_then(|locate| locate(&target));
+        if choices.remove_location && state.path.as_deref().is_some_and(|own| self.automation_replaces(&target, own)) {
+            return Err(EngineError::Automation {
+                code: AutomationErrorCode::InvalidParameters,
+                message: "`removeLocation` saves a copy, so it needs another `path` than the document's own file".into(),
+            });
+        }
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
         let invalid = |message: String| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message };

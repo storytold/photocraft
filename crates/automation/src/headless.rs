@@ -308,6 +308,20 @@ impl Headless {
         self.saved_source_of(requested).is_some_and(|target| target == source)
     }
 
+    /// Whether a save to `requested` would replace the file of the document at `index`.
+    fn is_own_file(&self, index: usize, requested: &str) -> bool {
+        let state = &self.session.documents()[index];
+        let own = state.path.as_deref();
+        // The path as well: `file.open` records no source.
+        let sources = [self.sources.get(&state.doc.id.0).cloned(), own.and_then(|own| self.saved_source_of(own))];
+        own == Some(requested) || sources.iter().flatten().any(|source| self.replaces_source(requested, source))
+    }
+
+    /// Whether a save to `requested` would replace the file of any open document.
+    fn is_an_open_file(&self, requested: &str) -> bool {
+        (0..self.session.documents().len()).any(|index| self.is_own_file(index, requested))
+    }
+
     /// `requested` was just written from document `saver`, a copy or not, and is the file `written`. Any other open
     /// document that was that file loses its path and reads as unsaved, as in the desktop app, so its next save
     /// without a path is refused instead of writing over the new file (#27260). Returns a warning naming each one.
@@ -526,9 +540,19 @@ impl Headless {
         Ok(request.map(|request| request.options_for(doc)).transpose().map_err(|e| bad(e.to_string()))?.unwrap_or_default())
     }
 
-    /// Save (`.pcraft` or any export format by extension). With no path,
-    /// saves to the document's own path.
+    /// Save (`.pcraft` or any export format by extension). With no path, saves to the document's own
+    /// path. A save without the location is a copy, so it needs a path that no open document saves to.
     pub fn save(&mut self, index: Option<usize>, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<Value, AutomationError> {
+        let i = self.doc_index(index)?;
+        if opts.remove_location && path.is_none_or(|p| self.is_an_open_file(&p.to_string_lossy())) {
+            return Err(AutomationError::BadRequest("a save without the location is a copy: pass another `path` than the file of an open document".into()));
+        }
+        self.save_in_place(Some(i), path, format, opts)
+    }
+
+    /// [`Self::save`] that may also write the copy without the location over the document's own file,
+    /// as the command line's `--in-place` asks.
+    pub fn save_in_place(&mut self, index: Option<usize>, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<Value, AutomationError> {
         let i = self.doc_index(index)?;
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
         self.session.own_mask_overlay(i);
@@ -559,9 +583,7 @@ impl Headless {
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
         let effective =
             format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()));
-        if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref())
-            && (stored_path.as_deref() == Some(target_text) || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source)))
-        {
+        if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref()) && self.is_own_file(i, target_text) {
             return Err(AutomationError::BadRequest("Export the mockup to a different file to preserve the editable original.".into()));
         }
         // Headless edits and saves often run back to back, before the idle pool drains.
@@ -614,10 +636,10 @@ impl Headless {
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
         // JPEG, …), or an OpenRaster file that drops part of it, is a copy and leaves both alone
-        // (#1547, #3806).
+        // (#1547, #3806). A file without the location is a copy too.
         let ext =
             format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()));
-        if ext.as_deref().is_some_and(|e| file_cmds::holds(&doc, e)) {
+        if !opts.remove_location && ext.as_deref().is_some_and(|e| file_cmds::holds(&doc, e)) {
             // Saving by index must not retarget the next automation command.
             self.on_doc(Some(i), |this| {
                 this.session.saved_to(target.to_string_lossy().into_owned());
