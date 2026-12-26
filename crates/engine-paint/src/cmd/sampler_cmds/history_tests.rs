@@ -177,3 +177,24 @@ fn clearing_an_empty_sampler_list_leaves_history_alone() {
     assert_eq!(s.execute("view.colorSamplers.clear", json!({})).unwrap(), json!({"deleted": 0, "remaining": 0}));
     assert_eq!(s.active().unwrap().history.entries(), history);
 }
+
+/// BUG-DUPLICATE-IMAGE-DROPS-COLOR-SAMPLERS (#33277).
+#[test]
+fn a_duplicated_document_gets_its_own_copy_of_the_samplers() {
+    for merged in [false, true] {
+        let mut s = session();
+        for (x, y) in [(3, 4), (12, 15)] {
+            s.execute("view.colorSamplers.add", json!({"x": x, "y": y})).unwrap();
+        }
+        let source = samplers(&mut s);
+        s.execute("image.duplicate", json!({"mergedOnly": merged})).unwrap();
+        assert_eq!(s.documents().len(), 2);
+        assert_eq!(samplers(&mut s), source, "merged={merged}");
+
+        s.execute("view.colorSamplers.move", json!({"index": 0, "x": 20, "y": 21})).unwrap();
+        s.execute("view.colorSamplers.delete", json!({"index": 1})).unwrap();
+        assert_eq!(samplers(&mut s).as_array().unwrap().len(), 1);
+        s.set_active(0);
+        assert_eq!(samplers(&mut s), source, "merged={merged}: the copy's edits reached the source");
+    }
+}
