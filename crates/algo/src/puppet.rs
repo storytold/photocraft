@@ -1280,19 +1280,31 @@ impl PuppetSolver {
         self.energy_with(v, &rots, pin_dst)
     }
 
-    /// Triangle draw order (back to front) for pins with depths.
+    /// Triangle draw order (back to front) for the rest mesh.
     pub fn draw_order(&self, depths: &[i32], pin_src: &[[f64; 2]]) -> Vec<usize> {
+        self.deformed_draw_order(depths, pin_src, &self.mesh.verts)
+    }
+
+    /// Keep mesh order for equal depths unless a triangle turns over. In a fold,
+    /// group the triangles by pin to keep the two sides from interleaving (#31163).
+    pub fn deformed_draw_order(&self, depths: &[i32], pin_src: &[[f64; 2]], deformed: &[[f64; 2]]) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.mesh.tris.len()).collect();
-        if depths.iter().all(|d| *d == 0) || pin_src.is_empty() {
+        if pin_src.len() < 2 {
             return order;
         }
-        let depth_of = |t: usize| {
+        let folded = deformed.len() == self.mesh.verts.len() && self.mesh.tris.iter().any(|t| {
+            let [a, b, c] = t.map(|i| self.mesh.verts[i]);
+            let [x, y, z] = t.map(|i| deformed[i]);
+            orient(a, b, c) * orient(x, y, z) < 0.0
+        });
+        if !folded && depths.iter().all(|d| *d == 0) {
+            return order;
+        }
+        order.sort_by_cached_key(|&t| {
             let c = self.mesh.tris[t].iter().fold([0.0, 0.0], |a, &i| [a[0] + self.mesh.verts[i][0] / 3.0, a[1] + self.mesh.verts[i][1] / 3.0]);
             let k = (0..pin_src.len()).min_by(|&a, &b| dist2(pin_src[a], c).total_cmp(&dist2(pin_src[b], c))).unwrap_or(0);
-            depths.get(k).copied().unwrap_or(0)
-        };
-        let d: Vec<i32> = order.iter().map(|&t| depth_of(t)).collect();
-        order.sort_by_key(|&t| d[t]);
+            (depths.get(k).copied().unwrap_or(0), if folded { k } else { 0 })
+        });
         order
     }
 }
@@ -1310,7 +1322,7 @@ pub fn deform(src: &Surface, bounds: Rect, w: &PuppetWarp, iterations: usize) ->
     let rot: Vec<Option<f64>> = w.pins.iter().map(|p| p.rotate).collect();
     let (v, _) = solver.solve(&dst, &rot, w.mode, iterations, None);
     let depths: Vec<i32> = w.pins.iter().map(|p| p.depth).collect();
-    let order = solver.draw_order(&depths, &pin_src);
+    let order = solver.deformed_draw_order(&depths, &pin_src, &v);
     (solver, v, order)
 }
 
@@ -1500,6 +1512,10 @@ fn render_mask_with(mask: &Surface, mesh: &PuppetMesh, deformed: &[[f64; 2]], or
     out.prune();
     Some(out)
 }
+
+#[cfg(test)]
+#[path = "puppet_fold_order_tests.rs"]
+mod puppet_fold_order_tests;
 
 #[cfg(test)]
 mod tests {

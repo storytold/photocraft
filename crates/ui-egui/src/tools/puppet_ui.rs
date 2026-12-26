@@ -147,7 +147,7 @@ impl PinSolver for PuppetPinSolver {
         let (deformed, _) = engine.solve(&dst, &rotations, mode_of(options.mode), ITERATIONS, None);
         let src: Vec<[f64; 2]> = pins.iter().map(|p| xy(p.rest)).collect();
         let depths: Vec<i32> = pins.iter().map(|p| p.depth).collect();
-        self.order = engine.draw_order(&depths, &src).into_iter().map(|t| t as u32).collect();
+        self.order = engine.deformed_draw_order(&depths, &src, &deformed).into_iter().map(|t| t as u32).collect();
         self.deformed = deformed.into_iter().map(point).collect();
     }
 
