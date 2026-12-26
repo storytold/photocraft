@@ -29,9 +29,13 @@ pub(super) fn link_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let linked = s.edit(label, |doc, _| {
         // Already one link group (or a single linked layer): unlink, like Photoshop's toggle.
         let unlink = requested.map_or(same_group, |linked| !linked) || sel.len() < 2;
-        // A loaded file can store any id up to u64::MAX, so the new id must not be a bare
-        // max + 1 (#961). Unlinking needs no new id at all.
-        let next = if unlink { None } else { Some(doc.unused_link_group().ok_or_else(|| bad("layer.linkLayers", "no free link group id is left"))?) };
+        // Layers added to one existing link group join it. Otherwise the id is a new one, not a bare
+        // max + 1: a loaded file can store any id up to u64::MAX (#961). Unlinking needs none.
+        let next = match only_group(&groups).filter(|group| holds_several(doc, *group)) {
+            _ if unlink => None,
+            Some(group) => Some(group),
+            None => Some(doc.unused_link_group().ok_or_else(|| bad("layer.linkLayers", "no free link group id is left"))?),
+        };
         for id in &sel {
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
             l.link_group = next;
@@ -53,6 +57,18 @@ pub(super) fn link_layers(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(!unlink)
     })?;
     Ok(json!({"linked": linked}))
+}
+
+/// The link group of the linked layers in `groups`, when they are all in the same one.
+fn only_group(groups: &[Option<u64>]) -> Option<u64> {
+    let mut linked = groups.iter().flatten();
+    let first = linked.next()?;
+    linked.all(|group| group == first).then_some(*first)
+}
+
+/// A group with one layer left links nothing.
+fn holds_several(doc: &Document, group: u64) -> bool {
+    doc.walk().iter().filter(|(_, _, layer)| layer.link_group == Some(group)).count() > 1
 }
 
 pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
@@ -793,6 +809,10 @@ mod group_from_layers_lock_carry_tests;
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
 mod group_from_layers_artboard_tests;
+
+#[cfg(test)]
+#[path = "../link_extend_tests.rs"]
+mod link_extend_tests;
 
 #[cfg(test)]
 #[path = "../lock_layers_replace_order_tests.rs"]

@@ -118,6 +118,8 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        // The last channel of a Multichannel document stays: refused here, before dispatch drops a floating selection.
+        channel_cmds::refuse_last_channel_call(self, id, &run_params)?;
         // Checked here and not in the precondition, which menus ask while they draw.
         if id == "file.revert"
             && let Some(why) = crate::file_cmds::revert_refusal(self)
@@ -138,7 +140,7 @@ impl Session {
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
-        // Crystallize and Reduce Noise on an empty layer likewise (#27719, #31760).
+        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760).
         if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
             crate::filters::empty_layer_refusal(self, &run_params)?;
         }
@@ -168,6 +170,10 @@ impl Session {
         // Load Default Type Styles refused for its answers, text too large to draw or no free style id likewise (#28285).
         if id == "type.loadDefaultTypeStyles" && crate::float_cmds::drops_for(self, id) {
             crate::type_extra_cmds::load_defaults_refusal(self, &run_params)?;
+        }
+        // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
+        if id == "image.autoTone" {
+            crate::edit_cmds::auto_tone_kind(self, &run_params)?;
         }
         // Trim based on Transparent pixels over a visible Background likewise (#26687).
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
@@ -242,6 +248,11 @@ impl Session {
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
+        if !params.is_null()
+            && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
+        {
+            return r;
+        }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
             return r;
         }
@@ -314,6 +325,9 @@ impl Session {
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
+        }
+        if sharpen_edges_refused(self, spec.id, params) {
+            return Err("not available in 32-bit documents".into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
@@ -394,6 +408,7 @@ impl Session {
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .or_else(|| crate::layer_menu_cmds::explicit_mask_from_transparency_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))
@@ -689,6 +704,22 @@ fn makes_selection(params: &Value) -> bool {
     params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
         edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
     })
+}
+
+/// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).
+fn sharpen_edges_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const EDGES: &str = "filter.sharpen.sharpenEdges";
+    if !matches!(id, EDGES | "filter.lastFilter")
+        || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
+    {
+        return false;
+    }
+    if id == EDGES {
+        return channel_cmds::gray_target(params).is_none();
+    }
+    // A repeat is redirected before dispatch, so resolve the target as the repeated filter does.
+    crate::filters::repeat_last_filter(s, id, params)
+        .is_some_and(|(filter, p)| filter == EDGES && channel_cmds::gray_target(&channel_cmds::inject_target(s, EDGES, p)).is_none())
 }
 
 /// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there

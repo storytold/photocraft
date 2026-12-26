@@ -52,10 +52,10 @@ fn new_fill_layer_at_smoothness_100_follows_the_reference_curve() {
     let mut s = doc();
     s.execute("layer.newFillLayer.gradient", black_to_white(json!({"smoothness": 100}))).unwrap();
     assert_measured(&row(&s), "smoothness 100");
-    // Without Smoothness the stops still render as they are: a straight ramp, lighter in the
+    // Classic without Smoothness renders the stops as they are: a straight ramp, lighter in the
     // shadows than the eased curve.
     let mut plain = doc();
-    plain.execute("layer.newFillLayer.gradient", black_to_white(json!({}))).unwrap();
+    plain.execute("layer.newFillLayer.gradient", black_to_white(json!({"method": "classic"}))).unwrap();
     let (eased, straight) = (row(&s), row(&plain));
     assert!(straight[5] > eased[5] + 3.0 && straight[25] > eased[25] + 3.0, "plain {straight:?}");
 }
