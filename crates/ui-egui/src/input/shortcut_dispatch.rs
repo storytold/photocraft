@@ -1438,6 +1438,14 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     if quick_mask && only_background(app) {
         return;
     }
+    // Lock All, a layer's own or its group's, keeps the layer and the key is quiet (#30489).
+    if delete
+        && command == "layer.delete"
+        && app.session.active().is_some_and(|st| st.active_layer.is_some())
+        && photocraft_engine::commands::delete_refusal(&app.session, &json!({})).is_err()
+    {
+        return;
+    }
     let id = clip_key_command(app, command);
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
     let mut command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };

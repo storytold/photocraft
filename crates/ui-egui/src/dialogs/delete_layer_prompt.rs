@@ -20,6 +20,8 @@ pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Opti
     if app.automation_input || command != COMMAND || params.get("__trash").and_then(Value::as_bool) != Some(true) || alerts::dismissed(app, PREF) {
         return None;
     }
+    // A delete that Lock All refuses asks nothing, so the engine reports it (#30489).
+    photocraft_engine::commands::delete_refusal(&app.session, params).ok()?;
     let state = app.session.active()?;
     let selected = state.selected_layers();
     let explicit = params.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId);

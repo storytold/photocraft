@@ -377,6 +377,10 @@ impl Session {
         }
         // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
         // the menu reads (#26177).
+        // Delete Layer naming its layer is judged on that layer's locks, not on the selection's (#30489).
+        if spec.id == "layer.delete" {
+            return commands::delete_refusal(self, params);
+        }
         channel_cmds::mask_target_enabled(self, spec.id, params)
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))

@@ -262,6 +262,7 @@ pub use params::u32_id_param;
 use params::{bad, set_clipped};
 pub(crate) use params::{check_f32_values, int, int_i32};
 pub use photocraft_color::blend::parse_blend;
+pub use table::model::layer_menu::delete_refusal;
 
 pub use crate::registry::{CommandSpec, list_entry, list_entry_matches, search_keywords};
 pub use crate::registry::{command_specs, find};
