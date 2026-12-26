@@ -460,8 +460,8 @@ fn workspace_group(key: &str) -> Group<String> {
     Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
 }
 
-/// The style panels, one group at the foot of the column of icons (#27594). They floated in the layouts saved before,
-/// so they are not among [`LEGACY_GROUPS`].
+/// The style panels, one group below the [`LEGACY_GROUPS`] of the column of icons (#27594). They floated in the layouts
+/// saved before, so they are not among those.
 pub(crate) const STYLE_GROUP: [&str; 2] = ["paragraphStyles", "characterStyles"];
 
 /// The size Glyphs opens at beside the column of icons, tab strip included, until the user resizes it (#30298).
