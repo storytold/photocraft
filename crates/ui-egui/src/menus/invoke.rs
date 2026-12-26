@@ -84,6 +84,7 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
 }
 
 pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> EngineResult<Value> {
+    let picked = crate::delete_layer_prompt::take_pick(&mut params);
     if crate::perspective_crop_ui::blocks_menu(app, id) || crate::discard_ui::kept_by_perspective_crop(app, id, &params) {
         return Err(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,
@@ -116,7 +117,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         return prompt.map(dialog_reply).map_err(EngineError::Other);
     }
     // Layer › Delete asks first (#30494), before a held Type box is applied, so that No changes nothing.
-    if let Some(asked) = crate::delete_layer_prompt::before_menu_delete(app, id, &mut params) {
+    if let Some(asked) = crate::delete_layer_prompt::before_menu_delete(app, id, &params, picked) {
         return asked.map_err(EngineError::Other);
     }
     // A held Type box handle applies its box before any command that may read or edit the

@@ -74,6 +74,11 @@ pub(crate) fn picked_in_menu(command: &str) -> Option<Value> {
     matches!(command, COMMAND | HIDDEN).then(|| json!({ PICKED: true }))
 }
 
+/// Takes the mark of [`picked_in_menu`] off `params`, so that no policy or recorded step sees it. Whether it was there.
+pub(crate) fn take_pick(params: &mut Value) -> bool {
+    params.as_object_mut().is_some_and(|fields| fields.remove(PICKED).is_some())
+}
+
 /// The menu's question: the command it holds, and the document and layers it is about.
 #[derive(PartialEq)]
 pub(crate) struct MenuDelete {
@@ -96,11 +101,9 @@ impl MenuDelete {
 }
 
 /// Opens the question before a menu's Delete; `None` lets the command run as before. One group has a question of its
-/// own (`delete_group_alert`), and an empty one goes without. Takes the mark of [`picked_in_menu`] off `params`, so
-/// that no recorded step holds it.
-pub(crate) fn before_menu_delete(app: &mut PhotocraftApp, command: &str, params: &mut Value) -> Option<Result<Value, String>> {
+/// own (`delete_group_alert`), and an empty one goes without. `picked` is what [`take_pick`] found.
+pub(crate) fn before_menu_delete(app: &mut PhotocraftApp, command: &str, params: &Value, picked: bool) -> Option<Result<Value, String>> {
     let command = [COMMAND, HIDDEN].into_iter().find(|id| *id == command)?;
-    let picked = params.as_object_mut().is_some_and(|fields| fields.remove(PICKED).is_some());
     // The control channel's `ui.menu.invoke` is a menu pick too, unless it names what to delete.
     let invoked = app.control_invoked && params.as_object().is_none_or(|fields| fields.is_empty());
     if !(picked || invoked) || app.automation_input || app.programmatic_playback || alerts::dismissed(app, MENU_PREF) {
@@ -130,7 +133,7 @@ pub(crate) fn before_menu_delete(app: &mut PhotocraftApp, command: &str, params:
         .dont_show_again()
         .tag(tag);
     Some(match alerts::open_prompt(app, prompt) {
-        Ok(id) => Ok(crate::menus::dialog_reply(id)),
+        Ok(id) => Ok(json!({"dialog": id.value().to_string(), "confirmationPending": true})),
         Err(_) => Err(tl!("Answer the open question first.").to_owned()),
     })
 }
@@ -154,8 +157,12 @@ pub(crate) fn answer_menu(app: &mut PhotocraftApp, _ctx: &egui::Context, answer:
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
     match deleted {
-        Ok(_) if answer.skip => alerts::remember_skip_or(app, MENU_PREF, tl!("Layer deleted, but confirmation preference could not be saved: {error}")),
-        Ok(_) => {}
+        Ok(_) => {
+            crate::palette::note_recent(app, asked.command);
+            if answer.skip {
+                alerts::remember_skip(app, MENU_PREF);
+            }
+        }
         Err(error) => alerts::report_error(app, error),
     }
     true

@@ -57,7 +57,7 @@ fn steps(app: &PhotocraftApp) -> usize {
 #[test]
 fn a_menu_pick_asks_and_the_delete_key_does_not() {
     let mut h = app_harness(app());
-    for command in [LAYER, HIDDEN] {
+    for (command, layer) in [(LAYER, "Top"), (HIDDEN, "Hidden")] {
         let (layers, before) = (names(h.state()), steps(h.state()));
         for key in [Key::Escape, Key::Enter] {
             pick(h.state_mut(), command);
@@ -68,7 +68,8 @@ fn a_menu_pick_asks_and_the_delete_key_does_not() {
             h.run_steps(4);
             assert!(!asking(h.state()), "{key:?} answers {command}");
             let deleted = key == Key::Enter;
-            assert_eq!(names(h.state()).len(), layers.len() - usize::from(deleted), "{command}, {key:?}");
+            let left: Vec<String> = layers.iter().filter(|name| !(deleted && *name == layer)).cloned().collect();
+            assert_eq!(names(h.state()), left, "{command}, {key:?}");
             assert_eq!(steps(h.state()), before + usize::from(deleted), "{command}, {key:?}");
         }
     }
@@ -87,6 +88,7 @@ fn one_box_silences_every_question_but_the_groups_until_the_reset() {
     pick(&mut app, LAYER);
     assert!(!asking(&app));
     assert_eq!(names(&app).len(), 3, "Hidden and Top are gone");
+    assert_eq!(app.session.journal.last(), Some(&(LAYER.to_owned(), json!({}))), "a recorded step doesn't hold the menu's mark");
 
     app.run("layer.groupLayers", json!({})).unwrap();
     pick(&mut app, LAYER);
@@ -100,6 +102,11 @@ fn one_box_silences_every_question_but_the_groups_until_the_reset() {
     let before = steps(&app);
     // The control channel's menu click is a menu pick too.
     app.control_invoked = true;
+    app.programmatic_playback = true;
+    crate::menus::invoke(&mut app, &ctx, LAYER, json!({})).unwrap();
+    assert!(!asking(&app) && steps(&app) == before + 1, "a script never waits for an answer");
+    app.run("edit.undo", json!({})).unwrap();
+    app.programmatic_playback = false;
     crate::menus::invoke(&mut app, &ctx, LAYER, json!({})).unwrap();
     assert!(asking(&app), "a group among several layers has no question of its own");
     yes(&mut app, false);
